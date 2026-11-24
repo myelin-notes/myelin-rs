@@ -5,6 +5,7 @@ use gpui::{
     WindowOptions, colors::Colors, div, prelude::*, px, rems, size,
 };
 
+use gpui_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
 use lab::InputLab;
 
 /// Layout tier picked from the window width on every render.
@@ -128,6 +129,7 @@ pub fn run() -> gpui::ApplicationHandle {
 
     app.with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
+            cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
             let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
             cx.open_window(
                 WindowOptions {

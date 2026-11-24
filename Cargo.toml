@@ -12,6 +12,7 @@ gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/gpui-c
 gpui_wgpu = { package = "gpui_ce_wgpu", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
 gpui_parley = { package = "gpui_ce_parley", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
 gpui_render = { package = "gpui_ce_render", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
+gpui_elements = { package = "gpui_ce_elements", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
 mobl-adapter = { path = "crates/mobl-adapter" }
 anyhow = "1"
 futures = "0.3"

@@ -839,6 +839,7 @@ version = "0.1.0"
 dependencies = [
  "futures",
  "gpui-ce",
+ "gpui_ce_elements",
  "gpui_ce_platform",
  "mobl-adapter",
 ]
@@ -1997,6 +1998,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui_ce_elements"
+version = "0.4.0"
+source = "git+https://github.com/gpui-ce/gpui-ce?rev=1fe3d947698287f3ba50ef074a3eadd1ad46b84c#1fe3d947698287f3ba50ef074a3eadd1ad46b84c"
+dependencies = [
+ "derive_setters",
+ "gpui-ce",
+ "palette",
+ "smallvec",
+ "unicode-segmentation",
 ]
 
 [[package]]

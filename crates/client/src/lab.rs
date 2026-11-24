@@ -7,6 +7,7 @@ use gpui::{
     PaintQuad, Pixels, Point, TouchPhase, Window, canvas, colors::Colors, div, prelude::*, px,
     rems, size,
 };
+use gpui_elements::editable_text::text_input;
 use mobl_adapter::{
     lifecycle::{self, AppLifecyclePhase},
     pen::{self, PenSample},
@@ -177,6 +178,18 @@ impl Render for InputLab {
                             .text_color(colors.disabled)
                             .child(self.status()),
                     ),
+            )
+            .child(
+                text_input("lab-text")
+                    .placeholder("Type here (soft keyboard, IME)")
+                    .px_3()
+                    .py_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(colors.separator)
+                    .min_h_auto()
+                    .whitespace_nowrap()
+                    .overflow_x_scroll(),
             )
             .child(
                 div()
