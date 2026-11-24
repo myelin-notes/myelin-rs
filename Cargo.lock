@@ -3129,6 +3129,7 @@ name = "mobl-adapter"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "dispatch2",
  "futures",
  "gpui-ce",
  "gpui_ce_parley",
@@ -3138,8 +3139,12 @@ dependencies = [
  "log",
  "ndk",
  "objc2 0.6.5",
+ "objc2-foundation 0.3.2",
+ "objc2-ui-kit",
+ "raw-window-handle",
  "serde",
  "serde_json",
+ "uuid",
 ]
 
 [[package]]
@@ -3772,6 +3777,18 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-core-media",
+ "objc2-foundation 0.3.2",
+]
+
+[[package]]
+name = "objc2-ui-kit"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d87d638e33c06f577498cbcc50491496a3ed4246998a7fbba7ccb98b1e7eab22"
+dependencies = [
+ "bitflags",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
  "objc2-foundation 0.3.2",
 ]
 
