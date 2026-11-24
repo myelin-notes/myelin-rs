@@ -1,9 +1,9 @@
 //! Apple Pencil double-tap and squeeze (iOS only). Port of myelin's `tauri-plugin-pencil`.
 
-use std::sync::Mutex;
-
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::channel::mpsc::UnboundedReceiver;
 use serde::Deserialize;
+
+use crate::subscriber::Subscriber;
 
 #[derive(Clone, Debug, PartialEq, Deserialize)]
 pub struct PencilGesture {
@@ -33,22 +33,16 @@ pub enum PencilAction {
     ShowContextualPalette,
 }
 
-static SUBSCRIBER: Mutex<Option<UnboundedSender<PencilGesture>>> = Mutex::new(None);
+static GESTURES: Subscriber<PencilGesture> = Subscriber::new();
 
 /// Starts delivering gestures, replacing any earlier subscriber. Never yields off iOS.
 pub fn subscribe() -> UnboundedReceiver<PencilGesture> {
-    let (tx, rx) = unbounded();
-    *SUBSCRIBER.lock().unwrap() = Some(tx);
-    rx
+    GESTURES.subscribe()
 }
 
 pub(crate) fn emit(json: &str) {
     match serde_json::from_str(json) {
-        Ok(gesture) => {
-            if let Some(tx) = &*SUBSCRIBER.lock().unwrap() {
-                tx.unbounded_send(gesture).ok();
-            }
-        }
+        Ok(gesture) => GESTURES.emit(gesture),
         Err(error) => log::error!("pencil gesture {json}: {error}"),
     }
 }

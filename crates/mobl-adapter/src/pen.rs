@@ -2,8 +2,10 @@
 
 use std::{sync::Mutex, time::Duration};
 
-use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
+use futures::channel::mpsc::UnboundedReceiver;
 use gpui::{Bounds, Pixels, Point, TouchId, TouchPhase};
+
+use crate::subscriber::Subscriber;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct PenSample {
@@ -24,14 +26,12 @@ pub struct PenSample {
     pub timestamp: Duration,
 }
 
-static SUBSCRIBER: Mutex<Option<UnboundedSender<PenSample>>> = Mutex::new(None);
+pub(crate) static SAMPLES: Subscriber<PenSample> = Subscriber::new();
 static CAPTURE_REGION: Mutex<Option<Bounds<Pixels>>> = Mutex::new(None);
 
 /// Starts delivering pen samples, replacing any earlier subscriber.
 pub fn subscribe() -> UnboundedReceiver<PenSample> {
-    let (tx, rx) = unbounded();
-    *SUBSCRIBER.lock().unwrap() = Some(tx);
-    rx
+    SAMPLES.subscribe()
 }
 
 /// Pen contacts that start inside `region` go only to the pen stream; contacts outside it
@@ -49,9 +49,3 @@ pub(crate) fn captures(position: Point<Pixels>) -> bool {
         .is_some_and(|region| region.contains(&position))
 }
 
-#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
-pub(crate) fn emit(sample: PenSample) {
-    if let Some(tx) = &*SUBSCRIBER.lock().unwrap() {
-        tx.unbounded_send(sample).ok();
-    }
-}

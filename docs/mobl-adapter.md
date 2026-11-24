@@ -73,7 +73,7 @@ scripts/                build-ios.sh, build-android.sh
 | Pointer/trackpad → mouse + scroll events | UIPointerInteraction, indirect touches | `SOURCE_MOUSE` |
 | Soft keyboard, IME composition (CJK), `TextInputConfiguration` | UITextInput on MoblView | InputConnection on MoblSurfaceView |
 | `insets` / `on_insets_changed` (safe area + keyboard, animated) | `safeAreaInsets`, keyboard notifications | WindowInsetsCompat + WindowInsetsAnimationCompat |
-| `on_app_lifecycle`, `on_memory_warning` | scene/app notifications | Activity callbacks, `onTrimMemory` |
+| `on_app_lifecycle`, `on_memory_warning`, **and** emit to `mobl_adapter::lifecycle` (gpui never registers the trait callbacks, so apps subscribe there) | scene/app notifications | Activity callbacks, `onTrimMemory` |
 | `window_appearance` + change | `traitCollection` | `Configuration.uiMode` |
 | `set_back_handler` / `set_back_enabled` | — | OnBackPressedDispatcher |
 | Clipboard text + image | UIPasteboard | ClipboardManager |
@@ -112,8 +112,8 @@ Plugin sources: `../myelin/src-tauri/plugins/*`. Folder ops are only the ones my
 **The shared Rust side of every feature is already written** (`src/{pen,pencil,handwriting,store,web_auth,folders}.rs`).
 Each feature call goes through `bridge::call("<module>.<method>", args)`. The method name and the
 JSON shapes in those files **are the native contract**. Platform work per feature is the
-Kotlin/Swift handler for those method names. Pen is the exception: platform Rust code calls
-`pen::captures` / `pen::emit` directly.
+Kotlin/Swift handler for those method names. Pen and lifecycle are the exceptions: platform Rust code calls `pen::captures`,
+`pen::SAMPLES.emit`, `lifecycle::PHASES.emit` and `lifecycle::MEMORY_WARNINGS.emit` directly.
 
 **Pen routing.** `PenSample { id, phase, position, pressure (0..=1), altitude (rad, π/2 =
 perpendicular), azimuth (rad, 0 = +x), eraser, predicted, timestamp }`. Pen contacts that
@@ -185,6 +185,8 @@ an Android stylus tablet for hardware-only checks.
 - Report every check you ran with its output. Say plainly what was not verified.
 
 ## Risks
+
+- **Saving on background.** `lifecycle` events reach the app on the next main-loop turn. iOS allows a few seconds after `didEnterBackground`, so a slow save may need `beginBackgroundTask`. Revisit when myelin's save path is ported.
 
 - **Old Android GPUs.** Vulkan on API 24 devices is often broken, so GLES fallback must be tested on an
   API 24 image.

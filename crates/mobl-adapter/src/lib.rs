@@ -3,9 +3,11 @@
 mod bridge;
 pub mod folders;
 pub mod handwriting;
+pub mod lifecycle;
 pub mod pen;
 pub mod pencil;
 pub mod store;
+mod subscriber;
 pub mod web_auth;
 
 #[cfg(target_os = "android")]

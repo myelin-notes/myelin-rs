@@ -54,12 +54,14 @@ extern "C" fn mobl_lifecycle(phase: i32) {
         window.lifecycle(phase);
     }
     call(&LIFECYCLE, |callback| callback(phase));
+    crate::lifecycle::PHASES.emit(phase);
 }
 
 #[unsafe(no_mangle)]
 extern "C" fn mobl_memory_warning() {
     log::warn!("memory warning");
     call(&MEMORY_WARNING, |callback| callback());
+    crate::lifecycle::MEMORY_WARNINGS.emit(());
 }
 
 // Taken out for the call, so a callback registered meanwhile wins over the old one.
