@@ -129,8 +129,13 @@ pass primitive JNI/C arguments. Feature calls use the message bridge. Each platf
 Native → Rust exports: iOS uses `@_cdecl`/`extern "C"` declared in `mobl.h`. Android uses JNI
 `external fun` on `MoblBridge`.
 
-**Android shell duty.** Set `TMPDIR` to `cacheDir` before calling `mobl_main`. Rust's
-`std::env::temp_dir()` is used by `folders` and is unusable on Android otherwise.
+This is an in-process call (JNI / C ABI), not IPC. JSON is used only for these
+once-per-user-action calls. Bulk data never goes through JSON: `folders.openRead`/`openWrite` return an
+**owned file descriptor** that Rust reads or writes directly (Android: `detachFd()`; iOS: `open()` under
+the folder's security-scoped access).
+
+**Android shell duty.** Set `TMPDIR` to `cacheDir` before calling `mobl_main`.
+`std::env::temp_dir()` is unusable on Android otherwise.
 
 ## Milestones
 
