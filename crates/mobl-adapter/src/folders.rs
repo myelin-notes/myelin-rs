@@ -2,12 +2,10 @@
 //! bookmarks on iOS. Port of the parts of `tauri-plugin-scoped-storage` myelin uses.
 //!
 //! `path` arguments are relative to the folder root, `/`-separated, `""` for the root itself.
-//! File contents cross the bridge as temp files (in `std::env::temp_dir()`), not JSON.
+//! File contents never cross the bridge: native opens the file and hands Rust an owned fd
+//! (Android: `ParcelFileDescriptor.detachFd()`), which Rust reads or writes directly.
 
-use std::{
-    path::PathBuf,
-    sync::atomic::{AtomicU64, Ordering},
-};
+use std::{fs::File, io::Read, io::Write};
 
 use anyhow::Result;
 use serde::Deserialize;
@@ -41,28 +39,21 @@ pub async fn exists(folder: &str, path: &str) -> Result<bool> {
 }
 
 pub async fn read_file(folder: &str, path: &str) -> Result<Vec<u8>> {
-    let temp = temp_path();
-    crate::bridge::call::<()>(
-        "folders.readFile",
-        json!({ "id": folder, "path": path, "destination": temp }),
-    )
-    .await?;
-    let contents = std::fs::read(&temp);
-    std::fs::remove_file(&temp).ok();
-    Ok(contents?)
+    let fd = crate::bridge::call("folders.openRead", json!({ "id": folder, "path": path })).await?;
+    let mut contents = Vec::new();
+    take_fd(fd)?.read_to_end(&mut contents)?;
+    Ok(contents)
 }
 
-/// `recursive` creates missing parent directories.
+/// Creates or truncates the file. `recursive` creates missing parent directories.
 pub async fn write_file(folder: &str, path: &str, contents: &[u8], recursive: bool) -> Result<()> {
-    let temp = temp_path();
-    std::fs::write(&temp, contents)?;
-    let result = crate::bridge::call(
-        "folders.writeFile",
-        json!({ "id": folder, "path": path, "source": temp, "recursive": recursive }),
+    let fd = crate::bridge::call(
+        "folders.openWrite",
+        json!({ "id": folder, "path": path, "recursive": recursive }),
     )
-    .await;
-    std::fs::remove_file(&temp).ok();
-    result
+    .await?;
+    take_fd(fd)?.write_all(contents)?;
+    Ok(())
 }
 
 pub async fn create_dir(folder: &str, path: &str, recursive: bool) -> Result<()> {
@@ -81,8 +72,11 @@ pub async fn remove_dir(folder: &str, path: &str, recursive: bool) -> Result<()>
     .await
 }
 
-fn temp_path() -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let n = NEXT.fetch_add(1, Ordering::Relaxed);
-    std::env::temp_dir().join(format!("mobl-folders-{}-{n}", std::process::id()))
+/// Takes ownership of an fd the native side opened and detached for us.
+fn take_fd(fd: i32) -> Result<File> {
+    #[cfg(unix)]
+    // SAFETY: the bridge contract transfers ownership of a valid, open fd to Rust.
+    return Ok(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) });
+    #[cfg(not(unix))]
+    anyhow::bail!("fd {fd}: folders are mobile-only")
 }

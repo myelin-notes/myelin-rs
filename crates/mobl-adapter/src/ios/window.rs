@@ -1,0 +1,354 @@
+use std::{
+    cell::{Cell, OnceCell, RefCell},
+    ffi::c_void,
+    ptr::NonNull,
+    rc::Rc,
+    sync::Arc,
+};
+
+use futures::channel::oneshot;
+use gpui::{
+    AppLifecyclePhase, Bounds, Capslock, DispatchEventResult, GpuSpecs, Modifiers, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, px, size,
+};
+use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use objc2::rc::Retained;
+use objc2_ui_kit::UIView;
+use raw_window_handle::{
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, UiKitWindowHandle, WindowHandle,
+};
+
+use super::platform::IosDisplay;
+
+thread_local! {
+    /// The one window, reached by the shell's callbacks in `ffi.rs`.
+    static WINDOW: OnceCell<Rc<WindowState>> = const { OnceCell::new() };
+}
+
+pub(super) fn window() -> Option<Rc<WindowState>> {
+    WINDOW.with(|window| window.get().cloned())
+}
+
+#[derive(Default)]
+struct Callbacks {
+    request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
+    resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
+    active_status_change: Option<Box<dyn FnMut(bool)>>,
+}
+
+/// Fullscreen window on the scene's root `MoblView`, whose layer is a `CAMetalLayer`.
+pub(super) struct WindowState {
+    view: Retained<UIView>,
+    renderer: RefCell<WgpuRenderer>,
+    callbacks: RefCell<Callbacks>,
+    active: Cell<bool>,
+    /// False while the scene is in the background, where iOS forbids GPU work.
+    visible: Cell<bool>,
+    /// Redraw everything on the next frame (layer contents may be stale after background).
+    force_render: Cell<bool>,
+}
+
+impl WindowState {
+    /// UIKit points map 1:1 to gpui logical `Pixels`.
+    pub(super) fn view_bounds(view: &UIView) -> Bounds<Pixels> {
+        let rect = view.bounds();
+        Bounds::new(
+            Point::default(),
+            size(px(rect.size.width as f32), px(rect.size.height as f32)),
+        )
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        Self::view_bounds(&self.view).size
+    }
+
+    fn scale_factor(&self) -> f32 {
+        self.view.contentScaleFactor() as f32
+    }
+
+    // Taken out for the call: gpui re-enters the window (e.g. `draw`) from inside callbacks.
+    fn with_callback<C: ?Sized>(
+        &self,
+        select: impl Fn(&mut Callbacks) -> &mut Option<Box<C>>,
+        invoke: impl FnOnce(&mut C),
+    ) {
+        let Some(mut callback) = select(&mut self.callbacks.borrow_mut()).take() else {
+            return;
+        };
+        invoke(&mut callback);
+        select(&mut self.callbacks.borrow_mut()).get_or_insert(callback);
+    }
+
+    fn request_frame(&self, options: RequestFrameOptions) {
+        self.with_callback(
+            |callbacks| &mut callbacks.request_frame,
+            |callback| callback(options),
+        );
+    }
+
+    /// One CADisplayLink tick.
+    pub(super) fn frame(&self) {
+        // A failed or reconfigured surface frame must be redrawn even if gpui isn't dirty.
+        let force_render = self.renderer.borrow_mut().needs_redraw() | self.force_render.take();
+        self.request_frame(RequestFrameOptions {
+            require_presentation: false,
+            force_render,
+        });
+    }
+
+    /// The view was laid out (rotation, iPad multitasking): resize the surface and redraw at
+    /// the new size before the layout transaction commits, so no stretched frame shows.
+    pub(super) fn resize(&self) {
+        let (size, scale) = (self.content_size(), self.scale_factor());
+        let device_size = size.to_device_pixels(scale);
+        {
+            let mut renderer = self.renderer.borrow_mut();
+            if renderer.viewport_size() == device_size {
+                return;
+            }
+            renderer.update_drawable_size(device_size);
+        }
+        log::info!("resize to {size:?} @{scale}x");
+        self.with_callback(
+            |callbacks| &mut callbacks.resize,
+            |callback| callback(size, scale),
+        );
+        if self.visible.get() {
+            self.request_frame(RequestFrameOptions {
+                require_presentation: true,
+                force_render: true,
+            });
+        } else {
+            // Layout also runs in background (app switcher snapshots); draw once foregrounded.
+            self.force_render.set(true);
+        }
+    }
+
+    pub(super) fn lifecycle(&self, phase: AppLifecyclePhase) {
+        match phase {
+            AppLifecyclePhase::Active | AppLifecyclePhase::Inactive => {
+                let active = phase == AppLifecyclePhase::Active;
+                self.active.set(active);
+                self.with_callback(
+                    |callbacks| &mut callbacks.active_status_change,
+                    |callback| callback(active),
+                );
+            }
+            AppLifecyclePhase::Background => self.visible.set(false),
+            AppLifecyclePhase::Foreground => {
+                self.visible.set(true);
+                self.force_render.set(true);
+            }
+        }
+    }
+}
+
+pub(crate) struct IosWindow {
+    state: Rc<WindowState>,
+    input_handler: Option<PlatformInputHandler>,
+}
+
+impl IosWindow {
+    pub(crate) fn new(view: Retained<UIView>, gpu_context: GpuContext) -> anyhow::Result<Self> {
+        let scale = view.contentScaleFactor() as f32;
+        let config = WgpuSurfaceConfig {
+            size: WindowState::view_bounds(&view).size.to_device_pixels(scale),
+            transparent: false,
+            preferred_present_mode: None,
+        };
+        // wgpu adopts the view's root CAMetalLayer as the surface.
+        let renderer = WgpuRenderer::new(gpu_context, &RawView::of(&view), config, None, None)?;
+        let state = Rc::new(WindowState {
+            view,
+            renderer: RefCell::new(renderer),
+            callbacks: RefCell::default(),
+            active: Cell::new(false),
+            visible: Cell::new(true),
+            force_render: Cell::new(false),
+        });
+        WINDOW
+            .with(|window| window.set(state.clone()))
+            .map_err(|_| anyhow::anyhow!("iOS supports only one window"))?;
+        Ok(Self {
+            state,
+            input_handler: None,
+        })
+    }
+}
+
+/// `Send + Sync` handle to the view, as `WgpuRenderer::new` requires; only used on the main thread.
+#[derive(Clone, Debug)]
+struct RawView(NonNull<c_void>);
+
+unsafe impl Send for RawView {}
+unsafe impl Sync for RawView {}
+
+impl RawView {
+    fn of(view: &UIView) -> Self {
+        Self(NonNull::from(view).cast())
+    }
+}
+
+impl HasWindowHandle for RawView {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        Ok(unsafe { WindowHandle::borrow_raw(UiKitWindowHandle::new(self.0).into()) })
+    }
+}
+
+impl HasDisplayHandle for RawView {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Ok(DisplayHandle::uikit())
+    }
+}
+
+impl HasWindowHandle for IosWindow {
+    fn window_handle(&self) -> Result<WindowHandle<'_>, HandleError> {
+        let view = RawView::of(&self.state.view).0;
+        Ok(unsafe { WindowHandle::borrow_raw(UiKitWindowHandle::new(view).into()) })
+    }
+}
+
+impl HasDisplayHandle for IosWindow {
+    fn display_handle(&self) -> Result<DisplayHandle<'_>, HandleError> {
+        Ok(DisplayHandle::uikit())
+    }
+}
+
+impl PlatformWindow for IosWindow {
+    fn bounds(&self) -> Bounds<Pixels> {
+        WindowState::view_bounds(&self.state.view)
+    }
+
+    fn is_maximized(&self) -> bool {
+        false
+    }
+
+    fn window_bounds(&self) -> WindowBounds {
+        WindowBounds::Windowed(self.bounds())
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        self.state.content_size()
+    }
+
+    fn resize(&mut self, _size: Size<Pixels>) {}
+
+    fn scale_factor(&self) -> f32 {
+        self.state.scale_factor()
+    }
+
+    fn appearance(&self) -> WindowAppearance {
+        WindowAppearance::Light
+    }
+
+    fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+        Some(Rc::new(IosDisplay))
+    }
+
+    fn mouse_position(&self) -> Point<Pixels> {
+        Point::default()
+    }
+
+    fn modifiers(&self) -> Modifiers {
+        Modifiers::default()
+    }
+
+    fn capslock(&self) -> Capslock {
+        Capslock::default()
+    }
+
+    fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        self.input_handler = Some(input_handler);
+    }
+
+    fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+        self.input_handler.take()
+    }
+
+    fn prompt(
+        &self,
+        _level: PromptLevel,
+        _msg: &str,
+        _detail: Option<&str>,
+        _answers: &[PromptButton],
+    ) -> Option<oneshot::Receiver<usize>> {
+        None
+    }
+
+    fn activate(&self, _token: Option<&str>) -> bool {
+        false
+    }
+
+    fn is_active(&self) -> bool {
+        self.state.active.get()
+    }
+
+    fn is_hovered(&self) -> bool {
+        false
+    }
+
+    fn background_appearance(&self) -> WindowBackgroundAppearance {
+        WindowBackgroundAppearance::Opaque
+    }
+
+    fn set_title(&mut self, _title: &str) {}
+
+    fn set_background_appearance(&self, _background_appearance: WindowBackgroundAppearance) {}
+
+    fn minimize(&self) {}
+
+    fn zoom(&self) {}
+
+    fn toggle_fullscreen(&self) {}
+
+    fn is_fullscreen(&self) -> bool {
+        false
+    }
+
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+        self.state.callbacks.borrow_mut().request_frame = Some(callback);
+    }
+
+    fn on_input(&self, _callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {}
+
+    fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
+        self.state.callbacks.borrow_mut().active_status_change = Some(callback);
+    }
+
+    fn on_hover_status_change(&self, _callback: Box<dyn FnMut(bool)>) {}
+
+    fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
+        self.state.callbacks.borrow_mut().resize = Some(callback);
+    }
+
+    fn on_moved(&self, _callback: Box<dyn FnMut()>) {}
+
+    fn on_should_close(&self, _callback: Box<dyn FnMut() -> bool>) {}
+
+    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    }
+
+    fn on_close(&self, _callback: Box<dyn FnOnce()>) {}
+
+    fn on_appearance_changed(&self, _callback: Box<dyn FnMut()>) {}
+
+    fn draw(&self, scene: &Scene) {
+        self.state.renderer.borrow_mut().draw(scene);
+    }
+
+    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+        self.state.renderer.borrow().sprite_atlas().clone()
+    }
+
+    fn is_subpixel_rendering_supported(&self) -> bool {
+        false
+    }
+
+    fn gpu_specs(&self) -> Option<GpuSpecs> {
+        Some(self.state.renderer.borrow().gpu_specs())
+    }
+
+    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+}

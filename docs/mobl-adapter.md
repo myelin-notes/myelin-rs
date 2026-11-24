@@ -47,8 +47,9 @@ scripts/                build-ios.sh, build-android.sh
   keeps the handle alive forever. Build the client with
   `cargo rustc -p client --lib --crate-type staticlib|cdylib --target …` so desktop builds stay rlib-only.
 - **iOS.** The app's Swift `main` calls `mobl_main()`. `IosPlatform::run` stores the callback
-  and calls `UIApplicationMain` (never returns). The app delegate's
-  `didFinishLaunching` calls back into Rust, which runs the stored callback.
+  and calls `UIApplicationMain` (never returns). The scene delegate's `scene(_:willConnectTo:)`
+  creates the window and `MoblView`, then calls `mobl_start(view)`, which runs the stored callback.
+  The view doesn't exist yet in `didFinishLaunching`, and the iOS 27 SDK requires the scene lifecycle.
 - **Android.** `MoblActivity.onCreate` loads `libclient.so` and calls `mobl_main` once per
   process. `AndroidPlatform::run` does not block (same as `gpui_web`). It runs the callback
   once the first surface exists and keeps the `ApplicationHandle` alive for the life of the process.
@@ -72,7 +73,7 @@ scripts/                build-ios.sh, build-android.sh
 | Pointer/trackpad → mouse + scroll events | UIPointerInteraction, indirect touches | `SOURCE_MOUSE` |
 | Soft keyboard, IME composition (CJK), `TextInputConfiguration` | UITextInput on MoblView | InputConnection on MoblSurfaceView |
 | `insets` / `on_insets_changed` (safe area + keyboard, animated) | `safeAreaInsets`, keyboard notifications | WindowInsetsCompat + WindowInsetsAnimationCompat |
-| `on_app_lifecycle`, `on_memory_warning` | scene/app notifications | Activity callbacks, `onTrimMemory` |
+| `on_app_lifecycle`, `on_memory_warning`, **and** emit to `mobl_adapter::lifecycle` (gpui never registers the trait callbacks, so apps subscribe there) | scene/app notifications | Activity callbacks, `onTrimMemory` |
 | `window_appearance` + change | `traitCollection` | `Configuration.uiMode` |
 | `set_back_handler` / `set_back_enabled` | — | OnBackPressedDispatcher |
 | Clipboard text + image | UIPasteboard | ClipboardManager |
@@ -111,8 +112,8 @@ Plugin sources: `../myelin/src-tauri/plugins/*`. Folder ops are only the ones my
 **The shared Rust side of every feature is already written** (`src/{pen,pencil,handwriting,store,web_auth,folders}.rs`).
 Each feature call goes through `bridge::call("<module>.<method>", args)`. The method name and the
 JSON shapes in those files **are the native contract**. Platform work per feature is the
-Kotlin/Swift handler for those method names. Pen is the exception: platform Rust code calls
-`pen::captures` / `pen::emit` directly.
+Kotlin/Swift handler for those method names. Pen and lifecycle are the exceptions: platform Rust code calls `pen::captures`,
+`pen::SAMPLES.emit`, `lifecycle::PHASES.emit` and `lifecycle::MEMORY_WARNINGS.emit` directly.
 
 **Pen routing.** `PenSample { id, phase, position, pressure (0..=1), altitude (rad, π/2 =
 perpendicular), azimuth (rad, 0 = +x), eraser, predicted, timestamp }`. Pen contacts that
@@ -129,8 +130,13 @@ pass primitive JNI/C arguments. Feature calls use the message bridge. Each platf
 Native → Rust exports: iOS uses `@_cdecl`/`extern "C"` declared in `mobl.h`. Android uses JNI
 `external fun` on `MoblBridge`.
 
-**Android shell duty.** Set `TMPDIR` to `cacheDir` before calling `mobl_main`. Rust's
-`std::env::temp_dir()` is used by `folders` and is unusable on Android otherwise.
+This is an in-process call (JNI / C ABI), not IPC. JSON is used only for these
+once-per-user-action calls. Bulk data never goes through JSON: `folders.openRead`/`openWrite` return an
+**owned file descriptor** that Rust reads or writes directly (Android: `detachFd()`; iOS: `open()` under
+the folder's security-scoped access).
+
+**Android shell duty.** Set `TMPDIR` to `cacheDir` before calling `mobl_main`.
+`std::env::temp_dir()` is unusable on Android otherwise.
 
 ## Milestones
 
@@ -179,6 +185,8 @@ an Android stylus tablet for hardware-only checks.
 - Report every check you ran with its output. Say plainly what was not verified.
 
 ## Risks
+
+- **Saving on background.** `lifecycle` events reach the app on the next main-loop turn. iOS allows a few seconds after `didEnterBackground`, so a slow save may need `beginBackgroundTask`. Revisit when myelin's save path is ported.
 
 - **Old Android GPUs.** Vulkan on API 24 devices is often broken, so GLES fallback must be tested on an
   API 24 image.
