@@ -1,7 +1,11 @@
+mod lab;
+
 use gpui::{
-    App, Bounds, Context, FontWeight, Pixels, QuitMode, Window, WindowBounds, WindowOptions,
-    colors::Colors, div, prelude::*, px, rems, size,
+    App, Bounds, Context, Entity, FontWeight, Pixels, QuitMode, Window, WindowBounds,
+    WindowOptions, colors::Colors, div, prelude::*, px, rems, size,
 };
+
+use lab::InputLab;
 
 /// Layout tier picked from the window width on every render.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -31,7 +35,9 @@ impl Breakpoint {
     }
 }
 
-struct Client;
+struct Client {
+    lab: Entity<InputLab>,
+}
 
 impl Render for Client {
     fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
@@ -76,6 +82,10 @@ impl Render for Client {
             } else {
                 rems(1.5)
             })
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(self.lab.clone())
             .child(
                 div()
                     .grid()
@@ -125,7 +135,11 @@ pub fn run() -> gpui::ApplicationHandle {
                     window_min_size: Some(size(px(320.), px(240.))),
                     ..Default::default()
                 },
-                |_, cx| cx.new(|_| Client),
+                |window, cx| {
+                    cx.new(|cx| Client {
+                        lab: cx.new(|cx| InputLab::new(window, cx)),
+                    })
+                },
             )
             .unwrap();
             cx.activate(true);
