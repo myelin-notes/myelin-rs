@@ -1,0 +1,141 @@
+use gpui::{
+    App, Bounds, Context, FontWeight, Pixels, QuitMode, Window, WindowBounds, WindowOptions,
+    colors::Colors, div, prelude::*, px, rems, size,
+};
+
+/// Layout tier picked from the window width on every render.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Breakpoint {
+    Compact,
+    Medium,
+    Wide,
+}
+
+impl Breakpoint {
+    fn from_width(width: Pixels) -> Self {
+        if width < px(640.) {
+            Self::Compact
+        } else if width < px(1024.) {
+            Self::Medium
+        } else {
+            Self::Wide
+        }
+    }
+
+    fn columns(self) -> u16 {
+        match self {
+            Self::Compact => 1,
+            Self::Medium => 2,
+            Self::Wide => 3,
+        }
+    }
+}
+
+struct Client;
+
+impl Render for Client {
+    fn render(&mut self, window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = Colors::for_appearance(window);
+        let viewport = window.viewport_size();
+        let bp = Breakpoint::from_width(viewport.width);
+
+        let header = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_shrink_0()
+            .h(rems(3.))
+            .px_4()
+            .border_b_1()
+            .border_color(colors.separator)
+            .child(div().font_weight(FontWeight::SEMIBOLD).child("Myelin"))
+            .child(div().text_xs().text_color(colors.disabled).child(format!(
+                "{bp:?} · {:.0}×{:.0}",
+                viewport.width.as_f32(),
+                viewport.height.as_f32()
+            )));
+
+        // Sidebar only on wide windows; compact/medium get the full width for content.
+        let sidebar = div()
+            .w(px(220.))
+            .flex_shrink_0()
+            .p_4()
+            .border_r_1()
+            .border_color(colors.separator)
+            .text_sm()
+            .text_color(colors.disabled)
+            .child("Sidebar");
+
+        let cards = div()
+            .id("cards")
+            .flex_1()
+            .min_w_0()
+            .overflow_y_scroll()
+            .p(if bp == Breakpoint::Compact {
+                rems(0.75)
+            } else {
+                rems(1.5)
+            })
+            .child(
+                div()
+                    .grid()
+                    .grid_cols(bp.columns())
+                    .gap_4()
+                    .children((1..=9).map(|i| {
+                        div()
+                            .h(rems(6.))
+                            .p_4()
+                            .rounded_lg()
+                            .bg(colors.container)
+                            .child(format!("Card {i}"))
+                    })),
+            );
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.background)
+            .text_color(colors.text)
+            .child(header)
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .when(bp == Breakpoint::Wide, |row| row.child(sidebar))
+                    .child(cards),
+            )
+    }
+}
+
+fn main() {
+    gpui_platform::application()
+        .with_quit_mode(QuitMode::LastWindowClosed)
+        .run(|cx: &mut App| {
+            let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    window_min_size: Some(size(px(320.), px(240.))),
+                    ..Default::default()
+                },
+                |_, cx| cx.new(|_| Client),
+            )
+            .unwrap();
+            cx.activate(true);
+        });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn breakpoints() {
+        assert_eq!(Breakpoint::from_width(px(320.)), Breakpoint::Compact);
+        assert_eq!(Breakpoint::from_width(px(640.)), Breakpoint::Medium);
+        assert_eq!(Breakpoint::from_width(px(1023.)), Breakpoint::Medium);
+        assert_eq!(Breakpoint::from_width(px(1024.)), Breakpoint::Wide);
+    }
+}
