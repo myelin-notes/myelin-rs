@@ -3,8 +3,9 @@
 
 use futures::StreamExt;
 use gpui::{
-    Bounds, Context, Corners, DispatchPhase, FocusHandle, KeyDownEvent, LongPressEvent, PaintQuad,
-    Pixels, Point, TouchPhase, Window, canvas, colors::Colors, div, prelude::*, px, rems, size,
+    Bounds, Context, Corners, DispatchPhase, FocusHandle, KeyDownEvent, Keystroke, LongPressEvent,
+    PaintQuad, Pixels, Point, TouchPhase, Window, canvas, colors::Colors, div, prelude::*, px,
+    rems, size,
 };
 use mobl_adapter::{
     lifecycle::{self, AppLifecyclePhase},
@@ -93,6 +94,23 @@ impl InputLab {
     }
 }
 
+// gpui's `Keystroke` display has no iOS/Android branch: it uppercases the key and drops cmd.
+fn key_label(keystroke: &Keystroke) -> String {
+    let m = &keystroke.modifiers;
+    let held = [
+        (m.control, "ctrl-"),
+        (m.alt, "alt-"),
+        (m.shift, "shift-"),
+        (m.platform, "cmd-"),
+    ];
+    let prefix: String = held
+        .iter()
+        .filter(|(on, _)| *on)
+        .map(|(_, name)| *name)
+        .collect();
+    prefix + &keystroke.key
+}
+
 impl Render for InputLab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Colors::for_appearance(window);
@@ -128,7 +146,7 @@ impl Render for InputLab {
         div()
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
-                this.last_key = Some(event.keystroke.to_string());
+                this.last_key = Some(key_label(&event.keystroke));
                 cx.notify();
             }))
             .flex()

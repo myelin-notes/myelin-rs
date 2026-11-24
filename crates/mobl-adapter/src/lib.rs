@@ -12,7 +12,8 @@ pub mod web_auth;
 
 #[cfg(target_os = "android")]
 mod android;
-#[cfg(target_os = "ios")]
+// `test`: ios/convert.rs is pure and its tests run on the host.
+#[cfg(any(test, target_os = "ios"))]
 mod ios;
 
 /// Mobile counterpart of `gpui_platform::application()`.

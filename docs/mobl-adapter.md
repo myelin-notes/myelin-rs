@@ -186,6 +186,8 @@ an Android stylus tablet for hardware-only checks.
 
 ## Risks
 
+- **Keystroke display.** gpui-ce's `Keystroke` display/`unparse` have no iOS/Android branch: they uppercase the key and drop cmd. Wherever myelin shows shortcuts on mobile, it formats them itself (see `key_label` in `crates/client/src/lab.rs`).
+
 - **Saving on background.** `lifecycle` events reach the app on the next main-loop turn. iOS allows a few seconds after `didEnterBackground`, so a slow save may need `beginBackgroundTask`. Revisit when myelin's save path is ported.
 
 - **Vulkan-only Android.** Many Android 7–9 phones lack Vulkan or ship buggy drivers, and those can't run the app. The API 24 emulator image has no Vulkan, so it only checks non-rendering paths and the unsupported-device message. Rendering on old Android needs the user's real devices.

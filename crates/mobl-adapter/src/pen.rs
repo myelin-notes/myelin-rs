@@ -48,4 +48,3 @@ pub(crate) fn captures(position: Point<Pixels>) -> bool {
         .unwrap()
         .is_some_and(|region| region.contains(&position))
 }
-
