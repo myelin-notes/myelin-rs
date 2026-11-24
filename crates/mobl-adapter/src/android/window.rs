@@ -1,0 +1,403 @@
+use std::{
+    cell::{Cell, RefCell},
+    ffi::{c_long, c_void},
+    ptr,
+    rc::{Rc, Weak},
+    sync::Arc,
+};
+
+use anyhow::Context as _;
+use futures::channel::oneshot;
+use gpui::{
+    Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers, Pixels,
+    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
+    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, px, size,
+};
+use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
+use ndk::native_window::NativeWindow;
+use raw_window_handle as rwh;
+
+use super::platform::AndroidDisplay;
+
+thread_local! {
+    static STATE: RefCell<State> = RefCell::default();
+}
+
+/// Surface state reported by `MoblSurfaceView`, shared by the platform, the display and the window.
+#[derive(Default)]
+struct State {
+    /// `Platform::run`'s callback; runs once the first surface has a size.
+    launch: Option<Box<dyn FnOnce()>>,
+    /// A surface that no window has taken yet.
+    surface: Option<Surface>,
+    /// Surface size in physical pixels.
+    size: Size<DevicePixels>,
+    /// Display density: physical pixels per dp. gpui `Pixels` are dp.
+    scale_factor: f32,
+    window: Weak<WindowInner>,
+}
+
+pub(crate) fn set_launch(launch: Box<dyn FnOnce()>) {
+    STATE.with_borrow_mut(|state| state.launch = Some(launch));
+}
+
+pub(crate) fn surface_created(surface: NativeWindow) {
+    let surface = Surface(surface);
+    match current_window() {
+        Some(window) => window.attach(surface),
+        None => STATE.with_borrow_mut(|state| state.surface = Some(surface)),
+    }
+}
+
+pub(crate) fn surface_changed(width: i32, height: i32, density: f32) {
+    let launch = STATE.with_borrow_mut(|state| {
+        state.size = size(DevicePixels(width), DevicePixels(height));
+        state.scale_factor = density;
+        state.launch.take()
+    });
+    if let Some(launch) = launch {
+        launch();
+    } else if let Some(window) = current_window() {
+        window.resized();
+    }
+}
+
+pub(crate) fn surface_destroyed() {
+    match current_window() {
+        Some(window) => window.detach(),
+        None => STATE.with_borrow_mut(|state| state.surface = None),
+    }
+}
+
+/// The surface size in dp.
+pub(crate) fn logical_size() -> Size<Pixels> {
+    STATE.with_borrow(|state| {
+        size(
+            px(state.size.width.0 as f32 / state.scale_factor),
+            px(state.size.height.0 as f32 / state.scale_factor),
+        )
+    })
+}
+
+fn current_window() -> Option<Rc<WindowInner>> {
+    STATE.with_borrow(|state| state.window.upgrade())
+}
+
+/// An `ANativeWindow` with the display handle wgpu wants alongside it.
+#[derive(Clone, Debug)]
+struct Surface(NativeWindow);
+
+impl rwh::HasWindowHandle for Surface {
+    fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+        self.0.window_handle()
+    }
+}
+
+impl rwh::HasDisplayHandle for Surface {
+    fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+        Ok(rwh::DisplayHandle::android())
+    }
+}
+
+fn surface_config(size: Size<DevicePixels>) -> WgpuSurfaceConfig {
+    WgpuSurfaceConfig {
+        size,
+        transparent: false,
+        preferred_present_mode: None,
+    }
+}
+
+struct WindowInner {
+    gpu_context: GpuContext,
+    renderer: RefCell<WgpuRenderer>,
+    /// The surface the renderer presents to. Kept alive while detached, because the detached
+    /// wgpu surface still points at it until `attach` replaces it.
+    surface: RefCell<Surface>,
+    attached: Cell<bool>,
+    frame_pending: Cell<bool>,
+    request_frame: RefCell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
+    resize: RefCell<Option<Box<dyn FnMut(Size<Pixels>, f32)>>>,
+}
+
+impl WindowInner {
+    fn attach(&self, surface: Surface) {
+        let size = size(DevicePixels(surface.0.width()), DevicePixels(surface.0.height()));
+        let instance = self.gpu_context.borrow().as_ref().map(|c| c.instance.clone());
+        let result = instance.context("no GPU context").and_then(|instance| {
+            self.renderer
+                .borrow_mut()
+                .replace_surface(&surface, surface_config(size), &instance)
+        });
+        match result {
+            Ok(()) => {
+                // Drops the old surface only now that wgpu no longer references it.
+                *self.surface.borrow_mut() = surface;
+                self.attached.set(true);
+            }
+            Err(error) => log::error!("failed to attach the new surface: {error:#}"),
+        }
+    }
+
+    /// `surfaceDestroyed`: the surface must not be drawn to after this returns.
+    fn detach(&self) {
+        self.attached.set(false);
+        self.renderer.borrow_mut().unconfigure_surface();
+    }
+
+    fn resized(&self) {
+        let (size, scale_factor) = STATE.with_borrow(|state| (state.size, state.scale_factor));
+        self.renderer.borrow_mut().update_drawable_size(size);
+        // Callbacks are taken out while they run, because they re-enter this window.
+        if let Some(mut resize) = self.resize.take() {
+            resize(logical_size(), scale_factor);
+            self.resize.replace(Some(resize));
+        }
+        // Render now so the resized surface never shows a stale or empty buffer.
+        self.frame(RequestFrameOptions {
+            require_presentation: true,
+            force_render: true,
+        });
+    }
+
+    fn frame(&self, options: RequestFrameOptions) {
+        if !self.attached.get() {
+            return;
+        }
+        if let Some(mut request_frame) = self.request_frame.take() {
+            request_frame(options);
+            self.request_frame.replace(Some(request_frame));
+        }
+    }
+
+    fn post_frame(&self) {
+        if !self.frame_pending.replace(true) {
+            // SAFETY: called on the UI thread, which has a looper and therefore a choreographer.
+            unsafe {
+                ndk_sys::AChoreographer_postFrameCallback(
+                    ndk_sys::AChoreographer_getInstance(),
+                    Some(on_frame),
+                    ptr::null_mut(),
+                )
+            };
+        }
+    }
+}
+
+// `AChoreographer_postFrameCallback64` needs API 29; the time argument is unused, so the
+// 32-bit `long` overflow on armeabi-v7a does not matter.
+unsafe extern "C" fn on_frame(_frame_time_nanos: c_long, _data: *mut c_void) {
+    if let Some(window) = current_window() {
+        window.frame_pending.set(false);
+        let force_render = window.renderer.borrow_mut().needs_redraw();
+        window.frame(RequestFrameOptions {
+            require_presentation: false,
+            force_render,
+        });
+    }
+}
+
+pub(crate) struct AndroidWindow {
+    inner: Rc<WindowInner>,
+    display: Rc<dyn PlatformDisplay>,
+    input_handler: Option<PlatformInputHandler>,
+}
+
+impl AndroidWindow {
+    /// Opens the one fullscreen window on the current surface, trying Vulkan, then GLES.
+    pub(crate) fn new() -> anyhow::Result<Self> {
+        let (surface, size) = STATE.with_borrow_mut(|state| (state.surface.take(), state.size));
+        let surface = surface.context("no Android surface to open a window on")?;
+        let gpu_context = GpuContext::default();
+        let renderer =
+            WgpuRenderer::new(gpu_context.clone(), &surface, surface_config(size), None, None)?;
+        if let Some(context) = gpu_context.borrow().as_ref() {
+            log::info!("wgpu adapter: {:?}", context.adapter.get_info());
+        }
+        let inner = Rc::new(WindowInner {
+            gpu_context,
+            renderer: RefCell::new(renderer),
+            surface: RefCell::new(surface),
+            attached: Cell::new(true),
+            frame_pending: Cell::new(false),
+            request_frame: RefCell::default(),
+            resize: RefCell::default(),
+        });
+        STATE.with_borrow_mut(|state| state.window = Rc::downgrade(&inner));
+        Ok(Self {
+            inner,
+            display: Rc::new(AndroidDisplay),
+            input_handler: None,
+        })
+    }
+}
+
+impl rwh::HasWindowHandle for AndroidWindow {
+    fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
+        let raw = self.inner.surface.borrow().window_handle()?.as_raw();
+        // SAFETY: the surface is only replaced from a JNI callback, which cannot run while
+        // this borrow of the window is held on the UI thread.
+        Ok(unsafe { rwh::WindowHandle::borrow_raw(raw) })
+    }
+}
+
+impl rwh::HasDisplayHandle for AndroidWindow {
+    fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
+        Ok(rwh::DisplayHandle::android())
+    }
+}
+
+impl PlatformWindow for AndroidWindow {
+    fn bounds(&self) -> Bounds<Pixels> {
+        Bounds::new(Point::default(), logical_size())
+    }
+
+    fn is_maximized(&self) -> bool {
+        false
+    }
+
+    fn window_bounds(&self) -> WindowBounds {
+        WindowBounds::Fullscreen(self.bounds())
+    }
+
+    fn content_size(&self) -> Size<Pixels> {
+        logical_size()
+    }
+
+    fn resize(&mut self, _size: Size<Pixels>) {}
+
+    fn scale_factor(&self) -> f32 {
+        STATE.with_borrow(|state| state.scale_factor)
+    }
+
+    fn appearance(&self) -> WindowAppearance {
+        WindowAppearance::Light
+    }
+
+    fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
+        Some(self.display.clone())
+    }
+
+    fn mouse_position(&self) -> Point<Pixels> {
+        Point::default()
+    }
+
+    fn modifiers(&self) -> Modifiers {
+        Modifiers::default()
+    }
+
+    fn capslock(&self) -> Capslock {
+        Capslock::default()
+    }
+
+    fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
+        self.input_handler = Some(input_handler);
+    }
+
+    fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
+        self.input_handler.take()
+    }
+
+    fn prompt(
+        &self,
+        _level: PromptLevel,
+        _msg: &str,
+        _detail: Option<&str>,
+        _answers: &[PromptButton],
+    ) -> Option<oneshot::Receiver<usize>> {
+        None
+    }
+
+    fn activate(&self, _token: Option<&str>) -> bool {
+        false
+    }
+
+    fn is_active(&self) -> bool {
+        true
+    }
+
+    fn is_hovered(&self) -> bool {
+        false
+    }
+
+    fn background_appearance(&self) -> WindowBackgroundAppearance {
+        WindowBackgroundAppearance::Opaque
+    }
+
+    fn set_title(&mut self, _title: &str) {}
+
+    fn set_background_appearance(&self, _background_appearance: WindowBackgroundAppearance) {}
+
+    fn minimize(&self) {}
+
+    fn zoom(&self) {}
+
+    fn toggle_fullscreen(&self) {}
+
+    fn is_fullscreen(&self) -> bool {
+        true
+    }
+
+    fn frame_waker(&self) -> Option<Rc<dyn Fn()>> {
+        // Weak: gpui stores the waker in state that `request_frame` captures.
+        let inner = Rc::downgrade(&self.inner);
+        Some(Rc::new(move || {
+            if let Some(inner) = inner.upgrade() {
+                inner.post_frame();
+            }
+        }))
+    }
+
+    fn schedule_frame(&self) {
+        self.inner.post_frame();
+    }
+
+    fn on_request_frame(&self, callback: Box<dyn FnMut(RequestFrameOptions)>) {
+        self.inner.request_frame.replace(Some(callback));
+    }
+
+    fn on_input(&self, _callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {}
+
+    fn on_active_status_change(&self, _callback: Box<dyn FnMut(bool)>) {}
+
+    fn on_hover_status_change(&self, _callback: Box<dyn FnMut(bool)>) {}
+
+    fn on_resize(&self, callback: Box<dyn FnMut(Size<Pixels>, f32)>) {
+        self.inner.resize.replace(Some(callback));
+    }
+
+    fn on_moved(&self, _callback: Box<dyn FnMut()>) {}
+
+    fn on_should_close(&self, _callback: Box<dyn FnMut() -> bool>) {}
+
+    fn on_hit_test_window_control(
+        &self,
+        _callback: Box<dyn FnMut() -> Option<WindowControlArea>>,
+    ) {
+    }
+
+    fn on_close(&self, _callback: Box<dyn FnOnce()>) {}
+
+    fn on_appearance_changed(&self, _callback: Box<dyn FnMut()>) {}
+
+    fn draw(&self, scene: &Scene) {
+        if !self.inner.renderer.borrow_mut().draw(scene) {
+            // The renderer reconfigured a lost or outdated surface; retry on the next vsync.
+            self.inner.post_frame();
+        }
+    }
+
+    fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {
+        self.inner.renderer.borrow().sprite_atlas().clone()
+    }
+
+    fn is_subpixel_rendering_supported(&self) -> bool {
+        false
+    }
+
+    fn gpu_specs(&self) -> Option<GpuSpecs> {
+        Some(self.inner.renderer.borrow().gpu_specs())
+    }
+
+    fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
+}
