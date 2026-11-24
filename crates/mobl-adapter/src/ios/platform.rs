@@ -8,10 +8,11 @@ use std::{
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::{
-    Action, AnyWindowHandle, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DisplayId,
-    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Pixels,
-    Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, Task, ThermalState, WindowAppearance, WindowParams,
+    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, Bounds, ClipboardItem,
+    CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem,
+    PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Task, ThermalState,
+    WindowAppearance, WindowParams,
 };
 use gpui_parley::ParleyTextSystem;
 use gpui_render::SwashGlyphRasterizer;
@@ -20,13 +21,19 @@ use objc2::{MainThreadMarker, rc::Retained};
 use objc2_foundation::ns_string;
 use objc2_ui_kit::{UIApplication, UIView};
 
-use super::{dispatcher::IosDispatcher, window::IosWindow};
+use super::{
+    dispatcher::IosDispatcher,
+    window::{IosWindow, WindowState},
+};
 
 thread_local! {
     /// gpui's launch callback, parked by `run` until the shell calls `mobl_start`.
     pub(super) static LAUNCH: Cell<Option<Box<dyn FnOnce()>>> = const { Cell::new(None) };
     /// The scene's root `MoblView` (CAMetalLayer-backed), set once by `mobl_start`.
     pub(super) static ROOT_VIEW: OnceCell<Retained<UIView>> = const { OnceCell::new() };
+    pub(super) static LIFECYCLE: Cell<Option<Box<dyn FnMut(AppLifecyclePhase)>>> =
+        const { Cell::new(None) };
+    pub(super) static MEMORY_WARNING: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
 }
 
 pub(crate) struct IosPlatform {
@@ -71,7 +78,7 @@ impl PlatformDisplay for IosDisplay {
     }
 
     fn bounds(&self) -> Bounds<Pixels> {
-        root_view().map_or_else(Bounds::default, |view| IosWindow::view_bounds(&view))
+        root_view().map_or_else(Bounds::default, |view| WindowState::view_bounds(&view))
     }
 }
 
@@ -157,8 +164,10 @@ impl Platform for IosPlatform {
         _options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (tx, rx) = oneshot::channel();
-        tx.send(Err(anyhow!("prompt_for_paths is not implemented on iOS yet")))
-            .ok();
+        tx.send(Err(anyhow!(
+            "prompt_for_paths is not implemented on iOS yet"
+        )))
+        .ok();
         rx
     }
 
@@ -186,6 +195,14 @@ impl Platform for IosPlatform {
     fn on_reopen(&self, _callback: Box<dyn FnMut()>) {}
 
     fn on_system_wake(&self, _callback: Box<dyn FnMut()>) {}
+
+    fn on_app_lifecycle(&self, callback: Box<dyn FnMut(AppLifecyclePhase)>) {
+        LIFECYCLE.set(Some(callback));
+    }
+
+    fn on_memory_warning(&self, callback: Box<dyn FnMut()>) {
+        MEMORY_WARNING.set(Some(callback));
+    }
 
     fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {}
 
