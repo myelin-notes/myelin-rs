@@ -1,0 +1,36 @@
+# XcodeGen spec. Build with scripts/build-ios.sh, which builds libclient.a first.
+name: Myelin
+options:
+  deploymentTarget:
+    iOS: "15.0"
+packages:
+  Mobl:
+    path: ../../crates/mobl-adapter/ios
+targets:
+  Myelin:
+    type: application
+    platform: iOS
+    sources: [App]
+    scheme: {}
+    dependencies:
+      - package: Mobl
+    info:
+      path: App/Info.plist
+      properties:
+        UILaunchScreen: {}
+        UIApplicationSceneManifest:
+          UIApplicationSupportsMultipleScenes: false
+          UISceneConfigurations:
+            UIWindowSceneSessionRoleApplication:
+              - UISceneConfigurationName: Default
+                UISceneDelegateClassName: MoblSceneDelegate
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.github.wintersteve25.myelinrs
+        # Rust staticlib from `cargo rustc -p client --lib --crate-type staticlib`.
+        LIBRARY_SEARCH_PATHS[sdk=iphonesimulator*]: $(PROJECT_DIR)/../../target/aarch64-apple-ios-sim/debug
+        LIBRARY_SEARCH_PATHS[sdk=iphoneos*]: $(PROJECT_DIR)/../../target/aarch64-apple-ios/debug
+        # From `--print native-static-libs`.
+        OTHER_LDFLAGS: -lclient -framework Metal -framework QuartzCore -framework CoreText -framework UIKit -framework Foundation -framework CoreFoundation -liconv
+        # Only aarch64-apple-ios-sim is built for the simulator.
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64

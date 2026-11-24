@@ -1,7 +1,12 @@
 //! iOS backend. Owned by the iOS agent; see docs/mobl-adapter.md.
 
+mod dispatcher;
+mod ffi;
+mod platform;
+mod window;
+
 pub(crate) fn application() -> gpui::Application {
-    todo!("M0: IosPlatform")
+    gpui::Application::with_platform(std::rc::Rc::new(platform::IosPlatform::new()))
 }
 
 pub(crate) fn invoke(_id: u64, method: &str, _args: &str) -> anyhow::Result<()> {
