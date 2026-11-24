@@ -1,0 +1,188 @@
+# mobl-adapter — design
+
+`crates/mobl-adapter` runs this repo's gpui-ce app (`crates/client`, the future Rust port of
+myelin) on **iOS 15+** and **Android 7.0+ (API 24)**. It implements gpui-ce's existing
+`gpui::Platform` / `PlatformWindow` traits; gpui-ce itself is not modified or forked.
+
+It is **app-specific, not a general framework**: no extension/plugin system. myelin's native
+features (Pencil, handwriting, purchases, web auth, folder access) are built straight into it.
+
+## Decisions
+
+| Topic | Decision | Why |
+|---|---|---|
+| Shape | One crate `mobl-adapter` (lib `mobl_adapter`), `src/ios`, `src/android` modules | One app, one adapter |
+| Host shell | Thin Kotlin (`android/`) and Swift (`ios/`) shells forward events to Rust | Best IME, insets, back handling; myelin's native features are Kotlin/Swift anyway |
+| Rust ↔ native | Private bridge: one Kotlin `MoblBridge` (JNI) and one Swift file of `@_cdecl` functions + a C header | Nothing needs to be generic |
+| Renderer | `gpui_wgpu` on both. iOS: Metal. Android: Vulkan, fall back to GLES 3 | `gpui_apple`'s Metal renderer is `cfg(macos)` only; one renderer path |
+| Text | `gpui_parley::ParleyTextSystem::new(SwashGlyphRasterizer::default())` (as `gpui_linux` does) | Portable |
+| Stylus | Pen samples go to a `mobl_adapter::pen` stream; fingers use gpui's normal touch path | gpui `TouchEvent` has only `force`; no gpui-ce changes |
+| Android ABIs | `arm64-v8a`, `armeabi-v7a`, `x86_64` | 32-bit Android 7 phones + emulator |
+| Window model | One fullscreen window | Phone/tablet; no multi-window in v1 |
+
+Verified on gpui-ce `1fe3d94`: core `gpui` already compiles for `aarch64-apple-ios` and
+`aarch64-linux-android`. `gpui_platform::current_platform` has no mobile branch, so on mobile
+targets the client depends on `mobl-adapter` instead of `gpui_platform`.
+
+## Layout
+
+```
+crates/mobl-adapter/
+  src/lib.rs            application(), main! macro, feature modules (shared signatures)
+  src/pen.rs …          shared feature types + API
+  src/ios/              IosPlatform, IosWindow, dispatcher, ffi.rs, features
+  src/android/          AndroidPlatform, AndroidWindow, dispatcher, jni.rs, features
+  ios/                  Swift package "Mobl": app/scene delegate, MoblViewController, MoblView (UITextInput), features, mobl.h
+  android/              Gradle Android library module "mobl" (Kotlin): MoblActivity, MoblSurfaceView, MoblInputConnection, MoblBridge, features
+crates/client/          the app: lib target exporting the mobile entry; main.rs stays the desktop entry
+mobile/ios/             XcodeGen project.yml for the app (links libclient.a + Mobl package)
+mobile/android/         Gradle app project (includes :mobl from crates/mobl-adapter/android)
+scripts/                build-ios.sh, build-android.sh
+```
+
+## Run model
+
+- **Entry.** `crates/client/src/lib.rs` has `run() -> ApplicationHandle`, which desktop `main.rs`
+  also uses, plus `mobl_adapter::main!(run)`. The macro exports `extern "C" fn mobl_main()`, which
+  keeps the handle alive forever. Build the client with
+  `cargo rustc -p client --lib --crate-type staticlib|cdylib --target …` so desktop builds stay rlib-only.
+- **iOS.** The app's Swift `main` calls `mobl_main()`. `IosPlatform::run` stores the callback
+  and calls `UIApplicationMain` (never returns). The app delegate's
+  `didFinishLaunching` calls back into Rust, which runs the stored callback.
+- **Android.** `MoblActivity.onCreate` loads `libclient.so` and calls `mobl_main` once per
+  process. `AndroidPlatform::run` does not block (same as `gpui_web`). It runs the callback
+  once the first surface exists and keeps the `ApplicationHandle` alive for the life of the process.
+  Activity recreation (rotation, config change) must reattach to the existing gpui window, not
+  create a new app.
+- **Threads.** gpui's main thread is the UI thread on both platforms. Main dispatch uses the
+  main `ALooper` (fd wakeup) on Android and the GCD main queue on iOS. Background
+  dispatch uses a thread pool on Android and GCD global queues on iOS. Frames come from `AChoreographer`
+  (API 24+) and `CADisplayLink`.
+- **Surface lifecycle.** Android `surfaceDestroyed` drops the wgpu surface and
+  `surfaceCreated` recreates it. iOS stops the display link in background. Both report `AppLifecyclePhase` and
+  memory warnings.
+
+## v1 scope — `Platform` / `PlatformWindow`
+
+| Area | iOS | Android |
+|---|---|---|
+| Rendering, frame pacing, resize/rotation, scale factor | CAMetalLayer view | SurfaceView + ANativeWindow |
+| Touch (fingers) → `PlatformInput::Touch` | UITouch | MotionEvent `TOOL_TYPE_FINGER` |
+| Hardware keyboard + modifiers → KeyDown/KeyUp | UIPress / `pressesBegan` | KeyEvent |
+| Pointer/trackpad → mouse + scroll events | UIPointerInteraction, indirect touches | `SOURCE_MOUSE` |
+| Soft keyboard, IME composition (CJK), `TextInputConfiguration` | UITextInput on MoblView | InputConnection on MoblSurfaceView |
+| `insets` / `on_insets_changed` (safe area + keyboard, animated) | `safeAreaInsets`, keyboard notifications | WindowInsetsCompat + WindowInsetsAnimationCompat |
+| `on_app_lifecycle`, `on_memory_warning` | scene/app notifications | Activity callbacks, `onTrimMemory` |
+| `window_appearance` + change | `traitCollection` | `Configuration.uiMode` |
+| `set_back_handler` / `set_back_enabled` | — | OnBackPressedDispatcher |
+| Clipboard text + image | UIPasteboard | ClipboardManager |
+| `open_url`, `on_open_urls` (deep links) | UIApplication.open, scene URL contexts | ACTION_VIEW, intent data / `onNewIntent` |
+| Credentials | Keychain | AndroidKeyStore AES-GCM key + SharedPreferences |
+| Haptics, `thermal_state` | UIFeedbackGenerator, ProcessInfo | `performHapticFeedback`, PowerManager (API 29+, else Nominal) |
+| `prompt_for_paths` (files only) | UIDocumentPicker `asCopy` → temp path | ACTION_OPEN_DOCUMENT → copy to cache dir → path |
+| `PlatformWindow::prompt` | UIAlertController | AlertDialog |
+| `displays` / `primary_display` | UIScreen | Display metrics |
+| Fonts incl. CJK + emoji fallback | system fonts via parley | `/system/fonts` via parley |
+
+**Out of v1** (stub, no-op or `Err`): menus, dock, tabs, window move/resize/minimize,
+multi-window / Stage Manager, cursor styles, screen capture, restart/hide, notifications,
+accessibility, `reveal_path`, `open_with_system`, `prompt_for_new_path` (exports use
+`folders`), `app_path`/auxiliary executables, folder selection via `prompt_for_paths` (use `folders`).
+
+## myelin features (Rust API)
+
+Native → Rust events come through `futures::channel::mpsc::UnboundedReceiver`, read in a gpui
+foreground task. Async requests return `impl Future<Output = anyhow::Result<T>>`. Each one
+replaces the myelin Tauri plugin named next to it. Port its behaviour and platform coverage as-is. On a
+platform it doesn't cover, the function returns `Err(Unsupported)` or a stream that never yields.
+
+| Module | API | iOS | Android | Ported from |
+|---|---|---|---|---|
+| `pen` | `subscribe() -> Receiver<PenSample>`; `set_capture_region(Option<Bounds<Pixels>>)` | Pencil `UITouch` (coalesced + predicted) | `TOOL_TYPE_STYLUS` / `ERASER` (historical samples) | new |
+| `pencil` | `subscribe() -> Receiver<PencilGesture>` (double-tap / squeeze + preferred action) | UIPencilInteraction | — | `tauri-plugin-pencil` |
+| `handwriting` | `recognize(lines) -> Result<Vec<String>>` | — | ML Kit Digital Ink | `tauri-plugin-handwriting` |
+| `store` | `purchase_pro()`, `pro_entitlement()`, `storefront()` | StoreKit 2 | Play Billing | `apple-compliance`, `play-billing` |
+| `web_auth` | `authenticate(url, callback_scheme) -> Result<String>`, `cancel()` | ASWebAuthenticationSession | — | `apple-compliance` |
+| `folders` | `pick_folder`, `read_dir`, `exists`, `read_file`, `write_file`, `create_dir`, `remove_dir` | security-scoped bookmarks | SAF tree URI + persisted permission | `tauri-plugin-scoped-storage` |
+
+Plugin sources: `../myelin/src-tauri/plugins/*`. Folder ops are only the ones myelin uses
+(`../myelin/src/lib/folder-reader.ts`, `src/pages/library/export/write-vault.ts`).
+
+**The shared Rust side of every feature is already written** (`src/{pen,pencil,handwriting,store,web_auth,folders}.rs`).
+Each feature call goes through `bridge::call("<module>.<method>", args)`. The method name and the
+JSON shapes in those files **are the native contract**. Platform work per feature is the
+Kotlin/Swift handler for those method names. Pen is the exception: platform Rust code calls
+`pen::captures` / `pen::emit` directly.
+
+**Pen routing.** `PenSample { id, phase, position, pressure (0..=1), altitude (rad, π/2 =
+perpendicular), azimuth (rad, 0 = +x), eraser, predicted, timestamp }`. Pen contacts that
+start inside the capture region go **only** to the pen stream. Outside it, they go to gpui as
+ordinary touches, so the pen taps buttons and scrolls lists like a finger. The drawing canvas sets the
+region to its bounds on every paint.
+
+**Bridge** (`src/bridge.rs` has the exact contract). Hot paths (touch, keys, frames, text input)
+pass primitive JNI/C arguments. Feature calls use the message bridge. Each platform implements:
+- `crate::<platform>::invoke(id, method, args_json)`: Rust → native.
+- Exported `complete(id, ok_json, err)` → `bridge::complete`.
+- Exported `event(topic, json)` → `bridge::event`.
+
+Native → Rust exports: iOS uses `@_cdecl`/`extern "C"` declared in `mobl.h`. Android uses JNI
+`external fun` on `MoblBridge`.
+
+**Android shell duty.** Set `TMPDIR` to `cacheDir` before calling `mobl_main`. Rust's
+`std::env::temp_dir()` is used by `folders` and is unusable on Android otherwise.
+
+## Milestones
+
+Each milestone is done when its check passes on the **iOS simulator** and the
+**Android emulator**, with output or screenshots attached.
+
+| | Milestone | Done when |
+|---|---|---|
+| M0 | Skeleton | `scripts/build-*.sh` produce an installable app from `crates/client`. A gpui window clears to a solid color. `cargo check` passes for all 5 targets (2 iOS, 3 Android). Desktop `cargo run -p client` is unchanged |
+| M1 | Run loop + rendering + lifecycle | The current `client` UI renders and resizes on rotation. Background → foreground restores the surface. Lifecycle callbacks fire |
+| M2 | Input | Taps, scroll with momentum and long-press work. Hardware keyboard works. Pen stream delivers pressure and tilt (unit-check the conversion) |
+| M3 | Text input + insets | A text field accepts typing and IME composition (Japanese and Chinese keyboards). Content avoids the keyboard and safe areas while animating |
+| M4 | System services | Every in-scope row above works or has a documented device-only gap |
+| M5 | myelin features | Each feature works where testable; store and Pencil hardware are listed for manual device testing |
+| M6 | Integration | Both platforms build release artifacts. `minSdk 24` and the iOS 15 deployment target are enforced in the build. README has the run steps |
+
+**Work split.** The PM created the shared skeleton (manifests, `lib.rs`, `bridge.rs`, feature
+modules, client entry). An **iOS agent** and an **Android agent** each take their platform through
+M0–M5 in separate worktrees, one milestone per assignment.
+
+| Owner | Files |
+|---|---|
+| iOS agent | `crates/mobl-adapter/src/ios/**`, `crates/mobl-adapter/ios/**`, `mobile/ios/**`, `scripts/*ios*`, the `cfg(target_os = "ios")` section of `crates/mobl-adapter/Cargo.toml` |
+| Android agent | `crates/mobl-adapter/src/android/**`, `crates/mobl-adapter/android/**`, `mobile/android/**`, `scripts/*android*`, the `cfg(target_os = "android")` section of `crates/mobl-adapter/Cargo.toml` |
+| PM only | everything else (shared modules, workspace `Cargo.toml`, client, this doc). Ask for changes in your report |
+
+Dev app identifier: `com.github.wintersteve25.myelinrs` (bundle ID and applicationId) until release.
+
+**Environment.** iOS simulators: iOS 26.5 runtime (iPhone 17, iPad Pro 11" M5). Android
+AVDs: `mobl_api24` (Google APIs) and `mobl_api36` (Play Store), arm64. SDK:
+`/opt/homebrew/share/android-commandlinetools`, NDK `26.3.11579264`. JDK 25 only. Rust targets
+for all 5 triples are installed. `xcodegen` is installed. The user has an iPad + Apple Pencil and
+an Android stylus tablet for hardware-only checks.
+
+## Conventions for agents
+
+- Minimum code that fully works. Reuse gpui-ce's own backends (`gpui_linux`, `gpui_web`,
+  `gpui_macos`) as reference and copy their patterns. Don't invent new abstractions.
+- No speculative options or "for later" code. Out-of-scope `Platform` methods get the
+  trait default or a one-line stub.
+- Comments only for what the code can't say: platform quirks, threading or ordering constraints,
+  coordinate spaces (points vs pixels vs dp).
+- Tests: unit-test pure logic (coordinate/pressure conversion, JSON payloads, key mapping).
+  Platform behaviour is verified on the simulator or emulator, and anything that needs real hardware
+  (Pencil, stylus, store purchases) is listed for manual testing, never faked.
+- Report every check you ran with its output. Say plainly what was not verified.
+
+## Risks
+
+- **Old Android GPUs.** Vulkan on API 24 devices is often broken, so GLES fallback must be tested on an
+  API 24 image.
+- **iOS 15.** Only the iOS 26.5 simulator runtime is installed, so iOS 15 is enforced by the deployment
+  target and `#available` checks, not by running on an iOS 15 device.
+- **Store, Pencil and stylus hardware** can't be fully verified on simulators.
+- **Toolchain.** Only JDK 25 is installed, so the Android build needs Gradle ≥ 9.1 and a compatible AGP.

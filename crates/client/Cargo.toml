@@ -5,4 +5,9 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
+
+[target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
 gpui_platform.workspace = true
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+mobl-adapter.workspace = true
