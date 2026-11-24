@@ -4,7 +4,7 @@ use std::{cell::Cell, thread::LocalKey};
 
 use gpui::AppLifecyclePhase;
 use objc2::rc::Retained;
-use objc2_ui_kit::UIView;
+use objc2_ui_kit::{UIEvent, UIPress, UITouch, UIView};
 
 use super::{
     platform::{LAUNCH, LIFECYCLE, MEMORY_WARNING, ROOT_VIEW},
@@ -29,6 +29,20 @@ extern "C" fn mobl_frame() {
     if let Some(window) = window() {
         window.frame();
     }
+}
+
+/// One touch of a `MoblView.touches{Began,Moved,Ended,Cancelled}` set.
+#[unsafe(no_mangle)]
+extern "C" fn mobl_touch(touch: &UITouch, event: Option<&UIEvent>) {
+    if let Some(window) = window() {
+        window.touch(touch, event);
+    }
+}
+
+/// One press of a `MoblView.presses{Began,Ended,Cancelled}` set; whether gpui handled it.
+#[unsafe(no_mangle)]
+extern "C" fn mobl_press(press: &UIPress) -> bool {
+    window().is_some_and(|window| window.press(press))
 }
 
 /// `MoblView.layoutSubviews`.

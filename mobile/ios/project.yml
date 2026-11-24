@@ -11,7 +11,10 @@ targets:
     type: application
     platform: iOS
     sources: [App]
-    scheme: {}
+    scheme:
+      # After scripts/build-ios.sh: xcodebuild test -project mobile/ios/Myelin.xcodeproj
+      #   -scheme Myelin -destination 'platform=iOS Simulator,name=iPhone 17'
+      testTargets: [MyelinUITests]
     dependencies:
       - package: Mobl
     info:
@@ -39,4 +42,17 @@ targets:
         # From `--print native-static-libs`.
         OTHER_LDFLAGS: -lclient -framework Metal -framework QuartzCore -framework CoreText -framework UIKit -framework Foundation -framework CoreFoundation -liconv
         # Only aarch64-apple-ios-sim is built for the simulator.
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+  MyelinUITests:
+    type: bundle.ui-testing
+    platform: iOS
+    # XCTest's own minimum; the app keeps iOS 15.
+    deploymentTarget: "17.0"
+    sources: [UITests]
+    dependencies:
+      - target: Myelin
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.github.wintersteve25.myelinrs.uitests
+        GENERATE_INFOPLIST_FILE: YES
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64

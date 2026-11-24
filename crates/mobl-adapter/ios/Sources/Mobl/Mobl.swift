@@ -81,6 +81,48 @@ final class MoblViewController: UIViewController {
 final class MoblView: UIView {
     override class var layerClass: AnyClass { CAMetalLayer.self }
 
+    override init(frame: CGRect) {
+        super.init(frame: frame)
+        isMultipleTouchEnabled = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    // Hardware key presses go to the first responder.
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window != nil { becomeFirstResponder() }
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) { forward(touches, event) }
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) { forward(touches, event) }
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent?) { forward(touches, event) }
+    override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) { forward(touches, event) }
+
+    private func forward(_ touches: Set<UITouch>, _ event: UIEvent?) {
+        let event = event.map { Unmanaged.passUnretained($0).toOpaque() }
+        for touch in touches {
+            mobl_touch(Unmanaged.passUnretained(touch).toOpaque(), event)
+        }
+    }
+
+    // Presses gpui doesn't handle continue up the responder chain.
+    override func pressesBegan(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        super.pressesBegan(unhandled(presses), with: event)
+    }
+    override func pressesEnded(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        super.pressesEnded(unhandled(presses), with: event)
+    }
+    override func pressesCancelled(_ presses: Set<UIPress>, with event: UIPressesEvent?) {
+        super.pressesCancelled(unhandled(presses), with: event)
+    }
+
+    private func unhandled(_ presses: Set<UIPress>) -> Set<UIPress> {
+        presses.filter { !mobl_press(Unmanaged.passUnretained($0).toOpaque()) }
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         // Rust redraws synchronously at the new size; presenting inside this layout transaction

@@ -20,7 +20,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, UiKitWindowHandle, WindowHandle,
 };
 
-use super::platform::IosDisplay;
+use super::{convert::Contacts, platform::IosDisplay};
 
 thread_local! {
     /// The one window, reached by the shell's callbacks in `ffi.rs`.
@@ -36,11 +36,12 @@ struct Callbacks {
     request_frame: Option<Box<dyn FnMut(RequestFrameOptions)>>,
     resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
+    input: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
 }
 
 /// Fullscreen window on the scene's root `MoblView`, whose layer is a `CAMetalLayer`.
 pub(super) struct WindowState {
-    view: Retained<UIView>,
+    pub(super) view: Retained<UIView>,
     renderer: RefCell<WgpuRenderer>,
     callbacks: RefCell<Callbacks>,
     active: Cell<bool>,
@@ -48,6 +49,9 @@ pub(super) struct WindowState {
     visible: Cell<bool>,
     /// Redraw everything on the next frame (layer contents may be stale after background).
     force_render: Cell<bool>,
+    pub(super) contacts: RefCell<Contacts>,
+    pub(super) modifiers: Cell<Modifiers>,
+    pub(super) capslock: Cell<Capslock>,
 }
 
 impl WindowState {
@@ -69,16 +73,21 @@ impl WindowState {
     }
 
     // Taken out for the call: gpui re-enters the window (e.g. `draw`) from inside callbacks.
-    fn with_callback<C: ?Sized>(
+    fn with_callback<C: ?Sized, R>(
         &self,
         select: impl Fn(&mut Callbacks) -> &mut Option<Box<C>>,
-        invoke: impl FnOnce(&mut C),
-    ) {
-        let Some(mut callback) = select(&mut self.callbacks.borrow_mut()).take() else {
-            return;
-        };
-        invoke(&mut callback);
+        invoke: impl FnOnce(&mut C) -> R,
+    ) -> Option<R> {
+        let mut callback = select(&mut self.callbacks.borrow_mut()).take()?;
+        let result = invoke(&mut callback);
         select(&mut self.callbacks.borrow_mut()).get_or_insert(callback);
+        Some(result)
+    }
+
+    /// Whether gpui handled the input.
+    pub(super) fn dispatch(&self, input: PlatformInput) -> bool {
+        self.with_callback(|callbacks| &mut callbacks.input, |callback| callback(input))
+            .is_some_and(|result| !result.propagate || result.default_prevented)
     }
 
     fn request_frame(&self, options: RequestFrameOptions) {
@@ -167,6 +176,9 @@ impl IosWindow {
             active: Cell::new(false),
             visible: Cell::new(true),
             force_render: Cell::new(false),
+            contacts: RefCell::default(),
+            modifiers: Cell::default(),
+            capslock: Cell::default(),
         });
         WINDOW
             .with(|window| window.set(state.clone()))
@@ -252,11 +264,11 @@ impl PlatformWindow for IosWindow {
     }
 
     fn modifiers(&self) -> Modifiers {
-        Modifiers::default()
+        self.state.modifiers.get()
     }
 
     fn capslock(&self) -> Capslock {
-        Capslock::default()
+        self.state.capslock.get()
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
@@ -311,7 +323,9 @@ impl PlatformWindow for IosWindow {
         self.state.callbacks.borrow_mut().request_frame = Some(callback);
     }
 
-    fn on_input(&self, _callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {}
+    fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
+        self.state.callbacks.borrow_mut().input = Some(callback);
+    }
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.state.callbacks.borrow_mut().active_status_change = Some(callback);
