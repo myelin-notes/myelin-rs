@@ -22,3 +22,9 @@ objc2 = "0.6"
 [target.'cfg(target_os = "android")'.dependencies]
 jni = "0.21"
 ndk = "0.9"
+ndk-sys = "0.6"
+android_logger = "0.15"
+libc = "0.2"
+raw-window-handle = "0.6"
+uuid = "1"
+gpui_render = { workspace = true, features = ["swash"] }
