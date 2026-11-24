@@ -14,7 +14,7 @@ features (Pencil, handwriting, purchases, web auth, folder access) are built str
 | Shape | One crate `mobl-adapter` (lib `mobl_adapter`), `src/ios`, `src/android` modules | One app, one adapter |
 | Host shell | Thin Kotlin (`android/`) and Swift (`ios/`) shells forward events to Rust | Best IME, insets, back handling; myelin's native features are Kotlin/Swift anyway |
 | Rust ↔ native | Private bridge: one Kotlin `MoblBridge` (JNI) and one Swift file of `@_cdecl` functions + a C header | Nothing needs to be generic |
-| Renderer | `gpui_wgpu` on both. iOS: Metal. Android: Vulkan, fall back to GLES 3 | `gpui_apple`'s Metal renderer is `cfg(macos)` only; one renderer path |
+| Renderer | `gpui_wgpu` on both. iOS: Metal. Android: **Vulkan only**; devices without working Vulkan are unsupported and get a plain native message | `gpui_apple`'s Metal renderer is `cfg(macos)` only. gpui-ce's GL path renders black on Android (ANGLE alignment bug + blank GL draws), and we don't patch gpui-ce |
 | Text | `gpui_parley::ParleyTextSystem::new(SwashGlyphRasterizer::default())` (as `gpui_linux` does) | Portable |
 | Stylus | Pen samples go to a `mobl_adapter::pen` stream; fingers use gpui's normal touch path | gpui `TouchEvent` has only `force`; no gpui-ce changes |
 | Android ABIs | `arm64-v8a`, `armeabi-v7a`, `x86_64` | 32-bit Android 7 phones + emulator |
@@ -188,8 +188,7 @@ an Android stylus tablet for hardware-only checks.
 
 - **Saving on background.** `lifecycle` events reach the app on the next main-loop turn. iOS allows a few seconds after `didEnterBackground`, so a slow save may need `beginBackgroundTask`. Revisit when myelin's save path is ported.
 
-- **Old Android GPUs.** Vulkan on API 24 devices is often broken, so GLES fallback must be tested on an
-  API 24 image.
+- **Vulkan-only Android.** Many Android 7–9 phones lack Vulkan or ship buggy drivers, and those can't run the app. The API 24 emulator image has no Vulkan, so it only checks non-rendering paths and the unsupported-device message. Rendering on old Android needs the user's real devices.
 - **iOS 15.** Only the iOS 26.5 simulator runtime is installed, so iOS 15 is enforced by the deployment
   target and `#available` checks, not by running on an iOS 15 device.
 - **Store, Pencil and stylus hardware** can't be fully verified on simulators.
