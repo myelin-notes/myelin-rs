@@ -47,8 +47,9 @@ scripts/                build-ios.sh, build-android.sh
   keeps the handle alive forever. Build the client with
   `cargo rustc -p client --lib --crate-type staticlib|cdylib --target …` so desktop builds stay rlib-only.
 - **iOS.** The app's Swift `main` calls `mobl_main()`. `IosPlatform::run` stores the callback
-  and calls `UIApplicationMain` (never returns). The app delegate's
-  `didFinishLaunching` calls back into Rust, which runs the stored callback.
+  and calls `UIApplicationMain` (never returns). The scene delegate's `scene(_:willConnectTo:)`
+  creates the window and `MoblView`, then calls `mobl_start(view)`, which runs the stored callback.
+  The view doesn't exist yet in `didFinishLaunching`, and the iOS 27 SDK requires the scene lifecycle.
 - **Android.** `MoblActivity.onCreate` loads `libclient.so` and calls `mobl_main` once per
   process. `AndroidPlatform::run` does not block (same as `gpui_web`). It runs the callback
   once the first surface exists and keeps the `ApplicationHandle` alive for the life of the process.

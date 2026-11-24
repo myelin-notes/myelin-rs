@@ -14,14 +14,13 @@ serde_json.workspace = true
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 gpui_wgpu.workspace = true
 gpui_parley.workspace = true
-gpui_render.workspace = true
+gpui_render = { workspace = true, features = ["swash"] }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString"] }
 objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIApplication", "UIResponder", "UIView"] }
 dispatch2 = "0.3"
-gpui_render = { workspace = true, features = ["swash"] }
 raw-window-handle = "0.6"
 uuid = "1"
 
