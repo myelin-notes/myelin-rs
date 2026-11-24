@@ -18,6 +18,12 @@ targets:
       path: App/Info.plist
       properties:
         UILaunchScreen: {}
+        # All four: iPad multitasking requires them. iPhones drop upside-down by default.
+        UISupportedInterfaceOrientations:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         UIApplicationSceneManifest:
           UIApplicationSupportsMultipleScenes: false
           UISceneConfigurations:

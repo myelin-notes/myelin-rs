@@ -2,10 +2,12 @@
 
 mod dispatcher;
 mod ffi;
+mod logging;
 mod platform;
 mod window;
 
 pub(crate) fn application() -> gpui::Application {
+    logging::init();
     gpui::Application::with_platform(std::rc::Rc::new(platform::IosPlatform::new()))
 }
 
