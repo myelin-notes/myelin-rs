@@ -64,6 +64,7 @@ final class MoblViewController: UIViewController {
     // The run loop retains the link, and the link retains self, for the life of the app.
     lazy var displayLink = CADisplayLink(target: self, selector: #selector(frame))
     private let textView = MoblTextView()
+    private let pencil = PencilGestures()
     // Re-runs each keyboard animation (same duration and curve) so display-link ticks can read
     // the keyboard's in-flight overlap from its presentation layer.
     private let keyboardProbe = UIView()
@@ -89,11 +90,13 @@ final class MoblViewController: UIViewController {
         view.layer.contentsGravity = .bottomLeft
         view.clipsToBounds = true
         view.backgroundColor = .systemBackground
+        view.addInteraction(pencil.interaction)
     }
 
     override func viewDidLoad() {
         super.viewDidLoad()
         displayLink.add(to: .main, forMode: .common)
+        Folders.logSaved()
     }
 
     // Deprecated in iOS 17 for registerForTraitChanges, which the iOS 15 target lacks.

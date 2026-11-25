@@ -120,6 +120,12 @@ extern "C" fn mobl_complete(id: u64, ok_json: *const c_char, err: *const c_char)
     );
 }
 
+/// An unsolicited native event (bridge.rs `event`).
+#[unsafe(no_mangle)]
+extern "C" fn mobl_event(topic: *const c_char, json: *const c_char) {
+    crate::bridge::event(str_arg(topic), str_arg(json));
+}
+
 // Taken out for the call, so a callback registered meanwhile wins over the old one.
 fn call<C: ?Sized>(slot: &'static LocalKey<Cell<Option<Box<C>>>>, invoke: impl FnOnce(&mut C)) {
     if let Some(mut callback) = slot.take() {

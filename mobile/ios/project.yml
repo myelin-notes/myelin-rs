@@ -10,11 +10,16 @@ targets:
   Myelin:
     type: application
     platform: iOS
-    sources: [App]
+    sources:
+      - App
+      - path: Myelin.storekit
+        buildPhase: none
     scheme:
       # After scripts/build-ios.sh: xcodebuild test -project mobile/ios/Myelin.xcodeproj
       #   -scheme Myelin -destination 'platform=iOS Simulator,name=iPhone 17'
       testTargets: [MyelinUITests]
+      # Simulator purchases of com.github.wintersteve25.myelin.pro.
+      storeKitConfiguration: Myelin.storekit
     dependencies:
       - package: Mobl
     info:

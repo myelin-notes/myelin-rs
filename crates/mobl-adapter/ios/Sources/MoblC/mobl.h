@@ -89,3 +89,5 @@ void mobl_appearance_changed(void);
 void mobl_thermal_changed(void);
 // Answers `mobl_invoke` (bridge.rs): `ok_json` or `err`, one of them NULL.
 void mobl_complete(uint64_t id, const char *ok_json, const char *err);
+// An unsolicited event for the bridge (bridge.rs `event`): `topic` "pencil", `json` as pencil.rs parses it.
+void mobl_event(const char *topic, const char *json);
