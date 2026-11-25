@@ -3,20 +3,50 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    thread::LocalKey,
 };
 
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::{
-    Action, AnyWindowHandle, BackgroundExecutor, Bounds, ClipboardItem, CursorStyle, DisplayId,
-    DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem, PathPromptOptions, Pixels,
-    Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem,
-    PlatformWindow, Point, Task, ThermalState, WindowAppearance, WindowParams,
+    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, Bounds, ClipboardItem,
+    CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem,
+    PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point, Task, ThermalState,
+    WindowAppearance, WindowParams,
 };
 use gpui_parley::ParleyTextSystem;
 use gpui_render::SwashGlyphRasterizer;
 
 use super::{dispatcher::AndroidDispatcher, window};
+
+thread_local! {
+    static LIFECYCLE: Cell<Option<Box<dyn FnMut(AppLifecyclePhase)>>> = const { Cell::new(None) };
+    static MEMORY_WARNING: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+}
+
+/// An Activity lifecycle callback (see `MoblActivity`).
+pub(super) fn lifecycle(phase: AppLifecyclePhase) {
+    log::info!("lifecycle {phase:?}");
+    window::lifecycle(phase);
+    call(&LIFECYCLE, |callback| callback(phase));
+    crate::lifecycle::PHASES.emit(phase);
+}
+
+/// `onTrimMemory` at a warning level, or `onLowMemory`.
+pub(super) fn memory_warning() {
+    log::warn!("memory warning");
+    call(&MEMORY_WARNING, |callback| callback());
+    crate::lifecycle::MEMORY_WARNINGS.emit(());
+}
+
+// Taken out for the call, so a callback registered meanwhile wins over the old one.
+fn call<C: ?Sized>(slot: &'static LocalKey<Cell<Option<Box<C>>>>, invoke: impl FnOnce(&mut C)) {
+    if let Some(mut callback) = slot.take() {
+        invoke(&mut callback);
+        slot.set(slot.take().or(Some(callback)));
+    }
+}
 
 pub(crate) struct AndroidPlatform {
     background_executor: BackgroundExecutor,
@@ -42,7 +72,8 @@ impl AndroidPlatform {
 
 fn unsupported<T>(what: &str) -> oneshot::Receiver<Result<T>> {
     let (tx, rx) = oneshot::channel();
-    tx.send(Err(anyhow!("{what} is not supported on Android"))).ok();
+    tx.send(Err(anyhow!("{what} is not supported on Android")))
+        .ok();
     rx
 }
 
@@ -140,6 +171,14 @@ impl Platform for AndroidPlatform {
 
     fn on_system_wake(&self, _callback: Box<dyn FnMut()>) {}
 
+    fn on_app_lifecycle(&self, callback: Box<dyn FnMut(AppLifecyclePhase)>) {
+        LIFECYCLE.set(Some(callback));
+    }
+
+    fn on_memory_warning(&self, callback: Box<dyn FnMut()>) {
+        MEMORY_WARNING.set(Some(callback));
+    }
+
     fn set_menus(&self, _menus: Vec<Menu>, _keymap: &Keymap) {}
 
     fn set_dock_menu(&self, _menu: Vec<MenuItem>, _keymap: &Keymap) {}
@@ -161,7 +200,9 @@ impl Platform for AndroidPlatform {
     }
 
     fn path_for_auxiliary_executable(&self, _name: &str) -> Result<PathBuf> {
-        Err(anyhow!("auxiliary executables are not supported on Android"))
+        Err(anyhow!(
+            "auxiliary executables are not supported on Android"
+        ))
     }
 
     fn set_cursor_style(&self, _style: CursorStyle) {}

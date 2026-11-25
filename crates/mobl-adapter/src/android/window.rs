@@ -9,9 +9,9 @@ use std::{
 use anyhow::Context as _;
 use futures::channel::oneshot;
 use gpui::{
-    Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers, Pixels,
-    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
+    AppLifecyclePhase, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
+    Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
+    Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, px, size,
 };
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
@@ -31,6 +31,8 @@ struct State {
     launch: Option<Box<dyn FnOnce()>>,
     /// A surface that no window has taken yet.
     surface: Option<Surface>,
+    /// The Vulkan renderer made for `surface` before launch, for `open_window` to take.
+    renderer: Option<(GpuContext, WgpuRenderer)>,
     /// Surface size in physical pixels.
     size: Size<DevicePixels>,
     /// Display density: physical pixels per dp. gpui `Pixels` are dp.
@@ -50,23 +52,36 @@ pub(crate) fn surface_created(surface: NativeWindow) {
     }
 }
 
-pub(crate) fn surface_changed(width: i32, height: i32, density: f32) {
+/// Returns whether the app has a window; false when it couldn't start (no working Vulkan).
+pub(crate) fn surface_changed(width: i32, height: i32, density: f32) -> bool {
+    log::info!("resize {width}x{height} px, density {density}");
     let launch = STATE.with_borrow_mut(|state| {
         state.size = size(DevicePixels(width), DevicePixels(height));
         state.scale_factor = density;
         state.launch.take()
     });
     if let Some(launch) = launch {
-        launch();
+        // The app opens its window during launch, so only launch once there is a renderer.
+        match prepare_renderer() {
+            Ok(()) => launch(),
+            Err(error) => log::error!("not starting the app: {error:#}"),
+        }
     } else if let Some(window) = current_window() {
         window.resized();
     }
+    current_window().is_some()
 }
 
 pub(crate) fn surface_destroyed() {
     match current_window() {
         Some(window) => window.detach(),
         None => STATE.with_borrow_mut(|state| state.surface = None),
+    }
+}
+
+pub(crate) fn lifecycle(phase: AppLifecyclePhase) {
+    if let Some(window) = current_window() {
+        window.lifecycle(phase);
     }
 }
 
@@ -100,6 +115,35 @@ impl rwh::HasDisplayHandle for Surface {
     }
 }
 
+fn prepare_renderer() -> anyhow::Result<()> {
+    let (surface, size) = STATE.with_borrow(|state| (state.surface.clone(), state.size));
+    let surface = surface.context("no Android surface")?;
+    let gpu_context = GpuContext::default();
+    let renderer = WgpuRenderer::new(
+        gpu_context.clone(),
+        &surface,
+        surface_config(size),
+        None,
+        None,
+    )?;
+    let info = gpu_context
+        .borrow()
+        .as_ref()
+        .context("no GPU context")?
+        .adapter
+        .get_info();
+    // gpui_wgpu falls back to GL on its own, but its GL renderer draws nothing on Android.
+    anyhow::ensure!(
+        info.backend == gpui_wgpu::wgpu::Backend::Vulkan,
+        "Vulkan is required, but the GPU adapter is {} ({:?})",
+        info.name,
+        info.backend
+    );
+    log::info!("wgpu adapter: {info:?}");
+    STATE.with_borrow_mut(|state| state.renderer = Some((gpu_context, renderer)));
+    Ok(())
+}
+
 fn surface_config(size: Size<DevicePixels>) -> WgpuSurfaceConfig {
     WgpuSurfaceConfig {
         size,
@@ -115,15 +159,27 @@ struct WindowInner {
     /// wgpu surface still points at it until `attach` replaces it.
     surface: RefCell<Surface>,
     attached: Cell<bool>,
+    /// Between `onStart` and `onStop`; no frames are requested outside it.
+    visible: Cell<bool>,
+    /// Between `onResume` and `onPause`.
+    active: Cell<bool>,
     frame_pending: Cell<bool>,
     request_frame: RefCell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
     resize: RefCell<Option<Box<dyn FnMut(Size<Pixels>, f32)>>>,
+    active_status_change: RefCell<Option<Box<dyn FnMut(bool)>>>,
 }
 
 impl WindowInner {
     fn attach(&self, surface: Surface) {
-        let size = size(DevicePixels(surface.0.width()), DevicePixels(surface.0.height()));
-        let instance = self.gpu_context.borrow().as_ref().map(|c| c.instance.clone());
+        let size = size(
+            DevicePixels(surface.0.width()),
+            DevicePixels(surface.0.height()),
+        );
+        let instance = self
+            .gpu_context
+            .borrow()
+            .as_ref()
+            .map(|c| c.instance.clone());
         let result = instance.context("no GPU context").and_then(|instance| {
             self.renderer
                 .borrow_mut()
@@ -160,8 +216,26 @@ impl WindowInner {
         });
     }
 
+    fn lifecycle(&self, phase: AppLifecyclePhase) {
+        match phase {
+            AppLifecyclePhase::Active | AppLifecyclePhase::Inactive => {
+                let active = phase == AppLifecyclePhase::Active;
+                self.active.set(active);
+                if let Some(mut callback) = self.active_status_change.take() {
+                    callback(active);
+                    self.active_status_change.replace(Some(callback));
+                }
+            }
+            AppLifecyclePhase::Background => self.visible.set(false),
+            AppLifecyclePhase::Foreground => {
+                self.visible.set(true);
+                self.post_frame();
+            }
+        }
+    }
+
     fn frame(&self, options: RequestFrameOptions) {
-        if !self.attached.get() {
+        if !self.attached.get() || !self.visible.get() {
             return;
         }
         if let Some(mut request_frame) = self.request_frame.take() {
@@ -171,7 +245,7 @@ impl WindowInner {
     }
 
     fn post_frame(&self) {
-        if !self.frame_pending.replace(true) {
+        if self.visible.get() && !self.frame_pending.replace(true) {
             // SAFETY: called on the UI thread, which has a looper and therefore a choreographer.
             unsafe {
                 ndk_sys::AChoreographer_postFrameCallback(
@@ -204,24 +278,24 @@ pub(crate) struct AndroidWindow {
 }
 
 impl AndroidWindow {
-    /// Opens the one fullscreen window on the current surface, trying Vulkan, then GLES.
+    /// Opens the one fullscreen window on the surface and renderer made before launch.
     pub(crate) fn new() -> anyhow::Result<Self> {
-        let (surface, size) = STATE.with_borrow_mut(|state| (state.surface.take(), state.size));
-        let surface = surface.context("no Android surface to open a window on")?;
-        let gpu_context = GpuContext::default();
-        let renderer =
-            WgpuRenderer::new(gpu_context.clone(), &surface, surface_config(size), None, None)?;
-        if let Some(context) = gpu_context.borrow().as_ref() {
-            log::info!("wgpu adapter: {:?}", context.adapter.get_info());
-        }
+        let (surface, renderer) =
+            STATE.with_borrow_mut(|state| (state.surface.take(), state.renderer.take()));
+        let (surface, (gpu_context, renderer)) = surface
+            .zip(renderer)
+            .context("no Android surface and renderer to open a window on")?;
         let inner = Rc::new(WindowInner {
             gpu_context,
             renderer: RefCell::new(renderer),
             surface: RefCell::new(surface),
             attached: Cell::new(true),
+            visible: Cell::new(true),
+            active: Cell::new(true),
             frame_pending: Cell::new(false),
             request_frame: RefCell::default(),
             resize: RefCell::default(),
+            active_status_change: RefCell::default(),
         });
         STATE.with_borrow_mut(|state| state.window = Rc::downgrade(&inner));
         Ok(Self {
@@ -313,7 +387,7 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn is_active(&self) -> bool {
-        true
+        self.inner.active.get()
     }
 
     fn is_hovered(&self) -> bool {
@@ -358,7 +432,9 @@ impl PlatformWindow for AndroidWindow {
 
     fn on_input(&self, _callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {}
 
-    fn on_active_status_change(&self, _callback: Box<dyn FnMut(bool)>) {}
+    fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
+        self.inner.active_status_change.replace(Some(callback));
+    }
 
     fn on_hover_status_change(&self, _callback: Box<dyn FnMut(bool)>) {}
 
@@ -370,10 +446,7 @@ impl PlatformWindow for AndroidWindow {
 
     fn on_should_close(&self, _callback: Box<dyn FnMut() -> bool>) {}
 
-    fn on_hit_test_window_control(
-        &self,
-        _callback: Box<dyn FnMut() -> Option<WindowControlArea>>,
-    ) {
+    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
     }
 
     fn on_close(&self, _callback: Box<dyn FnOnce()>) {}

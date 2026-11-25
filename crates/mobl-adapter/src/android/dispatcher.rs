@@ -125,7 +125,10 @@ impl PlatformDispatcher for AndroidDispatcher {
     }
 
     fn dispatch_after(&self, duration: Duration, runnable: RunnableVariant) {
-        if let Err(error) = self.timer_sender.send((Instant::now() + duration, runnable)) {
+        if let Err(error) = self
+            .timer_sender
+            .send((Instant::now() + duration, runnable))
+        {
             std::mem::forget(error);
         }
     }
