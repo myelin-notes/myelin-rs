@@ -4,6 +4,7 @@ import android.content.pm.PackageManager
 import android.os.Bundle
 import android.system.Os
 import android.view.Gravity
+import android.view.KeyEvent
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 
@@ -26,6 +27,19 @@ open class MoblActivity : ComponentActivity() {
             MoblBridge.start()
         }
         setContentView(MoblSurfaceView(this))
+    }
+
+    // Back is the system's (back handling is M3); keys gpui doesn't use go on to the system too.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (started && event.keyCode != KeyEvent.KEYCODE_BACK && event.action != KeyEvent.ACTION_MULTIPLE &&
+            MoblBridge.key(
+                event.action == KeyEvent.ACTION_DOWN, event.keyCode, event.metaState,
+                event.getUnicodeChar(), event.getUnicodeChar(0), event.repeatCount,
+            )
+        ) {
+            return true
+        }
+        return super.dispatchKeyEvent(event)
     }
 
     override fun onStart() {

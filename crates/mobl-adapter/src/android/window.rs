@@ -10,15 +10,15 @@ use anyhow::Context as _;
 use futures::channel::oneshot;
 use gpui::{
     AppLifecyclePhase, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
-    Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow,
-    Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, px, size,
+    MouseButton, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, px, size,
 };
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use ndk::native_window::NativeWindow;
 use raw_window_handle as rwh;
 
-use super::platform::AndroidDisplay;
+use super::{convert::Contacts, platform::AndroidDisplay};
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
@@ -95,7 +95,11 @@ pub(crate) fn logical_size() -> Size<Pixels> {
     })
 }
 
-fn current_window() -> Option<Rc<WindowInner>> {
+pub(super) fn scale_factor() -> f32 {
+    STATE.with_borrow(|state| state.scale_factor)
+}
+
+pub(super) fn current_window() -> Option<Rc<WindowInner>> {
     STATE.with_borrow(|state| state.window.upgrade())
 }
 
@@ -152,7 +156,7 @@ fn surface_config(size: Size<DevicePixels>) -> WgpuSurfaceConfig {
     }
 }
 
-struct WindowInner {
+pub(super) struct WindowInner {
     gpu_context: GpuContext,
     renderer: RefCell<WgpuRenderer>,
     /// The surface the renderer presents to. Kept alive while detached, because the detached
@@ -167,9 +171,27 @@ struct WindowInner {
     request_frame: RefCell<Option<Box<dyn FnMut(RequestFrameOptions)>>>,
     resize: RefCell<Option<Box<dyn FnMut(Size<Pixels>, f32)>>>,
     active_status_change: RefCell<Option<Box<dyn FnMut(bool)>>>,
+    input: RefCell<Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>>,
+    pub(super) contacts: RefCell<Contacts>,
+    pub(super) modifiers: Cell<Modifiers>,
+    pub(super) capslock: Cell<Capslock>,
+    /// The button held since the last mouse down.
+    pub(super) mouse_button: Cell<Option<MouseButton>>,
+    pub(super) mouse_position: Cell<Point<Pixels>>,
 }
 
 impl WindowInner {
+    /// Whether gpui handled the input.
+    pub(super) fn dispatch(&self, input: PlatformInput) -> bool {
+        // Taken out while it runs, because gpui re-enters this window.
+        let Some(mut callback) = self.input.take() else {
+            return false;
+        };
+        let result = callback(input);
+        self.input.replace(Some(callback));
+        !result.propagate || result.default_prevented
+    }
+
     fn attach(&self, surface: Surface) {
         let size = size(
             DevicePixels(surface.0.width()),
@@ -296,6 +318,12 @@ impl AndroidWindow {
             request_frame: RefCell::default(),
             resize: RefCell::default(),
             active_status_change: RefCell::default(),
+            input: RefCell::default(),
+            contacts: RefCell::default(),
+            modifiers: Cell::default(),
+            capslock: Cell::default(),
+            mouse_button: Cell::default(),
+            mouse_position: Cell::default(),
         });
         STATE.with_borrow_mut(|state| state.window = Rc::downgrade(&inner));
         Ok(Self {
@@ -353,15 +381,15 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn mouse_position(&self) -> Point<Pixels> {
-        Point::default()
+        self.inner.mouse_position.get()
     }
 
     fn modifiers(&self) -> Modifiers {
-        Modifiers::default()
+        self.inner.modifiers.get()
     }
 
     fn capslock(&self) -> Capslock {
-        Capslock::default()
+        self.inner.capslock.get()
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
@@ -430,7 +458,9 @@ impl PlatformWindow for AndroidWindow {
         self.inner.request_frame.replace(Some(callback));
     }
 
-    fn on_input(&self, _callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {}
+    fn on_input(&self, callback: Box<dyn FnMut(PlatformInput) -> DispatchEventResult>) {
+        self.inner.input.replace(Some(callback));
+    }
 
     fn on_active_status_change(&self, callback: Box<dyn FnMut(bool)>) {
         self.inner.active_status_change.replace(Some(callback));

@@ -10,7 +10,8 @@ pub mod store;
 mod subscriber;
 pub mod web_auth;
 
-#[cfg(target_os = "android")]
+// `test`: android/convert.rs is pure and its tests run on the host.
+#[cfg(any(test, target_os = "android"))]
 mod android;
 // `test`: ios/convert.rs is pure and its tests run on the host.
 #[cfg(any(test, target_os = "ios"))]
