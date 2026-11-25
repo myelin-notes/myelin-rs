@@ -4,11 +4,10 @@ use std::ops::Range;
 
 use myelin_core::stroke::{P3, pack, rdp, unpack};
 
-pub const LEVELS: usize = 3;
+pub const LEVELS: usize = 4;
 /// Cascaded RDP tolerances in world units for LOD levels 1.. (level 0 is the saved data).
-const TOL: [f32; LEVELS - 1] = [0.5, 10.0];
-/// Zoom at or below which each LOD level is used. LOD2 switches early (0.2), so its error can exceed half a pixel.
-const SWITCH_ZOOM: [f32; LEVELS] = [f32::INFINITY, 1.0, 0.2];
+const TOL: [f32; LEVELS - 1] = [0.5, 10.0, 20.0];
+const SWITCH_ZOOM: [f32; LEVELS] = [f32::INFINITY, 1.0, 0.2, 0.1];
 const MAX_CHUNK_POINTS: u32 = 4096;
 const MAX_CHUNK_EXTENT: f32 = 2048.0;
 
