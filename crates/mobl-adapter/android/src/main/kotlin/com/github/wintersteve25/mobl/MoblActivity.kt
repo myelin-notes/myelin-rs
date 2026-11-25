@@ -1,5 +1,6 @@
 package com.github.wintersteve25.mobl
 
+import android.annotation.SuppressLint
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
@@ -86,6 +87,8 @@ open class MoblActivity : ComponentActivity() {
 
     // Runs after the IME, so a key the IME consumed (composition) never reaches gpui as well.
     // Back goes to the OnBackPressedDispatcher; keys gpui doesn't use go on to the system.
+    // RestrictedApi: lint false positive, this overrides the public Activity.dispatchKeyEvent.
+    @SuppressLint("RestrictedApi")
     override fun dispatchKeyEvent(event: KeyEvent): Boolean =
         (started && MoblBridge.sendKey(event)) || super.dispatchKeyEvent(event)
 
