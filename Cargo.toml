@@ -1,18 +1,20 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
+# vendored gpui-ce is its own workspace
+exclude = ["crates/gpui-ce"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 
 [workspace.dependencies]
-gpui = { package = "gpui-ce", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
-gpui_platform = { package = "gpui_ce_platform", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
-gpui_wgpu = { package = "gpui_ce_wgpu", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
-gpui_parley = { package = "gpui_ce_parley", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
-gpui_render = { package = "gpui_ce_render", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
-gpui_elements = { package = "gpui_ce_elements", git = "https://github.com/gpui-ce/gpui-ce", rev = "1fe3d947698287f3ba50ef074a3eadd1ad46b84c" }
+gpui = { package = "gpui-ce", path = "crates/gpui-ce/crates/gpui" }
+gpui_platform = { package = "gpui_ce_platform", path = "crates/gpui-ce/crates/gpui_platform" }
+gpui_wgpu = { package = "gpui_ce_wgpu", path = "crates/gpui-ce/crates/gpui_wgpu" }
+gpui_parley = { package = "gpui_ce_parley", path = "crates/gpui-ce/crates/gpui_ce_parley" }
+gpui_render = { package = "gpui_ce_render", path = "crates/gpui-ce/crates/gpui_render" }
+gpui_elements = { package = "gpui_ce_elements", path = "crates/gpui-ce/crates/gpui_elements" }
 mobl-adapter = { path = "crates/mobl-adapter" }
 anyhow = "1"
 futures = "0.3"
