@@ -26,6 +26,12 @@ open class MoblActivity : ComponentActivity() {
         MoblServices.picked(this, it)
     }
 
+    private val pickTree = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) {
+        MoblFeatures.folderPicked(this, it)
+    }
+
+    fun pickFolder() = pickTree.launch(null)
+
     fun pickFiles(multiple: Boolean) {
         if (multiple) pickMany.launch(arrayOf("*/*")) else pickOne.launch(arrayOf("*/*"))
     }
@@ -44,6 +50,7 @@ open class MoblActivity : ComponentActivity() {
             MoblBridge.start()
         }
         MoblBridge.activity = this
+        MoblFeatures.logPersisted(this)
         MoblServices.listenForThermal(this)
         // A recreated Activity gets the same Intent again; only a fresh launch carries a new link.
         if (savedInstanceState == null) openLink(intent)

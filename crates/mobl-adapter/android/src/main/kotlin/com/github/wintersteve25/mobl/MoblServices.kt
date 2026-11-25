@@ -79,7 +79,8 @@ object MoblServices {
 
     fun invoke(id: Long, method: String, args: String) {
         try {
-            val json = JSONObject(args)
+            // Calls without arguments send `null`.
+            val json = if (args == "null") JSONObject() else JSONObject(args)
             when (method) {
                 "alert.show" -> alert(id, json)
                 "files.pick" -> pick(id, json.getBoolean("multiple"))
@@ -92,7 +93,7 @@ object MoblServices {
                     prefs().edit().remove(json.getString("url")).apply()
                     MoblBridge.complete(id, "null", null)
                 }
-                else -> MoblBridge.complete(id, null, "unsupported")
+                else -> MoblFeatures.invoke(id, method, json)
             }
         } catch (e: Exception) {
             MoblBridge.complete(id, null, e.toString())
