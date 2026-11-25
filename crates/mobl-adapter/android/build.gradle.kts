@@ -18,4 +18,7 @@ android {
 
 dependencies {
     implementation("androidx.activity:activity:1.13.0")
+    implementation("androidx.documentfile:documentfile:1.0.1")
+    implementation("com.google.mlkit:digital-ink-recognition:19.0.0")
+    implementation("com.android.billingclient:billing:9.1.0")
 }
