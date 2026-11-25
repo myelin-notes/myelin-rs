@@ -188,6 +188,9 @@ an Android stylus tablet for hardware-only checks.
 
 ## Risks
 
+- **Emoji on Android don't render.** Recent Android ships `NotoColorEmoji` as COLRv1, and gpui-ce's swash rasterizer supports only COLRv0, CBDT and sbix. Fix options: the app bundles a CBDT emoji font via `add_fonts`, or gpui-ce gains COLRv1 support. Undecided.
+- **Android clipboard is text only.** Images are dropped.
+
 - **Keystroke display.** gpui-ce's `Keystroke` display/`unparse` have no iOS/Android branch: they uppercase the key and drop cmd. Wherever myelin shows shortcuts on mobile, it formats them itself (see `key_label` in `crates/client/src/lab.rs`).
 
 - **Saving on background.** `lifecycle` events reach the app on the next main-loop turn. iOS allows a few seconds after `didEnterBackground`, so a slow save may need `beginBackgroundTask`. Revisit when myelin's save path is ported.

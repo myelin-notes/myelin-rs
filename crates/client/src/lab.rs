@@ -1,7 +1,7 @@
 //! Input lab: shows what each input path delivers, for checking mobl-adapter on simulators,
 //! emulators and stylus hardware. Off mobile, the pen and lifecycle streams never yield.
 
-use crate::OPENED_URL;
+use crate::{LINK_OPENED, OPENED_URL};
 use futures::StreamExt;
 use gpui::{
     Bounds, ClipboardItem, Context, Corners, DispatchPhase, FocusHandle, HapticFeedbackStyle,
@@ -50,6 +50,17 @@ impl InputLab {
                     cx.notify();
                 });
                 if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let (tx, mut links) = futures::channel::mpsc::unbounded();
+        *LINK_OPENED.lock().unwrap() = Some(tx);
+        cx.spawn(async move |this, cx| {
+            while links.next().await.is_some() {
+                if this.update(cx, |_, cx| cx.notify()).is_err() {
                     break;
                 }
             }
