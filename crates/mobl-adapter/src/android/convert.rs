@@ -267,6 +267,12 @@ mod tests {
     }
 
     #[test]
+    fn haptic_names() {
+        assert_eq!(haptic(HapticFeedbackStyle::Generic), "generic");
+        assert_eq!(haptic(HapticFeedbackStyle::LevelChange), "levelChange");
+    }
+
+    #[test]
     fn text_input_configuration() {
         let off = TextInputConfiguration::default();
         assert_eq!(input_type(&off), 0x1 | 0x8_0000);

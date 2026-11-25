@@ -1,7 +1,15 @@
 #!/usr/bin/env bash
-# Builds libclient.so for every Android ABI, then the debug APK:
-# mobile/android/build/outputs/apk/debug/myelin-rs-debug.apk
+# Usage: scripts/build-android.sh [debug|release]   (default debug)
+# Builds libclient.so for every Android ABI, then the APK (and, for release, the AAB):
+#   mobile/android/build/outputs/apk/debug/myelin-rs-debug.apk
+#   mobile/android/build/outputs/apk/release/myelin-rs-release.apk
+#   mobile/android/build/outputs/bundle/release/myelin-rs-release.aab
+# Release signing: keystore.properties or MOBL_KEYSTORE* env (see mobile/android/build.gradle.kts);
+# with neither, the release is signed with the DEBUG keystore and must NOT be uploaded to a store.
 set -euo pipefail
+
+PROFILE="${1:-debug}"
+case "$PROFILE" in debug | release) ;; *) echo "usage: $0 [debug|release]" >&2; exit 2 ;; esac
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 export ANDROID_HOME="${ANDROID_HOME:-/opt/homebrew/share/android-commandlinetools}"
@@ -21,10 +29,17 @@ build() {
   export "CARGO_TARGET_${upper_target}_LINKER=$clang"
   # With debug assertions wgpu labels Vulkan objects, which crashes the emulator's Vulkan driver
   # (vulkan.ranchu.so in vkSetDebugUtilsObjectNameEXT); gpui gives no way to turn the labels off.
-  cargo rustc --manifest-path "$ROOT/Cargo.toml" -p client --lib --crate-type cdylib --target "$target" \
-    --config 'profile.dev.package.wgpu-types.debug-assertions=false'
+  if [ "$PROFILE" = release ]; then
+    # Size flags live here, not in the workspace Cargo.toml.
+    cargo rustc --manifest-path "$ROOT/Cargo.toml" -p client --lib --crate-type cdylib --target "$target" \
+      --release --config 'profile.release.lto="thin"' --config 'profile.release.strip="symbols"' \
+      --config 'profile.release.opt-level=2'
+  else
+    cargo rustc --manifest-path "$ROOT/Cargo.toml" -p client --lib --crate-type cdylib --target "$target" \
+      --config 'profile.dev.package.wgpu-types.debug-assertions=false'
+  fi
   mkdir -p "$JNI_LIBS/$abi"
-  cp "${CARGO_TARGET_DIR:-$ROOT/target}/$target/debug/libclient.so" "$JNI_LIBS/$abi/"
+  cp "${CARGO_TARGET_DIR:-$ROOT/target}/$target/$PROFILE/libclient.so" "$JNI_LIBS/$abi/"
 }
 
 build aarch64-linux-android arm64-v8a aarch64-linux-android
@@ -32,4 +47,8 @@ build armv7-linux-androideabi armeabi-v7a armv7a-linux-androideabi
 build x86_64-linux-android x86_64 x86_64-linux-android
 
 cd "$ROOT/mobile/android"
-./gradlew assembleDebug
+if [ "$PROFILE" = release ]; then
+  ./gradlew assembleRelease bundleRelease
+else
+  ./gradlew assembleDebug
+fi
