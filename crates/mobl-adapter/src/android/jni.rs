@@ -3,12 +3,16 @@
 use ::jni::{
     JNIEnv,
     objects::{JClass, JObject},
-    sys::{jboolean, jfloat, jint},
+    sys::{jboolean, jfloat, jint, jlong},
 };
 use gpui::AppLifecyclePhase;
 use ndk::native_window::NativeWindow;
 
-use super::{platform, window};
+use super::{
+    input::Pointer,
+    platform,
+    window::{self, current_window},
+};
 
 unsafe extern "C" {
     /// Exported by the app through `mobl_adapter::main!`.
@@ -86,4 +90,68 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_memoryWarning(
     _class: JClass,
 ) {
     platform::memory_warning();
+}
+
+/// One sample of one pointer. `x`, `y` are view pixels; `time_ms` is `MotionEvent` event time.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_pointer(
+    _env: JNIEnv,
+    _class: JClass,
+    phase: jint,
+    id: jint,
+    x: jfloat,
+    y: jfloat,
+    pressure: jfloat,
+    tool: jint,
+    tilt: jfloat,
+    orientation: jfloat,
+    time_ms: jlong,
+) {
+    if let Some(window) = current_window() {
+        window.pointer(Pointer {
+            phase,
+            id,
+            x,
+            y,
+            pressure,
+            tool,
+            tilt,
+            orientation,
+            time_ms,
+        });
+    }
+}
+
+/// `kind` is one of `MoblBridge.MOUSE_*`. Returns whether gpui handled it.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_mouse(
+    _env: JNIEnv,
+    _class: JClass,
+    kind: jint,
+    x: jfloat,
+    y: jfloat,
+    buttons: jint,
+    dx: jfloat,
+    dy: jfloat,
+) -> jboolean {
+    current_window()
+        .is_some_and(|window| window.mouse(kind, x, y, buttons, dx, dy))
+        .into()
+}
+
+/// A hardware `KeyEvent`. Returns whether gpui handled it; if not, the system gets it.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_key(
+    _env: JNIEnv,
+    _class: JClass,
+    down: jboolean,
+    code: jint,
+    meta: jint,
+    chars: jint,
+    base: jint,
+    repeat: jint,
+) -> jboolean {
+    current_window()
+        .is_some_and(|window| window.key(down != 0, code, meta, chars as u32, base as u32, repeat))
+        .into()
 }
