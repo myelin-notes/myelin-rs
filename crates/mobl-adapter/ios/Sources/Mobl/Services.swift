@@ -11,11 +11,11 @@ var moblController: MoblViewController!
 private func cString(_ string: String?) -> UnsafeMutablePointer<CChar>? { string.flatMap { strdup($0) } }
 
 @_cdecl("mobl_clipboard_text")
-func moblClipboardText() -> UnsafeMutablePointer<CChar>? { cString(UIPasteboard.general.string) }
+public func moblClipboardText() -> UnsafeMutablePointer<CChar>? { cString(UIPasteboard.general.string) }
 
 /// PNG bytes, malloc'd for Rust to free.
 @_cdecl("mobl_clipboard_image")
-func moblClipboardImage(_ length: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<UInt8>? {
+public func moblClipboardImage(_ length: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<UInt8>? {
     guard let data = UIPasteboard.general.image?.pngData() else { return nil }
     let bytes = malloc(data.count)!.assumingMemoryBound(to: UInt8.self)
     data.copyBytes(to: bytes, count: data.count)
@@ -24,32 +24,32 @@ func moblClipboardImage(_ length: UnsafeMutablePointer<Int>) -> UnsafeMutablePoi
 }
 
 @_cdecl("mobl_clipboard_set_text")
-func moblClipboardSetText(_ text: UnsafePointer<CChar>) { UIPasteboard.general.string = String(cString: text) }
+public func moblClipboardSetText(_ text: UnsafePointer<CChar>) { UIPasteboard.general.string = String(cString: text) }
 
 @_cdecl("mobl_clipboard_set_image")
-func moblClipboardSetImage(_ bytes: UnsafePointer<UInt8>, _ length: Int) {
+public func moblClipboardSetImage(_ bytes: UnsafePointer<UInt8>, _ length: Int) {
     UIPasteboard.general.image = UIImage(data: Data(bytes: bytes, count: length))
 }
 
 @_cdecl("mobl_open_external_url")
-func moblOpenExternalURL(_ url: UnsafePointer<CChar>) {
+public func moblOpenExternalURL(_ url: UnsafePointer<CChar>) {
     if let url = URL(string: String(cString: url)) { UIApplication.shared.open(url) }
 }
 
 /// 0 light, 1 dark.
 @_cdecl("mobl_appearance")
-func moblAppearance() -> Int32 { moblController.traitCollection.userInterfaceStyle == .dark ? 1 : 0 }
+public func moblAppearance() -> Int32 { moblController.traitCollection.userInterfaceStyle == .dark ? 1 : 0 }
 
 /// ProcessInfo.ThermalState raw value: 0 nominal ... 3 critical.
 @_cdecl("mobl_thermal")
-func moblThermal() -> Int32 { Int32(ProcessInfo.processInfo.thermalState.rawValue) }
+public func moblThermal() -> Int32 { Int32(ProcessInfo.processInfo.thermalState.rawValue) }
 
 @_cdecl("mobl_supports_haptics")
-func moblSupportsHaptics() -> Bool { UIDevice.current.userInterfaceIdiom == .phone }
+public func moblSupportsHaptics() -> Bool { UIDevice.current.userInterfaceIdiom == .phone }
 
 /// gpui's HapticFeedbackStyle: 0 generic, 1 alignment, 2 level change.
 @_cdecl("mobl_haptic")
-func moblHaptic(_ style: Int32) {
+public func moblHaptic(_ style: Int32) {
     switch style {
     case 1: UISelectionFeedbackGenerator().selectionChanged()
     case 2: UIImpactFeedbackGenerator(style: .rigid).impactOccurred()
@@ -59,7 +59,7 @@ func moblHaptic(_ style: Int32) {
 
 /// The scene's screen in points, in the current orientation.
 @_cdecl("mobl_screen_size")
-func moblScreenSize(_ width: UnsafeMutablePointer<Double>, _ height: UnsafeMutablePointer<Double>) {
+public func moblScreenSize(_ width: UnsafeMutablePointer<Double>, _ height: UnsafeMutablePointer<Double>) {
     let screen = moblController.view.window?.windowScene?.screen ?? UIScreen.main
     width.pointee = screen.bounds.width
     height.pointee = screen.bounds.height
@@ -111,7 +111,7 @@ private func keychainQuery(_ args: [String: Any]) -> [String: Any] {
 }
 
 @_cdecl("mobl_invoke")
-func moblInvoke(_ id: UInt64, _ method: UnsafePointer<CChar>, _ args: UnsafePointer<CChar>) {
+public func moblInvoke(_ id: UInt64, _ method: UnsafePointer<CChar>, _ args: UnsafePointer<CChar>) {
     let args = (try? JSONSerialization.jsonObject(with: Data(String(cString: args).utf8))) as? [String: Any] ?? [:]
     switch String(cString: method) {
     case "system.alert":
