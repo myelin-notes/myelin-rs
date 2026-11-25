@@ -10,8 +10,9 @@ use futures::channel::oneshot;
 use gpui::{
     AppLifecyclePhase, Bounds, Capslock, DispatchEventResult, GpuSpecs, Modifiers, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, px, size,
+    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration,
+    TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
+    WindowControlArea, WindowInsets, px, size,
 };
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use objc2::rc::Retained;
@@ -20,7 +21,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, UiKitWindowHandle, WindowHandle,
 };
 
-use super::{convert::Contacts, platform::IosDisplay};
+use super::{convert::Contacts, platform::IosDisplay, text::TextState};
 
 thread_local! {
     /// The one window, reached by the shell's callbacks in `ffi.rs`.
@@ -37,6 +38,7 @@ struct Callbacks {
     resize: Option<Box<dyn FnMut(Size<Pixels>, f32)>>,
     active_status_change: Option<Box<dyn FnMut(bool)>>,
     input: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
+    insets_changed: Option<Box<dyn FnMut(WindowInsets)>>,
 }
 
 /// Fullscreen window on the scene's root `MoblView`, whose layer is a `CAMetalLayer`.
@@ -52,6 +54,10 @@ pub(super) struct WindowState {
     pub(super) contacts: RefCell<Contacts>,
     pub(super) modifiers: Cell<Modifiers>,
     pub(super) capslock: Cell<Capslock>,
+    /// The focused element's handler; gpui takes and replaces it on every draw.
+    input_handler: RefCell<Option<PlatformInputHandler>>,
+    pub(super) text: RefCell<TextState>,
+    insets: RefCell<WindowInsets>,
 }
 
 impl WindowState {
@@ -82,6 +88,38 @@ impl WindowState {
         let result = invoke(&mut callback);
         select(&mut self.callbacks.borrow_mut()).get_or_insert(callback);
         Some(result)
+    }
+
+    /// Runs `f` on the focused input handler, outside gpui's own borrow of it.
+    pub(super) fn with_input_handler<R>(
+        &self,
+        f: impl FnOnce(&mut PlatformInputHandler) -> R,
+    ) -> Option<R> {
+        let mut handler = self.input_handler.borrow_mut().take()?;
+        let result = f(&mut handler);
+        self.input_handler.borrow_mut().get_or_insert(handler);
+        Some(result)
+    }
+
+    /// Safe area and keyboard overlap in points, sampled on every display-link tick.
+    pub(super) fn set_insets(&self, insets: WindowInsets) {
+        if *self.insets.borrow() == insets {
+            return;
+        }
+        let (safe, ime) = (&insets.safe_area, &insets.ime);
+        log::info!(
+            "insets safe top {} left {} bottom {} right {} · ime bottom {:.1}",
+            safe.top,
+            safe.left,
+            safe.bottom,
+            safe.right,
+            ime.bottom.as_f32()
+        );
+        *self.insets.borrow_mut() = insets.clone();
+        self.with_callback(
+            |callbacks| &mut callbacks.insets_changed,
+            |callback| callback(insets),
+        );
     }
 
     /// Whether gpui handled the input.
@@ -156,7 +194,6 @@ impl WindowState {
 
 pub(crate) struct IosWindow {
     state: Rc<WindowState>,
-    input_handler: Option<PlatformInputHandler>,
 }
 
 impl IosWindow {
@@ -179,14 +216,14 @@ impl IosWindow {
             contacts: RefCell::default(),
             modifiers: Cell::default(),
             capslock: Cell::default(),
+            input_handler: RefCell::default(),
+            text: RefCell::default(),
+            insets: RefCell::default(),
         });
         WINDOW
             .with(|window| window.set(state.clone()))
             .map_err(|_| anyhow::anyhow!("iOS supports only one window"))?;
-        Ok(Self {
-            state,
-            input_handler: None,
-        })
+        Ok(Self { state })
     }
 }
 
@@ -272,11 +309,38 @@ impl PlatformWindow for IosWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-        self.input_handler = Some(input_handler);
+        *self.state.input_handler.borrow_mut() = Some(input_handler);
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
-        self.input_handler.take()
+        self.state.input_handler.borrow_mut().take()
+    }
+
+    // The shell applies these on its next display-link tick (`mobl_text_sync`): UIKit
+    // re-enters UITextInput synchronously, and gpui can't serve that from inside a draw.
+    fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
+        self.state.text.borrow_mut().configuration = Some(configuration);
+    }
+
+    fn text_input_state_changed(&self, change: TextInputStateChange) {
+        let mut text = self.state.text.borrow_mut();
+        match change {
+            TextInputStateChange::FocusGained | TextInputStateChange::FocusLost => {
+                text.focused = change == TextInputStateChange::FocusGained;
+                text.focus_changed = true;
+            }
+            TextInputStateChange::SelectionChanged | TextInputStateChange::ContentChanged => {
+                text.drew = true;
+            }
+        }
+    }
+
+    fn insets(&self) -> WindowInsets {
+        self.state.insets.borrow().clone()
+    }
+
+    fn on_insets_changed(&self, callback: Box<dyn FnMut(WindowInsets)>) {
+        self.state.callbacks.borrow_mut().insets_changed = Some(callback);
     }
 
     fn prompt(
@@ -350,6 +414,8 @@ impl PlatformWindow for IosWindow {
 
     fn draw(&self, scene: &Scene) {
         self.state.renderer.borrow_mut().draw(scene);
+        // gpui may have changed the focused text or selection on its own; `text_sync` checks.
+        self.state.text.borrow_mut().drew = true;
     }
 
     fn sprite_atlas(&self) -> Arc<dyn PlatformAtlas> {

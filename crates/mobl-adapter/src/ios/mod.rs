@@ -15,6 +15,8 @@ mod logging;
 #[cfg(target_os = "ios")]
 mod platform;
 #[cfg(target_os = "ios")]
+mod text;
+#[cfg(target_os = "ios")]
 mod window;
 
 #[cfg(target_os = "ios")]

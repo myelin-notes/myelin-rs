@@ -24,6 +24,15 @@ final class InputTests: XCTestCase {
         add(attachment)
     }
 
+    /// Taps the lab's text field and waits for the soft keyboard, past its one-time
+    /// "slide to type" introduction.
+    private func focusTextField() {
+        at(200, 131).tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        let intro = app.buttons["Continue"]
+        if intro.waitForExistence(timeout: 2) { intro.tap() }
+    }
+
     func testTapCounts() {
         for _ in 0..<3 {
             at(40, 81).tap()  // the lab's Tap button
@@ -43,6 +52,51 @@ final class InputTests: XCTestCase {
         screenshot("scroll-released")
         sleep(2)
         screenshot("scroll-settled")
+    }
+
+    func testSoftKeyboardTyping() {
+        XCTAssertEqual(app.keyboards.count, 0)
+        focusTextField()
+        for key in ["h", "e", "l", "l", "o"] {
+            app.keyboards.keys[key].tap()
+        }
+        sleep(1)
+        screenshot("soft-hello")
+        app.keyboards.keys["delete"].tap()  // through gpui's backspace binding: "hell"
+        sleep(1)
+        screenshot("soft-delete")
+    }
+
+    // The IME tests need that keyboard as the simulator's only one, e.g.
+    // `xcrun simctl spawn <udid> defaults write .GlobalPreferences AppleKeyboards -array
+    // 'ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic'` (or 'zh_Hans-Pinyin@sw=Pinyin-Simplified;hw=Automatic').
+    func testJapaneseIME() { compose("nihon", candidate: "日本") }
+    func testChinesePinyinIME() { compose("nihao", candidate: "你好") }
+
+    private func compose(_ keys: String, candidate: String) {
+        focusTextField()
+        for key in keys {
+            app.keyboards.keys[String(key)].tap()
+        }
+        sleep(1)
+        screenshot("ime-composing")
+        let choice = app.descendants(matching: .any)[candidate].firstMatch
+        XCTAssertTrue(choice.waitForExistence(timeout: 3))
+        choice.tap()
+        sleep(1)
+        screenshot("ime-committed")
+    }
+
+    func testHardwareTypingInField() {
+        at(200, 131).tap()
+        sleep(1)
+        for key in ["a", "b", "c"] {
+            app.typeKey(key, modifierFlags: [])
+        }
+        // XCTest generates no HID event for delete/escape on this simulator's (Canadian)
+        // hardware layout, so hardware backspace can't be driven from here.
+        sleep(1)
+        screenshot("hardware-abc")
     }
 
     func testHardwareKeys() {
