@@ -1,11 +1,13 @@
 //! Input lab: shows what each input path delivers, for checking mobl-adapter on simulators,
 //! emulators and stylus hardware. Off mobile, the pen and lifecycle streams never yield.
 
+use crate::OPENED_URL;
 use futures::StreamExt;
 use gpui::{
-    Bounds, Context, Corners, DispatchPhase, FocusHandle, KeyDownEvent, Keystroke, LongPressEvent,
-    MouseButton, PaintQuad, Pixels, Point, TouchPhase, Window, canvas, colors::Colors, div,
-    prelude::*, px, rems, size,
+    Bounds, ClipboardItem, Context, Corners, DispatchPhase, FocusHandle, HapticFeedbackStyle,
+    KeyDownEvent, Keystroke, LongPressEvent, MouseButton, PaintQuad, PathPromptOptions, Pixels,
+    Point, PromptLevel, TouchPhase, Window, canvas, colors::Colors, div, prelude::*, px, rems,
+    size,
 };
 use gpui_elements::editable_text::text_input;
 use mobl_adapter::{
@@ -25,6 +27,8 @@ pub(crate) struct InputLab {
     last_pen: Option<PenSample>,
     /// Measured (not predicted) pen positions with their pressure.
     ink: Vec<(Point<Pixels>, f32)>,
+    /// Outcome of the last system-service button.
+    service: String,
 }
 
 impl InputLab {
@@ -74,6 +78,7 @@ impl InputLab {
             phase: None,
             last_pen: None,
             ink: Vec::new(),
+            service: String::new(),
         }
     }
 
@@ -110,6 +115,146 @@ fn key_label(keystroke: &Keystroke) -> String {
         .map(|(_, name)| *name)
         .collect();
     prefix + &keystroke.key
+}
+
+impl InputLab {
+    fn report(&mut self, result: impl Into<String>, cx: &mut Context<Self>) {
+        self.service = result.into();
+        cx.notify();
+    }
+
+    /// One button per system service (M4), plus a line with the last outcome.
+    fn services(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = Colors::for_appearance(window);
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(colors.container)
+                .child(label)
+        };
+        let opened = OPENED_URL
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or_else(|| "–".into());
+        let info = format!(
+            "{:?} · thermal {:?} · opened {opened} · {}",
+            cx.window_appearance(),
+            cx.thermal_state(),
+            self.service
+        );
+        div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .text_sm()
+                    .child(
+                        button("copy", "Copy").on_click(cx.listener(|this, _, _, cx| {
+                            cx.write_to_clipboard(ClipboardItem::new_string(
+                                "mobl clipboard".into(),
+                            ));
+                            this.report("copied", cx);
+                        })),
+                    )
+                    .child(
+                        button("paste", "Paste").on_click(cx.listener(|this, _, _, cx| {
+                            let text = cx.read_from_clipboard().and_then(|item| item.text());
+                            this.report(format!("pasted {text:?}"), cx);
+                        })),
+                    )
+                    .child(
+                        button("url", "Open URL")
+                            .on_click(|_, _, cx| cx.open_url("https://example.com")),
+                    )
+                    .child(
+                        button("alert", "Alert").on_click(cx.listener(|_, _, window, cx| {
+                            let answer = window.prompt(
+                                PromptLevel::Info,
+                                "Alert test",
+                                Some("Pick one"),
+                                &["OK", "Cancel"],
+                                cx,
+                            );
+                            cx.spawn(async move |this, cx| {
+                                let answer = answer.await;
+                                this.update(cx, |this, cx| {
+                                    this.report(format!("alert {answer:?}"), cx)
+                                })
+                                .ok();
+                            })
+                            .detach();
+                        })),
+                    )
+                    .child(
+                        button("file", "Pick file").on_click(cx.listener(|_, _, _, cx| {
+                            let paths = cx.prompt_for_paths(PathPromptOptions {
+                                files: true,
+                                directories: false,
+                                multiple: false,
+                                prompt: None,
+                            });
+                            cx.spawn(async move |this, cx| {
+                                let result = match paths.await {
+                                    Ok(Ok(Some(paths))) => paths
+                                        .first()
+                                        .map(|path| {
+                                            let size = std::fs::metadata(path).map(|m| m.len());
+                                            format!("picked {} ({size:?} bytes)", path.display())
+                                        })
+                                        .unwrap_or_default(),
+                                    Ok(Ok(None)) => "pick cancelled".into(),
+                                    other => format!("pick failed {other:?}"),
+                                };
+                                this.update(cx, |this, cx| this.report(result, cx)).ok();
+                            })
+                            .detach();
+                        })),
+                    )
+                    .child(
+                        button("save-cred", "Save cred").on_click(cx.listener(|_, _, _, cx| {
+                            let task = cx.write_credentials("mobl-lab", "lab-user", b"lab-secret");
+                            cx.spawn(async move |this, cx| {
+                                let result = format!("saved {:?}", task.await);
+                                this.update(cx, |this, cx| this.report(result, cx)).ok();
+                            })
+                            .detach();
+                        })),
+                    )
+                    .child(
+                        button("load-cred", "Load cred").on_click(cx.listener(|_, _, _, cx| {
+                            let task = cx.read_credentials("mobl-lab");
+                            cx.spawn(async move |this, cx| {
+                                let result = match task.await {
+                                    Ok(Some((user, secret))) => {
+                                        format!(
+                                            "loaded {user} {:?}",
+                                            String::from_utf8_lossy(&secret)
+                                        )
+                                    }
+                                    other => format!("loaded {other:?}"),
+                                };
+                                this.update(cx, |this, cx| this.report(result, cx)).ok();
+                            })
+                            .detach();
+                        })),
+                    )
+                    .child(
+                        button("haptic", "Haptic").on_click(cx.listener(|this, _, _, cx| {
+                            cx.play_haptic_feedback(HapticFeedbackStyle::Generic);
+                            this.report("haptic played", cx);
+                        })),
+                    ),
+            )
+            .child(div().text_xs().text_color(colors.disabled).child(info))
+    }
 }
 
 impl Render for InputLab {
@@ -185,6 +330,7 @@ impl Render for InputLab {
                             .child(self.status()),
                     ),
             )
+            .child(self.services(window, cx))
             .child(
                 text_input("lab-text")
                     .placeholder("Type here (soft keyboard, IME)")

@@ -1,5 +1,7 @@
 mod lab;
 
+use std::sync::Mutex;
+
 use futures::StreamExt;
 
 use gpui::{
@@ -151,6 +153,9 @@ impl Render for Client {
     }
 }
 
+/// Last deep link the OS opened the app with, shown by the lab.
+pub(crate) static OPENED_URL: Mutex<Option<String>> = Mutex::new(None);
+
 /// Desktop `main` and the mobile shells (via `mobl_main`) both start here.
 pub fn run() -> gpui::ApplicationHandle {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
@@ -158,6 +163,7 @@ pub fn run() -> gpui::ApplicationHandle {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let app = mobl_adapter::application();
 
+    app.on_open_urls(|urls| *OPENED_URL.lock().unwrap() = urls.into_iter().next());
     app.with_quit_mode(QuitMode::LastWindowClosed)
         .run(|cx: &mut App| {
             cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
