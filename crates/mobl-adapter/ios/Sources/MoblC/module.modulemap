@@ -1,0 +1,4 @@
+module MoblC {
+    header "mobl.h"
+    export *
+}
