@@ -27,3 +27,8 @@ pub(crate) fn application() -> gpui::Application {
 pub(crate) fn invoke(_id: u64, method: &str, _args: &str) -> anyhow::Result<()> {
     anyhow::bail!("{method}: bridge not implemented yet")
 }
+
+#[cfg(target_os = "android")]
+pub(crate) fn set_back_enabled(enabled: bool) {
+    host::back_enabled(enabled);
+}

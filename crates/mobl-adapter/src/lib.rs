@@ -1,8 +1,10 @@
 //! gpui-ce platform backend that runs this app on iOS and Android. Design: docs/mobl-adapter.md.
 
+pub mod back;
 mod bridge;
 pub mod folders;
 pub mod handwriting;
+pub mod insets;
 pub mod lifecycle;
 pub mod pen;
 pub mod pencil;

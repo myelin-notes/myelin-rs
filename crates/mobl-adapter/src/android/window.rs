@@ -104,6 +104,7 @@ pub(crate) fn insets_changed(safe_area: Edges<f32>, ime: Edges<f32>, scale: f32)
         insets.ime
     );
     STATE.with_borrow_mut(|state| state.insets = insets.clone());
+    crate::insets::INSETS.emit(insets.clone());
     if let Some(window) = current_window()
         && let Some(mut callback) = window.insets_changed.take()
     {
@@ -113,6 +114,7 @@ pub(crate) fn insets_changed(safe_area: Edges<f32>, ime: Edges<f32>, scale: f32)
 }
 
 pub(crate) fn back_pressed() {
+    crate::back::PRESSES.emit(());
     if let Some(window) = current_window()
         && let Some(mut callback) = window.back.take()
     {
