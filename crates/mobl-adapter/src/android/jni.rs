@@ -271,6 +271,52 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_textSelect(
     }
 }
 
+/// Answers `bridge::call` number `id`; exactly one of `ok` (JSON) and `err` is non-null.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_complete(
+    mut env: JNIEnv,
+    _class: JClass,
+    id: jlong,
+    ok: JString,
+    err: JString,
+) {
+    let mut text = |string: &JString| {
+        (!string.is_null()).then(|| env.get_string(string).map(String::from).unwrap_or_default())
+    };
+    let result = match text(&err) {
+        Some(err) => Err(err),
+        None => Ok(text(&ok).unwrap_or_else(|| "null".into())),
+    };
+    crate::bridge::complete(id as u64, result);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_openUrl(
+    mut env: JNIEnv,
+    _class: JClass,
+    url: JString,
+) {
+    if let Ok(url) = env.get_string(&url) {
+        platform::open_url_received(url.into());
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_appearanceChanged(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    platform::appearance_changed();
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_thermalChanged(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    platform::thermal_changed();
+}
+
 fn range(start: jint, end: jint) -> Option<std::ops::Range<usize>> {
     (start >= 0).then(|| start as usize..end.max(start) as usize)
 }

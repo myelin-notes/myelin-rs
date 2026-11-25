@@ -24,8 +24,9 @@ pub(crate) fn application() -> gpui::Application {
 }
 
 #[cfg(target_os = "android")]
-pub(crate) fn invoke(_id: u64, method: &str, _args: &str) -> anyhow::Result<()> {
-    anyhow::bail!("{method}: bridge not implemented yet")
+pub(crate) fn invoke(id: u64, method: &str, args: &str) -> anyhow::Result<()> {
+    anyhow::ensure!(host::invoke(id, method, args), "{method}: no Kotlin bridge");
+    Ok(())
 }
 
 #[cfg(target_os = "android")]

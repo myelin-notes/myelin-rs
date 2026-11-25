@@ -22,7 +22,7 @@ use raw_window_handle as rwh;
 use super::{
     convert::{self, Contacts},
     host,
-    platform::AndroidDisplay,
+    platform::{self, AndroidDisplay},
 };
 
 thread_local! {
@@ -110,6 +110,15 @@ pub(crate) fn insets_changed(safe_area: Edges<f32>, ime: Edges<f32>, scale: f32)
     {
         callback(insets);
         window.insets_changed.replace(Some(callback));
+    }
+}
+
+pub(crate) fn redraw() {
+    if let Some(window) = current_window() {
+        window.frame(RequestFrameOptions {
+            require_presentation: true,
+            force_render: true,
+        });
     }
 }
 
@@ -421,7 +430,7 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn appearance(&self) -> WindowAppearance {
-        WindowAppearance::Light
+        platform::appearance()
     }
 
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
@@ -495,11 +504,11 @@ impl PlatformWindow for AndroidWindow {
     fn prompt(
         &self,
         _level: PromptLevel,
-        _msg: &str,
-        _detail: Option<&str>,
-        _answers: &[PromptButton],
+        msg: &str,
+        detail: Option<&str>,
+        answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>> {
-        None
+        platform::prompt(msg, detail, answers)
     }
 
     fn activate(&self, _token: Option<&str>) -> bool {
@@ -573,7 +582,9 @@ impl PlatformWindow for AndroidWindow {
 
     fn on_close(&self, _callback: Box<dyn FnOnce()>) {}
 
-    fn on_appearance_changed(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+        platform::set_appearance_callback(callback);
+    }
 
     fn draw(&self, scene: &Scene) {
         if !self.inner.renderer.borrow_mut().draw(scene) {

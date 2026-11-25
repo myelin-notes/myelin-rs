@@ -82,7 +82,23 @@ object MoblBridge {
 
     @JvmStatic external fun textSelect(start: Int, end: Int)
 
+    /** Answers a feature call: [ok] is JSON, or [err] is set. */
+    @JvmStatic external fun complete(id: Long, ok: String?, err: String?)
+
+    /** A deep link. */
+    @JvmStatic external fun openUrl(url: String)
+
+    @JvmStatic external fun appearanceChanged()
+
+    @JvmStatic external fun thermalChanged()
+
     // Called from Rust (host.rs).
+
+    @JvmStatic fun sync(method: String, arg: String): String? = MoblServices.sync(method, arg)
+
+    @JvmStatic fun invoke(id: Long, method: String, args: String) = MoblServices.invoke(id, method, args)
+
+    @JvmField var activity: MoblActivity? = null
 
     /** Whether a gpui text field has focus; [MoblSurfaceView.onCheckIsTextEditor] reports it. */
     @JvmField var editing = false
