@@ -9,16 +9,21 @@ use std::{
 use anyhow::Context as _;
 use futures::channel::oneshot;
 use gpui::{
-    AppLifecyclePhase, Bounds, Capslock, DevicePixels, DispatchEventResult, GpuSpecs, Modifiers,
-    MouseButton, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
-    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
-    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea, px, size,
+    AppLifecyclePhase, Bounds, Capslock, DevicePixels, DispatchEventResult, Edges, GpuSpecs,
+    Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
+    Scene, Size, TextInputConfiguration, TextInputStateChange, WindowAppearance,
+    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, px, size,
 };
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use ndk::native_window::NativeWindow;
 use raw_window_handle as rwh;
 
-use super::{convert::Contacts, platform::AndroidDisplay};
+use super::{
+    convert::{self, Contacts},
+    host,
+    platform::AndroidDisplay,
+};
 
 thread_local! {
     static STATE: RefCell<State> = RefCell::default();
@@ -37,6 +42,7 @@ struct State {
     size: Size<DevicePixels>,
     /// Display density: physical pixels per dp. gpui `Pixels` are dp.
     scale_factor: f32,
+    insets: WindowInsets,
     window: Weak<WindowInner>,
 }
 
@@ -76,6 +82,44 @@ pub(crate) fn surface_destroyed() {
     match current_window() {
         Some(window) => window.detach(),
         None => STATE.with_borrow_mut(|state| state.surface = None),
+    }
+}
+
+/// `safe_area` and `ime` in physical pixels, as `MoblBridge.insets` sends them. `scale` is passed
+/// along because the first insets arrive before the surface reports its density.
+pub(crate) fn insets_changed(safe_area: Edges<f32>, ime: Edges<f32>, scale: f32) {
+    let dp = |edges: Edges<f32>| Edges {
+        top: px(edges.top / scale),
+        right: px(edges.right / scale),
+        bottom: px(edges.bottom / scale),
+        left: px(edges.left / scale),
+    };
+    let insets = WindowInsets {
+        safe_area: dp(safe_area),
+        ime: dp(ime),
+    };
+    log::info!(
+        "insets safe_area {:?} ime {:?}",
+        insets.safe_area,
+        insets.ime
+    );
+    STATE.with_borrow_mut(|state| state.insets = insets.clone());
+    crate::insets::INSETS.emit(insets.clone());
+    if let Some(window) = current_window()
+        && let Some(mut callback) = window.insets_changed.take()
+    {
+        callback(insets);
+        window.insets_changed.replace(Some(callback));
+    }
+}
+
+pub(crate) fn back_pressed() {
+    crate::back::PRESSES.emit(());
+    if let Some(window) = current_window()
+        && let Some(mut callback) = window.back.take()
+    {
+        callback();
+        window.back.replace(Some(callback));
     }
 }
 
@@ -172,6 +216,9 @@ pub(super) struct WindowInner {
     resize: RefCell<Option<Box<dyn FnMut(Size<Pixels>, f32)>>>,
     active_status_change: RefCell<Option<Box<dyn FnMut(bool)>>>,
     input: RefCell<Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>>,
+    pub(super) input_handler: RefCell<Option<PlatformInputHandler>>,
+    insets_changed: RefCell<Option<Box<dyn FnMut(WindowInsets)>>>,
+    back: RefCell<Option<Box<dyn FnMut()>>>,
     pub(super) contacts: RefCell<Contacts>,
     pub(super) modifiers: Cell<Modifiers>,
     pub(super) capslock: Cell<Capslock>,
@@ -296,7 +343,6 @@ unsafe extern "C" fn on_frame(_frame_time_nanos: c_long, _data: *mut c_void) {
 pub(crate) struct AndroidWindow {
     inner: Rc<WindowInner>,
     display: Rc<dyn PlatformDisplay>,
-    input_handler: Option<PlatformInputHandler>,
 }
 
 impl AndroidWindow {
@@ -319,6 +365,9 @@ impl AndroidWindow {
             resize: RefCell::default(),
             active_status_change: RefCell::default(),
             input: RefCell::default(),
+            input_handler: RefCell::default(),
+            insets_changed: RefCell::default(),
+            back: RefCell::default(),
             contacts: RefCell::default(),
             modifiers: Cell::default(),
             capslock: Cell::default(),
@@ -329,7 +378,6 @@ impl AndroidWindow {
         Ok(Self {
             inner,
             display: Rc::new(AndroidDisplay),
-            input_handler: None,
         })
     }
 }
@@ -393,11 +441,55 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn set_input_handler(&mut self, input_handler: PlatformInputHandler) {
-        self.input_handler = Some(input_handler);
+        self.inner.input_handler.replace(Some(input_handler));
     }
 
     fn take_input_handler(&mut self) -> Option<PlatformInputHandler> {
-        self.input_handler.take()
+        self.inner.input_handler.take()
+    }
+
+    fn set_text_input_configuration(&mut self, configuration: TextInputConfiguration) {
+        host::text_input_config(
+            convert::input_type(&configuration),
+            convert::ime_options(&configuration),
+        );
+    }
+
+    // gpui calls this when a text field gains or loses focus, and never calls
+    // `show_soft_keyboard`/`hide_soft_keyboard` itself. Kotlin defers the IME calls past the
+    // current frame, because the IME calls back into the input handler.
+    fn text_input_state_changed(&self, change: TextInputStateChange) {
+        match change {
+            TextInputStateChange::FocusGained => host::text_input_active(true),
+            TextInputStateChange::FocusLost => host::text_input_active(false),
+            TextInputStateChange::SelectionChanged | TextInputStateChange::ContentChanged => {
+                host::text_state_changed()
+            }
+        }
+    }
+
+    fn show_soft_keyboard(&self) {
+        host::text_input_active(true);
+    }
+
+    fn hide_soft_keyboard(&self) {
+        host::text_input_active(false);
+    }
+
+    fn insets(&self) -> WindowInsets {
+        STATE.with_borrow(|state| state.insets.clone())
+    }
+
+    fn on_insets_changed(&self, callback: Box<dyn FnMut(WindowInsets)>) {
+        self.inner.insets_changed.replace(Some(callback));
+    }
+
+    fn set_back_handler(&self, callback: Box<dyn FnMut()>) {
+        self.inner.back.replace(Some(callback));
+    }
+
+    fn set_back_enabled(&self, enabled: bool) {
+        host::back_enabled(enabled);
     }
 
     fn prompt(

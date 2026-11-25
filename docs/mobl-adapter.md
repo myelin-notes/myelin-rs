@@ -113,7 +113,9 @@ Plugin sources: `../myelin/src-tauri/plugins/*`. Folder ops are only the ones my
 Each feature call goes through `bridge::call("<module>.<method>", args)`. The method name and the
 JSON shapes in those files **are the native contract**. Platform work per feature is the
 Kotlin/Swift handler for those method names. Pen and lifecycle are the exceptions: platform Rust code calls `pen::captures`,
-`pen::SAMPLES.emit`, `lifecycle::PHASES.emit` and `lifecycle::MEMORY_WARNINGS.emit` directly.
+`pen::SAMPLES.emit`, `lifecycle::PHASES.emit`, `lifecycle::MEMORY_WARNINGS.emit`, `insets::INSETS.emit` and
+`back::PRESSES.emit` directly. gpui-ce never reads `PlatformWindow::insets` or calls `set_back_handler`/`set_back_enabled`,
+so apps use `mobl_adapter::insets` and `mobl_adapter::back` instead.
 
 **Pen routing.** `PenSample { id, phase, position, pressure (0..=1), altitude (rad, π/2 =
 perpendicular), azimuth (rad, 0 = +x), eraser, predicted, timestamp }`. Pen contacts that

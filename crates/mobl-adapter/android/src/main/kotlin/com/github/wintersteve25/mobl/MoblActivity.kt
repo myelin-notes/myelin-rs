@@ -7,6 +7,8 @@ import android.view.Gravity
 import android.view.KeyEvent
 import android.widget.TextView
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
+import androidx.core.view.WindowCompat
 
 /**
  * Hosts the app's one gpui window. The Rust app outlives this Activity: a recreated Activity
@@ -26,21 +28,18 @@ open class MoblActivity : ComponentActivity() {
             System.loadLibrary("client")
             MoblBridge.start()
         }
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        // Disabled means the system handles back, which backgrounds or finishes this Activity.
+        MoblBridge.backCallback = object : OnBackPressedCallback(MoblBridge.backIsEnabled) {
+            override fun handleOnBackPressed() = MoblBridge.backPressed()
+        }.also { onBackPressedDispatcher.addCallback(this, it) }
         setContentView(MoblSurfaceView(this))
     }
 
-    // Back is the system's (back handling is M3); keys gpui doesn't use go on to the system too.
-    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        if (started && event.keyCode != KeyEvent.KEYCODE_BACK && event.action != KeyEvent.ACTION_MULTIPLE &&
-            MoblBridge.key(
-                event.action == KeyEvent.ACTION_DOWN, event.keyCode, event.metaState,
-                event.getUnicodeChar(), event.getUnicodeChar(0), event.repeatCount,
-            )
-        ) {
-            return true
-        }
-        return super.dispatchKeyEvent(event)
-    }
+    // Runs after the IME, so a key the IME consumed (composition) never reaches gpui as well.
+    // Back goes to the OnBackPressedDispatcher; keys gpui doesn't use go on to the system.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean =
+        (started && MoblBridge.sendKey(event)) || super.dispatchKeyEvent(event)
 
     override fun onStart() {
         super.onStart()

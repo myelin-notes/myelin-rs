@@ -1,7 +1,9 @@
 mod lab;
 
+use futures::StreamExt;
+
 use gpui::{
-    App, Bounds, Context, Entity, FontWeight, Pixels, QuitMode, Window, WindowBounds,
+    App, Bounds, Context, Entity, FontWeight, Pixels, QuitMode, Window, WindowBounds, WindowInsets,
     WindowOptions, colors::Colors, div, prelude::*, px, rems, size,
 };
 
@@ -38,6 +40,30 @@ impl Breakpoint {
 
 struct Client {
     lab: Entity<InputLab>,
+    /// Keeps content clear of the status bar, notch, home indicator and soft keyboard.
+    insets: WindowInsets,
+}
+
+impl Client {
+    fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut insets = mobl_adapter::insets::subscribe();
+        cx.spawn(async move |this, cx| {
+            while let Some(insets) = insets.next().await {
+                let updated = this.update(cx, |this, cx| {
+                    this.insets = insets;
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        Self {
+            lab: cx.new(|cx| InputLab::new(window, cx)),
+            insets: WindowInsets::default(),
+        }
+    }
 }
 
 impl Render for Client {
@@ -102,10 +128,15 @@ impl Render for Client {
                     })),
             );
 
+        let inset = self.insets.effective();
         div()
             .size_full()
             .flex()
             .flex_col()
+            .pt(inset.top)
+            .pr(inset.right)
+            .pb(inset.bottom)
+            .pl(inset.left)
             .bg(colors.background)
             .text_color(colors.text)
             .child(header)
@@ -137,11 +168,7 @@ pub fn run() -> gpui::ApplicationHandle {
                     window_min_size: Some(size(px(320.), px(240.))),
                     ..Default::default()
                 },
-                |window, cx| {
-                    cx.new(|cx| Client {
-                        lab: cx.new(|cx| InputLab::new(window, cx)),
-                    })
-                },
+                |window, cx| cx.new(|cx| Client::new(window, cx)),
             )
             .unwrap();
             cx.activate(true);

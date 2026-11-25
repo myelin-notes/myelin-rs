@@ -7,6 +7,8 @@ mod convert;
 #[cfg(target_os = "android")]
 mod dispatcher;
 #[cfg(target_os = "android")]
+mod host;
+#[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]
 mod jni;
@@ -24,4 +26,9 @@ pub(crate) fn application() -> gpui::Application {
 #[cfg(target_os = "android")]
 pub(crate) fn invoke(_id: u64, method: &str, _args: &str) -> anyhow::Result<()> {
     anyhow::bail!("{method}: bridge not implemented yet")
+}
+
+#[cfg(target_os = "android")]
+pub(crate) fn set_back_enabled(enabled: bool) {
+    host::back_enabled(enabled);
 }

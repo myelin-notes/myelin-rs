@@ -4,8 +4,8 @@
 use futures::StreamExt;
 use gpui::{
     Bounds, Context, Corners, DispatchPhase, FocusHandle, KeyDownEvent, Keystroke, LongPressEvent,
-    PaintQuad, Pixels, Point, TouchPhase, Window, canvas, colors::Colors, div, prelude::*, px,
-    rems, size,
+    MouseButton, PaintQuad, Pixels, Point, TouchPhase, Window, canvas, colors::Colors, div,
+    prelude::*, px, rems, size,
 };
 use gpui_elements::editable_text::text_input;
 use mobl_adapter::{
@@ -146,6 +146,12 @@ impl Render for InputLab {
 
         div()
             .track_focus(&self.focus)
+            // Taps outside the text field (which stops propagation) take focus back, so the
+            // soft keyboard hides.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)),
+            )
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| {
                 this.last_key = Some(key_label(&event.keystroke));
                 cx.notify();
