@@ -4,9 +4,9 @@ use std::ops::Range;
 
 use gpui_wgpu::wgpu;
 
-pub const LEVELS: usize = 4;
+pub const LEVELS: usize = 3;
 /// Cascaded RDP tolerances in world units, one per LOD level.
-pub const TOL: [f32; LEVELS] = [0.1, 0.5, 2.5, 10.0];
+pub const TOL: [f32; LEVELS] = [0.1, 0.5, 10.0];
 const MAX_CHUNK_POINTS: u32 = 4096;
 const MAX_CHUNK_EXTENT: f32 = 2048.0;
 const MIN_CAP: u64 = 4096;
@@ -96,9 +96,12 @@ pub struct Chunk {
     pub ranges: [Range<u32>; LEVELS],
 }
 
-/// Largest LOD level whose tolerance is under half a device-independent pixel at `zoom`.
+/// Zoom at or below which each LOD level is used. LOD2 switches early (0.2), so its error can exceed half a pixel.
+const SWITCH_ZOOM: [f32; LEVELS] = [f32::INFINITY, 1.0, 0.2];
+
+/// Largest LOD level whose switch zoom is at or above `zoom`.
 pub fn lod_level(zoom: f32) -> usize {
-    (0..LEVELS).rev().find(|&k| TOL[k] * zoom <= 0.5).unwrap_or(0)
+    (0..LEVELS).rev().find(|&k| zoom <= SWITCH_ZOOM[k]).unwrap_or(0)
 }
 
 /// Ranges of level `k` for chunks overlapping the view, merging neighbours that touch.
@@ -337,7 +340,7 @@ mod tests {
         assert_eq!(lod_level(5.0), 0);
         assert_eq!(lod_level(1.0), 1); // 0.5 * 1.0 <= 0.5
         assert_eq!(lod_level(0.2), 2);
-        assert_eq!(lod_level(0.05), 3);
+        assert_eq!(lod_level(0.05), 2);
         assert_eq!(lod_level(0.4), 1);
     }
 
