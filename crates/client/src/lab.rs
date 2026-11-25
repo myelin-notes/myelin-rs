@@ -25,6 +25,10 @@ pub(crate) struct InputLab {
     last_key: Option<String>,
     phase: Option<AppLifecyclePhase>,
     last_pen: Option<PenSample>,
+    /// Measured pen strokes as flat `[x, y, …]`, for handwriting recognition.
+    strokes: Vec<Vec<f32>>,
+    /// Folder picked with "Pick folder", for "Folder test".
+    folder: Option<mobl_adapter::folders::Folder>,
     /// Measured (not predicted) pen positions with their pressure.
     ink: Vec<(Point<Pixels>, f32)>,
     /// Outcome of the last system-service button.
@@ -45,6 +49,11 @@ impl InputLab {
                     }
                     if !sample.predicted {
                         this.ink.push((sample.position, sample.pressure));
+                        if sample.phase == TouchPhase::Started || this.strokes.is_empty() {
+                            this.strokes.push(Vec::new());
+                        }
+                        let stroke = this.strokes.last_mut().unwrap();
+                        stroke.extend([sample.position.x.as_f32(), sample.position.y.as_f32()]);
                     }
                     this.last_pen = Some(sample);
                     cx.notify();
@@ -61,6 +70,22 @@ impl InputLab {
         cx.spawn(async move |this, cx| {
             while links.next().await.is_some() {
                 if this.update(cx, |_, cx| cx.notify()).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let mut gestures = mobl_adapter::pencil::subscribe();
+        cx.spawn(async move |this, cx| {
+            while let Some(gesture) = gestures.next().await {
+                let reported = this.update(cx, |this, cx| {
+                    this.report(
+                        format!("pencil {:?} {:?}", gesture.kind, gesture.action),
+                        cx,
+                    )
+                });
+                if reported.is_err() {
                     break;
                 }
             }
@@ -90,6 +115,8 @@ impl InputLab {
             last_pen: None,
             ink: Vec::new(),
             service: String::new(),
+            strokes: Vec::new(),
+            folder: None,
         }
     }
 
@@ -268,6 +295,126 @@ impl InputLab {
     }
 }
 
+/// myelin's Pro product; the dev app ID has no store setup, so purchases report "not available".
+const PRO_PRODUCT_ID: &str = "com.github.wintersteve25.myelin.pro";
+
+impl InputLab {
+    /// Runs one myelin feature call (M5) and reports its outcome.
+    fn run<T: std::fmt::Debug + 'static>(
+        cx: &mut Context<Self>,
+        label: &'static str,
+        call: impl std::future::Future<Output = anyhow::Result<T>> + 'static,
+    ) {
+        cx.spawn(async move |this, cx| {
+            let result = format!("{label} {:?}", call.await);
+            this.update(cx, |this, cx| this.report(result, cx)).ok();
+        })
+        .detach();
+    }
+
+    /// One button per myelin native feature (M5). Results show on the services info line.
+    fn features(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use mobl_adapter::{folders, handwriting, store, web_auth};
+        let colors = Colors::for_appearance(window);
+        let button = |id: &'static str, label: &'static str| {
+            div()
+                .id(id)
+                .px_3()
+                .py_1()
+                .rounded_md()
+                .bg(colors.container)
+                .child(label)
+        };
+        div()
+            .flex()
+            .flex_wrap()
+            .gap_2()
+            .text_sm()
+            .child(
+                button("recognize", "Recognize ink").on_click(cx.listener(|this, _, _, cx| {
+                    // All strokes as one line; the pad is one line of handwriting.
+                    let lines = vec![std::mem::take(&mut this.strokes)];
+                    this.ink.clear();
+                    Self::run(cx, "recognized", handwriting::recognize(lines));
+                })),
+            )
+            .child(
+                button("pro", "Pro status").on_click(cx.listener(|_, _, _, cx| {
+                    Self::run(
+                        cx,
+                        "entitlement",
+                        store::pro_entitlement(PRO_PRODUCT_ID, false),
+                    );
+                })),
+            )
+            .child(
+                button("buy", "Buy Pro").on_click(cx.listener(|_, _, _, cx| {
+                    Self::run(cx, "purchase", store::purchase_pro(PRO_PRODUCT_ID));
+                })),
+            )
+            .child(
+                button("storefront", "Storefront").on_click(cx.listener(|_, _, _, cx| {
+                    Self::run(cx, "storefront", store::storefront());
+                })),
+            )
+            .child(
+                button("auth", "Web auth").on_click(cx.listener(|_, _, _, cx| {
+                    Self::run(
+                        cx,
+                        "auth",
+                        web_auth::authenticate("https://example.com", "myelinrs"),
+                    );
+                })),
+            )
+            .child(
+                button("cancel-auth", "Cancel auth").on_click(cx.listener(|_, _, _, cx| {
+                    Self::run(cx, "cancel", web_auth::cancel());
+                })),
+            )
+            .child(
+                button("folder", "Pick folder").on_click(cx.listener(|_, _, _, cx| {
+                    cx.spawn(async move |this, cx| {
+                        let picked = folders::pick_folder().await;
+                        this.update(cx, |this, cx| {
+                            if let Ok(Some(folder)) = &picked {
+                                this.folder = Some(folder.clone());
+                            }
+                            this.report(format!("folder {picked:?}"), cx);
+                        })
+                        .ok();
+                    })
+                    .detach();
+                })),
+            )
+            .child(
+                button("folder-test", "Folder test").on_click(cx.listener(|this, _, _, cx| {
+                    let Some(folder) = this.folder.clone() else {
+                        return this.report("pick a folder first", cx);
+                    };
+                    Self::run(cx, "folder test", async move {
+                        let id = folder.id.as_str();
+                        folders::create_dir(id, "mobl-lab/sub", true).await?;
+                        folders::write_file(
+                            id,
+                            "mobl-lab/sub/hello.txt",
+                            "héllo 日本".as_bytes(),
+                            true,
+                        )
+                        .await?;
+                        let exists = folders::exists(id, "mobl-lab/sub/hello.txt").await?;
+                        let text = String::from_utf8(
+                            folders::read_file(id, "mobl-lab/sub/hello.txt").await?,
+                        )?;
+                        let entries = folders::read_dir(id, "mobl-lab").await?;
+                        folders::remove_dir(id, "mobl-lab", true).await?;
+                        let gone = !folders::exists(id, "mobl-lab").await?;
+                        Ok((exists, text, entries, gone))
+                    });
+                })),
+            )
+    }
+}
+
 impl Render for InputLab {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = Colors::for_appearance(window);
@@ -342,6 +489,7 @@ impl Render for InputLab {
                     ),
             )
             .child(self.services(window, cx))
+            .child(self.features(window, cx))
             .child(
                 text_input("lab-text")
                     .placeholder("Type here (soft keyboard, IME)")

@@ -6,6 +6,7 @@ edition.workspace = true
 [dependencies]
 gpui.workspace = true
 gpui_elements.workspace = true
+anyhow.workspace = true
 futures.workspace = true
 mobl-adapter.workspace = true
 
