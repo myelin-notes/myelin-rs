@@ -1,9 +1,3 @@
-mod camera;
-mod canvas;
-mod ink;
-mod render;
-mod synth;
-
 use gpui::{App, AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
 
 /// Desktop `main` and the mobile shells (via `mobl_main`) both start here.
@@ -25,7 +19,7 @@ pub fn run() -> gpui::ApplicationHandle {
                 window_min_size: Some(size(px(320.), px(240.))),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| canvas::CanvasView::new(window, cx)),
+            |window, cx| cx.new(|cx| editor::CanvasView::new(window, cx)),
         )
         .unwrap();
         cx.activate(true);

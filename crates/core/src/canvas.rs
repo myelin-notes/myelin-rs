@@ -1,0 +1,255 @@
+//! The canvas without a UI: document, camera, and the input state machines that edit them.
+
+use web_time::Instant;
+
+use crate::{
+    camera::Camera,
+    doc::{Document, LayerId},
+    stroke::{self, P3},
+    synth,
+};
+
+pub const STROKE_WIDTH: f32 = 3.0;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Started,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+#[derive(Default)]
+struct Live {
+    id: Option<u64>,
+    raw: Vec<P3>,
+    tail: Vec<P3>,
+    ema: f32,
+}
+
+struct Anchor {
+    mid: [f32; 2],
+    dist: f32,
+}
+
+#[derive(Default)]
+pub struct Canvas {
+    pub doc: Document,
+    pub camera: Camera,
+    active: Option<LayerId>,
+    live: Live,
+    fingers: Vec<(u64, [f32; 2])>,
+    anchor: Option<Anchor>,
+    mouse_pan: Option<[f32; 2]>,
+    synth_next: u32,
+}
+
+impl Canvas {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The active layer, or the top layer if it was removed; `None` if there are no layers.
+    pub fn active_layer(&self) -> Option<LayerId> {
+        let layers = self.doc.layers();
+        match &self.active {
+            Some(a) if layers.iter().any(|l| l.id == *a) => Some(a.clone()),
+            _ => layers.last().map(|l| l.id.clone()),
+        }
+    }
+
+    pub fn set_active_layer(&mut self, id: &str) {
+        self.active = self.doc.layers().iter().find(|l| &*l.id == id).map(|l| l.id.clone());
+    }
+
+    fn target_layer(&mut self) -> LayerId {
+        let id = self.active_layer().unwrap_or_else(|| self.doc.add_layer());
+        self.active = Some(id.clone());
+        id
+    }
+
+    pub fn animating(&self) -> bool {
+        self.live.id.is_some() || !self.fingers.is_empty() || self.mouse_pan.is_some() || self.camera.inertia_running()
+    }
+
+    pub fn drawing(&self) -> bool {
+        self.live.id.is_some()
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        self.camera.tick(now);
+    }
+
+    pub fn stroke_begin(&mut self, id: u64, pos: [f32; 2], pressure: f32) {
+        if self.live.id.is_some() {
+            return;
+        }
+        self.camera.cancel_inertia();
+        self.live.id = Some(id);
+        self.live.raw.clear();
+        self.live.tail.clear();
+        self.live.ema = pressure;
+        self.stroke_point(id, pos, pressure, false);
+    }
+
+    pub fn stroke_point(&mut self, id: u64, pos: [f32; 2], pressure: f32, predicted: bool) {
+        if self.live.id != Some(id) {
+            return;
+        }
+        let w = self.camera.screen_to_world(pos);
+        let mut ema = self.live.ema;
+        let r = stroke::radius(STROKE_WIDTH, &mut ema, pressure);
+        if predicted {
+            self.live.tail.push([w[0], w[1], r]);
+        } else {
+            self.live.ema = ema;
+            self.live.tail.clear();
+            self.live.raw.push([w[0], w[1], r]);
+        }
+    }
+
+    pub fn stroke_end(&mut self, id: u64, commit: bool) {
+        if self.live.id != Some(id) {
+            return;
+        }
+        self.live.id = None;
+        self.live.tail.clear();
+        let mut raw = std::mem::take(&mut self.live.raw);
+        if commit {
+            let l0 = stroke::simplify(&mut raw, 0);
+            if !l0.is_empty() {
+                let layer = self.target_layer();
+                self.doc.add_stroke(&layer, &l0);
+            }
+        }
+        raw.clear();
+        self.live.raw = raw;
+    }
+
+    pub fn pen(&mut self, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+        match phase {
+            Phase::Started if !predicted => self.stroke_begin(id, pos, pressure),
+            Phase::Started | Phase::Moved => self.stroke_point(id, pos, pressure, predicted),
+            Phase::Ended => {
+                if !predicted {
+                    self.stroke_point(id, pos, pressure, false);
+                }
+                self.stroke_end(id, true);
+            }
+            Phase::Cancelled => self.stroke_end(id, false),
+        }
+    }
+
+    /// Live stroke: confirmed points, then the predicted tail.
+    pub fn live_points(&self) -> impl Iterator<Item = &P3> {
+        self.live.raw.iter().chain(&self.live.tail)
+    }
+
+    /// Midpoint and spread of the first two fingers.
+    fn finger_state(&self) -> Option<Anchor> {
+        let a = self.fingers.first()?.1;
+        let Some(b) = self.fingers.get(1).map(|f| f.1) else {
+            return Some(Anchor { mid: a, dist: 0.0 });
+        };
+        Some(Anchor { mid: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], dist: (a[0] - b[0]).hypot(a[1] - b[1]) })
+    }
+
+    fn reanchor(&mut self, now: Instant) {
+        self.anchor = self.finger_state();
+        self.camera.begin_pan(now);
+    }
+
+    pub fn touch(&mut self, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
+        let ended = matches!(phase, Phase::Ended | Phase::Cancelled);
+        let known = self.fingers.iter().position(|f| f.0 == id);
+        match (known, ended) {
+            (Some(i), true) => {
+                self.fingers.remove(i);
+            }
+            (Some(i), false) => self.fingers[i].1 = pos,
+            (None, false) => self.fingers.push((id, pos)),
+            (None, true) => return,
+        }
+        // Palm rejection: while the pen is down, fingers only keep their bookkeeping.
+        if self.live.id.is_some() {
+            self.anchor = None;
+            return;
+        }
+        match phase {
+            Phase::Started => {
+                self.camera.cancel_inertia();
+                self.reanchor(now);
+            }
+            _ if ended && self.fingers.is_empty() => {
+                if self.anchor.take().is_some() {
+                    self.camera.end_pan(now);
+                }
+            }
+            _ if ended => self.reanchor(now),
+            _ => {
+                let (Some(cur), Some(prev)) = (self.finger_state(), self.anchor.as_ref()) else {
+                    // Anchors were dropped under palm rejection: re-anchor without a jump.
+                    self.reanchor(now);
+                    return;
+                };
+                self.camera.pan_by([cur.mid[0] - prev.mid[0], cur.mid[1] - prev.mid[1]], now);
+                if cur.dist > 0.0 && prev.dist > 0.0 {
+                    self.camera.zoom_around(cur.mid, self.camera.zoom * cur.dist / prev.dist);
+                }
+                self.anchor = Some(cur);
+            }
+        }
+    }
+
+    pub fn pan_begin(&mut self, pos: [f32; 2], now: Instant) {
+        self.camera.begin_pan(now);
+        self.mouse_pan = Some(pos);
+    }
+
+    pub fn pan_to(&mut self, pos: [f32; 2], now: Instant) {
+        if let Some(last) = self.mouse_pan {
+            self.camera.pan_by([pos[0] - last[0], pos[1] - last[1]], now);
+            self.mouse_pan = Some(pos);
+        }
+    }
+
+    pub fn pan_end(&mut self) {
+        self.mouse_pan = None;
+        self.camera.cancel_inertia();
+    }
+
+    pub fn scroll(&mut self, delta: [f32; 2], pos: [f32; 2], zoom: bool) {
+        self.camera.cancel_inertia();
+        if zoom {
+            // gpui's +y is wheel-up (content down); myelin zooms in on wheel-up.
+            self.camera.zoom_around(pos, self.camera.zoom * (0.0025 * delta[1]).exp());
+        } else {
+            self.camera.offset[0] += delta[0] / self.camera.zoom;
+            self.camera.offset[1] += delta[1] / self.camera.zoom;
+        }
+    }
+
+    pub fn pinch(&mut self, pos: [f32; 2], delta: f32) {
+        self.camera.zoom_around(pos, self.camera.zoom * (1.0 + delta));
+    }
+
+    pub fn synth(&mut self, n: u32) {
+        if self.doc.layers().iter().all(|l| l.strokes == 0) {
+            (self.camera.zoom, self.camera.offset) = (0.1, [60.0, 60.0]);
+        }
+        let layer = self.target_layer();
+        let doc = &mut self.doc;
+        synth::generate(self.synth_next, n, |pts, color| {
+            let l0 = stroke::simplify(pts, color);
+            if !l0.is_empty() {
+                doc.add_stroke(&layer, &l0);
+            }
+        });
+        self.synth_next += n;
+    }
+
+    pub fn clear(&mut self) {
+        self.doc = Document::new();
+        self.synth_next = 0;
+    }
+}

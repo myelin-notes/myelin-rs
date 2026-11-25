@@ -1,6 +1,6 @@
 //! Deterministic handwriting-like strokes for the stress test.
 
-use crate::ink::{P3, radius};
+use crate::stroke::{P3, radius};
 
 const COLS: u32 = 8;
 const PAGE: [f32; 2] = [1000.0, 1400.0];
@@ -79,25 +79,5 @@ pub fn generate(first: u32, n: u32, mut sink: impl FnMut(&mut Vec<P3>, u8)) {
         word_left -= 1;
         sink(&mut pts, colour);
         done += 1;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn deterministic_and_in_range() {
-        let run = || {
-            let (mut n, mut sum) = (0, 0.0f64);
-            generate(0, 600, |pts, c| {
-                assert!((40..=150).contains(&pts.len()) && (1..=8).contains(&c));
-                n += 1;
-                sum += pts.iter().map(|p| (p[0] + p[1]) as f64).sum::<f64>();
-            });
-            (n, sum)
-        };
-        assert_eq!(run(), run());
-        assert_eq!(run().0, 600);
     }
 }

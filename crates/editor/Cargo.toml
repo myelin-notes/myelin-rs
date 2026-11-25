@@ -1,0 +1,17 @@
+[package]
+name = "editor"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+myelin-core.workspace = true
+ui.workspace = true
+gpui.workspace = true
+gpui_wgpu = { workspace = true, features = ["custom-gpu"] }
+bytemuck.workspace = true
+futures.workspace = true
+mobl-adapter.workspace = true
+web-time.workspace = true
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+libc = "0.2"

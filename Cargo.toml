@@ -16,6 +16,12 @@ gpui_parley = { package = "gpui_ce_parley", path = "crates/gpui-ce/crates/gpui_c
 gpui_render = { package = "gpui_ce_render", path = "crates/gpui-ce/crates/gpui_render" }
 gpui_elements = { package = "gpui_ce_elements", path = "crates/gpui-ce/crates/gpui_elements" }
 mobl-adapter = { path = "crates/mobl-adapter" }
+myelin-core = { path = "crates/core" }
+ui = { path = "crates/ui" }
+editor = { path = "crates/editor" }
+yrs = "0.28"
+bytemuck = { version = "1", features = ["derive"] }
+web-time = "1.1.0"
 anyhow = "1"
 futures = "0.3"
 log = "0.4"

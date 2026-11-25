@@ -2,7 +2,8 @@
 
 Rust port of Myelin on [gpui-ce](https://github.com/gpui-ce/gpui-ce), for desktop, iOS 15+ and Android 7+ (API 24, Vulkan 1.1 required).
 
-- `crates/client`: the app. `run()` is shared by desktop `main.rs` and the mobile entry (`mobl_adapter::main!`). It currently hosts an input/services lab for checking the mobile backends.
+- `crates/core`, `crates/ui`, `crates/editor`, `crates/client`: the app. What each owns and may depend on: [docs/architecture.md](docs/architecture.md).
+- `crates/client`: `run()` is shared by desktop `main.rs` and the mobile entry (`mobl_adapter::main!`).
 - `crates/mobl-adapter`: gpui-ce `Platform` backend for iOS and Android, plus myelin's native features (Pencil, handwriting, store, web auth, folders). Design and decisions: [docs/mobl-adapter.md](docs/mobl-adapter.md).
 
 ## Run
@@ -15,4 +16,4 @@ Rust port of Myelin on [gpui-ce](https://github.com/gpui-ce/gpui-ce), for deskto
 | Android | `scripts/build-android.sh [debug\|release]` then `adb install -r <apk>` | [mobile/android/README.md](mobile/android/README.md) |
 | Run on a connected device | `scripts/run-device.sh ios\|android [debug\|release]` (builds, installs, launches) | iOS: `DEVICE=<udid\|name>` to pick a device |
 
-Unit tests: `cargo test -p mobl-adapter -p client` (host).
+Unit tests: `cargo test -p mobl-adapter -p myelin-core -p editor` (host).
