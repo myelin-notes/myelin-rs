@@ -48,7 +48,8 @@ pub(crate) fn complete(id: u64, result: Result<String, String>) {
     }
 }
 
-#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+// Only iOS pushes events today (Pencil gestures).
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) fn event(topic: &str, json: &str) {
     match topic {
         "pencil" => crate::pencil::emit(json),

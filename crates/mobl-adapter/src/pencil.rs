@@ -40,6 +40,7 @@ pub fn subscribe() -> UnboundedReceiver<PencilGesture> {
     GESTURES.subscribe()
 }
 
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))]
 pub(crate) fn emit(json: &str) {
     match serde_json::from_str(json) {
         Ok(gesture) => GESTURES.emit(gesture),
