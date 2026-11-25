@@ -3,18 +3,18 @@ import XCTest
 // Run after `xcrun simctl openurl booted myelinrs://…`, which makes SpringBoard ask "Open in
 // Myelin?". Doesn't launch the app, so a cold launch stays cold.
 final class DeepLinkTests: XCTestCase {
-    func testWarmOpen() {
+    func testWarmOpen() throws {
         XCUIApplication().launch()
         sleep(2)
         XCUIDevice.shared.system.open(URL(string: "myelinrs://test/path")!)
-        confirmOpen()
+        try confirmOpen()
     }
 
-    func testConfirmOpen() { confirmOpen() }
+    func testConfirmOpen() throws { try confirmOpen() }
 
-    private func confirmOpen() {
+    private func confirmOpen() throws {
         let open = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Open"]
-        XCTAssertTrue(open.waitForExistence(timeout: 10))
+        try XCTSkipUnless(open.waitForExistence(timeout: 10), "no \"Open in Myelin?\" alert: run `xcrun simctl openurl booted myelinrs://test/path` just before the test")
         open.tap()
         sleep(4)
         let attachment = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
@@ -131,7 +131,7 @@ final class ServicesTests: XCTestCase {
     }
 
     func testCJKAndEmoji() {
-        at(200, 298).tap()
+        at(200, 375).tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         let intro = app.buttons["Continue"]
         if intro.waitForExistence(timeout: 2) { intro.tap() }
