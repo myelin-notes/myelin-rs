@@ -188,7 +188,7 @@ an Android stylus tablet for hardware-only checks.
 
 ## Risks
 
-- **Emoji on Android don't render.** Recent Android ships `NotoColorEmoji` as COLRv1, and gpui-ce's swash rasterizer supports only COLRv0, CBDT and sbix. Fix options: the app bundles a CBDT emoji font via `add_fonts`, or gpui-ce gains COLRv1 support. Undecided.
+- **Android emoji use a bundled font.** Recent Android's system `NotoColorEmoji` is COLRv1, which gpui-ce's swash rasterizer can't draw. The `mobl` module ships Google's CBDT build (renamed family "Noto Color Emoji CBDT", ~10.7 MB APK asset) as the first fallback family. It won't follow system emoji updates. Drop it if gpui-ce gains COLRv1.
 - **Android clipboard is text only.** Images are dropped.
 
 - **Keystroke display.** gpui-ce's `Keystroke` display/`unparse` have no iOS/Android branch: they uppercase the key and drop cmd. Wherever myelin shows shortcuts on mobile, it formats them itself (see `key_label` in `crates/client/src/lab.rs`).
