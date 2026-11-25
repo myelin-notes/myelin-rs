@@ -7,6 +7,8 @@ use gpui_wgpu::wgpu;
 pub const LEVELS: usize = 3;
 /// Cascaded RDP tolerances in world units, one per LOD level.
 pub const TOL: [f32; LEVELS] = [0.1, 0.5, 10.0];
+/// Zoom at or below which each LOD level is used. LOD2 switches early (0.2), so its error can exceed half a pixel.
+const SWITCH_ZOOM: [f32; LEVELS] = [f32::INFINITY, 1.0, 0.2];
 const MAX_CHUNK_POINTS: u32 = 4096;
 const MAX_CHUNK_EXTENT: f32 = 2048.0;
 const MIN_CAP: u64 = 4096;
@@ -95,9 +97,6 @@ pub struct Chunk {
     pub max: [f32; 2],
     pub ranges: [Range<u32>; LEVELS],
 }
-
-/// Zoom at or below which each LOD level is used. LOD2 switches early (0.2), so its error can exceed half a pixel.
-const SWITCH_ZOOM: [f32; LEVELS] = [f32::INFINITY, 1.0, 0.2];
 
 /// Largest LOD level whose switch zoom is at or above `zoom`.
 pub fn lod_level(zoom: f32) -> usize {
