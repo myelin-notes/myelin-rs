@@ -25,7 +25,14 @@ final class MoblSceneDelegate: UIResponder, UIWindowSceneDelegate {
         controller.view.contentScaleFactor = scene.screen.scale
         // gpui's launch callback runs here, not in didFinishLaunching: under the scene lifecycle
         // the window and view only exist once the scene connects.
+        moblController = controller
         mobl_start(Unmanaged.passUnretained(controller.view).toOpaque())
+        // Cold launch via a deep link; the app's `on_open_urls` is registered by now.
+        for context in connectionOptions.urlContexts { mobl_open_url(context.url.absoluteString) }
+    }
+
+    func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+        for context in contexts { mobl_open_url(context.url.absoluteString) }
     }
 
     func sceneWillEnterForeground(_ scene: UIScene) {
@@ -70,6 +77,9 @@ final class MoblViewController: UIViewController {
         keyboardProbe.isHidden = true
         view.addSubview(keyboardProbe)
         NotificationCenter.default.addObserver(
+            forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: .main
+        ) { _ in mobl_thermal_changed() }
+        NotificationCenter.default.addObserver(
             self, selector: #selector(keyboardWillChangeFrame),
             name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         // UIKit animates the bounds on rotation; the default `.resize` would stretch the
@@ -84,6 +94,12 @@ final class MoblViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         displayLink.add(to: .main, forMode: .common)
+    }
+
+    // Deprecated in iOS 17 for registerForTraitChanges, which the iOS 15 target lacks.
+    override func traitCollectionDidChange(_ previous: UITraitCollection?) {
+        super.traitCollectionDidChange(previous)
+        if previous?.userInterfaceStyle != traitCollection.userInterfaceStyle { mobl_appearance_changed() }
     }
 
     @objc private func frame() {

@@ -8,11 +8,12 @@ use std::{
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::{
-    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, Bounds, ClipboardItem,
-    CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem,
+    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, Bounds, ClipboardEntry,
+    ClipboardItem, ClipboardString, CursorStyle, DisplayId, DummyKeyboardMapper,
+    ForegroundExecutor, HapticFeedbackStyle, Image, ImageFormat, Keymap, Menu, MenuItem,
     PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Task, ThermalState,
-    WindowAppearance, WindowParams,
+    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point, Task, ThermalState,
+    WindowAppearance, WindowParams, px, size,
 };
 use gpui_parley::ParleyTextSystem;
 use gpui_render::SwashGlyphRasterizer;
@@ -21,10 +22,18 @@ use objc2::{MainThreadMarker, rc::Retained};
 use objc2_foundation::ns_string;
 use objc2_ui_kit::{UIApplication, UIView};
 
-use super::{
-    dispatcher::IosDispatcher,
-    window::{IosWindow, WindowState},
-};
+use serde::Deserialize;
+use serde_json::json;
+
+use crate::bridge;
+
+#[derive(Deserialize)]
+struct Credential {
+    user: String,
+    password: Vec<u8>,
+}
+
+use super::{dispatcher::IosDispatcher, native, window::IosWindow};
 
 thread_local! {
     /// gpui's launch callback, parked by `run` until the shell calls `mobl_start`.
@@ -34,6 +43,8 @@ thread_local! {
     pub(super) static LIFECYCLE: Cell<Option<Box<dyn FnMut(AppLifecyclePhase)>>> =
         const { Cell::new(None) };
     pub(super) static MEMORY_WARNING: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+    pub(super) static OPEN_URLS: Cell<Option<Box<dyn FnMut(Vec<String>)>>> = const { Cell::new(None) };
+    pub(super) static THERMAL: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
 }
 
 pub(crate) struct IosPlatform {
@@ -46,9 +57,11 @@ pub(crate) struct IosPlatform {
 impl IosPlatform {
     pub(crate) fn new() -> Self {
         let dispatcher = Arc::new(IosDispatcher);
+        let foreground_executor = ForegroundExecutor::new(dispatcher.clone());
+        native::set_foreground_executor(foreground_executor.clone());
         Self {
-            background_executor: BackgroundExecutor::new(dispatcher.clone()),
-            foreground_executor: ForegroundExecutor::new(dispatcher),
+            background_executor: BackgroundExecutor::new(dispatcher),
+            foreground_executor,
             text_system: Arc::new(
                 ParleyTextSystem::new(SwashGlyphRasterizer::default())
                     .with_system_fallback_family(".AppleSystemUIFont")
@@ -64,7 +77,15 @@ fn root_view() -> Option<Retained<UIView>> {
     ROOT_VIEW.with(|view| view.get().cloned())
 }
 
-/// The screen, approximated by the fullscreen root view (points, current orientation).
+pub(super) fn appearance() -> WindowAppearance {
+    if native::is_dark() {
+        WindowAppearance::Dark
+    } else {
+        WindowAppearance::Light
+    }
+}
+
+/// The scene's screen (points, current orientation).
 #[derive(Debug)]
 pub(super) struct IosDisplay;
 
@@ -74,11 +95,12 @@ impl PlatformDisplay for IosDisplay {
     }
 
     fn uuid(&self) -> Result<uuid::Uuid> {
-        Err(anyhow!("display uuid is not available on iOS"))
+        Ok(uuid::Uuid::from_u128(1)) // the one built-in screen
     }
 
     fn bounds(&self) -> Bounds<Pixels> {
-        root_view().map_or_else(Bounds::default, |view| WindowState::view_bounds(&view))
+        let (width, height) = native::screen_size();
+        Bounds::new(Point::default(), size(px(width as f32), px(height as f32)))
     }
 }
 
@@ -148,12 +170,16 @@ impl Platform for IosPlatform {
     }
 
     fn window_appearance(&self) -> WindowAppearance {
-        WindowAppearance::Light
+        appearance()
     }
 
-    fn open_url(&self, _url: &str) {}
+    fn open_url(&self, url: &str) {
+        native::open_url(url);
+    }
 
-    fn on_open_urls(&self, _callback: Box<dyn FnMut(Vec<String>)>) {}
+    fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
+        OPEN_URLS.set(Some(callback));
+    }
 
     fn register_url_scheme(&self, _url: &str) -> Task<Result<()>> {
         Task::ready(Ok(()))
@@ -161,13 +187,22 @@ impl Platform for IosPlatform {
 
     fn prompt_for_paths(
         &self,
-        _options: PathPromptOptions,
+        options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         let (tx, rx) = oneshot::channel();
-        tx.send(Err(anyhow!(
-            "prompt_for_paths is not implemented on iOS yet"
-        )))
-        .ok();
+        if options.directories {
+            tx.send(Err(anyhow!(
+                "directories are picked with mobl_adapter::folders"
+            )))
+            .ok();
+        } else {
+            native::spawn(async move {
+                let paths =
+                    bridge::call("system.pickFiles", json!({ "multiple": options.multiple }));
+                tx.send(paths.await).ok();
+            })
+            .detach();
+        }
         rx
     }
 
@@ -215,10 +250,29 @@ impl Platform for IosPlatform {
     fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn Action) -> bool>) {}
 
     fn thermal_state(&self) -> ThermalState {
-        ThermalState::Nominal
+        match native::thermal() {
+            0 => ThermalState::Nominal,
+            1 => ThermalState::Fair,
+            2 => ThermalState::Serious,
+            _ => ThermalState::Critical,
+        }
     }
 
-    fn on_thermal_state_change(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>) {
+        THERMAL.set(Some(callback));
+    }
+
+    fn supports_haptic_feedback(&self) -> bool {
+        native::supports_haptics()
+    }
+
+    fn play_haptic_feedback(&self, style: HapticFeedbackStyle) {
+        native::haptic(match style {
+            HapticFeedbackStyle::Generic => 0,
+            HapticFeedbackStyle::Alignment => 1,
+            HapticFeedbackStyle::LevelChange => 2,
+        });
+    }
 
     fn app_path(&self) -> Result<PathBuf> {
         Err(anyhow!("app_path is not available on iOS"))
@@ -241,21 +295,47 @@ impl Platform for IosPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        None
+        let mut entries = Vec::new();
+        if let Some(text) = native::clipboard_text() {
+            entries.push(ClipboardEntry::String(ClipboardString::new(text)));
+        }
+        if let Some(png) = native::clipboard_image() {
+            entries.push(ClipboardEntry::Image(Image::from_bytes(
+                ImageFormat::Png,
+                png,
+            )));
+        }
+        (!entries.is_empty()).then_some(ClipboardItem { entries })
     }
 
-    fn write_to_clipboard(&self, _item: ClipboardItem) {}
-
-    fn write_credentials(&self, _url: &str, _username: &str, _password: &[u8]) -> Task<Result<()>> {
-        Task::ready(Err(anyhow!("credentials are not implemented on iOS yet")))
+    // UIPasteboard's `string` and `image` are alternatives, so text wins over an image.
+    fn write_to_clipboard(&self, item: ClipboardItem) {
+        if let Some(text) = item.text() {
+            native::set_clipboard_text(&text);
+        } else if let Some(ClipboardEntry::Image(image)) = item
+            .entries
+            .iter()
+            .find(|entry| matches!(entry, ClipboardEntry::Image(_)))
+        {
+            native::set_clipboard_image(&image.bytes);
+        }
     }
 
-    fn read_credentials(&self, _url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
-        Task::ready(Ok(None))
+    fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+        let args = json!({ "url": url, "username": username, "password": password });
+        native::spawn(bridge::call("credentials.write", args))
     }
 
-    fn delete_credentials(&self, _url: &str) -> Task<Result<()>> {
-        Task::ready(Err(anyhow!("credentials are not implemented on iOS yet")))
+    fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
+        let args = json!({ "url": url });
+        native::spawn(async move {
+            let found: Option<Credential> = bridge::call("credentials.read", args).await?;
+            Ok(found.map(|found| (found.user, found.password)))
+        })
+    }
+
+    fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
+        native::spawn(bridge::call("credentials.delete", json!({ "url": url })))
     }
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
