@@ -186,6 +186,17 @@ an Android stylus tablet for hardware-only checks.
   (Pencil, stylus, store purchases) is listed for manual testing, never faked.
 - Report every check you ran with its output. Say plainly what was not verified.
 
+## Status (2026-11-25)
+
+M0–M6 are done on both platforms and merged on `mobl-adapter`. Verified on the iPhone 17 / iPad Pro simulators (iOS 26.5) and the API 36 emulator; API 24 only checks the unsupported-device message.
+
+**Hardware-only checks still open**
+- iPad + Apple Pencil: ink pressure/tilt in the lab pen pad, strokes leaving the pad keep inking, Pencil outside the pad taps/scrolls, double-tap and squeeze show `pencil <kind> <action>`.
+- Android stylus tablet: pressure, tilt, azimuth direction, eraser end, palm resting while drawing, smooth fast strokes.
+- Store: StoreKit purchase via Xcode Run (or a sandbox device); a real Play purchase from a Play-installed build.
+- Real-device keyboards: hardware backspace and key repeat on iOS, CJK IMEs on Android.
+- Release builds on armv7/x86_64 Android devices and on a real iOS 15 device; signed iOS archive and Android keystore signing.
+
 ## Risks
 
 - **Android emoji use a bundled font.** Recent Android's system `NotoColorEmoji` is COLRv1, which gpui-ce's swash rasterizer can't draw. The `mobl` module ships Google's CBDT build (renamed family "Noto Color Emoji CBDT", ~10.7 MB APK asset) as the first fallback family. It won't follow system emoji updates. Drop it if gpui-ce gains COLRv1.
