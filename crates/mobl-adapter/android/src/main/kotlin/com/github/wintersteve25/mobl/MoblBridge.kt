@@ -100,6 +100,13 @@ object MoblBridge {
 
     @JvmField var activity: MoblActivity? = null
 
+    /** Set before [start], when `activity` isn't yet. */
+    @JvmField var assets: android.content.res.AssetManager? = null
+
+    /** The bundled CBDT Noto Color Emoji; the system's is COLRv1, which gpui can't draw. */
+    @JvmStatic fun emojiFont(): ByteArray? =
+        assets?.open("NotoColorEmoji.ttf")?.use { it.readBytes() }
+
     /** Whether a gpui text field has focus; [MoblSurfaceView.onCheckIsTextEditor] reports it. */
     @JvmField var editing = false
     @JvmField var inputType = 1

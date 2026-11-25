@@ -5,7 +5,7 @@ use std::sync::OnceLock;
 use ::jni::{
     JNIEnv, JavaVM,
     errors::Result,
-    objects::{GlobalRef, JClass, JString, JValue},
+    objects::{GlobalRef, JByteArray, JClass, JString, JValue},
 };
 
 static HOST: OnceLock<(JavaVM, GlobalRef)> = OnceLock::new();
@@ -79,6 +79,16 @@ pub(super) fn sync(method: &str, arg: &str) -> Option<String> {
         Ok(Some(String::from(env.get_string(&JString::from(result))?)))
     })
     .flatten()
+}
+
+/// `MoblBridge.emojiFont`: the bundled CBDT emoji font.
+pub(super) fn emoji_font() -> Option<Vec<u8>> {
+    with_bridge("emojiFont", |env, class| {
+        let bytes = env
+            .call_static_method(class, "emojiFont", "()[B", &[])?
+            .l()?;
+        env.convert_byte_array(JByteArray::from(bytes))
+    })
 }
 
 /// Starts the feature call `id` (see `bridge::call`); Kotlin answers through `MoblBridge.complete`.

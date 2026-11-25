@@ -47,6 +47,7 @@ open class MoblActivity : ComponentActivity() {
             // Rust's std::env::temp_dir() reads TMPDIR, which Android leaves unset.
             Os.setenv("TMPDIR", cacheDir.absolutePath, true)
             System.loadLibrary("client")
+            MoblBridge.assets = assets
             MoblBridge.start()
         }
         MoblBridge.activity = this
