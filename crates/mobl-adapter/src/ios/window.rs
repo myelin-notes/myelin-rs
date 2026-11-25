@@ -116,6 +116,7 @@ impl WindowState {
             ime.bottom.as_f32()
         );
         *self.insets.borrow_mut() = insets.clone();
+        crate::insets::INSETS.emit(insets.clone());
         self.with_callback(
             |callbacks| &mut callbacks.insets_changed,
             |callback| callback(insets),
