@@ -59,7 +59,7 @@ mod tests {
         phases.emit(2);
         let mut rx = phases.subscribe();
         phases.emit(3);
-        assert_eq!(rx.try_next().unwrap(), Some(2));
-        assert_eq!(rx.try_next().unwrap(), Some(3));
+        assert_eq!(rx.try_recv().ok(), Some(2));
+        assert_eq!(rx.try_recv().ok(), Some(3));
     }
 }
