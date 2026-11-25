@@ -15,4 +15,4 @@ Rust port of Myelin on [gpui-ce](https://github.com/gpui-ce/gpui-ce), for deskto
 | Android | `scripts/build-android.sh [debug\|release]` then `adb install -r <apk>` | [mobile/android/README.md](mobile/android/README.md) |
 | Run on a connected device | `scripts/run-device.sh ios\|android [debug\|release]` (builds, installs, launches) | iOS: `DEVICE=<udid\|name>` to pick a device |
 
-Unit tests: `cargo test -p mobl-adapter -p client` (host). UI tests: see the iOS README.
+Unit tests: `cargo test -p mobl-adapter -p client` (host).

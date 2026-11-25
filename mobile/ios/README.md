@@ -27,32 +27,8 @@ rebuilt unsigned (`CODE_SIGNING_ALLOWED=NO`); that archive cannot be
 installed. To run on a phone, sign in to the team in Xcode, open `Myelin.xcodeproj` (after a script
 run), pick the device and Run.
 
-## UI tests
-
-After `scripts/build-ios.sh` (debug simulator):
-
-```sh
-xcodebuild test -project mobile/ios/Myelin.xcodeproj -scheme Myelin \
-  -destination 'platform=iOS Simulator,name=iPhone 17' -derivedDataPath target/ios
-```
-
-Screenshots are attached to each test in the `.xcresult`. Tests that need a setup that is missing
-(StoreKit config, IME keyboard) skip with a message.
-
 ## Testing store purchases
 
 The scheme's StoreKit configuration (`Myelin.storekit`) is applied only when Xcode launches the app.
 Open `Myelin.xcodeproj`, choose the Myelin scheme and a simulator, and press Run. Under plain
-`xcodebuild`, products are empty and `FeaturesTests.testStore` is skipped.
-
-## Simulator IME keyboards
-
-`testJapaneseIME` and `testChinesePinyinIME` need the IME keyboard to be the simulator's only
-keyboard:
-
-```sh
-xcrun simctl spawn <udid> defaults write .GlobalPreferences AppleKeyboards -array 'ja_JP-Romaji@sw=QWERTY-Japanese;hw=Automatic'
-# or 'zh_Hans-Pinyin@sw=Pinyin-Simplified;hw=Automatic'
-```
-
-Restart the app (or simulator) afterwards.
+`xcodebuild`, products are empty.
