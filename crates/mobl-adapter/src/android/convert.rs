@@ -5,7 +5,10 @@ use std::{
     f32::consts::{FRAC_PI_2, TAU},
 };
 
-use gpui::{Capslock, Keystroke, Modifiers, MouseButton, TouchId, TouchPhase};
+use gpui::{
+    Autocapitalize, Capslock, Keystroke, Modifiers, MouseButton, TextInputAction,
+    TextInputConfiguration, TouchId, TouchPhase,
+};
 
 /// Pointer phases as `MoblBridge.TOUCH_*` sends them.
 pub(crate) fn phase(phase: i32) -> Option<TouchPhase> {
@@ -170,6 +173,53 @@ pub(crate) fn keystroke(code: i32, meta: i32, chars: u32, base: u32) -> Option<K
     })
 }
 
+/// `EditorInfo.inputType`: always `TYPE_CLASS_TEXT`, plus flags from the configuration.
+pub(crate) fn input_type(config: &TextInputConfiguration) -> i32 {
+    const CLASS_TEXT: i32 = 0x1;
+    const CAP_CHARACTERS: i32 = 0x1000;
+    const CAP_WORDS: i32 = 0x2000;
+    const CAP_SENTENCES: i32 = 0x4000;
+    const AUTO_CORRECT: i32 = 0x8000;
+    const MULTI_LINE: i32 = 0x2_0000;
+    const NO_SUGGESTIONS: i32 = 0x8_0000;
+    let mut flags = CLASS_TEXT
+        | match config.autocapitalize {
+            Autocapitalize::None => 0,
+            Autocapitalize::Words => CAP_WORDS,
+            Autocapitalize::Sentences => CAP_SENTENCES,
+            Autocapitalize::Characters => CAP_CHARACTERS,
+        };
+    if config.autocorrect {
+        flags |= AUTO_CORRECT;
+    }
+    if !config.suggestions {
+        flags |= NO_SUGGESTIONS;
+    }
+    // Android shows an Enter key only for multi-line fields, and `Enter` asks for one.
+    if config.input_action == TextInputAction::Enter {
+        flags |= MULTI_LINE;
+    }
+    flags
+}
+
+/// `EditorInfo.imeOptions`: the action key, and never the fullscreen extract UI (gpui draws the field).
+pub(crate) fn ime_options(config: &TextInputConfiguration) -> i32 {
+    const NO_EXTRACT_UI: i32 = 0x1000_0000;
+    const NO_FULLSCREEN: i32 = 0x0200_0000;
+    NO_EXTRACT_UI
+        | NO_FULLSCREEN
+        | match config.input_action {
+            TextInputAction::Unspecified => 0,
+            TextInputAction::Enter => 1, // IME_ACTION_NONE
+            TextInputAction::Go => 2,
+            TextInputAction::Search => 3,
+            TextInputAction::Send => 4,
+            TextInputAction::Next => 5,
+            TextInputAction::Done => 6,
+            TextInputAction::Previous => 7,
+        }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -177,6 +227,26 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn text_input_configuration() {
+        let off = TextInputConfiguration::default();
+        assert_eq!(input_type(&off), 0x1 | 0x8_0000);
+        assert_eq!(ime_options(&off), 0x1200_0000);
+        let on = TextInputConfiguration {
+            autocorrect: true,
+            autocapitalize: Autocapitalize::Sentences,
+            suggestions: true,
+            input_action: TextInputAction::Search,
+        };
+        assert_eq!(input_type(&on), 0x1 | 0x4000 | 0x8000);
+        assert_eq!(ime_options(&on), 0x1200_0000 | 3);
+        let enter = TextInputConfiguration {
+            input_action: TextInputAction::Enter,
+            ..on
+        };
+        assert_eq!(input_type(&enter) & 0x2_0000, 0x2_0000);
     }
 
     #[test]

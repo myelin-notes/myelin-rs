@@ -7,6 +7,8 @@ mod convert;
 #[cfg(target_os = "android")]
 mod dispatcher;
 #[cfg(target_os = "android")]
+mod host;
+#[cfg(target_os = "android")]
 mod input;
 #[cfg(target_os = "android")]
 mod jni;
