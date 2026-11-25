@@ -5,6 +5,7 @@ use std::{
     f32::consts::{FRAC_PI_2, TAU},
 };
 
+use crate::touch::Route;
 use gpui::{
     Autocapitalize, Capslock, HapticFeedbackStyle, Keystroke, Modifiers, MouseButton,
     TextInputAction, TextInputConfiguration, ThermalState, TouchId, TouchPhase, WindowAppearance,
@@ -79,8 +80,7 @@ pub(crate) fn azimuth(orientation: f32) -> f32 {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Contact {
     pub(crate) id: TouchId,
-    /// A stylus contact that started inside `pen::captures`: all of it goes to the pen stream.
-    pub(crate) pen: bool,
+    pub(crate) route: Route,
 }
 
 /// Live contacts by Android pointer id, which Android reuses once a pointer lifts.
@@ -92,10 +92,10 @@ pub(crate) struct Contacts {
 
 impl Contacts {
     /// A new contact; `TouchId`s are never reused, so gpui can't confuse an old touch with a new one.
-    pub(crate) fn start(&mut self, pointer: i32, pen: bool) -> Contact {
+    pub(crate) fn start(&mut self, pointer: i32, route: Route) -> Contact {
         let contact = Contact {
             id: TouchId(self.next),
-            pen,
+            route,
         };
         self.next += 1;
         self.active.insert(pointer, contact);

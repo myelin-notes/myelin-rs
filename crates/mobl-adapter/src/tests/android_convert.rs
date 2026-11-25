@@ -65,14 +65,14 @@ fn azimuth_maps_android_orientation_to_uikit() {
 #[test]
 fn contacts_never_reuse_ids() {
     let mut contacts = Contacts::default();
-    let pen = contacts.start(0, true);
-    let finger = contacts.start(1, false);
+    let pen = contacts.start(0, Route::Pen);
+    let finger = contacts.start(1, Route::Touch);
     contacts.end(0);
     assert_eq!(contacts.get(0), None);
     assert_eq!(contacts.get(1), Some(finger));
-    let again = contacts.start(0, false); // Android reuses pointer id 0
+    let again = contacts.start(0, Route::Gpui); // Android reuses pointer id 0
     assert!(pen.id != again.id && finger.id != again.id);
-    assert!(pen.pen && !again.pen);
+    assert!(pen.route == Route::Pen && again.route == Route::Gpui);
 }
 
 #[test]

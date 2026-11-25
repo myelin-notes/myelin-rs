@@ -14,7 +14,10 @@ use super::{
     convert::{self, TOOL_ERASER},
     window::{WindowInner, scale_factor},
 };
-use crate::pen::{self, PenSample};
+use crate::{
+    pen::{self, PenSample},
+    touch::{self, Route},
+};
 
 /// One pointer sample from `MoblBridge.pointer`; `x`, `y` are view pixels.
 pub(super) struct Pointer {
@@ -41,8 +44,8 @@ impl WindowInner {
         };
         let position = dp(p.x, p.y);
         let contact = if phase == TouchPhase::Started {
-            let pen = convert::is_stylus(p.tool) && pen::captures(position);
-            self.contacts.borrow_mut().start(p.id, pen)
+            let route = touch::route(convert::is_stylus(p.tool), position);
+            self.contacts.borrow_mut().start(p.id, route)
         } else {
             let Some(contact) = self.contacts.borrow().get(p.id) else {
                 return;
@@ -52,7 +55,17 @@ impl WindowInner {
         if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) {
             self.contacts.borrow_mut().end(p.id);
         }
-        if contact.pen {
+        if contact.route == Route::Touch {
+            touch::TOUCHES.emit(TouchEvent {
+                id: contact.id,
+                phase,
+                position,
+                predicted_position: None,
+                force: None,
+            });
+            return;
+        }
+        if contact.route == Route::Pen {
             pen::SAMPLES.emit(PenSample {
                 id: contact.id,
                 phase,

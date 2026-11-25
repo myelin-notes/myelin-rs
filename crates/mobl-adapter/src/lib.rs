@@ -9,6 +9,7 @@ pub mod lifecycle;
 pub mod pen;
 pub mod pencil;
 pub mod store;
+pub mod touch;
 mod subscriber;
 pub mod web_auth;
 

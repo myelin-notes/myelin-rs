@@ -42,21 +42,26 @@ fn pen_routing_is_decided_at_contact_start() {
     )));
     let inside = point(px(50.), px(50.));
     let outside = point(px(150.), px(50.));
-    let routes = |pencil: bool, at| pencil && crate::pen::captures(at);
-    assert!(routes(true, inside));
-    assert!(!routes(true, outside));
-    assert!(!routes(false, inside));
+    let routes = crate::touch::route;
+    assert_eq!(routes(true, inside), Route::Pen);
+    assert_eq!(routes(true, outside), Route::Gpui);
+    // No touch region: fingers stay with gpui.
+    assert_eq!(routes(false, inside), Route::Gpui);
+    crate::touch::set_capture_region(Some(Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))));
+    assert_eq!(routes(false, inside), Route::Touch);
+    assert_eq!(routes(false, outside), Route::Gpui);
+    crate::touch::set_capture_region(None);
 
     let mut contacts = Contacts::default();
-    let pen = contacts.start(1, routes(true, inside));
+    let pen = contacts.start(1, Route::Pen);
     crate::pen::set_capture_region(None);
     // Later phases look the contact up, whatever the region or position is by then.
     assert_eq!(contacts.get(1), Some(pen));
-    assert!(pen.pen);
-    let finger = contacts.start(2, false);
+    assert_eq!(pen.route, Route::Pen);
+    let finger = contacts.start(2, Route::Gpui);
     contacts.end(1);
     assert_eq!(contacts.get(1), None);
-    let again = contacts.start(1, false);
+    let again = contacts.start(1, Route::Gpui);
     assert!(pen.id != finger.id && again.id != pen.id && again.id != finger.id);
 }
 

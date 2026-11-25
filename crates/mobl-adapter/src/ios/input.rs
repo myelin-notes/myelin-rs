@@ -18,7 +18,10 @@ use super::{
     },
     window::WindowState,
 };
-use crate::pen::{self, PenSample};
+use crate::{
+    pen::{self, PenSample},
+    touch::{self, Route},
+};
 
 fn position(at: CGPoint) -> Point<Pixels> {
     point(px(at.x as f32), px(at.y as f32))
@@ -36,9 +39,9 @@ impl WindowState {
         let view = Some(&*self.view);
         let key = touch as *const UITouch as usize;
         let contact = if phase == TouchPhase::Started {
-            let pen = touch.r#type() == UITouchType::Pencil
-                && pen::captures(position(touch.preciseLocationInView(view)));
-            self.contacts.borrow_mut().start(key, pen)
+            let stylus = touch.r#type() == UITouchType::Pencil;
+            let at = position(touch.preciseLocationInView(view));
+            self.contacts.borrow_mut().start(key, touch::route(stylus, at))
         } else {
             let Some(contact) = self.contacts.borrow().get(key) else {
                 return;
@@ -49,9 +52,18 @@ impl WindowState {
             self.contacts.borrow_mut().end(key);
         }
 
-        if contact.pen {
-            self.pen_samples(contact.id, phase, touch, event);
-            return;
+        match contact.route {
+            Route::Pen => return self.pen_samples(contact.id, phase, touch, event),
+            Route::Touch => {
+                return touch::TOUCHES.emit(TouchEvent {
+                    id: contact.id,
+                    phase,
+                    position: position(touch.locationInView(view)),
+                    predicted_position: None,
+                    force: None,
+                });
+            }
+            Route::Gpui => {}
         }
         let predicted = event
             .filter(|_| phase == TouchPhase::Moved)

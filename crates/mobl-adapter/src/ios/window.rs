@@ -454,5 +454,12 @@ impl PlatformWindow for IosWindow {
         Some(self.state.renderer.borrow().gpu_specs())
     }
 
+    fn gpu_context_info(&self) -> Option<Box<dyn std::any::Any>> {
+        self.state.renderer
+            .borrow()
+            .gpu_context_info()
+            .map(|context| Box::new(context) as Box<dyn std::any::Any>)
+    }
+
     fn update_ime_position(&self, _bounds: Bounds<Pixels>) {}
 }

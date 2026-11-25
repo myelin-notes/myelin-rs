@@ -4,6 +4,8 @@ use gpui::PaintSurface;
     target_os = "macos",
     target_os = "linux",
     target_os = "freebsd",
+    target_os = "ios",
+    target_os = "android",
     all(target_os = "windows", feature = "wgpu-surfaces")
 ))]
 use gpui_render::shaders::{
@@ -18,6 +20,8 @@ mod platform;
 #[cfg(any(
     target_os = "linux",
     target_os = "freebsd",
+    target_os = "ios",
+    target_os = "android",
     all(target_family = "wasm", feature = "custom-gpu")
 ))]
 #[path = "surfaces/texture.rs"]
@@ -29,6 +33,8 @@ mod platform;
     target_os = "macos",
     target_os = "linux",
     target_os = "freebsd",
+    target_os = "ios",
+    target_os = "android",
     all(target_family = "wasm", feature = "custom-gpu"),
     all(target_os = "windows", feature = "wgpu-surfaces")
 )))]
@@ -42,6 +48,8 @@ pub(super) use platform::SurfaceCache;
     target_os = "macos",
     target_os = "linux",
     target_os = "freebsd",
+    target_os = "ios",
+    target_os = "android",
     all(target_os = "windows", feature = "wgpu-surfaces")
 ))]
 struct SurfaceBinding {
@@ -56,6 +64,8 @@ struct SurfaceBinding {
     target_os = "macos",
     target_os = "linux",
     target_os = "freebsd",
+    target_os = "ios",
+    target_os = "android",
     all(target_os = "windows", feature = "wgpu-surfaces")
 ))]
 impl SurfaceBinding {
@@ -92,6 +102,8 @@ impl WgpuRenderer {
         target_os = "macos",
         target_os = "linux",
         target_os = "freebsd",
+        target_os = "ios",
+        target_os = "android",
         all(target_os = "windows", feature = "wgpu-surfaces")
     ))]
     fn create_surface_bind_group(
@@ -118,6 +130,8 @@ impl WgpuRenderer {
         target_os = "macos",
         target_os = "linux",
         target_os = "freebsd",
+        target_os = "ios",
+        target_os = "android",
         all(target_os = "windows", feature = "wgpu-surfaces")
     ))]
     fn draw_surface_binding(

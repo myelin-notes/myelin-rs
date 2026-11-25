@@ -338,6 +338,8 @@ impl WgpuContextHandle {
     #[cfg(any(
         target_os = "linux",
         target_os = "freebsd",
+        target_os = "ios",
+        target_os = "android",
         all(target_os = "macos", feature = "custom-gpu"),
         all(target_family = "wasm", feature = "custom-gpu")
     ))]
@@ -402,6 +404,8 @@ impl WgpuRenderTarget {
     #[cfg(any(
         target_os = "linux",
         target_os = "freebsd",
+        target_os = "ios",
+        target_os = "android",
         all(target_os = "macos", feature = "custom-gpu"),
         all(target_family = "wasm", feature = "custom-gpu")
     ))]

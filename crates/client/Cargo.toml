@@ -5,10 +5,13 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
-gpui_elements.workspace = true
-anyhow.workspace = true
+gpui_wgpu = { workspace = true, features = ["custom-gpu"] }
+bytemuck = { version = "1", features = ["derive"] }
 futures.workspace = true
 mobl-adapter.workspace = true
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
-gpui_platform.workspace = true
+gpui_platform = { workspace = true, features = ["macos-wgpu"] }
+
+[target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
+libc = "0.2"

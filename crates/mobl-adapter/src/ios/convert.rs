@@ -2,6 +2,7 @@
 
 use std::{collections::HashMap, f32::consts::TAU};
 
+use crate::touch::Route;
 use gpui::{Autocapitalize, Keystroke, Modifiers, TextInputAction, TouchId, TouchPhase};
 
 /// `UITextAutocapitalizationType` raw value.
@@ -51,8 +52,7 @@ pub(crate) fn coalesced_phase(phase: TouchPhase, index: usize, count: usize) -> 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Contact {
     pub(crate) id: TouchId,
-    /// A pen contact that started inside `pen::captures`: all of it goes to the pen stream.
-    pub(crate) pen: bool,
+    pub(crate) route: Route,
 }
 
 /// Live contacts by UITouch identity, which UIKit keeps for a touch's whole lifetime.
@@ -64,10 +64,10 @@ pub(crate) struct Contacts {
 
 impl Contacts {
     /// A new contact; ids are never reused, so gpui can't confuse an old touch with a new one.
-    pub(crate) fn start(&mut self, touch: usize, pen: bool) -> Contact {
+    pub(crate) fn start(&mut self, touch: usize, route: Route) -> Contact {
         let contact = Contact {
             id: TouchId(self.next),
-            pen,
+            route,
         };
         self.next += 1;
         self.active.insert(touch, contact);

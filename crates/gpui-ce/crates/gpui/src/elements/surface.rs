@@ -18,6 +18,8 @@ pub enum SurfaceSource {
     #[cfg(any(
         target_os = "linux",
         target_os = "freebsd",
+        target_os = "ios",
+        target_os = "android",
         all(target_os = "macos", feature = "custom-gpu"),
         all(target_family = "wasm", feature = "custom-gpu")
     ))]
@@ -49,6 +51,8 @@ impl std::fmt::Debug for SurfaceSource {
             #[cfg(any(
                 target_os = "linux",
                 target_os = "freebsd",
+                target_os = "ios",
+                target_os = "android",
                 all(target_os = "macos", feature = "custom-gpu"),
                 all(target_family = "wasm", feature = "custom-gpu")
             ))]
@@ -73,6 +77,8 @@ impl SurfaceSource {
             #[cfg(any(
                 target_os = "linux",
                 target_os = "freebsd",
+                target_os = "ios",
+                target_os = "android",
                 all(target_os = "macos", feature = "custom-gpu"),
                 all(target_family = "wasm", feature = "custom-gpu")
             ))]

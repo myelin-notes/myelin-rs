@@ -66,6 +66,8 @@ pub(super) struct WgpuPipelines {
             target_os = "macos",
             target_os = "linux",
             target_os = "freebsd",
+            target_os = "ios",
+            target_os = "android",
             all(target_os = "windows", feature = "wgpu-surfaces")
         )),
         allow(dead_code)
@@ -264,6 +266,8 @@ impl WgpuBindGroupLayouts {
         target_os = "macos",
         target_os = "linux",
         target_os = "freebsd",
+        target_os = "ios",
+        target_os = "android",
         all(target_os = "windows", feature = "wgpu-surfaces")
     ))]
     pub(super) fn create_surface(
@@ -742,6 +746,8 @@ mod tests {
             target_os = "macos",
             target_os = "linux",
             target_os = "freebsd",
+            target_os = "ios",
+            target_os = "android",
             all(target_os = "windows", feature = "wgpu-surfaces")
         ))]
         let _surface = layouts.create_surface(device, binding(), &view, &view, &sampler);
