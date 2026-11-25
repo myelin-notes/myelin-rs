@@ -3,11 +3,12 @@
 use ::jni::{
     JNIEnv,
     objects::{JClass, JObject},
-    sys::{jfloat, jint},
+    sys::{jboolean, jfloat, jint},
 };
+use gpui::AppLifecyclePhase;
 use ndk::native_window::NativeWindow;
 
-use super::window;
+use super::{platform, window};
 
 unsafe extern "C" {
     /// Exported by the app through `mobl_adapter::main!`.
@@ -15,7 +16,10 @@ unsafe extern "C" {
 }
 
 #[unsafe(no_mangle)]
-extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_start(_env: JNIEnv, _class: JClass) {
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_start(
+    _env: JNIEnv,
+    _class: JClass,
+) {
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
@@ -48,8 +52,8 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_surfaceChanged(
     width: jint,
     height: jint,
     density: jfloat,
-) {
-    window::surface_changed(width, height, density);
+) -> jboolean {
+    window::surface_changed(width, height, density).into()
 }
 
 #[unsafe(no_mangle)]
@@ -58,4 +62,28 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_surfaceDestroye
     _class: JClass,
 ) {
     window::surface_destroyed();
+}
+
+/// `phase` is one of `MoblBridge.PHASE_*`.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_lifecycle(
+    _env: JNIEnv,
+    _class: JClass,
+    phase: jint,
+) {
+    platform::lifecycle(match phase {
+        0 => AppLifecyclePhase::Active,
+        1 => AppLifecyclePhase::Inactive,
+        2 => AppLifecyclePhase::Background,
+        3 => AppLifecyclePhase::Foreground,
+        _ => panic!("MoblBridge.lifecycle: unknown phase {phase}"),
+    });
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_memoryWarning(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    platform::memory_warning();
 }

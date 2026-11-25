@@ -1,10 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+    <!-- Vulkan 1.1 (VK_MAKE_API_VERSION(0, 1, 1, 0)): wgpu-hal 29 hides Vulkan 1.0 devices that lack
+         VK_KHR_storage_buffer_storage_class or VK_KHR_maintenance1, both core in 1.1. -->
+    <uses-feature
+        android:name="android.hardware.vulkan.version"
+        android:version="0x401000"
+        android:required="true" />
     <application
         android:label="Myelin"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name="com.github.wintersteve25.mobl.MoblActivity"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|density|uiMode|keyboard|keyboardHidden"
             android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
