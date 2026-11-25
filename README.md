@@ -13,5 +13,6 @@ Rust port of Myelin on [gpui-ce](https://github.com/gpui-ce/gpui-ce), for deskto
 | iOS simulator | `scripts/build-ios.sh` then `xcrun simctl install booted <app> && xcrun simctl launch booted com.github.wintersteve25.myelinrs` | [mobile/ios/README.md](mobile/ios/README.md) |
 | iOS release / device | `scripts/build-ios.sh release [simulator\|device]` | device archive is unsigned until a provisioning profile exists |
 | Android | `scripts/build-android.sh [debug\|release]` then `adb install -r <apk>` | [mobile/android/README.md](mobile/android/README.md) |
+| Run on a connected device | `scripts/run-device.sh ios\|android [debug\|release]` (builds, installs, launches) | iOS: `DEVICE=<udid\|name>` to pick a device |
 
 Unit tests: `cargo test -p mobl-adapter -p client` (host). UI tests: see the iOS README.

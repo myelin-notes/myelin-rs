@@ -27,6 +27,8 @@ xcodegen generate --spec mobile/ios/project.yml --quiet
 
 args=(-quiet -project mobile/ios/Myelin.xcodeproj -scheme Myelin -configuration "$Config"
   -destination "$xdest" -derivedDataPath target/ios)
+# Opt-in (scripts/run-device.sh sets it): let Xcode create the profile and register the device.
+[ "${ALLOW_PROVISIONING_UPDATES:-}" = 1 ] && args+=(-allowProvisioningUpdates)
 if [ "$dest" = device ] && [ "$config" = release ]; then
   xc=(archive -archivePath target/ios/Myelin.xcarchive); out=target/ios/Myelin.xcarchive
 else
@@ -35,7 +37,7 @@ fi
 rm -rf "$out"
 if ! xcodebuild "${xc[@]}" "${args[@]}"; then
   [ "$dest" = device ] || exit 1
-  # No profile for the bundle id (we never pass -allowProvisioningUpdates): build unsigned.
+  # No profile for the bundle id (and no ALLOW_PROVISIONING_UPDATES): build unsigned.
   echo "Signing failed: rebuilding unsigned (CODE_SIGNING_ALLOWED=NO); the result cannot be installed" >&2
   xcodebuild "${xc[@]}" "${args[@]}" CODE_SIGNING_ALLOWED=NO
 fi
