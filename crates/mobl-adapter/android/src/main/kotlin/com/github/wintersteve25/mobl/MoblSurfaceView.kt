@@ -129,8 +129,18 @@ class MoblSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Ca
         }
     }
 
+    // A stylus barrel button becomes an eraser; see StylusEventRewriter.
     override fun onTouchEvent(event: MotionEvent): Boolean {
         if (event.getToolType(0) == MotionEvent.TOOL_TYPE_MOUSE) return mouse(event)
+        val rewritten = StylusEventRewriter.rewrite(event) ?: return true
+        return try {
+            touch(rewritten)
+        } finally {
+            if (rewritten !== event) rewritten.recycle()
+        }
+    }
+
+    private fun touch(event: MotionEvent): Boolean {
         val index = event.actionIndex
         when (event.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> pointer(event, index, MoblBridge.TOUCH_START)
