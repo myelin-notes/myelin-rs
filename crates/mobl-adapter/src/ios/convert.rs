@@ -2,7 +2,29 @@
 
 use std::{collections::HashMap, f32::consts::TAU};
 
-use gpui::{Keystroke, Modifiers, TouchId, TouchPhase};
+use gpui::{Autocapitalize, Keystroke, Modifiers, TextInputAction, TouchId, TouchPhase};
+
+/// `UITextAutocapitalizationType` raw value.
+pub(crate) fn autocapitalization_type(autocapitalize: Autocapitalize) -> isize {
+    match autocapitalize {
+        Autocapitalize::None => 0,
+        Autocapitalize::Words => 1,
+        Autocapitalize::Sentences => 2,
+        Autocapitalize::Characters => 3,
+    }
+}
+
+/// `UIReturnKeyType` raw value. UIKit has no "previous" key, and "enter" is its default key.
+pub(crate) fn return_key_type(action: TextInputAction) -> isize {
+    match action {
+        TextInputAction::Unspecified | TextInputAction::Enter | TextInputAction::Previous => 0,
+        TextInputAction::Go => 1,
+        TextInputAction::Next => 4,
+        TextInputAction::Search => 6,
+        TextInputAction::Send => 7,
+        TextInputAction::Done => 9,
+    }
+}
 
 /// `UITouch.azimuthAngle(in:)` is `-π..=π`; `PenSample.azimuth` is `0..2π`.
 pub(crate) fn azimuth(radians: f64) -> f32 {
@@ -246,6 +268,16 @@ mod tests {
         assert_eq!(key(0x2a, 0, "\u{8}", "\u{8}"), expect("backspace", 0, None));
         assert_eq!(key(0x50, 0, "", ""), expect("left", 0, None));
         assert_eq!(key(0x3b, 0, "", ""), expect("f2", 0, None));
+    }
+
+    #[test]
+    fn text_input_traits() {
+        // UIKit raw values: .sentences = 2, .allCharacters = 3, .done = 9, .search = 6.
+        assert_eq!(autocapitalization_type(Autocapitalize::Sentences), 2);
+        assert_eq!(autocapitalization_type(Autocapitalize::Characters), 3);
+        assert_eq!(return_key_type(TextInputAction::Done), 9);
+        assert_eq!(return_key_type(TextInputAction::Search), 6);
+        assert_eq!(return_key_type(TextInputAction::Unspecified), 0);
     }
 
     #[test]

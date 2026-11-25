@@ -56,9 +56,22 @@ final class MoblSceneDelegate: UIResponder, UIWindowSceneDelegate {
 final class MoblViewController: UIViewController {
     // The run loop retains the link, and the link retains self, for the life of the app.
     lazy var displayLink = CADisplayLink(target: self, selector: #selector(frame))
+    private let textView = MoblTextView()
+    // Re-runs each keyboard animation (same duration and curve) so display-link ticks can read
+    // the keyboard's in-flight overlap from its presentation layer.
+    private let keyboardProbe = UIView()
 
     override func loadView() {
         view = MoblView()
+        textView.frame = view.bounds
+        textView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        textView.isUserInteractionEnabled = false
+        view.addSubview(textView)
+        keyboardProbe.isHidden = true
+        view.addSubview(keyboardProbe)
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(keyboardWillChangeFrame),
+            name: UIResponder.keyboardWillChangeFrameNotification, object: nil)
         // UIKit animates the bounds on rotation; the default `.resize` would stretch the
         // new-size frame across them. Instead it stays unscaled, anchored top-left (Core
         // Animation's "bottom" is the top in UIKit's flipped coordinates), and clipped. The
@@ -74,7 +87,26 @@ final class MoblViewController: UIViewController {
     }
 
     @objc private func frame() {
+        let safe = view.safeAreaInsets
+        let ime = keyboardProbe.layer.presentation()?.frame.minY ?? keyboardProbe.frame.minY
+        mobl_insets(safe.top, safe.left, safe.bottom, safe.right, ime)
         mobl_frame()
+        textView.sync()
+    }
+
+    @objc private func keyboardWillChangeFrame(_ note: Notification) {
+        guard let info = note.userInfo,
+              let end = (info[UIResponder.keyboardFrameEndUserInfoKey] as? NSValue)?.cgRectValue,
+              let screen = view.window?.windowScene?.screen else { return }
+        // The end frame is in screen coordinates. A floating (iPad) keyboard doesn't reach the
+        // bottom edge and covers nothing.
+        let frame = view.convert(end, from: screen.coordinateSpace)
+        let overlap = frame.maxY >= view.bounds.maxY - 1 ? max(0, view.bounds.maxY - frame.minY) : 0
+        let duration = info[UIResponder.keyboardAnimationDurationUserInfoKey] as? Double ?? 0
+        let curve = info[UIResponder.keyboardAnimationCurveUserInfoKey] as? UInt ?? 0
+        UIView.animate(withDuration: duration, delay: 0, options: .init(rawValue: curve << 16)) {
+            self.keyboardProbe.frame.origin.y = overlap
+        }
     }
 }
 
