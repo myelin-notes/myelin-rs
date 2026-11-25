@@ -79,7 +79,7 @@ impl RenderTarget {
                 width,
                 height,
                 present_mode,
-                desired_maximum_frame_latency: 1,
+                desired_maximum_frame_latency: 2,
                 alpha_mode,
                 view_formats: Vec::new(),
             },
