@@ -65,11 +65,11 @@ func moblScreenSize(_ width: UnsafeMutablePointer<Double>, _ height: UnsafeMutab
     height.pointee = screen.bounds.height
 }
 
-private struct BridgeError: Error, CustomStringConvertible {
+struct BridgeError: Error, CustomStringConvertible {
     let description: String
 }
 
-private func complete(_ id: UInt64, _ result: Result<Any?, Error>) {
+func complete(_ id: UInt64, _ result: Result<Any?, Error>) {
     do {
         let json = try JSONSerialization.data(withJSONObject: try result.get() ?? NSNull(), options: .fragmentsAllowed)
         mobl_complete(id, String(decoding: json, as: UTF8.self), nil)
@@ -83,7 +83,7 @@ private func completeStatus(_ id: UInt64, _ status: OSStatus, _ what: String, ok
     complete(id, success ? .success(nil) : .failure(BridgeError(description: "\(what) \(status)")))
 }
 
-private var topController: UIViewController {
+var topController: UIViewController {
     var top: UIViewController = moblController
     while let presented = top.presentedViewController { top = presented }
     return top
@@ -152,6 +152,6 @@ func moblInvoke(_ id: UInt64, _ method: UnsafePointer<CChar>, _ args: UnsafePoin
     case "credentials.delete":
         completeStatus(id, SecItemDelete(keychainQuery(args) as CFDictionary), "SecItemDelete", ok: [errSecItemNotFound])
     default:
-        mobl_complete(id, nil, "unsupported")
+        moblFeature(id, String(cString: method), args)
     }
 }
