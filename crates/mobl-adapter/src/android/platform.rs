@@ -117,6 +117,9 @@ fn call<C: ?Sized>(slot: &'static LocalKey<Cell<Option<Box<C>>>>, invoke: impl F
     }
 }
 
+/// The family name inside assets/NotoColorEmoji.ttf (renamed from "Noto Color Emoji").
+const EMOJI_FAMILY: &str = "Noto Color Emoji CBDT";
+
 pub(crate) struct AndroidPlatform {
     background_executor: BackgroundExecutor,
     foreground_executor: ForegroundExecutor,
@@ -130,12 +133,21 @@ impl AndroidPlatform {
         let dispatcher = Arc::new(AndroidDispatcher::new());
         let foreground_executor = ForegroundExecutor::new(dispatcher.clone());
         FOREGROUND.set(Some(foreground_executor.clone()));
+        // Android's own emoji font is COLRv1, which swash can't draw. Bundle a CBDT build, renamed
+        // so it doesn't merge into the system "Noto Color Emoji" family, and list it as a fallback:
+        // parley tries it before the system script fallback.
+        let mut text_system =
+            ParleyTextSystem::new(SwashGlyphRasterizer::default()).with_system_fonts();
+        if let Some(font) = host::emoji_font() {
+            match text_system.add_fonts(vec![font.into()]) {
+                Ok(()) => text_system = text_system.with_fallback_families([EMOJI_FAMILY]),
+                Err(error) => log::error!("emoji font: {error}"),
+            }
+        }
         Self {
             background_executor: BackgroundExecutor::new(dispatcher),
             foreground_executor,
-            text_system: Arc::new(
-                ParleyTextSystem::new(SwashGlyphRasterizer::default()).with_system_fonts(),
-            ),
+            text_system: Arc::new(text_system),
             active_window: Cell::new(None),
         }
     }
