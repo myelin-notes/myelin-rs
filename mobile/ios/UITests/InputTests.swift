@@ -31,6 +31,8 @@ final class InputTests: XCTestCase {
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
         let intro = app.buttons["Continue"]
         if intro.waitForExistence(timeout: 2) { intro.tap() }
+        sleep(1)
+        screenshot("focused")
     }
 
     func testTapCounts() {
@@ -54,6 +56,16 @@ final class InputTests: XCTestCase {
         screenshot("scroll-settled")
     }
 
+    func testKeyboardHidesOnTapOutside() {
+        focusTextField()
+        screenshot("kb-shown")
+        at(300, 81).tap()  // empty space beside the Tap button's readout
+        let gone = NSPredicate(format: "count == 0")
+        expectation(for: gone, evaluatedWith: app.keyboards)
+        waitForExpectations(timeout: 5)
+        screenshot("kb-hidden")
+    }
+
     func testSoftKeyboardTyping() {
         XCTAssertEqual(app.keyboards.count, 0)
         focusTextField()
@@ -75,6 +87,8 @@ final class InputTests: XCTestCase {
 
     private func compose(_ keys: String, candidate: String) {
         focusTextField()
+        sleep(2)
+        screenshot("ime-keyboard")
         for key in keys {
             app.keyboards.keys[String(key)].tap()
         }
