@@ -1,6 +1,8 @@
 package com.github.wintersteve25.mobl
 
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.res.Configuration
 import android.os.Bundle
 import android.system.Os
 import android.view.Gravity
@@ -8,6 +10,7 @@ import android.view.KeyEvent
 import android.widget.TextView
 import androidx.activity.ComponentActivity
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.WindowCompat
 
 /**
@@ -15,6 +18,18 @@ import androidx.core.view.WindowCompat
  * gets a new surface that Rust attaches to the existing window.
  */
 open class MoblActivity : ComponentActivity() {
+    // Registered at construction, as the result API requires.
+    private val pickOne = registerForActivityResult(ActivityResultContracts.OpenDocument()) {
+        MoblServices.picked(this, listOfNotNull(it))
+    }
+    private val pickMany = registerForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) {
+        MoblServices.picked(this, it)
+    }
+
+    fun pickFiles(multiple: Boolean) {
+        if (multiple) pickMany.launch(arrayOf("*/*")) else pickOne.launch(arrayOf("*/*"))
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!packageManager.hasSystemFeature(PackageManager.FEATURE_VULKAN_HARDWARE_VERSION, VULKAN_1_1)) {
@@ -28,12 +43,37 @@ open class MoblActivity : ComponentActivity() {
             System.loadLibrary("client")
             MoblBridge.start()
         }
+        MoblBridge.activity = this
+        MoblServices.listenForThermal(this)
+        // A recreated Activity gets the same Intent again; only a fresh launch carries a new link.
+        if (savedInstanceState == null) openLink(intent)
         WindowCompat.setDecorFitsSystemWindows(window, false)
         // Disabled means the system handles back, which backgrounds or finishes this Activity.
         MoblBridge.backCallback = object : OnBackPressedCallback(MoblBridge.backIsEnabled) {
             override fun handleOnBackPressed() = MoblBridge.backPressed()
         }.also { onBackPressedDispatcher.addCallback(this, it) }
         setContentView(MoblSurfaceView(this))
+    }
+
+    // singleTask: a link opened while the app runs arrives here instead of in a second Activity.
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        openLink(intent)
+    }
+
+    private fun openLink(intent: Intent) {
+        val url = intent.takeIf { it.action == Intent.ACTION_VIEW }?.dataString
+        if (started && url != null) MoblBridge.openUrl(url)
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        if (started) MoblBridge.appearanceChanged()
+    }
+
+    override fun onDestroy() {
+        if (MoblBridge.activity === this) MoblBridge.activity = null
+        super.onDestroy()
     }
 
     // Runs after the IME, so a key the IME consumed (composition) never reaches gpui as well.

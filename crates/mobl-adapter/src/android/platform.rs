@@ -1,5 +1,6 @@
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
+    future::Future,
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
@@ -10,19 +11,87 @@ use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::{
     Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, Bounds, ClipboardItem,
-    CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, Keymap, Menu, MenuItem,
-    PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point, Task, ThermalState,
-    WindowAppearance, WindowParams,
+    CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, HapticFeedbackStyle, Keymap,
+    Menu, MenuItem, PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
+    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point, PromptButton, Task,
+    ThermalState, WindowAppearance, WindowParams,
 };
 use gpui_parley::ParleyTextSystem;
 use gpui_render::SwashGlyphRasterizer;
+use serde::Deserialize;
+use serde_json::json;
 
-use super::{dispatcher::AndroidDispatcher, window};
+use super::{convert, dispatcher::AndroidDispatcher, host, window};
+use crate::bridge;
 
 thread_local! {
     static LIFECYCLE: Cell<Option<Box<dyn FnMut(AppLifecyclePhase)>>> = const { Cell::new(None) };
     static MEMORY_WARNING: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+    static OPEN_URLS: Cell<Option<Box<dyn FnMut(Vec<String>)>>> = const { Cell::new(None) };
+    static THERMAL: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+    static APPEARANCE: Cell<Option<Box<dyn FnMut()>>> = const { Cell::new(None) };
+    static FOREGROUND: RefCell<Option<ForegroundExecutor>> = const { RefCell::new(None) };
+}
+
+/// A deep link from the launch or a new Intent (`MoblActivity`).
+pub(super) fn open_url_received(url: String) {
+    call(&OPEN_URLS, |callback| callback(vec![url]));
+}
+
+pub(super) fn thermal_changed() {
+    call(&THERMAL, |callback| callback());
+}
+
+/// `Configuration.uiMode` changed.
+pub(super) fn appearance_changed() {
+    call(&APPEARANCE, |callback| callback());
+    // gpui only updates its appearance state, in a task queued by the callback above, and apps that
+    // don't observe it would keep the old colors; this task runs after that one.
+    spawn(async { window::redraw() });
+}
+
+pub(super) fn set_appearance_callback(callback: Box<dyn FnMut()>) {
+    APPEARANCE.set(Some(callback));
+}
+
+pub(super) fn appearance() -> WindowAppearance {
+    let ui_mode = host::sync("appearance", "").and_then(|mode| mode.parse().ok());
+    convert::appearance(ui_mode.unwrap_or(0))
+}
+
+/// Shows an `AlertDialog`. `None` (gpui draws its own prompt) when it has more than the three buttons a dialog holds.
+pub(super) fn prompt(
+    msg: &str,
+    detail: Option<&str>,
+    answers: &[PromptButton],
+) -> Option<oneshot::Receiver<usize>> {
+    if answers.len() > 3 {
+        return None;
+    }
+    let args = json!({
+        "title": msg,
+        "detail": detail,
+        "buttons": answers.iter().map(|answer| answer.label()).collect::<Vec<_>>(),
+        "cancel": answers.iter().position(PromptButton::is_cancel),
+    });
+    let (tx, rx) = oneshot::channel();
+    spawn(async move {
+        match bridge::call::<usize>("alert.show", args).await {
+            Ok(index) => drop(tx.send(index)),
+            Err(error) => log::error!("alert: {error:#}"),
+        }
+    });
+    Some(rx)
+}
+
+fn spawn(future: impl Future<Output = ()> + 'static) {
+    FOREGROUND.with_borrow(|executor| {
+        executor
+            .as_ref()
+            .expect("platform exists")
+            .spawn(future)
+            .detach();
+    });
 }
 
 /// An Activity lifecycle callback (see `MoblActivity`).
@@ -59,9 +128,11 @@ impl AndroidPlatform {
     /// Must be called on the UI thread, which becomes gpui's main thread.
     pub(crate) fn new() -> Self {
         let dispatcher = Arc::new(AndroidDispatcher::new());
+        let foreground_executor = ForegroundExecutor::new(dispatcher.clone());
+        FOREGROUND.set(Some(foreground_executor.clone()));
         Self {
-            background_executor: BackgroundExecutor::new(dispatcher.clone()),
-            foreground_executor: ForegroundExecutor::new(dispatcher),
+            background_executor: BackgroundExecutor::new(dispatcher),
+            foreground_executor,
             text_system: Arc::new(
                 ParleyTextSystem::new(SwashGlyphRasterizer::default()).with_system_fonts(),
             ),
@@ -131,12 +202,16 @@ impl Platform for AndroidPlatform {
     }
 
     fn window_appearance(&self) -> WindowAppearance {
-        WindowAppearance::Light
+        appearance()
     }
 
-    fn open_url(&self, _url: &str) {}
+    fn open_url(&self, url: &str) {
+        host::sync("openUrl", url);
+    }
 
-    fn on_open_urls(&self, _callback: Box<dyn FnMut(Vec<String>)>) {}
+    fn on_open_urls(&self, callback: Box<dyn FnMut(Vec<String>)>) {
+        OPEN_URLS.set(Some(callback));
+    }
 
     fn register_url_scheme(&self, _url: &str) -> Task<Result<()>> {
         Task::ready(Ok(()))
@@ -144,9 +219,23 @@ impl Platform for AndroidPlatform {
 
     fn prompt_for_paths(
         &self,
-        _options: PathPromptOptions,
+        options: PathPromptOptions,
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
-        unsupported("prompt_for_paths")
+        if options.directories {
+            return unsupported(
+                "selecting folders with prompt_for_paths (use mobl_adapter::folders)",
+            );
+        }
+        let (tx, rx) = oneshot::channel();
+        spawn(async move {
+            let paths = bridge::call::<Option<Vec<PathBuf>>>(
+                "files.pick",
+                json!({ "multiple": options.multiple }),
+            )
+            .await;
+            tx.send(paths).ok();
+        });
+        rx
     }
 
     fn prompt_for_new_path(
@@ -190,10 +279,21 @@ impl Platform for AndroidPlatform {
     fn on_validate_app_menu_command(&self, _callback: Box<dyn FnMut(&dyn Action) -> bool>) {}
 
     fn thermal_state(&self) -> ThermalState {
-        ThermalState::Nominal
+        let status = host::sync("thermal", "").and_then(|status| status.parse().ok());
+        convert::thermal(status.unwrap_or(0))
     }
 
-    fn on_thermal_state_change(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_thermal_state_change(&self, callback: Box<dyn FnMut()>) {
+        THERMAL.set(Some(callback));
+    }
+
+    fn supports_haptic_feedback(&self) -> bool {
+        true
+    }
+
+    fn play_haptic_feedback(&self, style: HapticFeedbackStyle) {
+        host::sync("haptic", convert::haptic(style));
+    }
 
     fn app_path(&self) -> Result<PathBuf> {
         Err(anyhow!("app_path is not supported on Android"))
@@ -218,21 +318,36 @@ impl Platform for AndroidPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        None
+        host::sync("clipboardRead", "").map(ClipboardItem::new_string)
     }
 
-    fn write_to_clipboard(&self, _item: ClipboardItem) {}
-
-    fn write_credentials(&self, _url: &str, _username: &str, _password: &[u8]) -> Task<Result<()>> {
-        Task::ready(Err(anyhow!("credentials are not supported on Android yet")))
+    fn write_to_clipboard(&self, item: ClipboardItem) {
+        // shortcut: text only, images are dropped; add a content-URI path when myelin copies images.
+        if let Some(text) = item.text() {
+            host::sync("clipboardWrite", &text);
+        }
     }
 
-    fn read_credentials(&self, _url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
-        Task::ready(Ok(None))
+    fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+        let args = json!({ "url": url, "username": username, "password": password });
+        self.foreground_executor
+            .spawn(bridge::call("credentials.write", args))
     }
 
-    fn delete_credentials(&self, _url: &str) -> Task<Result<()>> {
-        Task::ready(Ok(()))
+    fn read_credentials(&self, url: &str) -> Task<Result<Option<(String, Vec<u8>)>>> {
+        #[derive(Deserialize)]
+        struct Credentials {
+            username: String,
+            password: Vec<u8>,
+        }
+        let call = bridge::call::<Option<Credentials>>("credentials.read", json!({ "url": url }));
+        self.foreground_executor
+            .spawn(async move { Ok(call.await?.map(|found| (found.username, found.password))) })
+    }
+
+    fn delete_credentials(&self, url: &str) -> Task<Result<()>> {
+        self.foreground_executor
+            .spawn(bridge::call("credentials.delete", json!({ "url": url })))
     }
 
     fn keyboard_layout(&self) -> Box<dyn PlatformKeyboardLayout> {
@@ -268,7 +383,10 @@ impl PlatformDisplay for AndroidDisplay {
     }
 
     fn uuid(&self) -> Result<uuid::Uuid> {
-        Err(anyhow!("Android displays have no stable UUID"))
+        // There is only ever one display.
+        Ok(uuid::Uuid::from_u128(
+            0x6d6f626c_616e_6472_6f69_640000000000,
+        ))
     }
 
     fn bounds(&self) -> Bounds<Pixels> {

@@ -6,9 +6,36 @@ use std::{
 };
 
 use gpui::{
-    Autocapitalize, Capslock, Keystroke, Modifiers, MouseButton, TextInputAction,
-    TextInputConfiguration, TouchId, TouchPhase,
+    Autocapitalize, Capslock, HapticFeedbackStyle, Keystroke, Modifiers, MouseButton,
+    TextInputAction, TextInputConfiguration, ThermalState, TouchId, TouchPhase, WindowAppearance,
 };
+
+/// `Configuration.uiMode`: the `UI_MODE_NIGHT_MASK` bits, `UI_MODE_NIGHT_YES` = 0x20.
+pub(crate) fn appearance(ui_mode: i32) -> WindowAppearance {
+    if ui_mode & 0x30 == 0x20 {
+        WindowAppearance::Dark
+    } else {
+        WindowAppearance::Light
+    }
+}
+
+/// `PowerManager.THERMAL_STATUS_*`: NONE 0, LIGHT 1, MODERATE 2, SEVERE 3, CRITICAL 4 and up.
+pub(crate) fn thermal(status: i32) -> ThermalState {
+    match status {
+        ..=1 => ThermalState::Nominal,
+        2 => ThermalState::Fair,
+        3 => ThermalState::Serious,
+        _ => ThermalState::Critical,
+    }
+}
+
+pub(crate) fn haptic(style: HapticFeedbackStyle) -> &'static str {
+    match style {
+        HapticFeedbackStyle::Generic => "generic",
+        HapticFeedbackStyle::Alignment => "alignment",
+        HapticFeedbackStyle::LevelChange => "levelChange",
+    }
+}
 
 /// Pointer phases as `MoblBridge.TOUCH_*` sends them.
 pub(crate) fn phase(phase: i32) -> Option<TouchPhase> {
@@ -227,6 +254,16 @@ mod tests {
 
     fn near(a: f32, b: f32) -> bool {
         (a - b).abs() < 1e-5
+    }
+
+    #[test]
+    fn system_state() {
+        assert_eq!(appearance(0x21), WindowAppearance::Dark);
+        assert_eq!(appearance(0x11), WindowAppearance::Light);
+        assert_eq!(appearance(0x01), WindowAppearance::Light);
+        assert_eq!(thermal(0), ThermalState::Nominal);
+        assert_eq!(thermal(2), ThermalState::Fair);
+        assert_eq!(thermal(6), ThermalState::Critical);
     }
 
     #[test]
