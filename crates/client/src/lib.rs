@@ -14,6 +14,10 @@ pub fn run() -> gpui::ApplicationHandle {
     let app = mobl_adapter::application();
 
     app.with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
+        #[cfg(target_family = "wasm")]
+        cx.text_system()
+            .add_fonts(vec![std::borrow::Cow::Borrowed(*gpui_fonts::IBM_PLEX)])
+            .expect("load bundled font");
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         cx.open_window(
             WindowOptions {

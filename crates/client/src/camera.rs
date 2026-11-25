@@ -1,6 +1,6 @@
 //! Port of myelin's `CanvasViewport`: `screen = (world + offset) * zoom`, plus pan inertia and the grid level.
 
-use std::time::{Duration, Instant};
+use web_time::{Duration, Instant};
 
 pub const MIN_ZOOM: f32 = 0.05;
 pub const MAX_ZOOM: f32 = 5.0;

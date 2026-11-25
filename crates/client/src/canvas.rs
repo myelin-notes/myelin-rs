@@ -1,11 +1,8 @@
 //! The canvas view: input → camera/strokes, and the per-frame GPU pass.
 
-use std::{
-    cell::RefCell,
-    ops::Range,
-    rc::Rc,
-    time::{Duration, Instant},
-};
+use std::{cell::RefCell, ops::Range, rc::Rc};
+
+use web_time::{Duration, Instant};
 
 use futures::{StreamExt, channel::mpsc::UnboundedReceiver, future::poll_fn};
 use gpui::{

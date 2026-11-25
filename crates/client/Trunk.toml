@@ -1,0 +1,11 @@
+[build]
+no_sri = true
+dist = "../../target/web-dist"
+
+[serve]
+addresses = ["127.0.0.1"]
+port = 8080
+open = true
+no_spa = true
+# SharedArrayBuffer (wasm threads) needs cross-origin isolation.
+headers = { "Cache-Control" = "no-store", "Cross-Origin-Embedder-Policy" = "require-corp", "Cross-Origin-Opener-Policy" = "same-origin" }
