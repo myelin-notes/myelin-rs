@@ -78,3 +78,14 @@ void mobl_text_select(size_t start, size_t end);
 void mobl_text_delete_backward(void);
 // Caret (empty range) or the range's first rect, in view points.
 bool mobl_text_rect(size_t start, size_t end, CGRect *rect);
+
+// System services. The Swift side (Services.swift) is declared in src/ios/native.rs.
+
+// The OS opened the app with a URL (cold launch or running).
+void mobl_open_url(const char *url);
+// The scene's user interface style changed; Rust re-reads it with `mobl_appearance`.
+void mobl_appearance_changed(void);
+// ProcessInfo thermal state changed.
+void mobl_thermal_changed(void);
+// Answers `mobl_invoke` (bridge.rs): `ok_json` or `err`, one of them NULL.
+void mobl_complete(uint64_t id, const char *ok_json, const char *err);

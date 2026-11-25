@@ -21,7 +21,7 @@ use raw_window_handle::{
     DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, UiKitWindowHandle, WindowHandle,
 };
 
-use super::{convert::Contacts, platform::IosDisplay, text::TextState};
+use super::{convert::Contacts, native::spawn, platform::IosDisplay, text::TextState};
 
 thread_local! {
     /// The one window, reached by the shell's callbacks in `ffi.rs`.
@@ -39,6 +39,7 @@ struct Callbacks {
     active_status_change: Option<Box<dyn FnMut(bool)>>,
     input: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     insets_changed: Option<Box<dyn FnMut(WindowInsets)>>,
+    appearance_changed: Option<Box<dyn FnMut()>>,
 }
 
 /// Fullscreen window on the scene's root `MoblView`, whose layer is a `CAMetalLayer`.
@@ -174,6 +175,15 @@ impl WindowState {
         }
     }
 
+    pub(super) fn appearance_changed(&self) {
+        // gpui only notifies observers; unlike AppKit, nothing here invalidates the window.
+        self.force_render.set(true);
+        self.with_callback(
+            |callbacks| &mut callbacks.appearance_changed,
+            |callback| callback(),
+        );
+    }
+
     pub(super) fn lifecycle(&self, phase: AppLifecyclePhase) {
         match phase {
             AppLifecyclePhase::Active | AppLifecyclePhase::Inactive => {
@@ -290,7 +300,7 @@ impl PlatformWindow for IosWindow {
     }
 
     fn appearance(&self) -> WindowAppearance {
-        WindowAppearance::Light
+        super::platform::appearance()
     }
 
     fn display(&self) -> Option<Rc<dyn PlatformDisplay>> {
@@ -347,11 +357,22 @@ impl PlatformWindow for IosWindow {
     fn prompt(
         &self,
         _level: PromptLevel,
-        _msg: &str,
-        _detail: Option<&str>,
-        _answers: &[PromptButton],
+        msg: &str,
+        detail: Option<&str>,
+        answers: &[PromptButton],
     ) -> Option<oneshot::Receiver<usize>> {
-        None
+        let (tx, rx) = oneshot::channel();
+        let buttons: Vec<_> = answers.iter().map(PromptButton::label).collect();
+        let args = serde_json::json!({ "title": msg, "detail": detail, "buttons": buttons });
+        spawn(async move {
+            // On error `tx` drops and the receiver reports it as cancelled.
+            match crate::bridge::call("system.alert", args).await {
+                Ok(index) => drop(tx.send(index)),
+                Err(error) => log::warn!("alert: {error}"),
+            }
+        })
+        .detach();
+        Some(rx)
     }
 
     fn activate(&self, _token: Option<&str>) -> bool {
@@ -411,7 +432,9 @@ impl PlatformWindow for IosWindow {
 
     fn on_close(&self, _callback: Box<dyn FnOnce()>) {}
 
-    fn on_appearance_changed(&self, _callback: Box<dyn FnMut()>) {}
+    fn on_appearance_changed(&self, callback: Box<dyn FnMut()>) {
+        self.state.callbacks.borrow_mut().appearance_changed = Some(callback);
+    }
 
     fn draw(&self, scene: &Scene) {
         self.state.renderer.borrow_mut().draw(scene);

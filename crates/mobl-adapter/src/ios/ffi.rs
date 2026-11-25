@@ -14,7 +14,7 @@ use objc2_core_foundation::{CGPoint, CGRect, CGSize};
 use objc2_ui_kit::{UIEvent, UIPress, UITouch, UIView};
 
 use super::{
-    platform::{LAUNCH, LIFECYCLE, MEMORY_WARNING, ROOT_VIEW},
+    platform::{LAUNCH, LIFECYCLE, MEMORY_WARNING, OPEN_URLS, ROOT_VIEW, THERMAL},
     text::MoblTextState,
     window::window,
 };
@@ -84,6 +84,40 @@ extern "C" fn mobl_memory_warning() {
     log::warn!("memory warning");
     call(&MEMORY_WARNING, |callback| callback());
     crate::lifecycle::MEMORY_WARNINGS.emit(());
+}
+
+/// A deep link: cold launch (`connectionOptions.urlContexts`) or `openURLContexts`.
+#[unsafe(no_mangle)]
+extern "C" fn mobl_open_url(url: *const c_char) {
+    let url = str_arg(url).to_owned();
+    log::info!("open url {url}");
+    call(&OPEN_URLS, |callback| callback(vec![url]));
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mobl_appearance_changed() {
+    log::info!("appearance changed, dark: {}", super::native::is_dark());
+    if let Some(window) = window() {
+        window.appearance_changed();
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "C" fn mobl_thermal_changed() {
+    call(&THERMAL, |callback| callback());
+}
+
+/// Answers `native::invoke`: exactly one of `ok_json` and `err` is non-null.
+#[unsafe(no_mangle)]
+extern "C" fn mobl_complete(id: u64, ok_json: *const c_char, err: *const c_char) {
+    crate::bridge::complete(
+        id,
+        if err.is_null() {
+            Ok(str_arg(ok_json).to_owned())
+        } else {
+            Err(str_arg(err).to_owned())
+        },
+    );
 }
 
 // Taken out for the call, so a callback registered meanwhile wins over the old one.

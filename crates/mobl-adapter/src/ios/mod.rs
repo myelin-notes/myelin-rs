@@ -13,6 +13,8 @@ mod input;
 #[cfg(target_os = "ios")]
 mod logging;
 #[cfg(target_os = "ios")]
+mod native;
+#[cfg(target_os = "ios")]
 mod platform;
 #[cfg(target_os = "ios")]
 mod text;
@@ -26,6 +28,4 @@ pub(crate) fn application() -> gpui::Application {
 }
 
 #[cfg(target_os = "ios")]
-pub(crate) fn invoke(_id: u64, method: &str, _args: &str) -> anyhow::Result<()> {
-    anyhow::bail!("{method}: bridge not implemented yet")
-}
+pub(crate) use native::invoke;
