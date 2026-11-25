@@ -2,11 +2,12 @@
 //! stream. View coordinates are gpui's window coordinates: the view is fullscreen at the window
 //! origin, and Rust divides the view's pixels by the density to get gpui's dp `Pixels`.
 
-use std::time::Duration;
+use std::{ops::Range, time::Duration};
 
 use gpui::{
     KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, point, px,
+    Pixels, PlatformInput, PlatformInputHandler, Point, ScrollDelta, ScrollWheelEvent, TouchEvent,
+    TouchPhase, point, px,
 };
 
 use super::{
@@ -148,5 +149,65 @@ impl WindowInner {
         } else {
             PlatformInput::KeyUp(KeyUpEvent { keystroke })
         })
+    }
+}
+
+/// The IME's view of the focused text field. Ranges are UTF-16 offsets, as in Java strings;
+/// `None` resolves to gpui's marked range, else its selection.
+impl WindowInner {
+    /// Runs `f` on the focused field's input handler. It is taken out while `f` runs, because
+    /// gpui re-enters this window.
+    fn with_input_handler<R>(&self, f: impl FnOnce(&mut PlatformInputHandler) -> R) -> Option<R> {
+        let mut handler = self.input_handler.take()?;
+        let result = f(&mut handler);
+        self.input_handler.borrow_mut().get_or_insert(handler);
+        Some(result)
+    }
+
+    /// `[selection start, selection end, marked start, marked end, length]`, `-1` where unknown.
+    pub(super) fn text_state(&self) -> Option<[i32; 5]> {
+        self.with_input_handler(|handler| {
+            let selection = handler.selected_text_range(true)?.range;
+            let marked = handler.marked_text_range();
+            let length = handler.text_length_utf16();
+            let int = |n: Option<usize>| n.map_or(-1, |n| n as i32);
+            Some([
+                selection.start as i32,
+                selection.end as i32,
+                int(marked.as_ref().map(|r| r.start)),
+                int(marked.map(|r| r.end)),
+                int(length),
+            ])
+        })
+        .flatten()
+    }
+
+    pub(super) fn text_range(&self, start: usize, end: usize) -> Option<String> {
+        self.with_input_handler(|handler| handler.text_for_range(start..end, &mut None))
+            .flatten()
+    }
+
+    pub(super) fn text_replace(&self, range: Option<Range<usize>>, text: &str) {
+        self.with_input_handler(|handler| handler.replace_text_in_range(range, text));
+    }
+
+    /// `selection` is relative to `text`.
+    pub(super) fn text_mark(
+        &self,
+        range: Option<Range<usize>>,
+        text: &str,
+        selection: Range<usize>,
+    ) {
+        self.with_input_handler(|handler| {
+            handler.replace_and_mark_text_in_range(range, text, Some(selection))
+        });
+    }
+
+    pub(super) fn text_unmark(&self) {
+        self.with_input_handler(|handler| handler.unmark_text());
+    }
+
+    pub(super) fn text_select(&self, range: Range<usize>) {
+        self.with_input_handler(|handler| handler.set_selected_text_range(range));
     }
 }

@@ -1,6 +1,8 @@
 package com.github.wintersteve25.mobl
 
+import android.view.KeyEvent
 import android.view.Surface
+import androidx.activity.OnBackPressedCallback
 
 /** JNI entry points into `libclient.so` (crates/mobl-adapter/src/android/jni.rs). UI thread only. */
 object MoblBridge {
@@ -51,4 +53,68 @@ object MoblBridge {
     /** A hardware key; [chars] and [base] are `getUnicodeChar(metaState)` and `getUnicodeChar(0)`. Returns whether gpui handled it. */
     @JvmStatic
     external fun key(down: Boolean, code: Int, meta: Int, chars: Int, base: Int, repeat: Int): Boolean
+
+    /** A hardware or IME-sent [event]. Returns whether gpui handled it. */
+    fun sendKey(event: KeyEvent): Boolean = event.keyCode != KeyEvent.KEYCODE_BACK &&
+        event.action != KeyEvent.ACTION_MULTIPLE &&
+        key(
+            event.action == KeyEvent.ACTION_DOWN, event.keyCode, event.metaState,
+            event.getUnicodeChar(), event.getUnicodeChar(0), event.repeatCount,
+        )
+
+    /** `[left, top, right, bottom]` of each inset, in physical pixels. */
+    @JvmStatic external fun insets(safe: IntArray, ime: IntArray, density: Float)
+
+    @JvmStatic external fun backPressed()
+
+    /** `[selection start, end, marked start, end, length]` (-1 where unknown), or null with no focused text field. */
+    @JvmStatic external fun textState(): IntArray?
+
+    @JvmStatic external fun textRange(start: Int, end: Int): String?
+
+    /** Replaces [start]..[end], or the marked text or selection when [start] < 0. */
+    @JvmStatic external fun textReplace(start: Int, end: Int, text: String)
+
+    /** Like [textReplace], and marks the new text; [selStart]..[selEnd] is relative to [text]. */
+    @JvmStatic external fun textMark(start: Int, end: Int, text: String, selStart: Int, selEnd: Int)
+
+    @JvmStatic external fun textUnmark()
+
+    @JvmStatic external fun textSelect(start: Int, end: Int)
+
+    // Called from Rust (host.rs).
+
+    /** Whether a gpui text field has focus; [MoblSurfaceView.onCheckIsTextEditor] reports it. */
+    @JvmField var editing = false
+    @JvmField var inputType = 1
+    @JvmField var imeOptions = 0
+    @JvmField var view: MoblSurfaceView? = null
+    @JvmField var backCallback: OnBackPressedCallback? = null
+    /** The enabled state a new back callback starts with. */
+    var backIsEnabled = false
+
+    @JvmStatic
+    fun textInputConfig(inputType: Int, imeOptions: Int) {
+        if (inputType == this.inputType && imeOptions == this.imeOptions) return
+        this.inputType = inputType
+        this.imeOptions = imeOptions
+        view?.restartInput()
+    }
+
+    @JvmStatic
+    fun textInputActive(active: Boolean) {
+        editing = active
+        view?.setKeyboardShown(active)
+    }
+
+    @JvmStatic
+    fun textStateChanged() {
+        view?.updateSelection()
+    }
+
+    @JvmStatic
+    fun backEnabled(enabled: Boolean) {
+        backIsEnabled = enabled
+        backCallback?.isEnabled = enabled
+    }
 }

@@ -2,13 +2,14 @@
 
 use ::jni::{
     JNIEnv,
-    objects::{JClass, JObject},
-    sys::{jboolean, jfloat, jint, jlong},
+    objects::{JClass, JObject, JString},
+    sys::{jboolean, jfloat, jint, jintArray, jlong, jstring},
 };
-use gpui::AppLifecyclePhase;
+use gpui::{AppLifecyclePhase, Edges};
 use ndk::native_window::NativeWindow;
 
 use super::{
+    host,
     input::Pointer,
     platform,
     window::{self, current_window},
@@ -21,9 +22,10 @@ unsafe extern "C" {
 
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_start(
-    _env: JNIEnv,
-    _class: JClass,
+    mut env: JNIEnv,
+    class: JClass,
 ) {
+    host::init(&mut env, &class);
     android_logger::init_once(
         android_logger::Config::default()
             .with_max_level(log::LevelFilter::Info)
@@ -154,4 +156,121 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_key(
     current_window()
         .is_some_and(|window| window.key(down != 0, code, meta, chars as u32, base as u32, repeat))
         .into()
+}
+
+/// Edges in physical pixels: `[left, top, right, bottom]` of each of the two insets.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_insets(
+    env: JNIEnv,
+    _class: JClass,
+    safe: jintArray,
+    ime: jintArray,
+    density: jfloat,
+) {
+    // SAFETY: both are live `int[4]` from MoblSurfaceView.
+    let edges = |array| {
+        let array = unsafe { ::jni::objects::JIntArray::from_raw(array) };
+        let mut e = [0; 4];
+        env.get_int_array_region(&array, 0, &mut e).ok();
+        Edges {
+            left: e[0] as f32,
+            top: e[1] as f32,
+            right: e[2] as f32,
+            bottom: e[3] as f32,
+        }
+    };
+    window::insets_changed(edges(safe), edges(ime), density);
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_backPressed(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    window::back_pressed();
+}
+
+/// `[selection start, end, marked start, end, length]` (see `WindowInner::text_state`), or null
+/// when no text field is focused.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_textState(
+    env: JNIEnv,
+    _class: JClass,
+) -> jintArray {
+    let Some(state) = current_window().and_then(|window| window.text_state()) else {
+        return std::ptr::null_mut();
+    };
+    let array = env.new_int_array(5).expect("int[5]");
+    env.set_int_array_region(&array, 0, &state).ok();
+    array.into_raw()
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_textRange(
+    env: JNIEnv,
+    _class: JClass,
+    start: jint,
+    end: jint,
+) -> jstring {
+    current_window()
+        .and_then(|window| window.text_range(start.max(0) as usize, end.max(0) as usize))
+        .and_then(|text| env.new_string(text).ok())
+        .map_or(std::ptr::null_mut(), JString::into_raw)
+}
+
+/// `start` < 0 means no range.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_textReplace(
+    mut env: JNIEnv,
+    _class: JClass,
+    start: jint,
+    end: jint,
+    text: JString,
+) {
+    if let (Some(window), Ok(text)) = (current_window(), env.get_string(&text)) {
+        window.text_replace(range(start, end), &String::from(text));
+    }
+}
+
+/// `start` < 0 means no range; `sel_start`..`sel_end` is relative to `text`.
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_textMark(
+    mut env: JNIEnv,
+    _class: JClass,
+    start: jint,
+    end: jint,
+    text: JString,
+    sel_start: jint,
+    sel_end: jint,
+) {
+    if let (Some(window), Ok(text)) = (current_window(), env.get_string(&text)) {
+        let selection = sel_start.max(0) as usize..sel_end.max(0) as usize;
+        window.text_mark(range(start, end), &String::from(text), selection);
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_textUnmark(
+    _env: JNIEnv,
+    _class: JClass,
+) {
+    if let Some(window) = current_window() {
+        window.text_unmark();
+    }
+}
+
+#[unsafe(no_mangle)]
+extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_textSelect(
+    _env: JNIEnv,
+    _class: JClass,
+    start: jint,
+    end: jint,
+) {
+    if let Some(window) = current_window() {
+        window.text_select(start.max(0) as usize..end.max(0) as usize);
+    }
+}
+
+fn range(start: jint, end: jint) -> Option<std::ops::Range<usize>> {
+    (start >= 0).then(|| start as usize..end.max(start) as usize)
 }
