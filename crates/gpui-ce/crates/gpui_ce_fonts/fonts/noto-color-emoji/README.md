@@ -20,3 +20,21 @@ pyftsubset /tmp/NotoColorEmoji.2.051.ttf \
 
 The Unicode list covers the text-system sample and the joined, modified,
 regional-indicator, and keycap sequences used by rendering fixtures.
+
+## COLRv1 subset
+
+`NotoColorEmojiCOLRv1.subset.ttf` comes from `2D/fonts/Noto-COLRv1.ttf` at
+[`99701e07d3d1fe1bdbcdb14964547f0fd592966f`](https://github.com/googlefonts/noto-emoji/commit/99701e07d3d1fe1bdbcdb14964547f0fd592966f).
+The source font has SHA-256
+`b8e25ea68db82f9e4d0aee921f4420be2be39887bd5c893a2ad98710531f9d0c`.
+The generated subset has SHA-256
+`12c8d090ddb4932de87ee82ffa81235f094f1fd30c5749c9c4b2333808dc244b`.
+
+```sh
+curl -L https://raw.githubusercontent.com/googlefonts/noto-emoji/99701e07d3d1fe1bdbcdb14964547f0fd592966f/2D/fonts/Noto-COLRv1.ttf \
+  -o /tmp/Noto-COLRv1.ttf
+pyftsubset /tmp/Noto-COLRv1.ttf \
+  --output-file=crates/gpui_ce_fonts/fonts/noto-color-emoji/NotoColorEmojiCOLRv1.subset.ttf \
+  --unicodes=U+0020,U+1F525,U+1F600 \
+  --layout-features='*'
+```

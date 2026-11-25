@@ -1,2 +1,0 @@
-NotoColorEmoji.ttf: CBDT build of Noto Color Emoji 2.057, https://github.com/googlefonts/noto-emoji/blob/fc4ca365e7c20e78278ae702aa20434bfe704c8f/2D/fonts/NotoColorEmoji.ttf (OFL 1.1, see NotoColorEmoji-OFL.txt; no Reserved Font Name is declared).
-Only change: name table IDs 1, 4, 6, 16 renamed to "Noto Color Emoji CBDT" so it doesn't merge with the system COLRv1 family of the same name (mobl-adapter src/android/platform.rs). Bundled because swash can't draw COLRv1.

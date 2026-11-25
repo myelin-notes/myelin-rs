@@ -2787,6 +2787,7 @@ dependencies = [
  "smallvec",
  "swash",
  "thiserror 2.0.20",
+ "tiny-skia",
  "unicode-segmentation",
  "wgsl-rs",
  "windows 0.62.2",

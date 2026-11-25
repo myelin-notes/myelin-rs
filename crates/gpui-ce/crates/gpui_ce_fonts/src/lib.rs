@@ -66,6 +66,11 @@ pub const NOTO_COLOR_EMOJI: FontFixture = FontFixture {
     data: include_bytes!("../fonts/noto-color-emoji/NotoColorEmoji.subset.ttf"),
 };
 
+pub const NOTO_COLOR_EMOJI_COLRV1: FontFixture = FontFixture {
+    family: "Noto Color Emoji",
+    data: include_bytes!("../fonts/noto-color-emoji/NotoColorEmojiCOLRv1.subset.ttf"),
+};
+
 pub const WIDTH_REGULAR: FontFixture = FontFixture {
     family: "GPUI Width Fixture",
     data: include_bytes!("../fonts/noto-sans/WidthFixture-Regular.ttf"),

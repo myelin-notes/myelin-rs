@@ -60,7 +60,11 @@ impl SwashGlyphRasterizer {
             return Err(SwashRasterError::InvalidPixelSize.into());
         }
 
-        let is_cbdt = self.requested_color_glyph_kind(face, params)? == Some(ColorGlyphKind::Cbdt);
+        let color_kind = self.requested_color_glyph_kind(face, params)?;
+        if color_kind == Some(ColorGlyphKind::ColrV1) {
+            return render_colr_v1(face, params, pixel_size);
+        }
+        let is_cbdt = color_kind == Some(ColorGlyphKind::Cbdt);
 
         let sources: &[Source] = if is_cbdt {
             &[Source::ColorBitmap(StrikeWith::BestFit), Source::Outline]
@@ -126,7 +130,10 @@ impl GlyphRasterizer for SwashGlyphRasterizer {
     fn supports_color_glyph(&self, kind: ColorGlyphKind) -> bool {
         matches!(
             kind,
-            ColorGlyphKind::ColrV0 | ColorGlyphKind::Cbdt | ColorGlyphKind::Sbix
+            ColorGlyphKind::ColrV0
+                | ColorGlyphKind::ColrV1
+                | ColorGlyphKind::Cbdt
+                | ColorGlyphKind::Sbix
         )
     }
 
@@ -287,6 +294,43 @@ where
     fn recommended_mode(&self) -> TextRenderingMode {
         self.native.recommended_mode()
     }
+}
+
+/// Paints a COLRv1 glyph into a premultiplied RGBA image shaped like Swash's color outlines.
+fn render_colr_v1(
+    face: &RasterFace<'_>,
+    params: &RenderGlyphParams,
+    pixel_size: f32,
+) -> Result<Option<Image>> {
+    let font = FontRef::from_index(face.data(), face.face_index)
+        .context("cannot inspect COLRv1 data in the selected face")?;
+    let foreground = match params.raster_style.color_effect {
+        RasterColorEffect::Preblend(color) => color.into(),
+        _ => [0, 0, 0, 255],
+    };
+    let offset = subpixel_offset(params);
+    // shortcut: synthetic bold/italic are ignored for COLRv1 glyphs; emoji fonts rarely need them.
+    let Some(painted) = crate::colr_v1::paint(
+        &font,
+        params.glyph_id.0,
+        face.normalized_coords,
+        pixel_size,
+        (offset.x, -offset.y),
+        foreground,
+    )?
+    else {
+        return Ok(None);
+    };
+
+    let mut image = Image::new();
+    image.source = Source::ColorOutline(0);
+    image.content = Content::Color;
+    image.placement.left = painted.left;
+    image.placement.top = painted.top;
+    image.placement.width = painted.width;
+    image.placement.height = painted.height;
+    image.data = painted.rgba;
+    Ok(Some(image))
 }
 
 #[derive(Default)]
@@ -467,7 +511,8 @@ mod tests {
         px, rgba,
     };
     use gpui_fonts::{
-        IBM_PLEX, IBM_PLEX_SEMIBOLD, NOTO_COLOR_EMOJI, SOURCE_SERIF, test_collection,
+        IBM_PLEX, IBM_PLEX_SEMIBOLD, NOTO_COLOR_EMOJI, NOTO_COLOR_EMOJI_COLRV1, SOURCE_SERIF,
+        test_collection,
     };
     use gpui_parley::ParleyTextSystem;
     use gpui_parley::test_support::{
@@ -633,6 +678,29 @@ mod tests {
             Ok(RasterizedGlyph::empty(
                 params.raster_style.mode.rasterized_format(),
             ))
+        }
+    }
+
+    #[test]
+    fn colr_v1_glyphs_paint_in_color() {
+        let source = FontDataBlob::from(NOTO_COLOR_EMOJI_COLRV1.data.to_vec());
+        let font = FontRef::new(source.as_ref()).unwrap();
+        let face = raster_face(&source, 0);
+        let mut rasterizer = SwashGlyphRasterizer::default();
+
+        for character in ['😀', '🔥'] {
+            let glyph_id = GlyphId(font.charmap().map(character).unwrap().to_u32());
+            let params = raster_params(face.font_id, glyph_id, Color);
+
+            assert_eq!(
+                rasterizer
+                    .requested_color_glyph_kind(&face, &params)
+                    .unwrap(),
+                Some(ColorGlyphKind::ColrV1)
+            );
+
+            let raster = rasterizer.rasterize(face, &params).unwrap();
+            assert_visible_raster(&raster, BgraColor, &format!("{character:?}"));
         }
     }
 

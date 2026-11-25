@@ -11,6 +11,8 @@ pub use instances::InstanceRange;
 pub use target_stack::TargetStack;
 
 #[cfg(feature = "swash")]
+mod colr_v1;
+#[cfg(feature = "swash")]
 mod swash_glyph_rasterizer;
 
 #[cfg(feature = "swash")]
