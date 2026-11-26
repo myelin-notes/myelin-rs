@@ -8,6 +8,7 @@ use crate::{
 };
 
 pub const STROKE_WIDTH: f32 = 3.0;
+const STREAMLINE: f32 = 0.3; // 0 = raw 
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -23,6 +24,7 @@ struct Live {
     raw: Vec<P3>,
     tail: Vec<P3>,
     ema: f32,
+    input: [f32; 2],
 }
 
 struct Anchor {
@@ -94,14 +96,18 @@ impl Canvas {
             return;
         }
         let w = self.camera.screen_to_world(pos);
+        let prev = if predicted { self.live.tail.last().or(self.live.raw.last()) } else { self.live.raw.last() };
+        let t = 0.15 + 0.85 * (1.0 - STREAMLINE);
+        let p = prev.map_or(w, |p| [p[0] + (w[0] - p[0]) * t, p[1] + (w[1] - p[1]) * t]);
         let mut ema = self.live.ema;
         let r = stroke::radius(STROKE_WIDTH, &mut ema, pressure);
         if predicted {
-            self.live.tail.push([w[0], w[1], r]);
+            self.live.tail.push([p[0], p[1], r]);
         } else {
             self.live.ema = ema;
+            self.live.input = w;
             self.live.tail.clear();
-            self.live.raw.push([w[0], w[1], r]);
+            self.live.raw.push([p[0], p[1], r]);
         }
     }
 
@@ -113,6 +119,10 @@ impl Canvas {
         self.live.tail.clear();
         let mut raw = std::mem::take(&mut self.live.raw);
         if commit {
+            // Streamline lags behind the pointer; land the stroke where the input actually ended.
+            if let Some(&[.., r]) = raw.last() {
+                raw.push([self.live.input[0], self.live.input[1], r]);
+            }
             let l0 = stroke::simplify(&mut raw, 0);
             if !l0.is_empty() {
                 let layer = self.target_layer();

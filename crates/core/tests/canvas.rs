@@ -66,3 +66,16 @@ fn removing_active_layer_falls_back_to_top() {
     c.pen(1, Phase::Ended, [30.0, 30.0], 0.5, false);
     assert_eq!(c.doc.strokes(&b, 0).len(), 1);
 }
+
+#[test]
+fn streamline_smooths_but_ends_on_input() {
+    let mut c = Canvas::new();
+    c.pen(1, Phase::Started, [0.0, 0.0], 0.5, false);
+    c.pen(1, Phase::Moved, [10.0, 0.0], 0.5, false);
+    let mid = c.live_points().last().unwrap()[0];
+    assert!(mid > 0.0 && mid < 10.0);
+    c.pen(1, Phase::Ended, [20.0, 0.0], 0.5, false);
+    let id = c.active_layer().unwrap();
+    let last = unpack(*c.doc.strokes(&id, 0)[0].last().unwrap()).0;
+    assert_eq!(last[..2], [20.0, 0.0]);
+}
