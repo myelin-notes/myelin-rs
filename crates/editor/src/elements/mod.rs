@@ -26,7 +26,7 @@ pub struct VisibleElement<'a> {
 }
 
 pub struct PrepareCtx<'a> {
-    pub layer: &'a LayerId,
+    pub layer: LayerId,
     /// This module's visible, culled elements of the layer, bottom first.
     pub elements: &'a [VisibleElement<'a>],
     pub offset: [f32; 2],

@@ -18,7 +18,7 @@ fn pen_stroke_commits_in_world_space() {
 
     let id = c.active_layer().unwrap();
     assert_eq!(c.doc.layers().len(), 1);
-    let strokes = c.doc.strokes(&id, 0);
+    let strokes = c.doc.strokes(id, 0);
     assert_eq!(strokes.len(), 1);
     let pts: Vec<_> = strokes[0].iter().map(|w| unpack(*w)).collect();
     assert!(pts.len() >= 3);
@@ -30,7 +30,7 @@ fn pen_stroke_commits_in_world_space() {
     c.pen(3, Phase::Started, [0.0, 0.0], 0.5, false);
     c.pen(3, Phase::Moved, [10.0, 10.0], 0.5, false);
     c.pen(3, Phase::Cancelled, [10.0, 10.0], 0.5, false);
-    assert_eq!(c.doc.strokes(&id, 0).len(), 1);
+    assert_eq!(c.doc.strokes(id, 0).len(), 1);
 }
 
 #[test]
@@ -58,13 +58,13 @@ fn palm_rejection_then_pinch_zooms() {
 fn removing_active_layer_falls_back_to_top() {
     let mut c = Canvas::new();
     let (a, b) = (c.doc.add_layer(), c.doc.add_layer());
-    c.set_active_layer(&a);
-    assert_eq!(c.active_layer(), Some(a.clone()));
-    c.doc.remove_layer(&a);
-    assert_eq!(c.active_layer(), Some(b.clone()));
+    c.set_active_layer(a);
+    assert_eq!(c.active_layer(), Some(a));
+    c.doc.remove_layer(a);
+    assert_eq!(c.active_layer(), Some(b));
     c.pen(1, Phase::Started, [0.0, 0.0], 0.5, false);
     c.pen(1, Phase::Ended, [30.0, 30.0], 0.5, false);
-    assert_eq!(c.doc.strokes(&b, 0).len(), 1);
+    assert_eq!(c.doc.strokes(b, 0).len(), 1);
 }
 
 #[test]
@@ -76,7 +76,7 @@ fn streamline_smooths_but_ends_on_input() {
     assert!(mid > 0.0 && mid < 10.0);
     c.pen(1, Phase::Ended, [20.0, 0.0], 0.5, false);
     let id = c.active_layer().unwrap();
-    let last = unpack(*c.doc.strokes(&id, 0)[0].last().unwrap()).0;
+    let last = unpack(*c.doc.strokes(id, 0)[0].last().unwrap()).0;
     assert_eq!(last[..2], [20.0, 0.0]);
 }
 
@@ -112,7 +112,7 @@ fn live_settled_prefix_is_stable_and_matches_commit() {
     assert!(prev.len() > 70, "points should have settled");
     c.pen(1, Phase::Ended, [800.0, 100.0], 0.5, true);
     let id = c.active_layer().unwrap();
-    let pts: Vec<_> = c.doc.strokes(&id, 0)[0].iter().map(|w| unpack(*w).0).collect();
+    let pts: Vec<_> = c.doc.strokes(id, 0)[0].iter().map(|w| unpack(*w).0).collect();
     // The endpoint can make the last live point collinear, so only the rest must match.
     assert!(pts.len() >= prev.len());
     for (a, b) in pts.iter().zip(&prev[..prev.len() - 1]) {

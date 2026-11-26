@@ -331,7 +331,7 @@ impl CanvasView {
         }
         gpu.layers.retain(|id, _| doc.layers().iter().any(|l| l.id == *id));
         for l in doc.layers() {
-            let cache = gpu.layers.entry(l.id.clone()).or_insert_with(|| LayerGpu {
+            let cache = gpu.layers.entry(l.id).or_insert_with(|| LayerGpu {
                 ink: Ink::default(),
                 gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()),
                 seen: 0,
@@ -343,7 +343,7 @@ impl CanvasView {
             }
             cache.removed = l.removed().len();
             if l.strokes() > cache.seen {
-                let mut valid = doc.strokes(&l.id, cache.seen as usize).into_iter();
+                let mut valid = doc.strokes(l.id, cache.seen as usize).into_iter();
                 for b in &l.stroke_bounds()[cache.seen as usize..] {
                     match if b[0].is_nan() { None } else { valid.next() } {
                         Some(s) => cache.ink.add(&s),
@@ -372,7 +372,7 @@ impl CanvasView {
         let active = self.canvas.active_layer();
         let visible: Vec<_> = self.canvas.doc.layers().iter().filter(|l| l.visible).collect();
         self.ranges.resize_with(visible.len(), Vec::new);
-        let drag = self.canvas.stroke_drag().filter(|d| d.2 != [0.0; 2]).map(|(l, i, d)| (l.clone(), i, d));
+        let drag = self.canvas.stroke_drag().filter(|d| d.2 != [0.0; 2]);
         self.preview.clear();
         for (l, ranges) in visible.iter().zip(&mut self.ranges) {
             let ink = &gpu.layers[&l.id].ink;
@@ -381,7 +381,7 @@ impl CanvasView {
                 if let Some(hole) = ink.stroke_range(*i as usize, lod) {
                     ink::exclude(ranges, hole);
                 }
-                if let Some(l0) = doc.stroke(&l.id, *i) {
+                if let Some(l0) = doc.stroke(l.id, *i) {
                     ink::moved_records(&l0, *delta, &mut self.preview);
                 }
             }
@@ -395,7 +395,7 @@ impl CanvasView {
         for l in &visible {
             let start = self.quads.len();
             let (mut text, mut latex, mut pdf) = (Vec::new(), Vec::new(), Vec::new());
-            for e in self.canvas.doc.elements(&l.id) {
+            for e in self.canvas.doc.elements(l.id) {
                 let rect = self.canvas.element_rect(e);
                 if rect[0] > emax[0] || rect[1] > emax[1] || rect[0] + rect[2] < emin[0] || rect[1] + rect[3] < emin[1] {
                     continue;
@@ -408,7 +408,7 @@ impl CanvasView {
                 list.push(VisibleElement { el: e, rect });
             }
             let mut ctx = PrepareCtx {
-                layer: &l.id,
+                layer: l.id,
                 elements: &[],
                 offset: camera.offset,
                 zoom: camera.zoom,
@@ -436,16 +436,16 @@ impl CanvasView {
             .zip(&self.ranges)
             .zip(&self.quad_ranges)
             .map(|((l, ranges), quads)| LayerDraw {
-                id: &l.id,
+                id: l.id,
                 quads: quads.clone(),
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
                 ranges,
-                live: active.as_ref() == Some(&l.id),
+                live: active == Some(l.id),
                 preview: drag.as_ref().is_some_and(|d| d.0 == l.id),
             })
             .collect();
         let text = &gpu.text;
-        let hook = |id: &LayerId, pass: &mut gpui_wgpu::wgpu::RenderPass<'_>, globals: &gpui_wgpu::wgpu::BindGroup| text.draw(pass, id, globals);
+        let hook = |id: LayerId, pass: &mut gpui_wgpu::wgpu::RenderPass<'_>, globals: &gpui_wgpu::wgpu::BindGroup| text.draw(pass, id, globals);
 
         let [r, g, b, _] = target_color(rgba!(colors.background), srgb);
         let frame = Frame {
@@ -515,11 +515,10 @@ impl CanvasView {
         let active = self.canvas.active_layer();
         let layers = self.canvas.doc.layers();
         let rows = layers.iter().enumerate().rev().map(|(i, l)| {
-            let (id, visible) = (l.id.clone(), l.visible);
-            let act = |f: fn(&mut Canvas, &str, usize)| {
-                let id = id.clone();
+            let (id, visible) = (l.id, l.visible);
+            let act = |f: fn(&mut Canvas, LayerId, usize)| {
                 cx.listener(move |this, _, _, cx| {
-                    f(&mut this.canvas, &id, i);
+                    f(&mut this.canvas, id, i);
                     cx.notify();
                 })
             };
@@ -532,7 +531,7 @@ impl CanvasView {
                 .rounded_md()
                 .border_1()
                 .border_color(colors.border)
-                .when(active.as_ref() == Some(&l.id), |d| d.bg(colors.selected).text_color(colors.selected_text))
+                .when(active == Some(l.id), |d| d.bg(colors.selected).text_color(colors.selected_text))
                 .on_click(act(|c, id, _| c.set_active_layer(id)))
                 .child(format!("Layer {}", i + 1))
                 .child(
@@ -541,7 +540,7 @@ impl CanvasView {
                         .flex_wrap()
                         .gap_1()
                         .child(button(("hide", i), if visible { "Hide" } else { "Show" }, colors).on_click(act(|c, id, _| {
-                            let v = c.doc.layers().iter().find(|l| &*l.id == id).is_some_and(|l| l.visible);
+                            let v = c.doc.layers().iter().find(|l| l.id == id).is_some_and(|l| l.visible);
                             c.doc.set_visible(id, !v)
                         })))
                         .child(button(("up", i), "Up", colors).on_click(act(|c, id, i| c.doc.move_layer(id, i + 1))))
@@ -563,7 +562,7 @@ impl CanvasView {
             .text_xs()
             .child(button("add-layer", "+ Layer", colors).on_click(cx.listener(|this, _, _, cx| {
                 let id = this.canvas.doc.add_layer();
-                this.canvas.set_active_layer(&id);
+                this.canvas.set_active_layer(id);
                 cx.notify();
             })))
             .children(rows)

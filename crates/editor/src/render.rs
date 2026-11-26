@@ -54,7 +54,7 @@ impl Quad {
 }
 
 /// Draws a layer's own pipelines between its quads and its ink; the globals bind group is group 0.
-pub type LayerHook<'a> = &'a dyn Fn(&LayerId, &mut wgpu::RenderPass<'_>, &wgpu::BindGroup);
+pub type LayerHook<'a> = &'a dyn Fn(LayerId, &mut wgpu::RenderPass<'_>, &wgpu::BindGroup);
 
 pub struct Frame<'a> {
     pub offset: [f32; 2],
@@ -75,7 +75,7 @@ pub struct Frame<'a> {
 }
 
 pub struct LayerDraw<'a> {
-    pub id: &'a LayerId,
+    pub id: LayerId,
     /// Indices into `Frame::quads`.
     pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,

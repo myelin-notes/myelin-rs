@@ -3,18 +3,18 @@ use std::{collections::HashMap, sync::Arc};
 use yrs::{Any, Map, MapRef, Out, ReadTxn};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub struct ElementId {
+pub struct Id {
     pub counter: u32,
     pub client: u64,
 }
 
-impl std::fmt::Display for ElementId {
+impl std::fmt::Display for Id {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{:x}-{}", self.client, self.counter)
     }
 }
 
-impl std::str::FromStr for ElementId {
+impl std::str::FromStr for Id {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, ()> {
@@ -25,6 +25,7 @@ impl std::str::FromStr for ElementId {
     }
 }
 
+pub type ElementId = Id;
 pub type BlobId = Arc<str>;
 
 #[derive(Clone, Debug, PartialEq)]

@@ -255,7 +255,7 @@ impl TextRenderer {
             }
         }
         let sig = hasher.finish();
-        let current = self.layers.entry(ctx.layer.clone()).or_default();
+        let current = self.layers.entry(ctx.layer).or_default();
         if current.sig == Some(sig) && !current.incomplete {
             return;
         }
@@ -304,7 +304,7 @@ impl TextRenderer {
             }
         }
 
-        let current = self.layers.get_mut(ctx.layer).unwrap();
+        let current = self.layers.get_mut(&ctx.layer).unwrap();
         let n = self.scratch.len() as u64;
         if n == 0 {
             current.buf = None;
@@ -328,8 +328,8 @@ impl TextRenderer {
         self.layouts.evict(MAX_LAYOUTS);
     }
 
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: &LayerId, globals: &wgpu::BindGroup) {
-        let Some(GlyphBuffer { buf: Some(buf), count, .. }) = self.layers.get(layer) else { return };
+    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: LayerId, globals: &wgpu::BindGroup) {
+        let Some(GlyphBuffer { buf: Some(buf), count, .. }) = self.layers.get(&layer) else { return };
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, globals, &[]);
         pass.set_bind_group(1, &self.atlas_bg, &[]);
