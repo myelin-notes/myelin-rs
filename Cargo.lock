@@ -1384,6 +1384,7 @@ dependencies = [
  "gpui_ce_wgpu",
  "hayro",
  "libc",
+ "log",
  "mobl-adapter",
  "myelin-core",
  "ratex-layout",

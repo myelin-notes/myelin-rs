@@ -15,6 +15,7 @@ web-time.workspace = true
 gpui_elements.workspace = true
 etagere = "0.2"
 hayro = "0.9"
+log.workspace = true
 ratex-parser = "0.1.16"
 ratex-layout = "0.1.16"
 ratex-types = "0.1.16"
