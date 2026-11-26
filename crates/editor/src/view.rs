@@ -612,10 +612,12 @@ impl Render for CanvasView {
         let panel = self.layers_panel(&colors, cx);
         let selection = self.selection_outline(&colors);
         let overlay = match self.gpu.as_mut() {
-            Some(g) => g
-                .text
-                .overlay(&mut self.canvas, window, cx)
-                .or_else(|| g.latex.overlay(&mut self.canvas, window, cx)),
+            // Both run every frame: each applies its pending resizes and ends its own stale session.
+            Some(g) => {
+                let text = g.text.overlay(&mut self.canvas, window, cx);
+                let latex = g.latex.overlay(&mut self.canvas, window, cx);
+                text.or(latex)
+            }
             None => None,
         };
 
