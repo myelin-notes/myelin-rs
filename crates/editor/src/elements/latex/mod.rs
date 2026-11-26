@@ -6,7 +6,7 @@ use std::{
 };
 
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Window, colors::Colors, div, px};
-use gpui_elements::editable_text::{EditableTextState, StringStorage, actions::default_bindings, text_input};
+use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
 use myelin_core::{
     canvas::Canvas,
     element::{ElementId, Kind},
@@ -119,12 +119,11 @@ pub struct LatexLayer {
     known: HashMap<ElementId, Known>,
     resize: Vec<(ElementId, [f32; 4])>,
     session: Option<Session>,
-    bound: bool,
 }
 
 impl LatexLayer {
     pub fn new(_init: &Init) -> Self {
-        Self { known: HashMap::new(), resize: Vec::new(), session: None, bound: false }
+        Self { known: HashMap::new(), resize: Vec::new(), session: None }
     }
 
     pub fn prepare(&mut self, ctx: &mut Prepare) {
@@ -179,10 +178,6 @@ impl LatexLayer {
                 canvas.doc.set_rect(&id, rect);
             }
             cx.notify();
-        }
-        if !self.bound {
-            cx.bind_keys(default_bindings().as_keybindings(None));
-            self.bound = true;
         }
         let source = |canvas: &Canvas, id: &str| match canvas.doc.find_element(id) {
             Some((_, e)) => match &e.kind {

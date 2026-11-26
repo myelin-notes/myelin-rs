@@ -1,19 +1,16 @@
 use std::{
     borrow::Cow,
-    cell::Cell,
-    rc::Rc,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
 };
 
 use gpui::{
-    AnyElement, ColorExt, rgb_to_hsla, Context, Font, InteractiveElement, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement, ParentElement, PreparedRasterStyle, Rgba, RasterizedGlyphFormat,
+    AnyElement, ColorExt, rgb_to_hsla, Context, Font, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement, ParentElement, PreparedRasterStyle, Rgba, RasterizedGlyphFormat,
     RenderGlyphParams, SharedString, Styled, Subscription, TextRun, Window, WindowTextSystem, black, div, font, px, relative,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
-    actions::{DEFAULT_INPUT_CONTEXT, Escape, default_bindings},
     text_area,
 };
 use gpui_wgpu::wgpu;
@@ -81,8 +78,6 @@ pub struct TextLayer {
     editing: Option<ElementId>,
     edit_sub: Option<Subscription>,
     pending: bool,
-    keys_bound: bool,
-    escaped: Rc<Cell<bool>>,
     palette: [[f32; 4]; 9],
     srgb: bool,
 }
@@ -244,8 +239,6 @@ impl TextLayer {
             editing: None,
             edit_sub: None,
             pending: false,
-            keys_bound: false,
-            escaped: Rc::new(Cell::new(false)),
             palette: [[0.0; 4]; 9],
             srgb: init.format.is_srgb(),
         }
@@ -378,20 +371,11 @@ impl TextLayer {
             self.edit_sub = None;
             cx.notify();
         }
-        if self.escaped.take() {
-            canvas.stop_editing();
-            cx.notify();
-            return None;
-        }
         let id = editing?;
         let (_, el) = canvas.doc.find_element(&id)?;
         let Kind::Text { text, size, color } = el.kind.clone() else { return None };
         let rect = canvas.element_rect(el);
 
-        if !self.keys_bound {
-            cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
-            self.keys_bound = true;
-        }
         let key = SharedString::from(format!("text-edit-{id}"));
         let initial = text.clone();
         let state = EditableTextState::use_keyed_init(key.clone(), window, cx, move |_, _| StringStorage::from(initial.as_str()));
@@ -407,7 +391,6 @@ impl TextLayer {
         }
 
         let ink = self.ink(color);
-        let escaped = self.escaped.clone();
         let (o, z) = (canvas.camera.offset, canvas.camera.zoom);
         Some(
             div()
@@ -415,10 +398,6 @@ impl TextLayer {
                 .left(px((rect[0] + o[0]) * z))
                 .top(px((rect[1] + o[1]) * z))
                 .w(px(rect[2] * z))
-                .capture_action(move |_: &Escape, window, _| {
-                    escaped.set(true);
-                    window.refresh();
-                })
                 .child(
                     text_area(key)
                         .state(state.downgrade())
