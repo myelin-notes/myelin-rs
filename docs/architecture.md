@@ -15,7 +15,7 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 
 - Every app capability can be tested by calling `core` alone. UI tests are never needed to prove behaviour.
 - Tests live in each crate's `tests/` directory, not in source files. Test logic that can break, not constant values.
-- Comment only what the code can't say.
+- Comment only what the code can't say. Full rule in `CLAUDE.md`.
 
 ## Document and ink
 
