@@ -1,7 +1,11 @@
 use editor::elements::text::{
-    atlas::{Atlas, MAX_K, MIN_K, bucket, bucket_px, nearest},
+    atlas::{Atlas, GlyphKey, MAX_K, MIN_K, bucket, bucket_px, nearest},
     cache::Cache,
 };
+
+fn key(glyph: u32) -> GlyphKey {
+    GlyphKey { font: 0, glyph, bucket: 16 }
+}
 
 #[test]
 fn bucket_quantizes_to_quarter_octaves_and_clamps() {
@@ -25,7 +29,7 @@ fn full_atlas_resets_and_forgets_old_glyphs() {
     let mut a = Atlas::new(64);
     let mut n = 0;
     let reset_at = loop {
-        let (slot, reset) = a.insert((0, n, 16), [0, 0], [30, 30]);
+        let (slot, reset) = a.insert(key(n), [0, 0], [30, 30]);
         if reset {
             assert!(slot.rect.is_some());
             break n;
@@ -34,16 +38,16 @@ fn full_atlas_resets_and_forgets_old_glyphs() {
         assert!(n < 100);
     };
     assert_eq!(a.generation, 1);
-    assert!(!a.contains(&(0, 0, 16)));
-    assert!(a.contains(&(0, reset_at, 16)));
+    assert!(!a.contains(&key(0)));
+    assert!(a.contains(&key(reset_at)));
 }
 
 #[test]
 fn empty_and_oversized_bitmaps_get_no_rect() {
     let mut a = Atlas::new(64);
-    assert_eq!(a.insert((0, 1, 16), [0, 0], [0, 0]).0.rect, None);
-    assert!(a.contains(&(0, 1, 16)));
-    assert_eq!(a.insert((0, 2, 16), [0, 0], [200, 200]).0.rect, None);
+    assert_eq!(a.insert(key(1), [0, 0], [0, 0]).0.rect, None);
+    assert!(a.contains(&key(1)));
+    assert_eq!(a.insert(key(2), [0, 0], [200, 200]).0.rect, None);
 }
 
 #[test]

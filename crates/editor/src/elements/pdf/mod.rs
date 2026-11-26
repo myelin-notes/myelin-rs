@@ -18,7 +18,7 @@ use hayro::{
 };
 use myelin_core::{canvas::Tool, element::{BlobId, ElementKind}};
 
-use super::{LayerInit, PrepareCtx};
+use super::{RendererInit, PrepareCtx};
 use crate::{
     render::Quad,
     textures::{Raster, bucket},
@@ -40,13 +40,13 @@ struct CachedPdf {
     seen: u64,
 }
 
-pub struct PdfLayer {
+pub struct PdfRenderer {
     docs: HashMap<BlobId, CachedPdf>,
     tick: u64,
 }
 
-impl PdfLayer {
-    pub fn new(_init: &LayerInit) -> Self {
+impl PdfRenderer {
+    pub fn new(_init: &RendererInit) -> Self {
         Self { docs: HashMap::new(), tick: 0 }
     }
 

@@ -40,9 +40,9 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 
 - `new(&Init)`: build pipelines or fonts.
 - `prepare(&mut PrepareCtx)`: once per frame per visible layer, with that layer's visible, culled elements of the kind (drag override applied). Push `Quad`s in draw order; request textures from `TextureCache`.
-- `TextLayer::draw`: runs inside the layer's pass after its quads and before its ink.
+- `TextRenderer::draw`: runs inside the layer's pass after its quads and before its ink.
 - `overlay(canvas, window, cx)`: editing UI for `canvas.editing` when it is this kind, else `None`. Overlay coordinates are window coordinates, the same space as the camera.
-- `PdfLayer::import`: prompts for a file, adds an element; the Import PDF button calls it.
+- `PdfRenderer::import`: prompts for a file, adds an element; the Import PDF button calls it.
 - Resizing the element to its measured size is `Document::set_rect`, only when the size changed.
 
 `TextureCache` is shared: `request(key, bucket, job)` runs `job` on the background executor (2 at a time, newest first, queued jobs not requested again next frame are dropped), `best(key, bucket)` returns the exact bucket or the nearest one. Entries are evicted least recently used under a byte budget and never while used in the current frame.

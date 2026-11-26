@@ -19,8 +19,12 @@ pub fn nearest(want: i32, has: impl Fn(i32) -> bool) -> Option<i32> {
     (1..=MAX_K - MIN_K).flat_map(|d| [want + d, want - d]).filter(|k| (MIN_K..=MAX_K).contains(k)).find(|k| has(*k))
 }
 
-/// Font id, glyph id, size bucket.
-pub type Key = (usize, u32, i32);
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GlyphKey {
+    pub font: usize,
+    pub glyph: u32,
+    pub bucket: i32,
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slot {
@@ -32,7 +36,7 @@ pub struct Slot {
 
 pub struct Atlas {
     alloc: AtlasAllocator,
-    slots: HashMap<Key, Slot>,
+    slots: HashMap<GlyphKey, Slot>,
     size: u32,
     /// Bumps when the atlas is cleared; instances built earlier point at stale texels.
     pub generation: u64,
@@ -47,16 +51,16 @@ impl Atlas {
         self.size
     }
 
-    pub fn get(&self, key: &Key) -> Option<Slot> {
+    pub fn get(&self, key: &GlyphKey) -> Option<Slot> {
         self.slots.get(key).copied()
     }
 
-    pub fn contains(&self, key: &Key) -> bool {
+    pub fn contains(&self, key: &GlyphKey) -> bool {
         self.slots.contains_key(key)
     }
 
     /// Reserves room for a bitmap; the flag says the atlas was cleared to make space.
-    pub fn insert(&mut self, key: Key, origin: [i32; 2], [w, h]: [u32; 2]) -> (Slot, bool) {
+    pub fn insert(&mut self, key: GlyphKey, origin: [i32; 2], [w, h]: [u32; 2]) -> (Slot, bool) {
         let mut reset = false;
         let mut rect = None;
         if w > 0 && h > 0 {

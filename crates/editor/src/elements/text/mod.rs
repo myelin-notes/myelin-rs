@@ -20,13 +20,13 @@ use myelin_core::{
     element::{ElementId, ElementKind},
 };
 
-use super::{LayerInit, PrepareCtx};
+use super::{RendererInit, PrepareCtx};
 use crate::view::CanvasView;
 
 pub mod atlas;
 pub mod cache;
 
-use atlas::{Atlas, Key, Slot, bucket, bucket_px, nearest};
+use atlas::{Atlas, GlyphKey, Slot, bucket, bucket_px, nearest};
 use cache::Cache;
 
 const ATLAS_SIZE: u32 = 2048;
@@ -64,7 +64,7 @@ struct GlyphBuffer {
     incomplete: bool,
 }
 
-pub struct TextLayer {
+pub struct TextRenderer {
     pipeline: wgpu::RenderPipeline,
     atlas_bg: wgpu::BindGroup,
     texture: wgpu::Texture,
@@ -108,11 +108,11 @@ fn shape(system: &WindowTextSystem, font: &Font, text: &str, size: f32, w: f32) 
     Layout { glyphs, height: shaped.line_count().max(1) as f32 * line_height }
 }
 
-fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Texture, queue: &wgpu::Queue, key: Key) -> (Slot, bool) {
+fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Texture, queue: &wgpu::Queue, key: GlyphKey) -> (Slot, bool) {
     let params = RenderGlyphParams {
-        font_id: FontId(key.0),
-        glyph_id: GlyphId(key.1),
-        font_size: px(bucket_px(key.2)),
+        font_id: FontId(key.font),
+        glyph_id: GlyphId(key.glyph),
+        font_size: px(bucket_px(key.bucket)),
         subpixel_variant: Default::default(),
         scale_factor: 1.0,
         raster_style: PreparedRasterStyle::independent(GlyphRenderMode::Grayscale),
@@ -133,8 +133,8 @@ fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Textu
     (slot, reset)
 }
 
-impl TextLayer {
-    pub fn new(init: &LayerInit) -> Self {
+impl TextRenderer {
+    pub fn new(init: &RendererInit) -> Self {
         let device = init.device;
         let size = ATLAS_SIZE.min(device.limits().max_texture_dimension_2d);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -279,7 +279,7 @@ impl TextLayer {
             let k = bucket(size * ppu);
             let tint = ctx.color(*color);
             for g in &layout.glyphs {
-                let key = (g.font, g.id, k);
+                let key = GlyphKey { font: g.font, glyph: g.id, bucket: k };
                 let found = match self.atlas.get(&key) {
                     Some(slot) => Some((slot, k)),
                     None if budget > 0 => {
@@ -290,7 +290,7 @@ impl TextLayer {
                     }
                     None => {
                         incomplete = true;
-                        nearest(k, |j| self.atlas.contains(&(g.font, g.id, j))).and_then(|j| self.atlas.get(&(g.font, g.id, j)).map(|s| (s, j)))
+                        nearest(k, |j| self.atlas.contains(&GlyphKey { bucket: j, ..key })).and_then(|j| self.atlas.get(&GlyphKey { bucket: j, ..key }).map(|s| (s, j)))
                     }
                 };
                 let Some((slot, used)) = found else { continue };

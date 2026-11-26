@@ -48,7 +48,6 @@ impl Quad {
         Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: color, tex: None }
     }
 
-    #[allow(dead_code)] // used once feature modules draw textures
     pub fn textured(rect: [f32; 4], tex: TextureKey, alpha: f32) -> Self {
         Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: [alpha; 4], tex: Some(tex) }
     }

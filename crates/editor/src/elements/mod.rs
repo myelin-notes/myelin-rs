@@ -1,5 +1,3 @@
-#![allow(dead_code)] // fields are consumed by the feature modules, still stubs
-
 use gpui_wgpu::wgpu;
 use myelin_core::{
     doc::LayerId,
@@ -12,7 +10,7 @@ pub mod latex;
 pub mod pdf;
 pub mod text;
 
-pub struct LayerInit<'a> {
+pub struct RendererInit<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub format: wgpu::TextureFormat,

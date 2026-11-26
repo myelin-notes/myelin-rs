@@ -26,7 +26,7 @@ use myelin_core::{
 };
 
 use crate::{
-    elements::{LayerInit, VisibleElement, PrepareCtx, latex::LatexLayer, pdf::PdfLayer, text::TextLayer},
+    elements::{RendererInit, VisibleElement, PrepareCtx, latex::LatexRenderer, pdf::PdfRenderer, text::TextRenderer},
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
@@ -78,9 +78,9 @@ struct Gpu {
     target: WgpuRenderTarget,
     renderer: Renderer,
     textures: TextureCache,
-    text: TextLayer,
-    latex: LatexLayer,
-    pdf: PdfLayer,
+    text: TextRenderer,
+    latex: LatexRenderer,
+    pdf: PdfRenderer,
     layers: HashMap<LayerId, LayerGpu>,
     epoch: u64,
 }
@@ -224,14 +224,14 @@ impl CanvasView {
                 self.executor.clone(),
                 self.wake.clone(),
             );
-            let init = LayerInit {
+            let init = RendererInit {
                 device: ctx.device(),
                 queue: ctx.queue(),
                 format: ctx.texture_format(),
                 globals_layout: renderer.globals_layout(),
                 text_system: window.text_system().clone(),
             };
-            let (text, latex, pdf) = (TextLayer::new(&init), LatexLayer::new(&init), PdfLayer::new(&init));
+            let (text, latex, pdf) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init));
             self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, layers: HashMap::new(), epoch: 0 });
         }
     }

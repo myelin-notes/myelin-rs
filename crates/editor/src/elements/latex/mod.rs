@@ -16,7 +16,7 @@ use ratex_parser::parser::parse;
 use ratex_svg::{SvgOptions, render_to_svg};
 use ratex_types::{color::Color, display_item::DisplayList, math_style::MathStyle};
 
-use super::{LayerInit, PrepareCtx};
+use super::{RendererInit, PrepareCtx};
 use crate::{
     render::Quad,
     textures::{Raster, bucket},
@@ -115,14 +115,14 @@ struct EditSession {
     _observe: Subscription,
 }
 
-pub struct LatexLayer {
+pub struct LatexRenderer {
     known: HashMap<ElementId, CachedFormula>,
     resize: Vec<(ElementId, [f32; 4])>,
     session: Option<EditSession>,
 }
 
-impl LatexLayer {
-    pub fn new(_init: &LayerInit) -> Self {
+impl LatexRenderer {
+    pub fn new(_init: &RendererInit) -> Self {
         Self { known: HashMap::new(), resize: Vec::new(), session: None }
     }
 
