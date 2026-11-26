@@ -24,13 +24,13 @@ impl<V> Default for Cache<V> {
 
 impl<V> Cache<V> {
     /// The cached value and whether `make` just ran.
-    pub fn get(&mut self, id: &ElementId, text: &str, size: f32, w: f32, make: impl FnOnce() -> V) -> (&V, bool) {
+    pub fn get(&mut self, id: ElementId, text: &str, size: f32, w: f32, make: impl FnOnce() -> V) -> (&V, bool) {
         self.tick += 1;
-        let stale = self.map.get(id).is_none_or(|e| e.text != text || e.size != size || e.w != w);
+        let stale = self.map.get(&id).is_none_or(|e| e.text != text || e.size != size || e.w != w);
         if stale {
-            self.map.insert(id.clone(), Entry { text: text.to_owned(), size, w, used: 0, value: make() });
+            self.map.insert(id, Entry { text: text.to_owned(), size, w, used: 0, value: make() });
         }
-        let e = self.map.get_mut(id).unwrap();
+        let e = self.map.get_mut(&id).unwrap();
         e.used = self.tick;
         (&e.value, stale)
     }

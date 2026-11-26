@@ -269,9 +269,9 @@ impl TextRenderer {
             let [x, y, w, _] = it.rect;
             let system = &self.system;
             let font = &self.font;
-            let (layout, _) = self.layouts.get(&it.el.id, text, *size, w, || shape(system, font, text, *size, w));
+            let (layout, _) = self.layouts.get(it.el.id, text, *size, w, || shape(system, font, text, *size, w));
             if (layout.height - it.rect[3]).abs() > 0.01 {
-                self.heights.push((it.el.id.clone(), layout.height));
+                self.heights.push((it.el.id, layout.height));
             }
             if self.editing.as_ref() == Some(&it.el.id) {
                 continue;
@@ -348,11 +348,11 @@ impl TextRenderer {
 
     pub fn overlay(&mut self, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
         for (id, h) in self.heights.drain(..) {
-            let Some((_, el)) = canvas.doc.find_element(&id) else { continue };
+            let Some((_, el)) = canvas.doc.find_element(id) else { continue };
             let mut rect = el.rect;
             if (rect[3] - h).abs() > 0.01 {
                 rect[3] = h;
-                canvas.doc.set_rect(&id, rect);
+                canvas.doc.set_rect(id, rect);
                 cx.notify();
             }
         }
@@ -360,19 +360,19 @@ impl TextRenderer {
             window.request_animation_frame();
         }
 
-        let editing = canvas.editing.clone().filter(|id| matches!(canvas.doc.find_element(id), Some((_, e)) if matches!(e.kind, ElementKind::Text { .. })));
+        let editing = canvas.editing.filter(|id| matches!(canvas.doc.find_element(*id), Some((_, e)) if matches!(e.kind, ElementKind::Text { .. })));
         if editing != self.editing {
-            if let Some(old) = std::mem::replace(&mut self.editing, editing.clone()) {
-                let empty = matches!(canvas.doc.find_element(&old), Some((_, e)) if matches!(&e.kind, ElementKind::Text { text, .. } if text.trim().is_empty()));
+            if let Some(old) = std::mem::replace(&mut self.editing, editing) {
+                let empty = matches!(canvas.doc.find_element(old), Some((_, e)) if matches!(&e.kind, ElementKind::Text { text, .. } if text.trim().is_empty()));
                 if empty {
-                    canvas.doc.remove_element(&old);
+                    canvas.doc.remove_element(old);
                 }
             }
             self.edit_sub = None;
             cx.notify();
         }
         let id = editing?;
-        let (_, el) = canvas.doc.find_element(&id)?;
+        let (_, el) = canvas.doc.find_element(id)?;
         let ElementKind::Text { text, size, color } = el.kind.clone() else { return None };
         let rect = canvas.element_rect(el);
 
@@ -387,7 +387,7 @@ impl TextRenderer {
         let typed = state.read(cx).as_str();
         if typed != text {
             // shortcut: the box text is a plain last-writer-wins string; a yrs Text type would merge concurrent edits.
-            canvas.doc.set_kind(&id, ElementKind::Text { text: typed.to_owned(), size, color });
+            canvas.doc.set_kind(id, ElementKind::Text { text: typed.to_owned(), size, color });
         }
 
         let ink = self.ink(color);

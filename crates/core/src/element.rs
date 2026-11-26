@@ -2,7 +2,29 @@ use std::{collections::HashMap, sync::Arc};
 
 use yrs::{Any, Map, MapRef, Out, ReadTxn};
 
-pub type ElementId = Arc<str>;
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct ElementId {
+    pub counter: u32,
+    pub client: u64,
+}
+
+impl std::fmt::Display for ElementId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{:x}-{}", self.client, self.counter)
+    }
+}
+
+impl std::str::FromStr for ElementId {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, ()> {
+        let (client, counter) = s.split_once('-').ok_or(())?;
+        let id = Self { client: u64::from_str_radix(client, 16).map_err(|_| ())?, counter: counter.parse().map_err(|_| ())? };
+        // Non-canonical keys (e.g. "01-5") would not round-trip to their yrs key.
+        (id.to_string() == s).then_some(id).ok_or(())
+    }
+}
+
 pub type BlobId = Arc<str>;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -68,7 +90,7 @@ fn color(txn: &impl ReadTxn, m: &MapRef) -> u32 {
 }
 
 /// Remote data is untrusted: anything malformed yields `None`.
-pub(crate) fn parse(txn: &impl ReadTxn, id: &str, m: &MapRef) -> Option<Element> {
+pub(crate) fn parse(txn: &impl ReadTxn, id: ElementId, m: &MapRef) -> Option<Element> {
     let f = |k| number(m.get(txn, k)).map(|v| v as f32).filter(|v| v.is_finite());
     let rect = [f("x")?, f("y")?, f("w")?, f("h")?];
     if rect[2] < 0.0 || rect[3] < 0.0 {
@@ -94,7 +116,7 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: &str, m: &MapRef) -> Option<Element>
         }
         _ => return None,
     };
-    Some(Element { id: id.into(), rect, kind })
+    Some(Element { id, rect, kind })
 }
 
 pub(crate) fn rect_fields(r: [f32; 4]) -> [(&'static str, Any); 4] {

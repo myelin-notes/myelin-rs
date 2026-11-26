@@ -408,7 +408,7 @@ impl Canvas {
     pub fn delete_selected(&mut self) {
         let stroke = self.selected_stroke().map(|(l, i)| (l.clone(), i));
         match self.selected.take() {
-            Some(Selection::Element(id)) => self.doc.remove_element(&id),
+            Some(Selection::Element(id)) => self.doc.remove_element(id),
             Some(Selection::Stroke { .. }) => {
                 if let Some((layer, index)) = stroke {
                     self.doc.remove_stroke(&layer, index);
@@ -467,7 +467,7 @@ impl Canvas {
 
     pub fn selected_element(&self) -> Option<(&Element, [f32; 4])> {
         let Some(Selection::Element(id)) = &self.selected else { return None };
-        let (_, e) = self.doc.find_element(id)?;
+        let (_, e) = self.doc.find_element(*id)?;
         Some((e, self.element_rect(e)))
     }
 
@@ -493,7 +493,7 @@ impl Canvas {
                 return Some(Selection::Stroke { layer: l.id.clone(), index: index as u32 });
             }
             if let Some(e) = self.doc.elements(&l.id).iter().rev().find(|e| accept(&e.kind) && inside(self.element_rect(e))) {
-                return Some(Selection::Element(e.id.clone()));
+                return Some(Selection::Element(e.id));
             }
         }
         None
@@ -524,11 +524,11 @@ impl Canvas {
                     (world[0] - (r[0] + r[2])).abs() <= reach && (world[1] - (r[1] + r[3])).abs() <= reach
                 });
                 let (sel, resize) = match (on_handle, self.hit(world, |_| true, true)) {
-                    (Some((e, _)), _) => (Some(Selection::Element(e.id.clone())), true),
+                    (Some((e, _)), _) => (Some(Selection::Element(e.id)), true),
                     (None, hit) => (hit, false),
                 };
-                let id = match &sel {
-                    Some(Selection::Element(id)) => Some(id.clone()),
+                let id = match sel {
+                    Some(Selection::Element(id)) => Some(id),
                     _ => None,
                 };
                 if self.editing != id {
@@ -539,7 +539,7 @@ impl Canvas {
                     self.stroke_drag = Some(StrokeDrag { layer: layer.clone(), index: *index, start: world, delta: [0.0; 2] });
                 }
                 self.selected = sel;
-                let rect = id.as_deref().and_then(|i| self.doc.find_element(i)).map(|(_, e)| e.rect);
+                let rect = id.and_then(|i| self.doc.find_element(i)).map(|(_, e)| e.rect);
                 self.drag = id.zip(rect).map(|(id, base)| ElementDrag { id, resize, start: world, base, rect: base });
             }
             Phase::Moved => {
@@ -558,7 +558,7 @@ impl Canvas {
                 let [x, y, w, h] = d.base;
                 d.rect = if !d.resize {
                     [x + dx, y + dy, w, h]
-                } else if matches!(self.doc.find_element(&d.id), Some((_, Element { kind: ElementKind::Text { .. }, .. }))) {
+                } else if matches!(self.doc.find_element(d.id), Some((_, Element { kind: ElementKind::Text { .. }, .. }))) {
                     [x, y, (w + dx).max(MIN_W), h]
                 } else {
                     let s = ((w + dx) / w.max(1e-3)).max((h + dy) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
@@ -575,7 +575,7 @@ impl Canvas {
                 if let Some(d) = self.drag.take()
                     && d.rect != d.base
                 {
-                    self.doc.set_rect(&d.id, d.rect);
+                    self.doc.set_rect(d.id, d.rect);
                 }
             }
             Phase::Cancelled => {
@@ -610,7 +610,7 @@ impl Canvas {
                     };
                     self.doc.add_element(&layer, [world[0], world[1], size[0], size[1]], kind)
                 });
-                self.selected = id.clone().map(Selection::Element);
+                self.selected = id.map(Selection::Element);
                 self.editing = id;
             }
         }

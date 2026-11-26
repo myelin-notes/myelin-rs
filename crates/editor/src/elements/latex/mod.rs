@@ -141,7 +141,7 @@ impl LatexRenderer {
                     if let Some(f) = &formula {
                         let rect = rescaled(item.el.rect, k.size, f.size);
                         if rect != item.el.rect {
-                            self.resize.push((item.el.id.clone(), rect));
+                            self.resize.push((item.el.id, rect));
                         }
                         k.size = Some(f.size);
                     }
@@ -152,7 +152,7 @@ impl LatexRenderer {
                 None => {
                     let formula = layout(src);
                     let size = formula.as_ref().map(|f| f.size);
-                    self.known.entry(item.el.id.clone()).or_insert(CachedFormula { src: src.clone(), formula, size })
+                    self.known.entry(item.el.id).or_insert(CachedFormula { src: src.clone(), formula, size })
                 }
             };
             let faint = ctx.color(*color).map(|c| c * 0.1);
@@ -175,26 +175,26 @@ impl LatexRenderer {
     pub fn overlay(&mut self, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
         if !self.resize.is_empty() {
             for (id, rect) in self.resize.drain(..) {
-                canvas.doc.set_rect(&id, rect);
+                canvas.doc.set_rect(id, rect);
             }
             cx.notify();
         }
-        let source = |canvas: &Canvas, id: &str| match canvas.doc.find_element(id) {
+        let source = |canvas: &Canvas, id: ElementId| match canvas.doc.find_element(id) {
             Some((_, e)) => match &e.kind {
                 ElementKind::Latex { src, color } => Some((src.clone(), *color)),
                 _ => None,
             },
             None => None,
         };
-        let want = canvas.editing.clone().filter(|id| source(canvas, id).is_some());
+        let want = canvas.editing.filter(|id| source(canvas, *id).is_some());
         if self.session.as_ref().map(|s| &s.id) != want.as_ref() {
             if let Some(prev) = self.session.take()
-                && source(canvas, &prev.id).is_some_and(|(src, _)| src.trim().is_empty())
+                && source(canvas, prev.id).is_some_and(|(src, _)| src.trim().is_empty())
             {
-                canvas.doc.remove_element(&prev.id);
+                canvas.doc.remove_element(prev.id);
             }
             if let Some(id) = want {
-                let (src, _) = source(canvas, &id)?;
+                let (src, _) = source(canvas, id)?;
                 let state = cx.new(|cx| EditableTextState::new(StringStorage::from(src.as_str()), cx));
                 let _observe = cx.observe(&state, |_, _, cx| cx.notify());
                 let handle = state.read(cx).focus_handle(cx);
@@ -203,11 +203,11 @@ impl LatexRenderer {
             }
         }
         let session = self.session.as_mut()?;
-        let (src, color) = source(canvas, &session.id)?;
+        let (src, color) = source(canvas, session.id)?;
         let text = session.state.read(cx).as_str();
         if text != src {
             let kind = ElementKind::Latex { src: text.to_owned(), color };
-            canvas.doc.set_kind(&session.id, kind);
+            canvas.doc.set_kind(session.id, kind);
         }
         // Escape and clicking elsewhere blur the input; that ends the edit.
         let focused = session.state.read(cx).focus_handle(cx).is_focused(window);
@@ -218,7 +218,7 @@ impl LatexRenderer {
             return None;
         }
 
-        let (_, e) = canvas.doc.find_element(&session.id)?;
+        let (_, e) = canvas.doc.find_element(session.id)?;
         let r = canvas.element_rect(e);
         let (o, z) = (canvas.camera.offset, canvas.camera.zoom);
         let colors = Colors::for_appearance(window);

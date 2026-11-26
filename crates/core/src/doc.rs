@@ -73,10 +73,6 @@ fn read_strokes(txn: &impl ReadTxn, layer: &MapRef, from: usize) -> Vec<Vec<[u32
     (from as u32..arr.len(txn)).filter_map(|i| arr.get(txn, i)).filter_map(parse_stroke).collect()
 }
 
-fn counter_of(id: &str) -> Option<u32> {
-    id.rsplit('-').next()?.parse().ok()
-}
-
 fn blob_bytes(l0: &[[u32; 2]]) -> Any {
     Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(l0)))
 }
@@ -122,12 +118,13 @@ impl Document {
                 if let Some(Out::YMap(em)) = m.get(&txn, "elements") {
                     for (eid, v) in em.iter(&txn) {
                         let Out::YMap(e) = v else { continue };
+                        let Ok(eid) = eid.parse::<ElementId>() else { continue };
                         if let Some(el) = element::parse(&txn, eid, &e) {
-                            max_counter = max_counter.max(counter_of(eid));
+                            max_counter = max_counter.max(Some(eid.counter));
                             elements.push(el);
                         }
                     }
-                    elements.sort_by(|a, b| counter_of(&a.id).cmp(&counter_of(&b.id)).then_with(|| a.id.cmp(&b.id)));
+                    elements.sort_by_key(|e| e.id);
                 }
                 Some(Layer {
                     id: id.into(),
@@ -175,10 +172,13 @@ impl Document {
         self.doc.client_id().get()
     }
 
-    fn new_id(&mut self) -> Arc<str> {
-        let id = format!("{:x}-{}", self.client_id(), self.counter);
+    fn next_counter(&mut self) -> u32 {
         self.counter += 1;
-        id.into()
+        self.counter - 1
+    }
+
+    fn new_id(&mut self) -> Arc<str> {
+        format!("{:x}-{}", self.client_id(), self.next_counter()).into()
     }
 
     pub fn add_layer(&mut self) -> LayerId {
@@ -272,40 +272,40 @@ impl Document {
     }
 
     // shortcut: linear scan over all elements; add an id index past ~10k elements.
-    pub fn find_element(&self, id: &str) -> Option<(&LayerId, &Element)> {
-        self.layers.iter().find_map(|l| l.elements.iter().find(|e| &*e.id == id).map(|e| (&l.id, e)))
+    pub fn find_element(&self, id: ElementId) -> Option<(&LayerId, &Element)> {
+        self.layers.iter().find_map(|l| l.elements.iter().find(|e| e.id == id).map(|e| (&l.id, e)))
     }
 
     pub fn add_element(&mut self, layer: &str, rect: [f32; 4], kind: ElementKind) -> Option<ElementId> {
         let map = self.layer_map(layer)?;
-        let id = self.new_id();
+        let id = ElementId { client: self.client_id(), counter: self.next_counter() };
         let mut txn = self.doc.transact_mut();
         let elements = match map.get(&txn, "elements") {
             Some(Out::YMap(m)) => m,
             _ => map.insert(&mut txn, "elements", MapPrelim::default()),
         };
         let fields = element::rect_fields(rect).into_iter().chain(element::kind_fields(&kind));
-        elements.insert(&mut txn, id.clone(), MapPrelim::from_iter(fields.map(|(k, v)| (k, In::from(v)))));
+        elements.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields.map(|(k, v)| (k, In::from(v)))));
         drop(txn);
         let l = self.layers.iter_mut().find(|l| &*l.id == layer)?;
-        l.elements.push(Element { id: id.clone(), rect, kind });
+        l.elements.push(Element { id, rect, kind });
         self.elements_rev += 1;
         Some(id)
     }
 
-    fn element_map(&self, layer: &str, id: &str) -> Option<MapRef> {
+    fn element_map(&self, layer: &str, id: ElementId) -> Option<MapRef> {
         let Some(Out::YMap(elements)) = self.layer_map(layer)?.get(&self.doc.transact(), "elements") else { return None };
-        match elements.get(&self.doc.transact(), id) {
+        match elements.get(&self.doc.transact(), &id.to_string()) {
             Some(Out::YMap(m)) => Some(m),
             _ => None,
         }
     }
 
-    fn edit_element(&mut self, id: &str, f: impl FnOnce(&mut Element, &mut dyn FnMut(&'static str, Any))) {
+    fn edit_element(&mut self, id: ElementId, f: impl FnOnce(&mut Element, &mut dyn FnMut(&'static str, Any))) {
         let Some((layer, _)) = self.find_element(id) else { return };
         let layer = layer.clone();
         let Some(map) = self.element_map(&layer, id) else { return };
-        let Some(el) = self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.elements).find(|e| &*e.id == id) else { return };
+        let Some(el) = self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.elements).find(|e| e.id == id) else { return };
         let mut txn = self.doc.transact_mut();
         let mut wrote = false;
         f(el, &mut |k, v| {
@@ -316,7 +316,7 @@ impl Document {
         self.elements_rev += wrote as u64;
     }
 
-    pub fn set_rect(&mut self, id: &str, rect: [f32; 4]) {
+    pub fn set_rect(&mut self, id: ElementId, rect: [f32; 4]) {
         self.edit_element(id, |el, write| {
             let old = element::rect_fields(el.rect);
             for (o, n) in old.iter().zip(element::rect_fields(rect)) {
@@ -328,7 +328,7 @@ impl Document {
         });
     }
 
-    pub fn set_kind(&mut self, id: &str, kind: ElementKind) {
+    pub fn set_kind(&mut self, id: ElementId, kind: ElementKind) {
         self.edit_element(id, |el, write| {
             let same = std::mem::discriminant(&el.kind) == std::mem::discriminant(&kind);
             let old = if same { element::kind_fields(&el.kind) } else { Vec::new() };
@@ -341,14 +341,14 @@ impl Document {
         });
     }
 
-    pub fn remove_element(&mut self, id: &str) {
+    pub fn remove_element(&mut self, id: ElementId) {
         let Some((layer, _)) = self.find_element(id) else { return };
         let layer = layer.clone();
         if let Some(Out::YMap(elements)) = self.layer_map(&layer).and_then(|m| m.get(&self.doc.transact(), "elements")) {
-            elements.remove(&mut self.doc.transact_mut(), id);
+            elements.remove(&mut self.doc.transact_mut(), &id.to_string());
         }
         if let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) {
-            l.elements.retain(|e| &*e.id != id);
+            l.elements.retain(|e| e.id != id);
         }
         self.elements_rev += 1;
     }

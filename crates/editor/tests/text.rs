@@ -1,3 +1,4 @@
+use myelin_core::element::ElementId;
 use editor::elements::text::{
     atlas::{Atlas, GlyphKey, MAX_K, MIN_K, bucket, bucket_px, nearest},
     cache::Cache,
@@ -53,10 +54,10 @@ fn empty_and_oversized_bitmaps_get_no_rect() {
 #[test]
 fn layout_recomputes_only_when_inputs_change() {
     let mut c = Cache::default();
-    let id: std::sync::Arc<str> = "a".into();
+    let id = ElementId { counter: 0, client: 1 };
     let mut runs = 0;
     let mut get = |c: &mut Cache<u32>, text: &str, size, w| {
-        c.get(&id, text, size, w, || {
+        c.get(id, text, size, w, || {
             runs += 1;
             runs
         })
@@ -73,14 +74,14 @@ fn layout_recomputes_only_when_inputs_change() {
 #[test]
 fn eviction_keeps_recently_used() {
     let mut c = Cache::default();
-    let ids: Vec<std::sync::Arc<str>> = (0..10).map(|i| i.to_string().into()).collect();
-    for id in &ids {
+    let ids: Vec<ElementId> = (0..10).map(|counter| ElementId { counter, client: 1 }).collect();
+    for id in ids.iter().copied() {
         c.get(id, "t", 1.0, 1.0, || ());
     }
-    c.get(&ids[0], "t", 1.0, 1.0, || ());
+    c.get(ids[0], "t", 1.0, 1.0, || ());
     c.evict(8);
     assert!(c.len() < 10);
-    assert!(!c.get(&ids[0], "t", 1.0, 1.0, || ()).1);
-    assert!(!c.get(&ids[9], "t", 1.0, 1.0, || ()).1);
-    assert!(c.get(&ids[1], "t", 1.0, 1.0, || ()).1);
+    assert!(!c.get(ids[0], "t", 1.0, 1.0, || ()).1);
+    assert!(!c.get(ids[9], "t", 1.0, 1.0, || ()).1);
+    assert!(c.get(ids[1], "t", 1.0, 1.0, || ()).1);
 }
