@@ -94,7 +94,6 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_memoryWarning(
     platform::memory_warning();
 }
 
-/// One sample of one pointer. `x`, `y` are view pixels; `time_ms` is `MotionEvent` event time.
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_pointer(
     _env: JNIEnv,
@@ -141,7 +140,6 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_mouse(
         .into()
 }
 
-/// A hardware `KeyEvent`. Returns whether gpui handled it; if not, the system gets it.
 #[unsafe(no_mangle)]
 extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_key(
     _env: JNIEnv,

@@ -121,7 +121,6 @@ impl WindowState {
         }
     }
 
-    /// A hardware key press or release. Returns whether gpui handled it.
     pub(super) fn press(&self, press: &UIPress) -> bool {
         let down = match press.phase() {
             UIPressPhase::Began => true,

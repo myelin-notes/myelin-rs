@@ -1,10 +1,8 @@
-//! The custom wgpu pass: background, grid, committed ink at one LOD, then the live stroke.
-
 use std::{borrow::Cow, ops::Range};
 
 use gpui_wgpu::wgpu;
 
-use crate::ink::{self, Ink};
+use crate::gpu;
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -29,10 +27,14 @@ pub struct Frame<'a> {
     pub background: [f32; 4],
     /// Premultiplied, target-space.
     pub grid_color: [f32; 4],
-    pub lod: usize,
-    pub ranges: &'a [Range<u32>],
-    /// Live stroke records followed by two zero records.
+    pub layers: &'a [LayerDraw<'a>],
     pub live: &'a [[u32; 2]],
+}
+
+pub struct LayerDraw<'a> {
+    pub bind_group: &'a wgpu::BindGroup,
+    pub ranges: &'a [Range<u32>],
+    pub live: bool,
 }
 
 struct Live {
@@ -68,15 +70,14 @@ pub fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Premultiplied colour in the target's space.
 pub fn target_color(rgba: [f32; 4], srgb: bool) -> [f32; 4] {
     let f = |c: f32| if srgb { srgb_to_linear(c) } else { c } * rgba[3];
     [f(rgba[0]), f(rgba[1]), f(rgba[2]), rgba[3]]
 }
 
 fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) -> Live {
-    let buf = ink::points_buffer(device, cap, wgpu::BufferUsages::COPY_DST);
-    let bind_group = ink::points_bind_group(device, layout, &buf);
+    let buf = gpu::points_buffer(device, cap, wgpu::BufferUsages::COPY_DST);
+    let bind_group = gpu::points_bind_group(device, layout, &buf);
     Live { buf, cap, bind_group }
 }
 
@@ -115,7 +116,7 @@ impl Renderer {
                 wgpu::BindGroupEntry { binding: 1, resource: palette.as_entire_binding() },
             ],
         });
-        let points_layout = ink::points_layout(device);
+        let points_layout = gpu::points_layout(device);
         let premultiplied = wgpu::BlendComponent {
             src_factor: wgpu::BlendFactor::One,
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
@@ -169,7 +170,6 @@ impl Renderer {
         &self.points_layout
     }
 
-    /// Rewrites the palette when the theme's ink colour (sRGB rgba) changes.
     pub fn set_ink_color(&mut self, queue: &wgpu::Queue, rgba: [f32; 4], srgb: bool) {
         if rgba.iter().zip(&self.ink_color).all(|(a, b)| a == b) {
             return;
@@ -183,11 +183,10 @@ impl Renderer {
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
     }
 
-    /// Instances drawn.
-    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, ink: &Ink, f: &Frame) -> u32 {
+    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, f: &Frame) -> u32 {
         let px_per_unit = f.zoom * f.scale;
         let n_max = ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16);
-        let (grid_step, grid_minor_alpha) = crate::camera::grid_level(f.zoom);
+        let (grid_step, grid_minor_alpha) = grid_level(f.zoom);
         queue.write_buffer(
             &self.uniforms,
             0,
@@ -233,14 +232,22 @@ impl Renderer {
             pass.set_pipeline(&self.grid_pipeline);
             pass.draw(0..3, 0..1);
             pass.set_pipeline(&self.ink_pipeline);
-            if !f.ranges.is_empty() {
-                pass.set_bind_group(1, ink.bind_group(f.lod), &[]);
+            let mut live_drawn = live_points == 0;
+            for layer in f.layers {
+                if !layer.ranges.is_empty() {
+                    pass.set_bind_group(1, layer.bind_group, &[]);
+                }
+                for range in layer.ranges {
+                    instances += range.len() as u32;
+                    pass.draw(0..verts, range.clone());
+                }
+                if layer.live && !live_drawn {
+                    live_drawn = true;
+                    pass.set_bind_group(1, &self.live.bind_group, &[]);
+                    pass.draw(0..verts, 0..live_points);
+                }
             }
-            for range in f.ranges {
-                instances += range.len() as u32;
-                pass.draw(0..verts, range.clone());
-            }
-            if live_points > 0 {
+            if !live_drawn {
                 pass.set_bind_group(1, &self.live.bind_group, &[]);
                 pass.draw(0..verts, 0..live_points);
             }
@@ -248,4 +255,18 @@ impl Renderer {
         queue.submit([enc.finish()]);
         instances
     }
+}
+
+/// Port of myelin's `backgroundGridLevel`.
+pub fn grid_level(zoom: f32) -> (f32, f32) {
+    const SPACING: f32 = 24.0;
+    const MIN_PX: f32 = 12.0;
+    if zoom <= 0.0 {
+        return (SPACING, 1.0);
+    }
+    let mut step = SPACING;
+    while step * zoom < MIN_PX {
+        step *= 2.0;
+    }
+    (step, ((step * zoom - MIN_PX) / MIN_PX).min(1.0))
 }

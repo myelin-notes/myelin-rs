@@ -23,13 +23,6 @@ object StylusEventRewriter {
    */
   private var contactToolType = MotionEvent.TOOL_TYPE_UNKNOWN
 
-  /**
-   * The event to handle in place of [event].
-   *
-   * Returns [event] itself when there is nothing to correct, a replacement to
-   * handle in its place (the caller recycles it), or null for an event that
-   * must not be handled at all.
-   */
   fun rewrite(event: MotionEvent): MotionEvent? {
     // The touchscreen reports fingers on a stream of their own, separate from the pen digitizer's.
     if (!isFromStylus(event)) {
@@ -76,7 +69,6 @@ object StylusEventRewriter {
       (action == MotionEvent.ACTION_POINTER_UP &&
         isStylusPointer(event.getToolType(event.actionIndex)))
 
-  /** The tool type of the first stylus pointer, for pinning at contact. */
   private fun stylusToolType(event: MotionEvent): Int {
     for (i in 0 until event.pointerCount) {
       val toolType = event.getToolType(i)
@@ -87,7 +79,6 @@ object StylusEventRewriter {
     return MotionEvent.TOOL_TYPE_UNKNOWN
   }
 
-  /** Whether any stylus pointer reports something other than [toolType]. */
   private fun disagreesWith(event: MotionEvent, toolType: Int): Boolean {
     if (toolType == MotionEvent.TOOL_TYPE_UNKNOWN) {
       return false

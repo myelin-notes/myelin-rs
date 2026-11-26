@@ -1043,7 +1043,8 @@ pub trait PlatformWindow: HasWindowHandle + HasDisplayHandle {
         target_os = "freebsd",
         target_os = "ios",
         target_os = "android",
-        target_os = "macos"
+        target_os = "macos",
+        target_os = "windows"
     ))]
     fn gpu_context_info(&self) -> Option<Box<dyn std::any::Any>> {
         None

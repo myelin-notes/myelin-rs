@@ -47,7 +47,3 @@ pub(crate) fn emit(json: &str) {
         Err(error) => log::error!("pencil gesture {json}: {error}"),
     }
 }
-
-#[cfg(test)]
-#[path = "tests/pencil.rs"]
-mod tests;

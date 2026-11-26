@@ -34,7 +34,6 @@ import java.util.concurrent.Executors
 
 /** `handwriting.*`, `store.*` and `folders.*` calls (ported from myelin's Tauri plugins). Answers go through `MoblBridge.complete`. */
 object MoblFeatures {
-    /** The id of the folder pick in flight. */
     private var folderPickId = 0L
 
     fun invoke(id: Long, method: String, json: JSONObject) {
@@ -57,8 +56,6 @@ object MoblFeatures {
             else -> MoblBridge.complete(id, null, "unsupported")
         }
     }
-
-    // ---- handwriting ----
 
     // Tasks.await must not run on the main thread, and one thread keeps the first model download
     // from racing a second one.
@@ -107,8 +104,6 @@ object MoblFeatures {
         } catch (e: MlKitException) {
             null
         }
-
-    // ---- store (Play Billing) ----
 
     private var purchaseId: Long? = null
     private var purchaseProductId: String? = null
@@ -200,8 +195,6 @@ object MoblFeatures {
     private fun entitlement(purchase: Purchase?) = JSONObject().put("active", purchase != null)
         .apply { purchase?.let { put("transactionId", it.purchaseToken) } }.toString()
 
-    // ---- folders (SAF) ----
-
     private val folderWorker = Executors.newSingleThreadExecutor()
 
     /** The tree [uri] the picker returned (null on cancel); keeps access across launches. */
@@ -219,7 +212,6 @@ object MoblFeatures {
         }
     }
 
-    /** Logs the tree URIs the app still holds permission for. */
     fun logPersisted(activity: MoblActivity) {
         Log.i("mobl", "persisted folders: " + activity.contentResolver.persistedUriPermissions.map { it.uri })
     }
@@ -240,7 +232,6 @@ object MoblFeatures {
         return dir
     }
 
-    /** Returns the JSON answer. */
     private fun folder(method: String, json: JSONObject): String {
         val activity = MoblBridge.activity ?: throw IllegalStateException("no Activity")
         val root = DocumentFile.fromTreeUri(activity, Uri.parse(json.getString("id")))

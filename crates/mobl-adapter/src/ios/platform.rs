@@ -85,7 +85,6 @@ pub(super) fn appearance() -> WindowAppearance {
     }
 }
 
-/// The scene's screen (points, current orientation).
 #[derive(Debug)]
 pub(super) struct IosDisplay;
 

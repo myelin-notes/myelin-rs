@@ -4,9 +4,13 @@ mod clipboard;
 mod destination_list;
 mod direct_manipulation;
 mod direct_write;
+#[cfg(not(feature = "wgpu"))]
 mod directx_atlas;
 mod directx_devices;
+#[cfg(not(feature = "wgpu"))]
 mod directx_renderer;
+#[cfg(feature = "wgpu")]
+mod wgpu_renderer;
 mod dispatcher;
 mod display;
 mod events;
@@ -22,9 +26,13 @@ mod wrapper;
 pub(crate) use clipboard::*;
 pub(crate) use destination_list::*;
 pub(crate) use direct_write::*;
+#[cfg(not(feature = "wgpu"))]
 pub(crate) use directx_atlas::*;
 pub(crate) use directx_devices::*;
+#[cfg(not(feature = "wgpu"))]
 pub(crate) use directx_renderer::*;
+#[cfg(feature = "wgpu")]
+pub(crate) use wgpu_renderer::{DISABLE_DIRECT_COMPOSITION, DirectXRenderer};
 pub(crate) use dispatcher::*;
 pub(crate) use display::*;
 pub(crate) use events::*;

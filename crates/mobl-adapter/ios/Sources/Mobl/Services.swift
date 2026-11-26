@@ -57,7 +57,6 @@ public func moblHaptic(_ style: Int32) {
     }
 }
 
-/// The scene's screen in points, in the current orientation.
 @_cdecl("mobl_screen_size")
 public func moblScreenSize(_ width: UnsafeMutablePointer<Double>, _ height: UnsafeMutablePointer<Double>) {
     let screen = moblController.view.window?.windowScene?.screen ?? UIScreen.main

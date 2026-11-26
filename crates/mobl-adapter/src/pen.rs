@@ -40,7 +40,6 @@ pub fn set_capture_region(region: Option<Bounds<Pixels>>) {
     *CAPTURE_REGION.lock().unwrap() = region;
 }
 
-/// Platform side: whether a pen contact starting at `position` belongs to the pen stream.
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 pub(crate) fn captures(position: Point<Pixels>) -> bool {
     CAPTURE_REGION

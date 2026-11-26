@@ -46,7 +46,7 @@ pub(super) struct WgpuResources {
             target_os = "freebsd",
             target_os = "ios",
             target_os = "android",
-            all(target_os = "windows", feature = "wgpu-surfaces")
+            all(target_os = "windows", any(feature = "wgpu-surfaces", feature = "custom-gpu"))
         )),
         allow(dead_code)
     )]

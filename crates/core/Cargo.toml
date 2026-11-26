@@ -1,0 +1,12 @@
+[package]
+name = "myelin-core"
+version.workspace = true
+edition.workspace = true
+
+[lib]
+name = "myelin_core"
+
+[dependencies]
+bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
+web-time.workspace = true
+yrs.workspace = true

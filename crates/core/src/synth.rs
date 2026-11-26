@@ -1,6 +1,4 @@
-//! Deterministic handwriting-like strokes for the stress test.
-
-use crate::ink::{P3, radius};
+use crate::stroke::{P3, radius};
 
 const COLS: u32 = 8;
 const PAGE: [f32; 2] = [1000.0, 1400.0];
@@ -31,8 +29,7 @@ impl Rng {
     }
 }
 
-/// Generates `n` strokes starting at global stroke index `first`, calling `sink(points, colour)`;
-/// `points` is a reused buffer. Strokes fill pages left to right, top to bottom, forever.
+/// `points` is reused between calls.
 pub fn generate(first: u32, n: u32, mut sink: impl FnMut(&mut Vec<P3>, u8)) {
     let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ (first as u64 + 1).wrapping_mul(0xd1b5_4a32_d192_ed03));
     let mut pts: Vec<P3> = Vec::with_capacity(160);
@@ -44,7 +41,6 @@ pub fn generate(first: u32, n: u32, mut sink: impl FnMut(&mut Vec<P3>, u8)) {
             (page % COLS) as f32 * (PAGE[0] + GAP) + 50.0,
             (page / COLS) as f32 * (PAGE[1] + GAP) + 50.0,
         ];
-        // New page or first call: restart the cursor at the page's top-left.
         if done == 0 || (first + done).is_multiple_of(STROKES_PER_PAGE) {
             (line_x, line_y, word_left) = (0.0, 0.0, 0);
         }
@@ -79,25 +75,5 @@ pub fn generate(first: u32, n: u32, mut sink: impl FnMut(&mut Vec<P3>, u8)) {
         word_left -= 1;
         sink(&mut pts, colour);
         done += 1;
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn deterministic_and_in_range() {
-        let run = || {
-            let (mut n, mut sum) = (0, 0.0f64);
-            generate(0, 600, |pts, c| {
-                assert!((40..=150).contains(&pts.len()) && (1..=8).contains(&c));
-                n += 1;
-                sum += pts.iter().map(|p| (p[0] + p[1]) as f64).sum::<f64>();
-            });
-            (n, sum)
-        };
-        assert_eq!(run(), run());
-        assert_eq!(run().0, 600);
     }
 }

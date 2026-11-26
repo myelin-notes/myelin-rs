@@ -42,7 +42,6 @@ pub(super) fn thermal_changed() {
     call(&THERMAL, |callback| callback());
 }
 
-/// `Configuration.uiMode` changed.
 pub(super) fn appearance_changed() {
     call(&APPEARANCE, |callback| callback());
     // gpui only updates its appearance state, in a task queued by the callback above, and apps that
@@ -94,7 +93,6 @@ fn spawn(future: impl Future<Output = ()> + 'static) {
     });
 }
 
-/// An Activity lifecycle callback (see `MoblActivity`).
 pub(super) fn lifecycle(phase: AppLifecyclePhase) {
     log::info!("lifecycle {phase:?}");
     window::lifecycle(phase);
@@ -385,7 +383,6 @@ impl PlatformDisplay for AndroidDisplay {
     }
 
     fn uuid(&self) -> Result<uuid::Uuid> {
-        // There is only ever one display.
         Ok(uuid::Uuid::from_u128(
             0x6d6f626c_616e_6472_6f69_640000000000,
         ))

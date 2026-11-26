@@ -54,7 +54,6 @@ object MoblBridge {
     @JvmStatic
     external fun key(down: Boolean, code: Int, meta: Int, chars: Int, base: Int, repeat: Int): Boolean
 
-    /** A hardware or IME-sent [event]. Returns whether gpui handled it. */
     fun sendKey(event: KeyEvent): Boolean = event.keyCode != KeyEvent.KEYCODE_BACK &&
         event.action != KeyEvent.ACTION_MULTIPLE &&
         key(
@@ -85,7 +84,6 @@ object MoblBridge {
     /** Answers a feature call: [ok] is JSON, or [err] is set. */
     @JvmStatic external fun complete(id: Long, ok: String?, err: String?)
 
-    /** A deep link. */
     @JvmStatic external fun openUrl(url: String)
 
     @JvmStatic external fun appearanceChanged()

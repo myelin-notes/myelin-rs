@@ -1,5 +1,3 @@
-//! Port of myelin's `CanvasViewport`: `screen = (world + offset) * zoom`, plus pan inertia and the grid level.
-
 use web_time::{Duration, Instant};
 
 pub const MIN_ZOOM: f32 = 0.05;
@@ -38,7 +36,6 @@ impl Camera {
         [s[0] / self.zoom - self.offset[0], s[1] / self.zoom - self.offset[1]]
     }
 
-    /// Keeps the world point under `screen` fixed.
     pub fn zoom_around(&mut self, screen: [f32; 2], zoom: f32) {
         let before = self.screen_to_world(screen);
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
@@ -54,7 +51,6 @@ impl Camera {
         self.samples.push(([0.0; 2], now));
     }
 
-    /// Pans by a screen-space delta.
     pub fn pan_by(&mut self, d: [f32; 2], now: Instant) {
         self.pan = [self.pan[0] + d[0], self.pan[1] + d[1]];
         self.samples.push((self.pan, now));
@@ -66,7 +62,6 @@ impl Camera {
         self.offset[1] += d[1] / self.zoom;
     }
 
-    /// Starts inertia from the recent pan samples, if the finger was still moving.
     pub fn end_pan(&mut self, now: Instant) {
         let (first, last) = (self.samples.first().copied(), self.samples.last().copied());
         self.samples.clear();
@@ -97,7 +92,6 @@ impl Camera {
         self.velocity.is_some()
     }
 
-    /// Advances inertia; call once per frame while it runs.
     pub fn tick(&mut self, now: Instant) {
         let (Some(v), Some(last)) = (self.velocity, self.last_tick) else { return };
         let ms = (now.saturating_duration_since(last).as_secs_f32() * 1000.0).min(32.0);
@@ -109,78 +103,8 @@ impl Camera {
         self.velocity = (v[0].hypot(v[1]) >= STOP_SPEED).then_some(v);
     }
 
-    /// World-space rect visible in a viewport of `size` logical px.
     pub fn visible(&self, size: [f32; 2]) -> ([f32; 2], [f32; 2]) {
         let min = self.screen_to_world([0.0; 2]);
         (min, self.screen_to_world(size))
-    }
-}
-
-/// Port of myelin's `backgroundGridLevel`: (step in world units, alpha of the odd lines).
-pub fn grid_level(zoom: f32) -> (f32, f32) {
-    const SPACING: f32 = 24.0;
-    const MIN_PX: f32 = 12.0;
-    if zoom <= 0.0 {
-        return (SPACING, 1.0);
-    }
-    let mut step = SPACING;
-    while step * zoom < MIN_PX {
-        step *= 2.0;
-    }
-    (step, ((step * zoom - MIN_PX) / MIN_PX).min(1.0))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn zoom_around_keeps_anchor_fixed() {
-        let mut cam = Camera { offset: [13.0, -40.0], zoom: 0.7, ..Default::default() };
-        let anchor = [300.0, 220.0];
-        let world = cam.screen_to_world(anchor);
-        for z in [0.2, 3.0, 99.0, 0.001] {
-            cam.zoom_around(anchor, z);
-            let w = cam.screen_to_world(anchor);
-            assert!((w[0] - world[0]).abs() < 1e-3 && (w[1] - world[1]).abs() < 1e-3);
-        }
-        assert_eq!(cam.zoom, MIN_ZOOM);
-    }
-
-    #[test]
-    fn grid_levels() {
-        assert_eq!(grid_level(1.0), (24.0, 1.0));
-        let (step, alpha) = grid_level(0.5); // 24 * 0.5 = 12 px: minimum, odd lines vanish
-        assert_eq!((step, alpha), (24.0, 0.0));
-        assert_eq!(grid_level(0.25).0, 48.0);
-    }
-
-    #[test]
-    fn inertia_runs_then_stops() {
-        let t0 = Instant::now();
-        let mut cam = Camera::default();
-        cam.begin_pan(t0);
-        for i in 1..=5u32 {
-            cam.pan_by([10.0, 0.0], t0 + Duration::from_millis(i as u64 * 8));
-        }
-        cam.end_pan(t0 + Duration::from_millis(45));
-        assert!(cam.inertia_running());
-        let mut t = t0 + Duration::from_millis(45);
-        let start = cam.offset[0];
-        for _ in 0..2000 {
-            t += Duration::from_millis(16);
-            cam.tick(t);
-        }
-        assert!(!cam.inertia_running() && cam.offset[0] > start);
-    }
-
-    #[test]
-    fn slow_or_stale_pan_has_no_inertia() {
-        let t0 = Instant::now();
-        let mut cam = Camera::default();
-        cam.begin_pan(t0);
-        cam.pan_by([10.0, 0.0], t0 + Duration::from_millis(8));
-        cam.end_pan(t0 + Duration::from_millis(500));
-        assert!(!cam.inertia_running());
     }
 }

@@ -102,7 +102,6 @@ impl WindowState {
         Some(result)
     }
 
-    /// Safe area and keyboard overlap in points, sampled on every display-link tick.
     pub(super) fn set_insets(&self, insets: WindowInsets) {
         if *self.insets.borrow() == insets {
             return;
@@ -124,7 +123,6 @@ impl WindowState {
         );
     }
 
-    /// Whether gpui handled the input.
     pub(super) fn dispatch(&self, input: PlatformInput) -> bool {
         self.with_callback(|callbacks| &mut callbacks.input, |callback| callback(input))
             .is_some_and(|result| !result.propagate || result.default_prevented)
@@ -137,7 +135,6 @@ impl WindowState {
         );
     }
 
-    /// One CADisplayLink tick.
     pub(super) fn frame(&self) {
         // A failed or reconfigured surface frame must be redrawn even if gpui isn't dirty.
         let force_render = self.renderer.borrow_mut().needs_redraw() | self.force_render.take();

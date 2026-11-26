@@ -139,7 +139,6 @@ final class MoblView: UIView {
 
     required init?(coder: NSCoder) { fatalError("not used") }
 
-    // Hardware key presses go to the first responder.
     override var canBecomeFirstResponder: Bool { true }
 
     override func didMoveToWindow() {

@@ -27,7 +27,6 @@ object MoblServices {
     private const val KEY_ALIAS = "mobl_credentials"
     private var thermalListening = false
 
-    /** The id of the file pick in flight. */
     private var pickId = 0L
 
     fun sync(method: String, arg: String): String? {

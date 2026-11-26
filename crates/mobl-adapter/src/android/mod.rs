@@ -1,4 +1,4 @@
-//! Android backend. Owned by the Android agent; see docs/mobl-adapter.md.
+//! Android backend; see docs/mobl-adapter.md.
 //!
 //! Only `convert` (pure conversions) builds off Android, for host unit tests.
 

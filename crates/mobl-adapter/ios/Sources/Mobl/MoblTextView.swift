@@ -57,12 +57,10 @@ final class MoblTextView: UIView, UITextInput {
         }
     }
 
-    // UIKeyInput
     var hasText: Bool { mobl_text_length() > 0 }
     func insertText(_ text: String) { mobl_text_insert(text) }
     func deleteBackward() { mobl_text_delete_backward() }
 
-    // UITextInput
     func text(in range: UITextRange) -> String? {
         guard let range = range as? MoblTextRange,
               let text = mobl_text_in_range(range.range.lowerBound, range.range.upperBound) else { return nil }

@@ -85,7 +85,6 @@ pub(super) fn haptic(style: i32) {
     unsafe { mobl_haptic(style) };
 }
 
-/// The scene's screen in points.
 pub(super) fn screen_size() -> (f64, f64) {
     let (mut width, mut height) = (0.0, 0.0);
     unsafe { mobl_screen_size(&mut width, &mut height) };
