@@ -1,4 +1,4 @@
-const COMMIT_TOL: f32 = 0.1;
+pub const COMMIT_TOL: f32 = 0.1;
 
 pub type P3 = [f32; 3];
 
@@ -72,15 +72,14 @@ pub fn rdp(src: &[P3], tol: f32, out: &mut Vec<P3>, scratch: &mut Vec<(usize, us
 }
 
 /// Single-point strokes get their point duplicated: the shader needs at least two.
+pub fn pack_stroke(pts: &[P3], color: u8) -> Vec<[u32; 2]> {
+    let dup = (pts.len() == 1).then(|| pts[0]);
+    pts.iter().chain(dup.as_ref()).enumerate().map(|(i, p)| pack(*p, color, i > 0)).collect()
+}
+
 pub fn simplify(raw: &mut Vec<P3>, color: u8) -> Vec<[u32; 2]> {
     dedupe(raw);
-    if raw.is_empty() {
-        return Vec::new();
-    }
     let mut out = Vec::new();
     rdp(raw, COMMIT_TOL, &mut out, &mut Vec::new());
-    if out.len() == 1 {
-        out.push(out[0]);
-    }
-    out.iter().enumerate().map(|(i, p)| pack(*p, color, i > 0)).collect()
+    pack_stroke(&out, color)
 }

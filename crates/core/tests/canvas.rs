@@ -94,3 +94,28 @@ fn streamline_independent_of_event_rate() {
     let (slow, fast) = (end_after(20), end_after(1000));
     assert!(slow < 19.0 && (slow - fast).abs() < 0.6, "{slow} vs {fast}");
 }
+
+#[test]
+fn live_settled_prefix_is_stable_and_matches_commit() {
+    let mut c = Canvas::new();
+    c.pen(1, Phase::Started, [0.0, 0.0], 0.5, false);
+    let mut prev: Vec<[f32; 3]> = Vec::new();
+    for i in 1..400 {
+        let x = i as f32 * 2.0;
+        let y = 100.0 + 40.0 * (x / 30.0).sin() + ((i * 7919) % 13) as f32 * 0.2;
+        c.pen(1, Phase::Moved, [x, y], 0.5, false);
+        let cur: Vec<_> = c.live_points().copied().collect();
+        let stable = prev.len().saturating_sub(70).min(cur.len());
+        assert_eq!(cur[..stable], prev[..stable]);
+        prev = cur;
+    }
+    assert!(prev.len() > 70, "points should have settled");
+    c.pen(1, Phase::Ended, [800.0, 100.0], 0.5, true);
+    let id = c.active_layer().unwrap();
+    let pts: Vec<_> = c.doc.strokes(&id, 0)[0].iter().map(|w| unpack(*w).0).collect();
+    // The endpoint can make the last live point collinear, so only the rest must match.
+    assert!(pts.len() >= prev.len());
+    for (a, b) in pts.iter().zip(&prev[..prev.len() - 1]) {
+        assert!((a[0] - b[0]).abs() <= 1.0 / 16.0 && (a[1] - b[1]).abs() <= 1.0 / 16.0);
+    }
+}

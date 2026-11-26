@@ -10,6 +10,8 @@ use crate::{
 pub const STROKE_WIDTH: f32 = 3.0;
 // Streamline length in screen px (0 = raw); an EMA over path length, since a per-event lerp vanishes on a 1000 Hz mouse.
 const STREAMLINE_PX: f32 = 3.0;
+const SETTLE_PX: f32 = 8.0;
+const WINDOW_MAX: usize = 64;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -22,11 +24,66 @@ pub enum Phase {
 #[derive(Default)]
 struct Live {
     id: Option<u64>,
-    raw: Vec<P3>,
+    settled: Vec<P3>,
+    window: Vec<P3>,
+    simp: Vec<P3>,
+    scratch: Vec<(usize, usize)>,
     tail: Vec<P3>,
     ema: f32,
     input: [f32; 2],
     tail_input: [f32; 2],
+}
+
+impl Live {
+    fn clear(&mut self) {
+        self.settled.clear();
+        self.window.clear();
+        self.simp.clear();
+        self.tail.clear();
+    }
+
+    fn resimplify(&mut self) {
+        stroke::rdp(&self.window, stroke::COMMIT_TOL, &mut self.simp, &mut self.scratch);
+    }
+
+    // The anchor (window[0]) must stay equal to settled.last().
+    fn push(&mut self, p: P3) {
+        let n = self.window.len();
+        match self.window.last_mut() {
+            None => {
+                self.settled.push(p);
+                self.window.push(p);
+                self.simp.push(p);
+                return;
+            }
+            Some(l) if n > 1 && (p[0] - l[0]).hypot(p[1] - l[1]) < 1.0 / 16.0 => *l = p,
+            Some(_) => self.window.push(p),
+        }
+        self.resimplify();
+    }
+
+    fn settle_to(&mut self, k: usize) {
+        self.settled.extend_from_slice(&self.simp[1..=k]);
+        // rdp keeps copies of window points in order, so the first match is the kept one.
+        let at = self.window.iter().skip(1).position(|w| *w == self.simp[k]).map_or(0, |i| i + 1);
+        self.window.drain(..at);
+        self.resimplify();
+    }
+
+    fn settle(&mut self, zoom: f32) {
+        let p = *self.window.last().unwrap();
+        let far = |q: &P3| (q[0] - p[0]).hypot(q[1] - p[1]) * zoom > SETTLE_PX;
+        if let Some(k) = (1..self.simp.len() - 1).rev().find(|&k| far(&self.simp[k])) {
+            self.settle_to(k);
+        }
+        if self.window.len() > WINDOW_MAX {
+            // A straight run keeps no interior point; freeze one anyway so the window stays bounded.
+            if self.simp.len() == 2 {
+                self.simp.insert(1, self.window[self.window.len() - 2]);
+            }
+            self.settle_to(self.simp.len() - 2);
+        }
+    }
 }
 
 struct Anchor {
@@ -87,8 +144,7 @@ impl Canvas {
         }
         self.camera.cancel_inertia();
         self.live.id = Some(id);
-        self.live.raw.clear();
-        self.live.tail.clear();
+        self.live.clear();
         self.live.ema = pressure;
         self.stroke_point(id, pos, pressure, false);
     }
@@ -100,7 +156,7 @@ impl Canvas {
         let w = self.camera.screen_to_world(pos);
         let (prev, prev_in) = match self.live.tail.last() {
             Some(t) if predicted => (Some(t), self.live.tail_input),
-            _ => (self.live.raw.last(), self.live.input),
+            _ => (self.live.window.last(), self.live.input),
         };
         let step = (w[0] - prev_in[0]).hypot(w[1] - prev_in[1]) * self.camera.zoom;
         let t = 1.0 - (-step / STREAMLINE_PX.max(1e-6)).exp();
@@ -114,7 +170,8 @@ impl Canvas {
             self.live.ema = ema;
             self.live.input = w;
             self.live.tail.clear();
-            self.live.raw.push([p[0], p[1], r]);
+            self.live.push([p[0], p[1], r]);
+            self.live.settle(self.camera.zoom);
         }
     }
 
@@ -124,20 +181,19 @@ impl Canvas {
         }
         self.live.id = None;
         self.live.tail.clear();
-        let mut raw = std::mem::take(&mut self.live.raw);
         if commit {
             // Streamline lags behind the pointer; land the stroke where the input actually ended.
-            if let Some(&[.., r]) = raw.last() {
-                raw.push([self.live.input[0], self.live.input[1], r]);
+            if let Some(&[.., r]) = self.live.window.last() {
+                self.live.push([self.live.input[0], self.live.input[1], r]);
             }
-            let l0 = stroke::simplify(&mut raw, 0);
-            if !l0.is_empty() {
+            let mut pts = std::mem::take(&mut self.live.settled);
+            pts.extend_from_slice(self.live.simp.get(1..).unwrap_or(&[]));
+            if !pts.is_empty() {
                 let layer = self.target_layer();
-                self.doc.add_stroke(&layer, &l0);
+                self.doc.add_stroke(&layer, &stroke::pack_stroke(&pts, 0));
             }
         }
-        raw.clear();
-        self.live.raw = raw;
+        self.live.clear();
     }
 
     pub fn pen(&mut self, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
@@ -155,7 +211,8 @@ impl Canvas {
     }
 
     pub fn live_points(&self) -> impl Iterator<Item = &P3> {
-        self.live.raw.iter().chain(&self.live.tail)
+        let l = &self.live;
+        l.settled.iter().chain(l.simp.get(1..).unwrap_or(&[])).chain(&l.tail)
     }
 
     fn finger_state(&self) -> Option<Anchor> {
