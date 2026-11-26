@@ -79,3 +79,18 @@ fn streamline_smooths_but_ends_on_input() {
     let last = unpack(*c.doc.strokes(&id, 0)[0].last().unwrap()).0;
     assert_eq!(last[..2], [20.0, 0.0]);
 }
+
+#[test]
+fn streamline_independent_of_event_rate() {
+    let end_after = |n: u32| {
+        let mut c = Canvas::new();
+        c.pen(1, Phase::Started, [0.0, 0.0], 0.5, false);
+        for i in 1..=n {
+            let f = i as f32 / n as f32;
+            c.pen(1, Phase::Moved, [20.0 * f, 5.0 * f], 0.5, false);
+        }
+        c.live_points().last().unwrap()[0]
+    };
+    let (slow, fast) = (end_after(20), end_after(1000));
+    assert!(slow < 19.0 && (slow - fast).abs() < 0.6, "{slow} vs {fast}");
+}

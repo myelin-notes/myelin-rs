@@ -8,7 +8,8 @@ use crate::{
 };
 
 pub const STROKE_WIDTH: f32 = 3.0;
-const STREAMLINE: f32 = 0.3; // 0 = raw 
+// Streamline length in screen px (0 = raw); an EMA over path length, since a per-event lerp vanishes on a 1000 Hz mouse.
+const STREAMLINE_PX: f32 = 3.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -25,6 +26,7 @@ struct Live {
     tail: Vec<P3>,
     ema: f32,
     input: [f32; 2],
+    tail_input: [f32; 2],
 }
 
 struct Anchor {
@@ -96,12 +98,17 @@ impl Canvas {
             return;
         }
         let w = self.camera.screen_to_world(pos);
-        let prev = if predicted { self.live.tail.last().or(self.live.raw.last()) } else { self.live.raw.last() };
-        let t = 0.15 + 0.85 * (1.0 - STREAMLINE);
+        let (prev, prev_in) = match self.live.tail.last() {
+            Some(t) if predicted => (Some(t), self.live.tail_input),
+            _ => (self.live.raw.last(), self.live.input),
+        };
+        let step = (w[0] - prev_in[0]).hypot(w[1] - prev_in[1]) * self.camera.zoom;
+        let t = 1.0 - (-step / STREAMLINE_PX.max(1e-6)).exp();
         let p = prev.map_or(w, |p| [p[0] + (w[0] - p[0]) * t, p[1] + (w[1] - p[1]) * t]);
         let mut ema = self.live.ema;
         let r = stroke::radius(STROKE_WIDTH, &mut ema, pressure);
         if predicted {
+            self.live.tail_input = w;
             self.live.tail.push([p[0], p[1], r]);
         } else {
             self.live.ema = ema;
