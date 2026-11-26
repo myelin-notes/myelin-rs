@@ -1,6 +1,5 @@
 use gpui::{App, AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
 
-/// Desktop `main` and the mobile shells (via `mobl_main`) both start here.
 pub fn run() -> gpui::ApplicationHandle {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let app = gpui_platform::application();

@@ -15,7 +15,6 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsAnimationCompat
 import androidx.core.view.WindowInsetsCompat
 
-/** The gpui window's surface. Forwards its lifecycle to Rust. */
 class MoblSurfaceView(context: Context) : SurfaceView(context), SurfaceHolder.Callback {
     private var density = resources.displayMetrics.density
 

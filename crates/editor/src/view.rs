@@ -1,5 +1,3 @@
-//! The canvas view: gpui input → `Canvas`, the layers panel, and the per-frame GPU pass.
-
 use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
 
 use web_time::{Duration, Instant};
@@ -44,7 +42,6 @@ impl<T: 'static> Feed<T> {
         Rc::new(Self { rx: RefCell::new(rx), queue: RefCell::new(Vec::new()) })
     }
 
-    /// Moves every pending event, oldest first, into `out`.
     fn drain(&self, out: &mut Vec<(T, Instant)>) {
         let (mut rx, mut queue) = (self.rx.borrow_mut(), self.queue.borrow_mut());
         while let Ok(item) = rx.try_recv() {
@@ -53,7 +50,6 @@ impl<T: 'static> Feed<T> {
         out.append(&mut queue);
     }
 
-    /// Wakes the view when input arrives while it is idle.
     fn pump(self: &Rc<Self>, cx: &mut Context<CanvasView>) {
         let feed = self.clone();
         cx.spawn(async move |this, cx| {
@@ -76,7 +72,7 @@ struct Gpu {
     epoch: u64,
 }
 
-/// A layer's render cache and its GPU buffers; `seen` counts the doc's stroke entries already added to `ink`.
+/// `seen` counts the doc's stroke entries already added to `ink`.
 struct LayerGpu {
     ink: Ink,
     gpu: GpuInk,
@@ -216,8 +212,6 @@ impl CanvasView {
         self.touch_buf = buf;
     }
 
-    // --- desktop mouse ---
-
     fn mouse_down(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         match e.button {
             MouseButton::Left => self.canvas.stroke_begin(MOUSE_ID, xy(e.position), 0.5),
@@ -256,8 +250,6 @@ impl CanvasView {
         self.canvas.pinch(xy(e.position), e.delta);
         cx.notify();
     }
-
-    // --- frame ---
 
     fn render_gpu(&mut self, window: &Window, colors: &Colors) {
         let Some(gpu) = self.gpu.as_mut() else { return };
@@ -455,7 +447,6 @@ impl Render for CanvasView {
                 this.canvas.clear();
                 cx.notify();
             })));
-        // Everything below the bar belongs to the pen and finger streams.
         let area = div().flex_1().relative().child(
             canvas(
                 |bounds, _, _| {

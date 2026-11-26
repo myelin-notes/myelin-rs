@@ -16,7 +16,6 @@ fn adjacent_chunk_ranges_merge() {
     assert_eq!(out, vec![0..9]);
     visible_ranges(&chunks, 0, [-1.0, -1.0], [5.0, 5.0], &mut out);
     assert_eq!(out, vec![0..5]);
-    // A culled chunk in the middle splits the draw.
     let gap = [chunks[0].clone(), chunks[3].clone()];
     visible_ranges(&gap, 0, [-1.0, -1.0], [100.0, 100.0], &mut out);
     assert_eq!(out, vec![0..5, 12..15]);

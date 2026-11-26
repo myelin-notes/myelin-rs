@@ -1,5 +1,3 @@
-//! Port of myelin's `CanvasViewport`: `screen = (world + offset) * zoom`, plus pan inertia and the grid level.
-
 use web_time::{Duration, Instant};
 
 pub const MIN_ZOOM: f32 = 0.05;
@@ -38,7 +36,6 @@ impl Camera {
         [s[0] / self.zoom - self.offset[0], s[1] / self.zoom - self.offset[1]]
     }
 
-    /// Keeps the world point under `screen` fixed.
     pub fn zoom_around(&mut self, screen: [f32; 2], zoom: f32) {
         let before = self.screen_to_world(screen);
         self.zoom = zoom.clamp(MIN_ZOOM, MAX_ZOOM);
@@ -54,7 +51,6 @@ impl Camera {
         self.samples.push(([0.0; 2], now));
     }
 
-    /// Pans by a screen-space delta.
     pub fn pan_by(&mut self, d: [f32; 2], now: Instant) {
         self.pan = [self.pan[0] + d[0], self.pan[1] + d[1]];
         self.samples.push((self.pan, now));
@@ -66,7 +62,6 @@ impl Camera {
         self.offset[1] += d[1] / self.zoom;
     }
 
-    /// Starts inertia from the recent pan samples, if the finger was still moving.
     pub fn end_pan(&mut self, now: Instant) {
         let (first, last) = (self.samples.first().copied(), self.samples.last().copied());
         self.samples.clear();
@@ -97,7 +92,6 @@ impl Camera {
         self.velocity.is_some()
     }
 
-    /// Advances inertia; call once per frame while it runs.
     pub fn tick(&mut self, now: Instant) {
         let (Some(v), Some(last)) = (self.velocity, self.last_tick) else { return };
         let ms = (now.saturating_duration_since(last).as_secs_f32() * 1000.0).min(32.0);
@@ -109,7 +103,6 @@ impl Camera {
         self.velocity = (v[0].hypot(v[1]) >= STOP_SPEED).then_some(v);
     }
 
-    /// World-space rect visible in a viewport of `size` logical px.
     pub fn visible(&self, size: [f32; 2]) -> ([f32; 2], [f32; 2]) {
         let min = self.screen_to_world([0.0; 2]);
         (min, self.screen_to_world(size))

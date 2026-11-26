@@ -72,7 +72,6 @@ pub async fn remove_dir(folder: &str, path: &str, recursive: bool) -> Result<()>
     .await
 }
 
-/// Takes ownership of an fd the native side opened and detached for us.
 fn take_fd(fd: i32) -> Result<File> {
     #[cfg(unix)]
     // SAFETY: the bridge contract transfers ownership of a valid, open fd to Rust.

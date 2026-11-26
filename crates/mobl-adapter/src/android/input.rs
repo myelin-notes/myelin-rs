@@ -129,7 +129,6 @@ impl WindowInner {
         })
     }
 
-    /// A hardware key press or release. Returns whether gpui handled it.
     pub(super) fn key(
         &self,
         down: bool,

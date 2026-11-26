@@ -1,5 +1,3 @@
-//! GPU storage for one layer's ink: a growing storage buffer per LOD level.
-
 use gpui_wgpu::wgpu;
 use crate::ink::{Ink, LEVELS};
 
@@ -71,7 +69,6 @@ impl GpuInk {
         self.levels.iter().map(|l| l.cap * POINT_BYTES).sum()
     }
 
-    /// Uploads the ink's staged records, growing (doubling) buffers as needed; call once per frame.
     pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ink: &mut Ink) {
         for (k, lv) in self.levels.iter_mut().enumerate() {
             let (start, staged) = ink.staged(k);

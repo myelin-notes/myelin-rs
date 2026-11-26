@@ -1,4 +1,4 @@
-//! iOS backend. Owned by the iOS agent; see docs/mobl-adapter.md.
+//! iOS backend; see docs/mobl-adapter.md.
 //!
 //! Only `convert` (pure conversions) builds off iOS, for host unit tests.
 

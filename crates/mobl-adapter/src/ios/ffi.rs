@@ -31,7 +31,6 @@ extern "C" fn mobl_start(view: *mut UIView) {
     }
 }
 
-/// One CADisplayLink tick.
 #[unsafe(no_mangle)]
 extern "C" fn mobl_frame() {
     if let Some(window) = window() {
@@ -39,7 +38,6 @@ extern "C" fn mobl_frame() {
     }
 }
 
-/// One touch of a `MoblView.touches{Began,Moved,Ended,Cancelled}` set.
 #[unsafe(no_mangle)]
 extern "C" fn mobl_touch(touch: &UITouch, event: Option<&UIEvent>) {
     if let Some(window) = window() {
@@ -47,7 +45,6 @@ extern "C" fn mobl_touch(touch: &UITouch, event: Option<&UIEvent>) {
     }
 }
 
-/// One press of a `MoblView.presses{Began,Ended,Cancelled}` set; whether gpui handled it.
 #[unsafe(no_mangle)]
 extern "C" fn mobl_press(press: &UIPress) -> bool {
     window().is_some_and(|window| window.press(press))
@@ -120,7 +117,6 @@ extern "C" fn mobl_complete(id: u64, ok_json: *const c_char, err: *const c_char)
     );
 }
 
-/// An unsolicited native event (bridge.rs `event`).
 #[unsafe(no_mangle)]
 extern "C" fn mobl_event(topic: *const c_char, json: *const c_char) {
     crate::bridge::event(str_arg(topic), str_arg(json));
@@ -134,7 +130,6 @@ fn call<C: ?Sized>(slot: &'static LocalKey<Cell<Option<Box<C>>>>, invoke: impl F
     }
 }
 
-/// Safe area and keyboard overlap in view points, every display-link tick.
 #[unsafe(no_mangle)]
 extern "C" fn mobl_insets(top: f64, left: f64, bottom: f64, right: f64, ime_bottom: f64) {
     if let Some(window) = window() {

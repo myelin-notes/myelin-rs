@@ -1,9 +1,4 @@
-//! Window renderer backed by `gpui_wgpu` (DX12) for the `wgpu` feature, with the same surface as
-//! `DirectXRenderer`. `DirectXDevices` stays alive for DirectWrite. Applications can share the
-//! window's device through `gpui_wgpu::WgpuContextHandle`.
-//!
-//! DirectComposition: `gpui_wgpu` picks `DxgiFromVisual` unless `GPUI_DISABLE_DIRECT_COMPOSITION`
-//! is set (then `DxgiFromHwnd`), the same switch `window.rs` uses for `WS_EX_NOREDIRECTIONBITMAP`.
+//! WGPU (DX12) window renderer for the `wgpu` feature, with the same surface as `DirectXRenderer`.
 
 use std::{cell::RefCell, num::NonZeroIsize, sync::Arc};
 
@@ -23,15 +18,13 @@ use crate::DirectXDevices;
 /// Same switch `gpui_wgpu` reads to pick `DxgiFromHwnd` over `DxgiFromVisual`.
 pub(crate) const DISABLE_DIRECT_COMPOSITION: &str = "GPUI_DISABLE_DIRECT_COMPOSITION";
 
-/// The device every window shares, and what the application requires of it.
 #[derive(Default)]
 struct Context {
     gpu: GpuContext,
     requirements: Option<WgpuDeviceRequirements>,
 }
 
-// Windows are all created on the main thread, so a thread-local avoids plumbing the context
-// through window creation.
+// Windows are all created on the main thread, so no plumbing through window creation.
 thread_local! {
     static CONTEXT: RefCell<Context> = RefCell::new(Context::default());
 }

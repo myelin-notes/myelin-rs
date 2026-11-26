@@ -1,5 +1,3 @@
-//! The document: a yrs doc holding layers of stroke blobs.
-
 use std::sync::Arc;
 
 use yrs::{
@@ -104,7 +102,7 @@ impl Document {
         &self.layers
     }
 
-    /// Changes whenever the layers were rebuilt from yrs; anything cached per stroke is stale then.
+    /// Bumps when layers are rebuilt from yrs; per-stroke caches are stale then.
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
@@ -173,7 +171,6 @@ impl Document {
         layer.strokes += 1;
     }
 
-    /// Valid strokes among the layer's array entries at index `from` and later.
     pub fn strokes(&self, id: &str, from: usize) -> Vec<Vec<[u32; 2]>> {
         self.layer_map(id).map_or(Vec::new(), |m| read_strokes(&self.doc.transact(), &m, from))
     }

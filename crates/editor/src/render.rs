@@ -1,5 +1,3 @@
-//! The custom wgpu pass: background, grid, each layer's ink at one LOD, and the live stroke at the active layer's depth.
-
 use std::{borrow::Cow, ops::Range};
 
 use gpui_wgpu::wgpu;
@@ -30,7 +28,6 @@ pub struct Frame<'a> {
     /// Premultiplied, target-space.
     pub grid_color: [f32; 4],
     pub layers: &'a [LayerDraw<'a>],
-    /// Live stroke records followed by two zero records.
     pub live: &'a [[u32; 2]],
 }
 
@@ -73,7 +70,6 @@ pub fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
 }
 
-/// Premultiplied colour in the target's space.
 pub fn target_color(rgba: [f32; 4], srgb: bool) -> [f32; 4] {
     let f = |c: f32| if srgb { srgb_to_linear(c) } else { c } * rgba[3];
     [f(rgba[0]), f(rgba[1]), f(rgba[2]), rgba[3]]
@@ -174,7 +170,6 @@ impl Renderer {
         &self.points_layout
     }
 
-    /// Rewrites the palette when the theme's ink colour (sRGB rgba) changes.
     pub fn set_ink_color(&mut self, queue: &wgpu::Queue, rgba: [f32; 4], srgb: bool) {
         if rgba.iter().zip(&self.ink_color).all(|(a, b)| a == b) {
             return;
@@ -188,7 +183,6 @@ impl Renderer {
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
     }
 
-    /// Instances drawn.
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, f: &Frame) -> u32 {
         let px_per_unit = f.zoom * f.scale;
         let n_max = ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16);
@@ -263,7 +257,7 @@ impl Renderer {
     }
 }
 
-/// Port of myelin's `backgroundGridLevel`: (step in world units, alpha of the odd lines).
+/// Port of myelin's `backgroundGridLevel`.
 pub fn grid_level(zoom: f32) -> (f32, f32) {
     const SPACING: f32 = 24.0;
     const MIN_PX: f32 = 12.0;

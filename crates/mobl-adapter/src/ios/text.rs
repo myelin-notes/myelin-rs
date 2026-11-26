@@ -30,7 +30,6 @@ const FOCUS: i32 = 1;
 const CONFIGURATION: i32 = 2;
 const TEXT: i32 = 4;
 
-/// mobl.h's `MoblTextState`.
 #[repr(C)]
 pub(crate) struct MoblTextState {
     focused: bool,

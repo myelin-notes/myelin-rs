@@ -10,7 +10,6 @@ struct Globals {
 
 struct Pt { pos: vec2<f32>, r: f32, color: u32, cont: bool };
 
-// Decodes a packed record straight into device-pixel screen space.
 fn load(i: u32) -> Pt {
     let w = points[i];
     let world = vec2<f32>(f32(bitcast<i32>(w.x << 10u) >> 10u), f32(bitcast<i32>(w.y << 10u) >> 10u)) * 0.0625;

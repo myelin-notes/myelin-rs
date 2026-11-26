@@ -14,7 +14,6 @@ void mobl_main(void);
 // `view` is an unretained `UIView *`.
 void mobl_start(void *view);
 
-// One CADisplayLink tick.
 void mobl_frame(void);
 
 // One UITouch from a MoblView touches{Began,Moved,Ended,Cancelled} set, with its UIEvent (or NULL).

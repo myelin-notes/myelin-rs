@@ -1,9 +1,5 @@
-//! Stroke data: packed control points, and commit-time simplification.
-
-/// RDP tolerance in world units applied when a stroke is committed.
 const COMMIT_TOL: f32 = 0.1;
 
-/// A raw or simplified sample: world x, y and radius.
 pub type P3 = [f32; 3];
 
 // shortcut: positions limited to ±131072 world units; move to per-chunk origins if canvases grow larger
@@ -19,13 +15,11 @@ pub fn unpack(w: [u32; 2]) -> (P3, u8, bool) {
     ([s(w[0]), s(w[1]), (w[0] >> 22) as f32 / 16.0], (w[1] >> 22) as u8, w[1] >> 30 & 1 == 1)
 }
 
-/// `p += 0.3 * (raw - p)`; returns the radius for a stroke `width`.
 pub fn radius(width: f32, ema: &mut f32, raw: f32) -> f32 {
     *ema += 0.3 * (raw - *ema);
     width * (0.25 + 0.5 * *ema)
 }
 
-/// Drops consecutive samples closer than 1/16 unit, keeping the last sample as the endpoint.
 pub fn dedupe(pts: &mut Vec<P3>) {
     let mut n = 0;
     for i in 0..pts.len() {
@@ -49,7 +43,6 @@ fn dist_to_segment(p: P3, a: P3, b: P3) -> f32 {
     (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
-/// Iterative 3-D Ramer–Douglas–Peucker over (x, y, r); always keeps both endpoints.
 pub fn rdp(src: &[P3], tol: f32, out: &mut Vec<P3>, scratch: &mut Vec<(usize, usize)>) {
     out.clear();
     if src.len() <= 2 {
@@ -78,9 +71,7 @@ pub fn rdp(src: &[P3], tol: f32, out: &mut Vec<P3>, scratch: &mut Vec<(usize, us
     out.extend(src.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p));
 }
 
-
-/// Commit-time simplification: dedupe, RDP at the commit tolerance, pack with `color`. The result is the stroke's L0 records (the saved blob).
-/// Single-point strokes get their point duplicated (the shader needs >= 2). Empty input -> empty Vec.
+/// Single-point strokes get their point duplicated: the shader needs at least two.
 pub fn simplify(raw: &mut Vec<P3>, color: u8) -> Vec<[u32; 2]> {
     dedupe(raw);
     if raw.is_empty() {

@@ -29,8 +29,6 @@ private func runAsync(_ id: UInt64, _ body: @escaping () async throws -> Any?) {
     }
 }
 
-// MARK: pencil
-
 /// Pencil double-tap and squeeze, as `{"kind","action","x","y"}` events on topic "pencil".
 final class PencilGestures: NSObject, UIPencilInteractionDelegate {
     let interaction = UIPencilInteraction()
@@ -81,8 +79,6 @@ func pencilPayload(_ kind: String, _ action: UIPencilPreferredAction, _ location
     return String(decoding: try! JSONSerialization.data(withJSONObject: event, options: .sortedKeys), as: UTF8.self)
 }
 
-// MARK: store
-
 private enum Store {
     static func purchase(_ productId: String) async throws -> Any? {
         guard let product = try await Product.products(for: [productId]).first else {
@@ -108,8 +104,6 @@ private enum Store {
         return ["active": false]
     }
 }
-
-// MARK: web auth
 
 private enum WebAuth {
     private static var session: ASWebAuthenticationSession?
@@ -174,8 +168,6 @@ private enum WebAuth {
 
     private static func clear() { session = nil; pending = nil }
 }
-
-// MARK: folders
 
 /// Security-scoped bookmarks in UserDefaults, keyed by an opaque id. Access stays started for the
 /// app session, so file descriptors can be opened at any time.

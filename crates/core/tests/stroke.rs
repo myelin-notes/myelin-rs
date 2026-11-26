@@ -9,11 +9,9 @@ fn pack_round_trip() {
     ] {
         assert_eq!(unpack(pack(p, color, cont)), (p, color, cont));
     }
-    // Clamped: out-of-range position and radius.
     let (p, ..) = unpack(pack([1e9, -1e9, 500.0], 1, false));
     assert_eq!(p, [131072.0 - 1.0 / 16.0, -131072.0, 63.9375]);
     assert_eq!(pack([0.0; 3], 0, false), [0, 0]);
-    // Quantised to 1/16.
     assert_eq!(unpack(pack([0.03, -0.03, 0.0], 0, false)).0, [0.0, -0.0, 0.0]);
     assert_eq!(unpack(pack([0.04, -0.04, 0.0], 0, false)).0, [0.0625, -0.0625, 0.0]);
 }
@@ -25,7 +23,6 @@ fn rdp_keeps_endpoints_and_tolerance() {
     rdp(&line, 0.1, &mut out, &mut st);
     assert_eq!(out, vec![line[0], line[49]]);
 
-    // A bump of 1 unit survives tol 0.5 but not tol 2.
     let mut bump = line.clone();
     bump[25][1] = 1.0;
     rdp(&bump, 0.5, &mut out, &mut st);
@@ -33,7 +30,6 @@ fn rdp_keeps_endpoints_and_tolerance() {
     rdp(&bump, 2.0, &mut out, &mut st);
     assert_eq!(out.len(), 2);
 
-    // Radius alone counts as deviation.
     let mut thick = line.clone();
     thick[25][2] = 5.0;
     rdp(&thick, 2.0, &mut out, &mut st);

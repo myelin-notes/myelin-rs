@@ -12,7 +12,6 @@ fn pen_stroke_commits_in_world_space() {
     for pos in [[120.0, 80.0], [160.0, 60.0], [200.0, 120.0]] {
         c.pen(1, Phase::Moved, pos, 0.5, false);
     }
-    // A second pen is ignored while the first is down.
     c.pen(2, Phase::Started, [900.0, 900.0], 0.5, false);
     c.pen(2, Phase::Moved, [950.0, 900.0], 0.5, false);
     c.pen(1, Phase::Ended, [220.0, 100.0], 0.5, false);

@@ -16,7 +16,6 @@ use upload::UploadedTexture;
 
 pub(in crate::wgpu_renderer) struct SurfaceCache {
     textures: FxHashMap<CaptureFrameKey, CachedTexture>,
-    /// Bindings for application-rendered WGPU textures.
     #[cfg(feature = "custom-gpu")]
     wgpu_textures: FxHashMap<wgpu::Texture, SurfaceBinding>,
 }

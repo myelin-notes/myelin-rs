@@ -138,7 +138,6 @@ pub(crate) fn lifecycle(phase: AppLifecyclePhase) {
     }
 }
 
-/// The surface size in dp.
 pub(crate) fn logical_size() -> Size<Pixels> {
     STATE.with_borrow(|state| {
         size(
@@ -231,13 +230,11 @@ pub(super) struct WindowInner {
     pub(super) contacts: RefCell<Contacts>,
     pub(super) modifiers: Cell<Modifiers>,
     pub(super) capslock: Cell<Capslock>,
-    /// The button held since the last mouse down.
     pub(super) mouse_button: Cell<Option<MouseButton>>,
     pub(super) mouse_position: Cell<Point<Pixels>>,
 }
 
 impl WindowInner {
-    /// Whether gpui handled the input.
     pub(super) fn dispatch(&self, input: PlatformInput) -> bool {
         // Taken out while it runs, because gpui re-enters this window.
         let Some(mut callback) = self.input.take() else {
@@ -355,7 +352,6 @@ pub(crate) struct AndroidWindow {
 }
 
 impl AndroidWindow {
-    /// Opens the one fullscreen window on the surface and renderer made before launch.
     pub(crate) fn new() -> anyhow::Result<Self> {
         let (surface, renderer) =
             STATE.with_borrow_mut(|state| (state.surface.take(), state.renderer.take()));

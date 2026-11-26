@@ -1,5 +1,3 @@
-//! The canvas without a UI: document, camera, and the input state machines that edit them.
-
 use web_time::Instant;
 
 use crate::{
@@ -49,7 +47,6 @@ impl Canvas {
         Self::default()
     }
 
-    /// The active layer, or the top layer if it was removed; `None` if there are no layers.
     pub fn active_layer(&self) -> Option<LayerId> {
         let layers = self.doc.layers();
         match &self.active {
@@ -140,12 +137,10 @@ impl Canvas {
         }
     }
 
-    /// Live stroke: confirmed points, then the predicted tail.
     pub fn live_points(&self) -> impl Iterator<Item = &P3> {
         self.live.raw.iter().chain(&self.live.tail)
     }
 
-    /// Midpoint and spread of the first two fingers.
     fn finger_state(&self) -> Option<Anchor> {
         let a = self.fingers.first()?.1;
         let Some(b) = self.fingers.get(1).map(|f| f.1) else {

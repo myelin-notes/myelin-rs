@@ -1,17 +1,13 @@
-//! Render cache derived from stroke data: LOD levels, culling chunks, and a queue of records for the GPU.
-
 use std::ops::Range;
 
 use myelin_core::stroke::{P3, pack, rdp, unpack};
 
 pub const LEVELS: usize = 4;
-/// Cascaded RDP tolerances in world units for LOD levels 1.. (level 0 is the saved data).
 const TOL: [f32; LEVELS - 1] = [0.5, 10.0, 20.0];
 const SWITCH_ZOOM: [f32; LEVELS] = [f32::INFINITY, 1.0, 0.2, 0.1];
 const MAX_CHUNK_POINTS: u32 = 4096;
 const MAX_CHUNK_EXTENT: f32 = 2048.0;
 
-/// A group of sequential strokes: the culling unit. Ranges are point-record indices per LOD level.
 #[derive(Clone, Debug)]
 pub struct Chunk {
     pub min: [f32; 2],
@@ -19,12 +15,10 @@ pub struct Chunk {
     pub ranges: [Range<u32>; LEVELS],
 }
 
-/// Largest LOD level whose switch zoom is at or above `zoom`.
 pub fn lod_level(zoom: f32) -> usize {
     (0..LEVELS).rev().find(|&k| zoom <= SWITCH_ZOOM[k]).unwrap_or(0)
 }
 
-/// Ranges of level `k` for chunks overlapping the view, merging neighbours that touch.
 pub fn visible_ranges(chunks: &[Chunk], k: usize, min: [f32; 2], max: [f32; 2], out: &mut Vec<Range<u32>>) {
     out.clear();
     for c in chunks {
@@ -39,7 +33,6 @@ pub fn visible_ranges(chunks: &[Chunk], k: usize, min: [f32; 2], max: [f32; 2], 
     }
 }
 
-
 #[derive(Default)]
 pub struct Ink {
     pub chunks: Vec<Chunk>,
@@ -51,7 +44,6 @@ pub struct Ink {
 }
 
 impl Ink {
-    /// Adds one stroke from its L0 records, building the coarser levels.
     pub fn add(&mut self, l0: &[[u32; 2]]) {
         let Some(first) = l0.first() else { return };
         let color = unpack(*first).1;
@@ -101,12 +93,10 @@ impl Ink {
         self.base[k] + self.staged[k].len() as u32
     }
 
-    /// Level k records not yet handed to the GPU, and the index the first one belongs at.
     pub fn staged(&self, k: usize) -> (u32, &[[u32; 2]]) {
         (self.base[k], &self.staged[k])
     }
 
-    /// Marks all staged records handed over.
     pub fn clear_staged(&mut self) {
         for k in 0..LEVELS {
             self.base[k] += self.staged[k].len() as u32;
@@ -118,7 +108,7 @@ impl Ink {
     }
 }
 
-/// Live stroke: confirmed points, the predicted tail, then the two zero records the shader reads past the end.
+/// Ends with two zero records: the shader reads i+1 and i+2.
 pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, out: &mut Vec<[u32; 2]>) {
     out.clear();
     out.extend(points.enumerate().map(|(i, p)| pack(*p, 0, i > 0)));
