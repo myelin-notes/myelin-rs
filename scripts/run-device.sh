@@ -27,7 +27,7 @@ for d in json.load(open(sys.argv[1]))["result"]["devices"]:
 android)
   [ "$(adb devices | grep -c 'device$')" -ge 1 ] || { echo "No Android device in 'adb devices'" >&2; exit 1; }
   scripts/build-android.sh "$config"
-  adb install -r "mobile/android/build/outputs/apk/$config/myelin-rs-$config.apk"
+  adb install -r --user current "mobile/android/build/outputs/apk/$config/myelin-rs-$config.apk"
   adb shell am start -n "$bundle/com.github.wintersteve25.mobl.MoblActivity"
   echo "Logs: adb logcat -s mobl"
   ;;
