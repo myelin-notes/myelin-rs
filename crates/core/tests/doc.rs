@@ -25,7 +25,7 @@ fn save_load_round_trip() {
     let ids = |d: &Document| d.layers().iter().map(|l| l.id.clone()).collect::<Vec<_>>();
     assert_eq!(ids(&loaded), [c, a, b]);
     assert_eq!(snapshot(&loaded), snapshot(&d));
-    assert_eq!(loaded.layers().iter().map(|l| l.strokes).sum::<u32>(), 3);
+    assert_eq!(loaded.layers().iter().map(|l| l.strokes()).sum::<u32>(), 3);
 }
 
 #[test]
@@ -84,7 +84,11 @@ fn malformed_input_never_panics() {
     let d = Document::load(&bytes).unwrap();
     assert_eq!(d.layers().len(), 1);
     assert!(d.layers()[0].visible && d.layers()[0].order == 0.0);
-    assert_eq!(d.layers()[0].strokes, 3);
+    assert_eq!(d.layers()[0].strokes(), 3);
+    let bounds = d.layers()[0].stroke_bounds();
+    assert!(bounds[0][0].is_nan() && bounds[2][0].is_nan() && bounds[1][0] < bounds[1][2]);
+    assert_eq!(d.stroke("x", 1), Some(valid.clone()));
+    assert_eq!(d.stroke("x", 0), None);
     assert_eq!(d.strokes("x", 0), vec![valid.clone()]);
     assert_eq!(d.strokes("x", 1), vec![valid]);
 }

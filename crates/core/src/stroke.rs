@@ -15,6 +15,28 @@ pub fn unpack(w: [u32; 2]) -> (P3, u8, bool) {
     ([s(w[0]), s(w[1]), (w[0] >> 22) as f32 / 16.0], (w[1] >> 22) as u8, w[1] >> 30 & 1 == 1)
 }
 
+/// min x, min y, max x, max y, including point radius.
+pub fn bounds(l0: &[[u32; 2]]) -> [f32; 4] {
+    let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for w in l0 {
+        let ([x, y, r], ..) = unpack(*w);
+        b = [b[0].min(x - r), b[1].min(y - r), b[2].max(x + r), b[3].max(y + r)];
+    }
+    b
+}
+
+/// Whether `p` is within `tol` of the stroke's body (polyline with linearly interpolated radius).
+pub fn hits(l0: &[[u32; 2]], p: [f32; 2], tol: f32) -> bool {
+    l0.windows(2).any(|w| {
+        let ([ax, ay, ar], ..) = unpack(w[0]);
+        let ([bx, by, br], ..) = unpack(w[1]);
+        let (abx, aby) = (bx - ax, by - ay);
+        let len2 = abx * abx + aby * aby;
+        let t = if len2 > 0.0 { (((p[0] - ax) * abx + (p[1] - ay) * aby) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        (p[0] - (ax + t * abx)).hypot(p[1] - (ay + t * aby)) <= ar + (br - ar) * t + tol
+    })
+}
+
 pub fn radius(width: f32, ema: &mut f32, raw: f32) -> f32 {
     *ema += 0.3 * (raw - *ema);
     width * (0.25 + 0.5 * *ema)

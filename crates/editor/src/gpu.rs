@@ -94,6 +94,14 @@ impl GpuInk {
             queue.write_buffer(&lv.buf, lv.len as u64 * POINT_BYTES, bytemuck::cast_slice(staged));
             lv.len += staged.len() as u32;
         }
+        let clears = ink.take_clears();
+        if !clears.is_empty() {
+            let mut enc = device.create_command_encoder(&Default::default());
+            for (k, r) in clears {
+                enc.clear_buffer(&self.levels[k].buf, r.start as u64 * POINT_BYTES, Some(r.len() as u64 * POINT_BYTES));
+            }
+            queue.submit([enc.finish()]);
+        }
         ink.clear_staged();
     }
 }

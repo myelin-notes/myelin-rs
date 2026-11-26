@@ -26,6 +26,8 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 - The camera lives in `core`, because input is mapped through it and app actions (jump to a page or search hit) move it. Rendering only reads it.
 - Layers draw bottom to top and hidden ones are skipped. The stroke being drawn appears at the active layer's depth.
 
+- Select taps pick a single stroke (ink above elements in the same layer); a drag is transient and commits as remove + re-add on the same layer. `Layer` keeps per-entry stroke bounds and an append-only `removed` log; `editor` applies removals by zeroing that stroke's records (no rebuild) and only rebuilds on an epoch change.
+
 ## Elements
 
 - Schema: each layer map also holds `elements`: element id → `{ kind, x, y, w, h, ... }` in world units. `kind` is `text` (`text`, `size`, `color`), `latex` (`src`, `color`) or `pdf` (`blob` id, `pages`: packed f32 [w,h] per page in PDF points). `color` 0 is the theme ink, 1..=8 the stroke palette. Ids are `{client_id:x}-{counter}`; ids sort by counter, which is the z-order inside a layer. Elements live inside their layer, so removing a layer removes them. Malformed remote entries are skipped on load.

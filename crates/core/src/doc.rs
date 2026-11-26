@@ -1,8 +1,11 @@
 use std::sync::Arc;
 
-use crate::element::{self, Element, ElementId, ElementKind};
+use crate::{
+    element::{self, Element, ElementId, ElementKind},
+    stroke,
+};
 use yrs::{
-    Any, Array, ArrayPrelim, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Transact,
+    Any, Array, ArrayPrelim, ArrayRef, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Transact,
     error::Error,
     updates::decoder::Decode,
 };
@@ -13,9 +16,26 @@ pub struct Layer {
     pub id: LayerId,
     pub order: f64,
     pub visible: bool,
-    /// Entries in the layer's stroke array, including malformed ones.
-    pub strokes: u32,
+    stroke_bounds: Vec<[f32; 4]>,
+    removed: Vec<u32>,
     elements: Vec<Element>,
+}
+
+impl Layer {
+    /// Entries in the layer's stroke array, including malformed ones.
+    pub fn strokes(&self) -> u32 {
+        self.stroke_bounds.len() as u32
+    }
+
+    /// Per array entry: min x, min y, max x, max y including point radius; NaN for malformed entries.
+    pub fn stroke_bounds(&self) -> &[[f32; 4]] {
+        &self.stroke_bounds
+    }
+
+    /// Array indices of local removals in order; reset when the layer is rebuilt from yrs.
+    pub fn removed(&self) -> &[u32] {
+        &self.removed
+    }
 }
 
 pub struct Document {
@@ -34,15 +54,23 @@ fn number(v: Option<Out>) -> Option<f64> {
     }
 }
 
+fn parse_stroke(v: Out) -> Option<Vec<[u32; 2]>> {
+    match v {
+        Out::Any(Any::Buffer(b)) if b.len() >= 16 && b.len() % 8 == 0 => Some(bytemuck::pod_collect_to_vec(&b)),
+        _ => None,
+    }
+}
+
+fn stroke_array(txn: &impl ReadTxn, layer: &MapRef) -> Option<ArrayRef> {
+    match layer.get(txn, "strokes") {
+        Some(Out::YArray(a)) => Some(a),
+        _ => None,
+    }
+}
+
 fn read_strokes(txn: &impl ReadTxn, layer: &MapRef, from: usize) -> Vec<Vec<[u32; 2]>> {
-    let Some(Out::YArray(arr)) = layer.get(txn, "strokes") else { return Vec::new() };
-    (from as u32..arr.len(txn))
-        .filter_map(|i| arr.get(txn, i))
-        .filter_map(|v| match v {
-            Out::Any(Any::Buffer(b)) if b.len() >= 16 && b.len() % 8 == 0 => Some(bytemuck::pod_collect_to_vec(&b)),
-            _ => None,
-        })
-        .collect()
+    let Some(arr) = stroke_array(txn, layer) else { return Vec::new() };
+    (from as u32..arr.len(txn)).filter_map(|i| arr.get(txn, i)).filter_map(parse_stroke).collect()
 }
 
 fn counter_of(id: &str) -> Option<u32> {
@@ -87,10 +115,9 @@ impl Document {
             .iter(&txn)
             .filter_map(|(id, v)| {
                 let Out::YMap(m) = v else { return None };
-                let strokes = match m.get(&txn, "strokes") {
-                    Some(Out::YArray(a)) => a.len(&txn),
-                    _ => 0,
-                };
+                let stroke_bounds = stroke_array(&txn, &m).map_or(Vec::new(), |a| {
+                    (0..a.len(&txn)).map(|i| a.get(&txn, i).and_then(parse_stroke).map_or([f32::NAN; 4], |l0| stroke::bounds(&l0))).collect()
+                });
                 let mut elements = Vec::new();
                 if let Some(Out::YMap(em)) = m.get(&txn, "elements") {
                     for (eid, v) in em.iter(&txn) {
@@ -106,7 +133,8 @@ impl Document {
                     id: id.into(),
                     order: number(m.get(&txn, "order")).unwrap_or(0.0),
                     visible: !matches!(m.get(&txn, "visible"), Some(Out::Any(Any::Bool(false)))),
-                    strokes,
+                    stroke_bounds,
+                    removed: Vec::new(),
                     elements,
                 })
             })
@@ -163,7 +191,7 @@ impl Document {
             ("elements", In::from(MapPrelim::default())),
         ]);
         self.root.insert(&mut self.doc.transact_mut(), id.clone(), layer);
-        self.layers.push(Layer { id: id.clone(), order, visible: true, strokes: 0, elements: Vec::new() });
+        self.layers.push(Layer { id: id.clone(), order, visible: true, stroke_bounds: Vec::new(), removed: Vec::new(), elements: Vec::new() });
         id
     }
 
@@ -205,7 +233,27 @@ impl Document {
             _ => map.insert(&mut txn, "strokes", ArrayPrelim::default()),
         };
         strokes.push_back(&mut txn, blob_bytes(l0));
-        layer.strokes += 1;
+        layer.stroke_bounds.push(stroke::bounds(l0));
+    }
+
+    /// Does nothing for an out-of-range index.
+    pub fn remove_stroke(&mut self, id: &str, index: u32) {
+        let (Some(map), Some(layer)) = (self.layer_map(id), self.layers.iter_mut().find(|l| &*l.id == id)) else { return };
+        if index as usize >= layer.stroke_bounds.len() {
+            return;
+        }
+        let mut txn = self.doc.transact_mut();
+        if let Some(a) = stroke_array(&txn, &map) {
+            a.remove(&mut txn, index);
+            layer.stroke_bounds.remove(index as usize);
+            layer.removed.push(index);
+        }
+    }
+
+    /// `None` for a missing or malformed entry.
+    pub fn stroke(&self, id: &str, index: u32) -> Option<Vec<[u32; 2]>> {
+        let txn = self.doc.transact();
+        parse_stroke(stroke_array(&txn, &self.layer_map(id)?)?.get(&txn, index)?)
     }
 
     pub fn strokes(&self, id: &str, from: usize) -> Vec<Vec<[u32; 2]>> {

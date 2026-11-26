@@ -146,7 +146,7 @@ impl PdfRenderer {
                 let blob = c.blobs.insert(bytes);
                 if let Some(id) = c.doc.add_element(&layer, [x, y, w, h], ElementKind::Pdf { blob, pages }) {
                     c.set_tool(Tool::Select);
-                    c.selected = Some(id);
+                    c.selected = Some(myelin_core::canvas::Selection::Element(id));
                 }
                 cx.notify();
             });

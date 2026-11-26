@@ -1,5 +1,5 @@
 use myelin_core::{
-    canvas::{Canvas, Phase, Tool},
+    canvas::{Canvas, Phase, Selection, Tool},
     doc::Document,
     element::ElementKind,
 };
@@ -114,7 +114,7 @@ fn resize_handle_scales_by_kind() {
     for (id, corner, to) in [(&t, [100.0, 40.0], [150.0, 90.0]), (&x, [600.0, 40.0], [700.0, 50.0])] {
         c.pointer(1, Phase::Started, [corner[0] - 20.0, corner[1] - 10.0], 0.5, false);
         c.pointer(1, Phase::Ended, [corner[0] - 20.0, corner[1] - 10.0], 0.5, false);
-        assert_eq!(c.selected.as_ref(), Some(id));
+        assert_eq!(c.selected, Some(Selection::Element(id.clone())));
         drag(&mut c, corner, to);
         c.pointer(1, Phase::Ended, to, 0.5, false);
     }
@@ -155,6 +155,6 @@ fn text_tool_taps_create_and_reuse_but_drags_do_not() {
     }
     let l = c.doc.layers()[0].id.clone();
     assert_eq!(c.doc.elements(&l).len(), 1);
-    assert_eq!(c.editing, c.selected);
+    assert_eq!(c.editing.clone().map(Selection::Element), c.selected);
     assert!(c.editing.is_some());
 }

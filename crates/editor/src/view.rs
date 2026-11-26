@@ -85,11 +85,12 @@ struct Gpu {
     epoch: u64,
 }
 
-/// `seen` counts the doc's stroke entries already added to `ink`.
+/// `seen` counts the doc's stroke entries already added to `ink`; `removed` the layer's removal log entries applied.
 struct LayerGpu {
     ink: Ink,
     gpu: GpuInk,
     seen: u32,
+    removed: usize,
 }
 
 #[derive(Default)]
@@ -110,6 +111,7 @@ pub struct CanvasView {
     gpu: Option<Gpu>,
     pub(crate) canvas: Canvas,
     live: Vec<[u32; 2]>,
+    preview: Vec<[u32; 2]>,
     quads: Vec<Quad>,
     quad_ranges: Vec<Range<usize>>,
     executor: BackgroundExecutor,
@@ -194,6 +196,7 @@ impl CanvasView {
             gpu: None,
             canvas: Canvas::new(),
             live: Vec::new(),
+            preview: Vec::new(),
             quads: Vec::new(),
             quad_ranges: Vec::new(),
             executor: cx.background_executor().clone(),
@@ -332,12 +335,22 @@ impl CanvasView {
                 ink: Ink::default(),
                 gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()),
                 seen: 0,
+                removed: 0,
             });
-            if l.strokes > cache.seen {
-                for s in doc.strokes(&l.id, cache.seen as usize) {
-                    cache.ink.add(&s);
+            for &i in &l.removed()[cache.removed..] {
+                cache.ink.remove(i as usize);
+                cache.seen -= (i < cache.seen) as u32;
+            }
+            cache.removed = l.removed().len();
+            if l.strokes() > cache.seen {
+                let mut valid = doc.strokes(&l.id, cache.seen as usize).into_iter();
+                for b in &l.stroke_bounds()[cache.seen as usize..] {
+                    match if b[0].is_nan() { None } else { valid.next() } {
+                        Some(s) => cache.ink.add(&s),
+                        None => cache.ink.skip(),
+                    }
                 }
-                cache.seen = l.strokes;
+                cache.seen = l.strokes();
             }
             cache.gpu.sync(device, queue, &mut cache.ink);
         }
@@ -359,8 +372,19 @@ impl CanvasView {
         let active = self.canvas.active_layer();
         let visible: Vec<_> = self.canvas.doc.layers().iter().filter(|l| l.visible).collect();
         self.ranges.resize_with(visible.len(), Vec::new);
+        let drag = self.canvas.stroke_drag().filter(|d| d.2 != [0.0; 2]).map(|(l, i, d)| (l.clone(), i, d));
+        self.preview.clear();
         for (l, ranges) in visible.iter().zip(&mut self.ranges) {
-            ink::visible_ranges(&gpu.layers[&l.id].ink.chunks, lod, min, max, ranges);
+            let ink = &gpu.layers[&l.id].ink;
+            ink::visible_ranges(&ink.chunks, lod, min, max, ranges);
+            if let Some((_, i, delta)) = drag.as_ref().filter(|d| d.0 == l.id) {
+                if let Some(hole) = ink.stroke_range(*i as usize, lod) {
+                    ink::exclude(ranges, hole);
+                }
+                if let Some(l0) = doc.stroke(&l.id, *i) {
+                    ink::moved_records(&l0, *delta, &mut self.preview);
+                }
+            }
         }
         let (emin, emax) = {
             let m = (CULL_MARGIN_PX - MARGIN_PX) / camera.zoom;
@@ -417,6 +441,7 @@ impl CanvasView {
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
                 ranges,
                 live: active.as_ref() == Some(&l.id),
+                preview: drag.as_ref().is_some_and(|d| d.0 == l.id),
             })
             .collect();
         let text = &gpu.text;
@@ -432,6 +457,7 @@ impl CanvasView {
             grid_color: target_color([164.0 / 255.0, 168.0 / 255.0, 172.0 / 255.0, 0.35], srgb),
             layers: &draws,
             live: &self.live,
+            preview: &self.preview,
             quads: &self.quads,
             textures: &gpu.textures,
             hook: &hook,
@@ -467,7 +493,11 @@ impl CanvasView {
 
 impl CanvasView {
     fn selection_outline(&self, colors: &Colors) -> Option<Div> {
-        let (_, r) = self.canvas.selected_element()?;
+        let (r, resizable) = match (self.canvas.selected_element(), self.canvas.selected_stroke_bounds()) {
+            (Some((_, r)), _) => (r, true),
+            (None, Some(b)) => ([b[0], b[1], b[2] - b[0], b[3] - b[1]], false),
+            _ => return None,
+        };
         let (o, z) = (self.canvas.camera.offset, self.canvas.camera.zoom);
         let (x, y, w, h) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z);
         let handle = div()
@@ -477,7 +507,8 @@ impl CanvasView {
             .size(px(HANDLE_PX))
             .rounded_full()
             .bg(colors.selected);
-        Some(div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border_1().border_color(colors.selected).child(handle))
+        let outline = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border_1().border_color(colors.selected);
+        Some(if resizable { outline.child(handle) } else { outline })
     }
 
     fn layers_panel(&self, colors: &Colors, cx: &mut Context<Self>) -> Stateful<Div> {

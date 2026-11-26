@@ -33,10 +33,33 @@ pub fn visible_ranges(chunks: &[Chunk], k: usize, min: [f32; 2], max: [f32; 2], 
     }
 }
 
+/// Removes `hole` from every range, keeping the rest in order.
+pub fn exclude(ranges: &mut Vec<Range<u32>>, hole: Range<u32>) {
+    for r in std::mem::take(ranges) {
+        if r.end <= hole.start || r.start >= hole.end {
+            ranges.push(r);
+            continue;
+        }
+        if r.start < hole.start {
+            ranges.push(r.start..hole.start);
+        }
+        if r.end > hole.end {
+            ranges.push(hole.end..r.end);
+        }
+    }
+}
+
+const NO_STROKE: u32 = u32::MAX;
+
 #[derive(Default)]
 pub struct Ink {
     pub chunks: Vec<Chunk>,
     pub strokes: u32,
+    // Per ink stroke (tombstones included): where it starts at each level; it ends where the next one starts.
+    starts: Vec<[u32; LEVELS]>,
+    // Doc array index -> ink stroke; the doc array shrinks on removal while `starts` keeps tombstones.
+    index: Vec<u32>,
+    clears: Vec<(usize, Range<u32>)>,
     base: [u32; LEVELS],
     staged: [Vec<[u32; 2]>; LEVELS],
     lod: [Vec<P3>; LEVELS],
@@ -61,6 +84,9 @@ impl Ink {
                 max[a] = max[a].max(p[a] + p[2]);
             }
         }
+        let at: [u32; LEVELS] = std::array::from_fn(|k| self.total(k));
+        self.index.push(self.starts.len() as u32);
+        self.starts.push(at);
         let open = match self.chunks.last() {
             Some(c) => {
                 let grown = |a: usize| max[a].max(c.max[a]) - min[a].min(c.min[a]);
@@ -71,7 +97,6 @@ impl Ink {
             None => false,
         };
         if !open {
-            let at: [u32; LEVELS] = std::array::from_fn(|k| self.total(k));
             self.chunks.push(Chunk { min, max, ranges: at.map(|a| a..a) });
         }
         let chunk = self.chunks.last_mut().unwrap();
@@ -87,6 +112,36 @@ impl Ink {
             chunk.ranges[k].end = self.base[k] + self.staged[k].len() as u32;
         }
         self.strokes += 1;
+    }
+
+    /// Keeps `index` aligned with a doc entry that has no ink (malformed).
+    pub fn skip(&mut self) {
+        self.index.push(NO_STROKE);
+    }
+
+    pub fn stroke_range(&self, doc_index: usize, k: usize) -> Option<Range<u32>> {
+        let s = *self.index.get(doc_index)? as usize;
+        let start = self.starts.get(s)?[k];
+        Some(start..self.starts.get(s + 1).map_or_else(|| self.total(k), |n| n[k]))
+    }
+
+    /// Zeroed records have cont = false, so the shader draws nothing for segments ending in them and neighbours are unaffected.
+    // ponytail: tombstoned records keep their GPU memory until the next full rebuild; compact when waste passes a threshold.
+    pub fn remove(&mut self, doc_index: usize) {
+        let ranges: Vec<_> = (0..LEVELS).filter_map(|k| Some((k, self.stroke_range(doc_index, k)?))).collect();
+        if doc_index < self.index.len() {
+            self.index.remove(doc_index);
+        }
+        for (k, r) in ranges {
+            match r.start.checked_sub(self.base[k]) {
+                Some(s) => self.staged[k][s as usize..(s + r.len() as u32) as usize].fill([0; 2]),
+                None => self.clears.push((k, r)),
+            }
+        }
+    }
+
+    pub fn take_clears(&mut self) -> Vec<(usize, Range<u32>)> {
+        std::mem::take(&mut self.clears)
     }
 
     pub fn total(&self, k: usize) -> u32 {
@@ -120,4 +175,14 @@ pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, out: &mut Vec<[u32
     if !out.is_empty() {
         out.extend([[0; 2]; 2]);
     }
+}
+
+/// Translated copy of a stroke's records for the drag preview; ends with two zero records like `live_records`.
+pub fn moved_records(l0: &[[u32; 2]], [dx, dy]: [f32; 2], out: &mut Vec<[u32; 2]>) {
+    out.clear();
+    out.extend(l0.iter().map(|w| {
+        let ([x, y, r], color, cont) = unpack(*w);
+        pack([x + dx, y + dy, r], color, cont)
+    }));
+    out.extend([[0; 2]; 2]);
 }

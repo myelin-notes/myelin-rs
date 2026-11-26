@@ -67,6 +67,8 @@ pub struct Frame<'a> {
     pub grid_color: [f32; 4],
     pub layers: &'a [LayerDraw<'a>],
     pub live: &'a [[u32; 2]],
+    /// A translated copy of the stroke being dragged, drawn at the layer flagged `preview`.
+    pub preview: &'a [[u32; 2]],
     pub quads: &'a [Quad],
     pub textures: &'a TextureCache,
     pub hook: LayerHook<'a>,
@@ -79,6 +81,7 @@ pub struct LayerDraw<'a> {
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
     pub live: bool,
+    pub preview: bool,
 }
 
 struct LiveStrokeBuffer {
@@ -101,6 +104,7 @@ pub struct Renderer {
     quad_buf: wgpu::Buffer,
     quad_scratch: Vec<QuadInst>,
     live: LiveStrokeBuffer,
+    preview: LiveStrokeBuffer,
     ink_color: [f32; 4],
     colors: [[f32; 4]; 9],
 }
@@ -139,6 +143,18 @@ fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) 
     let buf = gpu::points_buffer(device, cap, wgpu::BufferUsages::COPY_DST);
     let bind_group = gpu::points_bind_group(device, layout, &buf);
     LiveStrokeBuffer { buf, cap, bind_group }
+}
+
+/// Uploads `records` and returns how many instances to draw (the two trailing zero records are not).
+fn fill(slot: &mut LiveStrokeBuffer, device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, records: &[[u32; 2]]) -> u32 {
+    let n = records.len().saturating_sub(2) as u32;
+    if n > 0 {
+        if records.len() as u64 > slot.cap {
+            *slot = live_buffer(device, layout, (records.len() as u64).next_power_of_two());
+        }
+        queue.write_buffer(&slot.buf, 0, bytemuck::cast_slice(records));
+    }
+    n
 }
 
 impl Renderer {
@@ -262,6 +278,7 @@ impl Renderer {
         let white = textures::texture_bind_group(device, &quad_layout, &white_tex.create_view(&Default::default()), &sampler);
         let quad_buf = quad_buffer(device, 256);
         let live = live_buffer(device, &points_layout, 1024);
+        let preview = live_buffer(device, &points_layout, 1024);
         Self {
             ink_pipeline,
             grid_pipeline,
@@ -276,6 +293,7 @@ impl Renderer {
             quad_buf,
             quad_scratch: Vec::new(),
             live,
+            preview,
             ink_color: [f32::NAN; 4],
             colors: [[0.0; 4]; 9],
         }
@@ -331,13 +349,8 @@ impl Renderer {
                 grid_color: f.grid_color,
             }),
         );
-        let live_points = f.live.len().saturating_sub(2) as u32;
-        if live_points > 0 {
-            if f.live.len() as u64 > self.live.cap {
-                self.live = live_buffer(device, &self.points_layout, (f.live.len() as u64).next_power_of_two());
-            }
-            queue.write_buffer(&self.live.buf, 0, bytemuck::cast_slice(f.live));
-        }
+        let live_points = fill(&mut self.live, device, queue, &self.points_layout, f.live);
+        let preview_points = fill(&mut self.preview, device, queue, &self.points_layout, f.preview);
 
         self.quad_scratch.clear();
         self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst { rect: q.rect, uv: q.uv, tint: q.tint }));
@@ -348,7 +361,7 @@ impl Renderer {
 
         let verts = 2 * (n_max + 3);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ink") });
-        let mut instances = live_points;
+        let mut instances = live_points + preview_points;
         {
             let [r, g, b, a] = f.background.map(f64::from);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -397,6 +410,10 @@ impl Renderer {
                 for range in layer.ranges {
                     instances += range.len() as u32;
                     pass.draw(0..verts, range.clone());
+                }
+                if layer.preview && preview_points > 0 {
+                    pass.set_bind_group(1, &self.preview.bind_group, &[]);
+                    pass.draw(0..verts, 0..preview_points);
                 }
                 if layer.live && !live_drawn {
                     live_drawn = true;

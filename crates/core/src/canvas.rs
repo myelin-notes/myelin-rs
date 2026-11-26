@@ -32,8 +32,23 @@ pub enum Tool {
 }
 
 const HANDLE_PX: f32 = 12.0;
+const STROKE_HIT_PX: f32 = 6.0;
 const TAP_SLOP_PX: f32 = 8.0;
 const MIN_W: f32 = 8.0;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Selection {
+    Element(ElementId),
+    Stroke { layer: LayerId, index: u32 },
+}
+
+struct StrokeDrag {
+    layer: LayerId,
+    index: u32,
+    start: [f32; 2],
+    /// Uncommitted offset: pointer moves never write the document.
+    delta: [f32; 2],
+}
 
 struct ElementDrag {
     id: ElementId,
@@ -119,9 +134,12 @@ pub struct Canvas {
     pub camera: Camera,
     pub blobs: Blobs,
     pub tool: Tool,
-    pub selected: Option<ElementId>,
+    pub selected: Option<Selection>,
     pub editing: Option<ElementId>,
     drag: Option<ElementDrag>,
+    stroke_drag: Option<StrokeDrag>,
+    // A remote update can reorder stroke indices, so a stroke selection only holds within one epoch.
+    stroke_epoch: u64,
     tap: Option<(u64, [f32; 2])>,
     active: Option<LayerId>,
     live: LiveStroke,
@@ -142,6 +160,8 @@ impl Default for Canvas {
             selected: None,
             editing: None,
             drag: None,
+            stroke_drag: None,
+            stroke_epoch: 0,
             tap: None,
             active: None,
             live: LiveStroke::default(),
@@ -353,7 +373,7 @@ impl Canvas {
     }
 
     pub fn synth(&mut self, n: u32) {
-        if self.doc.layers().iter().all(|l| l.strokes == 0) {
+        if self.doc.layers().iter().all(|l| l.strokes() == 0) {
             (self.camera.zoom, self.camera.offset) = (0.1, [60.0, 60.0]);
         }
         let layer = self.target_layer();
@@ -377,6 +397,7 @@ impl Canvas {
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.drag = None;
+        self.stroke_drag = None;
         self.tap = None;
     }
 
@@ -385,11 +406,55 @@ impl Canvas {
     }
 
     pub fn delete_selected(&mut self) {
-        if let Some(id) = self.selected.take() {
-            self.doc.remove_element(&id);
+        let stroke = self.selected_stroke().map(|(l, i)| (l.clone(), i));
+        match self.selected.take() {
+            Some(Selection::Element(id)) => self.doc.remove_element(&id),
+            Some(Selection::Stroke { .. }) => {
+                if let Some((layer, index)) = stroke {
+                    self.doc.remove_stroke(&layer, index);
+                }
+            }
+            None => {}
         }
         self.editing = None;
         self.drag = None;
+        self.stroke_drag = None;
+    }
+
+    /// The selected stroke, if it still exists as selected: not since a remote update or past the layer's end.
+    pub fn selected_stroke(&self) -> Option<(&LayerId, u32)> {
+        let Some(Selection::Stroke { layer, index }) = &self.selected else { return None };
+        let l = self.doc.layers().iter().find(|l| l.id == *layer)?;
+        (self.stroke_epoch == self.doc.epoch() && *index < l.strokes()).then_some((&l.id, *index))
+    }
+
+    pub fn stroke_drag(&self) -> Option<(&LayerId, u32, [f32; 2])> {
+        let d = self.stroke_drag.as_ref()?;
+        self.selected_stroke().filter(|(l, i)| **l == d.layer && *i == d.index)?;
+        Some((&d.layer, d.index, d.delta))
+    }
+
+    /// Selected stroke bounds, offset by an in-progress drag.
+    pub fn selected_stroke_bounds(&self) -> Option<[f32; 4]> {
+        let (layer, index) = self.selected_stroke()?;
+        let b = self.doc.layers().iter().find(|l| l.id == *layer)?.stroke_bounds()[index as usize];
+        let [dx, dy] = self.stroke_drag().map_or([0.0; 2], |d| d.2);
+        Some([b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy])
+    }
+
+    fn commit_stroke_move(&mut self, layer: LayerId, index: u32, [dx, dy]: [f32; 2]) {
+        let Some(l0) = self.doc.stroke(&layer, index) else { return };
+        let moved: Vec<_> = l0
+            .iter()
+            .map(|w| {
+                let ([x, y, r], color, cont) = stroke::unpack(*w);
+                stroke::pack([x + dx, y + dy, r], color, cont)
+            })
+            .collect();
+        self.doc.remove_stroke(&layer, index);
+        self.doc.add_stroke(&layer, &moved);
+        let index = self.doc.layers().iter().find(|l| l.id == layer).map_or(0, |l| l.strokes() - 1);
+        self.selected = Some(Selection::Stroke { layer, index });
     }
 
     /// The rect to draw and hit-test: the in-progress drag overrides the document.
@@ -401,17 +466,34 @@ impl Canvas {
     }
 
     pub fn selected_element(&self) -> Option<(&Element, [f32; 4])> {
-        let (_, e) = self.doc.find_element(self.selected.as_deref()?)?;
+        let Some(Selection::Element(id)) = &self.selected else { return None };
+        let (_, e) = self.doc.find_element(id)?;
         Some((e, self.element_rect(e)))
     }
 
     // shortcut: linear scan, fine to ~10k elements; add a spatial index beyond that.
     pub fn hit_test(&self, world: [f32; 2], accept: impl Fn(&ElementKind) -> bool) -> Option<ElementId> {
+        match self.hit(world, accept, false) {
+            Some(Selection::Element(id)) => Some(id),
+            _ => None,
+        }
+    }
+
+    // Ink draws above elements, so within a layer strokes are tested first.
+    fn hit(&self, world: [f32; 2], accept: impl Fn(&ElementKind) -> bool, strokes: bool) -> Option<Selection> {
         let inside = |r: [f32; 4]| world[0] >= r[0] && world[0] <= r[0] + r[2] && world[1] >= r[1] && world[1] <= r[1] + r[3];
-        let layers = self.doc.layers().iter().rev().filter(|l| l.visible);
-        for l in layers {
+        let tol = STROKE_HIT_PX / self.camera.zoom;
+        let near = |b: &[f32; 4]| world[0] >= b[0] - tol && world[0] <= b[2] + tol && world[1] >= b[1] - tol && world[1] <= b[3] + tol;
+        for l in self.doc.layers().iter().rev().filter(|l| l.visible) {
+            let stroke = strokes.then(|| {
+                let bounds = l.stroke_bounds().iter().enumerate().rev();
+                bounds.filter(|(_, b)| near(b)).find(|(i, _)| self.doc.stroke(&l.id, *i as u32).is_some_and(|l0| stroke::hits(&l0, world, tol)))
+            });
+            if let Some(Some((index, _))) = stroke {
+                return Some(Selection::Stroke { layer: l.id.clone(), index: index as u32 });
+            }
             if let Some(e) = self.doc.elements(&l.id).iter().rev().find(|e| accept(&e.kind) && inside(self.element_rect(e))) {
-                return Some(e.id.clone());
+                return Some(Selection::Element(e.id.clone()));
             }
         }
         None
@@ -434,25 +516,37 @@ impl Canvas {
         let world = self.camera.screen_to_world(pos);
         match phase {
             Phase::Started => {
-                if self.drag.is_some() {
+                if self.drag.is_some() || self.stroke_drag.is_some() {
                     return;
                 }
                 let on_handle = self.selected_element().filter(|(_, r)| {
                     let reach = HANDLE_PX / self.camera.zoom;
                     (world[0] - (r[0] + r[2])).abs() <= reach && (world[1] - (r[1] + r[3])).abs() <= reach
                 });
-                let (id, resize) = match (on_handle, self.hit_test(world, |_| true)) {
-                    (Some((e, _)), _) => (Some(e.id.clone()), true),
+                let (sel, resize) = match (on_handle, self.hit(world, |_| true, true)) {
+                    (Some((e, _)), _) => (Some(Selection::Element(e.id.clone())), true),
                     (None, hit) => (hit, false),
+                };
+                let id = match &sel {
+                    Some(Selection::Element(id)) => Some(id.clone()),
+                    _ => None,
                 };
                 if self.editing != id {
                     self.editing = None;
                 }
-                self.selected = id.clone();
+                if let Some(Selection::Stroke { layer, index }) = &sel {
+                    self.stroke_epoch = self.doc.epoch();
+                    self.stroke_drag = Some(StrokeDrag { layer: layer.clone(), index: *index, start: world, delta: [0.0; 2] });
+                }
+                self.selected = sel;
                 let rect = id.as_deref().and_then(|i| self.doc.find_element(i)).map(|(_, e)| e.rect);
                 self.drag = id.zip(rect).map(|(id, base)| ElementDrag { id, resize, start: world, base, rect: base });
             }
             Phase::Moved => {
+                if let Some(d) = &mut self.stroke_drag {
+                    d.delta = [world[0] - d.start[0], world[1] - d.start[1]];
+                    return;
+                }
                 let Some(d) = &mut self.drag else { return };
                 let dx = world[0] - d.start[0];
                 let dy = world[1] - d.start[1];
@@ -467,13 +561,22 @@ impl Canvas {
                 };
             }
             Phase::Ended => {
+                if let Some((layer, index, delta)) = self.stroke_drag().map(|(l, i, d)| (l.clone(), i, d))
+                    && delta != [0.0; 2]
+                {
+                    self.commit_stroke_move(layer, index, delta);
+                }
+                self.stroke_drag = None;
                 if let Some(d) = self.drag.take()
                     && d.rect != d.base
                 {
                     self.doc.set_rect(&d.id, d.rect);
                 }
             }
-            Phase::Cancelled => self.drag = None,
+            Phase::Cancelled => {
+                self.drag = None;
+                self.stroke_drag = None;
+            }
         }
     }
 
@@ -502,7 +605,7 @@ impl Canvas {
                     };
                     self.doc.add_element(&layer, [world[0], world[1], size[0], size[1]], kind)
                 });
-                self.selected = id.clone();
+                self.selected = id.clone().map(Selection::Element);
                 self.editing = id;
             }
         }
