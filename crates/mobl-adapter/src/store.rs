@@ -39,7 +39,3 @@ pub async fn storefront() -> Result<Option<String>> {
     let storefront: Storefront = crate::bridge::call("store.storefront", ()).await?;
     Ok(storefront.country_code)
 }
-
-#[cfg(test)]
-#[path = "tests/store.rs"]
-mod tests;

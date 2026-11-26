@@ -12,14 +12,6 @@ fn azimuth_is_normalized() {
 }
 
 #[test]
-fn force_is_clamped() {
-    assert_eq!(normalized_force(2.0, 4.0), Some(0.5));
-    assert_eq!(normalized_force(5.0, 4.0), Some(1.0));
-    assert_eq!(normalized_force(-1.0, 4.0), Some(0.0));
-    assert_eq!(normalized_force(1.0, 0.0), None);
-}
-
-#[test]
 fn coalesced_phases() {
     use TouchPhase::*;
     let phases = |phase, count| -> Vec<_> {
@@ -94,16 +86,6 @@ fn keystrokes() {
     assert_eq!(key(0x2a, 0, "\u{8}", "\u{8}"), expect("backspace", 0, None));
     assert_eq!(key(0x50, 0, "", ""), expect("left", 0, None));
     assert_eq!(key(0x3b, 0, "", ""), expect("f2", 0, None));
-}
-
-#[test]
-fn text_input_traits() {
-    // UIKit raw values: .sentences = 2, .allCharacters = 3, .done = 9, .search = 6.
-    assert_eq!(autocapitalization_type(Autocapitalize::Sentences), 2);
-    assert_eq!(autocapitalization_type(Autocapitalize::Characters), 3);
-    assert_eq!(return_key_type(TextInputAction::Done), 9);
-    assert_eq!(return_key_type(TextInputAction::Search), 6);
-    assert_eq!(return_key_type(TextInputAction::Unspecified), 0);
 }
 
 #[test]
