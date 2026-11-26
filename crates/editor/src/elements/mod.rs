@@ -18,6 +18,7 @@ pub struct Init<'a> {
     pub format: wgpu::TextureFormat,
     /// Group 0 of any pipeline that draws in world space (see `quad.wgsl` for its layout).
     pub globals_layout: &'a wgpu::BindGroupLayout,
+    pub text_system: std::sync::Arc<gpui::WindowTextSystem>,
 }
 
 /// An element with the drag override applied.
