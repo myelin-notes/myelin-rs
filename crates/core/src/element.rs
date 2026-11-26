@@ -1,0 +1,122 @@
+use std::{collections::HashMap, sync::Arc};
+
+use yrs::{Any, Map, MapRef, Out, ReadTxn};
+
+pub type ElementId = Arc<str>;
+pub type BlobId = Arc<str>;
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum Kind {
+    Text { text: String, size: f32, color: u32 },
+    Latex { src: String, color: u32 },
+    /// `pages` holds each page's [w, h] in PDF points.
+    Pdf { blob: BlobId, pages: Vec<[f32; 2]> },
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct Element {
+    pub id: ElementId,
+    /// x, y, w, h in world units.
+    pub rect: [f32; 4],
+    pub kind: Kind,
+}
+
+// shortcut: in memory only; persistence lands with save/load.
+pub struct Blobs {
+    prefix: u64,
+    counter: u32,
+    map: HashMap<BlobId, Arc<[u8]>>,
+}
+
+impl Blobs {
+    pub fn new(prefix: u64) -> Self {
+        Self { prefix, counter: 0, map: HashMap::new() }
+    }
+
+    pub fn insert(&mut self, bytes: Arc<[u8]>) -> BlobId {
+        let id: BlobId = format!("{:x}-{}", self.prefix, self.counter).into();
+        self.counter += 1;
+        self.map.insert(id.clone(), bytes);
+        id
+    }
+
+    pub fn get(&self, id: &str) -> Option<Arc<[u8]>> {
+        self.map.get(id).cloned()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.map.values().map(|b| b.len()).sum()
+    }
+}
+
+fn number(v: Option<Out>) -> Option<f64> {
+    match v {
+        Some(Out::Any(Any::Number(n))) => n.as_f64(),
+        _ => None,
+    }
+}
+
+fn string(v: Option<Out>) -> Option<String> {
+    match v {
+        Some(Out::Any(Any::String(s))) => Some(s.to_string()),
+        _ => None,
+    }
+}
+
+fn color(txn: &impl ReadTxn, m: &MapRef) -> u32 {
+    number(m.get(txn, "color")).map_or(0, |c| c as u32)
+}
+
+/// Remote data is untrusted: anything malformed yields `None`.
+pub(crate) fn parse(txn: &impl ReadTxn, id: &str, m: &MapRef) -> Option<Element> {
+    let f = |k| number(m.get(txn, k)).map(|v| v as f32).filter(|v| v.is_finite());
+    let rect = [f("x")?, f("y")?, f("w")?, f("h")?];
+    if rect[2] < 0.0 || rect[3] < 0.0 {
+        return None;
+    }
+    let kind = match string(m.get(txn, "kind"))?.as_str() {
+        "text" => Kind::Text {
+            text: string(m.get(txn, "text"))?,
+            size: f("size").filter(|s| *s > 0.0)?,
+            color: color(txn, m),
+        },
+        "latex" => Kind::Latex { src: string(m.get(txn, "src"))?, color: color(txn, m) },
+        "pdf" => {
+            let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "pages") else { return None };
+            if b.len() % 8 != 0 {
+                return None;
+            }
+            let pages: Vec<[f32; 2]> = bytemuck::pod_collect_to_vec(&b);
+            if pages.iter().flatten().any(|v| !v.is_finite() || *v <= 0.0) {
+                return None;
+            }
+            Kind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
+        }
+        _ => return None,
+    };
+    Some(Element { id: id.into(), rect, kind })
+}
+
+pub(crate) fn rect_fields(r: [f32; 4]) -> [(&'static str, Any); 4] {
+    [("x", r[0]), ("y", r[1]), ("w", r[2]), ("h", r[3])].map(|(k, v)| (k, Any::from(f64::from(v))))
+}
+
+pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
+    let n = |v: f64| Any::from(v);
+    match k {
+        Kind::Text { text, size, color } => vec![
+            ("kind", Any::from("text")),
+            ("text", Any::from(text.as_str())),
+            ("size", n(f64::from(*size))),
+            ("color", n(f64::from(*color))),
+        ],
+        Kind::Latex { src, color } => {
+            vec![("kind", Any::from("latex")), ("src", Any::from(src.as_str())), ("color", n(f64::from(*color)))]
+        }
+        Kind::Pdf { blob, pages } => vec![
+            ("kind", Any::from("pdf")),
+            ("blob", Any::from(&**blob)),
+            ("pages", Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(pages)))),
+        ],
+    }
+}

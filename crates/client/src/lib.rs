@@ -1,5 +1,9 @@
 use gpui::{App, AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
 
+#[cfg(not(target_family = "wasm"))]
+#[global_allocator]
+static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 pub fn run() -> gpui::ApplicationHandle {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let app = gpui_platform::application();

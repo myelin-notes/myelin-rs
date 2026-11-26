@@ -25,3 +25,24 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 - Render data lives in `editor` and is derived from the document. For each layer, `editor` builds zoom levels (LOD) and culling chunks from newly appended strokes and uploads them to that layer's GPU buffers. It rebuilds them from the document after any change other than an append, or after a GPU loss.
 - The camera lives in `core`, because input is mapped through it and app actions (jump to a page or search hit) move it. Rendering only reads it.
 - Layers draw bottom to top and hidden ones are skipped. The stroke being drawn appears at the active layer's depth.
+
+## Elements
+
+- Schema: each layer map also holds `elements`: element id → `{ kind, x, y, w, h, ... }` in world units. `kind` is `text` (`text`, `size`, `color`), `latex` (`src`, `color`) or `pdf` (`blob` id, `pages`: packed f32 [w,h] per page in PDF points). `color` 0 is the theme ink, 1..=8 the stroke palette. Ids are `{client_id:x}-{counter}`; ids sort by counter, which is the z-order inside a layer. Elements live inside their layer, so removing a layer removes them. Malformed remote entries are skipped on load.
+- `Document` caches elements per layer and bumps `elements_rev` on any element change; render code compares that number instead of diffing content.
+- Blobs (PDF bytes) live in `Canvas::blobs`, in memory only until save/load lands.
+- `Canvas::pointer` routes mouse and Apple Pencil input by `Tool` (Pen, Select, Text, Latex); touch stays pan/zoom. Select drags and resizes keep a transient rect (`Canvas::element_rect`) and write the document once on release. Hit-testing is top layer first, later elements above earlier.
+- Draw order: layers bottom to top; within a layer, element quads, then text glyphs, then ink. Hidden layers are skipped; elements are culled by AABB each frame.
+
+## Editor feature modules
+
+`editor/src/elements/{text,latex,pdf}.rs` each own one element kind and are owned by `Gpu`. `view.rs` and `render.rs` hold every call site, so a module only edits its own file (or a subdirectory).
+
+- `new(&Init)`: build pipelines or fonts.
+- `prepare(&mut Prepare)`: once per frame per visible layer, with that layer's visible, culled elements of the kind (drag override applied). Push `Quad`s in draw order; request textures from `TextureCache`.
+- `TextLayer::draw`: runs inside the layer's pass after its quads and before its ink.
+- `overlay(canvas, window, cx)`: editing UI for `canvas.editing` when it is this kind, else `None`. Overlay coordinates are window coordinates, the same space as the camera.
+- `PdfLayer::import`: prompts for a file, adds an element; the Import PDF button calls it.
+- Resizing the element to its measured size is `Document::set_rect`, only when the size changed.
+
+`TextureCache` is shared: `request(key, bucket, job)` runs `job` on the background executor (2 at a time, newest first, queued jobs not requested again next frame are dropped), `best(key, bucket)` returns the exact bucket or the nearest one. Entries are evicted least recently used under a byte budget and never while used in the current frame.

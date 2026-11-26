@@ -3,6 +3,7 @@ use web_time::Instant;
 use crate::{
     camera::Camera,
     doc::{Document, LayerId},
+    element::{Blobs, Element, ElementId, Kind},
     stroke::{self, P3},
     synth,
 };
@@ -19,6 +20,28 @@ pub enum Phase {
     Moved,
     Ended,
     Cancelled,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Tool {
+    #[default]
+    Pen,
+    Select,
+    Text,
+    Latex,
+}
+
+const HANDLE_PX: f32 = 12.0;
+const TAP_SLOP_PX: f32 = 8.0;
+const MIN_W: f32 = 8.0;
+
+struct Drag {
+    id: ElementId,
+    resize: bool,
+    start: [f32; 2],
+    base: [f32; 4],
+    /// Uncommitted rect: pointer moves never write the document.
+    rect: [f32; 4],
 }
 
 #[derive(Default)]
@@ -91,16 +114,43 @@ struct Anchor {
     dist: f32,
 }
 
-#[derive(Default)]
 pub struct Canvas {
     pub doc: Document,
     pub camera: Camera,
+    pub blobs: Blobs,
+    pub tool: Tool,
+    pub selected: Option<ElementId>,
+    pub editing: Option<ElementId>,
+    drag: Option<Drag>,
+    tap: Option<(u64, [f32; 2])>,
     active: Option<LayerId>,
     live: Live,
     fingers: Vec<(u64, [f32; 2])>,
     anchor: Option<Anchor>,
     mouse_pan: Option<[f32; 2]>,
     synth_next: u32,
+}
+
+impl Default for Canvas {
+    fn default() -> Self {
+        let doc = Document::new();
+        Self {
+            blobs: Blobs::new(doc.client_id()),
+            doc,
+            camera: Camera::default(),
+            tool: Tool::Pen,
+            selected: None,
+            editing: None,
+            drag: None,
+            tap: None,
+            active: None,
+            live: Live::default(),
+            fingers: Vec::new(),
+            anchor: None,
+            mouse_pan: None,
+            synth_next: 0,
+        }
+    }
 }
 
 impl Canvas {
@@ -318,7 +368,143 @@ impl Canvas {
     }
 
     pub fn clear(&mut self) {
-        self.doc = Document::new();
-        self.synth_next = 0;
+        let camera = std::mem::take(&mut self.camera);
+        *self = Self { camera, tool: self.tool, ..Self::default() };
+    }
+}
+
+impl Canvas {
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.drag = None;
+        self.tap = None;
+    }
+
+    pub fn stop_editing(&mut self) {
+        self.editing = None;
+    }
+
+    pub fn delete_selected(&mut self) {
+        if let Some(id) = self.selected.take() {
+            self.doc.remove_element(&id);
+        }
+        self.editing = None;
+        self.drag = None;
+    }
+
+    /// The rect to draw and hit-test: the in-progress drag overrides the document.
+    pub fn element_rect(&self, e: &Element) -> [f32; 4] {
+        match &self.drag {
+            Some(d) if d.id == e.id => d.rect,
+            _ => e.rect,
+        }
+    }
+
+    pub fn selected_element(&self) -> Option<(&Element, [f32; 4])> {
+        let (_, e) = self.doc.find_element(self.selected.as_deref()?)?;
+        Some((e, self.element_rect(e)))
+    }
+
+    // shortcut: linear scan, fine to ~10k elements; add a spatial index beyond that.
+    pub fn hit_test(&self, world: [f32; 2], accept: impl Fn(&Kind) -> bool) -> Option<ElementId> {
+        let inside = |r: [f32; 4]| world[0] >= r[0] && world[0] <= r[0] + r[2] && world[1] >= r[1] && world[1] <= r[1] + r[3];
+        let layers = self.doc.layers().iter().rev().filter(|l| l.visible);
+        for l in layers {
+            if let Some(e) = self.doc.elements(&l.id).iter().rev().find(|e| accept(&e.kind) && inside(self.element_rect(e))) {
+                return Some(e.id.clone());
+            }
+        }
+        None
+    }
+
+    pub fn pointer(&mut self, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+        if self.tool == Tool::Pen {
+            return self.pen(id, phase, pos, pressure, predicted);
+        }
+        if predicted {
+            return;
+        }
+        match self.tool {
+            Tool::Select => self.select_pointer(phase, pos),
+            _ => self.tap_pointer(id, phase, pos),
+        }
+    }
+
+    fn select_pointer(&mut self, phase: Phase, pos: [f32; 2]) {
+        let world = self.camera.screen_to_world(pos);
+        match phase {
+            Phase::Started => {
+                if self.drag.is_some() {
+                    return;
+                }
+                let on_handle = self.selected_element().filter(|(_, r)| {
+                    let reach = HANDLE_PX / self.camera.zoom;
+                    (world[0] - (r[0] + r[2])).abs() <= reach && (world[1] - (r[1] + r[3])).abs() <= reach
+                });
+                let (id, resize) = match (on_handle, self.hit_test(world, |_| true)) {
+                    (Some((e, _)), _) => (Some(e.id.clone()), true),
+                    (None, hit) => (hit, false),
+                };
+                if self.editing != id {
+                    self.editing = None;
+                }
+                self.selected = id.clone();
+                let rect = id.as_deref().and_then(|i| self.doc.find_element(i)).map(|(_, e)| e.rect);
+                self.drag = id.zip(rect).map(|(id, base)| Drag { id, resize, start: world, base, rect: base });
+            }
+            Phase::Moved => {
+                let Some(d) = &mut self.drag else { return };
+                let dx = world[0] - d.start[0];
+                let dy = world[1] - d.start[1];
+                let [x, y, w, h] = d.base;
+                d.rect = if !d.resize {
+                    [x + dx, y + dy, w, h]
+                } else if matches!(self.doc.find_element(&d.id), Some((_, Element { kind: Kind::Text { .. }, .. }))) {
+                    [x, y, (w + dx).max(MIN_W), h]
+                } else {
+                    let s = ((w + dx) / w.max(1e-3)).max((h + dy) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
+                    [x, y, w * s, h * s]
+                };
+            }
+            Phase::Ended => {
+                if let Some(d) = self.drag.take()
+                    && d.rect != d.base
+                {
+                    self.doc.set_rect(&d.id, d.rect);
+                }
+            }
+            Phase::Cancelled => self.drag = None,
+        }
+    }
+
+    fn tap_pointer(&mut self, id: u64, phase: Phase, pos: [f32; 2]) {
+        match phase {
+            Phase::Started => self.tap = Some((id, pos)),
+            Phase::Moved => {
+                if self.tap.is_some_and(|(i, p)| i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX) {
+                    self.tap = None;
+                }
+            }
+            Phase::Cancelled => self.tap = None,
+            Phase::Ended => {
+                if self.tap.take().is_none_or(|(i, _)| i != id) {
+                    return;
+                }
+                let world = self.camera.screen_to_world(pos);
+                let latex = self.tool == Tool::Latex;
+                let hit = self.hit_test(world, |k| matches!(k, Kind::Latex { .. }) == latex && !matches!(k, Kind::Pdf { .. }));
+                let id = hit.or_else(|| {
+                    let layer = self.target_layer();
+                    let (size, kind) = if latex {
+                        ([140.0, 44.0], Kind::Latex { src: String::new(), color: 0 })
+                    } else {
+                        ([240.0, 32.0], Kind::Text { text: String::new(), size: 24.0, color: 0 })
+                    };
+                    self.doc.add_element(&layer, [world[0], world[1], size[0], size[1]], kind)
+                });
+                self.selected = id.clone();
+                self.editing = id;
+            }
+        }
     }
 }

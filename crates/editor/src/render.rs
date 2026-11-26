@@ -1,8 +1,13 @@
 use std::{borrow::Cow, ops::Range};
 
-use gpui_wgpu::wgpu;
+use gpui_wgpu::wgpu::{self, util::DeviceExt as _};
 
-use crate::gpu;
+use myelin_core::doc::LayerId;
+
+use crate::{
+    gpu,
+    textures::{self, Key, TextureCache},
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -18,6 +23,40 @@ struct Uniforms {
     grid_color: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+struct QuadInst {
+    rect: [f32; 4],
+    uv: [f32; 4],
+    tint: [f32; 4],
+}
+
+/// A world-space rect drawn with a cached texture, or flat-coloured when `tex` is `None`.
+#[derive(Clone, Copy)]
+pub struct Quad {
+    /// x, y, w, h in world units.
+    pub rect: [f32; 4],
+    /// u0, v0, u1, v1.
+    pub uv: [f32; 4],
+    /// Premultiplied, target-space; multiplies the texel.
+    pub tint: [f32; 4],
+    pub tex: Option<Key>,
+}
+
+impl Quad {
+    pub fn solid(rect: [f32; 4], color: [f32; 4]) -> Self {
+        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: color, tex: None }
+    }
+
+    #[allow(dead_code)] // used once feature modules draw textures
+    pub fn textured(rect: [f32; 4], tex: Key, alpha: f32) -> Self {
+        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: [alpha; 4], tex: Some(tex) }
+    }
+}
+
+/// Draws a layer's own pipelines between its quads and its ink; the globals bind group is group 0.
+pub type LayerHook<'a> = &'a dyn Fn(&LayerId, &mut wgpu::RenderPass<'_>, &wgpu::BindGroup);
+
 pub struct Frame<'a> {
     pub offset: [f32; 2],
     pub zoom: f32,
@@ -29,9 +68,15 @@ pub struct Frame<'a> {
     pub grid_color: [f32; 4],
     pub layers: &'a [LayerDraw<'a>],
     pub live: &'a [[u32; 2]],
+    pub quads: &'a [Quad],
+    pub textures: &'a TextureCache,
+    pub hook: LayerHook<'a>,
 }
 
 pub struct LayerDraw<'a> {
+    pub id: &'a LayerId,
+    /// Indices into `Frame::quads`.
+    pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
     pub live: bool,
@@ -50,8 +95,15 @@ pub struct Renderer {
     palette: wgpu::Buffer,
     globals: wgpu::BindGroup,
     points_layout: wgpu::BindGroupLayout,
+    globals_layout: wgpu::BindGroupLayout,
+    quad_layout: wgpu::BindGroupLayout,
+    quad_pipeline: wgpu::RenderPipeline,
+    white: wgpu::BindGroup,
+    quad_buf: wgpu::Buffer,
+    quad_scratch: Vec<QuadInst>,
     live: Live,
     ink_color: [f32; 4],
+    colors: [[f32; 4]; 9],
 }
 
 /// Colours 1..=8 (sRGB); entry 0 is the theme's ink colour.
@@ -75,6 +127,15 @@ pub fn target_color(rgba: [f32; 4], srgb: bool) -> [f32; 4] {
     [f(rgba[0]), f(rgba[1]), f(rgba[2]), rgba[3]]
 }
 
+fn quad_buffer(device: &wgpu::Device, cap: u64) -> wgpu::Buffer {
+    device.create_buffer(&wgpu::BufferDescriptor {
+        label: Some("quads"),
+        size: cap * size_of::<QuadInst>() as u64,
+        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+        mapped_at_creation: false,
+    })
+}
+
 fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) -> Live {
     let buf = gpu::points_buffer(device, cap, wgpu::BufferUsages::COPY_DST);
     let bind_group = gpu::points_bind_group(device, layout, &buf);
@@ -82,7 +143,7 @@ fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) 
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ink"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("ink.wgsl"))),
@@ -122,7 +183,7 @@ impl Renderer {
             dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
             operation: wgpu::BlendOperation::Add,
         };
-        let pipeline = |label, layouts: &[Option<&wgpu::BindGroupLayout>], vs, fs, topology| {
+        let pipeline = |label, shader: &wgpu::ShaderModule, layouts: &[Option<&wgpu::BindGroupLayout>], buffers: &[wgpu::VertexBufferLayout], vs, fs, topology| {
             let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
                 label: Some(label),
                 bind_group_layouts: layouts,
@@ -132,13 +193,13 @@ impl Renderer {
                 label: Some(label),
                 layout: Some(&layout),
                 vertex: wgpu::VertexState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some(vs),
                     compilation_options: Default::default(),
-                    buffers: &[],
+                    buffers,
                 },
                 fragment: Some(wgpu::FragmentState {
-                    module: &shader,
+                    module: shader,
                     entry_point: Some(fs),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
@@ -156,14 +217,82 @@ impl Renderer {
         };
         let ink_pipeline = pipeline(
             "ink",
+            &shader,
             &[Some(&globals_layout), Some(&points_layout)],
+            &[],
             "ink_vs",
             "ink_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
-        let grid_pipeline = pipeline("grid", &[Some(&globals_layout)], "grid_vs", "grid_fs", wgpu::PrimitiveTopology::TriangleList);
+        let grid_pipeline = pipeline("grid", &shader, &[Some(&globals_layout)], &[], "grid_vs", "grid_fs", wgpu::PrimitiveTopology::TriangleList);
+        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("quad"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("quad.wgsl"))),
+        });
+        let quad_layout = textures::quad_layout(device);
+        const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+        let quad_pipeline = pipeline(
+            "quad",
+            &quad_shader,
+            &[Some(&globals_layout), Some(&quad_layout)],
+            &[wgpu::VertexBufferLayout {
+                array_stride: size_of::<QuadInst>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &ATTRS,
+            }],
+            "quad_vs",
+            "quad_fs",
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
+        let white_tex = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("white"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[255; 4],
+        );
+        let sampler = device.create_sampler(&Default::default());
+        let white = textures::texture_bind_group(device, &quad_layout, &white_tex.create_view(&Default::default()), &sampler);
+        let quad_buf = quad_buffer(device, 256);
         let live = live_buffer(device, &points_layout, 1024);
-        Self { ink_pipeline, grid_pipeline, uniforms, palette, globals, points_layout, live, ink_color: [f32::NAN; 4] }
+        Self {
+            ink_pipeline,
+            grid_pipeline,
+            uniforms,
+            palette,
+            globals,
+            points_layout,
+            globals_layout,
+            quad_layout,
+            quad_pipeline,
+            white,
+            quad_buf,
+            quad_scratch: Vec::new(),
+            live,
+            ink_color: [f32::NAN; 4],
+            colors: [[0.0; 4]; 9],
+        }
+    }
+
+    pub fn globals_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.globals_layout
+    }
+
+    pub fn quad_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.quad_layout
+    }
+
+    /// Target-space premultiplied colours: 0 is the theme ink, 1..=8 the stroke palette.
+    pub fn colors(&self) -> &[[f32; 4]; 9] {
+        &self.colors
     }
 
     pub fn points_layout(&self) -> &wgpu::BindGroupLayout {
@@ -180,6 +309,7 @@ impl Renderer {
         for (i, c) in COLORS.iter().enumerate() {
             palette[i + 1] = target_color([c[0], c[1], c[2], 1.0], srgb);
         }
+        self.colors.copy_from_slice(&palette[..9]);
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
     }
 
@@ -210,6 +340,13 @@ impl Renderer {
             queue.write_buffer(&self.live.buf, 0, bytemuck::cast_slice(f.live));
         }
 
+        self.quad_scratch.clear();
+        self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst { rect: q.rect, uv: q.uv, tint: q.tint }));
+        if self.quad_scratch.len() as u64 * size_of::<QuadInst>() as u64 > self.quad_buf.size() {
+            self.quad_buf = quad_buffer(device, (self.quad_scratch.len() as u64).next_power_of_two());
+        }
+        queue.write_buffer(&self.quad_buf, 0, bytemuck::cast_slice(&self.quad_scratch));
+
         let verts = 2 * (n_max + 3);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ink") });
         let mut instances = live_points;
@@ -234,6 +371,27 @@ impl Renderer {
             pass.set_pipeline(&self.ink_pipeline);
             let mut live_drawn = live_points == 0;
             for layer in f.layers {
+                if !layer.quads.is_empty() {
+                    pass.set_pipeline(&self.quad_pipeline);
+                    pass.set_vertex_buffer(0, self.quad_buf.slice(..));
+                    let mut i = layer.quads.start;
+                    while i < layer.quads.end {
+                        let tex = f.quads[i].tex;
+                        let n = f.quads[i..layer.quads.end].iter().take_while(|q| q.tex == tex).count();
+                        let bg = match tex {
+                            None => Some(&self.white),
+                            Some(k) => f.textures.bind_group(k),
+                        };
+                        if let Some(bg) = bg {
+                            pass.set_bind_group(1, bg, &[]);
+                            pass.draw(0..4, i as u32..(i + n) as u32);
+                        }
+                        i += n;
+                    }
+                }
+                (f.hook)(layer.id, &mut pass, &self.globals);
+                pass.set_pipeline(&self.ink_pipeline);
+                pass.set_bind_group(0, &self.globals, &[]);
                 if !layer.ranges.is_empty() {
                     pass.set_bind_group(1, layer.bind_group, &[]);
                 }

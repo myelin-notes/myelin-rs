@@ -12,6 +12,15 @@ bytemuck.workspace = true
 futures.workspace = true
 mobl-adapter.workspace = true
 web-time.workspace = true
+gpui_elements.workspace = true
+etagere = "0.2"
+hayro = "0.9"
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-types = "0.1.16"
+ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
+resvg = { version = "0.48.1", default-features = false, features = ["text", "raster-images"] }
+usvg = { version = "0.48.1", default-features = false }
 
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 libc = "0.2"
