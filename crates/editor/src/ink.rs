@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use myelin_core::stroke::{P3, pack, rdp, unpack};
+use myelin_core::stroke::{P3, dedupe, pack, rdp, unpack};
 
 pub const LEVELS: usize = 4;
 const TOL: [f32; LEVELS - 1] = [0.5, 10.0, 20.0];
@@ -111,7 +111,9 @@ impl Ink {
 /// Ends with two zero records: the shader reads i+1 and i+2.
 pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, out: &mut Vec<[u32; 2]>) {
     out.clear();
-    out.extend(points.enumerate().map(|(i, p)| pack(*p, 0, i > 0)));
+    let mut pts: Vec<P3> = points.copied().collect();
+    dedupe(&mut pts);
+    out.extend(pts.iter().enumerate().map(|(i, p)| pack(*p, 0, i > 0)));
     if out.len() == 1 {
         out.push([out[0][0], out[0][1] | 1 << 30]);
     }
