@@ -229,6 +229,7 @@ impl CanvasView {
                 queue: ctx.queue(),
                 format: ctx.texture_format(),
                 globals_layout: renderer.globals_layout(),
+                text_system: window.text_system().clone(),
             };
             let (text, latex, pdf) = (TextLayer::new(&init), LatexLayer::new(&init), PdfLayer::new(&init));
             self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, layers: HashMap::new(), epoch: 0 });

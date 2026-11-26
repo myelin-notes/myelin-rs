@@ -1,4 +1,4 @@
-mod elements;
+pub mod elements;
 mod gpu;
 pub mod ink;
 mod render;
