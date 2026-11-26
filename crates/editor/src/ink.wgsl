@@ -94,9 +94,12 @@ fn ink_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     else { k = min(pair - 1u, n); }
 
     var pos: vec2<f32>; var tan: vec2<f32>; var r: f32;
-    if (k == 0u) { pos = p1; tan = dir(tu1, chord); r = a.r; }
-    else if (k == n) { pos = p2; tan = dir(tu2, chord); r = b.r; }
-    else {
+    if (k == 0u || k == n) {
+        let e = k == n;
+        pos = select(p1, p2, e);
+        tan = dir(cr_tangent(select(p0, p1, e), pos, select(p2, p3, e)), chord);
+        r = select(a.r, b.r, e);
+    } else {
         let t = f32(k) / f32(n);
         pos = hermite(p1, m1, p2, m2, t);
         tan = dir(hermite_d(p1, m1, p2, m2, t), chord);
