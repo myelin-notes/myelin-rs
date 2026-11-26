@@ -543,8 +543,13 @@ impl Canvas {
                 self.drag = id.zip(rect).map(|(id, base)| ElementDrag { id, resize, start: world, base, rect: base });
             }
             Phase::Moved => {
+                let zoom = self.camera.zoom;
                 if let Some(d) = &mut self.stroke_drag {
-                    d.delta = [world[0] - d.start[0], world[1] - d.start[1]];
+                    let delta = [world[0] - d.start[0], world[1] - d.start[1]];
+                    // Pencil taps jitter; without slop a select would re-add the stroke on top.
+                    if d.delta != [0.0; 2] || delta[0].hypot(delta[1]) * zoom > TAP_SLOP_PX {
+                        d.delta = delta;
+                    }
                     return;
                 }
                 let Some(d) = &mut self.drag else { return };

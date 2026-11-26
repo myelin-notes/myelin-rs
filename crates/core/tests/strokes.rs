@@ -121,3 +121,17 @@ fn remote_update_invalidates_stroke_selection() {
     c.doc.apply_update(&update).unwrap();
     assert!(c.selected_stroke().is_none());
 }
+
+#[test]
+fn jitter_within_tap_slop_does_not_move_stroke() {
+    let mut c = Canvas::new();
+    let l = c.doc.add_layer();
+    c.doc.add_stroke(&l, &line(0.0, 0.0, 1));
+    c.doc.add_stroke(&l, &line(0.0, 50.0, 1));
+    c.set_tool(Tool::Select);
+    c.pointer(1, Phase::Started, [50.0, 0.0], 0.5, false);
+    c.pointer(1, Phase::Moved, [53.0, 2.0], 0.5, false);
+    c.pointer(1, Phase::Ended, [53.0, 2.0], 0.5, false);
+    assert!(c.doc.layers()[0].removed().is_empty());
+    assert_eq!(c.selected, stroke_sel(&l, 0));
+}

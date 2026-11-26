@@ -25,7 +25,6 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 - Render data lives in `editor` and is derived from the document. For each layer, `editor` builds zoom levels (LOD) and culling chunks from newly appended strokes and uploads them to that layer's GPU buffers. It rebuilds them from the document after any change other than an append, or after a GPU loss.
 - The camera lives in `core`, because input is mapped through it and app actions (jump to a page or search hit) move it. Rendering only reads it.
 - Layers draw bottom to top and hidden ones are skipped. The stroke being drawn appears at the active layer's depth.
-
 - Select taps pick a single stroke (ink above elements in the same layer); a drag is transient and commits as remove + re-add on the same layer. `Layer` keeps per-entry stroke bounds and an append-only `removed` log; `editor` applies removals by zeroing that stroke's records (no rebuild) and only rebuilds on an epoch change.
 
 ## Elements
