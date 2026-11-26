@@ -341,6 +341,7 @@ impl WgpuContextHandle {
         target_os = "ios",
         target_os = "android",
         all(target_os = "macos", feature = "custom-gpu"),
+        all(target_os = "windows", feature = "custom-gpu"),
         all(target_family = "wasm", feature = "custom-gpu")
     ))]
     pub fn from_window(window: &gpui::Window) -> Option<Self> {
@@ -407,6 +408,7 @@ impl WgpuRenderTarget {
         target_os = "ios",
         target_os = "android",
         all(target_os = "macos", feature = "custom-gpu"),
+        all(target_os = "windows", feature = "custom-gpu"),
         all(target_family = "wasm", feature = "custom-gpu")
     ))]
     pub fn surface(&self) -> gpui::Surface {

@@ -6,7 +6,7 @@ use gpui::PaintSurface;
     target_os = "freebsd",
     target_os = "ios",
     target_os = "android",
-    all(target_os = "windows", feature = "wgpu-surfaces")
+    all(target_os = "windows", any(feature = "wgpu-surfaces", feature = "custom-gpu"))
 ))]
 use gpui_render::shaders::{
     common::SurfaceColorFormat, interface as shader_interface, surface::SurfaceUniforms,
@@ -26,7 +26,7 @@ mod platform;
 ))]
 #[path = "surfaces/texture.rs"]
 mod platform;
-#[cfg(all(target_os = "windows", feature = "wgpu-surfaces"))]
+#[cfg(all(target_os = "windows", any(feature = "wgpu-surfaces", feature = "custom-gpu")))]
 #[path = "surfaces/windows.rs"]
 mod platform;
 #[cfg(not(any(
@@ -36,7 +36,7 @@ mod platform;
     target_os = "ios",
     target_os = "android",
     all(target_family = "wasm", feature = "custom-gpu"),
-    all(target_os = "windows", feature = "wgpu-surfaces")
+    all(target_os = "windows", any(feature = "wgpu-surfaces", feature = "custom-gpu"))
 )))]
 #[path = "surfaces/unsupported.rs"]
 mod platform;
@@ -50,7 +50,7 @@ pub(super) use platform::SurfaceCache;
     target_os = "freebsd",
     target_os = "ios",
     target_os = "android",
-    all(target_os = "windows", feature = "wgpu-surfaces")
+    all(target_os = "windows", any(feature = "wgpu-surfaces", feature = "custom-gpu"))
 ))]
 struct SurfaceBinding {
     color_view: wgpu::TextureView,
@@ -66,7 +66,7 @@ struct SurfaceBinding {
     target_os = "freebsd",
     target_os = "ios",
     target_os = "android",
-    all(target_os = "windows", feature = "wgpu-surfaces")
+    all(target_os = "windows", any(feature = "wgpu-surfaces", feature = "custom-gpu"))
 ))]
 impl SurfaceBinding {
     fn new(
@@ -104,7 +104,7 @@ impl WgpuRenderer {
         target_os = "freebsd",
         target_os = "ios",
         target_os = "android",
-        all(target_os = "windows", feature = "wgpu-surfaces")
+        all(target_os = "windows", any(feature = "wgpu-surfaces", feature = "custom-gpu"))
     ))]
     fn create_surface_bind_group(
         &self,
@@ -132,7 +132,7 @@ impl WgpuRenderer {
         target_os = "freebsd",
         target_os = "ios",
         target_os = "android",
-        all(target_os = "windows", feature = "wgpu-surfaces")
+        all(target_os = "windows", any(feature = "wgpu-surfaces", feature = "custom-gpu"))
     ))]
     fn draw_surface_binding(
         &self,

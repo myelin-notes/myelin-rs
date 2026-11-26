@@ -9,7 +9,7 @@ gpui.workspace = true
 mobl-adapter.workspace = true
 
 [target.'cfg(not(any(target_os = "ios", target_os = "android")))'.dependencies]
-gpui_platform = { workspace = true, features = ["macos-wgpu"] }
+gpui_platform = { workspace = true, features = ["macos-wgpu", "windows-wgpu"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_fonts = { path = "../gpui-ce/crates/gpui_ce_fonts", package = "gpui-ce-fonts" }

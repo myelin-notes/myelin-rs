@@ -35,6 +35,8 @@ pub(crate) fn try_to_recover_from_device_lost<T>(mut f: impl FnMut() -> Result<T
 }
 
 #[derive(Clone)]
+// Only the D3D11 renderer reads every field; DirectWrite needs just the device.
+#[cfg_attr(feature = "wgpu", allow(dead_code))]
 pub(crate) struct DirectXDevices {
     pub(crate) adapter: IDXGIAdapter1,
     pub(crate) dxgi_factory: IDXGIFactory6,
