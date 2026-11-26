@@ -56,12 +56,12 @@ fn exclude_splits_trims_and_drops() {
     let mut r = vec![0..10, 20..30, 40..50];
     exclude(&mut r, 5..45);
     assert_eq!(r, vec![0..5, 45..50]);
-    let mut r = Vec::from([0..10]);
+    let mut r = vec![0..10, 12..13];
     exclude(&mut r, 3..6);
-    assert_eq!(r, vec![0..3, 6..10]);
+    assert_eq!(r, vec![0..3, 6..10, 12..13]);
     exclude(&mut r, 100..200);
     exclude(&mut r, 0..3);
-    assert_eq!(r, vec![6..10]);
+    assert_eq!(r, vec![6..10, 12..13]);
 }
 
 #[test]
