@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::element::{self, Element, ElementId, Kind};
+use crate::element::{self, Element, ElementId, ElementKind};
 use yrs::{
     Any, Array, ArrayPrelim, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Transact,
     error::Error,
@@ -228,7 +228,7 @@ impl Document {
         self.layers.iter().find_map(|l| l.elements.iter().find(|e| &*e.id == id).map(|e| (&l.id, e)))
     }
 
-    pub fn add_element(&mut self, layer: &str, rect: [f32; 4], kind: Kind) -> Option<ElementId> {
+    pub fn add_element(&mut self, layer: &str, rect: [f32; 4], kind: ElementKind) -> Option<ElementId> {
         let map = self.layer_map(layer)?;
         let id = self.new_id();
         let mut txn = self.doc.transact_mut();
@@ -280,7 +280,7 @@ impl Document {
         });
     }
 
-    pub fn set_kind(&mut self, id: &str, kind: Kind) {
+    pub fn set_kind(&mut self, id: &str, kind: ElementKind) {
         self.edit_element(id, |el, write| {
             let same = std::mem::discriminant(&el.kind) == std::mem::discriminant(&kind);
             let old = if same { element::kind_fields(&el.kind) } else { Vec::new() };

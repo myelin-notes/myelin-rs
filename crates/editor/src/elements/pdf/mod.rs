@@ -16,9 +16,9 @@ use hayro::{
         color::palette::css::WHITE,
     },
 };
-use myelin_core::{canvas::Tool, element::{BlobId, Kind}};
+use myelin_core::{canvas::Tool, element::{BlobId, ElementKind}};
 
-use super::{Init, Prepare};
+use super::{LayerInit, PrepareCtx};
 use crate::{
     render::Quad,
     textures::{Raster, bucket},
@@ -34,30 +34,30 @@ const MAX_ANCESTOR: i32 = 3;
 // Frames (prepare calls) a parsed doc survives without being visible.
 const DOC_TTL: u64 = 1000;
 
-struct Doc {
+struct CachedPdf {
     // None: the blob failed to parse, so don't retry every frame.
     pdf: Option<Arc<Pdf>>,
     seen: u64,
 }
 
 pub struct PdfLayer {
-    docs: HashMap<BlobId, Doc>,
+    docs: HashMap<BlobId, CachedPdf>,
     tick: u64,
 }
 
 impl PdfLayer {
-    pub fn new(_init: &Init) -> Self {
+    pub fn new(_init: &LayerInit) -> Self {
         Self { docs: HashMap::new(), tick: 0 }
     }
 
-    pub fn prepare(&mut self, ctx: &mut Prepare) {
+    pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
         self.tick += 1;
         let ppu = ctx.px_per_unit();
         let m = MARGIN_PX / ppu;
         let min = [-ctx.offset[0] - m, -ctx.offset[1] - m];
         let max = [ctx.viewport_px[0] / ppu - ctx.offset[0] + m, ctx.viewport_px[1] / ppu - ctx.offset[1] + m];
         for item in ctx.elements {
-            let Kind::Pdf { blob, pages } = &item.el.kind else { continue };
+            let ElementKind::Pdf { blob, pages } = &item.el.kind else { continue };
             let Some(pdf) = self.doc(blob, ctx) else { continue };
             let s = layout::scale(pages, item.rect);
             if !(s.is_finite() && s > 0.0) {
@@ -104,11 +104,11 @@ impl PdfLayer {
         self.docs.retain(|_, d| tick - d.seen < DOC_TTL);
     }
 
-    fn doc(&mut self, blob: &BlobId, ctx: &Prepare) -> Option<Arc<Pdf>> {
+    fn doc(&mut self, blob: &BlobId, ctx: &PrepareCtx) -> Option<Arc<Pdf>> {
         let tick = self.tick;
         let doc = self.docs.entry(blob.clone()).or_insert_with(|| {
             let pdf = ctx.blobs.get(blob).and_then(|b| catch_unwind(|| Pdf::new(Arc::new(b)).ok()).ok().flatten());
-            Doc { pdf: pdf.map(Arc::new), seen: tick }
+            CachedPdf { pdf: pdf.map(Arc::new), seen: tick }
         });
         doc.seen = tick;
         doc.pdf.clone()
@@ -144,7 +144,7 @@ impl PdfLayer {
                 let layer = c.active_layer().unwrap_or_else(|| c.doc.add_layer());
                 c.set_active_layer(&layer);
                 let blob = c.blobs.insert(bytes);
-                if let Some(id) = c.doc.add_element(&layer, [x, y, w, h], Kind::Pdf { blob, pages }) {
+                if let Some(id) = c.doc.add_element(&layer, [x, y, w, h], ElementKind::Pdf { blob, pages }) {
                     c.set_tool(Tool::Select);
                     c.selected = Some(id);
                 }

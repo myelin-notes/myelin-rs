@@ -9,14 +9,14 @@ use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, Pare
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
 use myelin_core::{
     canvas::Canvas,
-    element::{ElementId, Kind},
+    element::{ElementId, ElementKind},
 };
 use ratex_layout::{LayoutOptions, layout as layout_box, to_display_list, validate_layout};
 use ratex_parser::parser::parse;
 use ratex_svg::{SvgOptions, render_to_svg};
 use ratex_types::{color::Color, display_item::DisplayList, math_style::MathStyle};
 
-use super::{Init, Prepare};
+use super::{LayerInit, PrepareCtx};
 use crate::{
     render::Quad,
     textures::{Raster, bucket},
@@ -101,14 +101,14 @@ fn rescaled(rect: [f32; 4], old: Option<[f32; 2]>, new: [f32; 2]) -> [f32; 4] {
     [rect[0], rect[1], new[0] * scale, new[1] * scale]
 }
 
-struct Known {
+struct CachedFormula {
     src: String,
     formula: Option<Arc<Formula>>,
     /// Natural size of the last source that laid out, the baseline for the element's scale.
     size: Option<[f32; 2]>,
 }
 
-struct Session {
+struct EditSession {
     id: ElementId,
     state: Entity<EditableTextState>,
     was_focused: bool,
@@ -116,24 +116,24 @@ struct Session {
 }
 
 pub struct LatexLayer {
-    known: HashMap<ElementId, Known>,
+    known: HashMap<ElementId, CachedFormula>,
     resize: Vec<(ElementId, [f32; 4])>,
-    session: Option<Session>,
+    session: Option<EditSession>,
 }
 
 impl LatexLayer {
-    pub fn new(_init: &Init) -> Self {
+    pub fn new(_init: &LayerInit) -> Self {
         Self { known: HashMap::new(), resize: Vec::new(), session: None }
     }
 
-    pub fn prepare(&mut self, ctx: &mut Prepare) {
+    pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
         // shortcut: entries of deleted elements linger until this bound clears them; the cost is one skipped rescale.
         if self.known.len() > MAX_KNOWN {
             self.known.clear();
         }
         let side_cap = ctx.device.limits().max_texture_dimension_2d.min(MAX_SIDE as u32) as f32;
         for item in ctx.elements {
-            let Kind::Latex { src, color } = &item.el.kind else { continue };
+            let ElementKind::Latex { src, color } = &item.el.kind else { continue };
             let known = match self.known.get_mut(&item.el.id) {
                 Some(k) if k.src == *src => k,
                 Some(k) => {
@@ -152,7 +152,7 @@ impl LatexLayer {
                 None => {
                     let formula = layout(src);
                     let size = formula.as_ref().map(|f| f.size);
-                    self.known.entry(item.el.id.clone()).or_insert(Known { src: src.clone(), formula, size })
+                    self.known.entry(item.el.id.clone()).or_insert(CachedFormula { src: src.clone(), formula, size })
                 }
             };
             let faint = ctx.color(*color).map(|c| c * 0.1);
@@ -181,7 +181,7 @@ impl LatexLayer {
         }
         let source = |canvas: &Canvas, id: &str| match canvas.doc.find_element(id) {
             Some((_, e)) => match &e.kind {
-                Kind::Latex { src, color } => Some((src.clone(), *color)),
+                ElementKind::Latex { src, color } => Some((src.clone(), *color)),
                 _ => None,
             },
             None => None,
@@ -199,14 +199,14 @@ impl LatexLayer {
                 let _observe = cx.observe(&state, |_, _, cx| cx.notify());
                 let handle = state.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
-                self.session = Some(Session { id, state, was_focused: false, _observe });
+                self.session = Some(EditSession { id, state, was_focused: false, _observe });
             }
         }
         let session = self.session.as_mut()?;
         let (src, color) = source(canvas, &session.id)?;
         let text = session.state.read(cx).as_str();
         if text != src {
-            let kind = Kind::Latex { src: text.to_owned(), color };
+            let kind = ElementKind::Latex { src: text.to_owned(), color };
             canvas.doc.set_kind(&session.id, kind);
         }
         // Escape and clicking elsewhere blur the input; that ends the edit.

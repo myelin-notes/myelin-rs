@@ -6,7 +6,7 @@ pub type ElementId = Arc<str>;
 pub type BlobId = Arc<str>;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum Kind {
+pub enum ElementKind {
     Text { text: String, size: f32, color: u32 },
     Latex { src: String, color: u32 },
     /// `pages` holds each page's [w, h] in PDF points.
@@ -18,7 +18,7 @@ pub struct Element {
     pub id: ElementId,
     /// x, y, w, h in world units.
     pub rect: [f32; 4],
-    pub kind: Kind,
+    pub kind: ElementKind,
 }
 
 // shortcut: in memory only; persistence lands with save/load.
@@ -75,12 +75,12 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: &str, m: &MapRef) -> Option<Element>
         return None;
     }
     let kind = match string(m.get(txn, "kind"))?.as_str() {
-        "text" => Kind::Text {
+        "text" => ElementKind::Text {
             text: string(m.get(txn, "text"))?,
             size: f("size").filter(|s| *s > 0.0)?,
             color: color(txn, m),
         },
-        "latex" => Kind::Latex { src: string(m.get(txn, "src"))?, color: color(txn, m) },
+        "latex" => ElementKind::Latex { src: string(m.get(txn, "src"))?, color: color(txn, m) },
         "pdf" => {
             let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "pages") else { return None };
             if b.len() % 8 != 0 {
@@ -90,7 +90,7 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: &str, m: &MapRef) -> Option<Element>
             if pages.iter().flatten().any(|v| !v.is_finite() || *v <= 0.0) {
                 return None;
             }
-            Kind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
+            ElementKind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
         }
         _ => return None,
     };
@@ -101,19 +101,19 @@ pub(crate) fn rect_fields(r: [f32; 4]) -> [(&'static str, Any); 4] {
     [("x", r[0]), ("y", r[1]), ("w", r[2]), ("h", r[3])].map(|(k, v)| (k, Any::from(f64::from(v))))
 }
 
-pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
+pub(crate) fn kind_fields(k: &ElementKind) -> Vec<(&'static str, Any)> {
     let n = |v: f64| Any::from(v);
     match k {
-        Kind::Text { text, size, color } => vec![
+        ElementKind::Text { text, size, color } => vec![
             ("kind", Any::from("text")),
             ("text", Any::from(text.as_str())),
             ("size", n(f64::from(*size))),
             ("color", n(f64::from(*color))),
         ],
-        Kind::Latex { src, color } => {
+        ElementKind::Latex { src, color } => {
             vec![("kind", Any::from("latex")), ("src", Any::from(src.as_str())), ("color", n(f64::from(*color)))]
         }
-        Kind::Pdf { blob, pages } => vec![
+        ElementKind::Pdf { blob, pages } => vec![
             ("kind", Any::from("pdf")),
             ("blob", Any::from(&**blob)),
             ("pages", Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(pages)))),

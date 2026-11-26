@@ -1,4 +1,4 @@
-use editor::textures::{Store, bucket};
+use editor::textures::{BucketStore, bucket};
 
 #[test]
 fn bucket_rounds_log2_at_half_octaves() {
@@ -11,7 +11,7 @@ fn bucket_rounds_log2_at_half_octaves() {
 
 #[test]
 fn best_prefers_exact_then_nearest_with_sharper_on_ties() {
-    let mut s = Store::default();
+    let mut s = BucketStore::default();
     s.insert((1, 0), "b0", 1);
     s.insert((1, 4), "b4", 1);
     assert_eq!(s.best(1, 0).map(|(k, v)| (k.1, *v)), Some((0, "b0")));
@@ -23,7 +23,7 @@ fn best_prefers_exact_then_nearest_with_sharper_on_ties() {
 
 #[test]
 fn evicts_least_recently_used_but_never_this_frame() {
-    let mut s = Store::default();
+    let mut s = BucketStore::default();
     s.begin_frame();
     for k in 0..4u64 {
         s.insert((k, 0), (), 10);
@@ -45,7 +45,7 @@ fn evicts_least_recently_used_but_never_this_frame() {
 
 #[test]
 fn reinserting_a_bucket_replaces_its_bytes() {
-    let mut s = Store::default();
+    let mut s = BucketStore::default();
     s.insert((1, 0), (), 10);
     s.insert((1, 0), (), 30);
     assert_eq!((s.len(), s.bytes()), (1, 30));

@@ -39,7 +39,7 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 `editor/src/elements/{text,latex,pdf}.rs` each own one element kind and are owned by `Gpu`. `view.rs` and `render.rs` hold every call site, so a module only edits its own file (or a subdirectory).
 
 - `new(&Init)`: build pipelines or fonts.
-- `prepare(&mut Prepare)`: once per frame per visible layer, with that layer's visible, culled elements of the kind (drag override applied). Push `Quad`s in draw order; request textures from `TextureCache`.
+- `prepare(&mut PrepareCtx)`: once per frame per visible layer, with that layer's visible, culled elements of the kind (drag override applied). Push `Quad`s in draw order; request textures from `TextureCache`.
 - `TextLayer::draw`: runs inside the layer's pass after its quads and before its ink.
 - `overlay(canvas, window, cx)`: editing UI for `canvas.editing` when it is this kind, else `None`. Overlay coordinates are window coordinates, the same space as the camera.
 - `PdfLayer::import`: prompts for a file, adds an element; the Import PDF button calls it.

@@ -12,7 +12,7 @@ pub mod latex;
 pub mod pdf;
 pub mod text;
 
-pub struct Init<'a> {
+pub struct LayerInit<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub format: wgpu::TextureFormat,
@@ -22,15 +22,15 @@ pub struct Init<'a> {
 }
 
 /// An element with the drag override applied.
-pub struct Item<'a> {
+pub struct VisibleElement<'a> {
     pub el: &'a Element,
     pub rect: [f32; 4],
 }
 
-pub struct Prepare<'a> {
+pub struct PrepareCtx<'a> {
     pub layer: &'a LayerId,
     /// This module's visible, culled elements of the layer, bottom first.
-    pub elements: &'a [Item<'a>],
+    pub elements: &'a [VisibleElement<'a>],
     pub offset: [f32; 2],
     pub zoom: f32,
     pub scale: f32,
@@ -46,7 +46,7 @@ pub struct Prepare<'a> {
     pub(crate) colors: &'a [[f32; 4]; 9],
 }
 
-impl Prepare<'_> {
+impl PrepareCtx<'_> {
     /// Screen pixels per world unit.
     pub fn px_per_unit(&self) -> f32 {
         self.zoom * self.scale

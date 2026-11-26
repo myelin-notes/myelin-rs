@@ -17,10 +17,10 @@ use gpui_wgpu::wgpu;
 use myelin_core::{
     canvas::Canvas,
     doc::LayerId,
-    element::{ElementId, Kind},
+    element::{ElementId, ElementKind},
 };
 
-use super::{Init, Prepare};
+use super::{LayerInit, PrepareCtx};
 use crate::view::CanvasView;
 
 pub mod atlas;
@@ -37,7 +37,7 @@ const FAMILY: &str = ".SystemUIFont";
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct Inst {
+struct GlyphInstance {
     rect: [f32; 4],
     uv: [f32; 4],
     tint: [f32; 4],
@@ -56,7 +56,7 @@ struct Layout {
 }
 
 #[derive(Default)]
-struct LayerBuf {
+struct GlyphBuffer {
     buf: Option<wgpu::Buffer>,
     cap: u64,
     count: u32,
@@ -72,8 +72,8 @@ pub struct TextLayer {
     system: Arc<WindowTextSystem>,
     font: Font,
     layouts: Cache<Layout>,
-    layers: HashMap<LayerId, LayerBuf>,
-    scratch: Vec<Inst>,
+    layers: HashMap<LayerId, GlyphBuffer>,
+    scratch: Vec<GlyphInstance>,
     heights: Vec<(ElementId, f32)>,
     editing: Option<ElementId>,
     edit_sub: Option<Subscription>,
@@ -134,7 +134,7 @@ fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Textu
 }
 
 impl TextLayer {
-    pub fn new(init: &Init) -> Self {
+    pub fn new(init: &LayerInit) -> Self {
         let device = init.device;
         let size = ATLAS_SIZE.min(device.limits().max_texture_dimension_2d);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
@@ -204,7 +204,7 @@ impl TextLayer {
                 entry_point: Some("glyph_vs"),
                 compilation_options: Default::default(),
                 buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: size_of::<Inst>() as u64,
+                    array_stride: size_of::<GlyphInstance>() as u64,
                     step_mode: wgpu::VertexStepMode::Instance,
                     attributes: &ATTRS,
                 }],
@@ -244,13 +244,13 @@ impl TextLayer {
         }
     }
 
-    pub fn prepare(&mut self, ctx: &mut Prepare) {
+    pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
         self.palette = std::array::from_fn(|i| ctx.color(i as u32));
         let ppu = ctx.px_per_unit();
         let mut hasher = DefaultHasher::new();
         (ctx.elements_rev, self.atlas.generation, &self.editing).hash(&mut hasher);
         for it in ctx.elements {
-            if let Kind::Text { size, color, .. } = &it.el.kind {
+            if let ElementKind::Text { size, color, .. } = &it.el.kind {
                 (&it.el.id, it.rect.map(f32::to_bits), bucket(size * ppu), ctx.color(*color).map(f32::to_bits)).hash(&mut hasher);
             }
         }
@@ -265,7 +265,7 @@ impl TextLayer {
         let mut incomplete = false;
         let atlas_px = self.atlas.size() as f32;
         for it in ctx.elements {
-            let Kind::Text { text, size, color } = &it.el.kind else { continue };
+            let ElementKind::Text { text, size, color } = &it.el.kind else { continue };
             let [x, y, w, _] = it.rect;
             let system = &self.system;
             let font = &self.font;
@@ -296,7 +296,7 @@ impl TextLayer {
                 let Some((slot, used)) = found else { continue };
                 let Some(r) = slot.rect else { continue };
                 let s = bucket_px(used) / size;
-                self.scratch.push(Inst {
+                self.scratch.push(GlyphInstance {
                     rect: [x + g.pos[0] + slot.origin[0] as f32 / s, y + g.pos[1] + slot.origin[1] as f32 / s, r[2] as f32 / s, r[3] as f32 / s],
                     uv: [r[0] as f32 / atlas_px, r[1] as f32 / atlas_px, (r[0] + r[2]) as f32 / atlas_px, (r[1] + r[3]) as f32 / atlas_px],
                     tint,
@@ -314,7 +314,7 @@ impl TextLayer {
                 current.cap = n.next_power_of_two();
                 current.buf = Some(ctx.device.create_buffer(&wgpu::BufferDescriptor {
                     label: Some("glyphs"),
-                    size: current.cap * size_of::<Inst>() as u64,
+                    size: current.cap * size_of::<GlyphInstance>() as u64,
                     usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
                     mapped_at_creation: false,
                 }));
@@ -329,7 +329,7 @@ impl TextLayer {
     }
 
     pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: &LayerId, globals: &wgpu::BindGroup) {
-        let Some(LayerBuf { buf: Some(buf), count, .. }) = self.layers.get(layer) else { return };
+        let Some(GlyphBuffer { buf: Some(buf), count, .. }) = self.layers.get(layer) else { return };
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, globals, &[]);
         pass.set_bind_group(1, &self.atlas_bg, &[]);
@@ -360,10 +360,10 @@ impl TextLayer {
             window.request_animation_frame();
         }
 
-        let editing = canvas.editing.clone().filter(|id| matches!(canvas.doc.find_element(id), Some((_, e)) if matches!(e.kind, Kind::Text { .. })));
+        let editing = canvas.editing.clone().filter(|id| matches!(canvas.doc.find_element(id), Some((_, e)) if matches!(e.kind, ElementKind::Text { .. })));
         if editing != self.editing {
             if let Some(old) = std::mem::replace(&mut self.editing, editing.clone()) {
-                let empty = matches!(canvas.doc.find_element(&old), Some((_, e)) if matches!(&e.kind, Kind::Text { text, .. } if text.trim().is_empty()));
+                let empty = matches!(canvas.doc.find_element(&old), Some((_, e)) if matches!(&e.kind, ElementKind::Text { text, .. } if text.trim().is_empty()));
                 if empty {
                     canvas.doc.remove_element(&old);
                 }
@@ -373,7 +373,7 @@ impl TextLayer {
         }
         let id = editing?;
         let (_, el) = canvas.doc.find_element(&id)?;
-        let Kind::Text { text, size, color } = el.kind.clone() else { return None };
+        let ElementKind::Text { text, size, color } = el.kind.clone() else { return None };
         let rect = canvas.element_rect(el);
 
         let key = SharedString::from(format!("text-edit-{id}"));
@@ -387,7 +387,7 @@ impl TextLayer {
         let typed = state.read(cx).as_str();
         if typed != text {
             // shortcut: the box text is a plain last-writer-wins string; a yrs Text type would merge concurrent edits.
-            canvas.doc.set_kind(&id, Kind::Text { text: typed.to_owned(), size, color });
+            canvas.doc.set_kind(&id, ElementKind::Text { text: typed.to_owned(), size, color });
         }
 
         let ink = self.ink(color);

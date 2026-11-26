@@ -6,7 +6,7 @@ use myelin_core::doc::LayerId;
 
 use crate::{
     gpu,
-    textures::{self, Key, TextureCache},
+    textures::{self, TextureKey, TextureCache},
 };
 
 #[repr(C)]
@@ -40,7 +40,7 @@ pub struct Quad {
     pub uv: [f32; 4],
     /// Premultiplied, target-space; multiplies the texel.
     pub tint: [f32; 4],
-    pub tex: Option<Key>,
+    pub tex: Option<TextureKey>,
 }
 
 impl Quad {
@@ -49,7 +49,7 @@ impl Quad {
     }
 
     #[allow(dead_code)] // used once feature modules draw textures
-    pub fn textured(rect: [f32; 4], tex: Key, alpha: f32) -> Self {
+    pub fn textured(rect: [f32; 4], tex: TextureKey, alpha: f32) -> Self {
         Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: [alpha; 4], tex: Some(tex) }
     }
 }
@@ -82,7 +82,7 @@ pub struct LayerDraw<'a> {
     pub live: bool,
 }
 
-struct Live {
+struct LiveStrokeBuffer {
     buf: wgpu::Buffer,
     cap: u64,
     bind_group: wgpu::BindGroup,
@@ -101,7 +101,7 @@ pub struct Renderer {
     white: wgpu::BindGroup,
     quad_buf: wgpu::Buffer,
     quad_scratch: Vec<QuadInst>,
-    live: Live,
+    live: LiveStrokeBuffer,
     ink_color: [f32; 4],
     colors: [[f32; 4]; 9],
 }
@@ -136,10 +136,10 @@ fn quad_buffer(device: &wgpu::Device, cap: u64) -> wgpu::Buffer {
     })
 }
 
-fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) -> Live {
+fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) -> LiveStrokeBuffer {
     let buf = gpu::points_buffer(device, cap, wgpu::BufferUsages::COPY_DST);
     let bind_group = gpu::points_bind_group(device, layout, &buf);
-    Live { buf, cap, bind_group }
+    LiveStrokeBuffer { buf, cap, bind_group }
 }
 
 impl Renderer {

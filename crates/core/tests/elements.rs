@@ -1,23 +1,23 @@
 use myelin_core::{
     canvas::{Canvas, Phase, Tool},
     doc::Document,
-    element::Kind,
+    element::ElementKind,
 };
 use yrs::{Any, Doc, In, Map, MapPrelim, ReadTxn, StateVector, Transact};
 
-fn text(s: &str) -> Kind {
-    Kind::Text { text: s.into(), size: 24.0, color: 2 }
+fn text(s: &str) -> ElementKind {
+    ElementKind::Text { text: s.into(), size: 24.0, color: 2 }
 }
 
-fn latex() -> Kind {
-    Kind::Latex { src: "x^2".into(), color: 0 }
+fn latex() -> ElementKind {
+    ElementKind::Latex { src: "x^2".into(), color: 0 }
 }
 
 #[test]
 fn round_trip_all_kinds() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let pdf = Kind::Pdf { blob: "b-1".into(), pages: vec![[612.0, 792.0], [595.0, 842.0]] };
+    let pdf = ElementKind::Pdf { blob: "b-1".into(), pages: vec![[612.0, 792.0], [595.0, 842.0]] };
     let ids = [
         d.add_element(&l, [1.0, 2.0, 30.0, 4.0], text("hi")).unwrap(),
         d.add_element(&l, [5.0, 6.0, 70.0, 8.0], latex()).unwrap(),
@@ -134,7 +134,7 @@ fn hit_test_picks_topmost_visible() {
     let p = [10.0, 10.0];
     assert_eq!(c.hit_test(p, |_| true), Some(top.clone()));
     assert_eq!(c.hit_test([30.0, 30.0], |_| true), Some(b.clone()));
-    assert_eq!(c.hit_test(p, |k| matches!(k, Kind::Text { .. })), Some(b.clone()));
+    assert_eq!(c.hit_test(p, |k| matches!(k, ElementKind::Text { .. })), Some(b.clone()));
     c.doc.set_visible(&hi, false);
     assert_eq!(c.hit_test(p, |_| true), Some(b.clone()));
     c.doc.remove_element(&b);

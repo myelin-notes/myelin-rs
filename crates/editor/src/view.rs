@@ -22,11 +22,11 @@ use mobl_adapter::{
 use myelin_core::{
     canvas::{Canvas, Phase, Tool},
     doc::LayerId,
-    element::Kind,
+    element::ElementKind,
 };
 
 use crate::{
-    elements::{Init, Item, Prepare, latex::LatexLayer, pdf::PdfLayer, text::TextLayer},
+    elements::{LayerInit, VisibleElement, PrepareCtx, latex::LatexLayer, pdf::PdfLayer, text::TextLayer},
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
@@ -224,7 +224,7 @@ impl CanvasView {
                 self.executor.clone(),
                 self.wake.clone(),
             );
-            let init = Init {
+            let init = LayerInit {
                 device: ctx.device(),
                 queue: ctx.queue(),
                 format: ctx.texture_format(),
@@ -377,13 +377,13 @@ impl CanvasView {
                     continue;
                 }
                 let list = match e.kind {
-                    Kind::Text { .. } => &mut text,
-                    Kind::Latex { .. } => &mut latex,
-                    Kind::Pdf { .. } => &mut pdf,
+                    ElementKind::Text { .. } => &mut text,
+                    ElementKind::Latex { .. } => &mut latex,
+                    ElementKind::Pdf { .. } => &mut pdf,
                 };
-                list.push(Item { el: e, rect });
+                list.push(VisibleElement { el: e, rect });
             }
-            let mut ctx = Prepare {
+            let mut ctx = PrepareCtx {
                 layer: &l.id,
                 elements: &[],
                 offset: camera.offset,

@@ -8,7 +8,7 @@ use futures::channel::mpsc::UnboundedSender;
 use gpui::BackgroundExecutor;
 use gpui_wgpu::wgpu;
 
-pub type Key = (u64, i32);
+pub type TextureKey = (u64, i32);
 
 const MAX_IN_FLIGHT: usize = 2;
 #[cfg(any(target_os = "ios", target_os = "android"))]
@@ -28,45 +28,45 @@ pub struct Raster {
     pub rgba: Vec<u8>,
 }
 
-struct Slot<T> {
+struct StoreEntry<T> {
     value: T,
     bytes: u64,
     used: Cell<u64>,
 }
 
 /// GPU-free bookkeeping: bucketed entries per key with LRU eviction under a byte budget.
-pub struct Store<T> {
-    map: HashMap<u64, Vec<(i32, Slot<T>)>>,
+pub struct BucketStore<T> {
+    map: HashMap<u64, Vec<(i32, StoreEntry<T>)>>,
     frame: u64,
     bytes: u64,
 }
 
-impl<T> Default for Store<T> {
+impl<T> Default for BucketStore<T> {
     fn default() -> Self {
         Self { map: HashMap::new(), frame: 0, bytes: 0 }
     }
 }
 
-impl<T> Store<T> {
+impl<T> BucketStore<T> {
     pub fn begin_frame(&mut self) {
         self.frame += 1;
     }
 
-    pub fn insert(&mut self, (key, bucket): Key, value: T, bytes: u64) {
+    pub fn insert(&mut self, (key, bucket): TextureKey, value: T, bytes: u64) {
         let slots = self.map.entry(key).or_default();
         if let Some(i) = slots.iter().position(|s| s.0 == bucket) {
             self.bytes -= slots.swap_remove(i).1.bytes;
         }
-        slots.push((bucket, Slot { value, bytes, used: Cell::new(self.frame) }));
+        slots.push((bucket, StoreEntry { value, bytes, used: Cell::new(self.frame) }));
         self.bytes += bytes;
     }
 
-    pub fn contains(&self, (key, bucket): Key) -> bool {
+    pub fn contains(&self, (key, bucket): TextureKey) -> bool {
         self.map.get(&key).is_some_and(|s| s.iter().any(|s| s.0 == bucket))
     }
 
     /// Exact bucket, else the nearest one (ties go to the sharper). Marks it used this frame.
-    pub fn best(&self, key: u64, bucket: i32) -> Option<(Key, &T)> {
+    pub fn best(&self, key: u64, bucket: i32) -> Option<(TextureKey, &T)> {
         let (b, s) = self.map.get(&key)?.iter().min_by_key(|s| ((s.0 - bucket).abs(), -s.0))?;
         s.used.set(self.frame);
         Some(((key, *b), &s.value))
@@ -85,7 +85,7 @@ impl<T> Store<T> {
     }
 
     /// Drops least recently used entries until under `budget`; entries used this frame stay.
-    pub fn evict(&mut self, budget: u64) -> Vec<Key> {
+    pub fn evict(&mut self, budget: u64) -> Vec<TextureKey> {
         let mut evicted = Vec::new();
         while self.bytes > budget {
             let oldest = self
@@ -109,28 +109,28 @@ impl<T> Store<T> {
 
 pub struct TextureEntry {
     /// Pass this to `Quad::textured`.
-    pub key: Key,
+    pub key: TextureKey,
     pub width: u32,
     pub height: u32,
     bind_group: wgpu::BindGroup,
 }
 
 type Job = Box<dyn FnOnce() -> Option<Raster> + Send>;
-type Done = Arc<Mutex<Vec<(Key, Option<Raster>)>>>;
+type Done = Arc<Mutex<Vec<(TextureKey, Option<Raster>)>>>;
 
 pub struct TextureCache {
-    store: Store<TextureEntry>,
+    store: BucketStore<TextureEntry>,
     layout: wgpu::BindGroupLayout,
     sampler: wgpu::Sampler,
     format: wgpu::TextureFormat,
     executor: BackgroundExecutor,
     wake: UnboundedSender<()>,
     done: Done,
-    queue: Vec<(Key, Job)>,
-    in_flight: HashSet<Key>,
-    wanted: HashSet<Key>,
+    queue: Vec<(TextureKey, Job)>,
+    in_flight: HashSet<TextureKey>,
+    wanted: HashSet<TextureKey>,
     // shortcut: a failed job is never retried; clear this on document reload if jobs can fail transiently.
-    failed: HashSet<Key>,
+    failed: HashSet<TextureKey>,
 }
 
 impl TextureCache {
@@ -148,7 +148,7 @@ impl TextureCache {
         });
         let format = if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
         Self {
-            store: Store::default(),
+            store: BucketStore::default(),
             layout,
             sampler,
             format,
@@ -227,7 +227,7 @@ impl TextureCache {
         self.store.best(key, bucket).map(|(_, e)| e)
     }
 
-    pub(crate) fn bind_group(&self, (key, bucket): Key) -> Option<&wgpu::BindGroup> {
+    pub(crate) fn bind_group(&self, (key, bucket): TextureKey) -> Option<&wgpu::BindGroup> {
         self.store.map.get(&key)?.iter().find(|s| s.0 == bucket).map(|s| &s.1.value.bind_group)
     }
 

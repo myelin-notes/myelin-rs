@@ -4,7 +4,7 @@ use crate::ink::{Ink, LEVELS};
 const MIN_CAP: u64 = 4096;
 const POINT_BYTES: u64 = 8;
 
-struct Level {
+struct LodBuffer {
     buf: wgpu::Buffer,
     cap: u64,
     len: u32,
@@ -48,7 +48,7 @@ const LEVEL_USAGE: wgpu::BufferUsages = wgpu::BufferUsages::COPY_DST.union(wgpu:
 
 pub struct GpuInk {
     layout: wgpu::BindGroupLayout,
-    levels: [Level; LEVELS],
+    levels: [LodBuffer; LEVELS],
 }
 
 impl GpuInk {
@@ -56,7 +56,7 @@ impl GpuInk {
         let levels = std::array::from_fn(|_| {
             let buf = points_buffer(device, MIN_CAP, LEVEL_USAGE);
             let bind_group = points_bind_group(device, &layout, &buf);
-            Level { buf, cap: MIN_CAP, len: 0, bind_group }
+            LodBuffer { buf, cap: MIN_CAP, len: 0, bind_group }
         });
         Self { layout, levels }
     }

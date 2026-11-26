@@ -3,7 +3,7 @@ use web_time::Instant;
 use crate::{
     camera::Camera,
     doc::{Document, LayerId},
-    element::{Blobs, Element, ElementId, Kind},
+    element::{Blobs, Element, ElementId, ElementKind},
     stroke::{self, P3},
     synth,
 };
@@ -35,7 +35,7 @@ const HANDLE_PX: f32 = 12.0;
 const TAP_SLOP_PX: f32 = 8.0;
 const MIN_W: f32 = 8.0;
 
-struct Drag {
+struct ElementDrag {
     id: ElementId,
     resize: bool,
     start: [f32; 2],
@@ -45,7 +45,7 @@ struct Drag {
 }
 
 #[derive(Default)]
-struct Live {
+struct LiveStroke {
     id: Option<u64>,
     settled: Vec<P3>,
     window: Vec<P3>,
@@ -57,7 +57,7 @@ struct Live {
     tail_input: [f32; 2],
 }
 
-impl Live {
+impl LiveStroke {
     fn clear(&mut self) {
         self.settled.clear();
         self.window.clear();
@@ -109,7 +109,7 @@ impl Live {
     }
 }
 
-struct Anchor {
+struct Pinch {
     mid: [f32; 2],
     dist: f32,
 }
@@ -121,12 +121,12 @@ pub struct Canvas {
     pub tool: Tool,
     pub selected: Option<ElementId>,
     pub editing: Option<ElementId>,
-    drag: Option<Drag>,
+    drag: Option<ElementDrag>,
     tap: Option<(u64, [f32; 2])>,
     active: Option<LayerId>,
-    live: Live,
+    live: LiveStroke,
     fingers: Vec<(u64, [f32; 2])>,
-    anchor: Option<Anchor>,
+    last_pinch: Option<Pinch>,
     mouse_pan: Option<[f32; 2]>,
     synth_next: u32,
 }
@@ -144,9 +144,9 @@ impl Default for Canvas {
             drag: None,
             tap: None,
             active: None,
-            live: Live::default(),
+            live: LiveStroke::default(),
             fingers: Vec::new(),
-            anchor: None,
+            last_pinch: None,
             mouse_pan: None,
             synth_next: 0,
         }
@@ -265,16 +265,16 @@ impl Canvas {
         l.settled.iter().chain(l.simp.get(1..).unwrap_or(&[])).chain(&l.tail)
     }
 
-    fn finger_state(&self) -> Option<Anchor> {
+    fn finger_state(&self) -> Option<Pinch> {
         let a = self.fingers.first()?.1;
         let Some(b) = self.fingers.get(1).map(|f| f.1) else {
-            return Some(Anchor { mid: a, dist: 0.0 });
+            return Some(Pinch { mid: a, dist: 0.0 });
         };
-        Some(Anchor { mid: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], dist: (a[0] - b[0]).hypot(a[1] - b[1]) })
+        Some(Pinch { mid: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], dist: (a[0] - b[0]).hypot(a[1] - b[1]) })
     }
 
     fn reanchor(&mut self, now: Instant) {
-        self.anchor = self.finger_state();
+        self.last_pinch = self.finger_state();
         self.camera.begin_pan(now);
     }
 
@@ -291,7 +291,7 @@ impl Canvas {
         }
         // Palm rejection: while the pen is down, fingers only keep their bookkeeping.
         if self.live.id.is_some() {
-            self.anchor = None;
+            self.last_pinch = None;
             return;
         }
         match phase {
@@ -300,14 +300,14 @@ impl Canvas {
                 self.reanchor(now);
             }
             _ if ended && self.fingers.is_empty() => {
-                if self.anchor.take().is_some() {
+                if self.last_pinch.take().is_some() {
                     self.camera.end_pan(now);
                 }
             }
             _ if ended => self.reanchor(now),
             _ => {
-                let (Some(cur), Some(prev)) = (self.finger_state(), self.anchor.as_ref()) else {
-                    // Anchors were dropped under palm rejection: re-anchor without a jump.
+                let (Some(cur), Some(prev)) = (self.finger_state(), self.last_pinch.as_ref()) else {
+                    // Anchors were dropped under palm rejection: re-pinch without a jump.
                     self.reanchor(now);
                     return;
                 };
@@ -315,7 +315,7 @@ impl Canvas {
                 if cur.dist > 0.0 && prev.dist > 0.0 {
                     self.camera.zoom_around(cur.mid, self.camera.zoom * cur.dist / prev.dist);
                 }
-                self.anchor = Some(cur);
+                self.last_pinch = Some(cur);
             }
         }
     }
@@ -406,7 +406,7 @@ impl Canvas {
     }
 
     // shortcut: linear scan, fine to ~10k elements; add a spatial index beyond that.
-    pub fn hit_test(&self, world: [f32; 2], accept: impl Fn(&Kind) -> bool) -> Option<ElementId> {
+    pub fn hit_test(&self, world: [f32; 2], accept: impl Fn(&ElementKind) -> bool) -> Option<ElementId> {
         let inside = |r: [f32; 4]| world[0] >= r[0] && world[0] <= r[0] + r[2] && world[1] >= r[1] && world[1] <= r[1] + r[3];
         let layers = self.doc.layers().iter().rev().filter(|l| l.visible);
         for l in layers {
@@ -450,7 +450,7 @@ impl Canvas {
                 }
                 self.selected = id.clone();
                 let rect = id.as_deref().and_then(|i| self.doc.find_element(i)).map(|(_, e)| e.rect);
-                self.drag = id.zip(rect).map(|(id, base)| Drag { id, resize, start: world, base, rect: base });
+                self.drag = id.zip(rect).map(|(id, base)| ElementDrag { id, resize, start: world, base, rect: base });
             }
             Phase::Moved => {
                 let Some(d) = &mut self.drag else { return };
@@ -459,7 +459,7 @@ impl Canvas {
                 let [x, y, w, h] = d.base;
                 d.rect = if !d.resize {
                     [x + dx, y + dy, w, h]
-                } else if matches!(self.doc.find_element(&d.id), Some((_, Element { kind: Kind::Text { .. }, .. }))) {
+                } else if matches!(self.doc.find_element(&d.id), Some((_, Element { kind: ElementKind::Text { .. }, .. }))) {
                     [x, y, (w + dx).max(MIN_W), h]
                 } else {
                     let s = ((w + dx) / w.max(1e-3)).max((h + dy) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
@@ -492,13 +492,13 @@ impl Canvas {
                 }
                 let world = self.camera.screen_to_world(pos);
                 let latex = self.tool == Tool::Latex;
-                let hit = self.hit_test(world, |k| matches!(k, Kind::Latex { .. }) == latex && !matches!(k, Kind::Pdf { .. }));
+                let hit = self.hit_test(world, |k| matches!(k, ElementKind::Latex { .. }) == latex && !matches!(k, ElementKind::Pdf { .. }));
                 let id = hit.or_else(|| {
                     let layer = self.target_layer();
                     let (size, kind) = if latex {
-                        ([140.0, 44.0], Kind::Latex { src: String::new(), color: 0 })
+                        ([140.0, 44.0], ElementKind::Latex { src: String::new(), color: 0 })
                     } else {
-                        ([240.0, 32.0], Kind::Text { text: String::new(), size: 24.0, color: 0 })
+                        ([240.0, 32.0], ElementKind::Text { text: String::new(), size: 24.0, color: 0 })
                     };
                     self.doc.add_element(&layer, [world[0], world[1], size[0], size[1]], kind)
                 });
