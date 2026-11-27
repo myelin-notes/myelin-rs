@@ -52,7 +52,7 @@ pub struct Session {
     pub editing: Option<BlockId>,
     active: Option<LayerId>,
     selected_epoch: u64,
-    live: Option<(u64, stroke::Builder)>,
+    live: Option<(u64, stroke::StrokeBuilder)>,
     drag: Option<Drag>,
     tap: Option<(u64, [f32; 2])>,
     fingers: Vec<(u64, [f32; 2])>,
@@ -97,7 +97,7 @@ impl Session {
             return;
         }
         self.camera.cancel_inertia();
-        self.live = Some((id, stroke::Builder::new(pressure)));
+        self.live = Some((id, stroke::StrokeBuilder::new(pressure)));
         self.stroke_point(id, pos, pressure, false);
     }
 

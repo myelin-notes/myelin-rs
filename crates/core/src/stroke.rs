@@ -126,7 +126,7 @@ const STREAMLINE_PX: f32 = 3.0;
 const SETTLE_PX: f32 = 8.0;
 const WINDOW_MAX: usize = 64;
 
-pub struct Builder {
+pub struct StrokeBuilder {
     settled: Vec<P3>,
     window: Vec<P3>,
     simp: Vec<P3>,
@@ -137,7 +137,7 @@ pub struct Builder {
     tail_input: [f32; 2],
 }
 
-impl Builder {
+impl StrokeBuilder {
     pub fn new(pressure: f32) -> Self {
         Self {
             settled: Vec::new(),
