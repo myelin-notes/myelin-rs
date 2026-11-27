@@ -2083,10 +2083,8 @@ impl ItemContent {
     pub(crate) fn splice(&mut self, offset: usize, encoding: OffsetKind) -> Option<ItemContent> {
         match self {
             ItemContent::Any(value) => {
-                let (left, right) = value.split_at(offset);
-                let left = left.to_vec();
-                let right = right.to_vec();
-                *self = ItemContent::Any(left);
+                let right = value.split_off(offset);
+                value.shrink_to_fit();
                 Some(ItemContent::Any(right))
             }
             ItemContent::String(string) => {
@@ -2104,10 +2102,8 @@ impl ItemContent {
                 Some(right)
             }
             ItemContent::JSON(value) => {
-                let (left, right) = value.split_at(offset);
-                let left = left.to_vec();
-                let right = right.to_vec();
-                *self = ItemContent::JSON(left);
+                let right = value.split_off(offset);
+                value.shrink_to_fit();
                 Some(ItemContent::JSON(right))
             }
             _ => None,
