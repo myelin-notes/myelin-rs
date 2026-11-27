@@ -61,10 +61,23 @@ fn number(v: Option<Out>) -> Option<f64> {
     }
 }
 
-fn parse_stroke(v: Out) -> Option<Vec<[u32; 2]>> {
+fn stroke_bytes(v: &Out) -> Option<&[u8]> {
     match v {
-        Out::Any(Any::Buffer(b)) if b.len() >= 16 && b.len() % 8 == 0 => Some(bytemuck::pod_collect_to_vec(&b)),
+        Out::Any(Any::Buffer(b)) if b.len() >= 16 && b.len() % 8 == 0 => Some(b),
         _ => None,
+    }
+}
+
+fn parse_stroke(v: Out) -> Option<Vec<[u32; 2]>> {
+    stroke_bytes(&v).map(bytemuck::pod_collect_to_vec)
+}
+
+// Arc'd buffers are almost always 8-aligned, so this rarely needs the copy.
+fn stroke_bounds(v: &Out) -> [f32; 4] {
+    match stroke_bytes(v).map(bytemuck::try_cast_slice) {
+        Some(Ok(l0)) => stroke::bounds(l0),
+        Some(Err(_)) => stroke::bounds(&parse_stroke(v.clone()).unwrap()),
+        None => [f32::NAN; 4],
     }
 }
 
@@ -77,7 +90,7 @@ fn stroke_array(txn: &impl ReadTxn, layer: &MapRef) -> Option<ArrayRef> {
 
 fn read_strokes(txn: &impl ReadTxn, layer: &MapRef, from: usize) -> Vec<Vec<[u32; 2]>> {
     let Some(arr) = stroke_array(txn, layer) else { return Vec::new() };
-    (from as u32..arr.len(txn)).filter_map(|i| arr.get(txn, i)).filter_map(parse_stroke).collect()
+    arr.iter(txn).skip(from).filter_map(parse_stroke).collect()
 }
 
 fn blob_bytes(l0: &[[u32; 2]]) -> Any {
@@ -121,9 +134,7 @@ impl Document {
                 let Out::YMap(m) = v else { return None };
                 let id = id.parse::<LayerId>().ok()?;
                 max_counter = max_counter.max(Some(id.counter));
-                let stroke_bounds = stroke_array(&txn, &m).map_or(Vec::new(), |a| {
-                    (0..a.len(&txn)).map(|i| a.get(&txn, i).and_then(parse_stroke).map_or([f32::NAN; 4], |l0| stroke::bounds(&l0))).collect()
-                });
+                let stroke_bounds = stroke_array(&txn, &m).map_or(Vec::new(), |a| a.iter(&txn).map(|v| stroke_bounds(&v)).collect());
                 let mut blocks = Vec::new();
                 if let Some(Out::YMap(em)) = m.get(&txn, "blocks") {
                     for (eid, v) in em.iter(&txn) {
