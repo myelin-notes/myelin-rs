@@ -2,8 +2,6 @@ use std::{borrow::Cow, ops::Range};
 
 use gpui_wgpu::wgpu::{self, util::DeviceExt as _};
 
-use myelin_core::doc::LayerId;
-
 use crate::{
     gpu,
     textures::{self, TextureKey, TextureCache},
@@ -36,7 +34,15 @@ pub(crate) fn quad_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout { array_stride: size_of::<QuadInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS }
 }
 
-/// A world-space rect drawn with a cached texture, or flat-coloured when `tex` is `None`.
+#[derive(Clone, Copy, PartialEq)]
+pub enum QuadSrc {
+    Solid,
+    Texture(TextureKey),
+    /// Alpha mask in `Frame::glyph_atlas`, coloured by the tint.
+    Glyph,
+}
+
+/// A world-space rect: flat-coloured, a cached texture, or a glyph.
 #[derive(Clone, Copy)]
 pub struct Quad {
     /// x, y, w, h in world units.
@@ -45,21 +51,18 @@ pub struct Quad {
     pub uv: [f32; 4],
     /// Premultiplied, target-space; multiplies the texel.
     pub tint: [f32; 4],
-    pub tex: Option<TextureKey>,
+    pub src: QuadSrc,
 }
 
 impl Quad {
     pub fn solid(rect: [f32; 4], color: [f32; 4]) -> Self {
-        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: color, tex: None }
+        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: color, src: QuadSrc::Solid }
     }
 
     pub fn textured(rect: [f32; 4], tex: TextureKey, alpha: f32) -> Self {
-        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: [alpha; 4], tex: Some(tex) }
+        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: [alpha; 4], src: QuadSrc::Texture(tex) }
     }
 }
-
-/// Draws a layer's own pipelines between its quads and its ink; the globals bind group is group 0.
-pub type LayerHook<'a> = &'a dyn Fn(LayerId, &mut wgpu::RenderPass<'_>, &wgpu::BindGroup);
 
 pub struct Frame<'a> {
     pub offset: [f32; 2],
@@ -76,11 +79,10 @@ pub struct Frame<'a> {
     pub preview: &'a [[u32; 2]],
     pub quads: &'a [Quad],
     pub textures: &'a TextureCache,
-    pub hook: LayerHook<'a>,
+    pub glyph_atlas: &'a wgpu::BindGroup,
 }
 
 pub struct LayerDraw<'a> {
-    pub id: LayerId,
     /// Indices into `Frame::quads`.
     pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,
@@ -101,12 +103,11 @@ pub struct Renderer {
     palette: wgpu::Buffer,
     globals: wgpu::BindGroup,
     points_layout: wgpu::BindGroupLayout,
-    globals_layout: wgpu::BindGroupLayout,
     quad_layout: wgpu::BindGroupLayout,
     quad_pipeline: wgpu::RenderPipeline,
+    glyph_pipeline: wgpu::RenderPipeline,
     white: wgpu::BindGroup,
     quad_buf: gpu::GrowBuffer,
-    quad_shader: wgpu::ShaderModule,
     quad_scratch: Vec<QuadInst>,
     live: LiveStrokeBuffer,
     preview: LiveStrokeBuffer,
@@ -219,6 +220,17 @@ impl Renderer {
             "quad_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
+        let glyph_pipeline = gpu::pipeline(
+            device,
+            format,
+            "glyph",
+            &quad_shader,
+            &[Some(&globals_layout), Some(&quad_layout)],
+            &[quad_vertex_layout()],
+            "quad_vs",
+            "glyph_fs",
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
         let white_tex = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
@@ -246,12 +258,11 @@ impl Renderer {
             palette,
             globals,
             points_layout,
-            globals_layout,
             quad_layout,
             quad_pipeline,
+            glyph_pipeline,
             white,
             quad_buf,
-            quad_shader,
             quad_scratch: Vec::new(),
             live,
             preview,
@@ -260,16 +271,8 @@ impl Renderer {
         }
     }
 
-    pub fn globals_layout(&self) -> &wgpu::BindGroupLayout {
-        &self.globals_layout
-    }
-
     pub fn quad_layout(&self) -> &wgpu::BindGroupLayout {
         &self.quad_layout
-    }
-
-    pub fn quad_shader(&self) -> &wgpu::ShaderModule {
-        &self.quad_shader
     }
 
     /// Target-space premultiplied colours: 0 is the theme ink, 1..=8 the stroke palette.
@@ -348,24 +351,29 @@ impl Renderer {
             let mut live_drawn = live_points == 0;
             for layer in f.layers {
                 if !layer.quads.is_empty() {
-                    pass.set_pipeline(&self.quad_pipeline);
                     pass.set_vertex_buffer(0, self.quad_buf.buf.slice(..));
+                    let mut glyph = None;
                     let mut i = layer.quads.start;
                     while i < layer.quads.end {
-                        let tex = f.quads[i].tex;
-                        let n = f.quads[i..layer.quads.end].iter().take_while(|q| q.tex == tex).count();
-                        let bg = match tex {
-                            None => Some(&self.white),
-                            Some(k) => f.textures.bind_group(k),
+                        let src = f.quads[i].src;
+                        let n = f.quads[i..layer.quads.end].iter().take_while(|q| q.src == src).count();
+                        let bg = match src {
+                            QuadSrc::Solid => Some(&self.white),
+                            QuadSrc::Texture(k) => f.textures.bind_group(k),
+                            QuadSrc::Glyph => Some(f.glyph_atlas),
                         };
                         if let Some(bg) = bg {
+                            let is_glyph = src == QuadSrc::Glyph;
+                            if glyph != Some(is_glyph) {
+                                glyph = Some(is_glyph);
+                                pass.set_pipeline(if is_glyph { &self.glyph_pipeline } else { &self.quad_pipeline });
+                            }
                             pass.set_bind_group(1, bg, &[]);
                             pass.draw(0..4, i as u32..(i + n) as u32);
                         }
                         i += n;
                     }
                 }
-                (f.hook)(layer.id, &mut pass, &self.globals);
                 pass.set_pipeline(&self.ink_pipeline);
                 pass.set_bind_group(0, &self.globals, &[]);
                 if !layer.ranges.is_empty() {

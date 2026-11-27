@@ -30,19 +30,18 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 
 ## Blocks
 
-- Schema: each layer map also holds `blocks`: block id → `{ kind, x, y, w, h, ... }` in world units. `kind` is `text` (`text`, `size`, `color`), `latex` (`src`, `color`) or `pdf` (`blob` id, `pages`: packed f32 [w,h] per page in PDF points). `color` 0 is the theme ink, 1..=8 the stroke palette. Ids are `{client_id:x}-{counter}`; ids sort by counter, which is the z-order within a kind. Blocks live inside their layer, so removing a layer removes them. Malformed remote entries are skipped on load.
+- Schema: each layer map also holds `blocks`: block id → `{ kind, x, y, w, h, ... }` in world units. `kind` is `text` (`text`, `size`, `color`), `latex` (`src`, `color`) or `pdf` (`blob` id, `pages`: packed f32 [w,h] per page in PDF points). `color` 0 is the theme ink, 1..=8 the stroke palette. Ids are `{client_id:x}-{counter}`; ids sort by counter, which is the z-order within a layer. Blocks live inside their layer, so removing a layer removes them. Malformed remote entries are skipped on load.
 - `Document` caches blocks per layer and bumps `blocks_rev` on any block change; render code compares that number instead of diffing content.
 - Blobs (PDF bytes) live in `Document::blobs`, in memory only until save/load lands.
-- `Session::pointer` routes mouse and Apple Pencil input by `Tool` (Pen, Select, Text, Latex); touch stays pan/zoom. Select drags and resizes (strokes included; text resizes width only, the rest keep aspect) keep one transient `Drag` rect, read through `Session::rect` / `block_rect` / `selected_rect`, and write the document once on release. Hit-testing is top layer first, later blocks above earlier.
-- Draw order: layers bottom to top; within a layer, block quads, then text glyphs, then ink. Hidden layers are skipped; blocks are culled by AABB each frame.
+- `Session::pointer` routes mouse and Apple Pencil input by `Tool` (Pen, Select, Text, Latex); touch stays pan/zoom. Select drags and resizes (strokes included; text resizes width only, the rest keep aspect) keep one transient `Drag` rect, read through `Session::rect` / `block_rect` / `selected_rect`, and write the document once on release.
+- Draw order: layers bottom to top; within a layer, blocks in id order (each text block's glyphs drawn with it), then ink. Hit-testing is top layer first, strokes, then later blocks above earlier. Hidden layers are skipped; blocks are culled by AABB each frame.
 
 ## Editor block modules
 
 `editor/src/blocks/{text,latex,pdf}.rs` each own one block kind and are owned by `Gpu`. `view.rs` and `render.rs` hold every call site, so a module only edits its own file (or a subdirectory).
 
 - `new(&Init)`: build pipelines or fonts.
-- `prepare(&mut PrepareCtx)`: once per frame per visible layer, with that layer's visible, culled blocks of the kind (drag override applied). Push `Quad`s in draw order; request textures from `TextureCache`.
-- `TextRenderer::draw`: runs inside the layer's pass after its quads and before its ink.
+- `prepare(&mut PrepareCtx)`: called for each run of consecutive same-kind visible, culled blocks in a layer (drag override applied), so several times per layer per frame. Push `Quad`s in draw order (`QuadSrc::Glyph` quads sample the text atlas); request textures from `TextureCache`.
 - `overlay(doc, session, window, cx)`: editing UI for `session.editing` when it is this kind, else `None`. Overlay coordinates are window coordinates, the same space as the camera.
 - `PdfRenderer::import`: prompts for a file, adds a block; the Import PDF button calls it.
 - Resizing the block to its measured size is `Document::set_rect`, only when the size changed.

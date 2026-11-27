@@ -234,9 +234,7 @@ impl CanvasView {
                 device: ctx.device(),
                 queue: ctx.queue(),
                 format: ctx.texture_format(),
-                globals_layout: renderer.globals_layout(),
                 quad_layout: renderer.quad_layout(),
-                quad_shader: renderer.quad_shader(),
                 text_system: window.text_system().clone(),
             };
             let (text, latex, pdf) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init));
@@ -396,18 +394,13 @@ impl CanvasView {
         self.quad_ranges.clear();
         for l in &visible {
             let start = self.quads.len();
-            let (mut text, mut latex, mut pdf) = (Vec::new(), Vec::new(), Vec::new());
+            let mut blocks = Vec::new();
             for e in doc.blocks(l.id) {
                 let rect = self.session.block_rect(e);
                 if rect[0] > emax[0] || rect[1] > emax[1] || rect[0] + rect[2] < emin[0] || rect[1] + rect[3] < emin[1] {
                     continue;
                 }
-                let list = match e.kind {
-                    BlockKind::Text { .. } => &mut text,
-                    BlockKind::Latex { .. } => &mut latex,
-                    BlockKind::Pdf { .. } => &mut pdf,
-                };
-                list.push(VisibleBlock { el: e, rect });
+                blocks.push(VisibleBlock { el: e, rect });
             }
             let mut ctx = PrepareCtx {
                 layer: l.id,
@@ -424,12 +417,18 @@ impl CanvasView {
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
             };
-            ctx.blocks = &pdf;
-            gpu.pdf.prepare(&mut ctx);
-            ctx.blocks = &latex;
-            gpu.latex.prepare(&mut ctx);
-            ctx.blocks = &text;
-            gpu.text.prepare(&mut ctx);
+            let mut i = 0;
+            while i < blocks.len() {
+                let kind = std::mem::discriminant(&blocks[i].el.kind);
+                let n = blocks[i..].iter().take_while(|b| std::mem::discriminant(&b.el.kind) == kind).count();
+                ctx.blocks = &blocks[i..i + n];
+                match blocks[i].el.kind {
+                    BlockKind::Pdf { .. } => gpu.pdf.prepare(&mut ctx),
+                    BlockKind::Latex { .. } => gpu.latex.prepare(&mut ctx),
+                    BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
+                }
+                i += n;
+            }
             self.quad_ranges.push(start..self.quads.len());
         }
         gpu.textures.end_frame();
@@ -438,7 +437,6 @@ impl CanvasView {
             .zip(&self.ranges)
             .zip(&self.quad_ranges)
             .map(|((l, ranges), quads)| LayerDraw {
-                id: l.id,
                 quads: quads.clone(),
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
                 ranges,
@@ -446,8 +444,6 @@ impl CanvasView {
                 preview: drag.as_ref().is_some_and(|d| d.0 == l.id),
             })
             .collect();
-        let text = &gpu.text;
-        let hook = |id: LayerId, pass: &mut gpui_wgpu::wgpu::RenderPass<'_>, globals: &gpui_wgpu::wgpu::BindGroup| text.draw(pass, id, globals);
 
         let [r, g, b, _] = target_color(rgba!(colors.background), srgb);
         let frame = Frame {
@@ -462,7 +458,7 @@ impl CanvasView {
             preview: &self.preview,
             quads: &self.quads,
             textures: &gpu.textures,
-            hook: &hook,
+            glyph_atlas: gpu.text.atlas_bind_group(),
         };
         self.stats.instances = gpu.renderer.draw(device, queue, gpu.target.view(), &frame);
         self.stats.lod = lod;

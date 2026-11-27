@@ -14,14 +14,13 @@ use gpui_elements::editable_text::{
 };
 use gpui_wgpu::wgpu;
 use myelin_core::{
-    doc::{Document, ElementHandle, LayerId},
+    doc::{Document, ElementHandle},
     block::{BlockId, BlockKind},
 };
 
 use super::{RendererInit, PrepareCtx};
 use crate::{
-    gpu::{self, GrowBuffer},
-    render::{QuadInst, quad_vertex_layout},
+    render::{Quad, QuadSrc},
     session::Session,
     textures,
     view::CanvasView,
@@ -51,24 +50,21 @@ struct Layout {
     height: f32,
 }
 
-#[derive(Default)]
-struct GlyphBuffer {
-    buf: Option<GrowBuffer>,
-    count: u32,
-    sig: Option<u64>,
+struct Built {
+    sig: u64,
     incomplete: bool,
+    quads: Vec<Quad>,
 }
 
 pub struct TextRenderer {
-    pipeline: wgpu::RenderPipeline,
     atlas_bg: wgpu::BindGroup,
     texture: wgpu::Texture,
     atlas: Atlas,
     system: Arc<WindowTextSystem>,
     font: Font,
     layouts: Cache<Layout>,
-    layers: HashMap<LayerId, GlyphBuffer>,
-    scratch: Vec<QuadInst>,
+    built: HashMap<BlockId, Built>,
+    built_rev: u64,
     heights: Vec<(BlockId, f32)>,
     editing: Option<BlockId>,
     edit_sub: Option<Subscription>,
@@ -148,27 +144,15 @@ impl TextRenderer {
             ..Default::default()
         });
         let atlas_bg = textures::texture_bind_group(device, init.quad_layout, &texture.create_view(&Default::default()), &sampler);
-        let pipeline = gpu::pipeline(
-            device,
-            init.format,
-            "glyph",
-            init.quad_shader,
-            &[Some(init.globals_layout), Some(init.quad_layout)],
-            &[quad_vertex_layout()],
-            "quad_vs",
-            "glyph_fs",
-            wgpu::PrimitiveTopology::TriangleStrip,
-        );
         Self {
-            pipeline,
             atlas_bg,
             texture,
             atlas: Atlas::new(size),
             system: init.text_system.clone(),
             font: font(FAMILY),
             layouts: Cache::default(),
-            layers: HashMap::new(),
-            scratch: Vec::new(),
+            built: HashMap::new(),
+            built_rev: u64::MAX,
             heights: Vec::new(),
             editing: None,
             edit_sub: None,
@@ -178,28 +162,33 @@ impl TextRenderer {
         }
     }
 
+    pub fn atlas_bind_group(&self) -> &wgpu::BindGroup {
+        &self.atlas_bg
+    }
+
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
         self.palette = std::array::from_fn(|i| ctx.color(i as u32));
+        // Drops entries of deleted blocks; every edit bumps the rev, so nothing outlives its block.
+        if self.built_rev != ctx.blocks_rev {
+            self.built_rev = ctx.blocks_rev;
+            self.built.clear();
+        }
         let ppu = ctx.px_per_unit();
-        let mut hasher = DefaultHasher::new();
-        (ctx.blocks_rev, self.atlas.generation, &self.editing).hash(&mut hasher);
-        for it in ctx.blocks {
-            if let BlockKind::Text { size, color, .. } = &it.el.kind {
-                (&it.el.id, it.rect.map(f32::to_bits), bucket(size * ppu), ctx.color(*color).map(f32::to_bits)).hash(&mut hasher);
-            }
-        }
-        let sig = hasher.finish();
-        let current = self.layers.entry(ctx.layer).or_default();
-        if current.sig == Some(sig) && !current.incomplete {
-            return;
-        }
-
-        self.scratch.clear();
         let mut budget = RASTER_BUDGET;
-        let mut incomplete = false;
         let atlas_px = self.atlas.size() as f32;
         for it in ctx.blocks {
             let BlockKind::Text { text, size, color } = &it.el.kind else { continue };
+            let editing = self.editing.as_ref() == Some(&it.el.id);
+            let k = bucket(size * ppu);
+            let tint = ctx.color(*color);
+            let mut hasher = DefaultHasher::new();
+            (&it.el.id, it.rect.map(f32::to_bits), k, tint.map(f32::to_bits), self.atlas.generation, editing).hash(&mut hasher);
+            let sig = hasher.finish();
+            if let Some(b) = self.built.get(&it.el.id).filter(|b| b.sig == sig && !b.incomplete) {
+                ctx.quads.extend_from_slice(&b.quads);
+                continue;
+            }
+
             let [x, y, w, _] = it.rect;
             let system = &self.system;
             let font = &self.font;
@@ -207,12 +196,9 @@ impl TextRenderer {
             if (layout.height - it.rect[3]).abs() > 0.01 {
                 self.heights.push((it.el.id, layout.height));
             }
-            if self.editing.as_ref() == Some(&it.el.id) {
-                continue;
-            }
-            let k = bucket(size * ppu);
-            let tint = ctx.color(*color);
-            for g in &layout.glyphs {
+            let mut quads = Vec::new();
+            let mut incomplete = false;
+            for g in layout.glyphs.iter().filter(|_| !editing) {
                 let key = GlyphKey { font: g.font, glyph: g.id, bucket: k };
                 let found = match self.atlas.get(&key) {
                     Some(slot) => Some((slot, k)),
@@ -230,39 +216,18 @@ impl TextRenderer {
                 let Some((slot, used)) = found else { continue };
                 let Some(r) = slot.rect else { continue };
                 let s = bucket_px(used) / size;
-                self.scratch.push(QuadInst {
+                quads.push(Quad {
                     rect: [x + g.pos[0] + slot.origin[0] as f32 / s, y + g.pos[1] + slot.origin[1] as f32 / s, r[2] as f32 / s, r[3] as f32 / s],
                     uv: [r[0] as f32 / atlas_px, r[1] as f32 / atlas_px, (r[0] + r[2]) as f32 / atlas_px, (r[1] + r[3]) as f32 / atlas_px],
                     tint,
+                    src: QuadSrc::Glyph,
                 });
             }
+            ctx.quads.extend_from_slice(&quads);
+            self.pending |= incomplete;
+            self.built.insert(it.el.id, Built { sig, incomplete, quads });
         }
-
-        let current = self.layers.get_mut(&ctx.layer).unwrap();
-        let n = self.scratch.len() as u64;
-        if n == 0 {
-            current.buf = None;
-        } else {
-            let bytes = bytemuck::cast_slice(&self.scratch);
-            let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
-            let buf = current.buf.get_or_insert_with(|| GrowBuffer::new(ctx.device, "glyphs", usage, n.next_power_of_two() * size_of::<QuadInst>() as u64));
-            buf.reserve(ctx.device, ctx.queue, bytes.len() as u64, 0);
-            ctx.queue.write_buffer(&buf.buf, 0, bytes);
-        }
-        current.count = n as u32;
-        current.sig = Some(sig);
-        current.incomplete = incomplete;
-        self.pending |= incomplete;
         self.layouts.evict(MAX_LAYOUTS);
-    }
-
-    pub fn draw(&self, pass: &mut wgpu::RenderPass<'_>, layer: LayerId, globals: &wgpu::BindGroup) {
-        let Some(GlyphBuffer { buf: Some(buf), count, .. }) = self.layers.get(&layer) else { return };
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, globals, &[]);
-        pass.set_bind_group(1, &self.atlas_bg, &[]);
-        pass.set_vertex_buffer(0, buf.buf.slice(..));
-        pass.draw(0..4, 0..*count);
     }
 
     fn ink(&self, idx: u32) -> Hsla {

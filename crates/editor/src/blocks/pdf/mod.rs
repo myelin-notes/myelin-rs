@@ -32,7 +32,7 @@ mod parse;
 
 const MARGIN_PX: f32 = 256.0;
 const MAX_ANCESTOR: i32 = 3;
-// Frames (prepare calls) a parsed doc survives without being visible.
+// Prepare calls (several per layer per frame) a parsed doc survives without being visible.
 const DOC_TTL: u64 = 1000;
 
 struct CachedPdf {
