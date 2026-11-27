@@ -107,3 +107,22 @@ fn mapped_records_keep_color_and_continuity() {
     }
     assert_eq!(out[l0.len()..], [[0; 2]; 2]);
 }
+
+#[test]
+fn parallel_extend_matches_sequential_add() {
+    let strokes: Vec<_> = (0..300).map(|i| stroke(i as f32 * 7.0)).collect();
+    let entries: Vec<_> = strokes.iter().enumerate().map(|(i, s)| (i % 50 != 7).then_some(s.as_slice())).collect();
+    let (mut a, mut b) = (Ink::default(), Ink::default());
+    for e in &entries {
+        match e {
+            Some(l0) => a.add(l0),
+            None => a.skip(),
+        }
+    }
+    b.extend(&entries);
+    for k in 0..LEVELS {
+        assert_eq!(a.staged(k), b.staged(k));
+        assert_eq!(a.chunks.iter().map(|c| c.ranges[k].clone()).collect::<Vec<_>>(), b.chunks.iter().map(|c| c.ranges[k].clone()).collect::<Vec<_>>());
+        assert!((0..300).all(|i| a.stroke_range(i, k) == b.stroke_range(i, k)));
+    }
+}

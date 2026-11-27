@@ -23,5 +23,8 @@ ratex-svg = { version = "0.1.16", features = ["embed-fonts"] }
 resvg = { version = "0.48.1", default-features = false, features = ["text", "raster-images"] }
 usvg = { version = "0.48.1", default-features = false }
 
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+rayon = "1"
+
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 libc = "0.2"

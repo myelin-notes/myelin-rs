@@ -1391,6 +1391,7 @@ dependencies = [
  "ratex-parser",
  "ratex-svg",
  "ratex-types",
+ "rayon",
  "resvg",
  "ui",
  "usvg",

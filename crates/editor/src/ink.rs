@@ -62,28 +62,101 @@ pub struct Ink {
     clears: Vec<(usize, Range<u32>)>,
     base: [u32; LEVELS],
     staged: [Vec<[u32; 2]>; LEVELS],
-    lod: [Vec<P3>; LEVELS],
+    scratch: Scratch,
+    lods: Lods,
+}
+
+#[derive(Default)]
+struct Scratch {
+    pts: [Vec<P3>; LEVELS],
     stack: Vec<(usize, usize)>,
 }
 
-impl Ink {
-    pub fn add(&mut self, l0: &[[u32; 2]]) {
-        let Some(first) = l0.first() else { return };
-        let color = unpack(*first).1;
-        self.lod[0].clear();
-        self.lod[0].extend(l0.iter().map(|w| unpack(*w).0));
+/// A stroke's coarser levels, packed, and its bounds including radius.
+#[derive(Default)]
+struct Lods {
+    levels: [Vec<[u32; 2]>; LEVELS - 1],
+    min: [f32; 2],
+    max: [f32; 2],
+}
+
+impl Lods {
+    fn build(&mut self, l0: &[[u32; 2]], s: &mut Scratch) {
+        let color = unpack(l0[0]).1;
+        s.pts[0].clear();
+        s.pts[0].extend(l0.iter().map(|w| unpack(*w).0));
         for k in 1..LEVELS {
-            let mut out = std::mem::take(&mut self.lod[k]);
-            rdp(&self.lod[k - 1], TOL[k - 1], &mut out, &mut self.stack);
-            self.lod[k] = out;
+            let mut out = std::mem::take(&mut s.pts[k]);
+            rdp(&s.pts[k - 1], TOL[k - 1], &mut out, &mut s.stack);
+            s.pts[k] = out;
         }
-        let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for p in &self.lod[0] {
+        (self.min, self.max) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in &s.pts[0] {
             for a in 0..2 {
-                min[a] = min[a].min(p[a] - p[2]);
-                max[a] = max[a].max(p[a] + p[2]);
+                self.min[a] = self.min[a].min(p[a] - p[2]);
+                self.max[a] = self.max[a].max(p[a] + p[2]);
             }
         }
+        for k in 1..LEVELS {
+            self.levels[k - 1].clear();
+            self.levels[k - 1].extend(s.pts[k].iter().enumerate().map(|(i, p)| pack(*p, color, i > 0)));
+        }
+    }
+}
+
+// Bounds the per-batch Lods held at once while building in parallel.
+const BATCH: usize = 4096;
+const PAR_MIN: usize = 64;
+
+impl Ink {
+    pub fn add(&mut self, l0: &[[u32; 2]]) {
+        if l0.is_empty() {
+            return;
+        }
+        let mut lods = std::mem::take(&mut self.lods);
+        lods.build(l0, &mut self.scratch);
+        self.push(l0, &lods);
+        self.lods = lods;
+    }
+
+    /// `None` entries are malformed doc entries, kept aligned like `skip`.
+    pub fn extend(&mut self, entries: &[Option<&[[u32; 2]]>]) {
+        // Rayon's dispatch costs more than it saves on small batches, e.g. per-frame appends while drawing.
+        // ponytail: wasm builds sequentially; rayon there needs wasm-bindgen-rayon and its worker setup.
+        if cfg!(target_family = "wasm") || entries.len() < PAR_MIN {
+            for e in entries {
+                match e {
+                    Some(l0) => self.add(l0),
+                    None => self.skip(),
+                }
+            }
+            return;
+        }
+        #[cfg(not(target_family = "wasm"))]
+        for batch in entries.chunks(BATCH) {
+            use rayon::prelude::*;
+            let lods: Vec<Option<Lods>> = batch
+                .par_iter()
+                .map_init(Scratch::default, |s, e| {
+                    e.filter(|l0| !l0.is_empty()).map(|l0| {
+                        let mut l = Lods::default();
+                        l.build(l0, s);
+                        l
+                    })
+                })
+                .collect();
+            for (e, l) in batch.iter().zip(&lods) {
+                match (e, l) {
+                    (Some(l0), Some(l)) => self.push(l0, l),
+                    (Some(_), None) => {}
+                    (None, _) => self.skip(),
+                }
+            }
+        }
+    }
+
+    fn push(&mut self, l0: &[[u32; 2]], lods: &Lods) {
+        let (min, max) = (lods.min, lods.max);
         let at: [u32; LEVELS] = std::array::from_fn(|k| self.total(k));
         self.index.push(self.starts.len() as u32);
         self.starts.push(at);
@@ -106,7 +179,7 @@ impl Ink {
         }
         self.staged[0].extend_from_slice(l0);
         for k in 1..LEVELS {
-            self.staged[k].extend(self.lod[k].iter().enumerate().map(|(i, p)| pack(*p, color, i > 0)));
+            self.staged[k].extend_from_slice(&lods.levels[k - 1]);
         }
         for k in 0..LEVELS {
             chunk.ranges[k].end = self.base[k] + self.staged[k].len() as u32;

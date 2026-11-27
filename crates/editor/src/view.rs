@@ -346,13 +346,10 @@ impl CanvasView {
             }
             cache.removed = l.removed().len();
             if l.strokes() > cache.seen {
-                let mut valid = doc.strokes(l.id, cache.seen as usize).into_iter();
-                for b in &l.stroke_bounds()[cache.seen as usize..] {
-                    match if b[0].is_nan() { None } else { valid.next() } {
-                        Some(s) => cache.ink.add(&s),
-                        None => cache.ink.skip(),
-                    }
-                }
+                let strokes = doc.strokes(l.id, cache.seen as usize);
+                let mut valid = strokes.iter().map(Vec::as_slice);
+                let entries: Vec<_> = l.stroke_bounds()[cache.seen as usize..].iter().map(|b| if b[0].is_nan() { None } else { valid.next() }).collect();
+                cache.ink.extend(&entries);
                 cache.seen = l.strokes();
             }
             cache.gpu.sync(device, queue, &mut cache.ink);
