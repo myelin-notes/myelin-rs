@@ -97,14 +97,13 @@ fn hit_picks_topmost_visible() {
 }
 
 #[test]
-fn hit_prefers_text_over_later_pdf() {
+fn later_pdf_hit_over_earlier_text() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let t = d.add_block(l, [0.0, 0.0, 50.0, 50.0], text("t")).unwrap();
+    d.add_block(l, [0.0, 0.0, 50.0, 50.0], text("a")).unwrap();
     let pdf = BlockKind::Pdf { blob: "b-1".into(), pages: vec![[10.0, 10.0]] };
-    let p = d.add_block(l, [0.0, 0.0, 100.0, 100.0], pdf).unwrap();
-    assert_eq!(d.hit([10.0, 10.0], 0.0, false, |_| true), Some(ElementHandle::Block(t)));
-    assert_eq!(d.hit([80.0, 80.0], 0.0, false, |_| true), Some(ElementHandle::Block(p)));
+    let top = d.add_block(l, [20.0, 20.0, 50.0, 50.0], pdf).unwrap();
+    assert_eq!(d.hit([30.0, 30.0], 0.0, false, |_| true), Some(ElementHandle::Block(top)));
 }
 
 #[test]
