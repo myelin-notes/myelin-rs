@@ -25,10 +25,15 @@ struct Uniforms {
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct QuadInst {
-    rect: [f32; 4],
-    uv: [f32; 4],
-    tint: [f32; 4],
+pub(crate) struct QuadInst {
+    pub rect: [f32; 4],
+    pub uv: [f32; 4],
+    pub tint: [f32; 4],
+}
+
+pub(crate) fn quad_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+    wgpu::VertexBufferLayout { array_stride: size_of::<QuadInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS }
 }
 
 /// A world-space rect drawn with a cached texture, or flat-coloured when `tex` is `None`.
@@ -85,8 +90,7 @@ pub struct LayerDraw<'a> {
 }
 
 struct LiveStrokeBuffer {
-    buf: wgpu::Buffer,
-    cap: u64,
+    buf: gpu::GrowBuffer,
     bind_group: wgpu::BindGroup,
 }
 
@@ -101,7 +105,8 @@ pub struct Renderer {
     quad_layout: wgpu::BindGroupLayout,
     quad_pipeline: wgpu::RenderPipeline,
     white: wgpu::BindGroup,
-    quad_buf: wgpu::Buffer,
+    quad_buf: gpu::GrowBuffer,
+    quad_shader: wgpu::ShaderModule,
     quad_scratch: Vec<QuadInst>,
     live: LiveStrokeBuffer,
     preview: LiveStrokeBuffer,
@@ -130,29 +135,21 @@ pub fn target_color(rgba: [f32; 4], srgb: bool) -> [f32; 4] {
     [f(rgba[0]), f(rgba[1]), f(rgba[2]), rgba[3]]
 }
 
-fn quad_buffer(device: &wgpu::Device, cap: u64) -> wgpu::Buffer {
-    device.create_buffer(&wgpu::BufferDescriptor {
-        label: Some("quads"),
-        size: cap * size_of::<QuadInst>() as u64,
-        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-        mapped_at_creation: false,
-    })
-}
-
 fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) -> LiveStrokeBuffer {
     let buf = gpu::points_buffer(device, cap, wgpu::BufferUsages::COPY_DST);
-    let bind_group = gpu::points_bind_group(device, layout, &buf);
-    LiveStrokeBuffer { buf, cap, bind_group }
+    let bind_group = gpu::points_bind_group(device, layout, &buf.buf);
+    LiveStrokeBuffer { buf, bind_group }
 }
 
 /// Uploads `records` and returns how many instances to draw (the two trailing zero records are not).
 fn fill(slot: &mut LiveStrokeBuffer, device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, records: &[[u32; 2]]) -> u32 {
     let n = records.len().saturating_sub(2) as u32;
     if n > 0 {
-        if records.len() as u64 > slot.cap {
-            *slot = live_buffer(device, layout, (records.len() as u64).next_power_of_two());
+        let bytes = bytemuck::cast_slice(records);
+        if slot.buf.reserve(device, queue, bytes.len() as u64, 0) {
+            slot.bind_group = gpu::points_bind_group(device, layout, &slot.buf.buf);
         }
-        queue.write_buffer(&slot.buf, 0, bytemuck::cast_slice(records));
+        queue.write_buffer(&slot.buf.buf, 0, bytes);
     }
     n
 }
@@ -161,7 +158,7 @@ impl Renderer {
     pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ink"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("ink.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(include_str!("globals.wgsl"), include_str!("ink.wgsl")))),
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ink-uniforms"),
@@ -193,44 +190,9 @@ impl Renderer {
             ],
         });
         let points_layout = gpu::points_layout(device);
-        let premultiplied = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let pipeline = |label, shader: &wgpu::ShaderModule, layouts: &[Option<&wgpu::BindGroupLayout>], buffers: &[wgpu::VertexBufferLayout], vs, fs, topology| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: layouts,
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: shader,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers,
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: shader,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState { topology, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let ink_pipeline = pipeline(
+        let ink_pipeline = gpu::pipeline(
+            device,
+            format,
             "ink",
             &shader,
             &[Some(&globals_layout), Some(&points_layout)],
@@ -239,22 +201,20 @@ impl Renderer {
             "ink_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
-        let grid_pipeline = pipeline("grid", &shader, &[Some(&globals_layout)], &[], "grid_vs", "grid_fs", wgpu::PrimitiveTopology::TriangleList);
+        let grid_pipeline =
+            gpu::pipeline(device, format, "grid", &shader, &[Some(&globals_layout)], &[], "grid_vs", "grid_fs", wgpu::PrimitiveTopology::TriangleList);
         let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("quad"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("quad.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(include_str!("globals.wgsl"), include_str!("quad.wgsl")))),
         });
         let quad_layout = textures::quad_layout(device);
-        const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-        let quad_pipeline = pipeline(
+        let quad_pipeline = gpu::pipeline(
+            device,
+            format,
             "quad",
             &quad_shader,
             &[Some(&globals_layout), Some(&quad_layout)],
-            &[wgpu::VertexBufferLayout {
-                array_stride: size_of::<QuadInst>() as u64,
-                step_mode: wgpu::VertexStepMode::Instance,
-                attributes: &ATTRS,
-            }],
+            &[quad_vertex_layout()],
             "quad_vs",
             "quad_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
@@ -276,7 +236,7 @@ impl Renderer {
         );
         let sampler = device.create_sampler(&Default::default());
         let white = textures::texture_bind_group(device, &quad_layout, &white_tex.create_view(&Default::default()), &sampler);
-        let quad_buf = quad_buffer(device, 256);
+        let quad_buf = gpu::GrowBuffer::new(device, "quads", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, 256 * size_of::<QuadInst>() as u64);
         let live = live_buffer(device, &points_layout, 1024);
         let preview = live_buffer(device, &points_layout, 1024);
         Self {
@@ -291,6 +251,7 @@ impl Renderer {
             quad_pipeline,
             white,
             quad_buf,
+            quad_shader,
             quad_scratch: Vec::new(),
             live,
             preview,
@@ -305,6 +266,10 @@ impl Renderer {
 
     pub fn quad_layout(&self) -> &wgpu::BindGroupLayout {
         &self.quad_layout
+    }
+
+    pub fn quad_shader(&self) -> &wgpu::ShaderModule {
+        &self.quad_shader
     }
 
     /// Target-space premultiplied colours: 0 is the theme ink, 1..=8 the stroke palette.
@@ -354,10 +319,9 @@ impl Renderer {
 
         self.quad_scratch.clear();
         self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst { rect: q.rect, uv: q.uv, tint: q.tint }));
-        if self.quad_scratch.len() as u64 * size_of::<QuadInst>() as u64 > self.quad_buf.size() {
-            self.quad_buf = quad_buffer(device, (self.quad_scratch.len() as u64).next_power_of_two());
-        }
-        queue.write_buffer(&self.quad_buf, 0, bytemuck::cast_slice(&self.quad_scratch));
+        let bytes = bytemuck::cast_slice(&self.quad_scratch);
+        self.quad_buf.reserve(device, queue, bytes.len() as u64, 0);
+        queue.write_buffer(&self.quad_buf.buf, 0, bytes);
 
         let verts = 2 * (n_max + 3);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("background") });
@@ -385,7 +349,7 @@ impl Renderer {
             for layer in f.layers {
                 if !layer.quads.is_empty() {
                     pass.set_pipeline(&self.quad_pipeline);
-                    pass.set_vertex_buffer(0, self.quad_buf.slice(..));
+                    pass.set_vertex_buffer(0, self.quad_buf.buf.slice(..));
                     let mut i = layer.quads.start;
                     while i < layer.quads.end {
                         let tex = f.quads[i].tex;

@@ -14,8 +14,11 @@ pub struct RendererInit<'a> {
     pub device: &'a wgpu::Device,
     pub queue: &'a wgpu::Queue,
     pub format: wgpu::TextureFormat,
-    /// Group 0 of any pipeline that draws in world space (see `quad.wgsl` for its layout).
+    /// Group 0 of any pipeline that draws in world space (see `globals.wgsl`).
     pub globals_layout: &'a wgpu::BindGroupLayout,
+    /// Group 1 of `quad_shader`: a texture and a sampler.
+    pub quad_layout: &'a wgpu::BindGroupLayout,
+    pub quad_shader: &'a wgpu::ShaderModule,
     pub text_system: std::sync::Arc<gpui::WindowTextSystem>,
 }
 

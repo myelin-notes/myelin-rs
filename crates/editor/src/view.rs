@@ -235,6 +235,8 @@ impl CanvasView {
                 queue: ctx.queue(),
                 format: ctx.texture_format(),
                 globals_layout: renderer.globals_layout(),
+                quad_layout: renderer.quad_layout(),
+                quad_shader: renderer.quad_shader(),
                 text_system: window.text_system().clone(),
             };
             let (text, latex, pdf) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init));

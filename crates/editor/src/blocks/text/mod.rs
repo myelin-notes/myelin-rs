@@ -1,5 +1,4 @@
 use std::{
-    borrow::Cow,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -20,7 +19,13 @@ use myelin_core::{
 };
 
 use super::{RendererInit, PrepareCtx};
-use crate::{session::Session, view::CanvasView};
+use crate::{
+    gpu::{self, GrowBuffer},
+    render::{QuadInst, quad_vertex_layout},
+    session::Session,
+    textures,
+    view::CanvasView,
+};
 
 pub mod atlas;
 pub mod cache;
@@ -33,14 +38,6 @@ const LINE_HEIGHT: f32 = 1.25;
 const RASTER_BUDGET: u32 = 256;
 const MAX_LAYOUTS: usize = 8192;
 const FAMILY: &str = ".SystemUIFont";
-
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct GlyphInstance {
-    rect: [f32; 4],
-    uv: [f32; 4],
-    tint: [f32; 4],
-}
 
 struct Glyph {
     font: usize,
@@ -56,8 +53,7 @@ struct Layout {
 
 #[derive(Default)]
 struct GlyphBuffer {
-    buf: Option<wgpu::Buffer>,
-    cap: u64,
+    buf: Option<GrowBuffer>,
     count: u32,
     sig: Option<u64>,
     incomplete: bool,
@@ -72,7 +68,7 @@ pub struct TextRenderer {
     font: Font,
     layouts: Cache<Layout>,
     layers: HashMap<LayerId, GlyphBuffer>,
-    scratch: Vec<GlyphInstance>,
+    scratch: Vec<QuadInst>,
     heights: Vec<(BlockId, f32)>,
     editing: Option<BlockId>,
     edit_sub: Option<Subscription>,
@@ -151,79 +147,18 @@ impl TextRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("glyph-atlas-layout"),
-            entries: &[
-                wgpu::BindGroupLayoutEntry {
-                    binding: 0,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Texture {
-                        sample_type: wgpu::TextureSampleType::Float { filterable: true },
-                        view_dimension: wgpu::TextureViewDimension::D2,
-                        multisampled: false,
-                    },
-                    count: None,
-                },
-                wgpu::BindGroupLayoutEntry {
-                    binding: 1,
-                    visibility: wgpu::ShaderStages::FRAGMENT,
-                    ty: wgpu::BindingType::Sampler(wgpu::SamplerBindingType::Filtering),
-                    count: None,
-                },
-            ],
-        });
-        let atlas_bg = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("glyph-atlas"),
-            layout: &layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(&texture.create_view(&Default::default())) },
-                wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(&sampler) },
-            ],
-        });
-        let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("glyph"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("text.wgsl"))),
-        });
-        let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("glyph"),
-            bind_group_layouts: &[Some(init.globals_layout), Some(&layout)],
-            immediate_size: 0,
-        });
-        const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-        let premultiplied = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("glyph"),
-            layout: Some(&pipeline_layout),
-            vertex: wgpu::VertexState {
-                module: &shader,
-                entry_point: Some("glyph_vs"),
-                compilation_options: Default::default(),
-                buffers: &[wgpu::VertexBufferLayout {
-                    array_stride: size_of::<GlyphInstance>() as u64,
-                    step_mode: wgpu::VertexStepMode::Instance,
-                    attributes: &ATTRS,
-                }],
-            },
-            fragment: Some(wgpu::FragmentState {
-                module: &shader,
-                entry_point: Some("glyph_fs"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: init.format,
-                    blend: Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            primitive: wgpu::PrimitiveState { topology: wgpu::PrimitiveTopology::TriangleStrip, ..Default::default() },
-            depth_stencil: None,
-            multisample: Default::default(),
-            multiview_mask: None,
-            cache: None,
-        });
+        let atlas_bg = textures::texture_bind_group(device, init.quad_layout, &texture.create_view(&Default::default()), &sampler);
+        let pipeline = gpu::pipeline(
+            device,
+            init.format,
+            "glyph",
+            init.quad_shader,
+            &[Some(init.globals_layout), Some(init.quad_layout)],
+            &[quad_vertex_layout()],
+            "quad_vs",
+            "glyph_fs",
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
         Self {
             pipeline,
             atlas_bg,
@@ -295,7 +230,7 @@ impl TextRenderer {
                 let Some((slot, used)) = found else { continue };
                 let Some(r) = slot.rect else { continue };
                 let s = bucket_px(used) / size;
-                self.scratch.push(GlyphInstance {
+                self.scratch.push(QuadInst {
                     rect: [x + g.pos[0] + slot.origin[0] as f32 / s, y + g.pos[1] + slot.origin[1] as f32 / s, r[2] as f32 / s, r[3] as f32 / s],
                     uv: [r[0] as f32 / atlas_px, r[1] as f32 / atlas_px, (r[0] + r[2]) as f32 / atlas_px, (r[1] + r[3]) as f32 / atlas_px],
                     tint,
@@ -307,18 +242,12 @@ impl TextRenderer {
         let n = self.scratch.len() as u64;
         if n == 0 {
             current.buf = None;
-            current.cap = 0;
         } else {
-            if n > current.cap {
-                current.cap = n.next_power_of_two();
-                current.buf = Some(ctx.device.create_buffer(&wgpu::BufferDescriptor {
-                    label: Some("glyphs"),
-                    size: current.cap * size_of::<GlyphInstance>() as u64,
-                    usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
-                    mapped_at_creation: false,
-                }));
-            }
-            ctx.queue.write_buffer(current.buf.as_ref().unwrap(), 0, bytemuck::cast_slice(&self.scratch));
+            let bytes = bytemuck::cast_slice(&self.scratch);
+            let usage = wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST;
+            let buf = current.buf.get_or_insert_with(|| GrowBuffer::new(ctx.device, "glyphs", usage, n.next_power_of_two() * size_of::<QuadInst>() as u64));
+            buf.reserve(ctx.device, ctx.queue, bytes.len() as u64, 0);
+            ctx.queue.write_buffer(&buf.buf, 0, bytes);
         }
         current.count = n as u32;
         current.sig = Some(sig);
@@ -332,7 +261,7 @@ impl TextRenderer {
         pass.set_pipeline(&self.pipeline);
         pass.set_bind_group(0, globals, &[]);
         pass.set_bind_group(1, &self.atlas_bg, &[]);
-        pass.set_vertex_buffer(0, buf.slice(..));
+        pass.set_vertex_buffer(0, buf.buf.slice(..));
         pass.draw(0..4, 0..*count);
     }
 
