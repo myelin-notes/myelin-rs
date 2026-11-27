@@ -122,7 +122,7 @@ impl Ink {
     /// `None` entries are malformed doc entries, kept aligned like `skip`.
     pub fn extend(&mut self, entries: &[Option<&[[u32; 2]]>]) {
         // Rayon's dispatch costs more than it saves on small batches, e.g. per-frame appends while drawing.
-        // ponytail: wasm builds sequentially; rayon there needs wasm-bindgen-rayon and its worker setup.
+        // ponytail: wasm builds sequentially; render runs on the browser main thread, where rayon's blocking wait traps. Parallelize by building on workers and applying results on a later frame.
         if cfg!(target_family = "wasm") || entries.len() < PAR_MIN {
             for e in entries {
                 match e {
