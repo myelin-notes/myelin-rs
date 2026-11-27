@@ -422,6 +422,7 @@ impl CanvasView {
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
             };
+            // Order must match `BlockKind::depth`.
             ctx.blocks = &pdf;
             gpu.pdf.prepare(&mut ctx);
             ctx.blocks = &latex;

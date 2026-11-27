@@ -36,6 +36,17 @@ pub enum BlockKind {
     Pdf { blob: BlobId, pages: Vec<[f32; 2]> },
 }
 
+impl BlockKind {
+    /// Draw (and hit) order within a layer: higher draws on top.
+    pub fn depth(&self) -> u8 {
+        match self {
+            Self::Pdf { .. } => 0,
+            Self::Latex { .. } => 1,
+            Self::Text { .. } => 2,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub id: BlockId,

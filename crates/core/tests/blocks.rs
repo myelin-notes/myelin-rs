@@ -97,6 +97,17 @@ fn hit_picks_topmost_visible() {
 }
 
 #[test]
+fn hit_prefers_text_over_later_pdf() {
+    let mut d = Document::new();
+    let l = d.add_layer();
+    let t = d.add_block(l, [0.0, 0.0, 50.0, 50.0], text("t")).unwrap();
+    let pdf = BlockKind::Pdf { blob: "b-1".into(), pages: vec![[10.0, 10.0]] };
+    let p = d.add_block(l, [0.0, 0.0, 100.0, 100.0], pdf).unwrap();
+    assert_eq!(d.hit([10.0, 10.0], 0.0, false, |_| true), Some(ElementHandle::Block(t)));
+    assert_eq!(d.hit([80.0, 80.0], 0.0, false, |_| true), Some(ElementHandle::Block(p)));
+}
+
+#[test]
 fn block_key_round_trips_and_rejects_malformed() {
     let id = BlockId { counter: 7, client: 0xabc };
     assert_eq!(id.to_string(), "abc-7");
