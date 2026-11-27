@@ -102,11 +102,14 @@ fn rescaled(rect: [f32; 4], old: Option<[f32; 2]>, new: [f32; 2]) -> [f32; 4] {
     [rect[0], rect[1], new[0] * scale, new[1] * scale]
 }
 
+/// The rect for an edit from `old` to `new` source; `None` if the new source doesn't lay out.
+fn edited_rect(rect: [f32; 4], old: &str, new: &str) -> Option<[f32; 4]> {
+    Some(rescaled(rect, layout(old).map(|f| f.size), layout(new)?.size))
+}
+
 struct CachedFormula {
     src: String,
     formula: Option<Arc<Formula>>,
-    /// Natural size of the last source that laid out, the baseline for the block's scale.
-    size: Option<[f32; 2]>,
 }
 
 struct EditSession {
@@ -118,17 +121,16 @@ struct EditSession {
 
 pub struct LatexRenderer {
     known: HashMap<BlockId, CachedFormula>,
-    resize: Vec<(BlockId, [f32; 4])>,
     session: Option<EditSession>,
 }
 
 impl LatexRenderer {
     pub fn new(_init: &RendererInit) -> Self {
-        Self { known: HashMap::new(), resize: Vec::new(), session: None }
+        Self { known: HashMap::new(), session: None }
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
-        // shortcut: entries of deleted blocks linger until this bound clears them; the cost is one skipped rescale.
+        // shortcut: entries of deleted blocks linger until this bound clears them.
         if self.known.len() > MAX_KNOWN {
             self.known.clear();
         }
@@ -138,23 +140,11 @@ impl LatexRenderer {
             let known = match self.known.get_mut(&item.el.id) {
                 Some(k) if k.src == *src => k,
                 Some(k) => {
-                    let formula = layout(src);
-                    if let Some(f) = &formula {
-                        let rect = rescaled(item.el.rect, k.size, f.size);
-                        if rect != item.el.rect {
-                            self.resize.push((item.el.id, rect));
-                        }
-                        k.size = Some(f.size);
-                    }
                     k.src = src.clone();
-                    k.formula = formula;
+                    k.formula = layout(src);
                     k
                 }
-                None => {
-                    let formula = layout(src);
-                    let size = formula.as_ref().map(|f| f.size);
-                    self.known.entry(item.el.id).or_insert(CachedFormula { src: src.clone(), formula, size })
-                }
+                None => self.known.entry(item.el.id).or_insert(CachedFormula { src: src.clone(), formula: layout(src) }),
             };
             let faint = ctx.color(*color).map(|c| c * 0.1);
             let Some(f) = &known.formula else {
@@ -174,12 +164,6 @@ impl LatexRenderer {
     }
 
     pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
-        if !self.resize.is_empty() {
-            for (id, rect) in self.resize.drain(..) {
-                doc.set_rect(&ElementHandle::Block(id), rect);
-            }
-            cx.notify();
-        }
         let source = |doc: &Document, id: BlockId| match doc.find_block(id) {
             Some((_, e)) => match &e.kind {
                 BlockKind::Latex { src, color } => Some((src.clone(), *color)),
@@ -187,13 +171,9 @@ impl LatexRenderer {
             },
             None => None,
         };
-        let want = session.editing.filter(|id| source(doc, *id).is_some());
+        let want = session.editing().filter(|id| source(doc, *id).is_some());
         if self.session.as_ref().map(|s| &s.id) != want.as_ref() {
-            if let Some(prev) = self.session.take()
-                && source(doc, prev.id).is_some_and(|(src, _)| src.trim().is_empty())
-            {
-                doc.remove_block(prev.id);
-            }
+            self.session = None;
             if let Some(id) = want {
                 let (src, _) = source(doc, id)?;
                 let state = cx.new(|cx| EditableTextState::new(StringStorage::from(src.as_str()), cx));
@@ -207,15 +187,19 @@ impl LatexRenderer {
         let (src, color) = source(doc, edit.id)?;
         let text = edit.state.read(cx).as_str();
         if text != src {
-            let kind = BlockKind::Latex { src: text.to_owned(), color };
-            doc.set_kind(edit.id, kind);
+            if let Some((_, e)) = doc.find_block(edit.id)
+                && let Some(rect) = edited_rect(e.rect, &src, text)
+            {
+                doc.set_rect(&ElementHandle::Block(edit.id), rect);
+            }
+            doc.set_kind(edit.id, BlockKind::Latex { src: text.to_owned(), color });
         }
         // Escape and clicking elsewhere blur the input; that ends the edit.
         let focused = edit.state.read(cx).focus_handle(cx).is_focused(window);
         if focused {
             edit.was_focused = true;
         } else if edit.was_focused {
-            session.editing = None;
+            session.set_editing(doc, None);
             return None;
         }
 

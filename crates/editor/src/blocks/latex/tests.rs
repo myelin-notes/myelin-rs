@@ -45,3 +45,11 @@ fn texture_key_depends_on_source_only() {
     assert_eq!(layout("x^2").unwrap().key, layout("x^2").unwrap().key);
     assert_ne!(layout("x^2").unwrap().key, layout("x^3").unwrap().key);
 }
+
+#[test]
+fn edit_rescales_from_old_source_and_skips_unparsable() {
+    let (a, b) = (layout("x").unwrap().size, layout("x+y+z").unwrap().size);
+    let rect = [3.0, 4.0, a[0] * 2.0, a[1] * 2.0];
+    assert_eq!(edited_rect(rect, "x", "x+y+z"), Some([3.0, 4.0, b[0] * 2.0, b[1] * 2.0]));
+    assert_eq!(edited_rect(rect, "x", r"\frac{"), None);
+}

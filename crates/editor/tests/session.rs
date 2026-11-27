@@ -297,6 +297,36 @@ fn text_tool_taps_create_and_reuse_but_drags_do_not() {
     }
     let l = d.layers()[0].id;
     assert_eq!(d.blocks(l).len(), 1);
-    assert_eq!(s.editing.map(ElementHandle::Block), s.selected);
-    assert!(s.editing.is_some());
+    assert_eq!(s.editing().map(ElementHandle::Block), s.selected);
+    assert!(s.editing().is_some());
+}
+
+#[test]
+fn ending_or_switching_edit_removes_only_empty_blocks() {
+    for (tool, empty, full) in [
+        (Tool::Text, text("  "), text("hi")),
+        (Tool::Latex, BlockKind::Latex { src: " ".into(), color: 0 }, latex()),
+    ] {
+        let (mut d, mut s) = setup(tool);
+        let l = d.add_layer();
+        let a = d.add_block(l, [0.0, 0.0, 50.0, 20.0], empty).unwrap();
+        let b = d.add_block(l, [0.0, 100.0, 50.0, 20.0], full).unwrap();
+        s.set_editing(&mut d, Some(a));
+        s.set_editing(&mut d, Some(a));
+        assert_eq!(d.blocks(l).len(), 2);
+        s.set_editing(&mut d, Some(b));
+        assert_eq!(d.blocks(l).iter().map(|e| e.id).collect::<Vec<_>>(), [b]);
+        s.set_editing(&mut d, None);
+        assert_eq!(d.blocks(l).len(), 1);
+    }
+}
+
+#[test]
+fn tapping_away_from_an_empty_new_block_removes_it() {
+    let (mut d, mut s) = setup(Tool::Text);
+    tap(&mut s, &mut d, [100.0, 100.0]);
+    tap(&mut s, &mut d, [500.0, 500.0]);
+    let l = d.layers()[0].id;
+    assert_eq!(d.blocks(l).len(), 1);
+    assert_eq!(s.editing().map(ElementHandle::Block), s.selected);
 }

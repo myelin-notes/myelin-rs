@@ -359,14 +359,9 @@ impl TextRenderer {
             window.request_animation_frame();
         }
 
-        let editing = session.editing.filter(|id| matches!(doc.find_block(*id), Some((_, e)) if matches!(e.kind, BlockKind::Text { .. })));
+        let editing = session.editing().filter(|id| matches!(doc.find_block(*id), Some((_, e)) if matches!(e.kind, BlockKind::Text { .. })));
         if editing != self.editing {
-            if let Some(old) = std::mem::replace(&mut self.editing, editing) {
-                let empty = matches!(doc.find_block(old), Some((_, e)) if matches!(&e.kind, BlockKind::Text { text, .. } if text.trim().is_empty()));
-                if empty {
-                    doc.remove_block(old);
-                }
-            }
+            self.editing = editing;
             self.edit_sub = None;
             cx.notify();
         }

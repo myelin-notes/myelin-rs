@@ -49,7 +49,7 @@ pub struct Session {
     pub camera: Camera,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
-    pub editing: Option<BlockId>,
+    editing: Option<BlockId>,
     active: Option<LayerId>,
     selected_epoch: u64,
     live: Option<(u64, stroke::StrokeBuilder)>,
@@ -243,12 +243,31 @@ impl Session {
         self.tap = None;
     }
 
+    pub fn editing(&self) -> Option<BlockId> {
+        self.editing
+    }
+
+    /// Ending or switching an edit removes the previous block if it was left empty.
+    pub fn set_editing(&mut self, doc: &mut Document, id: Option<BlockId>) {
+        let prev = std::mem::replace(&mut self.editing, id);
+        if let Some(old) = prev.filter(|p| Some(*p) != id)
+            && let Some((_, e)) = doc.find_block(old)
+            && match &e.kind {
+                BlockKind::Text { text, .. } => text.trim().is_empty(),
+                BlockKind::Latex { src, .. } => src.trim().is_empty(),
+                BlockKind::Pdf { .. } => false,
+            }
+        {
+            doc.remove_block(old);
+        }
+    }
+
     pub fn delete_selected(&mut self, doc: &mut Document) {
         if let Some((e, _)) = self.selected_rect(doc) {
             doc.remove(&e);
         }
         self.selected = None;
-        self.editing = None;
+        self.set_editing(doc, None);
         self.drag = None;
     }
 
@@ -320,7 +339,7 @@ impl Session {
                     _ => None,
                 };
                 if self.editing != block {
-                    self.editing = None;
+                    self.set_editing(doc, None);
                 }
                 self.selected_epoch = doc.epoch();
                 self.drag = sel.as_ref().and_then(|e| {
@@ -395,7 +414,7 @@ impl Session {
                     }
                 };
                 self.selected = id.map(ElementHandle::Block);
-                self.editing = id;
+                self.set_editing(doc, id);
             }
         }
     }

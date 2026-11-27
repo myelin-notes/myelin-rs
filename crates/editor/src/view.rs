@@ -271,7 +271,7 @@ impl CanvasView {
         match e.button {
             MouseButton::Left => {
                 self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Started, xy(e.position), 0.5, false);
-                if self.session.editing.is_none() {
+                if self.session.editing().is_none() {
                     window.focus(&self.focus, cx);
                 }
             }
@@ -299,8 +299,8 @@ impl CanvasView {
 
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         match e.keystroke.key.as_str() {
-            "escape" => self.session.editing = None,
-            "delete" | "backspace" if self.session.editing.is_none() => self.session.delete_selected(&mut self.doc),
+            "escape" => self.session.set_editing(&mut self.doc, None),
+            "delete" | "backspace" if self.session.editing().is_none() => self.session.delete_selected(&mut self.doc),
             _ => return,
         }
         cx.notify();
