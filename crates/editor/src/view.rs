@@ -20,8 +20,7 @@ use mobl_adapter::{
 };
 
 use myelin_core::{
-    canvas::{Canvas, Phase, Tool},
-    doc::LayerId,
+    doc::{Document, LayerId},
     element::ElementKind,
 };
 
@@ -30,6 +29,7 @@ use crate::{
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
+    session::{Phase, Session, Tool},
     textures::TextureCache,
 };
 
@@ -109,7 +109,8 @@ pub struct CanvasView {
     pen_buf: Vec<(PenSample, Instant)>,
     touch_buf: Vec<(TouchEvent, Instant)>,
     gpu: Option<Gpu>,
-    pub(crate) canvas: Canvas,
+    pub(crate) doc: Document,
+    pub(crate) session: Session,
     live: Vec<[u32; 2]>,
     preview: Vec<[u32; 2]>,
     quads: Vec<Quad>,
@@ -194,7 +195,8 @@ impl CanvasView {
             pen_buf: Vec::new(),
             touch_buf: Vec::new(),
             gpu: None,
-            canvas: Canvas::new(),
+            doc: Document::new(),
+            session: Session::default(),
             live: Vec::new(),
             preview: Vec::new(),
             quads: Vec::new(),
@@ -243,7 +245,7 @@ impl CanvasView {
         if s.eraser {
             return;
         }
-        self.canvas.pointer(s.id.0, phase(s.phase), xy(s.position), s.pressure, s.predicted);
+        self.session.pointer(&mut self.doc, s.id.0, phase(s.phase), xy(s.position), s.pressure, s.predicted);
         if let (false, Some(now)) = (s.predicted, uptime()) {
             self.stats.input_age_ms = Some(now.saturating_sub(s.timestamp).as_secs_f32() * 1000.0);
         }
@@ -259,7 +261,7 @@ impl CanvasView {
         let mut buf = std::mem::take(&mut self.touch_buf);
         self.touch.drain(&mut buf);
         for (e, at) in buf.drain(..) {
-            self.canvas.touch(e.id.0, phase(e.phase), xy(e.position), at);
+            self.session.touch(e.id.0, phase(e.phase), xy(e.position), at);
         }
         self.touch_buf = buf;
     }
@@ -267,12 +269,12 @@ impl CanvasView {
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e.button {
             MouseButton::Left => {
-                self.canvas.pointer(MOUSE_ID, Phase::Started, xy(e.position), 0.5, false);
-                if self.canvas.editing.is_none() {
+                self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Started, xy(e.position), 0.5, false);
+                if self.session.editing.is_none() {
                     window.focus(&self.focus, cx);
                 }
             }
-            MouseButton::Middle => self.canvas.pan_begin(xy(e.position), Instant::now()),
+            MouseButton::Middle => self.session.pan_begin(xy(e.position), Instant::now()),
             _ => {}
         }
         cx.notify();
@@ -280,15 +282,15 @@ impl CanvasView {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let pos = xy(e.position);
-        self.canvas.pointer(MOUSE_ID, Phase::Moved, pos, 0.5, false);
-        self.canvas.pan_to(pos, Instant::now());
+        self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Moved, pos, 0.5, false);
+        self.session.pan_to(pos, Instant::now());
         cx.notify();
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
         match e.button {
-            MouseButton::Left => self.canvas.pointer(MOUSE_ID, Phase::Ended, xy(e.position), 0.5, false),
-            MouseButton::Middle => self.canvas.pan_end(),
+            MouseButton::Left => self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Ended, xy(e.position), 0.5, false),
+            MouseButton::Middle => self.session.pan_end(),
             _ => {}
         }
         cx.notify();
@@ -296,8 +298,8 @@ impl CanvasView {
 
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         match e.keystroke.key.as_str() {
-            "escape" => self.canvas.stop_editing(),
-            "delete" | "backspace" if self.canvas.editing.is_none() => self.canvas.delete_selected(),
+            "escape" => self.session.editing = None,
+            "delete" | "backspace" if self.session.editing.is_none() => self.session.delete_selected(&mut self.doc),
             _ => return,
         }
         cx.notify();
@@ -308,12 +310,12 @@ impl CanvasView {
             ScrollDelta::Pixels(p) => xy(p),
             ScrollDelta::Lines(l) => [l.x * 20.0, l.y * 20.0],
         };
-        self.canvas.scroll(d, xy(e.position), e.modifiers.control);
+        self.session.scroll(d, xy(e.position), e.modifiers.control);
         cx.notify();
     }
 
     fn pinch(&mut self, e: &PinchEvent, cx: &mut Context<Self>) {
-        self.canvas.pinch(xy(e.position), e.delta);
+        self.session.pinch(xy(e.position), e.delta);
         cx.notify();
     }
 
@@ -324,7 +326,7 @@ impl CanvasView {
         let (device, queue) = (gpu.ctx.device(), gpu.ctx.queue());
         gpu.target.resize(&gpu.ctx, target_size(window));
         gpu.textures.begin_frame(device, queue);
-        let doc = &self.canvas.doc;
+        let doc = &self.doc;
         if doc.epoch() != gpu.epoch {
             gpu.layers.clear();
             gpu.epoch = doc.epoch();
@@ -362,17 +364,17 @@ impl CanvasView {
         }
         gpu.renderer.set_ink_color(queue, rgba!(colors.text), srgb);
 
-        ink::live_records(self.canvas.live_points(), &mut self.live);
+        ink::live_records(self.session.live_points(), &mut self.live);
 
-        let camera = &self.canvas.camera;
+        let camera = &self.session.camera;
         let (mut min, mut max) = camera.visible([vp.width.as_f32(), vp.height.as_f32()]);
         let margin = MARGIN_PX / camera.zoom;
         (min, max) = ([min[0] - margin, min[1] - margin], [max[0] + margin, max[1] + margin]);
         let lod = ink::lod_level(camera.zoom);
-        let active = self.canvas.active_layer();
-        let visible: Vec<_> = self.canvas.doc.layers().iter().filter(|l| l.visible).collect();
+        let active = self.session.active_layer(doc);
+        let visible: Vec<_> = doc.layers().iter().filter(|l| l.visible).collect();
         self.ranges.resize_with(visible.len(), Vec::new);
-        let drag = self.canvas.stroke_drag().filter(|d| d.2 != [0.0; 2]);
+        let drag = self.session.stroke_drag(doc).filter(|d| d.2 != [0.0; 2]);
         self.preview.clear();
         for (l, ranges) in visible.iter().zip(&mut self.ranges) {
             let ink = &gpu.layers[&l.id].ink;
@@ -395,8 +397,8 @@ impl CanvasView {
         for l in &visible {
             let start = self.quads.len();
             let (mut text, mut latex, mut pdf) = (Vec::new(), Vec::new(), Vec::new());
-            for e in self.canvas.doc.elements(l.id) {
-                let rect = self.canvas.element_rect(e);
+            for e in doc.elements(l.id) {
+                let rect = self.session.element_rect(e);
                 if rect[0] > emax[0] || rect[1] > emax[1] || rect[0] + rect[2] < emin[0] || rect[1] + rect[3] < emin[1] {
                     continue;
                 }
@@ -417,7 +419,7 @@ impl CanvasView {
                 device,
                 queue,
                 textures: &mut gpu.textures,
-                blobs: &self.canvas.blobs,
+                blobs: &doc.blobs,
                 elements_rev: doc.elements_rev(),
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
@@ -485,7 +487,7 @@ impl CanvasView {
             bytes as f32 / strokes.max(1) as f32,
             s.instances,
             s.lod,
-            self.canvas.camera.zoom,
+            self.session.camera.zoom,
             s.input_age_ms.map_or("–".to_string(), |a| format!("{a:.1} ms")),
         )
     }
@@ -493,12 +495,12 @@ impl CanvasView {
 
 impl CanvasView {
     fn selection_outline(&self, colors: &Colors) -> Option<Div> {
-        let (r, resizable) = match (self.canvas.selected_element(), self.canvas.selected_stroke_bounds()) {
+        let (r, resizable) = match (self.session.selected_element(&self.doc), self.session.selected_stroke_bounds(&self.doc)) {
             (Some((_, r)), _) => (r, true),
             (None, Some(b)) => ([b[0], b[1], b[2] - b[0], b[3] - b[1]], false),
             _ => return None,
         };
-        let (o, z) = (self.canvas.camera.offset, self.canvas.camera.zoom);
+        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
         let (x, y, w, h) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z);
         let handle = div()
             .absolute()
@@ -512,13 +514,13 @@ impl CanvasView {
     }
 
     fn layers_panel(&self, colors: &Colors, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = self.canvas.active_layer();
-        let layers = self.canvas.doc.layers();
+        let active = self.session.active_layer(&self.doc);
+        let layers = self.doc.layers();
         let rows = layers.iter().enumerate().rev().map(|(i, l)| {
             let (id, visible) = (l.id, l.visible);
-            let act = |f: fn(&mut Canvas, LayerId, usize)| {
+            let act = |f: fn(&mut Document, &mut Session, LayerId, usize)| {
                 cx.listener(move |this, _, _, cx| {
-                    f(&mut this.canvas, id, i);
+                    f(&mut this.doc, &mut this.session, id, i);
                     cx.notify();
                 })
             };
@@ -532,20 +534,20 @@ impl CanvasView {
                 .border_1()
                 .border_color(colors.border)
                 .when(active == Some(l.id), |d| d.bg(colors.selected).text_color(colors.selected_text))
-                .on_click(act(|c, id, _| c.set_active_layer(id)))
+                .on_click(act(|d, s, id, _| s.set_active_layer(d, id)))
                 .child(format!("Layer {}", i + 1))
                 .child(
                     div()
                         .flex()
                         .flex_wrap()
                         .gap_1()
-                        .child(button(("hide", i), if visible { "Hide" } else { "Show" }, colors).on_click(act(|c, id, _| {
-                            let v = c.doc.layers().iter().find(|l| l.id == id).is_some_and(|l| l.visible);
-                            c.doc.set_visible(id, !v)
+                        .child(button(("hide", i), if visible { "Hide" } else { "Show" }, colors).on_click(act(|d, _, id, _| {
+                            let v = d.layers().iter().find(|l| l.id == id).is_some_and(|l| l.visible);
+                            d.set_visible(id, !v)
                         })))
-                        .child(button(("up", i), "Up", colors).on_click(act(|c, id, i| c.doc.move_layer(id, i + 1))))
-                        .child(button(("down", i), "Down", colors).on_click(act(|c, id, i| c.doc.move_layer(id, i.saturating_sub(1)))))
-                        .child(button(("del", i), "Delete", colors).on_click(act(|c, id, _| c.doc.remove_layer(id)))),
+                        .child(button(("up", i), "Up", colors).on_click(act(|d, _, id, i| d.move_layer(id, i + 1))))
+                        .child(button(("down", i), "Down", colors).on_click(act(|d, _, id, i| d.move_layer(id, i.saturating_sub(1)))))
+                        .child(button(("del", i), "Delete", colors).on_click(act(|d, _, id, _| d.remove_layer(id)))),
                 )
         });
         div()
@@ -561,8 +563,8 @@ impl CanvasView {
             .text_color(colors.text)
             .text_xs()
             .child(button("add-layer", "+ Layer", colors).on_click(cx.listener(|this, _, _, cx| {
-                let id = this.canvas.doc.add_layer();
-                this.canvas.set_active_layer(id);
+                let id = this.doc.add_layer();
+                this.session.set_active_layer(&this.doc, id);
                 cx.notify();
             })))
             .children(rows)
@@ -583,11 +585,11 @@ impl Render for CanvasView {
         if self.gpu.is_some()
             && let Some(n) = self.pending_synth.take()
         {
-            self.canvas.synth(n);
+            self.session.synth(&mut self.doc, n);
         }
         self.drain_input();
-        self.canvas.tick(now);
-        if self.canvas.animating() {
+        self.session.tick(now);
+        if self.session.animating() {
             window.request_animation_frame();
         }
         self.render_gpu(window, &colors);
@@ -608,9 +610,9 @@ impl Render for CanvasView {
             .child(self.stats_text())
             .children([(Tool::Pen, "Pen"), (Tool::Select, "Select"), (Tool::Text, "Text"), (Tool::Latex, "LaTeX")].map(|(tool, label)| {
                 button(("tool", tool as usize), label, &colors)
-                    .when(self.canvas.tool == tool, |d| d.bg(colors.selected).text_color(colors.selected_text))
+                    .when(self.session.tool == tool, |d| d.bg(colors.selected).text_color(colors.selected_text))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.canvas.set_tool(tool);
+                        this.session.set_tool(tool);
                         cx.notify();
                     }))
             }))
@@ -620,11 +622,12 @@ impl Render for CanvasView {
                 }
             })))
             .child(button("synth", "+10k strokes", &colors).on_click(cx.listener(|this, _, _, cx| {
-                this.canvas.synth(SYNTH_BATCH);
+                this.session.synth(&mut this.doc, SYNTH_BATCH);
                 cx.notify();
             })))
             .child(button("clear", "Clear", &colors).on_click(cx.listener(|this, _, _, cx| {
-                this.canvas.clear();
+                this.session.reset();
+                this.doc = Document::new();
                 cx.notify();
             })));
         let area = div().flex_1().relative().child(
@@ -644,8 +647,8 @@ impl Render for CanvasView {
         let overlay = match self.gpu.as_mut() {
             // Both run every frame: each applies its pending resizes and ends its own stale session.
             Some(g) => {
-                let text = g.text.overlay(&mut self.canvas, window, cx);
-                let latex = g.latex.overlay(&mut self.canvas, window, cx);
+                let text = g.text.overlay(&mut self.doc, &mut self.session, window, cx);
+                let latex = g.latex.overlay(&mut self.doc, &mut self.session, window, cx);
                 text.or(latex)
             }
             None => None,

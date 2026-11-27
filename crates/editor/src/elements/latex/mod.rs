@@ -8,7 +8,7 @@ use std::{
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Window, colors::Colors, div, px};
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
 use myelin_core::{
-    canvas::Canvas,
+    doc::Document,
     element::{ElementId, ElementKind},
 };
 use ratex_layout::{LayoutOptions, layout as layout_box, to_display_list, validate_layout};
@@ -19,6 +19,7 @@ use ratex_types::{color::Color, display_item::DisplayList, math_style::MathStyle
 use super::{RendererInit, PrepareCtx};
 use crate::{
     render::Quad,
+    session::Session,
     textures::{Raster, bucket},
     view::CanvasView,
 };
@@ -172,29 +173,29 @@ impl LatexRenderer {
         }
     }
 
-    pub fn overlay(&mut self, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
+    pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
         if !self.resize.is_empty() {
             for (id, rect) in self.resize.drain(..) {
-                canvas.doc.set_rect(id, rect);
+                doc.set_rect(id, rect);
             }
             cx.notify();
         }
-        let source = |canvas: &Canvas, id: ElementId| match canvas.doc.find_element(id) {
+        let source = |doc: &Document, id: ElementId| match doc.find_element(id) {
             Some((_, e)) => match &e.kind {
                 ElementKind::Latex { src, color } => Some((src.clone(), *color)),
                 _ => None,
             },
             None => None,
         };
-        let want = canvas.editing.filter(|id| source(canvas, *id).is_some());
+        let want = session.editing.filter(|id| source(doc, *id).is_some());
         if self.session.as_ref().map(|s| &s.id) != want.as_ref() {
             if let Some(prev) = self.session.take()
-                && source(canvas, prev.id).is_some_and(|(src, _)| src.trim().is_empty())
+                && source(doc, prev.id).is_some_and(|(src, _)| src.trim().is_empty())
             {
-                canvas.doc.remove_element(prev.id);
+                doc.remove_element(prev.id);
             }
             if let Some(id) = want {
-                let (src, _) = source(canvas, id)?;
+                let (src, _) = source(doc, id)?;
                 let state = cx.new(|cx| EditableTextState::new(StringStorage::from(src.as_str()), cx));
                 let _observe = cx.observe(&state, |_, _, cx| cx.notify());
                 let handle = state.read(cx).focus_handle(cx);
@@ -202,25 +203,25 @@ impl LatexRenderer {
                 self.session = Some(EditSession { id, state, was_focused: false, _observe });
             }
         }
-        let session = self.session.as_mut()?;
-        let (src, color) = source(canvas, session.id)?;
-        let text = session.state.read(cx).as_str();
+        let edit = self.session.as_mut()?;
+        let (src, color) = source(doc, edit.id)?;
+        let text = edit.state.read(cx).as_str();
         if text != src {
             let kind = ElementKind::Latex { src: text.to_owned(), color };
-            canvas.doc.set_kind(session.id, kind);
+            doc.set_kind(edit.id, kind);
         }
         // Escape and clicking elsewhere blur the input; that ends the edit.
-        let focused = session.state.read(cx).focus_handle(cx).is_focused(window);
+        let focused = edit.state.read(cx).focus_handle(cx).is_focused(window);
         if focused {
-            session.was_focused = true;
-        } else if session.was_focused {
-            canvas.stop_editing();
+            edit.was_focused = true;
+        } else if edit.was_focused {
+            session.editing = None;
             return None;
         }
 
-        let (_, e) = canvas.doc.find_element(session.id)?;
-        let r = canvas.element_rect(e);
-        let (o, z) = (canvas.camera.offset, canvas.camera.zoom);
+        let (_, e) = doc.find_element(edit.id)?;
+        let r = session.element_rect(e);
+        let (o, z) = (session.camera.offset, session.camera.zoom);
         let colors = Colors::for_appearance(window);
         Some(
             div()
@@ -235,7 +236,7 @@ impl LatexRenderer {
                 .bg(colors.container)
                 .text_color(colors.text)
                 .text_sm()
-                .child(text_input("latex-src").state(session.state.downgrade()).placeholder("LaTeX").caret_color(gpui::rgb_to_hsla(colors.text)).w_full())
+                .child(text_input("latex-src").state(edit.state.downgrade()).placeholder("LaTeX").caret_color(gpui::rgb_to_hsla(colors.text)).w_full())
                 .into_any_element(),
         )
     }

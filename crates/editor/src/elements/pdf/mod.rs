@@ -16,12 +16,13 @@ use hayro::{
         color::palette::css::WHITE,
     },
 };
-use myelin_core::{canvas::Tool, element::{BlobId, ElementKind}};
+use myelin_core::{doc::Target, element::{BlobId, ElementKind}};
 
 use super::{RendererInit, PrepareCtx};
 use crate::{
     render::Quad,
     textures::{Raster, bucket},
+    session::Tool,
     view::CanvasView,
 };
 use layout::Tile;
@@ -135,18 +136,18 @@ impl PdfRenderer {
                 Err(e) => return log::error!("PDF import failed: {e}"),
             };
             let _ = this.update(cx, |view, cx| {
-                let c = &mut view.canvas;
+                let (doc, s) = (&mut view.doc, &mut view.session);
                 let [w, h] = layout::natural_size(&pages);
-                let (min, max) = c.camera.visible(vp);
+                let (min, max) = s.camera.visible(vp);
                 let x = (min[0] + max[0] - w) / 2.0;
                 // A tall document starts at the top of the view rather than its middle.
-                let y = if h > max[1] - min[1] { min[1] + 24.0 / c.camera.zoom } else { (min[1] + max[1] - h) / 2.0 };
-                let layer = c.active_layer().unwrap_or_else(|| c.doc.add_layer());
-                c.set_active_layer(layer);
-                let blob = c.blobs.insert(bytes);
-                if let Some(id) = c.doc.add_element(layer, [x, y, w, h], ElementKind::Pdf { blob, pages }) {
-                    c.set_tool(Tool::Select);
-                    c.selected = Some(myelin_core::canvas::Selection::Element(id));
+                let y = if h > max[1] - min[1] { min[1] + 24.0 / s.camera.zoom } else { (min[1] + max[1] - h) / 2.0 };
+                let layer = s.active_layer(doc).unwrap_or_else(|| doc.add_layer());
+                s.set_active_layer(doc, layer);
+                let blob = doc.blobs.insert(bytes);
+                if let Some(id) = doc.add_element(layer, [x, y, w, h], ElementKind::Pdf { blob, pages }) {
+                    s.set_tool(Tool::Select);
+                    s.selected = Some(Target::Element(id));
                 }
                 cx.notify();
             });

@@ -1,6 +1,5 @@
 use myelin_core::{
-    canvas::{Canvas, Phase, Selection, Tool},
-    doc::Document,
+    doc::{Document, Target},
     element::{ElementId, ElementKind},
 };
 use yrs::{Any, Doc, In, Map, MapPrelim, ReadTxn, StateVector, Transact};
@@ -79,84 +78,22 @@ fn malformed_elements_are_skipped() {
     assert_eq!(ids, ["a-0"]);
 }
 
-fn drag(c: &mut Canvas, from: [f32; 2], to: [f32; 2]) {
-    c.pointer(1, Phase::Started, from, 0.5, false);
-    c.pointer(1, Phase::Moved, to, 0.5, false);
-}
-
 #[test]
-fn drag_is_transient_until_release() {
-    let mut c = Canvas::new();
-    let l = c.doc.add_layer();
-    let id = c.doc.add_element(l, [10.0, 10.0, 100.0, 50.0], text("a")).unwrap();
-    c.set_tool(Tool::Select);
-    let before = c.doc.encode();
-    drag(&mut c, [20.0, 20.0], [70.0, 45.0]);
-    let e = c.doc.find_element(id).unwrap().1.clone();
-    assert_eq!(e.rect, [10.0, 10.0, 100.0, 50.0]);
-    assert_eq!(c.element_rect(&e), [60.0, 35.0, 100.0, 50.0]);
-    assert_eq!(c.doc.encode(), before);
-    c.pointer(1, Phase::Ended, [70.0, 45.0], 0.5, false);
-    assert_eq!(c.doc.find_element(id).unwrap().1.rect, [60.0, 35.0, 100.0, 50.0]);
-
-    drag(&mut c, [70.0, 45.0], [500.0, 500.0]);
-    c.pointer(1, Phase::Cancelled, [500.0, 500.0], 0.5, false);
-    assert_eq!(c.doc.find_element(id).unwrap().1.rect, [60.0, 35.0, 100.0, 50.0]);
-}
-
-#[test]
-fn resize_handle_scales_by_kind() {
-    let mut c = Canvas::new();
-    let l = c.doc.add_layer();
-    let t = c.doc.add_element(l, [0.0, 0.0, 100.0, 40.0], text("a")).unwrap();
-    let x = c.doc.add_element(l, [500.0, 0.0, 100.0, 40.0], latex()).unwrap();
-    c.set_tool(Tool::Select);
-    for (id, corner, to) in [(&t, [100.0, 40.0], [150.0, 90.0]), (&x, [600.0, 40.0], [700.0, 50.0])] {
-        c.pointer(1, Phase::Started, [corner[0] - 20.0, corner[1] - 10.0], 0.5, false);
-        c.pointer(1, Phase::Ended, [corner[0] - 20.0, corner[1] - 10.0], 0.5, false);
-        assert_eq!(c.selected, Some(Selection::Element(*id)));
-        drag(&mut c, corner, to);
-        c.pointer(1, Phase::Ended, to, 0.5, false);
-    }
-    assert_eq!(c.doc.find_element(t).unwrap().1.rect, [0.0, 0.0, 150.0, 40.0]);
-    let r = c.doc.find_element(x).unwrap().1.rect;
-    assert_eq!(r[2] / r[3], 100.0 / 40.0);
-    assert_eq!(r[2], 200.0);
-}
-
-#[test]
-fn hit_test_picks_topmost_visible() {
-    let mut c = Canvas::new();
-    let (lo, hi) = (c.doc.add_layer(), c.doc.add_layer());
-    let a = c.doc.add_element(lo, [0.0, 0.0, 50.0, 50.0], text("a")).unwrap();
-    let b = c.doc.add_element(lo, [0.0, 0.0, 50.0, 50.0], text("b")).unwrap();
-    let top = c.doc.add_element(hi, [0.0, 0.0, 20.0, 20.0], latex()).unwrap();
+fn hit_picks_topmost_visible() {
+    let mut d = Document::new();
+    let (lo, hi) = (d.add_layer(), d.add_layer());
+    let a = d.add_element(lo, [0.0, 0.0, 50.0, 50.0], text("a")).unwrap();
+    let b = d.add_element(lo, [0.0, 0.0, 50.0, 50.0], text("b")).unwrap();
+    let top = d.add_element(hi, [0.0, 0.0, 20.0, 20.0], latex()).unwrap();
+    let hit = |d: &Document, p, accept: fn(&ElementKind) -> bool| d.hit(p, 0.0, false, accept);
     let p = [10.0, 10.0];
-    assert_eq!(c.hit_test(p, |_| true), Some(top));
-    assert_eq!(c.hit_test([30.0, 30.0], |_| true), Some(b));
-    assert_eq!(c.hit_test(p, |k| matches!(k, ElementKind::Text { .. })), Some(b));
-    c.doc.set_visible(hi, false);
-    assert_eq!(c.hit_test(p, |_| true), Some(b));
-    c.doc.remove_element(b);
-    assert_eq!(c.hit_test(p, |_| true), Some(a));
-}
-
-#[test]
-fn text_tool_taps_create_and_reuse_but_drags_do_not() {
-    let mut c = Canvas::new();
-    c.set_tool(Tool::Text);
-    c.pointer(1, Phase::Started, [100.0, 100.0], 0.5, false);
-    c.pointer(1, Phase::Moved, [200.0, 100.0], 0.5, false);
-    c.pointer(1, Phase::Ended, [200.0, 100.0], 0.5, false);
-    assert!(c.doc.layers().iter().all(|l| c.doc.elements(l.id).is_empty()));
-    for _ in 0..2 {
-        c.pointer(1, Phase::Started, [100.0, 100.0], 0.5, false);
-        c.pointer(1, Phase::Ended, [100.0, 100.0], 0.5, false);
-    }
-    let l = c.doc.layers()[0].id;
-    assert_eq!(c.doc.elements(l).len(), 1);
-    assert_eq!(c.editing.map(Selection::Element), c.selected);
-    assert!(c.editing.is_some());
+    assert_eq!(hit(&d, p, |_| true), Some(Target::Element(top)));
+    assert_eq!(hit(&d, [30.0, 30.0], |_| true), Some(Target::Element(b)));
+    assert_eq!(hit(&d, p, |k| matches!(k, ElementKind::Text { .. })), Some(Target::Element(b)));
+    d.set_visible(hi, false);
+    assert_eq!(hit(&d, p, |_| true), Some(Target::Element(b)));
+    d.remove(&Target::Element(b));
+    assert_eq!(hit(&d, p, |_| true), Some(Target::Element(a)));
 }
 
 #[test]

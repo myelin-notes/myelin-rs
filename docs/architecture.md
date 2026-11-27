@@ -4,16 +4,16 @@
 
 | Crate | Owns | May depend on |
 |---|---|---|
-| `core` (package `myelin-core`) | All application logic and data: document, layers, strokes, camera, input handling, save/load. No UI, no GPU. | none of ours |
+| `core` (package `myelin-core`) | Data and world-space logic: document, layers, strokes, elements, hit-testing, the camera type, save/load. No input handling, no per-user state, no UI, no GPU. | none of ours |
 | `ui` | Shared components and styling. | `core` |
-| `editor` | The canvas editor view: turns input into `core` calls and draws `core`'s state on the GPU. | `core`, `ui` |
+| `editor` | The canvas editor view: `Session` (camera, tool, selection, gestures; gpui-free) turns input into `core` calls, and the view draws `core`'s state on the GPU. | `core`, `ui` |
 | `client` | The app: window, platform entry points, every screen. Hosts `editor`. | all |
 
 Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core` uses none of them. `core` is packaged as `myelin-core` because a crate named `core` would shadow Rust's built-in one.
 
 ## Rules
 
-- Every app capability can be tested by calling `core` alone. UI tests are never needed to prove behaviour.
+- Every app capability can be tested by calling `core` and `editor`'s gpui-free `Session`. UI tests are never needed to prove behaviour.
 - Tests live in each crate's `tests/` directory, not in source files. Test logic that can break, not constant values.
 - Comment only what the code can't say. Full rule in `CLAUDE.md`.
 
@@ -23,16 +23,16 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 - Schema: root map `layers`, layer id → `{ order: f64, visible: bool, strokes: [binary] }`. `order` is a fractional index, so moving a layer never moves its strokes.
 - A stroke is one binary value: its full-detail points, packed 8 bytes each (position, radius, colour). Strokes never change after commit; editing one means deleting and re-inserting it.
 - Render data lives in `editor` and is derived from the document. For each layer, `editor` builds zoom levels (LOD) and culling chunks from newly appended strokes and uploads them to that layer's GPU buffers. It rebuilds them from the document after any change other than an append, or after a GPU loss.
-- The camera lives in `core`, because input is mapped through it and app actions (jump to a page or search hit) move it. Rendering only reads it.
+- `Camera` is a `core` type, but `editor`'s `Session` owns the instance: input is mapped through it and app actions (jump to a page or search hit) move it. Rendering only reads it.
 - Layers draw bottom to top and hidden ones are skipped. The stroke being drawn appears at the active layer's depth.
-- Select taps pick a single stroke (ink above elements in the same layer); a drag is transient and commits as remove + re-add on the same layer. `Layer` keeps per-entry stroke bounds and an append-only `removed` log; `editor` applies removals by zeroing that stroke's records (no rebuild) and only rebuilds on an epoch change.
+- Select taps (`Document::hit`) pick a single stroke (ink above elements in the same layer); a drag is transient in `Session` and commits as `Document::move_stroke`, remove + re-add on the same layer. `Layer` keeps per-entry stroke bounds and an append-only `removed` log; `editor` applies removals by zeroing that stroke's records (no rebuild) and only rebuilds on an epoch change.
 
 ## Elements
 
 - Schema: each layer map also holds `elements`: element id → `{ kind, x, y, w, h, ... }` in world units. `kind` is `text` (`text`, `size`, `color`), `latex` (`src`, `color`) or `pdf` (`blob` id, `pages`: packed f32 [w,h] per page in PDF points). `color` 0 is the theme ink, 1..=8 the stroke palette. Ids are `{client_id:x}-{counter}`; ids sort by counter, which is the z-order inside a layer. Elements live inside their layer, so removing a layer removes them. Malformed remote entries are skipped on load.
 - `Document` caches elements per layer and bumps `elements_rev` on any element change; render code compares that number instead of diffing content.
-- Blobs (PDF bytes) live in `Canvas::blobs`, in memory only until save/load lands.
-- `Canvas::pointer` routes mouse and Apple Pencil input by `Tool` (Pen, Select, Text, Latex); touch stays pan/zoom. Select drags and resizes keep a transient rect (`Canvas::element_rect`) and write the document once on release. Hit-testing is top layer first, later elements above earlier.
+- Blobs (PDF bytes) live in `Document::blobs`, in memory only until save/load lands.
+- `Session::pointer` routes mouse and Apple Pencil input by `Tool` (Pen, Select, Text, Latex); touch stays pan/zoom. Select drags and resizes keep a transient rect (`Session::element_rect`) and write the document once on release. Hit-testing is top layer first, later elements above earlier.
 - Draw order: layers bottom to top; within a layer, element quads, then text glyphs, then ink. Hidden layers are skipped; elements are culled by AABB each frame.
 
 ## Editor feature modules
@@ -42,7 +42,7 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 - `new(&Init)`: build pipelines or fonts.
 - `prepare(&mut PrepareCtx)`: once per frame per visible layer, with that layer's visible, culled elements of the kind (drag override applied). Push `Quad`s in draw order; request textures from `TextureCache`.
 - `TextRenderer::draw`: runs inside the layer's pass after its quads and before its ink.
-- `overlay(canvas, window, cx)`: editing UI for `canvas.editing` when it is this kind, else `None`. Overlay coordinates are window coordinates, the same space as the camera.
+- `overlay(doc, session, window, cx)`: editing UI for `session.editing` when it is this kind, else `None`. Overlay coordinates are window coordinates, the same space as the camera.
 - `PdfRenderer::import`: prompts for a file, adds an element; the Import PDF button calls it.
 - Resizing the element to its measured size is `Document::set_rect`, only when the size changed.
 

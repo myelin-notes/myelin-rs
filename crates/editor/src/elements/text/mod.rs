@@ -15,13 +15,12 @@ use gpui_elements::editable_text::{
 };
 use gpui_wgpu::wgpu;
 use myelin_core::{
-    canvas::Canvas,
-    doc::LayerId,
+    doc::{Document, LayerId},
     element::{ElementId, ElementKind},
 };
 
 use super::{RendererInit, PrepareCtx};
-use crate::view::CanvasView;
+use crate::{session::Session, view::CanvasView};
 
 pub mod atlas;
 pub mod cache;
@@ -346,13 +345,13 @@ impl TextRenderer {
         rgb_to_hsla(Rgba::new(un(r), un(g), un(b), a))
     }
 
-    pub fn overlay(&mut self, canvas: &mut Canvas, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
+    pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
         for (id, h) in self.heights.drain(..) {
-            let Some((_, el)) = canvas.doc.find_element(id) else { continue };
+            let Some((_, el)) = doc.find_element(id) else { continue };
             let mut rect = el.rect;
             if (rect[3] - h).abs() > 0.01 {
                 rect[3] = h;
-                canvas.doc.set_rect(id, rect);
+                doc.set_rect(id, rect);
                 cx.notify();
             }
         }
@@ -360,21 +359,21 @@ impl TextRenderer {
             window.request_animation_frame();
         }
 
-        let editing = canvas.editing.filter(|id| matches!(canvas.doc.find_element(*id), Some((_, e)) if matches!(e.kind, ElementKind::Text { .. })));
+        let editing = session.editing.filter(|id| matches!(doc.find_element(*id), Some((_, e)) if matches!(e.kind, ElementKind::Text { .. })));
         if editing != self.editing {
             if let Some(old) = std::mem::replace(&mut self.editing, editing) {
-                let empty = matches!(canvas.doc.find_element(old), Some((_, e)) if matches!(&e.kind, ElementKind::Text { text, .. } if text.trim().is_empty()));
+                let empty = matches!(doc.find_element(old), Some((_, e)) if matches!(&e.kind, ElementKind::Text { text, .. } if text.trim().is_empty()));
                 if empty {
-                    canvas.doc.remove_element(old);
+                    doc.remove_element(old);
                 }
             }
             self.edit_sub = None;
             cx.notify();
         }
         let id = editing?;
-        let (_, el) = canvas.doc.find_element(id)?;
+        let (_, el) = doc.find_element(id)?;
         let ElementKind::Text { text, size, color } = el.kind.clone() else { return None };
-        let rect = canvas.element_rect(el);
+        let rect = session.element_rect(el);
 
         let key = SharedString::from(format!("text-edit-{id}"));
         let initial = text.clone();
@@ -387,11 +386,11 @@ impl TextRenderer {
         let typed = state.read(cx).as_str();
         if typed != text {
             // shortcut: the box text is a plain last-writer-wins string; a yrs Text type would merge concurrent edits.
-            canvas.doc.set_kind(id, ElementKind::Text { text: typed.to_owned(), size, color });
+            doc.set_kind(id, ElementKind::Text { text: typed.to_owned(), size, color });
         }
 
         let ink = self.ink(color);
-        let (o, z) = (canvas.camera.offset, canvas.camera.zoom);
+        let (o, z) = (session.camera.offset, session.camera.zoom);
         Some(
             div()
                 .absolute()

@@ -1,4 +1,7 @@
-use crate::stroke::{P3, radius};
+use crate::{
+    doc::{Document, LayerId},
+    stroke::{P3, radius, simplify},
+};
 
 const COLS: u32 = 8;
 const PAGE: [f32; 2] = [1000.0, 1400.0];
@@ -76,4 +79,13 @@ pub fn generate(first: u32, n: u32, mut sink: impl FnMut(&mut Vec<P3>, u8)) {
         sink(&mut pts, colour);
         done += 1;
     }
+}
+
+pub fn fill(doc: &mut Document, layer: LayerId, start: u32, n: u32) {
+    generate(start, n, |pts, color| {
+        let l0 = simplify(pts, color);
+        if !l0.is_empty() {
+            doc.add_stroke(layer, &l0);
+        }
+    });
 }

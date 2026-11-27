@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    element::{self, Element, ElementId, ElementKind, Id},
+    element::{self, Blobs, Element, ElementId, ElementKind, Id},
     stroke,
 };
 use yrs::{
@@ -11,6 +11,12 @@ use yrs::{
 };
 
 pub type LayerId = Id;
+
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Target {
+    Element(ElementId),
+    Stroke { layer: LayerId, index: u32 },
+}
 
 pub struct Layer {
     pub id: LayerId,
@@ -45,6 +51,7 @@ pub struct Document {
     counter: u32,
     epoch: u64,
     elements_rev: u64,
+    pub blobs: Blobs,
 }
 
 fn number(v: Option<Out>) -> Option<f64> {
@@ -87,7 +94,8 @@ impl Document {
     pub fn new() -> Self {
         let doc = Doc::new();
         let root = doc.get_or_insert_map("layers");
-        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, elements_rev: 0 }
+        let blobs = Blobs::new(doc.client_id().get());
+        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, elements_rev: 0, blobs }
     }
 
     pub fn load(bytes: &[u8]) -> Result<Self, Error> {
@@ -254,6 +262,28 @@ impl Document {
         parse_stroke(stroke_array(&txn, &self.layer_map(id)?)?.get(&txn, index)?)
     }
 
+    /// Returns the moved stroke's new index; it is re-added on top of the layer.
+    pub fn move_stroke(&mut self, layer: LayerId, index: u32, [dx, dy]: [f32; 2]) -> Option<u32> {
+        let l0 = self.stroke(layer, index)?;
+        let moved: Vec<_> = l0
+            .iter()
+            .map(|w| {
+                let ([x, y, r], color, cont) = stroke::unpack(*w);
+                stroke::pack([x + dx, y + dy, r], color, cont)
+            })
+            .collect();
+        self.remove_stroke(layer, index);
+        self.add_stroke(layer, &moved);
+        Some(self.layers.iter().find(|l| l.id == layer).map_or(0, |l| l.strokes() - 1))
+    }
+
+    pub fn remove(&mut self, t: &Target) {
+        match t {
+            Target::Element(id) => self.remove_element(*id),
+            Target::Stroke { layer, index } => self.remove_stroke(*layer, *index),
+        }
+    }
+
     pub fn strokes(&self, id: LayerId, from: usize) -> Vec<Vec<[u32; 2]>> {
         self.layer_map(id).map_or(Vec::new(), |m| read_strokes(&self.doc.transact(), &m, from))
     }
@@ -347,5 +377,27 @@ impl Document {
             l.elements.retain(|e| e.id != id);
         }
         self.elements_rev += 1;
+    }
+}
+
+impl Document {
+    // shortcut: linear scan, fine to ~10k elements; add a spatial index beyond that.
+    // Ink draws above elements, so within a layer strokes are tested first.
+    pub fn hit(&self, world: [f32; 2], tol: f32, strokes: bool, accept: impl Fn(&ElementKind) -> bool) -> Option<Target> {
+        let inside = |r: [f32; 4]| world[0] >= r[0] && world[0] <= r[0] + r[2] && world[1] >= r[1] && world[1] <= r[1] + r[3];
+        let near = |b: &[f32; 4]| world[0] >= b[0] - tol && world[0] <= b[2] + tol && world[1] >= b[1] - tol && world[1] <= b[3] + tol;
+        for l in self.layers.iter().rev().filter(|l| l.visible) {
+            let stroke = strokes.then(|| {
+                let bounds = l.stroke_bounds().iter().enumerate().rev();
+                bounds.filter(|(_, b)| near(b)).find(|(i, _)| self.stroke(l.id, *i as u32).is_some_and(|l0| stroke::hits(&l0, world, tol)))
+            });
+            if let Some(Some((index, _))) = stroke {
+                return Some(Target::Stroke { layer: l.id, index: index as u32 });
+            }
+            if let Some(e) = l.elements.iter().rev().find(|e| accept(&e.kind) && inside(e.rect)) {
+                return Some(Target::Element(e.id));
+            }
+        }
+        None
     }
 }
