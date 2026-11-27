@@ -41,7 +41,7 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 `editor/src/blocks/{text,latex,pdf}.rs` each own one block kind and are owned by `Gpu`. `view.rs` and `render.rs` hold every call site, so a module only edits its own file (or a subdirectory).
 
 - `new(&Init)`: build pipelines or fonts.
-- `prepare(&mut PrepareCtx)`: called for each run of consecutive same-kind visible, culled blocks in a layer (drag override applied), so several times per layer per frame. Push `Quad`s in draw order (`QuadSrc::Glyph` quads sample the text atlas); request textures from `TextureCache`.
+- `prepare(&mut PrepareCtx)`: called for each run of consecutive same-kind visible, culled blocks in a layer (drag override applied), so several times per layer per frame; per-frame state (budgets, eviction, TTLs) lives in `end_frame`, called once after the layer loop. Push `Quad`s in draw order (`QuadSrc::Glyph` quads sample the text atlas); request textures from `TextureCache`.
 - `overlay(doc, session, window, cx)`: editing UI for `session.editing` when it is this kind, else `None`. Overlay coordinates are window coordinates, the same space as the camera.
 - `PdfRenderer::import`: prompts for a file, adds a block; the Import PDF button calls it.
 - Resizing the block to its measured size is `Document::set_rect`, only when the size changed.

@@ -32,7 +32,7 @@ mod parse;
 
 const MARGIN_PX: f32 = 256.0;
 const MAX_ANCESTOR: i32 = 3;
-// Prepare calls (several per layer per frame) a parsed doc survives without being visible.
+// Frames a parsed doc survives without being visible.
 const DOC_TTL: u64 = 1000;
 
 struct CachedPdf {
@@ -52,7 +52,6 @@ impl PdfRenderer {
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
-        self.tick += 1;
         let ppu = ctx.px_per_unit();
         let m = MARGIN_PX / ppu;
         let min = [-ctx.offset[0] - m, -ctx.offset[1] - m];
@@ -101,6 +100,10 @@ impl PdfRenderer {
                 }
             }
         }
+    }
+
+    pub fn end_frame(&mut self) {
+        self.tick += 1;
         let tick = self.tick;
         self.docs.retain(|_, d| tick - d.seen < DOC_TTL);
     }

@@ -53,6 +53,7 @@ struct Layout {
 struct Built {
     sig: u64,
     incomplete: bool,
+    used: bool,
     quads: Vec<Quad>,
 }
 
@@ -64,7 +65,7 @@ pub struct TextRenderer {
     font: Font,
     layouts: Cache<Layout>,
     built: HashMap<BlockId, Built>,
-    built_rev: u64,
+    budget: u32,
     heights: Vec<(BlockId, f32)>,
     editing: Option<BlockId>,
     edit_sub: Option<Subscription>,
@@ -152,7 +153,7 @@ impl TextRenderer {
             font: font(FAMILY),
             layouts: Cache::default(),
             built: HashMap::new(),
-            built_rev: u64::MAX,
+            budget: RASTER_BUDGET,
             heights: Vec::new(),
             editing: None,
             edit_sub: None,
@@ -168,13 +169,7 @@ impl TextRenderer {
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
         self.palette = std::array::from_fn(|i| ctx.color(i as u32));
-        // Drops entries of deleted blocks; every edit bumps the rev, so nothing outlives its block.
-        if self.built_rev != ctx.blocks_rev {
-            self.built_rev = ctx.blocks_rev;
-            self.built.clear();
-        }
         let ppu = ctx.px_per_unit();
-        let mut budget = RASTER_BUDGET;
         let atlas_px = self.atlas.size() as f32;
         for it in ctx.blocks {
             let BlockKind::Text { text, size, color } = &it.el.kind else { continue };
@@ -182,9 +177,10 @@ impl TextRenderer {
             let k = bucket(size * ppu);
             let tint = ctx.color(*color);
             let mut hasher = DefaultHasher::new();
-            (&it.el.id, it.rect.map(f32::to_bits), k, tint.map(f32::to_bits), self.atlas.generation, editing).hash(&mut hasher);
+            (&it.el.id, text, size.to_bits(), it.rect.map(f32::to_bits), k, tint.map(f32::to_bits), self.atlas.generation, editing).hash(&mut hasher);
             let sig = hasher.finish();
-            if let Some(b) = self.built.get(&it.el.id).filter(|b| b.sig == sig && !b.incomplete) {
+            if let Some(b) = self.built.get_mut(&it.el.id).filter(|b| b.sig == sig && !b.incomplete) {
+                b.used = true;
                 ctx.quads.extend_from_slice(&b.quads);
                 continue;
             }
@@ -202,8 +198,8 @@ impl TextRenderer {
                 let key = GlyphKey { font: g.font, glyph: g.id, bucket: k };
                 let found = match self.atlas.get(&key) {
                     Some(slot) => Some((slot, k)),
-                    None if budget > 0 => {
-                        budget -= 1;
+                    None if self.budget > 0 => {
+                        self.budget -= 1;
                         let (slot, reset) = rasterize(&self.system, &mut self.atlas, &self.texture, ctx.queue, key);
                         incomplete |= reset;
                         Some((slot, k))
@@ -225,8 +221,13 @@ impl TextRenderer {
             }
             ctx.quads.extend_from_slice(&quads);
             self.pending |= incomplete;
-            self.built.insert(it.el.id, Built { sig, incomplete, quads });
+            self.built.insert(it.el.id, Built { sig, incomplete, used: true, quads });
         }
+    }
+
+    pub fn end_frame(&mut self) {
+        self.budget = RASTER_BUDGET;
+        self.built.retain(|_, b| std::mem::take(&mut b.used));
         self.layouts.evict(MAX_LAYOUTS);
     }
 

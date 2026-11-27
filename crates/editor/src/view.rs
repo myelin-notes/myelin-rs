@@ -431,6 +431,8 @@ impl CanvasView {
             }
             self.quad_ranges.push(start..self.quads.len());
         }
+        gpu.pdf.end_frame();
+        gpu.text.end_frame();
         gpu.textures.end_frame();
         let draws: Vec<_> = visible
             .iter()
