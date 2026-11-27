@@ -2084,6 +2084,7 @@ impl ItemContent {
         match self {
             ItemContent::Any(value) => {
                 let right = value.split_off(offset);
+                // TODO: shrink_to_fit only measured free on macOS (realloc shrinks in place); re-measure on iOS, Android, Windows and wasm, whose allocators may copy the kept half.
                 value.shrink_to_fit();
                 Some(ItemContent::Any(right))
             }
