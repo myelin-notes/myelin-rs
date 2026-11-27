@@ -74,41 +74,37 @@ pub fn dedupe(pts: &mut Vec<P3>) {
     pts.truncate(n);
 }
 
-fn dist_to_segment(p: P3, a: P3, b: P3) -> f32 {
-    let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
-    let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
-    let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
-    let t = if len2 > 0.0 { ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2).clamp(0.0, 1.0) } else { 0.0 };
-    let d = [ap[0] - t * ab[0], ap[1] - t * ab[1], ap[2] - t * ab[2]];
-    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
-}
-
+// Squared distances skip a sqrt per point; left-first DFS emits kept points in order.
 pub fn rdp(src: &[P3], tol: f32, out: &mut Vec<P3>, scratch: &mut Vec<(usize, usize)>) {
     out.clear();
     if src.len() <= 2 {
         out.extend_from_slice(src);
         return;
     }
-    let mut keep = vec![false; src.len()];
-    keep[0] = true;
-    keep[src.len() - 1] = true;
     scratch.clear();
     scratch.push((0, src.len() - 1));
     while let Some((lo, hi)) = scratch.pop() {
-        let (mut far, mut far_d) = (0, 0.0);
-        for i in lo + 1..hi {
-            let d = dist_to_segment(src[i], src[lo], src[hi]);
-            if d > far_d {
-                (far, far_d) = (i, d);
+        let (a, b) = (src[lo], src[hi]);
+        let ab = [b[0] - a[0], b[1] - a[1], b[2] - a[2]];
+        let len2 = ab[0] * ab[0] + ab[1] * ab[1] + ab[2] * ab[2];
+        let (mut far, mut far_d2) = (0, 0.0);
+        for (i, p) in src.iter().enumerate().take(hi).skip(lo + 1) {
+            let ap = [p[0] - a[0], p[1] - a[1], p[2] - a[2]];
+            let t = if len2 > 0.0 { ((ap[0] * ab[0] + ap[1] * ab[1] + ap[2] * ab[2]) / len2).clamp(0.0, 1.0) } else { 0.0 };
+            let d = [ap[0] - t * ab[0], ap[1] - t * ab[1], ap[2] - t * ab[2]];
+            let d2 = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+            if d2 > far_d2 {
+                (far, far_d2) = (i, d2);
             }
         }
-        if far_d > tol {
-            keep[far] = true;
-            scratch.push((lo, far));
+        if far_d2 > tol * tol {
             scratch.push((far, hi));
+            scratch.push((lo, far));
+        } else {
+            out.push(a);
         }
     }
-    out.extend(src.iter().zip(&keep).filter(|(_, k)| **k).map(|(p, _)| *p));
+    out.push(src[src.len() - 1]);
 }
 
 /// Single-point strokes get their point duplicated: the shader needs at least two.
