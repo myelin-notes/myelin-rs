@@ -30,11 +30,11 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 
 ## Blocks
 
-- Schema: each layer map also holds `blocks`: block id → `{ kind, x, y, w, h, ... }` in world units. `kind` is `text` (`text`, `size`, `color`), `latex` (`src`, `color`) or `pdf` (`blob` id, `pages`: packed f32 [w,h] per page in PDF points). `color` 0 is the theme ink, 1..=8 the stroke palette. Ids are `{client_id:x}-{counter}`; ids sort by counter, which is the z-order inside a layer. Blocks live inside their layer, so removing a layer removes them. Malformed remote entries are skipped on load.
+- Schema: each layer map also holds `blocks`: block id → `{ kind, x, y, w, h, ... }` in world units. `kind` is `text` (`text`, `size`, `color`), `latex` (`src`, `color`) or `pdf` (`blob` id, `pages`: packed f32 [w,h] per page in PDF points). `color` 0 is the theme ink, 1..=8 the stroke palette. Ids are `{client_id:x}-{counter}`; ids sort by counter, which is the z-order within a kind. Blocks live inside their layer, so removing a layer removes them. Malformed remote entries are skipped on load.
 - `Document` caches blocks per layer and bumps `blocks_rev` on any block change; render code compares that number instead of diffing content.
 - Blobs (PDF bytes) live in `Document::blobs`, in memory only until save/load lands.
-- `Session::pointer` routes mouse and Apple Pencil input by `Tool` (Pen, Select, Text, Latex); touch stays pan/zoom. Select drags and resizes (strokes included; text resizes width only, the rest keep aspect) keep one transient `Drag` rect, read through `Session::rect` / `block_rect` / `selected_rect`, and write the document once on release. Hit-testing is top layer first, and within a layer follows draw order from the top (see below).
-- Draw order: layers bottom to top; within a layer, PDF, then LaTeX, then text (`BlockKind::depth`; later blocks above earlier within a kind), then ink. Hit-testing is the reverse: strokes, then blocks by that order. Hidden layers are skipped; blocks are culled by AABB each frame.
+- `Session::pointer` routes mouse and Apple Pencil input by `Tool` (Pen, Select, Text, Latex); touch stays pan/zoom. Select drags and resizes (strokes included; text resizes width only, the rest keep aspect) keep one transient `Drag` rect, read through `Session::rect` / `block_rect` / `selected_rect`, and write the document once on release.
+- Draw order: layers bottom to top; within a layer, PDF, then LaTeX, then text (`BlockKind::depth`; later blocks above earlier within a kind), then ink. Hit-testing is top layer first, then the reverse of this order: strokes, then blocks. Hidden layers are skipped; blocks are culled by AABB each frame.
 
 ## Editor block modules
 

@@ -102,9 +102,10 @@ fn rescaled(rect: [f32; 4], old: Option<[f32; 2]>, new: [f32; 2]) -> [f32; 4] {
     [rect[0], rect[1], new[0] * scale, new[1] * scale]
 }
 
-/// The rect for an edit from `old` to `new` source; `None` if the new source doesn't lay out.
-fn edited_rect(rect: [f32; 4], old: &str, new: &str) -> Option<[f32; 4]> {
-    Some(rescaled(rect, layout(old).map(|f| f.size), layout(new)?.size))
+/// The rect after editing to `new`, rescaled from `size` (the last source that laid out); `None` if `new` doesn't lay out.
+fn edited_rect(rect: [f32; 4], size: &mut Option<[f32; 2]>, new: &str) -> Option<[f32; 4]> {
+    let new = layout(new)?.size;
+    Some(rescaled(rect, size.replace(new), new))
 }
 
 struct CachedFormula {
@@ -116,6 +117,8 @@ struct EditSession {
     id: BlockId,
     state: Entity<EditableTextState>,
     was_focused: bool,
+    /// Natural size of the last source that laid out, the baseline for the block's scale.
+    size: Option<[f32; 2]>,
     _observe: Subscription,
 }
 
@@ -180,7 +183,7 @@ impl LatexRenderer {
                 let _observe = cx.observe(&state, |_, _, cx| cx.notify());
                 let handle = state.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
-                self.session = Some(EditSession { id, state, was_focused: false, _observe });
+                self.session = Some(EditSession { id, state, was_focused: false, size: layout(&src).map(|f| f.size), _observe });
             }
         }
         let edit = self.session.as_mut()?;
@@ -188,7 +191,7 @@ impl LatexRenderer {
         let text = edit.state.read(cx).as_str();
         if text != src {
             if let Some((_, e)) = doc.find_block(edit.id)
-                && let Some(rect) = edited_rect(e.rect, &src, text)
+                && let Some(rect) = edited_rect(e.rect, &mut edit.size, text)
             {
                 doc.set_rect(&ElementHandle::Block(edit.id), rect);
             }

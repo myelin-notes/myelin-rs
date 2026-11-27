@@ -47,9 +47,12 @@ fn texture_key_depends_on_source_only() {
 }
 
 #[test]
-fn edit_rescales_from_old_source_and_skips_unparsable() {
+fn edit_keeps_scale_across_unparsable_sources() {
     let (a, b) = (layout("x").unwrap().size, layout("x+y+z").unwrap().size);
     let rect = [3.0, 4.0, a[0] * 2.0, a[1] * 2.0];
-    assert_eq!(edited_rect(rect, "x", "x+y+z"), Some([3.0, 4.0, b[0] * 2.0, b[1] * 2.0]));
-    assert_eq!(edited_rect(rect, "x", r"\frac{"), None);
+    let mut size = Some(a);
+    assert_eq!(edited_rect(rect, &mut size, r"\frac{"), None);
+    assert_eq!(size, Some(a));
+    assert_eq!(edited_rect(rect, &mut size, "x+y+z"), Some([3.0, 4.0, b[0] * 2.0, b[1] * 2.0]));
+    assert_eq!(size, Some(b));
 }
