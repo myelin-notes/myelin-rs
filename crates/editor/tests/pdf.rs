@@ -1,9 +1,9 @@
 use std::sync::Arc;
 
-#[path = "../src/elements/pdf/layout.rs"]
+#[path = "../src/blocks/pdf/layout.rs"]
 #[allow(dead_code)]
 mod layout;
-#[path = "../src/elements/pdf/parse.rs"]
+#[path = "../src/blocks/pdf/parse.rs"]
 mod parse;
 
 use layout::*;

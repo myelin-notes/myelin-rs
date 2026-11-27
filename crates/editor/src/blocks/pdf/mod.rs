@@ -16,7 +16,7 @@ use hayro::{
         color::palette::css::WHITE,
     },
 };
-use myelin_core::{doc::Target, element::{BlobId, ElementKind}};
+use myelin_core::{doc::ElementHandle, block::{BlobId, BlockKind}};
 
 use super::{RendererInit, PrepareCtx};
 use crate::{
@@ -57,8 +57,8 @@ impl PdfRenderer {
         let m = MARGIN_PX / ppu;
         let min = [-ctx.offset[0] - m, -ctx.offset[1] - m];
         let max = [ctx.viewport_px[0] / ppu - ctx.offset[0] + m, ctx.viewport_px[1] / ppu - ctx.offset[1] + m];
-        for item in ctx.elements {
-            let ElementKind::Pdf { blob, pages } = &item.el.kind else { continue };
+        for item in ctx.blocks {
+            let BlockKind::Pdf { blob, pages } = &item.el.kind else { continue };
             let Some(pdf) = self.doc(blob, ctx) else { continue };
             let s = layout::scale(pages, item.rect);
             if !(s.is_finite() && s > 0.0) {
@@ -145,9 +145,9 @@ impl PdfRenderer {
                 let layer = s.active_layer(doc).unwrap_or_else(|| doc.add_layer());
                 s.set_active_layer(doc, layer);
                 let blob = doc.blobs.insert(bytes);
-                if let Some(id) = doc.add_element(layer, [x, y, w, h], ElementKind::Pdf { blob, pages }) {
+                if let Some(id) = doc.add_block(layer, [x, y, w, h], BlockKind::Pdf { blob, pages }) {
                     s.set_tool(Tool::Select);
-                    s.selected = Some(Target::Element(id));
+                    s.selected = Some(ElementHandle::Block(id));
                 }
                 cx.notify();
             });

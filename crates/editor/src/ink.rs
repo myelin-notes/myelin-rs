@@ -177,12 +177,12 @@ pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, out: &mut Vec<[u32
     }
 }
 
-/// Translated copy of a stroke's records for the drag preview; ends with two zero records like `live_records`.
-pub fn moved_records(l0: &[[u32; 2]], [dx, dy]: [f32; 2], out: &mut Vec<[u32; 2]>) {
+/// Copy of a stroke's records mapped by `map` (see `stroke::remap`) for the drag preview; ends with two zero records like `live_records`.
+pub fn mapped_records(l0: &[[u32; 2]], map: impl Fn(P3) -> P3, out: &mut Vec<[u32; 2]>) {
     out.clear();
     out.extend(l0.iter().map(|w| {
-        let ([x, y, r], color, cont) = unpack(*w);
-        pack([x + dx, y + dy, r], color, cont)
+        let (p, color, cont) = unpack(*w);
+        pack(map(p), color, cont)
     }));
     out.extend([[0; 2]; 2]);
 }

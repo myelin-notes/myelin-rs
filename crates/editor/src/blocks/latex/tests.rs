@@ -33,7 +33,7 @@ fn bad_input_is_rejected_without_panicking() {
 }
 
 #[test]
-fn rescale_preserves_the_elements_scale() {
+fn rescale_preserves_the_blocks_scale() {
     let new = [60.0, 20.0];
     assert_eq!(rescaled([5.0, 6.0, 140.0, 44.0], None, new), [5.0, 6.0, 60.0, 20.0]);
     assert_eq!(rescaled([5.0, 6.0, 120.0, 30.0], Some([40.0, 10.0]), new), [5.0, 6.0, 180.0, 60.0]);

@@ -237,7 +237,7 @@ impl TextureCache {
             return None;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("element"),
+            label: Some("block"),
             size: wgpu::Extent3d { width: r.width, height: r.height, depth_or_array_layers: 1 },
             mip_level_count: 1,
             sample_count: 1,

@@ -8,8 +8,8 @@ use std::{
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Window, colors::Colors, div, px};
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
 use myelin_core::{
-    doc::Document,
-    element::{ElementId, ElementKind},
+    doc::{Document, ElementHandle},
+    block::{BlockId, BlockKind},
 };
 use ratex_layout::{LayoutOptions, layout as layout_box, to_display_list, validate_layout};
 use ratex_parser::parser::parse;
@@ -95,7 +95,7 @@ fn rasterize(list: &DisplayList, bucket: i32) -> Option<Raster> {
     Some(Raster { width: w, height: h, rgba: pixmap.take() })
 }
 
-/// The rect after the source changes: the new natural size times the element's current scale.
+/// The rect after the source changes: the new natural size times the block's current scale.
 fn rescaled(rect: [f32; 4], old: Option<[f32; 2]>, new: [f32; 2]) -> [f32; 4] {
     let scale = old.map_or(1.0, |o| rect[2] / o[0]);
     let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
@@ -105,20 +105,20 @@ fn rescaled(rect: [f32; 4], old: Option<[f32; 2]>, new: [f32; 2]) -> [f32; 4] {
 struct CachedFormula {
     src: String,
     formula: Option<Arc<Formula>>,
-    /// Natural size of the last source that laid out, the baseline for the element's scale.
+    /// Natural size of the last source that laid out, the baseline for the block's scale.
     size: Option<[f32; 2]>,
 }
 
 struct EditSession {
-    id: ElementId,
+    id: BlockId,
     state: Entity<EditableTextState>,
     was_focused: bool,
     _observe: Subscription,
 }
 
 pub struct LatexRenderer {
-    known: HashMap<ElementId, CachedFormula>,
-    resize: Vec<(ElementId, [f32; 4])>,
+    known: HashMap<BlockId, CachedFormula>,
+    resize: Vec<(BlockId, [f32; 4])>,
     session: Option<EditSession>,
 }
 
@@ -128,13 +128,13 @@ impl LatexRenderer {
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
-        // shortcut: entries of deleted elements linger until this bound clears them; the cost is one skipped rescale.
+        // shortcut: entries of deleted blocks linger until this bound clears them; the cost is one skipped rescale.
         if self.known.len() > MAX_KNOWN {
             self.known.clear();
         }
         let side_cap = ctx.device.limits().max_texture_dimension_2d.min(MAX_SIDE as u32) as f32;
-        for item in ctx.elements {
-            let ElementKind::Latex { src, color } = &item.el.kind else { continue };
+        for item in ctx.blocks {
+            let BlockKind::Latex { src, color } = &item.el.kind else { continue };
             let known = match self.known.get_mut(&item.el.id) {
                 Some(k) if k.src == *src => k,
                 Some(k) => {
@@ -176,13 +176,13 @@ impl LatexRenderer {
     pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
         if !self.resize.is_empty() {
             for (id, rect) in self.resize.drain(..) {
-                doc.set_rect(id, rect);
+                doc.set_rect(&ElementHandle::Block(id), rect);
             }
             cx.notify();
         }
-        let source = |doc: &Document, id: ElementId| match doc.find_element(id) {
+        let source = |doc: &Document, id: BlockId| match doc.find_block(id) {
             Some((_, e)) => match &e.kind {
-                ElementKind::Latex { src, color } => Some((src.clone(), *color)),
+                BlockKind::Latex { src, color } => Some((src.clone(), *color)),
                 _ => None,
             },
             None => None,
@@ -192,7 +192,7 @@ impl LatexRenderer {
             if let Some(prev) = self.session.take()
                 && source(doc, prev.id).is_some_and(|(src, _)| src.trim().is_empty())
             {
-                doc.remove_element(prev.id);
+                doc.remove_block(prev.id);
             }
             if let Some(id) = want {
                 let (src, _) = source(doc, id)?;
@@ -207,7 +207,7 @@ impl LatexRenderer {
         let (src, color) = source(doc, edit.id)?;
         let text = edit.state.read(cx).as_str();
         if text != src {
-            let kind = ElementKind::Latex { src: text.to_owned(), color };
+            let kind = BlockKind::Latex { src: text.to_owned(), color };
             doc.set_kind(edit.id, kind);
         }
         // Escape and clicking elsewhere blur the input; that ends the edit.
@@ -219,8 +219,8 @@ impl LatexRenderer {
             return None;
         }
 
-        let (_, e) = doc.find_element(edit.id)?;
-        let r = session.element_rect(e);
+        let (_, e) = doc.find_block(edit.id)?;
+        let r = session.block_rect(e);
         let (o, z) = (session.camera.offset, session.camera.zoom);
         let colors = Colors::for_appearance(window);
         Some(

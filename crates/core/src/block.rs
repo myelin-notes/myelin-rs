@@ -25,11 +25,11 @@ impl std::str::FromStr for Id {
     }
 }
 
-pub type ElementId = Id;
+pub type BlockId = Id;
 pub type BlobId = Arc<str>;
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum ElementKind {
+pub enum BlockKind {
     Text { text: String, size: f32, color: u32 },
     Latex { src: String, color: u32 },
     /// `pages` holds each page's [w, h] in PDF points.
@@ -37,11 +37,11 @@ pub enum ElementKind {
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub struct Element {
-    pub id: ElementId,
+pub struct Block {
+    pub id: BlockId,
     /// x, y, w, h in world units.
     pub rect: [f32; 4],
-    pub kind: ElementKind,
+    pub kind: BlockKind,
 }
 
 // shortcut: in memory only; persistence lands with save/load.
@@ -91,19 +91,19 @@ fn color(txn: &impl ReadTxn, m: &MapRef) -> u32 {
 }
 
 /// Remote data is untrusted: anything malformed yields `None`.
-pub(crate) fn parse(txn: &impl ReadTxn, id: ElementId, m: &MapRef) -> Option<Element> {
+pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block> {
     let f = |k| number(m.get(txn, k)).map(|v| v as f32).filter(|v| v.is_finite());
     let rect = [f("x")?, f("y")?, f("w")?, f("h")?];
     if rect[2] < 0.0 || rect[3] < 0.0 {
         return None;
     }
     let kind = match string(m.get(txn, "kind"))?.as_str() {
-        "text" => ElementKind::Text {
+        "text" => BlockKind::Text {
             text: string(m.get(txn, "text"))?,
             size: f("size").filter(|s| *s > 0.0)?,
             color: color(txn, m),
         },
-        "latex" => ElementKind::Latex { src: string(m.get(txn, "src"))?, color: color(txn, m) },
+        "latex" => BlockKind::Latex { src: string(m.get(txn, "src"))?, color: color(txn, m) },
         "pdf" => {
             let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "pages") else { return None };
             if b.len() % 8 != 0 {
@@ -113,30 +113,30 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: ElementId, m: &MapRef) -> Option<Ele
             if pages.iter().flatten().any(|v| !v.is_finite() || *v <= 0.0) {
                 return None;
             }
-            ElementKind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
+            BlockKind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
         }
         _ => return None,
     };
-    Some(Element { id, rect, kind })
+    Some(Block { id, rect, kind })
 }
 
 pub(crate) fn rect_fields(r: [f32; 4]) -> [(&'static str, Any); 4] {
     [("x", r[0]), ("y", r[1]), ("w", r[2]), ("h", r[3])].map(|(k, v)| (k, Any::from(f64::from(v))))
 }
 
-pub(crate) fn kind_fields(k: &ElementKind) -> Vec<(&'static str, Any)> {
+pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
     let n = |v: f64| Any::from(v);
     match k {
-        ElementKind::Text { text, size, color } => vec![
+        BlockKind::Text { text, size, color } => vec![
             ("kind", Any::from("text")),
             ("text", Any::from(text.as_str())),
             ("size", n(f64::from(*size))),
             ("color", n(f64::from(*color))),
         ],
-        ElementKind::Latex { src, color } => {
+        BlockKind::Latex { src, color } => {
             vec![("kind", Any::from("latex")), ("src", Any::from(src.as_str())), ("color", n(f64::from(*color)))]
         }
-        ElementKind::Pdf { blob, pages } => vec![
+        BlockKind::Pdf { blob, pages } => vec![
             ("kind", Any::from("pdf")),
             ("blob", Any::from(&**blob)),
             ("pages", Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(pages)))),

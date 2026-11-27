@@ -10,7 +10,7 @@ pub fn natural_size(pages: &[[f32; 2]]) -> [f32; 2] {
     [w, h]
 }
 
-/// World units per PDF point for an element rect.
+/// World units per PDF point for a block rect.
 pub fn scale(pages: &[[f32; 2]], rect: [f32; 4]) -> f32 {
     let w = natural_size(pages)[0];
     if w > 0.0 { rect[2] / w } else { 1.0 }

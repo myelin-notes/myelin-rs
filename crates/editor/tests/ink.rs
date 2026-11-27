@@ -96,10 +96,10 @@ fn remove_zeroes_only_that_stroke_and_remaps_doc_indices() {
 }
 
 #[test]
-fn moved_records_keep_color_and_continuity() {
+fn mapped_records_keep_color_and_continuity() {
     let l0 = stroke(0.0);
     let mut out = Vec::new();
-    moved_records(&l0, [16.0, -8.0], &mut out);
+    mapped_records(&l0, |[x, y, r]| [x + 16.0, y - 8.0, r], &mut out);
     assert_eq!(out.len(), l0.len() + 2);
     for (a, b) in l0.iter().zip(&out) {
         let ((pa, ca, ka), (pb, cb, kb)) = (unpack(*a), unpack(*b));

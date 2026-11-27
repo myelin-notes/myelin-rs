@@ -1,7 +1,7 @@
 use editor::session::{Phase, Session, Tool};
 use myelin_core::{
-    doc::{Document, LayerId, Target},
-    element::ElementKind,
+    doc::{Document, LayerId, ElementHandle},
+    block::BlockKind,
     stroke::{simplify, unpack},
 };
 use web_time::Instant;
@@ -11,16 +11,16 @@ fn line(x: f32, y: f32, color: u8) -> Vec<[u32; 2]> {
     simplify(&mut pts, color)
 }
 
-fn text(s: &str) -> ElementKind {
-    ElementKind::Text { text: s.into(), size: 24.0, color: 2 }
+fn text(s: &str) -> BlockKind {
+    BlockKind::Text { text: s.into(), size: 24.0, color: 2 }
 }
 
-fn latex() -> ElementKind {
-    ElementKind::Latex { src: "x^2".into(), color: 0 }
+fn latex() -> BlockKind {
+    BlockKind::Latex { src: "x^2".into(), color: 0 }
 }
 
-fn stroke_sel(layer: LayerId, index: u32) -> Option<Target> {
-    Some(Target::Stroke { layer, index })
+fn stroke_sel(layer: LayerId, index: u32) -> Option<ElementHandle> {
+    Some(ElementHandle::Stroke { layer, index })
 }
 
 fn setup(tool: Tool) -> (Document, Session) {
@@ -145,14 +145,16 @@ fn stroke_drag_is_transient_then_commits_and_reselects() {
 
     drag(&mut s, &mut d, [50.0, 0.0], [70.0, 30.0]);
     let before = d.encode();
-    assert_eq!(s.stroke_drag(&d).map(|d| (d.1, d.2)), Some((0, [20.0, 30.0])));
+    let base = d.bounds(&ElementHandle::Stroke { layer: l, index: 0 }).unwrap();
+    assert_eq!(s.stroke_drag(&d).map(|d| (d.1, d.3)), Some((0, [base[0] + 20.0, base[1] + 30.0, base[2], base[3]])));
     assert_eq!(d.encode(), before);
     p(&mut s, &mut d, 1, Phase::Ended, [70.0, 30.0]);
 
     assert!(s.stroke_drag(&d).is_none());
     assert_eq!(d.layers()[0].removed(), [0]);
     assert_eq!(s.selected, stroke_sel(l, 1));
-    assert_eq!(s.selected_stroke_bounds(&d).unwrap(), d.layers()[0].stroke_bounds()[1]);
+    let b = d.layers()[0].stroke_bounds()[1];
+    assert_eq!(s.selected_rect(&d).unwrap().1, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
 
     let moved = d.stroke(l, 1);
     drag(&mut s, &mut d, [70.0, 30.0], [900.0, 900.0]);
@@ -174,7 +176,7 @@ fn jitter_within_tap_slop_does_not_move_stroke() {
 }
 
 #[test]
-fn delete_selected_removes_stroke_or_element() {
+fn delete_selected_removes_stroke_or_block() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
     for i in 0..3 {
@@ -185,11 +187,11 @@ fn delete_selected_removes_stroke_or_element() {
     assert_eq!(s.selected, None);
     assert_eq!((d.layers()[0].strokes(), d.layers()[0].removed()), (2, &[1][..]));
 
-    let e = d.add_element(l, [500.0, 500.0, 50.0, 50.0], text("a")).unwrap();
+    let e = d.add_block(l, [500.0, 500.0, 50.0, 50.0], text("a")).unwrap();
     tap(&mut s, &mut d, [510.0, 510.0]);
-    assert_eq!(s.selected, Some(Target::Element(e)));
+    assert_eq!(s.selected, Some(ElementHandle::Block(e)));
     s.delete_selected(&mut d);
-    assert!(d.find_element(e).is_none());
+    assert!(d.find_block(e).is_none());
 }
 
 #[test]
@@ -198,47 +200,89 @@ fn remote_update_invalidates_stroke_selection() {
     let l = d.add_layer();
     d.add_stroke(l, &line(0.0, 0.0, 1));
     tap(&mut s, &mut d, [50.0, 0.0]);
-    assert!(s.selected_stroke(&d).is_some());
+    assert!(s.selected_rect(&d).is_some());
     let update = d.encode();
     d.apply_update(&update).unwrap();
-    assert!(s.selected_stroke(&d).is_none());
+    assert!(s.selected_rect(&d).is_none());
 }
 
 #[test]
-fn element_drag_is_transient_until_release() {
+fn block_drag_is_transient_until_release() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
-    let id = d.add_element(l, [10.0, 10.0, 100.0, 50.0], text("a")).unwrap();
+    let id = d.add_block(l, [10.0, 10.0, 100.0, 50.0], text("a")).unwrap();
     let before = d.encode();
     drag(&mut s, &mut d, [20.0, 20.0], [70.0, 45.0]);
-    let e = d.find_element(id).unwrap().1.clone();
+    let e = d.find_block(id).unwrap().1;
     assert_eq!(e.rect, [10.0, 10.0, 100.0, 50.0]);
-    assert_eq!(s.element_rect(&e), [60.0, 35.0, 100.0, 50.0]);
+    assert_eq!(s.block_rect(e), [60.0, 35.0, 100.0, 50.0]);
     assert_eq!(d.encode(), before);
     p(&mut s, &mut d, 1, Phase::Ended, [70.0, 45.0]);
-    assert_eq!(d.find_element(id).unwrap().1.rect, [60.0, 35.0, 100.0, 50.0]);
+    assert_eq!(d.find_block(id).unwrap().1.rect, [60.0, 35.0, 100.0, 50.0]);
 
     drag(&mut s, &mut d, [70.0, 45.0], [500.0, 500.0]);
     p(&mut s, &mut d, 1, Phase::Cancelled, [500.0, 500.0]);
-    assert_eq!(d.find_element(id).unwrap().1.rect, [60.0, 35.0, 100.0, 50.0]);
+    assert_eq!(d.find_block(id).unwrap().1.rect, [60.0, 35.0, 100.0, 50.0]);
 }
 
 #[test]
 fn resize_handle_scales_by_kind() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
-    let t = d.add_element(l, [0.0, 0.0, 100.0, 40.0], text("a")).unwrap();
-    let x = d.add_element(l, [500.0, 0.0, 100.0, 40.0], latex()).unwrap();
+    let t = d.add_block(l, [0.0, 0.0, 100.0, 40.0], text("a")).unwrap();
+    let x = d.add_block(l, [500.0, 0.0, 100.0, 40.0], latex()).unwrap();
     for (id, corner, to) in [(&t, [100.0, 40.0], [150.0, 90.0]), (&x, [600.0, 40.0], [700.0, 50.0])] {
         tap(&mut s, &mut d, [corner[0] - 20.0, corner[1] - 10.0]);
-        assert_eq!(s.selected, Some(Target::Element(*id)));
+        assert_eq!(s.selected, Some(ElementHandle::Block(*id)));
         drag(&mut s, &mut d, corner, to);
         p(&mut s, &mut d, 1, Phase::Ended, to);
     }
-    assert_eq!(d.find_element(t).unwrap().1.rect, [0.0, 0.0, 150.0, 40.0]);
-    let r = d.find_element(x).unwrap().1.rect;
+    assert_eq!(d.find_block(t).unwrap().1.rect, [0.0, 0.0, 150.0, 40.0]);
+    let r = d.find_block(x).unwrap().1.rect;
     assert_eq!(r[2] / r[3], 100.0 / 40.0);
     assert_eq!(r[2], 200.0);
+}
+
+#[test]
+fn stroke_handle_drag_scales_and_commits_once() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 1));
+    let h = ElementHandle::Stroke { layer: l, index: 0 };
+    let [x, y, w, bh] = d.bounds(&h).unwrap();
+    tap(&mut s, &mut d, [50.0, 0.0]);
+    let corner = [x + w, y + bh];
+    let to = [corner[0] + w, corner[1] + bh];
+    drag(&mut s, &mut d, corner, to);
+    let (_, _, base, rect) = s.stroke_drag(&d).unwrap();
+    assert_eq!((base, rect[2] / base[2]), ([x, y, w, bh], 2.0));
+    assert!(d.layers()[0].removed().is_empty());
+    p(&mut s, &mut d, 1, Phase::Ended, to);
+
+    assert_eq!(d.layers()[0].removed(), [0]);
+    assert_eq!(s.selected, stroke_sel(l, 0));
+    assert_eq!(d.bounds(&s.selected.clone().unwrap()), Some(rect));
+}
+
+#[test]
+fn stroke_resize_stops_where_radius_would_clip() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 1));
+    let h = ElementHandle::Stroke { layer: l, index: 0 };
+    let [x, y, w, bh] = d.bounds(&h).unwrap();
+    tap(&mut s, &mut d, [50.0, 0.0]);
+    let corner = [x + w, y + bh];
+    let to = [corner[0] + w * 100.0, corner[1] + bh * 100.0];
+    drag(&mut s, &mut d, corner, to);
+    p(&mut s, &mut d, 1, Phase::Ended, to);
+
+    let h = s.selected.clone().unwrap();
+    let r = d.bounds(&h).unwrap();
+    let scale = r[2] / w;
+    assert!(scale > 30.0 && scale < 32.0, "{scale}");
+    let r_max = d.stroke(l, 0).unwrap().iter().map(|p| unpack(*p).0[2]).fold(0.0, f32::max);
+    assert!((r_max - 2.0 * scale).abs() < 0.1, "radius clipped: {r_max} vs {}", 2.0 * scale);
 }
 
 #[test]
@@ -247,12 +291,12 @@ fn text_tool_taps_create_and_reuse_but_drags_do_not() {
     p(&mut s, &mut d, 1, Phase::Started, [100.0, 100.0]);
     p(&mut s, &mut d, 1, Phase::Moved, [200.0, 100.0]);
     p(&mut s, &mut d, 1, Phase::Ended, [200.0, 100.0]);
-    assert!(d.layers().iter().all(|l| d.elements(l.id).is_empty()));
+    assert!(d.layers().iter().all(|l| d.blocks(l.id).is_empty()));
     for _ in 0..2 {
         tap(&mut s, &mut d, [100.0, 100.0]);
     }
     let l = d.layers()[0].id;
-    assert_eq!(d.elements(l).len(), 1);
-    assert_eq!(s.editing.map(Target::Element), s.selected);
+    assert_eq!(d.blocks(l).len(), 1);
+    assert_eq!(s.editing.map(ElementHandle::Block), s.selected);
     assert!(s.editing.is_some());
 }

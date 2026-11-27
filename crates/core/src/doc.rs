@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use crate::{
-    element::{self, Blobs, Element, ElementId, ElementKind, Id},
+    block::{self, Blobs, Block, BlockId, BlockKind, Id},
     stroke,
 };
 use yrs::{
@@ -13,8 +13,8 @@ use yrs::{
 pub type LayerId = Id;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
-pub enum Target {
-    Element(ElementId),
+pub enum ElementHandle {
+    Block(BlockId),
     Stroke { layer: LayerId, index: u32 },
 }
 
@@ -24,7 +24,7 @@ pub struct Layer {
     pub visible: bool,
     stroke_bounds: Vec<[f32; 4]>,
     removed: Vec<u32>,
-    elements: Vec<Element>,
+    blocks: Vec<Block>,
 }
 
 impl Layer {
@@ -50,7 +50,7 @@ pub struct Document {
     layers: Vec<Layer>,
     counter: u32,
     epoch: u64,
-    elements_rev: u64,
+    blocks_rev: u64,
     pub blobs: Blobs,
 }
 
@@ -95,7 +95,7 @@ impl Document {
         let doc = Doc::new();
         let root = doc.get_or_insert_map("layers");
         let blobs = Blobs::new(doc.client_id().get());
-        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, elements_rev: 0, blobs }
+        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, blobs }
     }
 
     pub fn load(bytes: &[u8]) -> Result<Self, Error> {
@@ -124,17 +124,17 @@ impl Document {
                 let stroke_bounds = stroke_array(&txn, &m).map_or(Vec::new(), |a| {
                     (0..a.len(&txn)).map(|i| a.get(&txn, i).and_then(parse_stroke).map_or([f32::NAN; 4], |l0| stroke::bounds(&l0))).collect()
                 });
-                let mut elements = Vec::new();
-                if let Some(Out::YMap(em)) = m.get(&txn, "elements") {
+                let mut blocks = Vec::new();
+                if let Some(Out::YMap(em)) = m.get(&txn, "blocks") {
                     for (eid, v) in em.iter(&txn) {
                         let Out::YMap(e) = v else { continue };
-                        let Ok(eid) = eid.parse::<ElementId>() else { continue };
-                        if let Some(el) = element::parse(&txn, eid, &e) {
+                        let Ok(eid) = eid.parse::<BlockId>() else { continue };
+                        if let Some(el) = block::parse(&txn, eid, &e) {
                             max_counter = max_counter.max(Some(eid.counter));
-                            elements.push(el);
+                            blocks.push(el);
                         }
                     }
-                    elements.sort_by_key(|e| e.id);
+                    blocks.sort_by_key(|e| e.id);
                 }
                 Some(Layer {
                     id,
@@ -142,18 +142,18 @@ impl Document {
                     visible: !matches!(m.get(&txn, "visible"), Some(Out::Any(Any::Bool(false)))),
                     stroke_bounds,
                     removed: Vec::new(),
-                    elements,
+                    blocks,
                 })
             })
             .collect();
         drop(txn);
-        // New ids must sort above loaded elements, which is also their z-order.
+        // New ids must sort above loaded blocks, which is also their z-order.
         if let Some(c) = max_counter {
             self.counter = self.counter.max(c + 1);
         }
         self.layers = layers;
         self.epoch += 1;
-        self.elements_rev += 1;
+        self.blocks_rev += 1;
         self.sort();
         Ok(())
     }
@@ -194,10 +194,10 @@ impl Document {
             ("order", In::from(Any::from(order))),
             ("visible", In::from(Any::from(true))),
             ("strokes", In::from(ArrayPrelim::default())),
-            ("elements", In::from(MapPrelim::default())),
+            ("blocks", In::from(MapPrelim::default())),
         ]);
         self.root.insert(&mut self.doc.transact_mut(), id.to_string(), layer);
-        self.layers.push(Layer { id, order, visible: true, stroke_bounds: Vec::new(), removed: Vec::new(), elements: Vec::new() });
+        self.layers.push(Layer { id, order, visible: true, stroke_bounds: Vec::new(), removed: Vec::new(), blocks: Vec::new() });
         id
     }
 
@@ -205,7 +205,7 @@ impl Document {
         self.root.remove(&mut self.doc.transact_mut(), &id.to_string());
         let before = self.layers.len();
         self.layers.retain(|l| l.id != id);
-        self.elements_rev += (self.layers.len() != before) as u64;
+        self.blocks_rev += (self.layers.len() != before) as u64;
     }
 
     /// `index` = position in bottom->top order after the move.
@@ -262,25 +262,46 @@ impl Document {
         parse_stroke(stroke_array(&txn, &self.layer_map(id)?)?.get(&txn, index)?)
     }
 
-    /// Returns the moved stroke's new index; it is re-added on top of the layer.
-    pub fn move_stroke(&mut self, layer: LayerId, index: u32, [dx, dy]: [f32; 2]) -> Option<u32> {
-        let l0 = self.stroke(layer, index)?;
-        let moved: Vec<_> = l0
-            .iter()
-            .map(|w| {
-                let ([x, y, r], color, cont) = stroke::unpack(*w);
-                stroke::pack([x + dx, y + dy, r], color, cont)
-            })
-            .collect();
-        self.remove_stroke(layer, index);
-        self.add_stroke(layer, &moved);
-        Some(self.layers.iter().find(|l| l.id == layer).map_or(0, |l| l.strokes() - 1))
+    pub fn remove(&mut self, e: &ElementHandle) {
+        match e {
+            ElementHandle::Block(id) => self.remove_block(*id),
+            ElementHandle::Stroke { layer, index } => self.remove_stroke(*layer, *index),
+        }
     }
 
-    pub fn remove(&mut self, t: &Target) {
-        match t {
-            Target::Element(id) => self.remove_element(*id),
-            Target::Stroke { layer, index } => self.remove_stroke(*layer, *index),
+    /// [x, y, w, h] in world units; `None` for a missing or malformed element.
+    pub fn bounds(&self, e: &ElementHandle) -> Option<[f32; 4]> {
+        match e {
+            ElementHandle::Block(id) => self.find_block(*id).map(|(_, b)| b.rect),
+            ElementHandle::Stroke { layer, index } => {
+                let [x0, y0, x1, y1] = *self.layers.iter().find(|l| l.id == *layer)?.stroke_bounds.get(*index as usize)?;
+                [x0, y0, x1, y1].iter().all(|v| v.is_finite()).then_some([x0, y0, x1 - x0, y1 - y0])
+            }
+        }
+    }
+
+    /// A stroke is translated and uniformly scaled onto `rect`, then re-added on top of its layer, so the returned handle has a new index.
+    pub fn set_rect(&mut self, e: &ElementHandle, rect: [f32; 4]) -> Option<ElementHandle> {
+        match e {
+            ElementHandle::Block(id) => {
+                self.set_block_rect(*id, rect);
+                Some(e.clone())
+            }
+            ElementHandle::Stroke { layer, index } => {
+                let map = stroke::remap(self.bounds(e)?, rect);
+                let moved: Vec<_> = self
+                    .stroke(*layer, *index)?
+                    .iter()
+                    .map(|w| {
+                        let (p, color, cont) = stroke::unpack(*w);
+                        stroke::pack(map(p), color, cont)
+                    })
+                    .collect();
+                self.remove_stroke(*layer, *index);
+                self.add_stroke(*layer, &moved);
+                let index = self.layers.iter().find(|l| l.id == *layer)?.strokes() - 1;
+                Some(ElementHandle::Stroke { layer: *layer, index })
+            }
         }
     }
 
@@ -290,49 +311,49 @@ impl Document {
 }
 
 impl Document {
-    pub fn elements(&self, layer: LayerId) -> &[Element] {
-        self.layers.iter().find(|l| l.id == layer).map_or(&[], |l| &l.elements)
+    pub fn blocks(&self, layer: LayerId) -> &[Block] {
+        self.layers.iter().find(|l| l.id == layer).map_or(&[], |l| &l.blocks)
     }
 
-    /// Bumps on any element change, local or remote.
-    pub fn elements_rev(&self) -> u64 {
-        self.elements_rev
+    /// Bumps on any block change, local or remote.
+    pub fn blocks_rev(&self) -> u64 {
+        self.blocks_rev
     }
 
-    // shortcut: linear scan over all elements; add an id index past ~10k elements.
-    pub fn find_element(&self, id: ElementId) -> Option<(LayerId, &Element)> {
-        self.layers.iter().find_map(|l| l.elements.iter().find(|e| e.id == id).map(|e| (l.id, e)))
+    // shortcut: linear scan over all blocks; add an id index past ~10k blocks.
+    pub fn find_block(&self, id: BlockId) -> Option<(LayerId, &Block)> {
+        self.layers.iter().find_map(|l| l.blocks.iter().find(|e| e.id == id).map(|e| (l.id, e)))
     }
 
-    pub fn add_element(&mut self, layer: LayerId, rect: [f32; 4], kind: ElementKind) -> Option<ElementId> {
+    pub fn add_block(&mut self, layer: LayerId, rect: [f32; 4], kind: BlockKind) -> Option<BlockId> {
         let map = self.layer_map(layer)?;
         let id = self.new_id();
         let mut txn = self.doc.transact_mut();
-        let elements = match map.get(&txn, "elements") {
+        let blocks = match map.get(&txn, "blocks") {
             Some(Out::YMap(m)) => m,
-            _ => map.insert(&mut txn, "elements", MapPrelim::default()),
+            _ => map.insert(&mut txn, "blocks", MapPrelim::default()),
         };
-        let fields = element::rect_fields(rect).into_iter().chain(element::kind_fields(&kind));
-        elements.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields.map(|(k, v)| (k, In::from(v)))));
+        let fields = block::rect_fields(rect).into_iter().chain(block::kind_fields(&kind));
+        blocks.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields.map(|(k, v)| (k, In::from(v)))));
         drop(txn);
         let l = self.layers.iter_mut().find(|l| l.id == layer)?;
-        l.elements.push(Element { id, rect, kind });
-        self.elements_rev += 1;
+        l.blocks.push(Block { id, rect, kind });
+        self.blocks_rev += 1;
         Some(id)
     }
 
-    fn element_map(&self, layer: LayerId, id: ElementId) -> Option<MapRef> {
-        let Some(Out::YMap(elements)) = self.layer_map(layer)?.get(&self.doc.transact(), "elements") else { return None };
-        match elements.get(&self.doc.transact(), &id.to_string()) {
+    fn block_map(&self, layer: LayerId, id: BlockId) -> Option<MapRef> {
+        let Some(Out::YMap(blocks)) = self.layer_map(layer)?.get(&self.doc.transact(), "blocks") else { return None };
+        match blocks.get(&self.doc.transact(), &id.to_string()) {
             Some(Out::YMap(m)) => Some(m),
             _ => None,
         }
     }
 
-    fn edit_element(&mut self, id: ElementId, f: impl FnOnce(&mut Element, &mut dyn FnMut(&'static str, Any))) {
-        let Some((layer, _)) = self.find_element(id) else { return };
-        let Some(map) = self.element_map(layer, id) else { return };
-        let Some(el) = self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.elements).find(|e| e.id == id) else { return };
+    fn edit_block(&mut self, id: BlockId, f: impl FnOnce(&mut Block, &mut dyn FnMut(&'static str, Any))) {
+        let Some((layer, _)) = self.find_block(id) else { return };
+        let Some(map) = self.block_map(layer, id) else { return };
+        let Some(el) = self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.blocks).find(|e| e.id == id) else { return };
         let mut txn = self.doc.transact_mut();
         let mut wrote = false;
         f(el, &mut |k, v| {
@@ -340,13 +361,13 @@ impl Document {
             wrote = true;
         });
         drop(txn);
-        self.elements_rev += wrote as u64;
+        self.blocks_rev += wrote as u64;
     }
 
-    pub fn set_rect(&mut self, id: ElementId, rect: [f32; 4]) {
-        self.edit_element(id, |el, write| {
-            let old = element::rect_fields(el.rect);
-            for (o, n) in old.iter().zip(element::rect_fields(rect)) {
+    fn set_block_rect(&mut self, id: BlockId, rect: [f32; 4]) {
+        self.edit_block(id, |el, write| {
+            let old = block::rect_fields(el.rect);
+            for (o, n) in old.iter().zip(block::rect_fields(rect)) {
                 if o.1 != n.1 {
                     write(n.0, n.1);
                 }
@@ -355,11 +376,11 @@ impl Document {
         });
     }
 
-    pub fn set_kind(&mut self, id: ElementId, kind: ElementKind) {
-        self.edit_element(id, |el, write| {
+    pub fn set_kind(&mut self, id: BlockId, kind: BlockKind) {
+        self.edit_block(id, |el, write| {
             let same = std::mem::discriminant(&el.kind) == std::mem::discriminant(&kind);
-            let old = if same { element::kind_fields(&el.kind) } else { Vec::new() };
-            for (k, v) in element::kind_fields(&kind) {
+            let old = if same { block::kind_fields(&el.kind) } else { Vec::new() };
+            for (k, v) in block::kind_fields(&kind) {
                 if !old.iter().any(|(ok, ov)| *ok == k && *ov == v) {
                     write(k, v);
                 }
@@ -368,22 +389,22 @@ impl Document {
         });
     }
 
-    pub fn remove_element(&mut self, id: ElementId) {
-        let Some((layer, _)) = self.find_element(id) else { return };
-        if let Some(Out::YMap(elements)) = self.layer_map(layer).and_then(|m| m.get(&self.doc.transact(), "elements")) {
-            elements.remove(&mut self.doc.transact_mut(), &id.to_string());
+    pub fn remove_block(&mut self, id: BlockId) {
+        let Some((layer, _)) = self.find_block(id) else { return };
+        if let Some(Out::YMap(blocks)) = self.layer_map(layer).and_then(|m| m.get(&self.doc.transact(), "blocks")) {
+            blocks.remove(&mut self.doc.transact_mut(), &id.to_string());
         }
         if let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) {
-            l.elements.retain(|e| e.id != id);
+            l.blocks.retain(|e| e.id != id);
         }
-        self.elements_rev += 1;
+        self.blocks_rev += 1;
     }
 }
 
 impl Document {
-    // shortcut: linear scan, fine to ~10k elements; add a spatial index beyond that.
-    // Ink draws above elements, so within a layer strokes are tested first.
-    pub fn hit(&self, world: [f32; 2], tol: f32, strokes: bool, accept: impl Fn(&ElementKind) -> bool) -> Option<Target> {
+    // shortcut: linear scan, fine to ~10k blocks; add a spatial index beyond that.
+    // Ink draws above blocks, so within a layer strokes are tested first.
+    pub fn hit(&self, world: [f32; 2], tol: f32, strokes: bool, accept: impl Fn(&BlockKind) -> bool) -> Option<ElementHandle> {
         let inside = |r: [f32; 4]| world[0] >= r[0] && world[0] <= r[0] + r[2] && world[1] >= r[1] && world[1] <= r[1] + r[3];
         let near = |b: &[f32; 4]| world[0] >= b[0] - tol && world[0] <= b[2] + tol && world[1] >= b[1] - tol && world[1] <= b[3] + tol;
         for l in self.layers.iter().rev().filter(|l| l.visible) {
@@ -392,10 +413,10 @@ impl Document {
                 bounds.filter(|(_, b)| near(b)).find(|(i, _)| self.stroke(l.id, *i as u32).is_some_and(|l0| stroke::hits(&l0, world, tol)))
             });
             if let Some(Some((index, _))) = stroke {
-                return Some(Target::Stroke { layer: l.id, index: index as u32 });
+                return Some(ElementHandle::Stroke { layer: l.id, index: index as u32 });
             }
-            if let Some(e) = l.elements.iter().rev().find(|e| accept(&e.kind) && inside(e.rect)) {
-                return Some(Target::Element(e.id));
+            if let Some(e) = l.blocks.iter().rev().find(|e| accept(&e.kind) && inside(e.rect)) {
+                return Some(ElementHandle::Block(e.id));
             }
         }
         None

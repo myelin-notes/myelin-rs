@@ -3,10 +3,14 @@ pub const COMMIT_TOL: f32 = 0.1;
 pub type P3 = [f32; 3];
 
 // shortcut: positions limited to ±131072 world units; move to per-chunk origins if canvases grow larger
+// Radius is 10 bits at 1/16 precision.
+const RADIUS_STEP: f32 = 1.0 / 16.0;
+const MAX_RADIUS: f32 = 1023.0 * RADIUS_STEP;
+
 pub fn pack(p: P3, color: u8, cont: bool) -> [u32; 2] {
     const LIM: f32 = (1 << 21) as f32;
     let q = |v: f32| ((v * 16.0).round().clamp(-LIM, LIM - 1.0) as i32 as u32) & 0x3f_ffff;
-    let r = (p[2] * 16.0).round().clamp(0.0, 1023.0) as u32;
+    let r = (p[2] / RADIUS_STEP).round().clamp(0.0, 1023.0) as u32;
     [q(p[0]) | r << 22, q(p[1]) | (color as u32) << 22 | (cont as u32) << 30]
 }
 
@@ -23,6 +27,20 @@ pub fn bounds(l0: &[[u32; 2]]) -> [f32; 4] {
         b = [b[0].min(x - r), b[1].min(y - r), b[2].max(x + r), b[3].max(y + r)];
     }
     b
+}
+
+/// Maps points of a stroke whose bounds are `from` (x, y, w, h) onto `to`: uniform scale about the min corner, then translate; radius scales too.
+/// Scale range that keeps every nonzero radius representable after packing.
+pub fn scale_range(l0: &[[u32; 2]]) -> [f32; 2] {
+    let (lo, hi) = l0.iter().map(|w| unpack(*w).0[2]).filter(|r| *r > 0.0).fold((f32::MAX, 0.0f32), |(lo, hi), r| (lo.min(r), hi.max(r)));
+    if hi == 0.0 { [0.0, f32::INFINITY] } else { [RADIUS_STEP / lo, MAX_RADIUS / hi] }
+}
+
+pub fn remap(from: [f32; 4], to: [f32; 4]) -> impl Fn(P3) -> P3 {
+    let s = if from[2] >= from[3] { to[2] / from[2] } else { to[3] / from[3] };
+    let s = if s.is_finite() && s > 0.0 { s } else { 1.0 };
+    let (dx, dy) = (to[0] - from[0], to[1] - from[1]);
+    move |[x, y, r]| if s == 1.0 { [x + dx, y + dy, r] } else { [to[0] + s * (x - from[0]), to[1] + s * (y - from[1]), r * s] }
 }
 
 /// Whether `p` is within `tol` of the stroke's body (polyline with linearly interpolated radius).

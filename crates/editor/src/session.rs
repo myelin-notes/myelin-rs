@@ -1,7 +1,7 @@
 use myelin_core::{
     camera::Camera,
-    doc::{Document, LayerId, Target},
-    element::{Element, ElementId, ElementKind},
+    doc::{Document, ElementHandle, LayerId},
+    block::{Block, BlockId, BlockKind},
     stroke::{self, P3},
     synth,
 };
@@ -29,22 +29,14 @@ const STROKE_HIT_PX: f32 = 6.0;
 const TAP_SLOP_PX: f32 = 8.0;
 const MIN_W: f32 = 8.0;
 
-enum Drag {
-    Stroke {
-        layer: LayerId,
-        index: u32,
-        start: [f32; 2],
-        /// Uncommitted offset: pointer moves never write the document.
-        delta: [f32; 2],
-    },
-    Element {
-        id: ElementId,
-        resize: bool,
-        start: [f32; 2],
-        base: [f32; 4],
-        /// Uncommitted rect: pointer moves never write the document.
-        rect: [f32; 4],
-    },
+struct Drag {
+    target: ElementHandle,
+    resize: bool,
+    start: [f32; 2],
+    base: [f32; 4],
+    scale: [f32; 2],
+    /// Uncommitted rect: pointer moves never write the document.
+    rect: [f32; 4],
 }
 
 struct Pinch {
@@ -56,10 +48,9 @@ struct Pinch {
 pub struct Session {
     pub camera: Camera,
     pub tool: Tool,
-    pub selected: Option<Target>,
-    pub editing: Option<ElementId>,
+    pub selected: Option<ElementHandle>,
+    pub editing: Option<BlockId>,
     active: Option<LayerId>,
-    // A remote update can reorder stroke indices, so a stroke selection only holds within one epoch.
     selected_epoch: u64,
     live: Option<(u64, stroke::Builder)>,
     drag: Option<Drag>,
@@ -253,51 +244,46 @@ impl Session {
     }
 
     pub fn delete_selected(&mut self, doc: &mut Document) {
-        let stroke = self.selected_stroke(doc).map(|(layer, index)| Target::Stroke { layer, index });
-        let target = match self.selected.take() {
-            Some(Target::Stroke { .. }) => stroke,
-            t => t,
-        };
-        if let Some(t) = target {
-            doc.remove(&t);
+        if let Some((e, _)) = self.selected_rect(doc) {
+            doc.remove(&e);
         }
+        self.selected = None;
         self.editing = None;
         self.drag = None;
     }
 
-    /// The selected stroke, if it still exists as selected: not since a remote update or past the layer's end.
-    pub fn selected_stroke(&self, doc: &Document) -> Option<(LayerId, u32)> {
-        let Some(Target::Stroke { layer, index }) = &self.selected else { return None };
-        let l = doc.layers().iter().find(|l| l.id == *layer)?;
-        (self.selected_epoch == doc.epoch() && *index < l.strokes()).then_some((l.id, *index))
-    }
-
-    pub fn stroke_drag(&self, doc: &Document) -> Option<(LayerId, u32, [f32; 2])> {
-        let Some(Drag::Stroke { layer, index, delta, .. }) = &self.drag else { return None };
-        self.selected_stroke(doc).filter(|(l, i)| l == layer && i == index)?;
-        Some((*layer, *index, *delta))
-    }
-
-    /// Selected stroke bounds, offset by an in-progress drag.
-    pub fn selected_stroke_bounds(&self, doc: &Document) -> Option<[f32; 4]> {
-        let (layer, index) = self.selected_stroke(doc)?;
-        let b = doc.layers().iter().find(|l| l.id == layer)?.stroke_bounds()[index as usize];
-        let [dx, dy] = self.stroke_drag(doc).map_or([0.0; 2], |d| d.2);
-        Some([b[0] + dx, b[1] + dy, b[2] + dx, b[3] + dy])
+    fn fresh(&self, doc: &Document, e: &ElementHandle) -> bool {
+        // A remote update can reorder stroke indices, so a stroke handle only holds within one epoch.
+        !matches!(e, ElementHandle::Stroke { .. }) || self.selected_epoch == doc.epoch()
     }
 
     /// The rect to draw: the in-progress drag overrides the document.
-    pub fn element_rect(&self, e: &Element) -> [f32; 4] {
+    pub fn rect(&self, doc: &Document, e: &ElementHandle) -> Option<[f32; 4]> {
         match &self.drag {
-            Some(Drag::Element { id, rect, .. }) if *id == e.id => *rect,
-            _ => e.rect,
+            Some(d) if d.target == *e => Some(d.rect),
+            _ => doc.bounds(e),
         }
     }
 
-    pub fn selected_element<'d>(&self, doc: &'d Document) -> Option<(&'d Element, [f32; 4])> {
-        let Some(Target::Element(id)) = &self.selected else { return None };
-        let (_, e) = doc.find_element(*id)?;
-        Some((e, self.element_rect(e)))
+    /// `rect` for a block already in hand, skipping the document lookup.
+    pub fn block_rect(&self, b: &Block) -> [f32; 4] {
+        match &self.drag {
+            Some(Drag { target: ElementHandle::Block(id), rect, .. }) if *id == b.id => *rect,
+            _ => b.rect,
+        }
+    }
+
+    /// The selection and its rect; `None` once it no longer exists as selected.
+    pub fn selected_rect(&self, doc: &Document) -> Option<(ElementHandle, [f32; 4])> {
+        let e = self.selected.as_ref().filter(|e| self.fresh(doc, e))?;
+        Some((e.clone(), self.rect(doc, e)?))
+    }
+
+    /// The stroke drag in progress as (layer, index, base, rect); drawn as a preview over the hidden original.
+    pub fn stroke_drag(&self, doc: &Document) -> Option<(LayerId, u32, [f32; 4], [f32; 4])> {
+        let Some(Drag { target: target @ ElementHandle::Stroke { layer, index }, base, rect, .. }) = &self.drag else { return None };
+        self.selected_rect(doc).filter(|(e, _)| e == target)?;
+        Some((*layer, *index, *base, *rect))
     }
 
     pub fn pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
@@ -321,66 +307,59 @@ impl Session {
                 if self.drag.is_some() {
                     return;
                 }
-                let on_handle = self.selected_element(doc).filter(|(_, r)| {
+                let on_handle = self.selected_rect(doc).filter(|(_, r)| {
                     let reach = HANDLE_PX / zoom;
                     (world[0] - (r[0] + r[2])).abs() <= reach && (world[1] - (r[1] + r[3])).abs() <= reach
                 });
                 let (sel, resize) = match (on_handle, doc.hit(world, STROKE_HIT_PX / zoom, true, |_| true)) {
-                    (Some((e, _)), _) => (Some(Target::Element(e.id)), true),
+                    (Some((e, _)), _) => (Some(e), true),
                     (None, hit) => (hit, false),
                 };
-                let id = match sel {
-                    Some(Target::Element(id)) => Some(id),
+                let block = match &sel {
+                    Some(ElementHandle::Block(id)) => Some(*id),
                     _ => None,
                 };
-                if self.editing != id {
+                if self.editing != block {
                     self.editing = None;
                 }
-                self.drag = match &sel {
-                    Some(Target::Stroke { layer, index }) => {
-                        self.selected_epoch = doc.epoch();
-                        Some(Drag::Stroke { layer: *layer, index: *index, start: world, delta: [0.0; 2] })
-                    }
-                    _ => id
-                        .and_then(|i| doc.find_element(i))
-                        .map(|(_, e)| Drag::Element { id: e.id, resize, start: world, base: e.rect, rect: e.rect }),
-                };
+                self.selected_epoch = doc.epoch();
+                self.drag = sel.as_ref().and_then(|e| {
+                    let base = doc.bounds(e)?;
+                    let scale = match e {
+                        ElementHandle::Stroke { layer, index } => stroke::scale_range(&doc.stroke(*layer, *index)?),
+                        ElementHandle::Block(_) => [0.0, f32::INFINITY],
+                    };
+                    Some(Drag { target: e.clone(), resize, start: world, base, scale, rect: base })
+                });
                 self.selected = sel;
             }
-            Phase::Moved => match &mut self.drag {
-                Some(Drag::Stroke { start, delta, .. }) => {
-                    let d = [world[0] - start[0], world[1] - start[1]];
-                    // Pencil taps jitter; without slop a select would re-add the stroke on top.
-                    if *delta != [0.0; 2] || d[0].hypot(d[1]) * zoom > TAP_SLOP_PX {
-                        *delta = d;
-                    }
+            Phase::Moved => {
+                let Some(d) = &mut self.drag else { return };
+                let (dx, dy) = (world[0] - d.start[0], world[1] - d.start[1]);
+                // Pencil taps jitter; without slop a select would re-add the stroke on top.
+                if matches!(d.target, ElementHandle::Stroke { .. }) && d.rect == d.base && dx.hypot(dy) * zoom <= TAP_SLOP_PX {
+                    return;
                 }
-                Some(Drag::Element { id, resize, start, base, rect }) => {
-                    let dx = world[0] - start[0];
-                    let dy = world[1] - start[1];
-                    let [x, y, w, h] = *base;
-                    *rect = if !*resize {
-                        [x + dx, y + dy, w, h]
-                    } else if matches!(doc.find_element(*id), Some((_, Element { kind: ElementKind::Text { .. }, .. }))) {
-                        [x, y, (w + dx).max(MIN_W), h]
-                    } else {
-                        let s = ((w + dx) / w.max(1e-3)).max((h + dy) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
-                        [x, y, w * s, h * s]
-                    };
-                }
-                None => {}
-            },
+                let [x, y, w, h] = d.base;
+                let text = matches!(&d.target, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Text { .. }, .. }))));
+                d.rect = if !d.resize {
+                    [x + dx, y + dy, w, h]
+                } else if text {
+                    [x, y, (w + dx).max(MIN_W), h]
+                } else {
+                    let s = ((w + dx) / w.max(1e-3)).max((h + dy) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
+                    let s = s.max(d.scale[0]).min(d.scale[1]);
+                    [x, y, w * s, h * s]
+                };
+            }
             Phase::Ended => {
-                if let Some((layer, index, delta)) = self.stroke_drag(doc)
-                    && delta != [0.0; 2]
-                    && let Some(index) = doc.move_stroke(layer, index, delta)
+                if let Some(d) = self.drag.take()
+                    && d.rect != d.base
+                    && self.fresh(doc, &d.target)
+                    && let Some(e) = doc.set_rect(&d.target, d.rect)
                 {
-                    self.selected = Some(Target::Stroke { layer, index });
-                }
-                if let Some(Drag::Element { id, base, rect, .. }) = self.drag.take()
-                    && rect != base
-                {
-                    doc.set_rect(id, rect);
+                    self.selected = Some(e);
+                    self.selected_epoch = doc.epoch();
                 }
             }
             Phase::Cancelled => self.drag = None,
@@ -402,20 +381,20 @@ impl Session {
                 }
                 let world = self.camera.screen_to_world(pos);
                 let latex = self.tool == Tool::Latex;
-                let hit = doc.hit(world, 0.0, false, |k| matches!(k, ElementKind::Latex { .. }) == latex && !matches!(k, ElementKind::Pdf { .. }));
+                let hit = doc.hit(world, 0.0, false, |k| matches!(k, BlockKind::Latex { .. }) == latex && !matches!(k, BlockKind::Pdf { .. }));
                 let id = match hit {
-                    Some(Target::Element(id)) => Some(id),
+                    Some(ElementHandle::Block(id)) => Some(id),
                     _ => {
                         let layer = self.target_layer(doc);
                         let (size, kind) = if latex {
-                            ([140.0, 44.0], ElementKind::Latex { src: String::new(), color: 0 })
+                            ([140.0, 44.0], BlockKind::Latex { src: String::new(), color: 0 })
                         } else {
-                            ([240.0, 32.0], ElementKind::Text { text: String::new(), size: 24.0, color: 0 })
+                            ([240.0, 32.0], BlockKind::Text { text: String::new(), size: 24.0, color: 0 })
                         };
-                        doc.add_element(layer, [world[0], world[1], size[0], size[1]], kind)
+                        doc.add_block(layer, [world[0], world[1], size[0], size[1]], kind)
                     }
                 };
-                self.selected = id.map(Target::Element);
+                self.selected = id.map(ElementHandle::Block);
                 self.editing = id;
             }
         }

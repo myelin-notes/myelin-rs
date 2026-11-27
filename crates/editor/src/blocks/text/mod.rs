@@ -15,8 +15,8 @@ use gpui_elements::editable_text::{
 };
 use gpui_wgpu::wgpu;
 use myelin_core::{
-    doc::{Document, LayerId},
-    element::{ElementId, ElementKind},
+    doc::{Document, ElementHandle, LayerId},
+    block::{BlockId, BlockKind},
 };
 
 use super::{RendererInit, PrepareCtx};
@@ -45,7 +45,7 @@ struct GlyphInstance {
 struct Glyph {
     font: usize,
     id: u32,
-    /// Baseline origin relative to the element's top-left, world units.
+    /// Baseline origin relative to the block's top-left, world units.
     pos: [f32; 2],
 }
 
@@ -73,8 +73,8 @@ pub struct TextRenderer {
     layouts: Cache<Layout>,
     layers: HashMap<LayerId, GlyphBuffer>,
     scratch: Vec<GlyphInstance>,
-    heights: Vec<(ElementId, f32)>,
-    editing: Option<ElementId>,
+    heights: Vec<(BlockId, f32)>,
+    editing: Option<BlockId>,
     edit_sub: Option<Subscription>,
     pending: bool,
     palette: [[f32; 4]; 9],
@@ -247,9 +247,9 @@ impl TextRenderer {
         self.palette = std::array::from_fn(|i| ctx.color(i as u32));
         let ppu = ctx.px_per_unit();
         let mut hasher = DefaultHasher::new();
-        (ctx.elements_rev, self.atlas.generation, &self.editing).hash(&mut hasher);
-        for it in ctx.elements {
-            if let ElementKind::Text { size, color, .. } = &it.el.kind {
+        (ctx.blocks_rev, self.atlas.generation, &self.editing).hash(&mut hasher);
+        for it in ctx.blocks {
+            if let BlockKind::Text { size, color, .. } = &it.el.kind {
                 (&it.el.id, it.rect.map(f32::to_bits), bucket(size * ppu), ctx.color(*color).map(f32::to_bits)).hash(&mut hasher);
             }
         }
@@ -263,8 +263,8 @@ impl TextRenderer {
         let mut budget = RASTER_BUDGET;
         let mut incomplete = false;
         let atlas_px = self.atlas.size() as f32;
-        for it in ctx.elements {
-            let ElementKind::Text { text, size, color } = &it.el.kind else { continue };
+        for it in ctx.blocks {
+            let BlockKind::Text { text, size, color } = &it.el.kind else { continue };
             let [x, y, w, _] = it.rect;
             let system = &self.system;
             let font = &self.font;
@@ -347,11 +347,11 @@ impl TextRenderer {
 
     pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
         for (id, h) in self.heights.drain(..) {
-            let Some((_, el)) = doc.find_element(id) else { continue };
+            let Some((_, el)) = doc.find_block(id) else { continue };
             let mut rect = el.rect;
             if (rect[3] - h).abs() > 0.01 {
                 rect[3] = h;
-                doc.set_rect(id, rect);
+                doc.set_rect(&ElementHandle::Block(id), rect);
                 cx.notify();
             }
         }
@@ -359,21 +359,21 @@ impl TextRenderer {
             window.request_animation_frame();
         }
 
-        let editing = session.editing.filter(|id| matches!(doc.find_element(*id), Some((_, e)) if matches!(e.kind, ElementKind::Text { .. })));
+        let editing = session.editing.filter(|id| matches!(doc.find_block(*id), Some((_, e)) if matches!(e.kind, BlockKind::Text { .. })));
         if editing != self.editing {
             if let Some(old) = std::mem::replace(&mut self.editing, editing) {
-                let empty = matches!(doc.find_element(old), Some((_, e)) if matches!(&e.kind, ElementKind::Text { text, .. } if text.trim().is_empty()));
+                let empty = matches!(doc.find_block(old), Some((_, e)) if matches!(&e.kind, BlockKind::Text { text, .. } if text.trim().is_empty()));
                 if empty {
-                    doc.remove_element(old);
+                    doc.remove_block(old);
                 }
             }
             self.edit_sub = None;
             cx.notify();
         }
         let id = editing?;
-        let (_, el) = doc.find_element(id)?;
-        let ElementKind::Text { text, size, color } = el.kind.clone() else { return None };
-        let rect = session.element_rect(el);
+        let (_, el) = doc.find_block(id)?;
+        let BlockKind::Text { text, size, color } = el.kind.clone() else { return None };
+        let rect = session.block_rect(el);
 
         let key = SharedString::from(format!("text-edit-{id}"));
         let initial = text.clone();
@@ -386,7 +386,7 @@ impl TextRenderer {
         let typed = state.read(cx).as_str();
         if typed != text {
             // shortcut: the box text is a plain last-writer-wins string; a yrs Text type would merge concurrent edits.
-            doc.set_kind(id, ElementKind::Text { text: typed.to_owned(), size, color });
+            doc.set_kind(id, BlockKind::Text { text: typed.to_owned(), size, color });
         }
 
         let ink = self.ink(color);

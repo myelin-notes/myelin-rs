@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use myelin_core::element::ElementId;
+use myelin_core::block::BlockId;
 
 struct Entry<V> {
     text: String,
@@ -12,7 +12,7 @@ struct Entry<V> {
 
 /// Per-element layouts, recomputed only when text, font size or width change.
 pub struct Cache<V> {
-    map: HashMap<ElementId, Entry<V>>,
+    map: HashMap<BlockId, Entry<V>>,
     tick: u64,
 }
 
@@ -24,7 +24,7 @@ impl<V> Default for Cache<V> {
 
 impl<V> Cache<V> {
     /// The cached value and whether `make` just ran.
-    pub fn get(&mut self, id: ElementId, text: &str, size: f32, w: f32, make: impl FnOnce() -> V) -> (&V, bool) {
+    pub fn get(&mut self, id: BlockId, text: &str, size: f32, w: f32, make: impl FnOnce() -> V) -> (&V, bool) {
         self.tick += 1;
         let stale = self.map.get(&id).is_none_or(|e| e.text != text || e.size != size || e.w != w);
         if stale {

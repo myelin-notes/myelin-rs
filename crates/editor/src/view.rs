@@ -20,12 +20,13 @@ use mobl_adapter::{
 };
 
 use myelin_core::{
+    block::BlockKind,
     doc::{Document, LayerId},
-    element::ElementKind,
+    stroke,
 };
 
 use crate::{
-    elements::{RendererInit, VisibleElement, PrepareCtx, latex::LatexRenderer, pdf::PdfRenderer, text::TextRenderer},
+    blocks::{RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, pdf::PdfRenderer, text::TextRenderer},
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
@@ -374,17 +375,17 @@ impl CanvasView {
         let active = self.session.active_layer(doc);
         let visible: Vec<_> = doc.layers().iter().filter(|l| l.visible).collect();
         self.ranges.resize_with(visible.len(), Vec::new);
-        let drag = self.session.stroke_drag(doc).filter(|d| d.2 != [0.0; 2]);
+        let drag = self.session.stroke_drag(doc).filter(|d| d.2 != d.3);
         self.preview.clear();
         for (l, ranges) in visible.iter().zip(&mut self.ranges) {
             let ink = &gpu.layers[&l.id].ink;
             ink::visible_ranges(&ink.chunks, lod, min, max, ranges);
-            if let Some((_, i, delta)) = drag.as_ref().filter(|d| d.0 == l.id) {
+            if let Some((_, i, base, rect)) = drag.as_ref().filter(|d| d.0 == l.id) {
                 if let Some(hole) = ink.stroke_range(*i as usize, lod) {
                     ink::exclude(ranges, hole);
                 }
                 if let Some(l0) = doc.stroke(l.id, *i) {
-                    ink::moved_records(&l0, *delta, &mut self.preview);
+                    ink::mapped_records(&l0, stroke::remap(*base, *rect), &mut self.preview);
                 }
             }
         }
@@ -397,21 +398,21 @@ impl CanvasView {
         for l in &visible {
             let start = self.quads.len();
             let (mut text, mut latex, mut pdf) = (Vec::new(), Vec::new(), Vec::new());
-            for e in doc.elements(l.id) {
-                let rect = self.session.element_rect(e);
+            for e in doc.blocks(l.id) {
+                let rect = self.session.block_rect(e);
                 if rect[0] > emax[0] || rect[1] > emax[1] || rect[0] + rect[2] < emin[0] || rect[1] + rect[3] < emin[1] {
                     continue;
                 }
                 let list = match e.kind {
-                    ElementKind::Text { .. } => &mut text,
-                    ElementKind::Latex { .. } => &mut latex,
-                    ElementKind::Pdf { .. } => &mut pdf,
+                    BlockKind::Text { .. } => &mut text,
+                    BlockKind::Latex { .. } => &mut latex,
+                    BlockKind::Pdf { .. } => &mut pdf,
                 };
-                list.push(VisibleElement { el: e, rect });
+                list.push(VisibleBlock { el: e, rect });
             }
             let mut ctx = PrepareCtx {
                 layer: l.id,
-                elements: &[],
+                blocks: &[],
                 offset: camera.offset,
                 zoom: camera.zoom,
                 scale,
@@ -420,15 +421,15 @@ impl CanvasView {
                 queue,
                 textures: &mut gpu.textures,
                 blobs: &doc.blobs,
-                elements_rev: doc.elements_rev(),
+                blocks_rev: doc.blocks_rev(),
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
             };
-            ctx.elements = &pdf;
+            ctx.blocks = &pdf;
             gpu.pdf.prepare(&mut ctx);
-            ctx.elements = &latex;
+            ctx.blocks = &latex;
             gpu.latex.prepare(&mut ctx);
-            ctx.elements = &text;
+            ctx.blocks = &text;
             gpu.text.prepare(&mut ctx);
             self.quad_ranges.push(start..self.quads.len());
         }
@@ -495,11 +496,7 @@ impl CanvasView {
 
 impl CanvasView {
     fn selection_outline(&self, colors: &Colors) -> Option<Div> {
-        let (r, resizable) = match (self.session.selected_element(&self.doc), self.session.selected_stroke_bounds(&self.doc)) {
-            (Some((_, r)), _) => (r, true),
-            (None, Some(b)) => ([b[0], b[1], b[2] - b[0], b[3] - b[1]], false),
-            _ => return None,
-        };
+        let (_, r) = self.session.selected_rect(&self.doc)?;
         let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
         let (x, y, w, h) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z);
         let handle = div()
@@ -510,7 +507,7 @@ impl CanvasView {
             .rounded_full()
             .bg(colors.selected);
         let outline = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border_1().border_color(colors.selected);
-        Some(if resizable { outline.child(handle) } else { outline })
+        Some(outline.child(handle))
     }
 
     fn layers_panel(&self, colors: &Colors, cx: &mut Context<Self>) -> Stateful<Div> {

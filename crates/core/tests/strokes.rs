@@ -1,7 +1,7 @@
 use myelin_core::{
-    doc::{Document, Target},
-    element::ElementKind,
-    stroke::{Builder, bounds, simplify, unpack},
+    doc::{Document, ElementHandle},
+    block::BlockKind,
+    stroke::{Builder, bounds, pack_stroke, simplify, unpack},
 };
 
 fn line(x: f32, y: f32, color: u8) -> Vec<[u32; 2]> {
@@ -9,8 +9,8 @@ fn line(x: f32, y: f32, color: u8) -> Vec<[u32; 2]> {
     simplify(&mut pts, color)
 }
 
-fn stroke_at(layer: myelin_core::doc::LayerId, index: u32) -> Option<Target> {
-    Some(Target::Stroke { layer, index })
+fn stroke_at(layer: myelin_core::doc::LayerId, index: u32) -> Option<ElementHandle> {
+    Some(ElementHandle::Stroke { layer, index })
 }
 
 #[test]
@@ -33,25 +33,30 @@ fn hit_picks_topmost_stroke_within_tolerance_and_skips_hidden() {
 }
 
 #[test]
-fn stroke_beats_element_below_it_in_the_same_layer() {
+fn stroke_beats_block_below_it_in_the_same_layer() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let el = d.add_element(l, [0.0, -20.0, 200.0, 40.0], ElementKind::Latex { src: "x".into(), color: 0 }).unwrap();
+    let el = d.add_block(l, [0.0, -20.0, 200.0, 40.0], BlockKind::Latex { src: "x".into(), color: 0 }).unwrap();
     d.add_stroke(l, &line(0.0, 0.0, 1));
     assert_eq!(d.hit([50.0, 0.0], 6.0, true, |_| true), stroke_at(l, 0));
-    assert_eq!(d.hit([50.0, 15.0], 6.0, true, |_| true), Some(Target::Element(el)));
+    assert_eq!(d.hit([50.0, 15.0], 6.0, true, |_| true), Some(ElementHandle::Block(el)));
+}
+
+fn handle(layer: myelin_core::doc::LayerId, index: u32) -> ElementHandle {
+    ElementHandle::Stroke { layer, index }
 }
 
 #[test]
-fn move_stroke_readds_translated_points_on_top_and_logs_removal() {
+fn translating_a_stroke_readds_it_on_top_and_logs_removal() {
     let mut d = Document::new();
     let l = d.add_layer();
     let (first, second) = (line(0.0, 0.0, 4), line(0.0, 50.0, 5));
     d.add_stroke(l, &first);
     d.add_stroke(l, &second);
 
-    assert_eq!(d.move_stroke(l, 0, [20.0, 30.0]), Some(1));
-    assert_eq!(d.move_stroke(l, 9, [1.0, 1.0]), None);
+    let [x, y, w, h] = d.bounds(&handle(l, 0)).unwrap();
+    assert_eq!(d.set_rect(&handle(l, 0), [x + 20.0, y + 30.0, w, h]), Some(handle(l, 1)));
+    assert_eq!(d.set_rect(&handle(l, 9), [0.0; 4]), None);
     let layer = &d.layers()[0];
     assert_eq!(layer.removed(), [0]);
     assert_eq!(layer.strokes(), 2);
@@ -64,6 +69,31 @@ fn move_stroke_readds_translated_points_on_top_and_logs_removal() {
 }
 
 #[test]
+fn scaling_a_stroke_lands_its_bounds_on_the_rect() {
+    let mut d = Document::new();
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 4));
+    d.add_stroke(l, &line(0.0, 50.0, 4));
+    let [x, y, w, h] = d.bounds(&handle(l, 0)).unwrap();
+    let before = unpack(d.stroke(l, 0).unwrap()[0]).0[2];
+
+    let new = d.set_rect(&handle(l, 0), [x + 10.0, y - 5.0, w * 2.0, h * 2.0]).unwrap();
+    assert_eq!(new, handle(l, 1));
+    assert_eq!(d.bounds(&new), Some([x + 10.0, y - 5.0, w * 2.0, h * 2.0]));
+    assert_eq!(unpack(d.stroke(l, 1).unwrap()[0]).0[2], before * 2.0);
+}
+
+#[test]
+fn zero_size_stroke_bounds_do_not_produce_nan() {
+    let mut d = Document::new();
+    let l = d.add_layer();
+    d.add_stroke(l, &pack_stroke(&[[5.0, 5.0, 0.0]], 0));
+    assert_eq!(d.bounds(&handle(l, 0)), Some([5.0, 5.0, 0.0, 0.0]));
+    let new = d.set_rect(&handle(l, 0), [10.0, 10.0, 40.0, 40.0]).unwrap();
+    assert_eq!(d.bounds(&new), Some([10.0, 10.0, 0.0, 0.0]));
+}
+
+#[test]
 fn remove_stroke_target_keeps_bounds_in_sync() {
     let mut d = Document::new();
     let l = d.add_layer();
@@ -71,7 +101,7 @@ fn remove_stroke_target_keeps_bounds_in_sync() {
         d.add_stroke(l, &line(0.0, i as f32 * 100.0, 1));
     }
     let b = d.layers()[0].stroke_bounds().to_vec();
-    d.remove(&Target::Stroke { layer: l, index: 1 });
+    d.remove(&ElementHandle::Stroke { layer: l, index: 1 });
     let layer = &d.layers()[0];
     assert_eq!((layer.strokes(), layer.removed()), (2, &[1][..]));
     assert_eq!(layer.stroke_bounds(), [b[0], b[2]]);
