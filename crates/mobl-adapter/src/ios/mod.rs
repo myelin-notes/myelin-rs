@@ -3,6 +3,7 @@
 //! Only `convert` (pure conversions) builds off iOS, for host unit tests.
 
 #[cfg(any(test, target_os = "ios"))]
+#[cfg_attr(not(target_os = "ios"), allow(dead_code))] // host tests cover only part of it
 mod convert;
 #[cfg(target_os = "ios")]
 mod dispatcher;

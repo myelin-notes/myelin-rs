@@ -3,6 +3,7 @@
 //! Only `convert` (pure conversions) builds off Android, for host unit tests.
 
 #[cfg(any(test, target_os = "android"))]
+#[cfg_attr(not(target_os = "android"), allow(dead_code))] // host tests cover only part of it
 mod convert;
 #[cfg(target_os = "android")]
 mod dispatcher;
