@@ -360,12 +360,12 @@ impl Renderer {
         queue.write_buffer(&self.quad_buf, 0, bytemuck::cast_slice(&self.quad_scratch));
 
         let verts = 2 * (n_max + 3);
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ink") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("background") });
         let mut instances = live_points + preview_points;
         {
             let [r, g, b, a] = f.background.map(f64::from);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ink"),
+                label: Some("background"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
