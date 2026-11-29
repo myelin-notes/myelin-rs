@@ -6,7 +6,7 @@ use crate::{
 use gpui::{Context, IntoElement, Pixels, Render, SharedString, Window, div, px, prelude::*, uniform_list};
 use std::{collections::HashSet, ops::Range};
 use ui::{
-    Button, Icon, IconButton, Item, Layout, ListRow, Menu, ResizeHandle, SearchField, Size, TreeRow, Theme, Variant, scroll_area,
+    Icon, IconButton, Item, Layout, ListRow, Menu, ResizeHandle, SearchField, Size, TreeRow, Theme, Variant, scroll_area,
     theme::{Family, TextStyle},
 };
 
@@ -248,23 +248,35 @@ impl Render for Sidebar {
         let tags_header = div()
             .flex()
             .items_center()
+            .justify_between()
+            .pl(sp.xs)
             .pr(sp.sm)
+            .py(sp.xs)
             .when(!self.tags_open, |e| e.border_t_1().border_color(p.border))
             .child(
-                div().flex_1().min_w_0().child(
-                    Button::new("shell.sidebar.tags.toggle", "Tags")
-                        .variant(Variant::Ghost)
-                        .size(Size::Sm)
-                        .icon(if self.tags_open { Icon::ChevronDown } else { Icon::ChevronRight })
-                        .expanded(self.tags_open)
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.tags_open = !this.tags_open;
-                            cx.notify();
-                        })),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(sp.xs)
+                    .child(
+                        IconButton::new("shell.sidebar.tags.toggle", if self.tags_open { Icon::ChevronDown } else { Icon::ChevronRight }, "Tags")
+                            .size(Size::Xs)
+                            .expanded(self.tags_open)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.tags_open = !this.tags_open;
+                                cx.notify();
+                            })),
+                    )
+                    .child(label("Tags")),
             )
-            .child(div().px(sp.xs).text_size(th.tokens.text.caption).text_color(p.muted).child(format!("{}", self.tag_ids.len())))
-            .child(IconButton::new("shell.sidebar.tags.add", Icon::Plus, "Add tag").size(Size::Xs));
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(sp.xs)
+                    .child(div().text_size(th.tokens.text.caption).text_color(p.muted).child(format!("{}", self.tag_ids.len())))
+                    .child(IconButton::new("shell.sidebar.tags.add", Icon::Plus, "Add tag").size(Size::Xs)),
+            );
 
         let mut tags = div().flex().flex_col().flex_none();
         if self.tags_open {

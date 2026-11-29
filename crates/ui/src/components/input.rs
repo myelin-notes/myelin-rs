@@ -57,7 +57,7 @@ impl RenderOnce for TextInput {
         let state = EditableTextState::use_keyed_init(eid.clone(), window, cx, move |_, _| StringStorage::from(init));
         let focus = r.surface.focus.clone();
         let hover = r.surface.hover.clone();
-        let inset = if self.leading.is_some() { sp.xl + sp.xs } else { sp.md };
+        let inset = if self.leading.is_some() { sp.xl + sp.sm } else { sp.md };
         let mut input = text_input(eid)
             .state(state.downgrade())
             .role(Role::TextInput)

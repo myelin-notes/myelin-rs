@@ -112,6 +112,7 @@ impl RenderOnce for TreeRow {
                     .flex()
                     .items_center()
                     .gap(sp.gap)
+                    .w_full()
                     .h(sp.row)
                     .pl(sp.sm + indent * self.depth as f32)
                     .pr(sp.sm)
