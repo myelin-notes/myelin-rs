@@ -44,6 +44,15 @@ Palette, fonts and dark values come from `../myelin/packages/ui/theme.css` and `
 - Toast: white card, segment marker, optional action.
 - Dialog: radius 16, Newsreader title.
 
+## Component API
+
+- Components are `RenderOnce` builders: `Button::new("id", "Label").variant(Variant::Outline).icon(Icon::Plus).on_click(..)`. Every interactive one takes a dotted `id` and a label (the accessible name) first.
+- Values live in the component, not the caller: a switch, checkbox, radio group, segmented control, tabs and slider keep their value in window state keyed by `id` (`window.use_keyed_state`), starting from `.checked(..)`/`.selected(..)`/`.value(..)`. Pass `.on_change(f)` to take over: the component then shows the value you give it and calls `f` instead of storing it.
+- Text inputs keep their text in `gpui_elements::editable_text::EditableTextState` keyed by `id`; read it with `EditableTextState::use_keyed(id, window, cx)`.
+- Popups are opened from handlers through `ui::overlay` (`Menu::open_below`, `Dialog::open`, `Sheet::open`, `overlay::toast`); `Menu::dropdown(trigger, window, cx)`, `Popover::trigger(..)` and `Menu::context(target)` wire a trigger for you. The app root calls `Layout::update(window, cx)` and renders `OverlayHost::install(window, cx)` as its last child.
+- Tooltips are gpui's own hover tooltips, styled by the theme and skipped under `Layout::touch()`; icon-only buttons show their label.
+- `ui::gallery::Gallery` shows everything; run it with `MYELIN_SCREEN=gallery` (`MYELIN_THEME=dark`, `MYELIN_OPEN=menu,dialog,alert,sheet,toast`, `MYELIN_SIZE=WxH`).
+
 ## Layout and devices
 
 Must pass: macOS and Windows desktop, iPad, Android tablets, web (wasm). Phones must work reasonably but need not be polished.
