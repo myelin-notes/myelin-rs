@@ -5,17 +5,18 @@ edition.workspace = true
 
 [features]
 # Debug-only MCP automation server on 127.0.0.1:3847; desktop only.
-automation = ["dep:tiny_http", "dep:serde_json", "dep:base64", "dep:image", "dep:futures", "gpui/test-support", "gpui_platform/test-support"]
+automation = ["dep:tiny_http", "dep:serde_json", "dep:base64", "dep:image", "gpui/test-support", "gpui_platform/test-support"]
 
 [dependencies]
 tiny_http = { version = "0.12", optional = true }
 serde_json = { workspace = true, optional = true }
 base64 = { version = "0.22", optional = true }
-futures = { workspace = true, optional = true }
+futures.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 log.workspace = true
 editor.workspace = true
 gpui.workspace = true
+gpui_elements.workspace = true
 mobl-adapter.workspace = true
 ui.workspace = true
 
@@ -40,4 +41,8 @@ harness = false
 
 [[test]]
 name = "frame_budget"
+harness = false
+
+[[test]]
+name = "shell"
 harness = false

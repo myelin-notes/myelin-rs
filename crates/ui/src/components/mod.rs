@@ -9,6 +9,7 @@ pub mod input;
 pub mod menu;
 pub mod misc;
 pub mod popover;
+pub mod shell;
 pub mod toast;
 pub mod tooltip;
 
@@ -19,6 +20,7 @@ pub use input::{SearchField, TextInput};
 pub use menu::{Item, Menu};
 pub use misc::{Card, Chip, Kbd, ListRow, Separator, Tabs, Tag, Tone, scroll_area};
 pub use popover::Popover;
+pub use shell::{ResizeHandle, TabItem, TreeRow, WindowControl};
 pub use tooltip::TooltipExt;
 
 pub type ClickHandler = Rc<dyn Fn(&gpui::ClickEvent, &mut Window, &mut App)>;
