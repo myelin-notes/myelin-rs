@@ -72,9 +72,11 @@ fn main() {
         go(&mut ui, screen);
         run(&format!("{screen}.refresh"), &mut |ms| (0..16).for_each(|_| step(&mut ui, None, ms)));
         run(&format!("{screen}.modality"), &mut |ms| {
-            for i in 0..8 {
+            for i in 0..16 {
+                let start = Instant::now();
                 key(&mut ui, "shift");
-                step(&mut ui, None, &mut Ms::new());
+                ui.frame();
+                ms.push(start.elapsed().as_secs_f64() * 1e3);
                 step(&mut ui, Some(mv(point(px(700.), px(500. + i as f32)))), ms);
             }
         });

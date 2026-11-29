@@ -41,7 +41,7 @@ impl Harness {
     pub fn frame(&mut self) -> std::time::Duration {
         self.cx.run_until_parked();
         let start = Instant::now();
-        self.cx.update_window(self.window, |_, window, cx| window.draw(cx).clear(cx)).expect("window");
+        self.cx.update_window(self.window, |_, window, cx| { window.draw(cx).clear(cx); window.present_if_needed(); }).expect("window");
         start.elapsed()
     }
 
