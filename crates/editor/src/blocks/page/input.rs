@@ -14,6 +14,7 @@ use super::{
     keys::{self, Change, Mark},
     layout::Laid,
     slash,
+    widget::figure_markdown,
 };
 
 pub use cell::{CellAt, CellSel, TableCmd};
@@ -414,6 +415,19 @@ impl PageEdit {
         let at = clamp(&self.seen, r.start + n);
         (self.anchor, self.head, self.end, self.goal, self.marked, self.slash_pick) = (at, at, false, None, None, 0);
         self.reanchor(doc);
+    }
+
+    /// Stores a pasted or dropped image as a blob and inserts it as a figure paragraph; bytes that are not an image are ignored.
+    pub fn paste_image(&mut self, doc: &mut Document, alt: &str, bytes: Arc<[u8]>) {
+        if image::guess_format(&bytes).is_err() || self.cell.is_some() {
+            return;
+        }
+        let blob = doc.blobs.insert(bytes);
+        let (text, r) = (self.text(doc), self.sel());
+        let before = &text[..r.start];
+        let lead = if before.is_empty() || before.ends_with("\n\n") { "" } else if before.ends_with('\n') { "\n" } else { "\n\n" };
+        let md = format!("{lead}{}\n\n", figure_markdown(alt, &blob));
+        self.paste(doc, &md);
     }
 
     pub fn undo(&mut self, doc: &mut Document, redo: bool) {

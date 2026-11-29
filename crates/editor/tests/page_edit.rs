@@ -369,3 +369,21 @@ fn ime_composition_replaces_the_marked_range() {
     r.type_("你好");
     assert_eq!((r.text().as_str(), r.ed.marked.clone()), ("a你好b", None));
 }
+
+#[test]
+fn pasted_images_become_blob_figure_paragraphs_and_non_images_are_ignored() {
+    const PNG: &[u8] = &[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0];
+    let mut r = Rig::new("before after", 6);
+    r.ed.paste_image(&mut r.doc, "my [pic]", PNG.into());
+    let text = r.text();
+    let id = text.split("blob:").nth(1).and_then(|s| s.split(')').next()).unwrap();
+    assert_eq!(text, format!("before\n\n![my pic](blob:{id})\n\n after"));
+    assert_eq!(r.doc.blobs.get(id).as_deref(), Some(PNG));
+    r.ed.paste_image(&mut r.doc, "x", b"not an image"[..].into());
+    assert_eq!(r.text(), text);
+    // On a blank line it needs no extra separation, and the caret ends up below the figure rather than inside it.
+    let mut r = Rig::new("a\n\n", 3);
+    r.ed.paste_image(&mut r.doc, "p", PNG.into());
+    assert!(r.text().starts_with("a\n\n![p](blob:") && r.text().ends_with(")\n\n"));
+    assert_eq!(r.ed.head, r.text().len());
+}

@@ -1,7 +1,7 @@
 use std::{cell::Cell, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Bounds, ColorExt, PaintQuad, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding,
+    AnyElement, App, Bounds, ColorExt, PaintQuad, ClipboardEntry, ClipboardItem, Context, ExternalPaths, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Styled, UTF16Selection, WeakEntity, Window, canvas, div, point, px, size,
 };
 use gpui::prelude::FluentBuilder;
@@ -16,6 +16,11 @@ use super::{
 use crate::view::CanvasView;
 
 pub const CONTEXT: &str = "PageEdit";
+
+/// (file stem, bytes) of each readable file; non-images are rejected when inserted.
+fn read_images(paths: &[std::path::PathBuf]) -> Vec<(String, Vec<u8>)> {
+    paths.iter().filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), std::fs::read(p).ok()?))).collect()
+}
 
 gpui::actions!(page_edit, [SoftBreak, Outdent, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Code, Strike, Link]);
 
@@ -162,10 +167,24 @@ impl PageEditor {
         }
     }
 
-    // ponytail: paste is plain text; converting rich clipboard HTML to markdown waits until it is needed.
+    // ponytail: paste is plain text or images; converting rich clipboard HTML to markdown waits until it is needed.
     fn paste(&mut self, cx: &mut Context<Self>) {
-        if let Some(s) = cx.read_from_clipboard().and_then(|i| i.text()) {
+        let Some(item) = cx.read_from_clipboard() else { return };
+        if let Some(s) = item.text() {
             self.with_doc(cx, |ed, doc| ed.paste(doc, &s));
+            return;
+        }
+        let images = item.entries().iter().flat_map(|e| match e {
+            ClipboardEntry::Image(i) => vec![("image".to_owned(), i.bytes.clone())],
+            ClipboardEntry::ExternalPaths(p) => read_images(p.paths()),
+            ClipboardEntry::String(_) => Vec::new(),
+        });
+        self.insert_images(cx, images.collect());
+    }
+
+    fn insert_images(&mut self, cx: &mut Context<Self>, images: Vec<(String, Vec<u8>)>) {
+        if !images.is_empty() {
+            self.with_doc(cx, |ed, doc| images.into_iter().for_each(|(name, bytes)| ed.paste_image(doc, &name, bytes.into())));
         }
     }
 }
@@ -380,6 +399,10 @@ impl PageEditor {
         root = on!(root, e, w, Link, |s, w, cx| s.command(cx, |ed, doc| ed.link(doc)));
         root = on!(root, e, w, ShowCharacterPalette, |s, w, cx| w.show_character_palette());
 
+        root = root.on_drop::<ExternalPaths>({
+            let e = me.clone();
+            move |paths, _, cx| e.update(cx, |s, cx| s.insert_images(cx, read_images(paths.paths())))
+        });
         let mut out = div().absolute().size_full().child(root);
         if let Some(menu) = self.slash_menu(entity, doc, ink, paper) {
             out = out.child(menu);
