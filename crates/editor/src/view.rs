@@ -20,8 +20,9 @@ use mobl_adapter::{
 };
 
 use myelin_core::{
-    block::BlockKind,
-    doc::{Document, LayerId},
+    anchor::Slot,
+    block::{BlockId, BlockKind},
+    doc::{Document, ElementHandle, LayerId},
     stroke,
 };
 
@@ -115,6 +116,11 @@ pub struct CanvasView {
     pub(crate) session: Session,
     live: Vec<[u32; 2]>,
     preview: Vec<[u32; 2]>,
+    /// Records of every visible anchored stroke, moved to its current origin; `anchored_ranges` splits them per layer.
+    anchored: Vec<[u32; 2]>,
+    anchored_ranges: Vec<Range<u32>>,
+    /// `Document::all_slots` as of the block revision it was read at.
+    slots: (u64, HashMap<BlockId, Vec<Slot>>),
     quads: Vec<Quad>,
     quad_ranges: Vec<Range<usize>>,
     executor: BackgroundExecutor,
@@ -201,6 +207,9 @@ impl CanvasView {
             session: Session::default(),
             live: Vec::new(),
             preview: Vec::new(),
+            anchored: Vec::new(),
+            anchored_ranges: Vec::new(),
+            slots: (u64::MAX, HashMap::new()),
             quads: Vec::new(),
             quad_ranges: Vec::new(),
             executor: cx.background_executor().clone(),
@@ -388,6 +397,9 @@ impl CanvasView {
             let m = (CULL_MARGIN_PX - MARGIN_PX) / camera.zoom;
             ([min[0] - m, min[1] - m], [max[0] + m, max[1] + m])
         };
+        if self.slots.0 != doc.blocks_rev() {
+            self.slots = (doc.blocks_rev(), doc.all_slots());
+        }
         self.quads.clear();
         self.quad_ranges.clear();
         for l in &visible {
@@ -412,6 +424,7 @@ impl CanvasView {
                 textures: &mut gpu.textures,
                 blobs: &doc.blobs,
                 blocks_rev: doc.blocks_rev(),
+                slots: &self.slots.1,
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
             };
@@ -430,6 +443,34 @@ impl CanvasView {
             }
             self.quad_ranges.push(start..self.quads.len());
         }
+        // ponytail: anchored ink is drawn at full detail, re-packed at its origin each frame, culled per stroke; give it LOD and chunks if pages carry thousands.
+        self.anchored.clear();
+        self.anchored_ranges.clear();
+        for l in &visible {
+            let start = self.anchored.len() as u32;
+            for b in doc.blocks(l.id) {
+                let BlockKind::Page(p) = &b.kind else { continue };
+                let rect = self.session.block_rect(b);
+                for ink in &p.ink {
+                    let o = gpu.page.origin(b.id, ink.id).unwrap_or_else(|| doc.origin(ink.id));
+                    let at = [rect[0] + o[0], rect[1] + o[1]];
+                    if ink.bounds[0] + at[0] > emax[0] || ink.bounds[1] + at[1] > emax[1] || ink.bounds[2] + at[0] < emin[0] || ink.bounds[3] + at[1] < emin[1] {
+                        continue;
+                    }
+                    let drag = self.session.drag_of(&ElementHandle::Ink { page: b.id, id: ink.id });
+                    let world = drag.map(|(base, to)| stroke::remap(base, to));
+                    self.anchored.extend(ink.points.iter().map(|w| {
+                        let (p, color, cont) = stroke::unpack(*w);
+                        let p = [p[0] + at[0], p[1] + at[1], p[2]];
+                        stroke::pack(world.as_ref().map_or(p, |f| f(p)), color, cont)
+                    }));
+                }
+            }
+            self.anchored_ranges.push(start..self.anchored.len() as u32);
+        }
+        if !self.anchored.is_empty() {
+            self.anchored.extend([[0; 2]; 2]);
+        }
         gpu.pdf.end_frame();
         gpu.text.end_frame();
         gpu.page.end_frame();
@@ -438,8 +479,10 @@ impl CanvasView {
             .iter()
             .zip(&self.ranges)
             .zip(&self.quad_ranges)
-            .map(|((l, ranges), quads)| LayerDraw {
+            .zip(&self.anchored_ranges)
+            .map(|(((l, ranges), quads), anchored)| LayerDraw {
                 quads: quads.clone(),
+                anchored: anchored.clone(),
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
                 ranges,
                 live: active == Some(l.id),
@@ -458,6 +501,7 @@ impl CanvasView {
             layers: &draws,
             live: &self.live,
             preview: &self.preview,
+            anchored: &self.anchored,
             quads: &self.quads,
             textures: &gpu.textures,
             glyph_atlas: gpu.text.atlas_bind_group(),
@@ -505,6 +549,24 @@ impl CanvasView {
             .bg(colors.selected);
         let outline = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border_1().border_color(colors.selected);
         Some(outline.child(handle))
+    }
+
+    fn anchor_bar(&self, colors: &Colors, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let ui = self.session.anchor_ui(&self.doc)?;
+        let (_, r) = self.session.selected_rect(&self.doc)?;
+        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
+        let anchor = button("anchor", if ui.anchored { "Unlink" } else { "Anchor" }, colors)
+            .when(!ui.anchored && !ui.can_anchor, |b| b.opacity(0.4))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.session.toggle_anchor(&mut this.doc);
+                cx.notify();
+            }));
+        let space = button("anchor-space", if ui.makes_space { "Space: on" } else { "Space: off" }, colors).on_click(cx.listener(|this, _, _, cx| {
+            this.session.toggle_space(&mut this.doc);
+            cx.notify();
+        }));
+        let bar = div().id("anchor-bar").occlude().absolute().left(px((r[0] + o[0]) * z)).top(px((r[1] + r[3] + o[1]) * z + 6.0)).flex().gap_1().child(anchor);
+        Some(bar.when(ui.anchored, |b| b.child(space)))
     }
 
     fn layers_panel(&self, colors: &Colors, cx: &mut Context<Self>) -> Stateful<Div> {
@@ -638,6 +700,7 @@ impl Render for CanvasView {
 
         let panel = self.layers_panel(&colors, cx);
         let selection = self.selection_outline(&colors);
+        let anchor_bar = self.anchor_bar(&colors, cx);
         let overlay = match self.gpu.as_mut() {
             // All run every frame: each applies its pending resizes and ends its own stale session.
             Some(g) => {
@@ -670,6 +733,7 @@ impl Render for CanvasView {
                     .map(|g| g.target.surface().object_fit(ObjectFit::Fill).absolute().size_full()),
             )
             .children(selection)
+            .children(anchor_bar)
             .children(overlay)
             .child(div().absolute().size_full().flex().flex_col().child(bar).child(div().flex_1().flex().child(area).child(panel)))
     }

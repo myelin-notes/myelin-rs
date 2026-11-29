@@ -12,7 +12,7 @@ use myelin_core::{
 
 use super::{
     markdown::{BODY_SIZE, CALLOUT_TINT, CODE_PAD, INDENT, LINE_H, OBJECT_CHAR, Para, Role, Style, Widget},
-    paginate::{Item, paginate},
+    paginate::{At, Item, paginate},
 };
 use crate::blocks::latex::formula;
 
@@ -116,6 +116,20 @@ pub struct Laid {
     pub pages: u32,
     /// Frame height.
     pub height: f32,
+    /// Frame y of each reserved gap, in the order they were given to `layout_gaps`.
+    pub gaps: Vec<f32>,
+}
+
+/// Vertical space reserved in the flow before the paragraph holding source byte `offset`.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Gap {
+    pub offset: usize,
+    pub h: f32,
+}
+
+/// The paragraph a gap at `offset` goes before; `paras.len()` for after the last.
+pub fn para_for(paras: &[Para], offset: usize) -> usize {
+    paras.iter().position(|p| p.src.end > offset || p.src.start >= offset).unwrap_or(paras.len())
 }
 
 #[derive(Clone, Copy)]
@@ -328,7 +342,13 @@ fn shape_grid(t: &Table, width: f32, cache: &mut ShapeCache, shaper: &dyn Shaper
     Grid { cols, col_w, text_w, shaped, heights }
 }
 
-pub fn layout(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
+pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
+    layout_gaps(paras, tables, g, &[], shaper, cache)
+}
+
+// ponytail: a gap goes before its paragraph, never inside it, so a paragraph is not split around the element; split lines at the offset if that matters.
+/// A gap is one unbreakable item: it moves to the next page whole when it does not fit.
+pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &[Gap], shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
     let content_w = (g.width - 2.0 * g.margin).max(1.0);
     let content_h = (g.page_h - 2.0 * g.margin).max(1.0);
     cache.sweep();
@@ -344,28 +364,41 @@ pub fn layout(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn
         })
         .collect();
     let mut prev_bottom = 0.0f32;
-    let items: Vec<_> = paras
-        .iter()
-        .zip(&shaped)
-        .zip(&grids)
-        .zip(&boxes)
-        .map(|(((p, lines), grid), boxed)| {
-            let gap = prev_bottom.max(p.top);
-            if p.role != Role::Break {
-                prev_bottom = p.bottom;
-            }
-            let heights = match (grid, boxed) {
-                (Some(g), _) => g.heights.clone(),
-                (_, Some(b)) => vec![b.h],
-                _ => vec![p.line_h; lines.len()],
-            };
-            Item { gap, lines: heights, keep_next: matches!(p.role, Role::Heading(_)), page_break: p.role == Role::Break }
-        })
-        .collect();
-    let flow = paginate(&items, content_h, !g.continuous);
+    let mut order: Vec<(usize, usize)> = gaps.iter().enumerate().map(|(i, gap)| (para_for(&paras, gap.offset), i)).collect();
+    order.sort_unstable();
+    let (mut items, mut para_item, mut gap_item) = (Vec::with_capacity(paras.len() + gaps.len()), Vec::with_capacity(paras.len()), vec![0; gaps.len()]);
+    let mut next = order.iter().peekable();
+    for (pi, (((p, lines), grid), boxed)) in paras.iter().zip(&shaped).zip(&grids).zip(&boxes).enumerate() {
+        // A gap takes the margin its following paragraph would have had, so its top is where that paragraph started.
+        while let Some(&(_, gi)) = next.next_if(|(at, _)| *at == pi) {
+            gap_item[gi] = items.len();
+            items.push(Item { gap: prev_bottom.max(p.top), lines: vec![gaps[gi].h.max(0.0)], keep_next: false, page_break: false });
+            prev_bottom = 0.0;
+        }
+        let gap = prev_bottom.max(p.top);
+        if p.role != Role::Break {
+            prev_bottom = p.bottom;
+        }
+        let heights = match (grid, boxed) {
+            (Some(g), _) => g.heights.clone(),
+            (_, Some(b)) => vec![b.h],
+            _ => vec![p.line_h; lines.len()],
+        };
+        para_item.push(items.len());
+        items.push(Item { gap, lines: heights, keep_next: matches!(p.role, Role::Heading(_)), page_break: p.role == Role::Break });
+    }
+    for &(_, gi) in next {
+        gap_item[gi] = items.len();
+        items.push(Item { gap: prev_bottom, lines: vec![gaps[gi].h.max(0.0)], keep_next: false, page_break: false });
+        prev_bottom = 0.0;
+    }
+    let mut flow = paginate(&items, content_h, !g.continuous);
+    let y_of = |at: At| if g.continuous { g.margin + at.y } else { at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y };
+    let gap_y: Vec<f32> = gap_item.iter().map(|&i| flow.at[i].first().map_or(0.0, |a| y_of(*a))).collect();
+    let flow_at: Vec<Vec<At>> = para_item.iter().map(|&i| std::mem::take(&mut flow.at[i])).collect();
     let height = if g.continuous { g.page_h.max(flow.end + 2.0 * g.margin) } else { flow.pages as f32 * g.page_h + (flow.pages - 1) as f32 * Page::GAP };
     let (mut lines, mut decos, mut cells, mut tboxes, mut objects) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (pi, ((p, shaped), at)) in paras.iter().zip(&shaped).zip(&flow.at).enumerate() {
+    for (pi, ((p, shaped), at)) in paras.iter().zip(&shaped).zip(&flow_at).enumerate() {
         if let (Role::Table(n), Some(grid)) = (p.role, &grids[pi]) {
             let t = tables.get(n).unwrap_or(&empty);
             let x = g.margin;
@@ -453,7 +486,7 @@ pub fn layout(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn
             }
             if let Some((kind, id)) = p.callout {
                 // The fill runs on through the gap to the next paragraph of the same callout.
-                let next = paras.get(pi + 1).filter(|n| n.callout.is_some_and(|c| c.1 == id)).and_then(|_| flow.at.get(pi + 1)?.first());
+                let next = paras.get(pi + 1).filter(|n| n.callout.is_some_and(|c| c.1 == id)).and_then(|_| flow_at.get(pi + 1)?.first());
                 let h = next.filter(|n| n.page == at.page && i + 1 == shaped.len()).map_or(p.line_h, |n| n.y - at.y);
                 let (left, tint) = (x - INDENT + 4.0, CALLOUT_TINT + kind);
                 decos.push(Deco { band, rect: [left, y, content_w + g.margin - left, h], alpha: 0.1, link: false, tint });
@@ -496,5 +529,5 @@ pub fn layout(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn
         let b = &mut bands[l.band as usize];
         *b = if b.start == b.end { i..i + 1 } else { b.start..i + 1 };
     }
-    Laid { paras, lines, cells, tables: tboxes, decos, objects, bands, pages: flow.pages, height }
+    Laid { paras, lines, cells, tables: tboxes, decos, objects, bands, pages: flow.pages, height, gaps: gap_y }
 }

@@ -2,7 +2,10 @@ use std::{collections::HashMap, sync::Arc};
 
 use yrs::{Any, In, Map, MapRef, Out, ReadTxn, TextPrelim};
 
-use crate::table::{self, Table};
+use crate::{
+    anchor::{BlockAnchor, Ink, Placement},
+    table::{self, Table},
+};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Id {
@@ -64,14 +67,34 @@ pub struct Page {
     pub page_numbers: bool,
     pub text: String,
     pub tables: Vec<Table>,
+    /// Strokes anchored to this page, by id.
+    pub ink: Vec<Ink>,
 }
 
 impl Page {
+    /// The sheets of a frame at `rect`, in world units.
+    pub fn sheets(&self, rect: [f32; 4]) -> Vec<[f32; 4]> {
+        if self.layout == Layout::Continuous {
+            return vec![rect];
+        }
+        let n = (((rect[3] + Self::GAP) / (self.page_h + Self::GAP)).round() as u32).max(1);
+        (0..n).map(|i| [rect[0], rect[1] + i as f32 * (self.page_h + Self::GAP), rect[2], self.page_h]).collect()
+    }
+
+    /// The centre of `bounds` (x, y, w, h) where it overlaps the first sheet it touches; a zero-size `bounds` is a point test.
+    pub fn overlap(&self, rect: [f32; 4], bounds: [f32; 4]) -> Option<[f32; 2]> {
+        self.sheets(rect).iter().find_map(|s| {
+            let (l, r) = (s[0].max(bounds[0]), (s[0] + s[2]).min(bounds[0] + bounds[2]));
+            let (t, b) = (s[1].max(bounds[1]), (s[1] + s[3]).min(bounds[1] + bounds[3]));
+            (l <= r && t <= b).then_some([(l + r) / 2.0, (t + b) / 2.0])
+        })
+    }
+
     pub const GAP: f32 = 40.0;
     pub const MAX_MARGIN: f32 = 192.0;
 
     pub fn custom() -> Self {
-        Self { name: "Page Frame".into(), preset: None, page_h: 880.0, margin: 48.0, layout: Layout::Vertical, page_numbers: false, text: String::new(), tables: Vec::new() }
+        Self { name: "Page Frame".into(), preset: None, page_h: 880.0, margin: 48.0, layout: Layout::Vertical, page_numbers: false, text: String::new(), tables: Vec::new(), ink: Vec::new() }
     }
 
     pub fn preset(p: Preset) -> Self {
@@ -91,9 +114,10 @@ pub enum BlockKind {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Block {
     pub id: BlockId,
-    /// x, y, w, h in world units.
+    /// x, y, w, h in world units; for an anchored block, resolved from its anchor.
     pub rect: [f32; 4],
     pub kind: BlockKind,
+    pub anchor: Option<BlockAnchor>,
 }
 
 // shortcut: in memory only; persistence lands with save/load.
@@ -124,7 +148,7 @@ impl Blobs {
     }
 }
 
-fn number(v: Option<Out>) -> Option<f64> {
+pub(crate) fn number(v: Option<Out>) -> Option<f64> {
     match v {
         Some(Out::Any(Any::Number(n))) => n.as_f64(),
         _ => None,
@@ -169,7 +193,12 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
             let name = string(m.get(txn, "name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| Page::custom().name);
             let page_numbers = matches!(m.get(txn, "page_numbers"), Some(Out::Any(Any::Bool(true))));
             let (text, tables) = table::read_text(txn, &t);
-            BlockKind::Page(Page { name, preset, page_h, margin, layout, page_numbers, text, tables })
+            let mut ink: Vec<Ink> = match m.get(txn, "ink") {
+                Some(Out::YMap(im)) => im.iter(txn).filter_map(|(k, v)| if let Out::YMap(e) = v { Ink::read(txn, k.parse().ok()?, &e) } else { None }).collect(),
+                _ => Vec::new(),
+            };
+            ink.sort_by_key(|i| i.id);
+            BlockKind::Page(Page { name, preset, page_h, margin, layout, page_numbers, text, tables, ink })
         }
         "pdf" => {
             let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "pages") else { return None };
@@ -184,7 +213,11 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
         }
         _ => return None,
     };
-    Some(Block { id, rect, kind })
+    let anchor = match (string(m.get(txn, "frame")).and_then(|f| f.parse().ok()), Placement::read(txn, m)) {
+        (Some(frame), Some(place)) if !matches!(kind, BlockKind::Page(_)) => Some(BlockAnchor { frame, place, d: [rect[0], rect[1]] }),
+        _ => None,
+    };
+    Some(Block { id, rect, kind, anchor })
 }
 
 pub(crate) fn rect_fields(r: [f32; 4]) -> [(&'static str, Any); 4] {

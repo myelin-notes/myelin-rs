@@ -1,3 +1,4 @@
+mod anchors;
 mod tables;
 
 use std::{
@@ -8,12 +9,13 @@ use std::{
 };
 
 use crate::{
+    anchor::Ink,
     block::{self, Blobs, Block, BlockId, BlockKind, Id, Page},
     stroke,
     table::{self, EMBED},
 };
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, Assoc, DeepObservable, Doc, In, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, StickyIndex, Text, Transact,
+    Any, Array, ArrayPrelim, ArrayRef, Assoc, DeepObservable, Doc, In, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Text, Transact,
     TransactionMut,
     undo::{Options as UndoOptions, UndoManager},
     error::Error,
@@ -21,12 +23,16 @@ use yrs::{
     updates::decoder::Decode,
 };
 
+pub use crate::anchor::Anchor;
+
 pub type LayerId = Id;
 
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum ElementHandle {
     Block(BlockId),
     Stroke { layer: LayerId, index: u32 },
+    /// A stroke anchored to a page's text, by its stable id.
+    Ink { page: BlockId, id: Id },
 }
 
 pub struct Layer {
@@ -113,12 +119,10 @@ pub struct Document {
     blocks_rev: u64,
     pending: Arc<Mutex<Pending>>,
     undo: HashMap<BlockId, UndoManager<()>>,
+    /// Frame-local origin of each anchored element, resolved by the editor from the page layout.
+    origins: HashMap<Id, [f32; 2]>,
     pub blobs: Blobs,
 }
-
-/// A position in a page's markdown that follows the text through concurrent edits.
-#[derive(Clone)]
-pub struct Anchor(StickyIndex);
 
 fn undo_manager() -> UndoManager<()> {
     let now = || web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
@@ -215,7 +219,7 @@ impl Document {
                 sink.lock().unwrap().record(txn, events);
             }
         });
-        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, pending, undo: HashMap::new(), blobs }
+        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, pending, undo: HashMap::new(), origins: HashMap::new(), blobs }
     }
 
     pub fn load(bytes: &[u8]) -> Result<Self, Error> {
@@ -305,6 +309,7 @@ impl Document {
             self.counter = self.counter.max(c + 1);
         }
         self.blocks_rev += blocks_changed as u64;
+        self.relocate();
         self.sort();
         Ok(())
     }
@@ -418,6 +423,7 @@ impl Document {
         match e {
             ElementHandle::Block(id) => self.remove_block(*id),
             ElementHandle::Stroke { layer, index } => self.remove_stroke(*layer, *index),
+            ElementHandle::Ink { page, id } => self.remove_ink(*page, *id),
         }
     }
 
@@ -428,6 +434,11 @@ impl Document {
             ElementHandle::Stroke { layer, index } => {
                 let [x0, y0, x1, y1] = *self.layers.iter().find(|l| l.id == *layer)?.stroke_bounds.get(*index as usize)?;
                 [x0, y0, x1, y1].iter().all(|v| v.is_finite()).then_some([x0, y0, x1 - x0, y1 - y0])
+            }
+            ElementHandle::Ink { page, id } => {
+                let ([ox, oy], ink) = self.ink_origin(*page, *id)?;
+                let b = ink.bounds;
+                Some([b[0] + ox, b[1] + oy, b[2] - b[0], b[3] - b[1]])
             }
         }
     }
@@ -453,6 +464,21 @@ impl Document {
                 self.add_stroke(*layer, &moved);
                 let index = self.layers.iter().find(|l| l.id == *layer)?.strokes() - 1;
                 Some(ElementHandle::Stroke { layer: *layer, index })
+            }
+            ElementHandle::Ink { page, id } => {
+                let ([ox, oy], ink) = self.ink_origin(*page, *id)?;
+                let b = ink.bounds;
+                let map = stroke::remap([b[0], b[1], b[2] - b[0], b[3] - b[1]], [rect[0] - ox, rect[1] - oy, rect[2], rect[3]]);
+                let points: Vec<_> = ink
+                    .points
+                    .iter()
+                    .map(|w| {
+                        let (p, color, cont) = stroke::unpack(*w);
+                        stroke::pack(map(p), color, cont)
+                    })
+                    .collect();
+                self.set_ink_points(*page, *id, points);
+                Some(e.clone())
             }
         }
     }
@@ -490,7 +516,7 @@ impl Document {
         blocks.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields));
         drop(txn);
         let l = self.layers.iter_mut().find(|l| l.id == layer)?;
-        l.blocks.push(Block { id, rect, kind });
+        l.blocks.push(Block { id, rect, kind, anchor: None });
         self.blocks_rev += 1;
         Some(id)
     }
@@ -518,15 +544,22 @@ impl Document {
     }
 
     fn set_block_rect(&mut self, id: BlockId, rect: [f32; 4]) {
+        // An anchored block stores its displacement from the anchor's world origin.
+        let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
+        let stored = |r: [f32; 4]| [r[0] - at[0], r[1] - at[1], r[2], r[3]];
         self.edit_block(id, |el, write| {
-            let old = block::rect_fields(el.rect);
-            for (o, n) in old.iter().zip(block::rect_fields(rect)) {
+            let old = block::rect_fields(stored(el.rect));
+            for (o, n) in old.iter().zip(block::rect_fields(stored(rect))) {
                 if o.1 != n.1 {
                     write(n.0, n.1);
                 }
             }
             el.rect = rect;
+            if let Some(a) = &mut el.anchor {
+                a.d = [rect[0] - at[0], rect[1] - at[1]];
+            }
         });
+        self.relocate();
     }
 
     /// A page's markdown is never touched here; edit it with `edit_page_text`.
@@ -535,6 +568,7 @@ impl Document {
             if let (BlockKind::Page(new), BlockKind::Page(old)) = (&mut kind, &el.kind) {
                 new.text.clone_from(&old.text);
                 new.tables.clone_from(&old.tables);
+                new.ink.clone_from(&old.ink);
             }
             let same = std::mem::discriminant(&el.kind) == std::mem::discriminant(&kind);
             let old = if same { block::kind_fields(&el.kind) } else { Vec::new() };
@@ -650,6 +684,9 @@ impl Document {
 
     pub fn remove_block(&mut self, id: BlockId) {
         let Some((layer, _)) = self.find_block(id) else { return };
+        for child in self.anchored_blocks(id) {
+            self.unanchor(&ElementHandle::Block(child));
+        }
         self.undo.remove(&id);
         if let Some(Out::YMap(blocks)) = self.layer_map(layer).and_then(|m| m.get(&self.doc.transact(), "blocks")) {
             blocks.remove(&mut self.doc.transact_mut(), &id.to_string());
@@ -674,6 +711,10 @@ impl Document {
             });
             if let Some(Some((index, _))) = stroke {
                 return Some(ElementHandle::Stroke { layer: l.id, index: index as u32 });
+            }
+            let ink = strokes.then(|| l.blocks.iter().rev().find_map(|b| self.hit_ink(b, world, tol))).flatten();
+            if ink.is_some() {
+                return ink;
             }
             if let Some(e) = l.blocks.iter().rev().find(|e| accept(&e.kind) && inside(e.rect)) {
                 return Some(ElementHandle::Block(e.id));

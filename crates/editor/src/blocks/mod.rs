@@ -1,8 +1,11 @@
 use gpui_wgpu::wgpu;
 use myelin_core::{
+    anchor::Slot,
     doc::LayerId,
-    block::{Blobs, Block},
+    block::{Blobs, Block, BlockId},
 };
+
+use std::collections::HashMap;
 
 use crate::{render::Quad, textures::TextureCache};
 
@@ -40,6 +43,8 @@ pub struct PrepareCtx<'a> {
     pub blobs: &'a Blobs,
     /// `Document::blocks_rev`; unchanged means no block changed since the last frame.
     pub blocks_rev: u64,
+    /// Anchored elements per page, with their text offsets resolved.
+    pub slots: &'a HashMap<BlockId, Vec<Slot>>,
     /// Appended in draw order, before the layer's ink.
     pub quads: &'a mut Vec<Quad>,
     pub(crate) colors: &'a [[f32; 4]; 9],

@@ -77,6 +77,8 @@ pub struct Frame<'a> {
     pub live: &'a [[u32; 2]],
     /// A translated copy of the stroke being dragged, drawn at the layer flagged `preview`.
     pub preview: &'a [[u32; 2]],
+    /// Anchored strokes of every layer, drawn above that layer's blocks; each `LayerDraw::anchored` is a range of it.
+    pub anchored: &'a [[u32; 2]],
     pub quads: &'a [Quad],
     pub textures: &'a TextureCache,
     pub glyph_atlas: &'a wgpu::BindGroup,
@@ -87,6 +89,7 @@ pub struct LayerDraw<'a> {
     pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
+    pub anchored: Range<u32>,
     pub live: bool,
     pub preview: bool,
 }
@@ -111,6 +114,7 @@ pub struct Renderer {
     quad_scratch: Vec<QuadInst>,
     live: LiveStrokeBuffer,
     preview: LiveStrokeBuffer,
+    anchored: LiveStrokeBuffer,
     ink_color: [f32; 4],
     colors: [[f32; 4]; 9],
 }
@@ -251,6 +255,7 @@ impl Renderer {
         let quad_buf = gpu::GrowBuffer::new(device, "quads", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, 256 * size_of::<QuadInst>() as u64);
         let live = live_buffer(device, &points_layout, 1024);
         let preview = live_buffer(device, &points_layout, 1024);
+        let anchored = live_buffer(device, &points_layout, 1024);
         Self {
             ink_pipeline,
             grid_pipeline,
@@ -266,6 +271,7 @@ impl Renderer {
             quad_scratch: Vec::new(),
             live,
             preview,
+            anchored,
             ink_color: [f32::NAN; 4],
             colors: [[0.0; 4]; 9],
         }
@@ -319,6 +325,7 @@ impl Renderer {
         );
         let live_points = fill(&mut self.live, device, queue, &self.points_layout, f.live);
         let preview_points = fill(&mut self.preview, device, queue, &self.points_layout, f.preview);
+        let anchored_points = fill(&mut self.anchored, device, queue, &self.points_layout, f.anchored);
 
         self.quad_scratch.clear();
         self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst { rect: q.rect, uv: q.uv, tint: q.tint }));
@@ -328,7 +335,7 @@ impl Renderer {
 
         let verts = 2 * (n_max + 3);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("background") });
-        let mut instances = live_points + preview_points;
+        let mut instances = live_points + preview_points + anchored_points;
         {
             let [r, g, b, a] = f.background.map(f64::from);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
@@ -382,6 +389,10 @@ impl Renderer {
                 for range in layer.ranges {
                     instances += range.len() as u32;
                     pass.draw(0..verts, range.clone());
+                }
+                if !layer.anchored.is_empty() {
+                    pass.set_bind_group(1, &self.anchored.bind_group, &[]);
+                    pass.draw(0..verts, layer.anchored.clone());
                 }
                 if layer.preview && preview_points > 0 {
                     pass.set_bind_group(1, &self.preview.bind_group, &[]);

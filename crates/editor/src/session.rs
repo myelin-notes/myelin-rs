@@ -1,11 +1,15 @@
+use std::{collections::HashMap, sync::Arc};
+
 use myelin_core::{
     camera::Camera,
     doc::{Document, ElementHandle, LayerId},
-    block::{Block, BlockId, BlockKind, Layout, Page},
+    block::{Block, BlockId, BlockKind, Id, Layout, Page},
     stroke::{self, P3},
     synth,
 };
 use web_time::Instant;
+
+use crate::blocks::page::layout::{Laid, para_for};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -31,6 +35,31 @@ fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
     matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(Page { preset: Some(_), layout: Layout::Vertical, .. }), .. })))
 }
 
+/// What the selection toolbar shows for an element that can hang in a page's text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AnchorUi {
+    pub anchored: bool,
+    pub makes_space: bool,
+    pub can_anchor: bool,
+}
+
+fn own_id(e: &ElementHandle) -> Option<Id> {
+    match e {
+        ElementHandle::Block(id) | ElementHandle::Ink { id, .. } => Some(*id),
+        ElementHandle::Stroke { .. } => None,
+    }
+}
+
+/// The topmost page, other than `skip`, whose sheets `bounds` (x, y, w, h) touch, and the centre of the touch.
+fn page_overlap(doc: &Document, bounds: [f32; 4], skip: Option<BlockId>) -> Option<(BlockId, [f32; 2])> {
+    doc.layers().iter().rev().filter(|l| l.visible).find_map(|l| {
+        doc.blocks(l.id).iter().rev().find_map(|b| match &b.kind {
+            BlockKind::Page(p) if Some(b.id) != skip => p.overlap(b.rect, bounds).map(|at| (b.id, at)),
+            _ => None,
+        })
+    })
+}
+
 const HANDLE_PX: f32 = 12.0;
 const STROKE_HIT_PX: f32 = 6.0;
 const TAP_SLOP_PX: f32 = 8.0;
@@ -54,6 +83,8 @@ struct Pinch {
 #[derive(Default)]
 pub struct Session {
     pub camera: Camera,
+    /// The latest layout of each page frame, supplied by the renderer; anchoring reads text positions from it.
+    pub layouts: HashMap<BlockId, Arc<Laid>>,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
     editing: Option<BlockId>,
@@ -124,8 +155,18 @@ impl Session {
         if commit {
             let pts = b.finish();
             if !pts.is_empty() {
-                let layer = self.target_layer(doc);
-                doc.add_stroke(layer, &stroke::pack_stroke(&pts, 0));
+                let packed = stroke::pack_stroke(&pts, 0);
+                // A stroke that starts or ends on a page hangs from its text.
+                let anchored = [pts[0], pts[pts.len() - 1]].iter().find_map(|p| {
+                    let at = [p[0], p[1]];
+                    let (page, _) = page_overlap(doc, [at[0], at[1], 0.0, 0.0], None)?;
+                    let (offset, origin) = self.spot(doc, page, at, false, None)?;
+                    doc.add_anchored_stroke(page, &packed, offset, origin, false, 0.0)
+                });
+                if anchored.is_none() {
+                    let layer = self.target_layer(doc);
+                    doc.add_stroke(layer, &packed);
+                }
             }
         }
     }
@@ -318,6 +359,94 @@ impl Session {
         Some((*layer, *index, *base, *rect))
     }
 
+    /// The drag in progress on `e` as (base, rect), once it has moved.
+    pub fn drag_of(&self, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
+        self.drag.as_ref().filter(|d| d.target == *e && d.rect != d.base).map(|d| (d.base, d.rect))
+    }
+
+    /// The text offset and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
+    /// paragraph under `at` (after the last one when `at` is below the text). `own` is the element's id: its current gap is not part of
+    /// the layout it is being placed in, so a point inside the gap means the text after it, and positions below it move up by its height.
+    fn spot(&self, doc: &Document, page: BlockId, at: [f32; 2], space: bool, own: Option<Id>) -> Option<(usize, [f32; 2])> {
+        let laid = self.layouts.get(&page)?;
+        let (_, Block { kind: BlockKind::Page(p), rect, .. }) = doc.find_block(page)? else { return None };
+        let n = laid.paras.len();
+        let slots = doc.page_slots(page);
+        let own = own.and_then(|id| {
+            let k = slots.iter().filter(|s| s.gap.is_some()).position(|s| s.id == id)?;
+            let s = slots.iter().find(|s| s.id == id)?;
+            Some((para_for(&laid.paras, s.offset), s.gap?, *laid.gaps.get(k)?))
+        });
+        let mut local = [at[0] - rect[0], at[1] - rect[1]];
+        if let Some((_, h, top)) = own.filter(|o| local[1] >= o.2 && local[1] < o.2 + o.1) {
+            local[1] = top + h;
+        }
+        let shift = |idx: usize| own.filter(|o| o.0 < n && o.0 <= idx).map_or(0.0, |o| o.1);
+        let hit = laid.hit(local);
+        let idx = laid.line_for(hit.off, hit.end).map_or(0, |i| laid.lines[i].para);
+        if !space {
+            return Some((hit.off, [0.0, laid.line_top(hit.off) - shift(idx)]));
+        }
+        if let Some(l) = laid.lines.last().filter(|l| local[1] > l.pos[1] + l.h) {
+            return Some((p.text.len(), [0.0, l.pos[1] + l.h + laid.paras[l.para].bottom - shift(n)]));
+        }
+        let first = laid.lines.iter().find(|l| l.para == idx);
+        Some((laid.paras.get(idx).map_or(hit.off, |p| p.src.start), [0.0, first.map_or(0.0, |l| l.pos[1]) - shift(idx)]))
+    }
+
+    fn attach(&self, doc: &mut Document, e: &ElementHandle, page: BlockId, at: [f32; 2], space: bool) -> Option<ElementHandle> {
+        let (offset, origin) = self.spot(doc, page, at, space, own_id(e))?;
+        doc.anchor(e, page, offset, origin, space)
+    }
+
+    // ponytail: text reflows when the drag is released, not live under the pointer.
+    /// After a move or resize an anchored element stays anchored where it touches its page and is released where it no longer does.
+    fn rehang(&self, doc: &mut Document, e: ElementHandle) -> ElementHandle {
+        let Some((page, space)) = doc.anchored(&e) else { return e };
+        let touch = doc.bounds(&e).and_then(|b| match doc.find_block(page)? {
+            (_, Block { kind: BlockKind::Page(p), rect, .. }) => p.overlap(*rect, b),
+            _ => None,
+        });
+        let moved = match touch {
+            Some(at) => self.attach(doc, &e, page, at, space),
+            None => doc.unanchor(&e),
+        };
+        moved.unwrap_or(e)
+    }
+
+    pub fn anchor_ui(&self, doc: &Document) -> Option<AnchorUi> {
+        let (e, rect) = self.selected_rect(doc)?;
+        if matches!(&e, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(_), .. })))) {
+            return None;
+        }
+        Some(match doc.anchored(&e) {
+            Some((_, makes_space)) => AnchorUi { anchored: true, makes_space, can_anchor: true },
+            None => AnchorUi { anchored: false, makes_space: matches!(e, ElementHandle::Block(_)), can_anchor: page_overlap(doc, rect, None).is_some_and(|(p, _)| self.layouts.contains_key(&p)) },
+        })
+    }
+
+    /// Unlinks the selected element, or hangs it in the topmost page it touches (blocks make space, strokes do not).
+    pub fn toggle_anchor(&mut self, doc: &mut Document) {
+        let Some((e, rect)) = self.selected_rect(doc) else { return };
+        let next = if doc.anchored(&e).is_some() {
+            doc.unanchor(&e)
+        } else {
+            page_overlap(doc, rect, own_id(&e)).and_then(|(page, at)| self.attach(doc, &e, page, at, matches!(e, ElementHandle::Block(_))))
+        };
+        self.selected = Some(next.unwrap_or(e));
+        self.selected_epoch = doc.epoch();
+    }
+
+    /// Switches whether the selected anchored element reserves room for itself in the text.
+    pub fn toggle_space(&mut self, doc: &mut Document) {
+        let Some((e, rect)) = self.selected_rect(doc) else { return };
+        let Some((page, space)) = doc.anchored(&e) else { return };
+        let at = [rect[0] + rect[2] / 2.0, if space { rect[1] + rect[3] / 2.0 } else { rect[1] }];
+        if let Some(next) = self.attach(doc, &e, page, at, !space) {
+            self.selected = Some(next);
+        }
+    }
+
     pub fn pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
         if self.tool == Tool::Pen {
             return self.pen(doc, id, phase, pos, pressure, predicted);
@@ -359,6 +488,7 @@ impl Session {
                     let base = doc.bounds(e)?;
                     let scale = match e {
                         ElementHandle::Stroke { layer, index } => stroke::scale_range(&doc.stroke(*layer, *index)?),
+                        ElementHandle::Ink { page, id } => stroke::scale_range(&doc.ink(*page, *id)?.points),
                         ElementHandle::Block(_) => [0.0, f32::INFINITY],
                     };
                     Some(Drag { target: e.clone(), resize, start: world, base, scale, rect: base })
@@ -390,6 +520,7 @@ impl Session {
                     && self.fresh(doc, &d.target)
                     && let Some(e) = doc.set_rect(&d.target, d.rect)
                 {
+                    let e = self.rehang(doc, e);
                     if d.resize
                         && let ElementHandle::Block(id) = &e
                         && let Some((_, Block { kind: BlockKind::Page(page), .. })) = doc.find_block(*id)

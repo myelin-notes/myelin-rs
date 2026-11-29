@@ -8,7 +8,7 @@ use std::{
 
 use gpui::{AnyElement, AppContext, CaretAffinity, CaretPosition, Context, Entity, Font, SharedString, TextRun, Window, WindowTextSystem, black, font, px};
 use myelin_core::{
-    block::{Blobs, BlockId, BlockKind, Layout, Page},
+    block::{Blobs, BlockId, BlockKind, Id, Layout, Page},
     doc::{Document, ElementHandle},
 };
 use unicode_segmentation::UnicodeSegmentation;
@@ -17,6 +17,7 @@ use super::{PrepareCtx, RendererInit, text::{Glyphs, atlas::bucket, to_hsla}};
 use crate::{render::{Quad, target_color}, session::Session, textures::bucket as texture_bucket, view::CanvasView};
 use super::latex;
 
+pub mod anchor;
 pub mod caret;
 pub mod edit;
 pub mod input;
@@ -30,7 +31,7 @@ pub mod ui;
 pub mod widget;
 
 use input::PageEdit;
-use layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout};
+use layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout_gaps};
 use markdown::{CALLOUT_TINT, OBJECT_CHAR, Style, Widget, parse, parse_live};
 use widget::{Sizes, Source};
 use ui::PageEditor;
@@ -124,6 +125,9 @@ struct Cached {
     laid: Arc<Laid>,
     shapes: ShapeCache,
     used: u64,
+    /// Origins of the page's anchored elements, until the overlay hands them to the document.
+    origins: Vec<(Id, [f32; 2])>,
+    unsent: bool,
 }
 
 /// Quads of one band, relative to the frame's top-left.
@@ -276,13 +280,16 @@ impl PageRenderer {
             let sel = self.sel.get();
             let mut hasher = DefaultHasher::new();
             (&page.text, &page.tables, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, editing.then_some(sel), self.sizes.version()).hash(&mut hasher);
+            let slots = ctx.slots.get(&id).map_or(&[][..], Vec::as_slice);
+            slots.iter().for_each(|s| (s.id, s.offset, s.gap.map(f32::to_bits)).hash(&mut hasher));
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), objects: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }), used: 0 });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), objects: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0, gaps: Vec::new() }), used: 0, origins: Vec::new(), unsent: false });
             if cached.sig != lsig {
                 // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
                 let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };
-                cached.laid = Arc::new(layout(paras, &page.tables, &g, &Gpui { text: &self.system, sizes: &self.sizes, blobs: ctx.blobs }, &mut cached.shapes));
-                cached.sig = lsig;
+                cached.laid = Arc::new(layout_gaps(paras, &page.tables, &g, &anchor::gaps(slots), &Gpui { text: &self.system, sizes: &self.sizes, blobs: ctx.blobs }, &mut cached.shapes));
+                cached.origins = anchor::origins(slots, &cached.laid);
+                (cached.sig, cached.unsent) = (lsig, true);
             }
             cached.used = self.tick;
             let laid = &cached.laid;
@@ -366,7 +373,21 @@ impl PageRenderer {
         }
     }
 
+    /// An anchored element's origin as laid out this frame.
+    pub fn origin(&self, page: BlockId, id: Id) -> Option<[f32; 2]> {
+        self.laid.get(&page)?.origins.iter().find(|o| o.0 == id).map(|o| o.1)
+    }
+
     pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
+        let mut moved = false;
+        for (id, c) in self.laid.iter_mut().filter(|(_, c)| c.unsent) {
+            c.unsent = false;
+            session.layouts.insert(*id, c.laid.clone());
+            moved |= doc.set_origins(&c.origins);
+        }
+        if moved {
+            cx.notify();
+        }
         for (id, h) in self.heights.drain(..) {
             let Some((_, el)) = doc.find_block(id) else { continue };
             let mut rect = el.rect;
