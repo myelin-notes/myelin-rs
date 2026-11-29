@@ -27,7 +27,7 @@ fn tools() -> Value {
           "inputSchema": obj(json!({ "x": n, "y": n, "phase": { "enum": ["down", "move", "up"] } }), &["x", "y", "phase"]) },
         { "name": "ui_theme", "description": "Set the theme.", "inputSchema": obj(json!({ "name": { "enum": ["light", "dark", "system"] } }), &["name"]) },
         { "name": "ui_screenshot", "description": "PNG of the window.", "inputSchema": obj(json!({}), &[]) },
-        { "name": "frame_stats", "description": "Frame time p50/p95/max in ms over the last 240 frames, and frames rendered since the previous call.",
+        { "name": "frame_stats", "description": "Frame time p50/p95/max in ms over the frames rendered since the previous call (at most 240), and their count.",
           "inputSchema": obj(json!({}), &[]) },
     ])
 }
@@ -41,7 +41,7 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
     window.update(cx, |_, window, _| window.set_a11y_forced(true)).ok();
     eprintln!("automation: MCP at http://127.0.0.1:{}/mcp", server::port());
     cx.spawn(async move |cx| {
-        let mut last_total = crate::frame_stats::read().total;
+        let mut last_total = gpui::recent_frame_times().0;
         while let Some(job) = rx.next().await {
             let server::Job { tool, args, reply } = job;
             let out = cx
@@ -139,7 +139,7 @@ fn run(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: 
             Ok(vec![json!({ "type": "image", "data": data, "mimeType": "image/png" })])
         }
         "frame_stats" => {
-            let st = crate::frame_stats::read();
+            let st = crate::frame_stats::read(*last_total);
             let since = st.total - std::mem::replace(last_total, st.total);
             text(json!({ "frames_since_last_call": since, "total_frames": st.total, "samples": st.samples,
                 "p50_ms": st.p50_ms, "p95_ms": st.p95_ms, "max_ms": st.max_ms }))
