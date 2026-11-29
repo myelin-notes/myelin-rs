@@ -1,0 +1,137 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Myelin refined — components</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<link href="https://fonts.googleapis.com/css2?family=Hanken+Grotesk:wght@400;500;600;700&amp;family=Newsreader:ital,opsz,wght@0,6..72,500;1,6..72,400&amp;family=JetBrains+Mono:wght@400;500&amp;display=swap" rel="stylesheet">
+<style>
+body{margin:0}
+a{color:#1c2738}a:hover{color:#005236}
+</style>
+</helmet>
+<div style="width: 560px; height: 980px; box-sizing: border-box; padding: 32px 36px; background: #F7F9FB; font-family: 'Hanken Grotesk', system-ui, sans-serif; color: #191C1E; display: flex; flex-direction: column; gap: 24px">
+
+<section style="display: flex; flex-direction: column; gap: 10px">
+<span style="font: 500 10px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: #5B6677">BUTTON · DEFAULT / OUTLINE / SECONDARY / GHOST / DESTRUCTIVE / LINK</span>
+<div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center">
+<button style="font: 600 13px 'Hanken Grotesk', sans-serif; color: #FFFFFF; background: linear-gradient(180deg, #2A3A50, #1C2738); border: none; border-radius: 10px; box-shadow: inset 0 1px 0 rgba(255,255,255,0.14), 0 1px 0 #0E1520, 0 6px 14px -8px rgba(28,39,56,0.55); padding: 8px 14px; cursor: pointer">New Canvas</button>
+<button style="font: 500 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: #FFFFFF; border: 1px solid #D5DAE0; border-radius: 10px; box-shadow: 0 1px 0 #E3E7EB; padding: 7px 13px; cursor: pointer">Import</button>
+<button style="font: 500 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: #E8ECF0; border: none; border-radius: 10px; padding: 8px 13px; cursor: pointer">Cancel</button>
+<button style="font: 500 13px 'Hanken Grotesk', sans-serif; color: #43474A; background: transparent; border: none; border-radius: 10px; padding: 8px 10px; cursor: pointer">Skip</button>
+<button style="font: 600 13px 'Hanken Grotesk', sans-serif; color: #8A2A2A; background: #F7E6E4; border: none; border-radius: 10px; padding: 8px 13px; cursor: pointer">Remove</button>
+<button style="font: 500 13px 'Hanken Grotesk', sans-serif; color: #1C2738; background: transparent; border: none; padding: 8px 2px; text-decoration: underline; text-decoration-color: #6FFBBE; text-decoration-thickness: 3px; text-underline-offset: 3px; cursor: pointer">What's new</button>
+</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 10px">
+<span style="font: 500 10px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: #5B6677">CANVAS TOOLBAR · ACTIVE TOOL CARRIES A MYELIN SEGMENT</span>
+<div role="toolbar" aria-label="Tools" style="align-self: flex-start; display: flex; align-items: center; gap: 2px; background: rgba(255,255,255,0.86); border: 1px solid #E3E7EB; border-radius: 14px; box-shadow: 0 18px 40px -24px rgba(28,39,56,0.28), 0 0 0 1px rgba(255,255,255,0.6) inset; padding: 5px">
+<button aria-label="Pen" aria-pressed="true" style="position: relative; width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: #1C2738; color: #FFFFFF; border: none; border-radius: 10px; cursor: pointer">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"></path><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"></path></svg>
+<span style="position: absolute; bottom: 3px; width: 12px; height: 3px; border-radius: 2px; background: #6FFBBE"></span>
+</button>
+<button aria-label="Select" style="width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: transparent; color: #43474A; border: none; border-radius: 10px; cursor: pointer">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 4 7 17 2.5-7.5L21 11Z"></path></svg>
+</button>
+<button aria-label="Text" style="width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: transparent; color: #43474A; border: none; border-radius: 10px; cursor: pointer">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 7V4h16v3"></path><path d="M9 20h6"></path><path d="M12 4v16"></path></svg>
+</button>
+<button aria-label="LaTeX" style="width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: transparent; color: #43474A; border: none; border-radius: 10px; cursor: pointer">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 7V4H6l6 8-6 8h12v-3"></path></svg>
+</button>
+<button aria-label="Page" style="width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: transparent; color: #43474A; border: none; border-radius: 10px; cursor: pointer">
+<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9Z"></path><path d="M14 3v6h6"></path><path d="M8 13h8"></path><path d="M8 17h5"></path></svg>
+</button>
+<span style="width: 1px; height: 20px; background: #E3E7EB; margin: 0 4px"></span>
+<button aria-label="Ink colour" style="width: 36px; height: 36px; display: flex; align-items: center; justify-content: center; background: transparent; border: none; border-radius: 10px; cursor: pointer"><span style="width: 18px; height: 18px; border-radius: 50%; background: #1C2738; box-shadow: 0 0 0 2px #FFFFFF, 0 0 0 3px #D5DAE0"></span></button>
+</div>
+</section>
+
+<div style="display: flex; gap: 18px">
+<section style="flex: 1; display: flex; flex-direction: column; gap: 10px">
+<span style="font: 500 10px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: #5B6677">NEW (DROPDOWN)</span>
+<div role="menu" style="background: #FFFFFF; border: 1px solid #E3E7EB; border-radius: 12px; box-shadow: 0 18px 40px -24px rgba(28,39,56,0.32); padding: 5px; display: flex; flex-direction: column; gap: 1px">
+<span style="font: 500 10px 'JetBrains Mono', monospace; letter-spacing: 0.1em; color: #5B6677; padding: 6px 10px 4px">CREATE</span>
+<button role="menuitem" style="font: 400 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: transparent; border: none; border-radius: 8px; padding: 7px 10px; text-align: left; cursor: pointer">New Folder</button>
+<button role="menuitem" style="display: flex; align-items: center; gap: 8px; font: 500 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: #F2F4F6; border: none; border-radius: 8px; padding: 7px 10px; text-align: left; cursor: pointer"><span aria-hidden="true" style="width: 3px; height: 14px; border-radius: 2px; background: #1ABD84"></span>New Canvas<span style="margin-left: auto; font: 400 11px 'JetBrains Mono', monospace; color: #5B6677">⌘N</span></button>
+<button role="menuitem" style="display: flex; justify-content: space-between; font: 400 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: transparent; border: none; border-radius: 8px; padding: 7px 10px; text-align: left; cursor: pointer"><span>From template</span><span style="color: #5B6677">›</span></button>
+<div style="height: 1px; background: #EEF1F4; margin: 3px 8px"></div>
+<button role="menuitem" style="font: 400 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: transparent; border: none; border-radius: 8px; padding: 7px 10px; text-align: left; cursor: pointer">Import</button>
+</div>
+</section>
+<section style="flex: 1; display: flex; flex-direction: column; gap: 10px">
+<span style="font: 500 10px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: #5B6677">ITEM (CONTEXT MENU)</span>
+<div role="menu" style="background: #FFFFFF; border: 1px solid #E3E7EB; border-radius: 12px; box-shadow: 0 18px 40px -24px rgba(28,39,56,0.32); padding: 5px; display: flex; flex-direction: column; gap: 1px">
+<button role="menuitem" style="font: 400 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: transparent; border: none; border-radius: 8px; padding: 6px 10px; text-align: left; cursor: pointer">Rename</button>
+<button role="menuitem" style="font: 400 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: transparent; border: none; border-radius: 8px; padding: 6px 10px; text-align: left; cursor: pointer">Move to…</button>
+<button role="menuitem" style="font: 400 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: transparent; border: none; border-radius: 8px; padding: 6px 10px; text-align: left; cursor: pointer">Manage Tags</button>
+<button role="menuitem" style="font: 400 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: transparent; border: none; border-radius: 8px; padding: 6px 10px; text-align: left; cursor: pointer">Save as template</button>
+<button role="menuitem" style="font: 400 13px 'Hanken Grotesk', sans-serif; color: #191C1E; background: transparent; border: none; border-radius: 8px; padding: 6px 10px; text-align: left; cursor: pointer">Version History</button>
+<div style="height: 1px; background: #EEF1F4; margin: 3px 8px"></div>
+<button role="menuitem" style="font: 500 13px 'Hanken Grotesk', sans-serif; color: #8A2A2A; background: transparent; border: none; border-radius: 8px; padding: 6px 10px; text-align: left; cursor: pointer">Remove</button>
+</div>
+</section>
+</div>
+
+<section style="display: flex; flex-direction: column; gap: 12px">
+<span style="font: 500 10px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: #5B6677">INPUT · SWITCH · SEGMENTED</span>
+<label style="display: flex; flex-direction: column; gap: 6px">
+<span style="font: 500 12px 'Hanken Grotesk', sans-serif; color: #43474A">Name</span>
+<input value="L07 Substitution" style="font: 400 14px 'Hanken Grotesk', sans-serif; color: #191C1E; background: #FFFFFF; border: 1px solid #1C2738; border-radius: 10px; padding: 9px 12px; outline: none; box-shadow: 0 0 0 3px rgba(111,251,190,0.45)">
+</label>
+<label style="display: flex; flex-direction: column; gap: 6px">
+<span style="font: 500 12px 'Hanken Grotesk', sans-serif; color: #43474A">Search (rest)</span>
+<input value="" placeholder="Search notes" style="font: 400 14px 'Hanken Grotesk', sans-serif; color: #191C1E; background: #EEF1F4; border: 1px solid transparent; border-radius: 10px; padding: 9px 12px; outline: none">
+</label>
+<div style="display: flex; align-items: center; justify-content: space-between; font-size: 13px"><span>Pressure</span><button role="switch" aria-checked="true" aria-label="Pressure" style="width: 40px; height: 22px; border-radius: 999px; border: none; background: #1C2738; padding: 3px; display: flex; justify-content: flex-end; cursor: pointer"><span style="width: 22px; height: 16px; border-radius: 999px; background: #6FFBBE"></span></button></div>
+<div style="display: flex; align-items: center; justify-content: space-between; font-size: 13px"><span>Snap to grid</span><button role="switch" aria-checked="false" aria-label="Snap to grid" style="width: 40px; height: 22px; border-radius: 999px; border: none; background: #CDD3DA; padding: 3px; display: flex; justify-content: flex-start; cursor: pointer"><span style="width: 22px; height: 16px; border-radius: 999px; background: #FFFFFF; box-shadow: 0 1px 2px rgba(25,28,30,0.2)"></span></button></div>
+<div style="display: flex; align-items: center; justify-content: space-between; font-size: 13px"><span>Drawing input</span>
+<div role="radiogroup" aria-label="Drawing input" style="display: flex; gap: 2px; background: #E8ECF0; border-radius: 10px; padding: 3px">
+<button role="radio" aria-checked="true" style="font: 600 12px 'Hanken Grotesk', sans-serif; background: #FFFFFF; color: #1C2738; border: none; border-radius: 7px; box-shadow: 0 1px 2px rgba(25,28,30,0.12); padding: 5px 12px; cursor: pointer">Pen</button>
+<button role="radio" aria-checked="false" style="font: 500 12px 'Hanken Grotesk', sans-serif; background: transparent; color: #43474A; border: none; border-radius: 7px; padding: 5px 12px; cursor: pointer">Touch</button>
+</div>
+</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 10px">
+<span style="font: 500 10px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: #5B6677">CANVAS STYLE · TOOLTIP · TOAST</span>
+<div style="display: flex; gap: 8px">
+<button aria-pressed="true" style="flex: 1; height: 44px; border-radius: 10px; border: 1.5px solid #1C2738; box-shadow: 0 0 0 3px rgba(111,251,190,0.45); background-color: #FFFFFF; background-image: linear-gradient(#E3E7EB 1px, transparent 1px), linear-gradient(90deg, #E3E7EB 1px, transparent 1px); background-size: 8px 8px; font: 500 10px 'JetBrains Mono', monospace; color: #1C2738; cursor: pointer">Grid</button>
+<button style="flex: 1; height: 44px; border-radius: 10px; border: 1px solid #E3E7EB; background-color: #FFFFFF; background-image: radial-gradient(#B9C1CA 1px, transparent 1px); background-size: 8px 8px; font: 500 10px 'JetBrains Mono', monospace; color: #43474A; cursor: pointer">Dots</button>
+<button style="flex: 1; height: 44px; border-radius: 10px; border: 1px solid #E3E7EB; background: #FFFFFF; font: 500 10px 'JetBrains Mono', monospace; color: #43474A; cursor: pointer">Blank</button>
+<button style="flex: 1; height: 44px; border-radius: 10px; border: 1px solid #E3E7EB; background-color: #FFFFFF; background-image: linear-gradient(#E3E7EB 1px, transparent 1px); background-size: 8px 10px; font: 500 10px 'JetBrains Mono', monospace; color: #43474A; cursor: pointer">Lines</button>
+<button style="flex: 1; height: 44px; border-radius: 10px; border: 1px dashed #B9C1CA; background: #FFFFFF; font: 500 10px 'JetBrains Mono', monospace; color: #43474A; cursor: pointer">Image</button>
+</div>
+<div style="display: flex; align-items: center; gap: 14px">
+<span role="tooltip" style="display: inline-flex; align-items: center; gap: 8px; background: #1C2738; color: #FFFFFF; font: 500 12px 'Hanken Grotesk', sans-serif; padding: 6px 7px 6px 10px; border-radius: 8px">Undo <kbd style="font: 500 10px 'JetBrains Mono', monospace; color: #6FFBBE; background: rgba(255,255,255,0.08); border-radius: 4px; padding: 1px 5px">⌘Z</kbd></span>
+<div role="status" style="flex: 1; display: flex; align-items: center; gap: 10px; background: #FFFFFF; border: 1px solid #E3E7EB; border-radius: 12px; box-shadow: 0 18px 40px -24px rgba(28,39,56,0.32); padding: 10px 12px">
+<span aria-hidden="true" style="width: 3px; height: 16px; border-radius: 2px; background: #EF4444"></span>
+<span style="font-size: 13px">Could not import the template.</span>
+<button style="margin-left: auto; font: 600 12px 'Hanken Grotesk', sans-serif; color: #1C2738; background: transparent; border: none; padding: 2px 4px; cursor: pointer">Retry</button>
+</div>
+</div>
+</section>
+
+<section style="display: flex; flex-direction: column; gap: 10px">
+<span style="font: 500 10px 'JetBrains Mono', monospace; letter-spacing: 0.12em; color: #5B6677">DIALOG HEADER · NEWSREADER FOR TITLES ONLY</span>
+<div style="background: #FFFFFF; border: 1px solid #E3E7EB; border-radius: 16px; box-shadow: 0 18px 40px -24px rgba(28,39,56,0.32); padding: 18px 20px; display: flex; flex-direction: column; gap: 6px">
+<span style="font: 500 22px 'Newsreader', Georgia, serif; color: #191C1E">Page setup</span>
+<span style="font: 400 13px 'Hanken Grotesk', sans-serif; color: #43474A">Paper size and margins apply to every page in this frame.</span>
+</div>
+</section>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":560,"height":980}}'>
+class Component extends DCLogic {
+renderVals() {
+return {};
+}
+}
+</script>
+</body>
+</html>
