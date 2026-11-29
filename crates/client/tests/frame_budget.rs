@@ -129,6 +129,12 @@ fn main() {
         }
         if let Ok(dir) = std::env::var("MYELIN_SHOTS") {
             std::fs::create_dir_all(&dir).ok();
+            if screen == "canvas" {
+                ui.click("shell.sidebar.new");
+                ui.cx.capture_screenshot(ui.window).expect("screenshot").save(format!("{dir}/canvas-menu.png")).expect("png");
+                key(&mut ui, "escape");
+                ui.frame();
+            }
             let image = ui.cx.capture_screenshot(ui.window).expect("screenshot");
             image.save(format!("{dir}/{screen}.png")).expect("png");
         }

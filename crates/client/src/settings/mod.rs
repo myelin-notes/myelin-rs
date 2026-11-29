@@ -5,9 +5,8 @@ mod parts;
 mod repository;
 mod sections;
 
-use gpui::{AnyElement, Bounds, Context, IntoElement, Pixels, Render, ScrollHandle, Window, canvas, div, point, px, prelude::*};
-use std::{cell::Cell, rc::Rc};
-use ui::{Button, Icon, Item, Layout, ListRow, Menu, Variant, Width, scroll_area, theme::Theme};
+use gpui::{AnyElement, App, Bounds, Context, IntoElement, ListAlignment, ListOffset, ListState, Pixels, Render, Window, div, list, px, prelude::*};
+use ui::{Button, Icon, Item, Layout, ListRow, Menu, Variant, Width, theme::Theme};
 
 
 struct Meta {
@@ -37,8 +36,6 @@ const RAIL_FROM: f32 = 1024.;
 const RAIL_WIDTH: f32 = 192.;
 const FRAME_WIDTH: f32 = 1008.;
 const CONTENT_WIDTH: f32 = 768.;
-// scroll-mt-12 in the TS source.
-const ANCHOR: f32 = 48.;
 
 const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
@@ -60,38 +57,61 @@ fn section(id: &str) -> AnyElement {
 }
 
 pub struct SettingsView {
-    scroll: ScrollHandle,
+    list: ListState,
     sections: Vec<&'static Meta>,
-    // Each section's window-space bounds, written during prepaint by a probe inside it.
-    bounds: Rc<[Cell<Bounds<Pixels>>]>,
     active: usize,
 }
 
 impl SettingsView {
     pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
         let sections: Vec<_> = SECTIONS.iter().filter(|s| !(MOBILE && s.desktop_only)).collect();
-        let bounds = sections.iter().map(|_| Cell::default()).collect();
-        Self { scroll: ScrollHandle::new(), sections, bounds, active: 0 }
+        // Item 0 is the page header, item i + 1 is section i.
+        let list = ListState::new(sections.len() + 1, ListAlignment::Top, px(400.));
+        Self { list, sections, active: 0 }
     }
 
     fn spy(&mut self) {
-        let view = self.scroll.bounds();
+        let view = self.list.viewport_bounds();
         let (band_top, band_bottom) = (view.top() + view.size.height * 0.2, view.top() + view.size.height * 0.3);
-        for (i, b) in self.bounds.iter().enumerate() {
-            let b = b.get();
-            if b.size.height > px(0.) && b.bottom() >= band_top && b.top() <= band_bottom {
+        for i in 0..self.sections.len() {
+            if let Some(b) = self.list.bounds_for_item(i + 1)
+                && b.bottom() >= band_top
+                && b.top() <= band_bottom
+            {
                 self.active = i;
                 return;
             }
         }
     }
+
+    fn header(&self, window: &mut Window, cx: &mut App, railed: bool) -> AnyElement {
+        let th = Theme::get(cx);
+        let sp = th.space(Layout::get(cx));
+        let list = self.list.clone();
+        div()
+            .pt(sp.xl * 2.)
+            .flex()
+            .flex_col()
+            .gap(sp.md)
+            .child(th.text(div(), &th.recipes.text.page_title).child("Settings"))
+            .when(!railed, |e| {
+                let mut menu = Menu::new("settings.jump.menu");
+                for (i, s) in self.sections.iter().enumerate() {
+                    let list = list.clone();
+                    menu = menu.item(Item::new(s.id, s.title).icon(s.icon).radio(i == self.active).on_select(move |_, _| jump(&list, i)));
+                }
+                e.child(menu.dropdown(
+                    Button::new("settings.jump", self.sections[self.active].title).variant(Variant::Outline).icon(self.sections[self.active].icon).icon_end(Icon::ChevronDown),
+                    window,
+                    cx,
+                ))
+            })
+            .into_any_element()
+    }
 }
 
-fn jump(scroll: &ScrollHandle, bounds: &Cell<Bounds<Pixels>>, window: &mut Window) {
-    let b = bounds.get();
-    let y = (scroll.offset().y + scroll.bounds().top() + px(ANCHOR) - b.top()).clamp(-scroll.max_offset().y, Pixels::ZERO);
-    scroll.set_offset(point(Pixels::ZERO, y));
-    window.refresh();
+fn jump(list: &ListState, section: usize) {
+    list.scroll_to(ListOffset { item_ix: section + 1, offset_in_item: Pixels::ZERO });
 }
 
 impl Render for SettingsView {
@@ -103,56 +123,32 @@ impl Render for SettingsView {
         let p = &th.tokens.palette;
         let railed = f32::from(window.viewport_size().width) >= RAIL_FROM;
         let gap = if layout.width == Width::Compact { sp.xl + sp.md } else { sp.xl * 2. };
+        let last = self.sections.len();
 
-        let mut content = scroll_area("settings.scroll")
-            .track_scroll(&self.scroll)
-            .flex_1()
-            .min_w_0()
-            .max_w(px(CONTENT_WIDTH))
-            .h_full()
-            .flex()
-            .flex_col()
-            .gap(gap)
-            .pt(sp.xl * 2.)
-            .pb(sp.xl * 2.)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(sp.md)
-                    .child(th.text(div(), &th.recipes.text.page_title).child("Settings"))
-                    .when(!railed, |e| {
-                        let scroll = self.scroll.clone();
-                        let mut menu = Menu::new("settings.jump.menu");
-                        for (i, s) in self.sections.iter().enumerate() {
-                            let (scroll, bounds) = (scroll.clone(), self.bounds.clone());
-                            menu = menu.item(Item::new(s.id, s.title).icon(s.icon).radio(i == self.active).on_select(move |w, _| jump(&scroll, &bounds[i], w)));
-                        }
-                        e.child(menu.dropdown(
-                            Button::new("settings.jump", self.sections[self.active].title).variant(Variant::Outline).icon(self.sections[self.active].icon).icon_end(Icon::ChevronDown),
-                            window,
-                            cx,
-                        ))
-                    }),
-            );
-        for (i, s) in self.sections.iter().enumerate() {
-            let probe = self.bounds.clone();
-            content = content.child(
-                div()
-                    .id(s.id)
-                    .relative()
-                    .child(canvas(move |b, _, _| probe[i].set(b), |_, _, _, _| {}).absolute().size_full())
-                    .child(section(s.id)),
-            );
-        }
+        let content = div().flex_1().min_w_0().max_w(px(CONTENT_WIDTH)).h_full().child(
+            list(
+                self.list.clone(),
+                cx.processor(move |this, ix: usize, window, cx| {
+                    if ix == 0 {
+                        return this.header(window, cx, railed);
+                    }
+                    let s = this.sections[ix - 1];
+                    div().id(s.id).pt(gap).when(ix == last, |e| e.pb(gap)).child(section(s.id)).into_any_element()
+                }),
+            )
+            .size_full(),
+        );
 
         let rail = railed.then(|| {
-            let scroll = self.scroll.clone();
-            let wheel = self.scroll.clone();
+            let list = self.list.clone();
+            let wheel = self.list.clone();
             let mut nav = div().flex().flex_col().gap(sp.xs / 2.);
             for (i, s) in self.sections.iter().enumerate() {
-                let (scroll, bounds) = (scroll.clone(), self.bounds.clone());
-                nav = nav.child(ListRow::new(format!("settings.rail.{}", s.id), s.title).icon(s.icon).selected(i == self.active).on_click(move |_, w, _| jump(&scroll, &bounds[i], w)));
+                let list = list.clone();
+                nav = nav.child(ListRow::new(format!("settings.rail.{}", s.id), s.title).icon(s.icon).selected(i == self.active).on_click(move |_, w, _| {
+                    jump(&list, i);
+                    w.refresh();
+                }));
             }
             div()
                 .id("settings.rail")
@@ -161,11 +157,9 @@ impl Render for SettingsView {
                 .pt(sp.xl * 2.)
                 .child(th.text(div(), &th.recipes.text.eyebrow).mb(sp.lg).child("Settings"))
                 .child(nav)
-                // The rail sits outside the scroll area, so wheel events over it are forwarded.
+                // The rail sits outside the list, so wheel events over it are forwarded.
                 .on_scroll_wheel(move |e, w, _| {
-                    let dy = e.delta.pixel_delta(px(20.)).y;
-                    let y = (wheel.offset().y + dy).clamp(-wheel.max_offset().y, Pixels::ZERO);
-                    wheel.set_offset(point(Pixels::ZERO, y));
+                    wheel.scroll_by(-e.delta.pixel_delta(px(20.)).y);
                     w.refresh();
                 })
         });
