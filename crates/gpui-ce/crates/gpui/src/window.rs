@@ -1180,6 +1180,7 @@ pub(crate) struct PrepaintStateIndex {
     deferred_draws_index: usize,
     dispatch_tree_index: usize,
     accessed_element_states_index: usize,
+    a11y_nodes_index: usize,
     line_layout_index: LineLayoutIndex,
 }
 
@@ -3813,6 +3814,7 @@ impl Window {
             deferred_draws_index: self.next_frame.deferred_draws.len(),
             dispatch_tree_index: self.next_frame.dispatch_tree.len(),
             accessed_element_states_index: self.next_frame.accessed_element_states.len(),
+            a11y_nodes_index: self.a11y.nodes_index(),
             line_layout_index: self.text_system.layout_index(),
         }
     }
@@ -3837,6 +3839,13 @@ impl Window {
         );
         self.text_system
             .reuse_layouts(range.start.line_layout_index..range.end.line_layout_index);
+
+        if self.a11y.is_active() {
+            self.a11y.reuse_nodes(
+                range.start.a11y_nodes_index..range.end.a11y_nodes_index,
+                self.focus,
+            );
+        }
 
         let reused_subtree = self.next_frame.dispatch_tree.reuse_subtree(
             range.start.dispatch_tree_index..range.end.dispatch_tree_index,

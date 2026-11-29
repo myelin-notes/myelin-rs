@@ -1,23 +1,19 @@
 mod common;
 use common::{Harness, SIZES};
 use client::{nav::{self, Screen}, shell::Root};
-use gpui::{AppContext as _, HeadlessAppContext, px, size};
+use gpui::AppContext as _;
 use std::sync::Arc;
 
 fn open(w: u32, h: u32, screen: Screen, dark: bool) -> Harness {
-    let text_system = gpui_platform::current_platform(true).text_system();
-    let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(ui::Assets), gpui_platform::current_headless_renderer);
-    cx.update(|cx| {
-        ui::init(cx);
-        ui::Theme::set(Arc::new(if dark { ui::theme::dark() } else { ui::theme::light() }), cx);
-        nav::go(screen, cx);
-    });
-    let window = cx.open_window(size(px(w as f32), px(h as f32)), |window, cx| cx.new(|cx| Root::new(window, cx))).expect("window").into();
-    cx.update_window(window, |_, window, _| window.set_a11y_forced(true)).expect("window");
-    let mut ui = Harness { cx, window };
-    ui.frame();
-    ui.frame();
-    ui
+    Harness::open_with(
+        w,
+        h,
+        |cx| {
+            ui::Theme::set(Arc::new(if dark { ui::theme::dark() } else { ui::theme::light() }), cx);
+            nav::go(screen, cx);
+        },
+        |window, cx| cx.new(|cx| Root::new(window, cx)),
+    )
 }
 
 fn main() {

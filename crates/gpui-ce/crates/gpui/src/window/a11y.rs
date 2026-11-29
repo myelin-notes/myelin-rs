@@ -154,6 +154,12 @@ pub(crate) struct A11y {
     pub(crate) focus_ids: FxHashMap<NodeId, FocusId>,
     pub(crate) node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
     pub(crate) action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
+    /// The previous frame's nodes, bounds, focusables and listeners, which
+    /// cached views copy from when they reuse their prepaint.
+    prev_nodes: Vec<(NodeId, accesskit::Node)>,
+    prev_focus_ids: FxHashMap<NodeId, FocusId>,
+    prev_node_bounds: FxHashMap<NodeId, Bounds<Pixels>>,
+    prev_action_listeners: FxHashMap<NodeId, Vec<(Action, A11yActionListener)>>,
     /// The window's title, used to label the root node so assistive
     /// technology can tell windows apart.
     window_title: Option<SharedString>,
@@ -184,6 +190,10 @@ impl A11y {
             focus_ids: FxHashMap::default(),
             node_bounds: FxHashMap::default(),
             action_listeners: FxHashMap::default(),
+            prev_nodes: Vec::new(),
+            prev_focus_ids: FxHashMap::default(),
+            prev_node_bounds: FxHashMap::default(),
+            prev_action_listeners: FxHashMap::default(),
             window_title,
             last_focus_without_node: None,
             debug: debug::A11yDebug::default(),
@@ -283,15 +293,16 @@ impl A11y {
 
     /// Clear per-frame state and push the root node to start a new frame.
     pub(crate) fn begin_frame(&mut self) {
-        self.focus_ids.clear();
-        self.node_bounds.clear();
-        self.action_listeners.clear();
+        self.prev_focus_ids = std::mem::take(&mut self.focus_ids);
+        self.prev_node_bounds = std::mem::take(&mut self.node_bounds);
+        self.prev_action_listeners = std::mem::take(&mut self.action_listeners);
         self.nodes.begin_frame(self.window_title.as_ref());
     }
 
     /// Finalize the tree and produce a [`TreeUpdate`] for the platform adapter.
     pub(crate) fn end_frame(&mut self, frame: debug::FrameDebugInfo) -> TreeUpdate {
         let update = self.nodes.finalize();
+        self.prev_nodes.clone_from(&update.nodes);
         self.debug.capture(
             &update,
             self.nodes.focus,
@@ -303,6 +314,46 @@ impl A11y {
         #[cfg(debug_assertions)]
         self.debug.capture_node_info(&self.nodes.node_info);
         update
+    }
+
+    /// Index of the next finished node, for bracketing a cached view's nodes.
+    pub(crate) fn nodes_index(&self) -> usize {
+        self.nodes.all_nodes.len()
+    }
+
+    /// Re-emit the nodes the previous frame finished in `range`, along with
+    /// their bounds, focusables and action listeners, under the current parent.
+    pub(crate) fn reuse_nodes(&mut self, range: std::ops::Range<usize>, focus: Option<FocusId>) {
+        let Some(reused) = self.prev_nodes.get(range) else {
+            return;
+        };
+        let children: FxHashSet<NodeId> = reused
+            .iter()
+            .flat_map(|(_, node)| node.children().iter().copied())
+            .collect();
+        for (id, node) in reused {
+            if !self.nodes.seen_ids.insert(*id) {
+                continue;
+            }
+            if !children.contains(id)
+                && let Some(parent) = self.nodes.nodes_stack.last_mut()
+            {
+                parent.push_child(*id);
+            }
+            self.nodes.all_nodes.push((*id, node.clone()));
+            if let Some(bounds) = self.prev_node_bounds.get(id) {
+                self.node_bounds.insert(*id, *bounds);
+            }
+            if let Some(focus_id) = self.prev_focus_ids.get(id).copied() {
+                self.focus_ids.insert(*id, focus_id);
+                if focus == Some(focus_id) {
+                    self.nodes.set_focus(*id);
+                }
+            }
+            if let Some(listeners) = self.prev_action_listeners.remove(id) {
+                self.action_listeners.insert(*id, listeners);
+            }
+        }
     }
 
     pub(crate) fn debug_tree_json(&self) -> Option<String> {
