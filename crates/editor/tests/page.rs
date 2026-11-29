@@ -1,6 +1,6 @@
 use editor::blocks::page::{
     edit::diff,
-    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
+    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout, number_pages},
     markdown::{PAGE_BREAK, Role, Style, parse, parse_live},
     paginate::{At, Item, paginate},
 };
@@ -262,4 +262,17 @@ fn a_keystroke_reshapes_only_the_edited_paragraph() {
     assert_eq!(shaper.0.get(), 4);
     layout(parse_live(b, 8, 8), &[], &g, &shaper, &mut cache);
     assert_eq!(shaper.0.get(), 4);
+}
+
+#[test]
+fn page_numbers_sit_centred_on_the_bottom_margin_baseline_of_each_sheet() {
+    let src = format!("{}\n\n{PAGE_BREAK}\n\nb\n", "a");
+    let g = Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false };
+    let mut l = layout(parse(&src), &[], &g, &Fake, &mut ShapeCache::default());
+    number_pages(&mut l, &g, &Fake);
+    let nums: Vec<_> = l.numbers.iter().map(|n| (n.band, n.runs[0].text.as_str(), n.pos[0], n.pos[1] + n.runs[0].glyphs[0].pos[1])).collect();
+    assert_eq!(nums, [(0, "1", 97.0, 190.0), (1, "2", 97.0, 190.0 + 200.0 + Page::GAP)]);
+    let mut c = layout(parse(&src), &[], &Geometry { continuous: true, ..g }, &Fake, &mut ShapeCache::default());
+    number_pages(&mut c, &Geometry { continuous: true, ..g }, &Fake);
+    assert!(c.numbers.is_empty());
 }

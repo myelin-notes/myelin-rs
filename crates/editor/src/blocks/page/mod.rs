@@ -31,7 +31,7 @@ pub mod ui;
 pub mod widget;
 
 use input::PageEdit;
-use layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout_gaps};
+use layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout_gaps, number_pages};
 use markdown::{CALLOUT_TINT, OBJECT_CHAR, Style, Widget, parse, parse_live};
 use widget::{Sizes, Source};
 use ui::PageEditor;
@@ -169,18 +169,22 @@ const SYNTAX: [[[u8; 3]; 7]; 2] = [
 ];
 const CALLOUT_RGB: [[u8; 3]; 7] = [[8, 109, 221], [0, 191, 188], [8, 185, 78], [236, 117, 0], [233, 49, 71], [120, 82, 238], [158, 158, 158]];
 
-/// Target-space colour of a `Style::tint`, or `None` for the ink.
-fn tint_color(tint: u8, dark: bool, srgb: bool) -> Option<[f32; 4]> {
-    let c = |rgb: [f32; 3]| target_color([rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, 1.0], srgb);
+/// sRGB (0..=255) of a `Style::tint`, or `None` for the ink.
+pub fn tint_rgb(tint: u8, dark: bool) -> Option<[f32; 3]> {
     match tint {
-        1..=7 => Some(c(SYNTAX[usize::from(dark)][usize::from(tint) - 1].map(f32::from))),
+        1..=7 => Some(SYNTAX[usize::from(dark)][usize::from(tint) - 1].map(f32::from)),
         CALLOUT_TINT.. => {
             // Mixed toward the text colour so titles stay legible on both light and dark pages.
             let (rgb, ink) = (CALLOUT_RGB[usize::from(tint - CALLOUT_TINT).min(6)], if dark { 230.0 } else { 26.0 });
-            Some(c(rgb.map(|v| f32::from(v) * 0.75 + ink * 0.25)))
+            Some(rgb.map(|v| f32::from(v) * 0.75 + ink * 0.25))
         }
         _ => None,
     }
+}
+
+/// Target-space colour of a `Style::tint`, or `None` for the ink.
+fn tint_color(tint: u8, dark: bool, srgb: bool) -> Option<[f32; 4]> {
+    tint_rgb(tint, dark).map(|c| target_color([c[0] / 255.0, c[1] / 255.0, c[2] / 255.0, 1.0], srgb))
 }
 
 fn geometry(w: f32, p: &Page) -> Geometry {
@@ -279,15 +283,20 @@ impl PageRenderer {
             let editing = self.editing == Some(id);
             let sel = self.sel.get();
             let mut hasher = DefaultHasher::new();
-            (&page.text, &page.tables, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, editing.then_some(sel), self.sizes.version()).hash(&mut hasher);
+            (&page.text, &page.tables, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, page.page_numbers, editing.then_some(sel), self.sizes.version()).hash(&mut hasher);
             let slots = ctx.slots.get(&id).map_or(&[][..], Vec::as_slice);
             slots.iter().for_each(|s| (s.id, s.offset, s.gap.map(f32::to_bits)).hash(&mut hasher));
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), objects: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0, gaps: Vec::new() }), used: 0, origins: Vec::new(), unsent: false });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), objects: Vec::new(), numbers: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0, gaps: Vec::new() }), used: 0, origins: Vec::new(), unsent: false });
             if cached.sig != lsig {
                 // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
                 let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };
-                cached.laid = Arc::new(layout_gaps(paras, &page.tables, &g, &anchor::gaps(slots), &Gpui { text: &self.system, sizes: &self.sizes, blobs: ctx.blobs }, &mut cached.shapes));
+                let shaper = Gpui { text: &self.system, sizes: &self.sizes, blobs: ctx.blobs };
+                let mut laid = layout_gaps(paras, &page.tables, &g, &anchor::gaps(slots), &shaper, &mut cached.shapes);
+                if page.page_numbers {
+                    number_pages(&mut laid, &g, &shaper);
+                }
+                cached.laid = Arc::new(laid);
                 cached.origins = anchor::origins(slots, &cached.laid);
                 (cached.sig, cached.unsent) = (lsig, true);
             }
@@ -331,7 +340,8 @@ impl PageRenderer {
                             q.solid.push(Quad::solid(d.rect, scaled(c, d.alpha)));
                         }
                         let cells = laid.cells.iter().map(|c| &c.line).filter(|l| l.band == b);
-                        for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]).chain(cells) {
+                        let numbers = laid.numbers.iter().filter(|l| l.band == b);
+                        for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]).chain(cells).chain(numbers) {
                             for run in &l.runs {
                                 let k = bucket(run.size * ppu);
                                 let base = tint_color(run.style.tint, dark, self.srgb).unwrap_or(if run.style.link && !run.style.dim { LINK } else { ink });

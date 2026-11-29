@@ -29,6 +29,8 @@ pub struct Run {
     pub size: f32,
     pub style: Style,
     pub src: Range<usize>,
+    /// The text the glyphs draw.
+    pub text: String,
     pub glyphs: Vec<Glyph>,
 }
 
@@ -111,6 +113,8 @@ pub struct Laid {
     pub tables: Vec<TableBox>,
     pub decos: Vec<Deco>,
     pub objects: Vec<Object>,
+    /// One page number line per band, set by `number_pages`; never mixed into `lines`.
+    pub numbers: Vec<Line>,
     /// Line index range per band.
     pub bands: Vec<Range<usize>>,
     pub pages: u32,
@@ -428,7 +432,8 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                             _ => 0.0,
                         };
                         let pos = [x + c as f32 * grid.col_w + CELL_PAD[0] + dx, y + CELL_PAD[1] + i as f32 * LINE_H];
-                        let runs = sl.runs.iter().map(|r| Run { font: r.font, size: BODY_SIZE, style: r.style, src: r.text.clone(), glyphs: r.glyphs.clone() }).collect();
+                        let cell_text = t.cell(r, c).unwrap_or_default();
+                        let runs = sl.runs.iter().map(|r| Run { font: r.font, size: BODY_SIZE, style: r.style, src: r.text.clone(), text: cell_text[r.text.clone()].to_owned(), glyphs: r.glyphs.clone() }).collect();
                         let line = Line { band, pos, h: LINE_H, src: sl.text.clone(), runs, para: pi, rend: sl.text.clone(), stops: sl.stops.clone() };
                         cells.push(CellLine { cell, line });
                     }
@@ -441,11 +446,16 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
             let y = if g.continuous { g.margin + at.y } else { at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y };
             let band = if g.continuous { (at.y / g.page_h) as u32 } else { at.page };
             let mut runs = Vec::new();
+            let caption_text = match &p.widget {
+                Some(Widget::Figure { caption, .. }) => caption.as_str(),
+                _ => "",
+            };
             for (i, sl) in bx.caption.iter().flat_map(|c| c.iter()).enumerate() {
                 let (dx, dy) = ((content_w - p.indent - sl.width) / 2.0, bx.h - bx.caption.as_ref().map_or(0.0, |c| c.len() as f32 * CAPTION_LH) + i as f32 * CAPTION_LH);
                 for r in &sl.runs {
                     let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1] + dy] }).collect();
-                    runs.push(Run { font: r.font, size: CAPTION_SIZE, style: r.style, src: p.src.start..p.src.start, glyphs });
+                    let text = caption_text.get(r.text.clone()).unwrap_or_default().to_owned();
+                    runs.push(Run { font: r.font, size: CAPTION_SIZE, style: r.style, src: p.src.start..p.src.start, text, glyphs });
                 }
             }
             let rect = [g.margin + bx.rect[0], y + bx.rect[1], bx.rect[2], bx.rect[3]];
@@ -462,7 +472,7 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
             let band = if g.continuous { (at.y / g.page_h) as u32 } else { at.page };
             let x = g.margin + p.indent;
             let src_of = |r: &Range<usize>| p.source_at(r.start)..p.source_at(r.end);
-            let mut runs: Vec<Run> = sl.runs.iter().map(|r| Run { font: r.font, size: p.size, style: r.style, src: src_of(&r.text), glyphs: r.glyphs.clone() }).collect();
+            let mut runs: Vec<Run> = sl.runs.iter().map(|r| Run { font: r.font, size: p.size, style: r.style, src: src_of(&r.text), text: p.text[r.text.clone()].to_owned(), glyphs: r.glyphs.clone() }).collect();
             for r in &sl.runs {
                 let (a, b) = (x_at(&sl.stops, r.text.start), x_at(&sl.stops, r.text.end));
                 let base = r.glyphs.first().map_or(p.line_h * 0.8, |g| g.pos[1]);
@@ -481,7 +491,8 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                 let dx = -(m.width + MARKER_GAP);
                 for r in &m.runs {
                     let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1]] }).collect();
-                    runs.push(Run { font: r.font, size: p.size, style: r.style, src: p.src.start..p.src.start, glyphs });
+                    let text = p.marker.as_deref().and_then(|t| t.get(r.text.clone())).unwrap_or_default().to_owned();
+                    runs.push(Run { font: r.font, size: p.size, style: r.style, src: p.src.start..p.src.start, text, glyphs });
                 }
             }
             if let Some((kind, id)) = p.callout {
@@ -504,7 +515,8 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                         let dx = content_w - p.indent - l[0].width - CODE_PAD / 2.0;
                         for r in l.swap_remove(0).runs {
                             let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1]] }).collect();
-                            runs.push(Run { font: r.font, size: LABEL_SIZE, style: r.style, src: p.src.start..p.src.start, glyphs });
+                            let text = lang.get(r.text.clone()).unwrap_or_default().to_owned();
+                            runs.push(Run { font: r.font, size: LABEL_SIZE, style: r.style, src: p.src.start..p.src.start, text, glyphs });
                         }
                     }
                 }
@@ -529,5 +541,25 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
         let b = &mut bands[l.band as usize];
         *b = if b.start == b.end { i..i + 1 } else { b.start..i + 1 };
     }
-    Laid { paras, lines, cells, tables: tboxes, decos, objects, bands, pages: flow.pages, height, gaps: gap_y }
+    Laid { paras, lines, cells, tables: tboxes, decos, objects, numbers: Vec::new(), bands, pages: flow.pages, height, gaps: gap_y }
+}
+
+const NUMBER_SIZE: f32 = 12.0;
+
+/// Adds the centred page number to each sheet's bottom margin (vertical layout only).
+pub fn number_pages(laid: &mut Laid, g: &Geometry, shaper: &dyn Shaper) {
+    if g.continuous {
+        return;
+    }
+    laid.numbers = (0..laid.pages)
+        .filter_map(|band| {
+            let text = (band + 1).to_string();
+            let mut l = shaper.shape(&text, &[(text.len(), Style::default())], NUMBER_SIZE, LINE_H, f32::MAX / 4.0);
+            let sl = (!l.is_empty()).then(|| l.swap_remove(0))?;
+            let base = sl.runs.first().and_then(|r| r.glyphs.first()).map_or(LINE_H * 0.8, |g| g.pos[1]);
+            let top = band as f32 * (g.page_h + Page::GAP) + g.page_h - g.margin / 2.0 - base;
+            let runs = sl.runs.iter().map(|r| Run { font: r.font, size: NUMBER_SIZE, style: r.style, src: 0..0, text: text[r.text.clone()].to_owned(), glyphs: r.glyphs.clone() }).collect();
+            Some(Line { band, pos: [(g.width - sl.width) / 2.0, top], h: LINE_H, src: 0..0, runs, para: 0, rend: 0..0, stops: Vec::new() })
+        })
+        .collect();
 }
