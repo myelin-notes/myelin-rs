@@ -423,6 +423,7 @@ impl CanvasView {
                     BlockKind::Pdf { .. } => gpu.pdf.prepare(&mut ctx),
                     BlockKind::Latex { .. } => gpu.latex.prepare(&mut ctx),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
+                    BlockKind::Page(_) => {}
                 }
                 i += n;
             }

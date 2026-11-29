@@ -1,5 +1,6 @@
 use std::{
     collections::HashSet,
+    ops::Range,
     sync::{Arc, Mutex},
 };
 
@@ -8,7 +9,7 @@ use crate::{
     stroke,
 };
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, DeepObservable, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Transact,
+    Any, Array, ArrayPrelim, ArrayRef, DeepObservable, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Text, Transact,
     TransactionMut,
     error::Error,
     types::{Change, Event, Events, PathSegment},
@@ -463,7 +464,8 @@ impl Document {
             _ => map.insert(&mut txn, "blocks", MapPrelim::default()),
         };
         let fields = block::rect_fields(rect).into_iter().chain(block::kind_fields(&kind));
-        blocks.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields.map(|(k, v)| (k, In::from(v)))));
+        let fields = fields.map(|(k, v)| (k, In::from(v))).chain(block::page_text_prelim(&kind));
+        blocks.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields));
         drop(txn);
         let l = self.layers.iter_mut().find(|l| l.id == layer)?;
         l.blocks.push(Block { id, rect, kind });
@@ -505,8 +507,12 @@ impl Document {
         });
     }
 
-    pub fn set_kind(&mut self, id: BlockId, kind: BlockKind) {
+    /// A page's markdown is never touched here; edit it with `edit_page_text`.
+    pub fn set_kind(&mut self, id: BlockId, mut kind: BlockKind) {
         self.edit_block(id, |el, write| {
+            if let (BlockKind::Page(new), BlockKind::Page(old)) = (&mut kind, &el.kind) {
+                new.text.clone_from(&old.text);
+            }
             let same = std::mem::discriminant(&el.kind) == std::mem::discriminant(&kind);
             let old = if same { block::kind_fields(&el.kind) } else { Vec::new() };
             for (k, v) in block::kind_fields(&kind) {
@@ -516,6 +522,28 @@ impl Document {
             }
             el.kind = kind;
         });
+    }
+
+    /// Replaces `range` (utf8 bytes of the page's markdown) with `with`; ignored for a non-page, out of range or mid-character range.
+    pub fn edit_page_text(&mut self, id: BlockId, range: Range<usize>, with: &str) {
+        let Some((layer, el)) = self.find_block(id) else { return };
+        let BlockKind::Page(page) = &el.kind else { return };
+        if page.text.get(range.clone()).is_none() || u32::try_from(page.text.len() + with.len()).is_err() {
+            return;
+        }
+        let Some(map) = self.block_map(layer, id) else { return };
+        let Some(Out::YText(text)) = map.get(&self.doc.transact(), "text") else { return };
+        let mut txn = self.doc.transact_mut();
+        if !range.is_empty() {
+            text.remove_range(&mut txn, range.start as u32, (range.end - range.start) as u32);
+        }
+        if !with.is_empty() {
+            text.insert(&mut txn, range.start as u32, with);
+        }
+        drop(txn);
+        let Some(BlockKind::Page(page)) = self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.blocks).find(|e| e.id == id).map(|e| &mut e.kind) else { return };
+        page.text.replace_range(range, with);
+        self.blocks_rev += 1;
     }
 
     pub fn remove_block(&mut self, id: BlockId) {

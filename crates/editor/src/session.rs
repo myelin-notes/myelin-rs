@@ -255,7 +255,7 @@ impl Session {
             && match &e.kind {
                 BlockKind::Text { text, .. } => text.trim().is_empty(),
                 BlockKind::Latex { src, .. } => src.trim().is_empty(),
-                BlockKind::Pdf { .. } => false,
+                BlockKind::Pdf { .. } | BlockKind::Page(_) => false,
             }
         {
             doc.remove_block(old);
