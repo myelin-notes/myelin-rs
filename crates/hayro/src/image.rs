@@ -148,7 +148,13 @@ impl Renderer<'_> {
 
         let has_alpha = alpha_data.is_some();
         let mut may_have_transparency = has_alpha;
-        let needs_resize = x_scale < 1.0 || y_scale < 1.0;
+        // Like pdf.js, only pre-shrink images drawn below half size; the bilinear sampler
+        // handles milder downscales, and the full-resolution resample dominated render time.
+        let min_scale = if self.in_type3_glyph { 1.0 } else { 0.5 };
+        let needs_resize = x_scale < min_scale || y_scale < min_scale;
+        if !needs_resize && (x_scale < 1.0 || y_scale < 1.0) {
+            quality = ImageQuality::Medium;
+        }
         let (new_width, new_height) = if needs_resize {
             let w = (img_width as f32 * x_scale)
                 .ceil()
