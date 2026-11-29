@@ -838,3 +838,78 @@ fn hover_regions_preserve_stationary_press_suppress_pressed_moves_and_resume_on_
         "region observers must preserve normal click dispatch"
     );
 }
+
+struct Counted {
+    renders: Rc<Cell<usize>>,
+    hover: bool,
+}
+
+impl Render for Counted {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders.set(self.renders.get() + 1);
+        let el = div().size_full();
+        if self.hover {
+            el.hover_style(|s| s.bg(crate::red()))
+        } else {
+            el
+        }
+    }
+}
+
+struct TwoViews(crate::Entity<Counted>, crate::Entity<Counted>);
+
+impl Render for TwoViews {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cached = crate::StyleRefinement::default().size(px(100.));
+        div()
+            .flex()
+            .child(self.0.clone().cached(cached.clone()))
+            .child(self.1.clone().cached(cached))
+    }
+}
+
+#[gpui::test]
+fn modality_change_renders_only_the_hovered_view(cx: &mut TestAppContext) {
+    let (hovered, other) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let window = cx.add_window({
+        let (hovered, other) = (hovered.clone(), other.clone());
+        move |_, cx| {
+            let a = cx.new(|_| Counted {
+                renders: hovered,
+                hover: true,
+            });
+            let b = cx.new(|_| Counted {
+                renders: other,
+                hover: true,
+            });
+            TwoViews(a, b)
+        }
+    });
+    let any = AnyWindowHandle::from(window);
+    cx.update_window(any, |_, window, cx| {
+        window.active.set(true);
+        window.hovered.set(true);
+        window.simulate_mouse_move(point(px(50.), px(50.)), cx);
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    let before = (hovered.get(), other.get());
+
+    cx.simulate_keystrokes(any, "a");
+    cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx))
+        .unwrap();
+    assert!(
+        hovered.get() > before.0,
+        "hover is suppressed under the keyboard, so the hovered view must redraw"
+    );
+    assert_eq!(other.get(), before.1);
+
+    let before = (hovered.get(), other.get());
+    cx.update_window(any, |_, window, cx| {
+        window.simulate_mouse_move(point(px(50.), px(50.)), cx);
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    assert!(hovered.get() > before.0);
+    assert_eq!(other.get(), before.1);
+}

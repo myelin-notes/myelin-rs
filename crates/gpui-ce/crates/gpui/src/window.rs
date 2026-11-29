@@ -1002,6 +1002,7 @@ pub struct Hitbox {
     pub fragments: Option<Arc<[Bounds<Pixels>]>>,
     /// Additional user-provided tags to extend behavior of the hitbox.
     pub tags: Vec<SharedString>,
+    pub(crate) view: Option<EntityId>,
 }
 
 impl Hitbox {
@@ -5601,6 +5602,7 @@ impl Window {
             behavior,
             fragments: self.current_inline_fragments.clone(),
             tags: Vec::default(),
+            view: self.rendered_entity_stack.last().copied(),
         };
 
         self.next_frame.hitboxes.push_mut(hitbox)
@@ -5928,9 +5930,7 @@ impl Window {
             PlatformInput::Touch(_) => InputModality::Touch,
             _ => self.last_input_modality,
         };
-        if self.last_input_modality != old_modality {
-            self.refresh();
-        }
+        let modality_changed = self.last_input_modality != old_modality;
 
         // Handlers may set this to false by calling `stop_propagation`.
         cx.propagate_event = true;
@@ -6048,6 +6048,10 @@ impl Window {
             PlatformInput::KeyDown(_) | PlatformInput::KeyUp(_) => event,
         };
 
+        if modality_changed {
+            self.invalidate_modality_views(cx);
+        }
+
         if let Some(any_mouse_event) = event.mouse_event() {
             self.dispatch_mouse_event(any_mouse_event, cx);
         } else if let Some(any_key_event) = event.keyboard_event() {
@@ -6081,6 +6085,27 @@ impl Window {
         DispatchEventResult {
             propagate: cx.propagate_event,
             default_prevented: self.default_prevented,
+        }
+    }
+
+    // Modality only changes hover and focus-visible styling, which live in the views owning the
+    // hovered hitboxes and the focused element.
+    fn invalidate_modality_views(&mut self, cx: &mut App) {
+        let hit_test = self.rendered_frame.hit_test(self.mouse_position);
+        let mut views = SmallVec::<[EntityId; 8]>::new();
+        for id in hit_test.iter_hovered() {
+            let view = self
+                .rendered_frame
+                .hitboxes
+                .iter()
+                .find(|h| h.id == *id)
+                .and_then(|h| h.view);
+            views.extend(view);
+        }
+        let focused = self.focus_node_id_in_rendered_frame(self.focus);
+        views.extend(self.rendered_frame.dispatch_tree.enclosing_view(focused));
+        for view in views {
+            self.invalidator.invalidate_view(view, cx);
         }
     }
 
@@ -8154,6 +8179,7 @@ mod tests {
             behavior: HitboxBehavior::Normal,
             tags: vec!["background".into()],
             fragments: None,
+            view: None,
         };
         let mut inline = Hitbox {
             id: HitboxId(2),
@@ -8168,6 +8194,7 @@ mod tests {
                 Bounds::new(point(px(60.), px(0.)), size(px(40.), px(40.))),
                 Bounds::new(point(px(0.), px(40.)), size(px(40.), px(40.))),
             ])),
+            view: None,
         };
 
         for behavior in [

@@ -595,6 +595,13 @@ impl DispatchTree {
         .filter_map(|node| node.view_id)
     }
 
+    pub fn enclosing_view(&self, node_id: DispatchNodeId) -> Option<EntityId> {
+        std::iter::successors(Some(self.node(node_id)), |node| {
+            Some(self.node(node.parent?))
+        })
+        .find_map(|node| node.view_id)
+    }
+
     pub fn node(&self, node_id: DispatchNodeId) -> &DispatchNode {
         &self.nodes[node_id.0]
     }
