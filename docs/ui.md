@@ -73,3 +73,7 @@ Under 8 ms per frame on this MacBook (M-series, release build), including the ca
 - Lists past ~50 rows use `uniform_list` or `list`. Labels are `&'static str` or `SharedString`; no formatting or allocation per frame for static content.
 - Theme reads borrow the `Arc`; never clone recipes per element.
 - `frame_stats` reports p50/p95/max over the last 240 frames, and the stress test (sidebar full, all menus open, drawing) fails at p95 ≥ 8 ms.
+
+## Motion
+
+Animation makes the app feel fluid, never the focus. Use short eases (120–180 ms, ease-out) for: menus, popovers and tooltips (fade and 4 px slide or 0.97 scale in), sheets and the drawer (slide), dialogs (fade and scale), switch thumbs, the segment marker moving between tools and tabs, and toast enter and exit. No looping or decorative motion, no bounce, nothing on hover except colour. Motion lives in `ui` (`tokens.motion` durations, so a theme can change or remove it) and stops scheduling frames when it finishes, so an idle window stays idle.
