@@ -5,7 +5,8 @@ mod parts;
 mod repository;
 mod sections;
 
-use gpui::{AnyElement, Context, IntoElement, Pixels, Render, ScrollHandle, Window, div, point, px, prelude::*};
+use gpui::{AnyElement, Bounds, Context, IntoElement, Pixels, Render, ScrollHandle, Window, canvas, div, point, px, prelude::*};
+use std::{cell::Cell, rc::Rc};
 use ui::{Button, Icon, Item, Layout, ListRow, Menu, Variant, Width, scroll_area, theme::Theme};
 
 
@@ -39,7 +40,6 @@ const CONTENT_WIDTH: f32 = 768.;
 // scroll-mt-12 in the TS source.
 const ANCHOR: f32 = 48.;
 
-const FIRST: usize = 2;
 const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
 fn section(id: &str) -> AnyElement {
@@ -62,22 +62,24 @@ fn section(id: &str) -> AnyElement {
 pub struct SettingsView {
     scroll: ScrollHandle,
     sections: Vec<&'static Meta>,
+    // Each section's window-space bounds, written during prepaint by a probe inside it.
+    bounds: Rc<[Cell<Bounds<Pixels>>]>,
     active: usize,
 }
 
 impl SettingsView {
     pub fn new(_window: &mut Window, _cx: &mut Context<Self>) -> Self {
-        Self { scroll: ScrollHandle::new(), sections: SECTIONS.iter().filter(|s| !(MOBILE && s.desktop_only)).collect(), active: 0 }
+        let sections: Vec<_> = SECTIONS.iter().filter(|s| !(MOBILE && s.desktop_only)).collect();
+        let bounds = sections.iter().map(|_| Cell::default()).collect();
+        Self { scroll: ScrollHandle::new(), sections, bounds, active: 0 }
     }
 
-    // Items 0 and 1 of the scroll area are the scroll area's own leading child and the page title.
     fn spy(&mut self) {
         let view = self.scroll.bounds();
-        let offset = self.scroll.offset().y;
         let (band_top, band_bottom) = (view.top() + view.size.height * 0.2, view.top() + view.size.height * 0.3);
-        for i in 0..self.sections.len() {
-            let Some(b) = self.scroll.bounds_for_item(i + FIRST) else { return };
-            if b.bottom() + offset >= band_top && b.top() + offset <= band_bottom {
+        for (i, b) in self.bounds.iter().enumerate() {
+            let b = b.get();
+            if b.size.height > px(0.) && b.bottom() >= band_top && b.top() <= band_bottom {
                 self.active = i;
                 return;
             }
@@ -85,9 +87,9 @@ impl SettingsView {
     }
 }
 
-fn jump(scroll: &ScrollHandle, i: usize, window: &mut Window) {
-    let Some(b) = scroll.bounds_for_item(i + FIRST) else { return };
-    let y = (scroll.bounds().top() + px(ANCHOR) - b.top()).clamp(-scroll.max_offset().y, Pixels::ZERO);
+fn jump(scroll: &ScrollHandle, bounds: &Cell<Bounds<Pixels>>, window: &mut Window) {
+    let b = bounds.get();
+    let y = (scroll.offset().y + scroll.bounds().top() + px(ANCHOR) - b.top()).clamp(-scroll.max_offset().y, Pixels::ZERO);
     scroll.set_offset(point(Pixels::ZERO, y));
     window.refresh();
 }
@@ -123,8 +125,8 @@ impl Render for SettingsView {
                         let scroll = self.scroll.clone();
                         let mut menu = Menu::new("settings.jump.menu");
                         for (i, s) in self.sections.iter().enumerate() {
-                            let scroll = scroll.clone();
-                            menu = menu.item(Item::new(s.id, s.title).icon(s.icon).radio(i == self.active).on_select(move |w, _| jump(&scroll, i, w)));
+                            let (scroll, bounds) = (scroll.clone(), self.bounds.clone());
+                            menu = menu.item(Item::new(s.id, s.title).icon(s.icon).radio(i == self.active).on_select(move |w, _| jump(&scroll, &bounds[i], w)));
                         }
                         e.child(menu.dropdown(
                             Button::new("settings.jump", self.sections[self.active].title).variant(Variant::Outline).icon(self.sections[self.active].icon).icon_end(Icon::ChevronDown),
@@ -133,8 +135,15 @@ impl Render for SettingsView {
                         ))
                     }),
             );
-        for s in &self.sections {
-            content = content.child(div().id(s.id).child(section(s.id)));
+        for (i, s) in self.sections.iter().enumerate() {
+            let probe = self.bounds.clone();
+            content = content.child(
+                div()
+                    .id(s.id)
+                    .relative()
+                    .child(canvas(move |b, _, _| probe[i].set(b), |_, _, _, _| {}).absolute().size_full())
+                    .child(section(s.id)),
+            );
         }
 
         let rail = railed.then(|| {
@@ -142,8 +151,8 @@ impl Render for SettingsView {
             let wheel = self.scroll.clone();
             let mut nav = div().flex().flex_col().gap(sp.xs / 2.);
             for (i, s) in self.sections.iter().enumerate() {
-                let scroll = scroll.clone();
-                nav = nav.child(ListRow::new(format!("settings.rail.{}", s.id), s.title).icon(s.icon).selected(i == self.active).on_click(move |_, w, _| jump(&scroll, i, w)));
+                let (scroll, bounds) = (scroll.clone(), self.bounds.clone());
+                nav = nav.child(ListRow::new(format!("settings.rail.{}", s.id), s.title).icon(s.icon).selected(i == self.active).on_click(move |_, w, _| jump(&scroll, &bounds[i], w)));
             }
             div()
                 .id("settings.rail")
