@@ -118,14 +118,14 @@ impl MacWgpuRenderer {
         self.renderer.gpu_context_info()
     }
 
-    #[cfg(feature = "test-support")]
+    #[cfg(any(feature = "test-support", feature = "render-to-image"))]
     pub fn render_to_image(&mut self, scene: &Scene) -> anyhow::Result<image::RgbaImage> {
         self.renderer.render_to_image(scene)
     }
 
     // WGPU's offscreen rendering needs gpui_wgpu's test-support, which the
     // `test-support` feature enables.
-    #[cfg(all(test, not(feature = "test-support")))]
+    #[cfg(all(test, not(any(feature = "test-support", feature = "render-to-image"))))]
     pub fn render_to_image(&mut self, _scene: &Scene) -> anyhow::Result<image::RgbaImage> {
         anyhow::bail!("rendering to an image needs the test-support feature")
     }

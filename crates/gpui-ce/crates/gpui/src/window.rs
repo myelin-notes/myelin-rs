@@ -366,6 +366,15 @@ static FRAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64:
 static FRAME_NANOS: [std::sync::atomic::AtomicU32; FRAME_RING] = [const { std::sync::atomic::AtomicU32::new(0) }; FRAME_RING];
 
 static PENDING_DRAW_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static SURFACE_WAIT_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Runs a renderer's drawable acquire, excluding the time it blocks from the recorded frame time.
+pub fn time_surface_wait<R>(acquire: impl FnOnce() -> R) -> R {
+    let started = Instant::now();
+    let result = acquire();
+    SURFACE_WAIT_NANOS.fetch_add(started.elapsed().as_nanos() as u64, SeqCst);
+    result
+}
 
 fn record_frame_time(elapsed: Duration) {
     let n = FRAME_COUNT.load(SeqCst);
@@ -373,7 +382,7 @@ fn record_frame_time(elapsed: Duration) {
     FRAME_COUNT.store(n + 1, SeqCst);
 }
 
-/// Total frames drawn and presented, and the draw-to-present time in nanoseconds of the last 240 of them.
+/// Total frames drawn and presented, and the CPU draw-to-present time (drawable waits excluded) in nanoseconds of the last 240 of them.
 pub fn recent_frame_times() -> (u64, Vec<u32>) {
     let total = FRAME_COUNT.load(SeqCst);
     let n = (total as usize).min(FRAME_RING);
@@ -2802,7 +2811,7 @@ impl Window {
     /// Renders the current frame's scene to a texture and returns the pixel data as an RGBA image.
     /// This does not present the frame to screen - useful for visual testing where we want
     /// to capture what would be rendered without displaying it or requiring the window to be visible.
-    #[cfg(any(test, feature = "test-support"))]
+    #[cfg(any(test, feature = "test-support", feature = "render-to-image"))]
     pub fn render_to_image(&self) -> anyhow::Result<image::RgbaImage> {
         self.platform_window
             .render_to_image(&self.rendered_frame.scene)
@@ -3431,7 +3440,8 @@ impl Window {
         );
         if self.needs_present.get() {
             let drawn = Duration::from_nanos(PENDING_DRAW_NANOS.swap(0, SeqCst));
-            record_frame_time(drawn + present_started.elapsed());
+            let wait = Duration::from_nanos(SURFACE_WAIT_NANOS.swap(0, SeqCst));
+            record_frame_time((drawn + present_started.elapsed()).saturating_sub(wait));
         }
         self.needs_present.set(false);
         profiling::finish_frame!();

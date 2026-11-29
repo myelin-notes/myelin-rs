@@ -23,6 +23,8 @@ fn tools() -> Value {
         { "name": "ui_resize", "description": "Resize the window content area in logical pixels.", "inputSchema": obj(json!({ "width": n, "height": n }), &["width", "height"]) },
         { "name": "ui_hover", "description": "Move the pointer to window coordinates (logical px).", "inputSchema": obj(json!({ "x": n, "y": n }), &["x", "y"]) },
         { "name": "ui_scroll", "description": "Scroll wheel at window coordinates; positive dy scrolls down (pixels).", "inputSchema": obj(json!({ "x": n, "y": n, "dx": n, "dy": n }), &["x", "y"]) },
+        { "name": "ui_pointer", "description": "Left-button pointer event at window coordinates: press, drag or release (for drawing).",
+          "inputSchema": obj(json!({ "x": n, "y": n, "phase": { "enum": ["down", "move", "up"] } }), &["x", "y", "phase"]) },
         { "name": "ui_theme", "description": "Set the theme.", "inputSchema": obj(json!({ "name": { "enum": ["light", "dark", "system"] } }), &["name"]) },
         { "name": "ui_screenshot", "description": "PNG of the window.", "inputSchema": obj(json!({}), &[]) },
         { "name": "frame_stats", "description": "Frame time p50/p95/max in ms over the last 240 frames, and frames rendered since the previous call.",
@@ -57,7 +59,7 @@ fn call(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total:
         window.draw(cx).clear(cx);
     }
     let out = run(window, cx, tool, args, last_total);
-    if matches!(tool, "ui_click" | "ui_focus" | "ui_type" | "ui_key" | "ui_hover" | "ui_scroll" | "ui_resize" | "ui_theme") {
+    if matches!(tool, "ui_click" | "ui_focus" | "ui_type" | "ui_key" | "ui_resize" | "ui_theme") {
         window.draw(cx).clear(cx);
     }
     out
@@ -89,10 +91,17 @@ fn run(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: 
             let handled = window.dispatch_keystroke(keystroke, cx);
             text(json!({ "ok": true, "handled": handled }))
         }
-        "ui_hover" | "ui_scroll" => {
+        "ui_hover" | "ui_scroll" | "ui_pointer" => {
             let coord = |k: &str| args.get(k).and_then(Value::as_f64).ok_or_else(|| format!("missing number `{k}`"));
             let position = gpui::point(px(coord("x")? as f32), px(coord("y")? as f32));
-            let event = if tool == "ui_hover" {
+            let left = gpui::MouseButton::Left;
+            let event = if tool == "ui_pointer" {
+                match str_arg("phase")? {
+                    "down" => gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: left, position, modifiers: Modifiers::default(), click_count: 1, first_mouse: false }),
+                    "up" => gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: left, position, modifiers: Modifiers::default(), click_count: 1 }),
+                    _ => gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: Some(left), modifiers: Modifiers::default() }),
+                }
+            } else if tool == "ui_hover" {
                 gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() })
             } else {
                 let d = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;

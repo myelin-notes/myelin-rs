@@ -126,13 +126,14 @@ impl WgpuRenderer {
         if !self.target.is_configured() {
             return false;
         }
-        let frame = match self
-            .resources()
-            .surface
-            .as_ref()
-            .expect("draw requires a configured surface")
-            .get_current_texture()
-        {
+        let acquired = gpui::time_surface_wait(|| {
+            self.resources()
+                .surface
+                .as_ref()
+                .expect("draw requires a configured surface")
+                .get_current_texture()
+        });
+        let frame = match acquired {
             wgpu::CurrentSurfaceTexture::Success(frame) => frame,
             wgpu::CurrentSurfaceTexture::Suboptimal(frame) => {
                 drop(frame);

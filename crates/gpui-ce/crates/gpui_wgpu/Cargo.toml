@@ -15,6 +15,7 @@ path = "src/gpui_wgpu.rs"
 [features]
 default = []
 test-support = ["gpui/test-support", "dep:image"]
+render-to-image = ["gpui/render-to-image", "dep:image"]
 custom-gpu = ["gpui/custom-gpu"]
 wgpu-surfaces = ["gpui/wgpu-surfaces"]
 

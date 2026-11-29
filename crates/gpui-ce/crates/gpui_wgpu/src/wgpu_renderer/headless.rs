@@ -205,6 +205,7 @@ impl WgpuHeadlessRenderer {
     }
 }
 
+#[cfg(feature = "test-support")]
 impl gpui::PlatformHeadlessRenderer for WgpuHeadlessRenderer {
     fn render_scene_to_image(
         &mut self,

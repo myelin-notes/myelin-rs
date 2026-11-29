@@ -5,7 +5,7 @@ edition.workspace = true
 
 [features]
 # Debug-only MCP automation server on 127.0.0.1:3847; desktop only.
-automation = ["dep:tiny_http", "dep:serde_json", "dep:base64", "dep:image", "gpui/test-support", "gpui_platform/test-support"]
+automation = ["dep:tiny_http", "dep:serde_json", "dep:base64", "dep:image", "gpui/render-to-image", "gpui_platform/render-to-image"]
 
 [dependencies]
 tiny_http = { version = "0.12", optional = true }
