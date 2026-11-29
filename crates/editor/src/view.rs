@@ -618,7 +618,7 @@ impl CanvasView {
             .bg(colors.container)
             .text_color(colors.text)
             .text_xs()
-            .child(button("add-layer", "+ Layer", colors).on_click(cx.listener(|this, _, _, cx| {
+            .child(button("add-layer", "+ Layer", colors).role(gpui::Role::Button).aria_label("+ Layer").accessibility_id("canvas.debug.add-layer").on_click(cx.listener(|this, _, _, cx| {
                 let id = this.doc.add_layer();
                 this.session.set_active_layer(&this.doc, id);
                 cx.notify();

@@ -1,0 +1,140 @@
+mod server;
+
+use base64::Engine as _;
+use futures::StreamExt as _;
+use gpui::{AnyWindowHandle, App, Keystroke, Modifiers, Window, accesskit, px, size};
+use serde_json::{Value, json};
+
+fn text(v: Value) -> Result<Vec<Value>, String> {
+    Ok(vec![json!({ "type": "text", "text": v.to_string() })])
+}
+
+fn tools() -> Value {
+    let obj = |props: Value, required: &[&str]| json!({ "type": "object", "properties": props, "required": required });
+    let s = json!({ "type": "string" });
+    let n = json!({ "type": "number" });
+    json!([
+        { "name": "ui_tree", "description": "Accessibility tree: id, role, label, value, state, window-space bounds. Optional substring filter.",
+          "inputSchema": obj(json!({ "filter": s }), &[]) },
+        { "name": "ui_click", "description": "Click the node with this accessibility id.", "inputSchema": obj(json!({ "id": s }), &["id"]) },
+        { "name": "ui_focus", "description": "Focus the node with this accessibility id.", "inputSchema": obj(json!({ "id": s }), &["id"]) },
+        { "name": "ui_type", "description": "Type text into the focused element.", "inputSchema": obj(json!({ "text": s }), &["text"]) },
+        { "name": "ui_key", "description": "Press a keystroke such as cmd-k or escape.", "inputSchema": obj(json!({ "keystroke": s }), &["keystroke"]) },
+        { "name": "ui_resize", "description": "Resize the window content area in logical pixels.", "inputSchema": obj(json!({ "width": n, "height": n }), &["width", "height"]) },
+        { "name": "ui_theme", "description": "Set the theme.", "inputSchema": obj(json!({ "name": { "enum": ["light", "dark", "system"] } }), &["name"]) },
+        { "name": "ui_screenshot", "description": "PNG of the window.", "inputSchema": obj(json!({}), &[]) },
+        { "name": "frame_stats", "description": "Frame time p50/p95/max in ms over the last 240 frames, and frames rendered since the previous call.",
+          "inputSchema": obj(json!({}), &[]) },
+    ])
+}
+
+pub fn start(window: AnyWindowHandle, cx: &mut App) {
+    let (jobs, mut rx) = futures::channel::mpsc::unbounded();
+    if let Err(e) = server::spawn(jobs, tools()) {
+        eprintln!("automation: cannot bind {}: {e}", server::ADDR);
+        return;
+    }
+    window.update(cx, |_, window, _| window.set_a11y_forced(true)).ok();
+    eprintln!("automation: MCP at http://{}/mcp", server::ADDR);
+    cx.spawn(async move |cx| {
+        let mut last_total = crate::frame_stats::read().total;
+        while let Some(job) = rx.next().await {
+            let server::Job { tool, args, reply } = job;
+            let out = cx
+                .update(|cx| window.update(cx, |_, window, cx| call(window, cx, &tool, &args, &mut last_total)))
+                .unwrap_or_else(|e| Err(e.to_string()));
+            reply.send(out).ok();
+        }
+    })
+    .detach();
+}
+
+fn call(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: &mut u64) -> Result<Vec<Value>, String> {
+    let out = run(window, cx, tool, args, last_total);
+    if matches!(tool, "ui_click" | "ui_focus" | "ui_type" | "ui_key") {
+        // Applies the input's effects now so ui_tree/ui_screenshot see them even when the display link is idle (occluded or locked screen).
+        window.draw(cx).clear(cx);
+    }
+    out
+}
+
+fn run(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: &mut u64) -> Result<Vec<Value>, String> {
+    let str_arg = |k: &str| args.get(k).and_then(Value::as_str).ok_or_else(|| format!("missing string argument `{k}`"));
+    let num_arg = |k: &str| args.get(k).and_then(Value::as_f64).filter(|v| *v >= 1.0).ok_or_else(|| format!("missing positive number `{k}`"));
+    match tool {
+        "ui_tree" => text(tree(window, args.get("filter").and_then(Value::as_str))?),
+        "ui_click" | "ui_focus" => {
+            let id = str_arg("id")?;
+            let node = node_by_id(window, id)?;
+            let action = if tool == "ui_click" { accesskit::Action::Click } else { accesskit::Action::Focus };
+            // Falls back to a synthesized click at the node's bounds when nothing handles Click.
+            window.perform_a11y_action(node, action, None, cx);
+            text(json!({ "ok": true, "id": id }))
+        }
+        "ui_type" => {
+            for c in str_arg("text")?.chars() {
+                let key = c.to_string();
+                let keystroke = Keystroke { modifiers: Modifiers::default(), key: key.clone(), key_char: Some(key) };
+                window.dispatch_keystroke(keystroke, cx);
+            }
+            text(json!({ "ok": true }))
+        }
+        "ui_key" => {
+            let keystroke = Keystroke::parse(str_arg("keystroke")?).map_err(|e| e.to_string())?;
+            let handled = window.dispatch_keystroke(keystroke, cx);
+            text(json!({ "ok": true, "handled": handled }))
+        }
+        "ui_resize" => {
+            let (w, h) = (num_arg("width")?, num_arg("height")?);
+            window.resize(size(px(w as f32), px(h as f32)));
+            text(json!({ "ok": true, "width": w, "height": h }))
+        }
+        // TODO(automation): call `ui::theme::Theme::set(name, cx)` once `ui::theme` lands.
+        "ui_theme" => Err(format!("ui_theme({}) is not wired to ui::theme yet", str_arg("name")?)),
+        "ui_screenshot" => {
+            let image = window.render_to_image().map_err(|e| e.to_string())?;
+            let mut png = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut png, image::ImageFormat::Png).map_err(|e| e.to_string())?;
+            let data = base64::engine::general_purpose::STANDARD.encode(png.into_inner());
+            Ok(vec![json!({ "type": "image", "data": data, "mimeType": "image/png" })])
+        }
+        "frame_stats" => {
+            let st = crate::frame_stats::read();
+            let since = st.total - std::mem::replace(last_total, st.total);
+            text(json!({ "frames_since_last_call": since, "total_frames": st.total, "samples": st.samples,
+                "p50_ms": st.p50_ms, "p95_ms": st.p95_ms, "max_ms": st.max_ms }))
+        }
+        _ => Err(format!("unknown tool `{tool}`")),
+    }
+}
+
+fn node_by_id(window: &Window, id: &str) -> Result<accesskit::NodeId, String> {
+    let tree = window.a11y_tree().ok_or("no accessibility tree yet")?;
+    tree.nodes.iter().find(|(_, n)| n.author_id() == Some(id)).map(|(nid, _)| *nid).ok_or_else(|| format!("no node with id `{id}`"))
+}
+
+fn tree(window: &Window, filter: Option<&str>) -> Result<Value, String> {
+    let tree = window.a11y_tree().ok_or("no accessibility tree yet")?;
+    let filter = filter.map(str::to_lowercase);
+    let nodes: Vec<Value> = tree
+        .nodes
+        .iter()
+        .filter_map(|(nid, n)| {
+            let (id, label, value) = (n.author_id(), n.label(), n.value());
+            let role = format!("{:?}", n.role());
+            if let Some(f) = &filter {
+                let hit = |s: Option<&str>| s.is_some_and(|s| s.to_lowercase().contains(f));
+                if !(hit(id) || hit(label) || hit(value) || role.to_lowercase().contains(f)) {
+                    return None;
+                }
+            }
+            let bounds = window.a11y_node_bounds(*nid).map(|b| {
+                json!({ "x": f32::from(b.origin.x), "y": f32::from(b.origin.y), "w": f32::from(b.size.width), "h": f32::from(b.size.height) })
+            });
+            Some(json!({ "id": id, "role": role, "label": label, "value": value,
+                "toggled": n.toggled().map(|t| format!("{t:?}")), "selected": n.is_selected(),
+                "expanded": n.is_expanded(), "disabled": n.is_disabled(), "bounds": bounds }))
+        })
+        .collect();
+    Ok(json!(nodes))
+}
