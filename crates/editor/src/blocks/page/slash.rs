@@ -37,7 +37,7 @@ const fn item(title: &'static str, detail: &'static str, keywords: &'static [&'s
     Item { title, detail, keywords, action }
 }
 
-// Embed and note link are left out until the app has something to embed or link to.
+// Embed and note link are left out until the app has something to embed or link to; an image is a blob or local path.
 pub static ITEMS: &[Item] = &[
     item("Heading 1", "#", &["heading", "h1", "title", "#"], Action::Block("# ")),
     item("Heading 2", "##", &["heading", "h2", "section", "##"], Action::Block("## ")),
@@ -54,6 +54,7 @@ pub static ITEMS: &[Item] = &[
     item("Math block", "$$", &["math", "equation", "latex", "formula", "$$"], Action::Fenced("$$\n\n$$", 3)),
     item("Bold", "**", &["bold", "strong", "**"], Action::Inline("**", "**")),
     item("Italic", "*", &["italic", "emphasis", "em", "*"], Action::Inline("*", "*")),
+    item("Image", "![]()", &["image", "img", "photo", "picture", "figure", "![]()"], Action::Inline("![", "]()")),
     item("Link", "[]()", &["link", "url", "hyperlink", "[]()"], Action::Inline("[", "]()")),
     item("Inline code", "`", &["code", "inline", "`"], Action::Inline("`", "`")),
     item("Today", "", &["date", "today", "now", "current"], Action::Date(0, false)),

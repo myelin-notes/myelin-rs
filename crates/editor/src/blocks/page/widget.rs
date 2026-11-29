@@ -51,6 +51,7 @@ pub enum Source<'a> {
     File(&'a str),
 }
 
+// ponytail: remote URLs are not fetched; add a background fetch and a disk cache when the app gets a network layer.
 pub fn source(src: &str) -> Option<Source<'_>> {
     match src.strip_prefix("blob:") {
         Some(id) => Some(Source::Blob(id)),

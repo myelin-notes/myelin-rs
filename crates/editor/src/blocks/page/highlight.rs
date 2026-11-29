@@ -4,6 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+// ponytail: a heuristic tokenizer (comments, strings, numbers, keywords, calls, types), not grammars: 0.5 ms per 2k lines against 11 ms for tree-sitter and 137 ms for syntect. Upgrade per language to tree-sitter if accuracy matters more.
 pub const COMMENT: u8 = 1;
 pub const KEYWORD: u8 = 2;
 pub const STRING: u8 = 3;

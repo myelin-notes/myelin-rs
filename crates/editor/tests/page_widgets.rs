@@ -4,6 +4,7 @@ use editor::blocks::page::{
     highlight::{KEYWORD, highlight},
     layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
     markdown::{CALLOUT_TINT, Para, Role, Style, Widget, callout_marker, parse, parse_live},
+    slash,
 };
 
 /// Eight wide per character at size 16 (inline objects take their own advance), greedy wrap at any character; mermaid and images measure fixed sizes.
@@ -237,4 +238,23 @@ fn widgets_are_unbreakable_blocks_scaled_to_a_page() {
 
 fn editor_gap() -> f32 {
     myelin_core::block::Page::GAP
+}
+
+#[test]
+fn slash_commands_insert_source_the_renderer_recognizes() {
+    let typed = |title: &str, content: &str| {
+        let item = slash::ITEMS.iter().find(|i| i.title == title).unwrap();
+        let change = slash::apply("/", &slash::find("/", 1).unwrap(), item);
+        let mut s = "/".to_owned();
+        for (r, with) in change.edits.iter().rev() {
+            s.replace_range(r.clone(), with);
+        }
+        s.insert_str(change.sel.0, content);
+        s
+    };
+    assert_eq!(parse(&typed("Math block", "x^2"))[0].widget, Some(Widget::Math("x^2".into())));
+    let code = &parse(&typed("Code block", "let a = 1;"))[0];
+    assert_eq!((code.role, code.text.as_str()), (Role::Code, "let a = 1;"));
+    assert!(parse(&typed("Callout", "Title"))[0].callout.is_some());
+    assert!(matches!(parse(&typed("Image", "cat"))[0].widget, Some(Widget::Figure { .. })));
 }

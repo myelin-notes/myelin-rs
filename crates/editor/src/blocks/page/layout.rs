@@ -231,6 +231,7 @@ fn box_widget(p: &Para, w: &Widget, content_w: f32, content_h: f32, shaper: &dyn
         _ => None,
     };
     if let Widget::Figure { caption, .. } = w {
+        // ponytail: captions are plain italic text, centered; inline marks in them and a resize handle come later.
         let caption = (!caption.is_empty()).then(|| {
             let mut c = Para::blank(0);
             c.text = caption.clone();
@@ -475,6 +476,7 @@ pub fn layout(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn
                     }
                 }
             }
+            // ponytail: line height does not grow for a tall inline formula, so a fraction overlaps its neighbours.
             for (off, msrc) in p.objects.iter().filter(|o| sl.text.start <= o.0 && o.0 < sl.text.end) {
                 let Some(f) = formula(msrc, false) else { continue };
                 let k = p.size / BODY_SIZE;

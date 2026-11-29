@@ -218,6 +218,7 @@ fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32
             ctx.textures.request(k, b, move || widget::render_mermaid(&s, dark, b, &sz));
             ctx.textures.best(k, b).map(|e| Quad::textured(rect, e.key, 1.0)).or_else(stand_in)
         }
+        // ponytail: a file that fails to decode keeps its placeholder box (the texture cache does not report failures).
         ObjKind::Image(src) => {
             let k = widget::key("image", src, false);
             let sz = sizes.clone();

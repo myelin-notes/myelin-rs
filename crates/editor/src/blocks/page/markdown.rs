@@ -481,6 +481,7 @@ fn parse_text(src: &str) -> Vec<Para> {
                         s.widget(Widget::Figure { src: dest_url.to_string(), alt: String::new(), caption: title.to_string() }, r.end);
                         s.fig = true;
                     } else {
+                        // ponytail: an image beside other text is link-styled alt text, not drawn inline.
                         s.link += 1;
                     }
                 }
