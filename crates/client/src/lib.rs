@@ -1,5 +1,11 @@
 use gpui::{App, AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
 
+mod library;
+pub mod nav;
+mod palette;
+mod sample;
+mod settings;
+
 #[cfg(all(feature = "automation", not(any(target_os = "ios", target_os = "android", target_family = "wasm"))))]
 mod automation;
 #[cfg(any(feature = "automation", target_os = "ios", target_os = "android"))]
