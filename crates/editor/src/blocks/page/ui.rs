@@ -1,0 +1,449 @@
+use std::{cell::Cell, ops::Range, rc::Rc};
+
+use gpui::{
+    AnyElement, App, Bounds, ColorExt, PaintQuad, ClipboardItem, Context, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, FocusHandle, FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, Styled, UTF16Selection, WeakEntity, Window, canvas, div, point, px, size,
+};
+use gpui::prelude::FluentBuilder;
+use gpui_elements::editable_text::actions::*;
+use myelin_core::doc::Document;
+
+use super::{
+    input::{Dir, PageEdit, Unit, text, utf8_to_utf16, utf16_to_utf8},
+    keys::{self, Mark},
+};
+use crate::view::CanvasView;
+
+pub const CONTEXT: &str = "PageEdit";
+
+gpui::actions!(page_edit, [SoftBreak, Outdent, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Code, Strike, Link]);
+
+pub fn bindings() -> Vec<KeyBinding> {
+    default_bindings()
+        .with::<SoftBreak>("shift-enter")
+        .with::<Outdent>("shift-tab")
+        .with::<PageUp>("pageup")
+        .with::<PageDown>("pagedown")
+        .with::<SelectPageUp>("shift-pageup")
+        .with::<SelectPageDown>("shift-pagedown")
+        .with::<Bold>("secondary-b")
+        .with::<Italic>("secondary-i")
+        .with::<Code>("secondary-e")
+        .with::<Strike>("secondary-shift-x")
+        .with::<Link>("secondary-k")
+        .as_keybindings(Some(CONTEXT))
+        .collect()
+}
+
+/// Drives one page's edit session from input events; the renderer feeds it the layout each frame.
+pub struct PageEditor {
+    view: WeakEntity<CanvasView>,
+    pub ed: PageEdit,
+    pub focus: FocusHandle,
+    /// Window position of the frame's top-left, and window pixels per frame unit.
+    pub origin: [f32; 2],
+    pub zoom: f32,
+    dragging: bool,
+    /// Selection mirrored for the renderer, which lays out revealed syntax around it.
+    shared: Rc<Cell<(usize, usize)>>,
+    /// Copy of the page text so input-method queries never reach into the canvas view.
+    mirror: String,
+}
+
+impl PageEditor {
+    pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, focus: FocusHandle, shared: Rc<Cell<(usize, usize)>>, mirror: String) -> Self {
+        shared.set((ed.anchor, ed.head));
+        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, shared, mirror }
+    }
+
+    /// Runs `f` on the editing state and the document, then publishes the result.
+    fn with_doc<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut PageEdit, &mut Document) -> R) -> Option<R> {
+        let view = self.view.upgrade()?;
+        let ed = &mut self.ed;
+        let mut mirror = String::new();
+        let r = view.update(cx, |v, vcx| {
+            ed.sync(&v.doc);
+            let r = f(ed, &mut v.doc);
+            mirror = text(&v.doc, ed.id).unwrap_or_default().to_owned();
+            vcx.notify();
+            r
+        });
+        self.mirror = mirror;
+        self.shared.set((self.ed.anchor, self.ed.head));
+        cx.notify();
+        Some(r)
+    }
+
+    pub fn publish(&mut self, doc: &Document) {
+        self.ed.sync(doc);
+        self.mirror = self.ed.text(doc).to_owned();
+        self.shared.set((self.ed.anchor, self.ed.head));
+    }
+
+    fn to_frame(&self, p: Point<Pixels>) -> [f32; 2] {
+        [(p.x.as_f32() - self.origin[0]) / self.zoom, (p.y.as_f32() - self.origin[1]) / self.zoom]
+    }
+
+    fn to_window(&self, p: [f32; 2]) -> Point<Pixels> {
+        point(px(self.origin[0] + p[0] * self.zoom), px(self.origin[1] + p[1] * self.zoom))
+    }
+
+    fn exit(&mut self, cx: &mut Context<Self>) {
+        if let Some(view) = self.view.upgrade() {
+            view.update(cx, |v, cx| {
+                v.session.set_editing(&mut v.doc, None);
+                cx.notify();
+            });
+        }
+    }
+
+    fn slash_open(&mut self, cx: &mut Context<Self>) -> bool {
+        self.with_doc(cx, |ed, doc| ed.slash(doc).is_some()).unwrap_or(false)
+    }
+
+    fn slash_move(&mut self, cx: &mut Context<Self>, by: isize) {
+        self.with_doc(cx, |ed, doc| {
+            if let Some((_, items)) = ed.slash(doc) {
+                ed.slash_pick = (ed.slash_pick as isize + by).rem_euclid(items.len() as isize) as usize;
+            }
+        });
+    }
+
+    fn slash_pick(&mut self, cx: &mut Context<Self>, at: Option<usize>) -> bool {
+        self.with_doc(cx, |ed, doc| {
+            let Some((a, items)) = ed.slash(doc) else { return false };
+            let item = items[at.unwrap_or(ed.slash_pick).min(items.len() - 1)];
+            ed.pick_slash(doc, &a, item);
+            true
+        })
+        .unwrap_or(false)
+    }
+
+    fn go(&mut self, cx: &mut Context<Self>, dir: Dir, extend: bool) {
+        self.with_doc(cx, |ed, doc| ed.move_to(doc, dir, extend));
+    }
+
+    fn mouse_down(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
+        let p = self.to_frame(e.position);
+        self.dragging = true;
+        self.with_doc(cx, |ed, doc| ed.click(doc, p, e.click_count, e.modifiers.shift));
+    }
+
+    fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if self.dragging {
+            let p = self.to_frame(e.position);
+            self.with_doc(cx, |ed, doc| ed.drag(doc, p));
+        }
+    }
+
+    fn command(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut PageEdit, &mut Document)) {
+        self.with_doc(cx, f);
+    }
+
+    fn copy(&mut self, cx: &mut Context<Self>, cut: bool) {
+        let Some(s) = self.with_doc(cx, |ed, doc| {
+            let s = ed.selected(doc).to_owned();
+            if cut && !s.is_empty() {
+                ed.insert(doc, None, "");
+                doc.page_undo_boundary(ed.id);
+            }
+            s
+        }) else {
+            return;
+        };
+        if !s.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(s));
+        }
+    }
+
+    // ponytail: paste is plain text; converting rich clipboard HTML to markdown waits until it is needed.
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        if let Some(s) = cx.read_from_clipboard().and_then(|i| i.text()) {
+            self.with_doc(cx, |ed, doc| ed.paste(doc, &s));
+        }
+    }
+}
+
+impl EntityInputHandler for PageEditor {
+    fn text_for_range(&mut self, range: Range<usize>, adjusted: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        let t = &self.mirror;
+        let r = utf16_to_utf8(t, range.start)..utf16_to_utf8(t, range.end);
+        *adjusted = Some(utf8_to_utf16(t, r.start)..utf8_to_utf16(t, r.end));
+        Some(t[r].to_owned())
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        let (t, s) = (&self.mirror, self.ed.sel());
+        Some(UTF16Selection { range: utf8_to_utf16(t, s.start)..utf8_to_utf16(t, s.end), reversed: self.ed.head < self.ed.anchor })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        let m = self.ed.marked.as_ref()?;
+        Some(utf8_to_utf16(&self.mirror, m.start)..utf8_to_utf16(&self.mirror, m.end))
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
+        self.ed.marked = None;
+    }
+
+    fn replace_text_in_range(&mut self, range: Option<Range<usize>>, with: &str, _: &mut Window, cx: &mut Context<Self>) {
+        let r = range.map(|r| utf16_to_utf8(&self.mirror, r.start)..utf16_to_utf8(&self.mirror, r.end));
+        self.with_doc(cx, |ed, doc| ed.insert(doc, r, with));
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, range: Option<Range<usize>>, with: &str, sel: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
+        let r = range.map(|r| utf16_to_utf8(&self.mirror, r.start)..utf16_to_utf8(&self.mirror, r.end));
+        let sel = sel.map(|s| utf16_to_utf8(with, s.start)..utf16_to_utf8(with, s.end));
+        self.with_doc(cx, |ed, doc| ed.mark(doc, r, with, sel));
+    }
+
+    fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let at = utf16_to_utf8(&self.mirror, range.start);
+        let c = self.ed.laid.as_ref()?.caret(at, false)?;
+        Some(Bounds::new(self.to_window([c.x, c.y]), size(px(1.0), px(c.h * self.zoom))))
+    }
+
+    fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        let off = self.ed.laid.as_ref()?.hit(self.to_frame(p)).off;
+        Some(utf8_to_utf16(&self.mirror, off))
+    }
+}
+
+macro_rules! on {
+    ($el:expr, $entity:expr, $window:expr, $ty:ty, |$s:ident, $w:ident, $cx:ident| $body:expr) => {
+        $el.on_action($window.listener_for($entity, |$s: &mut PageEditor, _: &$ty, $w: &mut Window, $cx: &mut Context<PageEditor>| {
+            let _ = (&$s, &$w, &$cx);
+            $body
+        }))
+    };
+}
+
+fn button(label: &'static str, on: bool, ink: Hsla, run: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+    let b = div().id(label).px(px(7.0)).py(px(3.0)).rounded(px(5.0)).text_size(px(13.0)).text_color(ink).child(label);
+    let b = if on { b.bg(ink.opacity(0.15)) } else { b };
+    let b = match label {
+        "B" => b.font_weight(FontWeight::BOLD),
+        "I" => b.italic(),
+        "S" => b.line_through(),
+        _ => b,
+    };
+    b.on_mouse_down(MouseButton::Left, move |_, window, cx| {
+        cx.stop_propagation();
+        run(window, cx);
+    })
+}
+
+impl PageEditor {
+    /// The editing surface for the frame: selection and caret painting, pointer and input-method wiring, key actions, the slash menu and the selection toolbar.
+    pub fn element(&self, entity: &Entity<Self>, doc: &Document, window: &mut Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> AnyElement {
+        let (laid, sel, end, marked) = (self.ed.laid.clone(), self.ed.sel(), self.ed.end, self.ed.marked.clone());
+        let (origin, zoom, focus) = (self.origin, self.zoom, self.focus.clone());
+        let me = entity.clone();
+        let paint_entity = entity.clone();
+        let surface = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                window.handle_input(&focus, ElementInputHandler::new(bounds, paint_entity.clone()), cx);
+                let to_px = |r: [f32; 4]| Bounds::new(point(px(origin[0] + r[0] * zoom), px(origin[1] + r[1] * zoom)), size(px(r[2] * zoom), px(r[3] * zoom)));
+                if let Some(laid) = &laid {
+                    for (_, r) in laid.rects(sel.clone()) {
+                        window.paint_quad(PaintQuad::new(to_px(r)).background(ink.opacity(0.25)));
+                    }
+                    if let Some(m) = &marked {
+                        for (_, r) in laid.rects(m.clone()) {
+                            window.paint_quad(PaintQuad::new(to_px([r[0], r[1] + r[3] - 1.5, r[2], 1.5 / zoom])).background(ink));
+                        }
+                    }
+                    if sel.is_empty()
+                        && let Some(c) = laid.caret(sel.start, end)
+                    {
+                        window.paint_quad(PaintQuad::new(to_px([c.x, c.y, 1.5 / zoom.max(0.5), c.h])).background(ink));
+                    }
+                }
+                window.on_mouse_event({
+                    let (e, focus) = (paint_entity.clone(), focus.clone());
+                    move |ev: &MouseDownEvent, phase, window, cx| {
+                        if phase == DispatchPhase::Bubble && ev.button == MouseButton::Left && bounds.contains(&ev.position) {
+                            cx.stop_propagation();
+                            window.focus(&focus, cx);
+                            e.update(cx, |s, cx| s.mouse_down(ev, cx));
+                        }
+                    }
+                });
+                window.on_mouse_event({
+                    let e = paint_entity.clone();
+                    move |ev: &MouseMoveEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            e.update(cx, |s, cx| s.mouse_move(ev, cx));
+                        }
+                    }
+                });
+                window.on_mouse_event({
+                    let e = paint_entity.clone();
+                    move |_: &MouseUpEvent, phase, _, cx| {
+                        if phase == DispatchPhase::Bubble {
+                            e.update(cx, |s, _| s.dragging = false);
+                        }
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full();
+
+        let mut root = div().absolute().left(px(rect_px[0])).top(px(rect_px[1])).w(px(rect_px[2])).h(px(rect_px[3])).key_context(CONTEXT).track_focus(&self.focus).child(surface);
+        let (e, w) = (&me, &*window);
+        root = on!(root, e, w, Escape, |s, w, cx| {
+            if s.slash_open(cx) {
+                s.command(cx, |ed, doc| ed.dismiss_slash(doc));
+            } else {
+                s.exit(cx);
+            }
+        });
+        root = on!(root, e, w, Enter, |s, w, cx| if !s.slash_pick(cx, None) {
+            s.command(cx, |ed, doc| ed.enter(doc, false));
+        });
+        root = on!(root, e, w, SoftBreak, |s, w, cx| s.command(cx, |ed, doc| ed.enter(doc, true)));
+        root = on!(root, e, w, Tab, |s, w, cx| if !s.slash_pick(cx, None) {
+            s.command(cx, |ed, doc| ed.tab(doc, false));
+        });
+        root = on!(root, e, w, Outdent, |s, w, cx| s.command(cx, |ed, doc| ed.tab(doc, true)));
+        root = on!(root, e, w, DeleteLeft, |s, w, cx| s.command(cx, |ed, doc| ed.delete(doc, true, Unit::Grapheme)));
+        root = on!(root, e, w, DeleteRight, |s, w, cx| s.command(cx, |ed, doc| ed.delete(doc, false, Unit::Grapheme)));
+        root = on!(root, e, w, DeleteWordLeft, |s, w, cx| s.command(cx, |ed, doc| ed.delete(doc, true, Unit::Word)));
+        root = on!(root, e, w, DeleteWordRight, |s, w, cx| s.command(cx, |ed, doc| ed.delete(doc, false, Unit::Word)));
+        root = on!(root, e, w, DeleteToLineStart, |s, w, cx| s.command(cx, |ed, doc| ed.delete(doc, true, Unit::Line)));
+        root = on!(root, e, w, DeleteToLineEnd, |s, w, cx| s.command(cx, |ed, doc| ed.delete(doc, false, Unit::Line)));
+        root = on!(root, e, w, NavLeft, |s, w, cx| s.go(cx, Dir::Left, false));
+        root = on!(root, e, w, NavRight, |s, w, cx| s.go(cx, Dir::Right, false));
+        root = on!(root, e, w, NavUp, |s, w, cx| if s.slash_open(cx) { s.slash_move(cx, -1) } else { s.go(cx, Dir::Up, false) });
+        root = on!(root, e, w, NavDown, |s, w, cx| if s.slash_open(cx) { s.slash_move(cx, 1) } else { s.go(cx, Dir::Down, false) });
+        root = on!(root, e, w, NavLineStart, |s, w, cx| s.go(cx, Dir::LineStart, w.modifiers().shift));
+        root = on!(root, e, w, NavLineEnd, |s, w, cx| s.go(cx, Dir::LineEnd, w.modifiers().shift));
+        root = on!(root, e, w, NavDocumentStart, |s, w, cx| s.go(cx, Dir::DocStart, false));
+        root = on!(root, e, w, NavDocumentEnd, |s, w, cx| s.go(cx, Dir::DocEnd, false));
+        root = on!(root, e, w, NavWordLeft, |s, w, cx| s.go(cx, Dir::WordLeft, false));
+        root = on!(root, e, w, NavWordRight, |s, w, cx| s.go(cx, Dir::WordRight, false));
+        root = on!(root, e, w, PageUp, |s, w, cx| s.go(cx, Dir::PageUp, false));
+        root = on!(root, e, w, PageDown, |s, w, cx| s.go(cx, Dir::PageDown, false));
+        root = on!(root, e, w, SelectLeft, |s, w, cx| s.go(cx, Dir::Left, true));
+        root = on!(root, e, w, SelectRight, |s, w, cx| s.go(cx, Dir::Right, true));
+        root = on!(root, e, w, SelectUp, |s, w, cx| s.go(cx, Dir::Up, true));
+        root = on!(root, e, w, SelectDown, |s, w, cx| s.go(cx, Dir::Down, true));
+        root = on!(root, e, w, SelectDocumentStart, |s, w, cx| s.go(cx, Dir::DocStart, true));
+        root = on!(root, e, w, SelectDocumentEnd, |s, w, cx| s.go(cx, Dir::DocEnd, true));
+        root = on!(root, e, w, SelectWordLeft, |s, w, cx| s.go(cx, Dir::WordLeft, true));
+        root = on!(root, e, w, SelectWordRight, |s, w, cx| s.go(cx, Dir::WordRight, true));
+        root = on!(root, e, w, SelectPageUp, |s, w, cx| s.go(cx, Dir::PageUp, true));
+        root = on!(root, e, w, SelectPageDown, |s, w, cx| s.go(cx, Dir::PageDown, true));
+        root = on!(root, e, w, SelectAll, |s, w, cx| s.command(cx, |ed, doc| ed.select_all(doc)));
+        root = on!(root, e, w, Copy, |s, w, cx| s.copy(cx, false));
+        root = on!(root, e, w, Cut, |s, w, cx| s.copy(cx, true));
+        root = on!(root, e, w, Paste, |s, w, cx| s.paste(cx));
+        root = on!(root, e, w, Undo, |s, w, cx| s.command(cx, |ed, doc| ed.undo(doc, false)));
+        root = on!(root, e, w, Redo, |s, w, cx| s.command(cx, |ed, doc| ed.undo(doc, true)));
+        root = on!(root, e, w, Bold, |s, w, cx| s.command(cx, |ed, doc| ed.toggle(doc, Mark::Bold)));
+        root = on!(root, e, w, Italic, |s, w, cx| s.command(cx, |ed, doc| ed.toggle(doc, Mark::Italic)));
+        root = on!(root, e, w, Code, |s, w, cx| s.command(cx, |ed, doc| ed.toggle(doc, Mark::Code)));
+        root = on!(root, e, w, Strike, |s, w, cx| s.command(cx, |ed, doc| ed.toggle(doc, Mark::Strike)));
+        root = on!(root, e, w, Link, |s, w, cx| s.command(cx, |ed, doc| ed.link(doc)));
+        root = on!(root, e, w, ShowCharacterPalette, |s, w, cx| w.show_character_palette());
+
+        let mut out = div().absolute().size_full().child(root);
+        if let Some(menu) = self.slash_menu(entity, doc, ink, paper) {
+            out = out.child(menu);
+        }
+        if let Some(bar) = self.toolbar(entity, doc, ink, paper) {
+            out = out.child(bar);
+        }
+        out.into_any_element()
+    }
+
+    fn slash_menu(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+        const SHOWN: usize = 8;
+        let (a, items) = self.ed.slash(doc)?;
+        let c = self.ed.laid.as_ref()?.caret(a.range.start, false)?;
+        let at = self.to_window([c.x, c.y + c.h]);
+        let pick = self.ed.slash_pick.min(items.len() - 1);
+        let first = (pick + 1).saturating_sub(SHOWN);
+        let mut menu = div()
+            .absolute()
+            .left(at.x)
+            .top(at.y + px(4.0))
+            .w(px(220.0))
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .bg(paper)
+            .border_1()
+            .border_color(ink.opacity(0.2))
+            .shadow_md()
+            .flex()
+            .flex_col();
+        for (i, item) in items.iter().enumerate().skip(first).take(SHOWN) {
+            let e = entity.clone();
+            let row = div()
+                .id(item.title)
+                .flex()
+                .justify_between()
+                .px(px(8.0))
+                .py(px(4.0))
+                .rounded(px(5.0))
+                .text_size(px(13.0))
+                .text_color(ink)
+                .when(i == pick, |d| d.bg(ink.opacity(0.12)))
+                .child(item.title)
+                .child(div().text_color(ink.opacity(0.5)).child(item.detail))
+                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                    cx.stop_propagation();
+                    e.update(cx, |s, cx| {
+                        s.slash_pick(cx, Some(i));
+                    });
+                });
+            menu = menu.child(row);
+        }
+        Some(menu)
+    }
+
+    fn toolbar(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+        let sel = self.ed.sel();
+        if sel.is_empty() || self.dragging || self.ed.marked.is_some() || self.ed.slash(doc).is_some() {
+            return None;
+        }
+        let c = self.ed.laid.as_ref()?.caret(sel.start, false)?;
+        let at = self.to_window([c.x, c.y]);
+        let src = self.ed.text(doc);
+        let on = |m| keys::is_on(src, sel.clone(), m);
+        let line = keys::line_range(src, sel.start);
+        let level = {
+            let p = keys::prefix(&src[line]);
+            if p.kind == keys::Kind::Heading { p.len - 1 } else { 0 }
+        };
+        let cmd = |f: fn(&mut PageEdit, &mut Document)| {
+            let e = entity.clone();
+            move |_: &mut Window, cx: &mut App| {
+                e.update(cx, |s, cx| s.command(cx, f));
+            }
+        };
+        let bar = div()
+            .absolute()
+            .left(at.x)
+            .top((at.y - px(40.0)).max(px(4.0)))
+            .p(px(4.0))
+            .gap(px(2.0))
+            .flex()
+            .rounded(px(8.0))
+            .bg(paper)
+            .border_1()
+            .border_color(ink.opacity(0.2))
+            .shadow_md()
+            .child(button("B", on(Mark::Bold), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Bold))))
+            .child(button("I", on(Mark::Italic), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Italic))))
+            .child(button("S", on(Mark::Strike), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Strike))))
+            .child(button("Code", on(Mark::Code), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Code))))
+            .child(button("Link", false, ink, cmd(|ed, doc| ed.link(doc))))
+            .child(button("H1", level == 1, ink, cmd(|ed, doc| ed.heading(doc, 1))))
+            .child(button("H2", level == 2, ink, cmd(|ed, doc| ed.heading(doc, 2))))
+            .child(button("H3", level == 3, ink, cmd(|ed, doc| ed.heading(doc, 3))));
+        Some(bar)
+    }
+}

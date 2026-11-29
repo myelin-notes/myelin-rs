@@ -1,18 +1,17 @@
 use std::{
+    cell::Cell,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
     sync::Arc,
 };
 
-use gpui::{
-    AnyElement, ColorExt, Context, Font, IntoElement, ParentElement, SharedString, Styled, Subscription, CaretAffinity, CaretPosition, TextRun, Window, WindowTextSystem, black, div, font, px, relative,
-};
-use unicode_segmentation::UnicodeSegmentation;
-use gpui_elements::editable_text::{EditableTextState, StringStorage, text_area};
+use gpui::{AnyElement, AppContext, CaretAffinity, CaretPosition, Context, Entity, Font, SharedString, TextRun, Window, WindowTextSystem, black, font, px};
 use myelin_core::{
-    block::{Block, BlockId, BlockKind, Layout, Page},
+    block::{BlockId, BlockKind, Layout, Page},
     doc::{Document, ElementHandle},
 };
+use unicode_segmentation::UnicodeSegmentation;
 
 use super::{PrepareCtx, RendererInit, text::{Glyphs, atlas::bucket, to_hsla}};
 use crate::{render::Quad, session::Session, view::CanvasView};
@@ -25,15 +24,19 @@ pub mod layout;
 pub mod markdown;
 pub mod paginate;
 pub mod slash;
+pub mod ui;
 
+use input::PageEdit;
 use layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout};
-use markdown::Style;
+use markdown::{Style, parse, parse_live};
+use ui::PageEditor;
 
 const FAMILY: &str = ".SystemUIFont";
 // ponytail: Menlo exists on Apple platforms only; other platforms fall back to gpui's default font until a bundled mono face exists.
 const MONO: &str = "Menlo";
 const MAX_LAYOUTS: usize = 64;
-const SOURCE_SIZE: f32 = 15.0;
+const LINK: [f32; 4] = [0.2, 0.45, 0.95, 1.0];
+const DIM: f32 = 0.4;
 
 fn font_for(s: Style) -> Font {
     let f = font(if s.mono { MONO } else { FAMILY });
@@ -95,7 +98,7 @@ impl Shaper for Gpui<'_> {
 
 struct Cached {
     sig: u64,
-    laid: Laid,
+    laid: Arc<Laid>,
     shapes: ShapeCache,
     used: u64,
 }
@@ -122,9 +125,10 @@ pub struct PageRenderer {
     tick: u64,
     heights: Vec<(BlockId, f32)>,
     editing: Option<BlockId>,
-    edit_sub: Option<Subscription>,
-    /// The markdown the edit box and the document last agreed on.
-    synced: String,
+    state: Option<Entity<PageEditor>>,
+    /// The editor's selection, which decides what syntax the next layout reveals.
+    sel: Rc<Cell<(usize, usize)>>,
+    bound: bool,
     pending: bool,
     ink: [f32; 4],
     srgb: bool,
@@ -153,8 +157,9 @@ impl PageRenderer {
             tick: 0,
             heights: Vec::new(),
             editing: None,
-            edit_sub: None,
-            synced: String::new(),
+            state: None,
+            sel: Rc::new(Cell::new((0, 0))),
+            bound: false,
             pending: false,
             ink: [0.0, 0.0, 0.0, 1.0],
             srgb: init.format.is_srgb(),
@@ -173,12 +178,16 @@ impl PageRenderer {
             let id = it.el.id;
             let [x, y, w, h] = it.rect;
             let g = geometry(w, page);
+            let editing = self.editing == Some(id);
+            let sel = self.sel.get();
             let mut hasher = DefaultHasher::new();
-            (&page.text, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous).hash(&mut hasher);
+            (&page.text, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, editing.then_some(sel)).hash(&mut hasher);
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Laid { paras: Vec::new(), lines: Vec::new(), decos: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }, used: 0 });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), decos: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }), used: 0 });
             if cached.sig != lsig {
-                cached.laid = layout(markdown::parse(&page.text), &g, &Gpui(&self.system), &mut cached.shapes);
+                // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
+                let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };
+                cached.laid = Arc::new(layout(paras, &g, &Gpui(&self.system), &mut cached.shapes));
                 cached.sig = lsig;
             }
             cached.used = self.tick;
@@ -187,9 +196,8 @@ impl PageRenderer {
                 self.heights.push((id, laid.height));
             }
 
-            let editing = self.editing == Some(id);
             let mut hasher = DefaultHasher::new();
-            (lsig, ink.map(f32::to_bits), glyphs.generation(), zk, editing).hash(&mut hasher);
+            (lsig, ink.map(f32::to_bits), glyphs.generation(), zk).hash(&mut hasher);
             let sig = hasher.finish();
             let built = self.built.entry(id).or_default();
             if built.sig != sig {
@@ -218,13 +226,14 @@ impl PageRenderer {
                     None => {
                         let mut q = Band { solid: Vec::new(), glyphs: Vec::new(), incomplete: false, used: true };
                         for d in laid.decos.iter().filter(|d| d.band == b) {
-                            q.solid.push(Quad::solid(d.rect, scaled(ink, d.alpha)));
+                            q.solid.push(Quad::solid(d.rect, scaled(if d.link { LINK } else { ink }, d.alpha)));
                         }
-                        for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]).filter(|_| !editing) {
+                        for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]) {
                             for run in &l.runs {
                                 let k = bucket(run.size * ppu);
+                                let color = if run.style.dim { scaled(ink, DIM) } else if run.style.link { LINK } else { ink };
                                 for gl in &run.glyphs {
-                                    let (quad, partial) = glyphs.quad(ctx.queue, run.font, gl.id, run.size, k, [l.pos[0] + gl.pos[0], l.pos[1] + gl.pos[1]], ink);
+                                    let (quad, partial) = glyphs.quad(ctx.queue, run.font, gl.id, run.size, k, [l.pos[0] + gl.pos[0], l.pos[1] + gl.pos[1]], color);
                                     q.incomplete |= partial;
                                     q.glyphs.extend(quad);
                                 }
@@ -257,7 +266,6 @@ impl PageRenderer {
         }
     }
 
-    // ponytail: editing shows the raw markdown in a plain text box over the frame (long sources overflow its bottom); upgrade is a custom element over the shared layout with live preview.
     pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
         for (id, h) in self.heights.drain(..) {
             let Some((_, el)) = doc.find_block(id) else { continue };
@@ -271,70 +279,42 @@ impl PageRenderer {
         if std::mem::take(&mut self.pending) {
             window.request_animation_frame();
         }
+        if !std::mem::replace(&mut self.bound, true) {
+            cx.bind_keys(ui::bindings());
+        }
 
         let editing = session.editing().filter(|id| matches!(doc.find_block(*id), Some((_, e)) if matches!(e.kind, BlockKind::Page(_))));
         if editing != self.editing {
             self.editing = editing;
-            self.edit_sub = None;
+            self.state = None;
             cx.notify();
         }
         let id = editing?;
         let (_, el) = doc.find_block(id)?;
         let BlockKind::Page(page) = &el.kind else { return None };
-        let (margin, rect, doc_text) = (page.margin, session.block_rect(el), page.text.clone());
-
-        let key = SharedString::from(format!("page-edit-{id}"));
-        let initial = doc_text.clone();
-        let state = EditableTextState::use_keyed_init(key.clone(), window, cx, move |_, _| StringStorage::from(initial.as_str()));
-        if self.edit_sub.is_none() {
-            self.edit_sub = Some(cx.observe(&state, |_, _, cx| cx.notify()));
-            self.synced.clone_from(&doc_text);
-            state.update(cx, |s, cx| s.move_to(doc_text.len(), cx));
-            window.focus(&gpui::Focusable::focus_handle(state.read(cx), cx), cx);
-        }
-        let typed = state.read(cx).as_str().to_owned();
-        let mut doc_text = doc_text;
-        if typed != self.synced {
-            // Typing and a remote change can land in the same frame: rebase the keystroke onto the remote text.
-            let (range, with) = edit::diff(&self.synced, &typed);
-            let range = edit::map_caret(&self.synced, &doc_text, range.start)..edit::map_caret(&self.synced, &doc_text, range.end);
-            doc.edit_page_text(id, range, with);
-            if let Some((_, Block { kind: BlockKind::Page(p), .. })) = doc.find_block(id) {
-                doc_text.clone_from(&p.text);
+        let (rect, o, z) = (session.block_rect(el), session.camera.offset, session.camera.zoom);
+        let laid = self.laid.get(&id).map(|c| c.laid.clone());
+        let state = match self.state.clone() {
+            Some(s) => s,
+            None => {
+                let at = session.take_edit_at().zip(laid.as_deref()).map(|(w, l)| l.hit([w[0] - rect[0], w[1] - rect[1]]).off);
+                let (ed, view, sel) = (PageEdit::new(doc, id, at), cx.entity().downgrade(), self.sel.clone());
+                let state = cx.new(|cx| PageEditor::new(view, ed, cx.focus_handle(), sel, page.text.clone()));
+                let focus = state.read(cx).focus.clone();
+                window.focus(&focus, cx);
+                self.state = Some(state.clone());
+                state
             }
-        }
-        if doc_text != typed {
-            let caret = edit::map_caret(&typed, &doc_text, state.read(cx).selected_byte_range().end);
-            state.update(cx, |s, cx| {
-                s.emplace(&doc_text, cx);
-                s.move_to(caret, cx);
-            });
-        }
-        self.synced = doc_text;
-
+        };
+        let origin = [(rect[0] + o[0]) * z, (rect[1] + o[1]) * z];
+        state.update(cx, |s, _| {
+            s.publish(doc);
+            s.ed.laid = laid;
+            s.ed.page_h = page.page_h - 2.0 * page.margin;
+            (s.origin, s.zoom) = (origin, z);
+        });
         let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));
-        let (o, z) = (session.camera.offset, session.camera.zoom);
-        Some(
-            div()
-                .absolute()
-                .left(px((rect[0] + o[0]) * z))
-                .top(px((rect[1] + o[1]) * z))
-                .w(px(rect[2] * z))
-                .min_h(px(rect[3] * z))
-                .p(px(margin * z))
-                .bg(paper)
-                .child(
-                    text_area(key)
-                        .state(state.downgrade())
-                        .w_full()
-                        .text_color(ink)
-                        .text_size(px(SOURCE_SIZE * z))
-                        .line_height(relative(1.5))
-                        .whitespace_normal()
-                        .caret_color(ink)
-                        .selection_color(ink.opacity(0.3)),
-                )
-                .into_any_element(),
-        )
+        let editor = state.read(cx);
+        Some(editor.element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper))
     }
 }

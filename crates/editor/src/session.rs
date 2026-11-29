@@ -57,6 +57,7 @@ pub struct Session {
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
     editing: Option<BlockId>,
+    edit_at: Option<[f32; 2]>,
     active: Option<LayerId>,
     selected_epoch: u64,
     live: Option<(u64, stroke::StrokeBuilder)>,
@@ -254,6 +255,11 @@ impl Session {
         self.editing
     }
 
+    /// Where in the world the tap that started the current edit landed, once.
+    pub fn take_edit_at(&mut self) -> Option<[f32; 2]> {
+        self.edit_at.take()
+    }
+
     /// Ending or switching an edit removes the previous block if it was left empty.
     pub fn set_editing(&mut self, doc: &mut Document, id: Option<BlockId>) {
         let prev = std::mem::replace(&mut self.editing, id);
@@ -436,6 +442,7 @@ impl Session {
                     }
                 };
                 self.selected = id.map(ElementHandle::Block);
+                self.edit_at = Some(world);
                 self.set_editing(doc, id);
             }
         }

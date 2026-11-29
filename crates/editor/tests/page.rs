@@ -1,5 +1,5 @@
 use editor::blocks::page::{
-    edit::{diff, map_caret},
+    edit::diff,
     layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
     markdown::{PAGE_BREAK, Role, Style, parse, parse_live},
     paginate::{At, Item, paginate},
@@ -79,16 +79,6 @@ fn diff_is_minimal_and_char_aligned() {
     assert_eq!(diff("aéb", "aèb"), (1..3, "è"));
     let (r, with) = diff("x\u{1F600}y", "x\u{1F601}y");
     assert_eq!(("x\u{1F600}y".get(r.clone()), with), (Some("\u{1F600}"), "\u{1F601}"));
-}
-
-#[test]
-fn caret_follows_edits_around_it() {
-    let old = "hello world";
-    assert_eq!(map_caret(old, "hello big world", 11), 15);
-    assert_eq!(map_caret(old, "hello big world", 3), 3);
-    assert_eq!(map_caret(old, "hello big world", 6), 6);
-    // Inside a replaced region the caret lands after the new text.
-    assert_eq!(map_caret(old, "hello there", 8), 11);
 }
 
 #[test]

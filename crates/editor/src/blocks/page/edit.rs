@@ -13,15 +13,3 @@ pub fn diff<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
     }
     (start..old.len() - tail, &new[start..new.len() - tail])
 }
-
-/// Where a caret at `caret` in `old` lands once `old` has become `new`.
-pub fn map_caret(old: &str, new: &str, caret: usize) -> usize {
-    let (r, with) = diff(old, new);
-    if caret <= r.start {
-        caret
-    } else if caret >= r.end {
-        caret - r.len() + with.len()
-    } else {
-        r.start + with.len()
-    }
-}

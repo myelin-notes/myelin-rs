@@ -178,6 +178,9 @@ impl PageEdit {
         self.seen = self.text(doc).to_owned();
         (self.anchor, self.head) = (clamp(&self.seen, c.sel.0), clamp(&self.seen, c.sel.1));
         (self.end, self.goal, self.marked, self.slash_pick) = (false, None, None, 0);
+        if slash::find(&self.seen, self.head).map(|a| a.range.start) != self.slash_off {
+            self.slash_off = None;
+        }
         self.reanchor(doc);
     }
 
