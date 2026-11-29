@@ -5,10 +5,13 @@ use std::{
     sync::Arc,
 };
 
-use myelin_core::block::Page;
+use myelin_core::{
+    block::Page,
+    table::{Align, Table},
+};
 
 use super::{
-    markdown::{INDENT, Para, Role, Style},
+    markdown::{BODY_SIZE, INDENT, LINE_H, Para, Role, Style},
     paginate::{Item, paginate},
 };
 
@@ -51,9 +54,42 @@ pub struct Deco {
     pub link: bool,
 }
 
+/// A table cell by table ordinal, row (0 is the header) and column position.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+pub struct CellRef {
+    pub table: usize,
+    pub row: usize,
+    pub col: usize,
+}
+
+/// A line of cell text; `line.src` and `line.rend` are offsets in the cell's own text.
+pub struct CellLine {
+    pub cell: CellRef,
+    pub line: Line,
+}
+
+/// A laid out table in frame coordinates: `rows` are (band, y, h).
+pub struct TableBox {
+    pub para: usize,
+    pub table: usize,
+    pub x: f32,
+    pub w: f32,
+    pub cols: usize,
+    pub rows: Vec<(u32, f32, f32)>,
+}
+
+impl TableBox {
+    pub fn col_w(&self) -> f32 {
+        self.w / self.cols as f32
+    }
+}
+
 pub struct Laid {
     pub paras: Vec<Para>,
     pub lines: Vec<Line>,
+    /// Ordered by cell, then line; never mixed into `lines`, whose source ranges and positions ascend.
+    pub cells: Vec<CellLine>,
+    pub tables: Vec<TableBox>,
     pub decos: Vec<Deco>,
     /// Line index range per band.
     pub bands: Vec<Range<usize>>,
@@ -96,7 +132,7 @@ pub struct ShapeCache {
 }
 
 impl ShapeCache {
-    fn shape(&mut self, p: &Para, width: f32, shaper: &dyn Shaper) -> Arc<Vec<ShapedLine>> {
+    pub fn shape(&mut self, p: &Para, width: f32, shaper: &dyn Shaper) -> Arc<Vec<ShapedLine>> {
         let mut h = DefaultHasher::new();
         (&p.text, &p.runs, p.size.to_bits(), p.line_h.to_bits(), width.to_bits(), p.role).hash(&mut h);
         let key = h.finish();
@@ -119,6 +155,7 @@ pub trait Shaper {
 }
 
 const MARKER_GAP: f32 = 6.0;
+const CELL_PAD: [f32; 2] = [16.0, 12.5];
 const BAR_W: f32 = 3.0;
 
 fn blank() -> ShapedLine {
@@ -145,27 +182,107 @@ pub fn x_at(stops: &[(usize, f32)], at: usize) -> f32 {
     i.checked_sub(1).map_or(0.0, |i| stops[i].1)
 }
 
-pub fn layout(paras: Vec<Para>, g: &Geometry, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
+struct Grid {
+    cols: usize,
+    col_w: f32,
+    text_w: f32,
+    /// Per row, per column.
+    shaped: Vec<Vec<Arc<Vec<ShapedLine>>>>,
+    heights: Vec<f32>,
+}
+
+// ponytail: columns split the width equally and cells are plain text; the TS app's stored column ratios and inline marks in cells come later.
+fn shape_grid(t: &Table, width: f32, cache: &mut ShapeCache, shaper: &dyn Shaper) -> Grid {
+    let cols = t.columns.len().max(1);
+    let col_w = width / cols as f32;
+    let text_w = (col_w - 2.0 * CELL_PAD[0]).max(1.0);
+    let (mut shaped, mut heights) = (Vec::new(), Vec::new());
+    for r in 0..t.row_count() {
+        let row: Vec<_> = (0..cols)
+            .map(|c| {
+                let mut p = Para::blank(0);
+                p.text = t.cell(r, c).unwrap_or_default().to_owned();
+                if !p.text.is_empty() {
+                    p.runs = vec![(p.text.len(), Style { bold: r == 0, ..Style::default() })];
+                }
+                cache.shape(&p, text_w, shaper)
+            })
+            .collect();
+        heights.push(row.iter().map(|l| l.len()).max().unwrap_or(1).max(1) as f32 * LINE_H + 2.0 * CELL_PAD[1]);
+        shaped.push(row);
+    }
+    Grid { cols, col_w, text_w, shaped, heights }
+}
+
+pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
     let content_w = (g.width - 2.0 * g.margin).max(1.0);
     let content_h = (g.page_h - 2.0 * g.margin).max(1.0);
     cache.sweep();
-    let shaped: Vec<_> = paras.iter().map(|p| cache.shape(p, (content_w - p.indent).max(1.0), shaper)).collect();
+    let shaped: Vec<_> = paras.iter().map(|p| if matches!(p.role, Role::Table(_)) { Arc::default() } else { cache.shape(p, (content_w - p.indent).max(1.0), shaper) }).collect();
+    let empty = Table::default();
+    let grids: Vec<_> = paras
+        .iter()
+        .map(|p| match p.role {
+            Role::Table(n) => Some(shape_grid(tables.get(n).unwrap_or(&empty), content_w, cache, shaper)),
+            _ => None,
+        })
+        .collect();
     let mut prev_bottom = 0.0f32;
     let items: Vec<_> = paras
         .iter()
         .zip(&shaped)
-        .map(|(p, lines)| {
+        .zip(&grids)
+        .map(|((p, lines), grid)| {
             let gap = prev_bottom.max(p.top);
             if p.role != Role::Break {
                 prev_bottom = p.bottom;
             }
-            Item { gap, lines: vec![p.line_h; lines.len()], keep_next: matches!(p.role, Role::Heading(_)), page_break: p.role == Role::Break }
+            let heights = grid.as_ref().map_or_else(|| vec![p.line_h; lines.len()], |g| g.heights.clone());
+            Item { gap, lines: heights, keep_next: matches!(p.role, Role::Heading(_)), page_break: p.role == Role::Break }
         })
         .collect();
     let flow = paginate(&items, content_h, !g.continuous);
     let height = if g.continuous { g.page_h.max(flow.end + 2.0 * g.margin) } else { flow.pages as f32 * g.page_h + (flow.pages - 1) as f32 * Page::GAP };
-    let (mut lines, mut decos) = (Vec::new(), Vec::new());
+    let (mut lines, mut decos, mut cells, mut boxes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (pi, ((p, shaped), at)) in paras.iter().zip(&shaped).zip(&flow.at).enumerate() {
+        if let (Role::Table(n), Some(grid)) = (p.role, &grids[pi]) {
+            let t = tables.get(n).unwrap_or(&empty);
+            let x = g.margin;
+            let mut tb = TableBox { para: pi, table: n, x, w: content_w, cols: grid.cols, rows: Vec::new() };
+            for (r, at) in at.iter().enumerate() {
+                let y = if g.continuous { g.margin + at.y } else { at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y };
+                let band = if g.continuous { (at.y / g.page_h) as u32 } else { at.page };
+                let h = grid.heights[r];
+                tb.rows.push((band, y, h));
+                let line = |alpha, rect| Deco { band, rect, alpha, link: false };
+                if r == 0 {
+                    decos.push(line(0.06, [x, y, content_w, h]));
+                    decos.push(line(0.25, [x, y, content_w, 1.0]));
+                }
+                decos.push(line(if r == 0 { 0.5 } else { 0.25 }, [x, y + h - 1.0, content_w, 1.0]));
+                for c in 0..=grid.cols {
+                    decos.push(line(0.25, [x + (c as f32 * grid.col_w).min(content_w - 1.0), y, 1.0, h]));
+                }
+                for (c, shaped) in grid.shaped[r].iter().enumerate() {
+                    let align = t.align.get(c).copied().unwrap_or_default();
+                    let cell = CellRef { table: n, row: r, col: c };
+                    for (i, sl) in shaped.iter().enumerate() {
+                        let spare = (grid.text_w - sl.width).max(0.0);
+                        let dx = match align {
+                            Align::Center => spare / 2.0,
+                            Align::Right => spare,
+                            _ => 0.0,
+                        };
+                        let pos = [x + c as f32 * grid.col_w + CELL_PAD[0] + dx, y + CELL_PAD[1] + i as f32 * LINE_H];
+                        let runs = sl.runs.iter().map(|r| Run { font: r.font, size: BODY_SIZE, style: r.style, src: r.text.clone(), glyphs: r.glyphs.clone() }).collect();
+                        let line = Line { band, pos, h: LINE_H, src: sl.text.clone(), runs, para: pi, rend: sl.text.clone(), stops: sl.stops.clone() };
+                        cells.push(CellLine { cell, line });
+                    }
+                }
+            }
+            boxes.push(tb);
+            continue;
+        }
         let marker = p.marker.as_ref().and_then(|m| {
             let mut l = shaper.shape(m, &[(m.len(), Style::default())], p.size, p.line_h, f32::MAX / 4.0);
             (!l.is_empty()).then(|| l.swap_remove(0))
@@ -209,5 +326,5 @@ pub fn layout(paras: Vec<Para>, g: &Geometry, shaper: &dyn Shaper, cache: &mut S
         let b = &mut bands[l.band as usize];
         *b = if b.start == b.end { i..i + 1 } else { b.start..i + 1 };
     }
-    Laid { paras, lines, decos, bands, pages: flow.pages, height }
+    Laid { paras, lines, cells, tables: boxes, decos, bands, pages: flow.pages, height }
 }

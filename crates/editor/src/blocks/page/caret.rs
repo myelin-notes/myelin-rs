@@ -1,6 +1,9 @@
 use std::ops::Range;
 
-use super::layout::{Laid, Line, x_at};
+use super::{
+    layout::{CellRef, Laid, Line, TableBox, x_at},
+    markdown::Role,
+};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Caret {
@@ -71,6 +74,84 @@ impl Laid {
             let more = if r.end > l.src.end { NEWLINE } else { 0.0 };
             out.push((l.band, [l.pos[0] + xa, l.pos[1], xb - xa + more, l.h]));
         }
+        for t in &self.tables {
+            let at = self.paras[t.para].src.start;
+            if r.start <= at && at < r.end {
+                out.extend(t.rows.iter().map(|&(band, y, h)| (band, [t.x, y, t.w, h])));
+            }
+        }
         out
+    }
+
+    /// Range of `cells` holding the lines of a cell.
+    pub fn cell_lines(&self, c: CellRef) -> Range<usize> {
+        self.cells.partition_point(|l| l.cell < c)..self.cells.partition_point(|l| l.cell <= c)
+    }
+
+    /// Caret in a cell's text; `line` indexes `cells`. A wrap boundary belongs to the next line.
+    pub fn cell_caret(&self, c: CellRef, off: usize) -> Option<Caret> {
+        let r = self.cell_lines(c);
+        let k = self.cells[r.clone()].partition_point(|l| l.line.rend.start <= off).saturating_sub(1);
+        let l = &self.cells.get(r.start + k)?.line;
+        Some(Caret { line: r.start + k, x: l.pos[0] + x_at(&l.stops, off.clamp(l.rend.start, l.rend.end)), y: l.pos[1], h: l.h, band: l.band })
+    }
+
+    /// Offset in cell text nearest frame x on `cells[line]`.
+    pub fn cell_line_hit(&self, line: usize, x: f32) -> usize {
+        let l = &self.cells[line].line;
+        let local = x - l.pos[0];
+        l.stops.iter().min_by(|a, b| (a.1 - local).abs().total_cmp(&(b.1 - local).abs())).map_or(l.rend.start, |s| s.0)
+    }
+
+    /// Offset in a cell's text nearest a frame point, on the line nearest in y.
+    pub fn cell_hit_in(&self, c: CellRef, p: [f32; 2]) -> usize {
+        let r = self.cell_lines(c);
+        let dist = |l: &Line| (l.pos[1] - p[1]).max(p[1] - l.pos[1] - l.h).max(0.0);
+        let best = r.clone().min_by(|a, b| dist(&self.cells[*a].line).total_cmp(&dist(&self.cells[*b].line)));
+        best.map_or(0, |i| self.cell_line_hit(i, p[0]))
+    }
+
+    pub fn table_box(&self, table: usize) -> Option<&TableBox> {
+        self.tables.iter().find(|t| t.table == table)
+    }
+
+    /// The cell under a frame point.
+    pub fn cell_at(&self, p: [f32; 2]) -> Option<CellRef> {
+        let t = self.tables.iter().find(|t| p[0] >= t.x && p[0] <= t.x + t.w && t.rows.iter().any(|r| p[1] >= r.1 && p[1] < r.1 + r.2))?;
+        let row = t.rows.iter().position(|r| p[1] >= r.1 && p[1] < r.1 + r.2)?;
+        Some(CellRef { table: t.table, row, col: (((p[0] - t.x) / t.col_w()) as usize).min(t.cols - 1) })
+    }
+
+    /// Column of a table under frame x.
+    pub fn col_at(&self, table: usize, x: f32) -> usize {
+        self.table_box(table).map_or(0, |t| (((x - t.x) / t.col_w()).max(0.0) as usize).min(t.cols - 1))
+    }
+
+    /// The table para strictly between two text lines (or the document edge) in the given direction, nearest first.
+    pub fn table_beyond(&self, line: usize, up: bool) -> Option<usize> {
+        let pa = self.lines.get(line)?.para;
+        let tables = |r: Range<usize>| r.filter_map(|i| matches!(self.paras[i].role, Role::Table(_)).then(|| match self.paras[i].role {
+            Role::Table(n) => n,
+            _ => 0,
+        }));
+        if up {
+            let from = line.checked_sub(1).map_or(0, |p| self.lines[p].para + 1);
+            tables(from..pa).last()
+        } else {
+            let to = self.lines.get(line + 1).map_or(self.paras.len(), |l| l.para);
+            tables(pa + 1..to).next()
+        }
+    }
+
+    /// Rectangles (band, [x, y, w, h]) over a cell's text range.
+    pub fn cell_rects(&self, c: CellRef, r: Range<usize>) -> Vec<(u32, [f32; 4])> {
+        self.cells[self.cell_lines(c)]
+            .iter()
+            .filter_map(|l| {
+                let l = &l.line;
+                let (a, b) = (r.start.clamp(l.rend.start, l.rend.end), r.end.clamp(l.rend.start, l.rend.end));
+                (a < b).then(|| (l.band, [l.pos[0] + x_at(&l.stops, a), l.pos[1], x_at(&l.stops, b) - x_at(&l.stops, a), l.h]))
+            })
+            .collect()
     }
 }

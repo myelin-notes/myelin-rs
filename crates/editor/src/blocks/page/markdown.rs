@@ -1,13 +1,17 @@
 use std::ops::Range;
 
+use myelin_core::table::EMBED;
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 pub const PAGE_BREAK: &str = "<!-- pagebreak -->";
 pub const INDENT: f32 = 24.0;
-const BODY: f32 = 16.0;
-const LINE: f32 = 26.0;
+pub const BODY_SIZE: f32 = 16.0;
+pub const LINE_H: f32 = 26.0;
+const BODY: f32 = BODY_SIZE;
+const LINE: f32 = LINE_H;
 const PARA_GAP: f32 = 14.4;
 const ITEM_GAP: f32 = 4.0;
+const TABLE_GAP: f32 = 19.2;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 pub struct Style {
@@ -27,6 +31,8 @@ pub enum Role {
     Code,
     Rule,
     Break,
+    /// The nth table embed of the page; its para covers the embed byte.
+    Table(usize),
 }
 
 /// One block of rendered text: markdown syntax is stripped, and `map` ties rendered offsets back to the source.
@@ -59,6 +65,7 @@ impl Para {
             Role::Code => (14.0, 22.0, 0.0, PARA_GAP),
             Role::Rule => (BODY, 1.0, 1.15 * BODY, 1.15 * BODY),
             Role::Break => (BODY, 0.0, 0.0, 0.0),
+            Role::Table(_) => (BODY, LINE, TABLE_GAP, TABLE_GAP),
         };
         Self { role, text: String::new(), runs: Vec::new(), marker: None, indent: 0.0, quote: 0, size, line_h, top, bottom, src: src..src, map: Vec::new() }
     }
@@ -221,7 +228,9 @@ pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
     let mut at_head = false;
     for p in &mut paras {
         if line_start(src, p.src.start) <= hi && lo <= p.src.end {
-            *p = p.reveal(src);
+            if !matches!(p.role, Role::Table(_)) {
+                *p = p.reveal(src);
+            }
             at_head |= p.src.start <= head && head <= p.src.end;
         }
     }
@@ -232,7 +241,31 @@ pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
     paras
 }
 
+/// Table embeds split the source; each becomes a `Role::Table` para and the text around it is parsed on its own.
 pub fn parse(src: &str) -> Vec<Para> {
+    if !src.contains(EMBED) {
+        return parse_text(src);
+    }
+    let (mut out, mut at) = (Vec::new(), 0);
+    let chunk = |out: &mut Vec<Para>, from: usize, to: usize| {
+        for mut p in parse_text(&src[from..to]) {
+            p.src = p.src.start + from..p.src.end + from;
+            p.map.iter_mut().for_each(|m| m.1 += from);
+            out.push(p);
+        }
+    };
+    for (n, (i, _)) in src.match_indices(EMBED).enumerate() {
+        chunk(&mut out, at, i);
+        let mut t = Para::new(Role::Table(n), i);
+        t.src = i..i + 1;
+        out.push(t);
+        at = i + 1;
+    }
+    chunk(&mut out, at, src.len());
+    out
+}
+
+fn parse_text(src: &str) -> Vec<Para> {
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
     let mut s = Parse::default();
     for (ev, r) in Parser::new_ext(src, opts).into_offset_iter() {
@@ -301,7 +334,7 @@ pub fn parse(src: &str) -> Vec<Para> {
                         s.flush(Some(r.end));
                     }
                 }
-                // ponytail: tables render as plain rows of ` | `-joined cells; they become embedded shared maps later.
+                // Typed tables are not embeds; they render as plain ` | ` rows until pasted or inserted from the slash menu.
                 TagEnd::Table => {
                     if let Some(p) = s.out.last_mut() {
                         p.bottom = PARA_GAP;

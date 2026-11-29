@@ -206,7 +206,7 @@ impl Rig {
         self.ed.sync(&self.doc);
         let t = self.ed.text(&self.doc);
         let g = Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false };
-        let l = Arc::new(layout(parse_live(t, self.ed.anchor, self.ed.head), &g, &Fake, &mut self.cache));
+        let l = Arc::new(layout(parse_live(t, self.ed.anchor, self.ed.head), &[], &g, &Fake, &mut self.cache));
         self.ed.laid = Some(l.clone());
         self.ed.page_h = 160.0;
         l

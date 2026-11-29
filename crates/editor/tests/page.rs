@@ -133,7 +133,7 @@ impl Shaper for Fake {
 }
 
 fn laid(src: &str, continuous: bool) -> Laid {
-    layout(parse(src), &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous }, &Fake, &mut ShapeCache::default())
+    layout(parse(src), &[], &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous }, &Fake, &mut ShapeCache::default())
 }
 
 #[test]
@@ -168,7 +168,7 @@ fn layout_page_break_and_continuous_height() {
 }
 
 fn live(src: &str, anchor: usize, head: usize, cache: &mut ShapeCache) -> Laid {
-    layout(parse_live(src, anchor, head), &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false }, &Fake, cache)
+    layout(parse_live(src, anchor, head), &[], &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false }, &Fake, cache)
 }
 
 #[test]
@@ -255,11 +255,11 @@ fn a_keystroke_reshapes_only_the_edited_paragraph() {
     let g = Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false };
     let (shaper, mut cache) = (Count(Cell::new(0)), ShapeCache::default());
     let a = "one\n\ntwo\n\nthree\n";
-    layout(parse_live(a, 0, 0), &g, &shaper, &mut cache);
+    layout(parse_live(a, 0, 0), &[], &g, &shaper, &mut cache);
     assert_eq!(shaper.0.get(), 3);
     let b = "one\n\ntwox\n\nthree\n";
-    layout(parse_live(b, 8, 8), &g, &shaper, &mut cache);
+    layout(parse_live(b, 8, 8), &[], &g, &shaper, &mut cache);
     assert_eq!(shaper.0.get(), 4);
-    layout(parse_live(b, 8, 8), &g, &shaper, &mut cache);
+    layout(parse_live(b, 8, 8), &[], &g, &shaper, &mut cache);
     assert_eq!(shaper.0.get(), 4);
 }

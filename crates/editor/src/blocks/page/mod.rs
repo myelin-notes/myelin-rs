@@ -181,13 +181,13 @@ impl PageRenderer {
             let editing = self.editing == Some(id);
             let sel = self.sel.get();
             let mut hasher = DefaultHasher::new();
-            (&page.text, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, editing.then_some(sel)).hash(&mut hasher);
+            (&page.text, &page.tables, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, editing.then_some(sel)).hash(&mut hasher);
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), decos: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }), used: 0 });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }), used: 0 });
             if cached.sig != lsig {
                 // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
                 let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };
-                cached.laid = Arc::new(layout(paras, &g, &Gpui(&self.system), &mut cached.shapes));
+                cached.laid = Arc::new(layout(paras, &page.tables, &g, &Gpui(&self.system), &mut cached.shapes));
                 cached.sig = lsig;
             }
             cached.used = self.tick;
@@ -228,7 +228,8 @@ impl PageRenderer {
                         for d in laid.decos.iter().filter(|d| d.band == b) {
                             q.solid.push(Quad::solid(d.rect, scaled(if d.link { LINK } else { ink }, d.alpha)));
                         }
-                        for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]) {
+                        let cells = laid.cells.iter().map(|c| &c.line).filter(|l| l.band == b);
+                        for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]).chain(cells) {
                             for run in &l.runs {
                                 let k = bucket(run.size * ppu);
                                 let color = if run.style.dim { scaled(ink, DIM) } else if run.style.link { LINK } else { ink };
