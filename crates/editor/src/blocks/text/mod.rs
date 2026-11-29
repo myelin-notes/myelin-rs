@@ -57,15 +57,20 @@ struct Built {
     quads: Vec<Quad>,
 }
 
-pub struct TextRenderer {
+/// The glyph atlas and its rasterizer, shared with the page module.
+pub struct Glyphs {
     atlas_bg: wgpu::BindGroup,
     texture: wgpu::Texture,
     atlas: Atlas,
     system: Arc<WindowTextSystem>,
+    budget: u32,
+}
+
+pub struct TextRenderer {
+    pub glyphs: Glyphs,
     font: Font,
     layouts: Cache<Layout>,
     built: HashMap<BlockId, Built>,
-    budget: u32,
     heights: Vec<(BlockId, f32)>,
     editing: Option<BlockId>,
     edit_sub: Option<Subscription>,
@@ -125,6 +130,54 @@ fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Textu
     (slot, reset)
 }
 
+/// Target-space premultiplied colour to a gpui colour.
+pub fn to_hsla([r, g, b, a]: [f32; 4], srgb: bool) -> Hsla {
+    let un = |c: f32| {
+        let c = if a > 0.0 { c / a } else { 0.0 };
+        if srgb { if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 } } else { c }
+    };
+    rgb_to_hsla(Rgba::new(un(r), un(g), un(b), a))
+}
+
+impl Glyphs {
+    /// Bumps when the atlas is cleared; quads built earlier point at stale texels.
+    pub fn generation(&self) -> u64 {
+        self.atlas.generation
+    }
+
+    /// A quad for glyph `id` at baseline origin `pos` (world units), rasterizing it within the frame budget. The flag says it is missing or a stand-in from another bucket `k`, so the caller should build again next frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn quad(&mut self, queue: &wgpu::Queue, font: usize, id: u32, size: f32, k: i32, pos: [f32; 2], tint: [f32; 4]) -> (Option<Quad>, bool) {
+        let key = GlyphKey { font, glyph: id, bucket: k };
+        let mut incomplete = false;
+        let found = match self.atlas.get(&key) {
+            Some(slot) => Some((slot, k)),
+            None if self.budget > 0 => {
+                self.budget -= 1;
+                let (slot, reset) = rasterize(&self.system, &mut self.atlas, &self.texture, queue, key);
+                incomplete |= reset;
+                Some((slot, k))
+            }
+            None => {
+                incomplete = true;
+                nearest(k, |j| self.atlas.contains(&GlyphKey { bucket: j, ..key })).and_then(|j| self.atlas.get(&GlyphKey { bucket: j, ..key }).map(|s| (s, j)))
+            }
+        };
+        let atlas_px = self.atlas.size() as f32;
+        let quad = found.and_then(|(slot, used)| {
+            let r = slot.rect?;
+            let s = bucket_px(used) / size;
+            Some(Quad {
+                rect: [pos[0] + slot.origin[0] as f32 / s, pos[1] + slot.origin[1] as f32 / s, r[2] as f32 / s, r[3] as f32 / s],
+                uv: [r[0] as f32 / atlas_px, r[1] as f32 / atlas_px, (r[0] + r[2]) as f32 / atlas_px, (r[1] + r[3]) as f32 / atlas_px],
+                tint,
+                src: QuadSrc::Glyph,
+            })
+        });
+        (quad, incomplete)
+    }
+}
+
 impl TextRenderer {
     pub fn new(init: &RendererInit) -> Self {
         let device = init.device;
@@ -146,14 +199,10 @@ impl TextRenderer {
         });
         let atlas_bg = textures::texture_bind_group(device, init.quad_layout, &texture.create_view(&Default::default()), &sampler);
         Self {
-            atlas_bg,
-            texture,
-            atlas: Atlas::new(size),
-            system: init.text_system.clone(),
+            glyphs: Glyphs { atlas_bg, texture, atlas: Atlas::new(size), system: init.text_system.clone(), budget: RASTER_BUDGET },
             font: font(FAMILY),
             layouts: Cache::default(),
             built: HashMap::new(),
-            budget: RASTER_BUDGET,
             heights: Vec::new(),
             editing: None,
             edit_sub: None,
@@ -164,20 +213,19 @@ impl TextRenderer {
     }
 
     pub fn atlas_bind_group(&self) -> &wgpu::BindGroup {
-        &self.atlas_bg
+        &self.glyphs.atlas_bg
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
         self.palette = std::array::from_fn(|i| ctx.color(i as u32));
         let ppu = ctx.px_per_unit();
-        let atlas_px = self.atlas.size() as f32;
-        for it in ctx.blocks {
+                for it in ctx.blocks {
             let BlockKind::Text { text, size, color } = &it.el.kind else { continue };
             let editing = self.editing.as_ref() == Some(&it.el.id);
             let k = bucket(size * ppu);
             let tint = ctx.color(*color);
             let mut hasher = DefaultHasher::new();
-            (&it.el.id, text, size.to_bits(), it.rect.map(f32::to_bits), k, tint.map(f32::to_bits), self.atlas.generation, editing).hash(&mut hasher);
+            (&it.el.id, text, size.to_bits(), it.rect.map(f32::to_bits), k, tint.map(f32::to_bits), self.glyphs.atlas.generation, editing).hash(&mut hasher);
             let sig = hasher.finish();
             if let Some(b) = self.built.get_mut(&it.el.id).filter(|b| b.sig == sig && !b.incomplete) {
                 b.used = true;
@@ -186,7 +234,7 @@ impl TextRenderer {
             }
 
             let [x, y, w, _] = it.rect;
-            let system = &self.system;
+            let system = &self.glyphs.system;
             let font = &self.font;
             let (layout, _) = self.layouts.get(it.el.id, text, *size, w, || shape(system, font, text, *size, w));
             if (layout.height - it.rect[3]).abs() > 0.01 {
@@ -195,29 +243,9 @@ impl TextRenderer {
             let mut quads = Vec::new();
             let mut incomplete = false;
             for g in layout.glyphs.iter().filter(|_| !editing) {
-                let key = GlyphKey { font: g.font, glyph: g.id, bucket: k };
-                let found = match self.atlas.get(&key) {
-                    Some(slot) => Some((slot, k)),
-                    None if self.budget > 0 => {
-                        self.budget -= 1;
-                        let (slot, reset) = rasterize(&self.system, &mut self.atlas, &self.texture, ctx.queue, key);
-                        incomplete |= reset;
-                        Some((slot, k))
-                    }
-                    None => {
-                        incomplete = true;
-                        nearest(k, |j| self.atlas.contains(&GlyphKey { bucket: j, ..key })).and_then(|j| self.atlas.get(&GlyphKey { bucket: j, ..key }).map(|s| (s, j)))
-                    }
-                };
-                let Some((slot, used)) = found else { continue };
-                let Some(r) = slot.rect else { continue };
-                let s = bucket_px(used) / size;
-                quads.push(Quad {
-                    rect: [x + g.pos[0] + slot.origin[0] as f32 / s, y + g.pos[1] + slot.origin[1] as f32 / s, r[2] as f32 / s, r[3] as f32 / s],
-                    uv: [r[0] as f32 / atlas_px, r[1] as f32 / atlas_px, (r[0] + r[2]) as f32 / atlas_px, (r[1] + r[3]) as f32 / atlas_px],
-                    tint,
-                    src: QuadSrc::Glyph,
-                });
+                let (quad, partial) = self.glyphs.quad(ctx.queue, g.font, g.id, *size, k, [x + g.pos[0], y + g.pos[1]], tint);
+                incomplete |= partial;
+                quads.extend(quad);
             }
             ctx.quads.extend_from_slice(&quads);
             self.pending |= incomplete;
@@ -226,18 +254,13 @@ impl TextRenderer {
     }
 
     pub fn end_frame(&mut self) {
-        self.budget = RASTER_BUDGET;
+        self.glyphs.budget = RASTER_BUDGET;
         self.built.retain(|_, b| std::mem::take(&mut b.used));
         self.layouts.evict(MAX_LAYOUTS);
     }
 
     fn ink(&self, idx: u32) -> Hsla {
-        let [r, g, b, a] = self.palette.get(idx as usize).copied().unwrap_or(self.palette[0]);
-        let un = |c: f32| {
-            let c = if a > 0.0 { c / a } else { 0.0 };
-            if self.srgb { if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 } } else { c }
-        };
-        rgb_to_hsla(Rgba::new(un(r), un(g), un(b), a))
+        to_hsla(self.palette.get(idx as usize).copied().unwrap_or(self.palette[0]), self.srgb)
     }
 
     pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
