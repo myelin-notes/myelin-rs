@@ -24,6 +24,10 @@ pub struct Item {
 }
 
 impl Item {
+    pub fn is_table(&self) -> bool {
+        matches!(self.action, Action::Table)
+    }
+
     fn block(&self) -> bool {
         matches!(self.action, Action::Block(_) | Action::Fenced(..) | Action::Table | Action::PageBreak)
     }
@@ -123,10 +127,8 @@ pub fn apply(src: &str, a: &Active, item: &Item) -> Change {
             let p = prefix(&src[line.clone()]).len;
             Change::replace(line.start + p..a.range.end, text, at(line.start + p + caret))
         }
-        Action::Table => {
-            let t = "| Column 1 | Column 2 |\n| --- | --- |\n|  |  |\n";
-            Change::replace(a.range.clone(), t, at(a.range.start + t.len() - 6))
-        }
+        // The menu inserts an embed through `PageEdit::pick_slash`; this only clears the slash.
+        Action::Table => Change::replace(a.range.clone(), "", at(a.range.start)),
         Action::Date(days, time) => {
             let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
             let t = date_text(now, days, time);

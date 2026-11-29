@@ -130,13 +130,10 @@ impl Laid {
     /// The table para strictly between two text lines (or the document edge) in the given direction, nearest first.
     pub fn table_beyond(&self, line: usize, up: bool) -> Option<usize> {
         let pa = self.lines.get(line)?.para;
-        let tables = |r: Range<usize>| r.filter_map(|i| matches!(self.paras[i].role, Role::Table(_)).then(|| match self.paras[i].role {
-            Role::Table(n) => n,
-            _ => 0,
-        }));
+        let tables = |r: Range<usize>| r.filter_map(|i| if let Role::Table(n) = self.paras[i].role { Some(n) } else { None });
         if up {
             let from = line.checked_sub(1).map_or(0, |p| self.lines[p].para + 1);
-            tables(from..pa).last()
+            tables(from..pa).next_back()
         } else {
             let to = self.lines.get(line + 1).map_or(self.paras.len(), |l| l.para);
             tables(pa + 1..to).next()

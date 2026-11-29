@@ -1,8 +1,11 @@
 use std::{ops::Range, sync::Arc};
 
+mod cell;
+
 use myelin_core::{
-    block::{BlockId, BlockKind},
+    block::{BlockId, BlockKind, Page},
     doc::{Anchor, Document},
+    table::Table,
 };
 
 use super::{
@@ -12,6 +15,8 @@ use super::{
     layout::Laid,
     slash,
 };
+
+pub use cell::{CellAt, CellSel, TableCmd};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Dir {
@@ -39,6 +44,13 @@ pub enum Unit {
 pub fn text(doc: &Document, id: BlockId) -> Option<&str> {
     match &doc.find_block(id)?.1.kind {
         BlockKind::Page(p) => Some(&p.text),
+        _ => None,
+    }
+}
+
+pub fn page(doc: &Document, id: BlockId) -> Option<&Page> {
+    match &doc.find_block(id)?.1.kind {
+        BlockKind::Page(p) => Some(p),
         _ => None,
     }
 }
@@ -112,13 +124,17 @@ pub struct PageEdit {
     unit: Option<(Range<usize>, bool)>,
     anchors: Option<(Anchor, Anchor)>,
     seen: String,
+    seen_tables: Vec<Table>,
+    /// The caret is in a table cell; the page selection then sits on the table's embed.
+    pub cell: Option<CellSel>,
 }
 
 impl PageEdit {
     pub fn new(doc: &Document, id: BlockId, at: Option<usize>) -> Self {
         let t = text(doc, id).unwrap_or_default();
         let at = at.map_or(t.len(), |a| clamp(t, a));
-        let mut e = Self { id, anchor: at, head: at, end: false, goal: None, marked: None, laid: None, page_h: 800.0, slash_pick: 0, slash_off: None, unit: None, anchors: None, seen: t.to_owned() };
+        let mut e = Self { id, anchor: at, head: at, end: false, goal: None, marked: None, laid: None, page_h: 800.0, slash_pick: 0, slash_off: None, unit: None, anchors: None, seen: t.to_owned(), seen_tables: Vec::new(), cell: None };
+        e.snapshot(doc);
         e.reanchor(doc);
         e
     }
@@ -137,17 +153,35 @@ impl PageEdit {
 
     /// Follows edits made since the last call by anyone else (or undo): the selection keeps its place in the text.
     pub fn sync(&mut self, doc: &Document) {
-        let t = self.text(doc);
-        if t == self.seen {
+        let Some(p) = page(doc, self.id) else { return };
+        let t = &p.text;
+        let text_moved = *t != self.seen;
+        if !text_moved && p.tables == self.seen_tables {
             return;
         }
-        if let Some((a, h)) = &self.anchors {
-            let (a, h) = (doc.page_resolve(self.id, a), doc.page_resolve(self.id, h));
-            (self.anchor, self.head) = (clamp(t, a.unwrap_or(self.anchor)), clamp(t, h.unwrap_or(self.head)));
+        if text_moved {
+            if let Some((a, h)) = &self.anchors {
+                let (a, h) = (doc.page_resolve(self.id, a), doc.page_resolve(self.id, h));
+                (self.anchor, self.head) = (clamp(t, a.unwrap_or(self.anchor)), clamp(t, h.unwrap_or(self.head)));
+            }
+            self.seen.clone_from(t);
         }
-        self.seen = t.to_owned();
+        self.seen_tables.clone_from(&p.tables);
+        if let Some(c) = &mut self.cell {
+            c.off = self.head;
+        }
+        self.fix_cell(doc);
         (self.marked, self.goal) = (None, None);
-        self.reanchor(doc);
+        if text_moved {
+            self.reanchor(doc);
+        }
+    }
+
+    fn snapshot(&mut self, doc: &Document) {
+        if let Some(p) = page(doc, self.id) {
+            self.seen.clone_from(&p.text);
+            self.seen_tables.clone_from(&p.tables);
+        }
     }
 
     fn set(&mut self, doc: &mut Document, anchor: usize, head: usize, vertical: bool, end: bool) {
@@ -175,7 +209,7 @@ impl PageEdit {
         if !group {
             doc.page_undo_boundary(self.id);
         }
-        self.seen = self.text(doc).to_owned();
+        self.snapshot(doc);
         (self.anchor, self.head) = (clamp(&self.seen, c.sel.0), clamp(&self.seen, c.sel.1));
         (self.end, self.goal, self.marked, self.slash_pick) = (false, None, None, 0);
         if slash::find(&self.seen, self.head).map(|a| a.range.start) != self.slash_off {
@@ -186,6 +220,10 @@ impl PageEdit {
 
     /// Typed or IME-committed text over `range` (default the composition, else the selection).
     pub fn insert(&mut self, doc: &mut Document, range: Option<Range<usize>>, with: &str) {
+        if self.cell.is_some() {
+            let r = range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.cell_sel()));
+            return self.cell_replace(doc, r, with, true);
+        }
         let r = range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.sel()));
         let at = r.start + with.len();
         self.apply(doc, Change::replace(r, with, (at, at)), true);
@@ -193,14 +231,25 @@ impl PageEdit {
 
     /// IME composition: `with` replaces `range` and stays marked; `sel` is relative to it.
     pub fn mark(&mut self, doc: &mut Document, range: Option<Range<usize>>, with: &str, sel: Option<Range<usize>>) {
-        let r = range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.sel()));
+        let r = range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| if self.cell.is_some() { self.cell_sel() } else { self.sel() }));
         let start = r.start;
         let s = sel.unwrap_or(with.len()..with.len());
+        if self.cell.is_some() {
+            self.cell_replace(doc, r, with, true);
+            if let Some(c) = &mut self.cell {
+                (c.anchor, c.head) = (start + s.start, start + s.end);
+            }
+            self.marked = (!with.is_empty()).then(|| start..start + with.len());
+            return;
+        }
         self.apply(doc, Change::replace(r, with, (start + s.start, start + s.end)), true);
         self.marked = (!with.is_empty()).then(|| start..start + with.len());
     }
 
     pub fn move_to(&mut self, doc: &mut Document, dir: Dir, extend: bool) {
+        if self.cell.is_some() && self.move_cell(doc, dir, extend) {
+            return;
+        }
         let t = self.text(doc).to_owned();
         let sel = self.sel();
         let collapse = !extend && !sel.is_empty();
@@ -231,6 +280,17 @@ impl PageEdit {
                 let goal = *self.goal.get_or_insert(c.x);
                 vertical = true;
                 let up = matches!(dir, Dir::Up | Dir::PageUp);
+                if matches!(dir, Dir::Up | Dir::Down)
+                    && !extend
+                    && let Some(n) = laid.table_beyond(c.line, up)
+                    && let Some(off) = page(doc, self.id).and_then(|p| p.table_offset(n))
+                {
+                    let rows = page(doc, self.id).and_then(|p| p.tables.get(n)).map_or(1, Table::row_count);
+                    if self.enter_cell(doc, off, if up { rows - 1 } else { 0 }, laid.col_at(n, goal), CellAt::Start) {
+                        self.goal = Some(goal);
+                        return;
+                    }
+                }
                 if matches!(dir, Dir::Up | Dir::Down) {
                     match (up, c.line) {
                         (true, 0) => 0,
@@ -244,16 +304,23 @@ impl PageEdit {
                 }
             }
         };
+        if !extend && !vertical && head != self.head && self.land(doc, head, head > self.head) {
+            return;
+        }
         self.set(doc, if extend { self.anchor } else { head }, head, vertical, end);
     }
 
     pub fn select_all(&mut self, doc: &mut Document) {
+        self.cell = None;
         let n = self.text(doc).len();
         self.select(doc, 0, n);
     }
 
     /// Removes the selection, or the unit before or after the caret.
     pub fn delete(&mut self, doc: &mut Document, back: bool, unit: Unit) {
+        if self.cell.is_some() {
+            return self.cell_delete(doc, back, unit);
+        }
         let t = self.text(doc).to_owned();
         let sel = self.sel();
         if let Some(c) = keys::backspace(&t, sel.start).filter(|_| sel.is_empty() && back && unit == Unit::Grapheme) {
@@ -280,39 +347,73 @@ impl PageEdit {
     }
 
     pub fn enter(&mut self, doc: &mut Document, soft: bool) {
+        if self.cell.is_some() {
+            if !soft {
+                self.cell_step(doc, true, false);
+            }
+            return;
+        }
         let c = keys::enter(self.text(doc), self.sel(), soft);
         self.apply(doc, c, false);
     }
 
     pub fn tab(&mut self, doc: &mut Document, outdent: bool) {
+        if self.cell.is_some() {
+            return self.cell_step(doc, false, outdent);
+        }
         if let Some(c) = keys::tab(self.text(doc), self.sel(), outdent) {
             self.apply(doc, c, false);
         }
     }
 
     pub fn toggle(&mut self, doc: &mut Document, mark: Mark) {
+        if self.cell.is_some() {
+            return;
+        }
         let c = keys::toggle(self.text(doc), self.sel(), mark);
         self.apply(doc, c, false);
     }
 
     pub fn link(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return;
+        }
         let c = keys::link(self.text(doc), self.sel());
         self.apply(doc, c, false);
     }
 
     pub fn heading(&mut self, doc: &mut Document, level: usize) {
+        if self.cell.is_some() {
+            return;
+        }
         let c = keys::heading(self.text(doc), self.sel().start, level);
         self.apply(doc, c, false);
     }
 
-    pub fn selected<'a>(&self, doc: &'a Document) -> &'a str {
-        self.text(doc).get(self.sel()).unwrap_or_default()
+    /// The selection as markdown, tables as GFM.
+    pub fn selected(&self, doc: &Document) -> String {
+        if self.cell.is_some() {
+            return self.cell_text(doc).get(self.cell_sel()).unwrap_or_default().to_owned();
+        }
+        page(doc, self.id).map(|p| p.markdown(self.sel())).unwrap_or_default()
     }
 
+    /// Pasted GFM tables become table embeds.
     pub fn paste(&mut self, doc: &mut Document, s: &str) {
+        if self.cell.is_some() {
+            let r = self.cell_sel();
+            doc.page_undo_boundary(self.id);
+            self.cell_replace(doc, r, s, false);
+            return doc.page_undo_boundary(self.id);
+        }
         let r = self.sel();
-        let at = r.start + s.len();
-        self.apply(doc, Change::replace(r, s, (at, at)), false);
+        doc.page_undo_boundary(self.id);
+        let Some(n) = doc.paste_page_markdown(self.id, r.clone(), s) else { return };
+        doc.page_undo_boundary(self.id);
+        self.snapshot(doc);
+        let at = clamp(&self.seen, r.start + n);
+        (self.anchor, self.head, self.end, self.goal, self.marked, self.slash_pick) = (at, at, false, None, None, 0);
+        self.reanchor(doc);
     }
 
     pub fn undo(&mut self, doc: &mut Document, redo: bool) {
@@ -321,19 +422,30 @@ impl PageEdit {
             return;
         }
         let now = self.text(doc).to_owned();
+        (self.marked, self.goal) = (None, None);
+        if now == before {
+            // Only table cells or structure changed.
+            self.snapshot(doc);
+            return self.fix_cell(doc);
+        }
         let (r, with) = diff(&before, &now);
         let at = clamp(&now, r.start + with.len());
-        self.seen = now;
-        (self.anchor, self.head, self.marked, self.goal) = (at, at, None, None);
+        self.snapshot(doc);
+        self.cell = None;
+        (self.anchor, self.head) = (at, at);
         self.reanchor(doc);
     }
 
     /// Pointer down at a frame-space point; `count` is the click count.
     pub fn click(&mut self, doc: &mut Document, p: [f32; 2], count: usize, shift: bool) {
         let Some(laid) = self.laid.clone() else { return };
+        self.unit = None;
+        if let Some(cr) = laid.cell_at(p) {
+            return self.click_cell(doc, &laid, cr, p, count, shift);
+        }
+        self.cell = None;
         let hit = laid.hit(p);
         let t = self.text(doc).to_owned();
-        self.unit = None;
         match count {
             0 | 1 => self.set(doc, if shift { self.anchor } else { hit.off }, hit.off, false, hit.end),
             2 => {
@@ -351,6 +463,9 @@ impl PageEdit {
 
     pub fn drag(&mut self, doc: &mut Document, p: [f32; 2]) {
         let Some(laid) = self.laid.clone() else { return };
+        if self.cell.is_some() {
+            return self.drag_cell(doc, &laid, p);
+        }
         let hit = laid.hit(p);
         let Some((u, block)) = self.unit.clone() else {
             return self.set(doc, self.anchor, hit.off, false, hit.end);
@@ -363,7 +478,7 @@ impl PageEdit {
 
     /// The open slash menu: the typed slash and the commands matching it.
     pub fn slash(&self, doc: &Document) -> Option<(slash::Active, Vec<&'static slash::Item>)> {
-        if !self.sel().is_empty() {
+        if !self.sel().is_empty() || self.cell.is_some() {
             return None;
         }
         let a = slash::find(self.text(doc), self.head)?;
@@ -376,6 +491,18 @@ impl PageEdit {
     }
 
     pub fn pick_slash(&mut self, doc: &mut Document, a: &slash::Active, item: &slash::Item) {
+        if item.is_table() {
+            doc.page_undo_boundary(self.id);
+            let off = doc.insert_page_table(self.id, a.range.clone(), 1, 2);
+            doc.page_undo_boundary(self.id);
+            self.snapshot(doc);
+            if let Some(off) = off {
+                (self.anchor, self.head) = (off, off);
+                self.reanchor(doc);
+                self.enter_cell(doc, off, 0, 0, CellAt::Start);
+            }
+            return;
+        }
         let c = slash::apply(self.text(doc), a, item);
         self.apply(doc, c, false);
     }

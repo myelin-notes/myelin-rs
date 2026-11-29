@@ -6,10 +6,11 @@ use gpui::{
 };
 use gpui::prelude::FluentBuilder;
 use gpui_elements::editable_text::actions::*;
-use myelin_core::doc::Document;
+use myelin_core::{doc::Document, table::Align};
 
 use super::{
-    input::{Dir, PageEdit, Unit, text, utf8_to_utf16, utf16_to_utf8},
+    layout::CellRef,
+    input::{Dir, page, PageEdit, TableCmd, Unit, utf8_to_utf16, utf16_to_utf8},
     keys::{self, Mark},
 };
 use crate::view::CanvasView;
@@ -48,12 +49,14 @@ pub struct PageEditor {
     shared: Rc<Cell<(usize, usize)>>,
     /// Copy of the page text so input-method queries never reach into the canvas view.
     mirror: String,
+    /// The cell being edited, for input-method geometry.
+    cell_ref: Option<CellRef>,
 }
 
 impl PageEditor {
     pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, focus: FocusHandle, shared: Rc<Cell<(usize, usize)>>, mirror: String) -> Self {
         shared.set((ed.anchor, ed.head));
-        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, shared, mirror }
+        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, shared, mirror, cell_ref: None }
     }
 
     /// Runs `f` on the editing state and the document, then publishes the result.
@@ -61,14 +64,16 @@ impl PageEditor {
         let view = self.view.upgrade()?;
         let ed = &mut self.ed;
         let mut mirror = String::new();
+        let mut cell_ref = None;
         let r = view.update(cx, |v, vcx| {
             ed.sync(&v.doc);
             let r = f(ed, &mut v.doc);
-            mirror = text(&v.doc, ed.id).unwrap_or_default().to_owned();
+            mirror = ed.active_text(&v.doc).to_owned();
+            cell_ref = ed.cell_ref(&v.doc);
             vcx.notify();
             r
         });
-        self.mirror = mirror;
+        (self.mirror, self.cell_ref) = (mirror, cell_ref);
         self.shared.set((self.ed.anchor, self.ed.head));
         cx.notify();
         Some(r)
@@ -76,7 +81,8 @@ impl PageEditor {
 
     pub fn publish(&mut self, doc: &Document) {
         self.ed.sync(doc);
-        self.mirror = self.ed.text(doc).to_owned();
+        self.mirror = self.ed.active_text(doc).to_owned();
+        self.cell_ref = self.ed.cell_ref(doc);
         self.shared.set((self.ed.anchor, self.ed.head));
     }
 
@@ -173,8 +179,9 @@ impl EntityInputHandler for PageEditor {
     }
 
     fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
-        let (t, s) = (&self.mirror, self.ed.sel());
-        Some(UTF16Selection { range: utf8_to_utf16(t, s.start)..utf8_to_utf16(t, s.end), reversed: self.ed.head < self.ed.anchor })
+        let (t, s) = (&self.mirror, self.ed.input_sel());
+        let reversed = self.ed.cell.as_ref().map_or(self.ed.head < self.ed.anchor, |c| c.head < c.anchor);
+        Some(UTF16Selection { range: utf8_to_utf16(t, s.start)..utf8_to_utf16(t, s.end), reversed })
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
@@ -199,12 +206,20 @@ impl EntityInputHandler for PageEditor {
 
     fn bounds_for_range(&mut self, range: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
         let at = utf16_to_utf8(&self.mirror, range.start);
-        let c = self.ed.laid.as_ref()?.caret(at, false)?;
+        let laid = self.ed.laid.as_ref()?;
+        let c = match &self.cell_ref {
+            Some(cr) => laid.cell_caret(*cr, at)?,
+            None => laid.caret(at, false)?,
+        };
         Some(Bounds::new(self.to_window([c.x, c.y]), size(px(1.0), px(c.h * self.zoom))))
     }
 
     fn character_index_for_point(&mut self, p: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
-        let off = self.ed.laid.as_ref()?.hit(self.to_frame(p)).off;
+        let (laid, p) = (self.ed.laid.as_ref()?, self.to_frame(p));
+        let off = match &self.cell_ref {
+            Some(cr) => laid.cell_hit_in(*cr, p),
+            None => laid.hit(p).off,
+        };
         Some(utf8_to_utf16(&self.mirror, off))
     }
 }
@@ -237,6 +252,7 @@ impl PageEditor {
     /// The editing surface for the frame: selection and caret painting, pointer and input-method wiring, key actions, the slash menu and the selection toolbar.
     pub fn element(&self, entity: &Entity<Self>, doc: &Document, window: &mut Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> AnyElement {
         let (laid, sel, end, marked) = (self.ed.laid.clone(), self.ed.sel(), self.ed.end, self.ed.marked.clone());
+        let cell = self.ed.cell_ref(doc).zip(self.ed.cell.clone());
         let (origin, zoom, focus) = (self.origin, self.zoom, self.focus.clone());
         let me = entity.clone();
         let paint_entity = entity.clone();
@@ -245,7 +261,22 @@ impl PageEditor {
             move |bounds, (), window, cx| {
                 window.handle_input(&focus, ElementInputHandler::new(bounds, paint_entity.clone()), cx);
                 let to_px = |r: [f32; 4]| Bounds::new(point(px(origin[0] + r[0] * zoom), px(origin[1] + r[1] * zoom)), size(px(r[2] * zoom), px(r[3] * zoom)));
-                if let Some(laid) = &laid {
+                if let (Some(laid), Some((cr, c))) = (&laid, &cell) {
+                    let r = c.anchor.min(c.head)..c.anchor.max(c.head);
+                    for (_, q) in laid.cell_rects(*cr, r.clone()) {
+                        window.paint_quad(PaintQuad::new(to_px(q)).background(ink.opacity(0.25)));
+                    }
+                    if let Some(m) = &marked {
+                        for (_, q) in laid.cell_rects(*cr, m.clone()) {
+                            window.paint_quad(PaintQuad::new(to_px([q[0], q[1] + q[3] - 1.5, q[2], 1.5 / zoom])).background(ink));
+                        }
+                    }
+                    if r.is_empty()
+                        && let Some(k) = laid.cell_caret(*cr, c.head)
+                    {
+                        window.paint_quad(PaintQuad::new(to_px([k.x, k.y, 1.5 / zoom.max(0.5), k.h])).background(ink));
+                    }
+                } else if let Some(laid) = &laid {
                     for (_, r) in laid.rects(sel.clone()) {
                         window.paint_quad(PaintQuad::new(to_px(r)).background(ink.opacity(0.25)));
                     }
@@ -356,6 +387,9 @@ impl PageEditor {
         if let Some(bar) = self.toolbar(entity, doc, ink, paper) {
             out = out.child(bar);
         }
+        if let Some(bar) = self.table_bar(entity, doc, ink, paper) {
+            out = out.child(bar);
+        }
         out.into_any_element()
     }
 
@@ -402,6 +436,42 @@ impl PageEditor {
             menu = menu.child(row);
         }
         Some(menu)
+    }
+
+    fn table_bar(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+        let cr = self.ed.cell_ref(doc)?;
+        let laid = self.ed.laid.as_ref()?;
+        let tb = laid.table_box(cr.table)?;
+        let (_, y, _) = *tb.rows.first()?;
+        let at = self.to_window([tb.x, y]);
+        let align = page(doc, self.ed.id)?.tables.get(cr.table)?.align.get(cr.col).copied().unwrap_or_default();
+        let cmd = |c: TableCmd| {
+            let e = entity.clone();
+            move |_: &mut Window, cx: &mut App| {
+                e.update(cx, |s, cx| s.command(cx, move |ed, doc| ed.table_cmd(doc, c)));
+            }
+        };
+        let bar = div()
+            .absolute()
+            .left(at.x)
+            .top((at.y - px(40.0)).max(px(4.0)))
+            .p(px(4.0))
+            .gap(px(2.0))
+            .flex()
+            .rounded(px(8.0))
+            .bg(paper)
+            .border_1()
+            .border_color(ink.opacity(0.2))
+            .shadow_md()
+            .child(button("+Row", false, ink, cmd(TableCmd::AddRow { below: true })))
+            .child(button("-Row", false, ink, cmd(TableCmd::RemoveRow)))
+            .child(button("+Col", false, ink, cmd(TableCmd::AddCol { right: true })))
+            .child(button("-Col", false, ink, cmd(TableCmd::RemoveCol)))
+            .child(button("Left", align == Align::Left, ink, cmd(TableCmd::Align(Align::Left))))
+            .child(button("Center", align == Align::Center, ink, cmd(TableCmd::Align(Align::Center))))
+            .child(button("Right", align == Align::Right, ink, cmd(TableCmd::Align(Align::Right))))
+            .child(button("Delete", false, ink, cmd(TableCmd::Delete)));
+        Some(bar)
     }
 
     fn toolbar(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
