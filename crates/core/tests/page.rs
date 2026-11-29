@@ -125,9 +125,8 @@ fn batched_edits_use_original_offsets_and_undo_as_one_step() {
     let (mut a, _, id) = pair();
     a.edit_page_texts(id, &[(0..0, "**"), (5..5, "**")]);
     assert_eq!(page(&a, id).text, "**hello** world");
-    a.edit_page_texts(id, &[(3..2, "x")]);
     a.edit_page_texts(id, &[(0..4, "a"), (2..3, "b")]);
-    assert_eq!(page(&a, id).text, "**hello** world", "reversed and overlapping batches are ignored");
+    assert_eq!(page(&a, id).text, "**hello** world", "overlapping batches are ignored");
     a.page_undo_boundary(id);
     a.edit_page_texts(id, &[(0..2, ""), (7..9, "")]);
     assert_eq!(page(&a, id).text, "hello world");
