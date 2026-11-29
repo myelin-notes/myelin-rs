@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     panic::{AssertUnwindSafe, catch_unwind},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Window, colors::Colors, div, px};
@@ -34,23 +34,44 @@ const MAX_AREA: f32 = 8.0 * 1024.0 * 1024.0;
 const MIN_BUCKET: i32 = -10;
 const MAX_SRC: usize = 4096;
 const MAX_KNOWN: usize = 4096;
+const MAX_FORMULAS: usize = 1024;
 const EDITOR_MIN_W: f32 = 240.0;
 
-/// A laid-out formula; `size` is its natural size in world units.
-struct Formula {
-    key: u64,
-    list: Arc<DisplayList>,
-    size: [f32; 2],
+/// A laid-out formula; `size` is its natural size in world units and `ascent` the baseline's distance from the top.
+pub(crate) struct Formula {
+    pub key: u64,
+    pub list: Arc<DisplayList>,
+    pub size: [f32; 2],
+    pub ascent: f32,
 }
 
-fn layout(src: &str) -> Option<Arc<Formula>> {
+/// `layout` through a bounded cache shared by every page that shows the formula.
+pub(crate) fn formula(src: &str, display: bool) -> Option<Arc<Formula>> {
+    static CACHE: Mutex<Option<HashMap<u64, Option<Arc<Formula>>>>> = Mutex::new(None);
+    let mut h = DefaultHasher::new();
+    (src, display).hash(&mut h);
+    let key = h.finish();
+    if let Some(f) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&key) {
+        return f.clone();
+    }
+    let f = layout(src, display);
+    let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = cache.get_or_insert_with(HashMap::new);
+    if map.len() >= MAX_FORMULAS {
+        map.clear();
+    }
+    map.insert(key, f.clone());
+    f
+}
+
+fn layout(src: &str, display: bool) -> Option<Arc<Formula>> {
     if src.trim().is_empty() || src.len() > MAX_SRC {
         return None;
     }
     // Input is untrusted; a parser or layout panic must not take the app down.
     let list = catch_unwind(AssertUnwindSafe(|| {
         let ast = parse(src).ok()?;
-        let opts = LayoutOptions::default().with_style(MathStyle::Display).with_color(Color::WHITE);
+        let opts = LayoutOptions::default().with_style(if display { MathStyle::Display } else { MathStyle::Text }).with_color(Color::WHITE);
         let lbox = layout_box(&ast, &opts);
         validate_layout(&lbox).ok()?;
         Some(to_display_list(&lbox))
@@ -61,12 +82,12 @@ fn layout(src: &str) -> Option<Arc<Formula>> {
         return None;
     }
     let mut h = DefaultHasher::new();
-    ("latex", src).hash(&mut h);
-    Some(Arc::new(Formula { key: h.finish(), list: Arc::new(list), size }))
+    ("latex", src, display).hash(&mut h);
+    Some(Arc::new(Formula { key: h.finish(), size, ascent: list.height as f32 * EM, list: Arc::new(list) }))
 }
 
 /// Highest bucket at or below the ideal one whose raster fits the size caps.
-fn fit_bucket(size: [f32; 2], px_per_unit: f32, side_cap: f32) -> i32 {
+pub(crate) fn fit_bucket(size: [f32; 2], px_per_unit: f32, side_cap: f32) -> i32 {
     let fits = |b: i32| {
         let (w, h) = (size[0] * 2f32.powi(b), size[1] * 2f32.powi(b));
         w <= side_cap && h <= side_cap && w * h <= MAX_AREA
@@ -79,7 +100,7 @@ fn fit_bucket(size: [f32; 2], px_per_unit: f32, side_cap: f32) -> i32 {
 }
 
 /// Renders the formula white on transparent at `2^bucket` pixels per natural world unit.
-fn rasterize(list: &DisplayList, bucket: i32) -> Option<Raster> {
+pub(crate) fn rasterize(list: &DisplayList, bucket: i32) -> Option<Raster> {
     let s = 2f32.powi(bucket);
     let w = ((list.width as f32 * EM * s).ceil() as u32).max(1);
     let h = (((list.height + list.depth) as f32 * EM * s).ceil() as u32).max(1);
@@ -104,7 +125,7 @@ fn rescaled(rect: [f32; 4], old: Option<[f32; 2]>, new: [f32; 2]) -> [f32; 4] {
 
 /// The rect after editing to `new`, rescaled from `size` (the last source that laid out); `None` if `new` doesn't lay out.
 fn edited_rect(rect: [f32; 4], size: &mut Option<[f32; 2]>, new: &str) -> Option<[f32; 4]> {
-    let new = layout(new)?.size;
+    let new = layout(new, true)?.size;
     Some(rescaled(rect, size.replace(new), new))
 }
 
@@ -144,10 +165,10 @@ impl LatexRenderer {
                 Some(k) if k.src == *src => k,
                 Some(k) => {
                     k.src = src.clone();
-                    k.formula = layout(src);
+                    k.formula = layout(src, true);
                     k
                 }
-                None => self.known.entry(item.el.id).or_insert(CachedFormula { src: src.clone(), formula: layout(src) }),
+                None => self.known.entry(item.el.id).or_insert(CachedFormula { src: src.clone(), formula: layout(src, true) }),
             };
             let faint = ctx.color(*color).map(|c| c * 0.1);
             let Some(f) = &known.formula else {
@@ -183,7 +204,7 @@ impl LatexRenderer {
                 let _observe = cx.observe(&state, |_, _, cx| cx.notify());
                 let handle = state.read(cx).focus_handle(cx);
                 window.focus(&handle, cx);
-                self.session = Some(EditSession { id, state, was_focused: false, size: layout(&src).map(|f| f.size), _observe });
+                self.session = Some(EditSession { id, state, was_focused: false, size: layout(&src, true).map(|f| f.size), _observe });
             }
         }
         let edit = self.session.as_mut()?;

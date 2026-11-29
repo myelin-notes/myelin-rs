@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn raster_aspect_matches_natural_size_at_bucket() {
-    let f = layout(r"\frac{a+b}{c}").unwrap();
+    let f = layout(r"\frac{a+b}{c}", true).unwrap();
     for b in [0, 1, 2] {
         let r = rasterize(&f.list, b).unwrap();
         assert_eq!(r.rgba.len(), (r.width * r.height * 4) as usize);
@@ -26,10 +26,10 @@ fn size_cap_lowers_bucket() {
 #[test]
 fn bad_input_is_rejected_without_panicking() {
     for src in ["", "   ", r"\frac{", r"\undefinedmacro", "}{", &"{".repeat(100_000), &"x".repeat(MAX_SRC + 1)] {
-        assert!(layout(src).is_none(), "{src:.20}");
+        assert!(layout(src, true).is_none(), "{src:.20}");
     }
     let nested = format!("{}x{}", r"\frac{".repeat(60), "}{1}".repeat(60));
-    let _ = layout(&nested);
+    let _ = layout(&nested, true);
 }
 
 #[test]
@@ -42,13 +42,13 @@ fn rescale_preserves_the_blocks_scale() {
 
 #[test]
 fn texture_key_depends_on_source_only() {
-    assert_eq!(layout("x^2").unwrap().key, layout("x^2").unwrap().key);
-    assert_ne!(layout("x^2").unwrap().key, layout("x^3").unwrap().key);
+    assert_eq!(layout("x^2", true).unwrap().key, layout("x^2", true).unwrap().key);
+    assert_ne!(layout("x^2", true).unwrap().key, layout("x^3", true).unwrap().key);
 }
 
 #[test]
 fn edit_keeps_scale_across_unparsable_sources() {
-    let (a, b) = (layout("x").unwrap().size, layout("x+y+z").unwrap().size);
+    let (a, b) = (layout("x", true).unwrap().size, layout("x+y+z", true).unwrap().size);
     let rect = [3.0, 4.0, a[0] * 2.0, a[1] * 2.0];
     let mut size = Some(a);
     assert_eq!(edited_rect(rect, &mut size, r"\frac{"), None);
