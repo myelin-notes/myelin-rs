@@ -20,6 +20,7 @@ use super::latex;
 pub mod anchor;
 pub mod caret;
 pub mod edit;
+pub mod export;
 pub mod input;
 pub mod keys;
 pub mod highlight;

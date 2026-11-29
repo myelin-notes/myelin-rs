@@ -120,7 +120,7 @@ pub struct Renderer {
 }
 
 /// Colours 1..=8 (sRGB); entry 0 is the theme's ink colour.
-const COLORS: [[f32; 3]; 8] = [
+pub(crate) const COLORS: [[f32; 3]; 8] = [
     [0.86, 0.20, 0.18],
     [0.96, 0.55, 0.10],
     [0.90, 0.78, 0.10],
