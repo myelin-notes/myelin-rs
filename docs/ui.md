@@ -70,7 +70,7 @@ One overlay stack per window, in `ui`, renders popups over everything (`deferred
 
 - Every interactive component takes a required `id` and label. The id is both the gpui `ElementId` and the `accessibility_id`; the component sets the right AccessKit role, label, toggled, selected and expanded state. Icon-only buttons need the label. Decorative elements are `aria_hidden`.
 - Ids are stable, lowercase and dotted: `<screen>.<area>.<item>`, for example `shell.tabbar.new-tab`, `canvas.toolbar.tool.pen`, `settings.appearance.theme.dark`. Menu items are `<menu id>.<item>`. Sample-data rows use their sample id.
-- `client`'s `automation` feature (debug builds, desktop only) serves an MCP endpoint at `127.0.0.1:3847/mcp`. Tools: `ui_tree`, `ui_click`, `ui_focus`, `ui_type`, `ui_key`, `ui_resize`, `ui_theme`, `ui_screenshot`, `frame_stats`. Clicks go through `Window::perform_a11y_action`, so they hit the real handlers.
+- `client`'s `automation` feature (debug builds, desktop only) serves an MCP endpoint at `127.0.0.1:3847/mcp` (override the port with `MYELIN_AUTOMATION_PORT`). Tools: `ui_tree`, `ui_click`, `ui_focus`, `ui_type`, `ui_key`, `ui_resize`, `ui_theme`, `ui_screenshot`, `frame_stats`. Clicks go through `Window::perform_a11y_action`, so they hit the real handlers.
 - `client/tests` opens each screen headless (`HeadlessAppContext`) at 390x844, 820x1180, 1180x820 and 1440x900, opens each menu by id, checks it appears in the a11y tree, and writes screenshots to `target/ui-shots/`. These are structure checks only; behaviour tests stay on `core` and `Session`.
 
 ## Performance

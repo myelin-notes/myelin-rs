@@ -5,7 +5,10 @@ use std::sync::mpsc;
 use std::time::Duration;
 use tiny_http::{Header, Method, Request, Response, Server};
 
-pub const ADDR: &str = "127.0.0.1:3847";
+pub fn port() -> u16 {
+    std::env::var("MYELIN_AUTOMATION_PORT").ok().and_then(|p| p.parse().ok()).unwrap_or(3847)
+}
+
 const MAX_BODY: u64 = 1 << 20;
 const TOOL_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -16,7 +19,8 @@ pub struct Job {
 }
 
 pub fn spawn(jobs: UnboundedSender<Job>, tools: Value) -> std::io::Result<()> {
-    let server = Server::http(ADDR).map_err(std::io::Error::other)?;
+    let addr = format!("127.0.0.1:{}", port());
+    let server = Server::http(addr.as_str()).map_err(std::io::Error::other)?;
     std::thread::Builder::new().name("automation-http".into()).spawn(move || {
         for request in server.incoming_requests() {
             handle(request, &jobs, &tools);
@@ -26,8 +30,9 @@ pub fn spawn(jobs: UnboundedSender<Job>, tools: Value) -> std::io::Result<()> {
 }
 
 fn handle(mut request: Request, jobs: &UnboundedSender<Job>, tools: &Value) {
+    let port = port();
     let local_host = request.headers().iter().any(|h| {
-        h.field.equiv("Host") && matches!(h.value.as_str(), "127.0.0.1:3847" | "localhost:3847")
+        h.field.equiv("Host") && [format!("127.0.0.1:{port}"), format!("localhost:{port}")].contains(&h.value.as_str().to_string())
     });
     let has_origin = request.headers().iter().any(|h| h.field.equiv("Origin"));
     if !local_host || has_origin {

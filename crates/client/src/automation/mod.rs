@@ -31,11 +31,11 @@ fn tools() -> Value {
 pub fn start(window: AnyWindowHandle, cx: &mut App) {
     let (jobs, mut rx) = futures::channel::mpsc::unbounded();
     if let Err(e) = server::spawn(jobs, tools()) {
-        eprintln!("automation: cannot bind {}: {e}", server::ADDR);
+        eprintln!("automation: cannot bind port {}: {e}", server::port());
         return;
     }
     window.update(cx, |_, window, _| window.set_a11y_forced(true)).ok();
-    eprintln!("automation: MCP at http://{}/mcp", server::ADDR);
+    eprintln!("automation: MCP at http://127.0.0.1:{}/mcp", server::port());
     cx.spawn(async move |cx| {
         let mut last_total = crate::frame_stats::read().total;
         while let Some(job) = rx.next().await {
