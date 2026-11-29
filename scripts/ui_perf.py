@@ -32,12 +32,14 @@ def go(screen):
 
 def hover():
     for i in range(300):
-        call("ui_hover", x=20 + (i * 13) % 1400, y=60 + (i * 7) % 800)
+        call("ui_hover", x=20 + (i * 13) % 1400 if i % 2 else 20 + (i * 5) % 240, y=60 + (i * 29) % 800)
+        time.sleep(0.017)
 
 
 def scroll():
     for i in range(120):
         call("ui_scroll", x=150, y=500, dx=0, dy=40 if i < 60 else -40)
+        time.sleep(0.017)
 
 
 def draw():
@@ -78,9 +80,9 @@ SCENARIOS = {
     "canvas.refresh": ("canvas", full_refresh),
     "home.refresh": ("home", full_refresh),
     "library.refresh": ("library", full_refresh),
-    "library.scroll": ("library", lambda: [call("ui_scroll", x=900, y=600, dx=0, dy=60 if i < 40 else -60) for i in range(80)]),
+    "library.scroll": ("library", lambda: [(call("ui_scroll", x=900, y=600, dx=0, dy=60 if i < 40 else -60), time.sleep(0.017)) for i in range(80)]),
     "settings.refresh": ("settings", full_refresh),
-    "settings.scroll": ("settings", lambda: [call("ui_scroll", x=1000, y=600, dx=0, dy=80 if i < 40 else -80) for i in range(80)]),
+    "settings.scroll": ("settings", lambda: [(call("ui_scroll", x=1000, y=600, dx=0, dy=80 if i < 40 else -80), time.sleep(0.017)) for i in range(80)]),
 }
 
 
