@@ -11,9 +11,10 @@ use myelin_core::{
 };
 
 use super::{
-    markdown::{BODY_SIZE, INDENT, LINE_H, Para, Role, Style},
+    markdown::{BODY_SIZE, CALLOUT_TINT, CODE_PAD, INDENT, LINE_H, OBJECT_CHAR, Para, Role, Style, Widget},
     paginate::{Item, paginate},
 };
+use crate::blocks::latex::formula;
 
 #[derive(Clone)]
 pub struct Glyph {
@@ -52,6 +53,24 @@ pub struct Deco {
     pub alpha: f32,
     /// Drawn in the link colour instead of the ink.
     pub link: bool,
+    /// Accent in the `Style::tint` encoding; 0 is the ink.
+    pub tint: u8,
+}
+
+#[derive(Clone, PartialEq, Debug)]
+pub enum ObjKind {
+    Math { src: String, display: bool },
+    Mermaid(String),
+    Image(String),
+    /// A widget that cannot render.
+    Missing,
+}
+
+/// A picture the renderer draws from a texture, in frame coordinates.
+pub struct Object {
+    pub band: u32,
+    pub rect: [f32; 4],
+    pub kind: ObjKind,
 }
 
 /// A table cell by table ordinal, row (0 is the header) and column position.
@@ -91,6 +110,7 @@ pub struct Laid {
     pub cells: Vec<CellLine>,
     pub tables: Vec<TableBox>,
     pub decos: Vec<Deco>,
+    pub objects: Vec<Object>,
     /// Line index range per band.
     pub bands: Vec<Range<usize>>,
     pub pages: u32,
@@ -152,6 +172,99 @@ impl ShapeCache {
 /// Shapes and wraps one paragraph; glyph y is the baseline within a line of `line_h`.
 pub trait Shaper {
     fn shape(&self, text: &str, runs: &[(usize, Style)], size: f32, line_h: f32, width: f32) -> Vec<ShapedLine>;
+
+    /// Natural size of a widget the renderer loads asynchronously (mermaid, images); math is measured by `layout`.
+    fn measure(&self, _: &Widget) -> Measure {
+        Measure::Pending
+    }
+}
+
+pub enum Measure {
+    Size([f32; 2]),
+    Pending,
+    Failed,
+}
+
+fn measure(shaper: &dyn Shaper, w: &Widget) -> Measure {
+    match w {
+        Widget::Math(src) => formula(src, true).map_or(Measure::Failed, |f| Measure::Size(f.size)),
+        _ => shaper.measure(w),
+    }
+}
+
+const WIDGET_PAD: f32 = 8.0;
+const PLACEHOLDER_H: f32 = 64.0;
+const CAPTION_SIZE: f32 = 14.4;
+const CAPTION_LH: f32 = 22.0;
+const CAPTION_GAP: f32 = 8.0;
+const PENDING_ASPECT: f32 = 1.6;
+const LABEL_SIZE: f32 = 11.0;
+
+struct Boxed {
+    h: f32,
+    kind: ObjKind,
+    /// Relative to the content's left edge and the block's top.
+    rect: [f32; 4],
+    caption: Option<Arc<Vec<ShapedLine>>>,
+}
+
+/// Scales `nat` down to fit.
+fn fit(nat: [f32; 2], w: f32, h: f32) -> [f32; 2] {
+    let s = (w / nat[0]).min(h / nat[1]).min(1.0);
+    [nat[0] * s, nat[1] * s]
+}
+
+/// A widget's measured height is its own block: it never breaks across pages and is scaled to fit one.
+fn box_widget(p: &Para, w: &Widget, content_w: f32, content_h: f32, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Boxed {
+    let avail = (content_w - p.indent).max(1.0);
+    let measured = measure(shaper, w);
+    let kind = match w {
+        Widget::Math(src) => ObjKind::Math { src: src.clone(), display: true },
+        Widget::Mermaid(src) => ObjKind::Mermaid(src.clone()),
+        Widget::Figure { src, .. } => ObjKind::Image(src.clone()),
+    };
+    if matches!(measured, Measure::Failed) {
+        return Boxed { h: PLACEHOLDER_H, kind: ObjKind::Missing, rect: [p.indent, WIDGET_PAD, avail, PLACEHOLDER_H - 2.0 * WIDGET_PAD], caption: None };
+    }
+    let nat = match measured {
+        Measure::Size(s) => Some(s),
+        _ => None,
+    };
+    if let Widget::Figure { caption, .. } = w {
+        let caption = (!caption.is_empty()).then(|| {
+            let mut c = Para::blank(0);
+            c.text = caption.clone();
+            c.runs = vec![(c.text.len(), Style { italic: true, ..Style::default() })];
+            (c.size, c.line_h) = (CAPTION_SIZE, CAPTION_LH);
+            cache.shape(&c, avail, shaper)
+        });
+        let ch = caption.as_ref().map_or(0.0, |c| c.len() as f32 * CAPTION_LH + CAPTION_GAP);
+        let aspect = nat.map_or(PENDING_ASPECT, |n| n[0] / n[1]);
+        let dw = avail.min((content_h - ch).max(1.0) * aspect);
+        let dh = dw / aspect;
+        return Boxed { h: dh + ch, kind, rect: [p.indent + (avail - dw) / 2.0, 0.0, dw, dh], caption };
+    }
+    let [dw, dh] = nat.map_or([avail, PLACEHOLDER_H], |n| fit(n, avail, (content_h - 2.0 * WIDGET_PAD).max(1.0)));
+    Boxed { h: dh + 2.0 * WIDGET_PAD, kind, rect: [p.indent + (avail - dw) / 2.0, WIDGET_PAD, dw, dh], caption: None }
+}
+
+/// Gives each inline object's placeholder run its advance, so shaping wraps around it as it would around a word.
+fn size_objects(p: &mut Para) {
+    let k = p.size / BODY_SIZE;
+    let width = |at: usize| {
+        let w = p.objects.iter().find(|o| o.0 == at).and_then(|o| formula(&o.1, false)).map_or(0.0, |f| f.size[0] * k);
+        (w * 4.0).round().clamp(4.0, f32::from(u16::MAX)) as u16
+    };
+    let (mut runs, mut at) = (Vec::with_capacity(p.runs.len()), 0);
+    for &(len, st) in &p.runs {
+        if st.obj == 0 {
+            runs.push((len, st));
+        } else {
+            runs.extend((0..len).step_by(OBJECT_CHAR.len()).map(|c| (OBJECT_CHAR.len(), Style { obj: width(at + c), ..st })));
+        }
+        at += len;
+    }
+    p.runs = runs;
 }
 
 const MARKER_GAP: f32 = 6.0;
@@ -214,11 +327,13 @@ fn shape_grid(t: &Table, width: f32, cache: &mut ShapeCache, shaper: &dyn Shaper
     Grid { cols, col_w, text_w, shaped, heights }
 }
 
-pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
+pub fn layout(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
     let content_w = (g.width - 2.0 * g.margin).max(1.0);
     let content_h = (g.page_h - 2.0 * g.margin).max(1.0);
     cache.sweep();
-    let shaped: Vec<_> = paras.iter().map(|p| if matches!(p.role, Role::Table(_)) { Arc::default() } else { cache.shape(p, (content_w - p.indent).max(1.0), shaper) }).collect();
+    paras.iter_mut().filter(|p| !p.objects.is_empty()).for_each(size_objects);
+    let boxes: Vec<_> = paras.iter().map(|p| p.widget.as_ref().map(|w| box_widget(p, w, content_w, content_h, shaper, cache))).collect();
+    let shaped: Vec<_> = paras.iter().map(|p| if matches!(p.role, Role::Table(_) | Role::Widget) { Arc::default() } else { cache.shape(p, (content_w - p.indent).max(1.0), shaper) }).collect();
     let empty = Table::default();
     let grids: Vec<_> = paras
         .iter()
@@ -232,18 +347,23 @@ pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Sha
         .iter()
         .zip(&shaped)
         .zip(&grids)
-        .map(|((p, lines), grid)| {
+        .zip(&boxes)
+        .map(|(((p, lines), grid), boxed)| {
             let gap = prev_bottom.max(p.top);
             if p.role != Role::Break {
                 prev_bottom = p.bottom;
             }
-            let heights = grid.as_ref().map_or_else(|| vec![p.line_h; lines.len()], |g| g.heights.clone());
+            let heights = match (grid, boxed) {
+                (Some(g), _) => g.heights.clone(),
+                (_, Some(b)) => vec![b.h],
+                _ => vec![p.line_h; lines.len()],
+            };
             Item { gap, lines: heights, keep_next: matches!(p.role, Role::Heading(_)), page_break: p.role == Role::Break }
         })
         .collect();
     let flow = paginate(&items, content_h, !g.continuous);
     let height = if g.continuous { g.page_h.max(flow.end + 2.0 * g.margin) } else { flow.pages as f32 * g.page_h + (flow.pages - 1) as f32 * Page::GAP };
-    let (mut lines, mut decos, mut cells, mut boxes) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut lines, mut decos, mut cells, mut tboxes, mut objects) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (pi, ((p, shaped), at)) in paras.iter().zip(&shaped).zip(&flow.at).enumerate() {
         if let (Role::Table(n), Some(grid)) = (p.role, &grids[pi]) {
             let t = tables.get(n).unwrap_or(&empty);
@@ -254,7 +374,7 @@ pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Sha
                 let band = if g.continuous { (at.y / g.page_h) as u32 } else { at.page };
                 let h = grid.heights[r];
                 tb.rows.push((band, y, h));
-                let line = |alpha, rect| Deco { band, rect, alpha, link: false };
+                let line = |alpha, rect| Deco { band, rect, alpha, link: false, tint: 0 };
                 if r == 0 {
                     decos.push(line(0.06, [x, y, content_w, h]));
                     decos.push(line(0.25, [x, y, content_w, 1.0]));
@@ -280,7 +400,23 @@ pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Sha
                     }
                 }
             }
-            boxes.push(tb);
+            tboxes.push(tb);
+            continue;
+        }
+        if let (Some(bx), Some(at)) = (&boxes[pi], at.first()) {
+            let y = if g.continuous { g.margin + at.y } else { at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y };
+            let band = if g.continuous { (at.y / g.page_h) as u32 } else { at.page };
+            let mut runs = Vec::new();
+            for (i, sl) in bx.caption.iter().flat_map(|c| c.iter()).enumerate() {
+                let (dx, dy) = ((content_w - p.indent - sl.width) / 2.0, bx.h - bx.caption.as_ref().map_or(0.0, |c| c.len() as f32 * CAPTION_LH) + i as f32 * CAPTION_LH);
+                for r in &sl.runs {
+                    let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1] + dy] }).collect();
+                    runs.push(Run { font: r.font, size: CAPTION_SIZE, style: r.style, src: p.src.start..p.src.start, glyphs });
+                }
+            }
+            let rect = [g.margin + bx.rect[0], y + bx.rect[1], bx.rect[2], bx.rect[3]];
+            objects.push(Object { band, rect, kind: bx.kind.clone() });
+            lines.push(Line { band, pos: [g.margin + p.indent, y], h: bx.h, src: p.src.start..p.src.start, runs, para: pi, rend: 0..0, stops: vec![(0, 0.0)] });
             continue;
         }
         let marker = p.marker.as_ref().and_then(|m| {
@@ -298,10 +434,13 @@ pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Sha
                 let base = r.glyphs.first().map_or(p.line_h * 0.8, |g| g.pos[1]);
                 let t = (p.size / 16.0).max(1.0);
                 if r.style.strike {
-                    decos.push(Deco { band, rect: [x + a, y + base - p.size * 0.3, b - a, t], alpha: 1.0, link: false });
+                    decos.push(Deco { band, rect: [x + a, y + base - p.size * 0.3, b - a, t], alpha: 1.0, link: false, tint: 0 });
+                }
+                if r.style.underline && !r.style.dim {
+                    decos.push(Deco { band, rect: [x + a, y + base + p.size * 0.12, b - a, t], alpha: 1.0, link: false, tint: 0 });
                 }
                 if r.style.link && !r.style.dim {
-                    decos.push(Deco { band, rect: [x + a, y + base + p.size * 0.12, b - a, t], alpha: LINK_ALPHA, link: true });
+                    decos.push(Deco { band, rect: [x + a, y + base + p.size * 0.12, b - a, t], alpha: LINK_ALPHA, link: true, tint: 0 });
                 }
             }
             if let (0, Some(m)) = (i, &marker) {
@@ -311,11 +450,40 @@ pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Sha
                     runs.push(Run { font: r.font, size: p.size, style: r.style, src: p.src.start..p.src.start, glyphs });
                 }
             }
-            if p.quote > 0 {
-                decos.push(Deco { band, rect: [x - INDENT + 4.0, y, BAR_W, p.line_h], alpha: 0.35, link: false });
+            if let Some((kind, id)) = p.callout {
+                // The fill runs on through the gap to the next paragraph of the same callout.
+                let next = paras.get(pi + 1).filter(|n| n.callout.is_some_and(|c| c.1 == id)).and_then(|_| flow.at.get(pi + 1)?.first());
+                let h = next.filter(|n| n.page == at.page && i + 1 == shaped.len()).map_or(p.line_h, |n| n.y - at.y);
+                let (left, tint) = (x - INDENT + 4.0, CALLOUT_TINT + kind);
+                decos.push(Deco { band, rect: [left, y, content_w + g.margin - left, h], alpha: 0.1, link: false, tint });
+                decos.push(Deco { band, rect: [left, y, BAR_W, h], alpha: 0.7, link: false, tint });
+            } else if p.quote > 0 {
+                decos.push(Deco { band, rect: [x - INDENT + 4.0, y, BAR_W, p.line_h], alpha: 0.35, link: false, tint: 0 });
+            }
+            if p.role == Role::Code {
+                let (top, bottom) = (if i == 0 { CODE_PAD / 3.0 } else { 0.0 }, if i + 1 == shaped.len() { CODE_PAD / 3.0 } else { 0.0 });
+                let left = x - CODE_PAD;
+                decos.push(Deco { band, rect: [left, y - top, content_w + g.margin - left, p.line_h + top + bottom], alpha: 0.07, link: false, tint: 0 });
+                if let (0, Some(lang)) = (i, p.lang.as_ref().filter(|l| !l.is_empty())) {
+                    let mut l = shaper.shape(lang, &[(lang.len(), Style { dim: true, ..Style::default() })], LABEL_SIZE, p.line_h, f32::MAX / 4.0);
+                    if !l.is_empty() {
+                        let dx = content_w - p.indent - l[0].width - CODE_PAD / 2.0;
+                        for r in l.swap_remove(0).runs {
+                            let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1]] }).collect();
+                            runs.push(Run { font: r.font, size: LABEL_SIZE, style: r.style, src: p.src.start..p.src.start, glyphs });
+                        }
+                    }
+                }
+            }
+            for (off, msrc) in p.objects.iter().filter(|o| sl.text.start <= o.0 && o.0 < sl.text.end) {
+                let Some(f) = formula(msrc, false) else { continue };
+                let k = p.size / BODY_SIZE;
+                let base = sl.runs.iter().find_map(|r| r.glyphs.first()).map_or(p.line_h * 0.8, |g| g.pos[1]);
+                let rect = [x + x_at(&sl.stops, *off), y + base - f.ascent * k, f.size[0] * k, f.size[1] * k];
+                objects.push(Object { band, rect, kind: ObjKind::Math { src: msrc.clone(), display: false } });
             }
             if p.role == Role::Rule {
-                decos.push(Deco { band, rect: [x, y, content_w - p.indent, 1.0], alpha: 0.4, link: false });
+                decos.push(Deco { band, rect: [x, y, content_w - p.indent, 1.0], alpha: 0.4, link: false, tint: 0 });
             }
             lines.push(Line { band, pos: [x, y], h: p.line_h, src: src_of(&sl.text), runs, para: pi, rend: sl.text.clone(), stops: sl.stops.clone() });
         }
@@ -326,5 +494,5 @@ pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Sha
         let b = &mut bands[l.band as usize];
         *b = if b.start == b.end { i..i + 1 } else { b.start..i + 1 };
     }
-    Laid { paras, lines, cells, tables: boxes, decos, bands, pages: flow.pages, height }
+    Laid { paras, lines, cells, tables: tboxes, decos, objects, bands, pages: flow.pages, height }
 }

@@ -8,27 +8,31 @@ use std::{
 
 use gpui::{AnyElement, AppContext, CaretAffinity, CaretPosition, Context, Entity, Font, SharedString, TextRun, Window, WindowTextSystem, black, font, px};
 use myelin_core::{
-    block::{BlockId, BlockKind, Layout, Page},
+    block::{Blobs, BlockId, BlockKind, Layout, Page},
     doc::{Document, ElementHandle},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{PrepareCtx, RendererInit, text::{Glyphs, atlas::bucket, to_hsla}};
-use crate::{render::Quad, session::Session, view::CanvasView};
+use crate::{render::{Quad, target_color}, session::Session, textures::bucket as texture_bucket, view::CanvasView};
+use super::latex;
 
 pub mod caret;
 pub mod edit;
 pub mod input;
 pub mod keys;
+pub mod highlight;
 pub mod layout;
 pub mod markdown;
 pub mod paginate;
 pub mod slash;
 pub mod ui;
+pub mod widget;
 
 use input::PageEdit;
-use layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout};
-use markdown::{Style, parse, parse_live};
+use layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout};
+use markdown::{CALLOUT_TINT, OBJECT_CHAR, Style, Widget, parse, parse_live};
+use widget::{Sizes, Source};
 use ui::PageEditor;
 
 const FAMILY: &str = ".SystemUIFont";
@@ -44,15 +48,22 @@ fn font_for(s: Style) -> Font {
     if s.italic { f.italic() } else { f }
 }
 
-struct Gpui<'a>(&'a WindowTextSystem);
+struct Gpui<'a> {
+    text: &'a WindowTextSystem,
+    sizes: &'a Sizes,
+    blobs: &'a Blobs,
+}
 
 impl Shaper for Gpui<'_> {
     fn shape(&self, text: &str, runs: &[(usize, Style)], size: f32, line_h: f32, width: f32) -> Vec<ShapedLine> {
-        let text_runs: Vec<_> = runs
-            .iter()
-            .map(|(len, s)| TextRun { len: *len, font: font_for(*s), color: black(), background_color: None, underline: None, strikethrough: None, letter_spacing: None })
-            .collect();
-        let Ok(shaped) = self.0.shape_text(SharedString::from(text.to_owned()), px(size), &text_runs, Some(px(width.max(1.0))), None) else { return Vec::new() };
+        let run = |len: usize, s: Style, letter_spacing: Option<gpui::Pixels>| TextRun { len, font: font_for(s), color: black(), background_color: None, underline: None, strikethrough: None, letter_spacing };
+        // An inline object is one no-break space whose advance is stretched to the object's width.
+        let space = runs.iter().any(|(_, s)| s.obj != 0).then(|| {
+            let lines = self.text.shape_text(SharedString::from(OBJECT_CHAR), px(size), &[run(OBJECT_CHAR.len(), Style::default(), None)], None, None).ok();
+            lines.and_then(|l| l.visual_lines().first().map(|l| l.advance_width.as_f32())).unwrap_or(0.0)
+        });
+        let text_runs: Vec<_> = runs.iter().map(|(len, s)| run(*len, *s, space.filter(|_| s.obj != 0).map(|a| px(f32::from(s.obj) / 4.0 - a)))).collect();
+        let Ok(shaped) = self.text.shape_text(SharedString::from(text.to_owned()), px(size), &text_runs, Some(px(width.max(1.0))), None) else { return Vec::new() };
         let runs_in = runs;
         let top = (line_h - shaped.ascent().as_f32() - shaped.descent().as_f32()) / 2.0 + shaped.ascent().as_f32();
         let mut starts = vec![0];
@@ -94,6 +105,18 @@ impl Shaper for Gpui<'_> {
             })
             .collect()
     }
+    fn measure(&self, w: &Widget) -> Measure {
+        let size = |key| self.sizes.get(key).map_or(Measure::Pending, Measure::Size);
+        match w {
+            Widget::Mermaid(src) if widget::valid_mermaid(src) => size(widget::key("mermaid", src, false)),
+            Widget::Figure { src, .. } => match widget::source(src) {
+                Some(Source::Blob(id)) if self.blobs.get(id).is_none() => Measure::Failed,
+                Some(_) => size(widget::key("image", src, false)),
+                None => Measure::Failed,
+            },
+            _ => Measure::Failed,
+        }
+    }
 }
 
 struct Cached {
@@ -132,6 +155,28 @@ pub struct PageRenderer {
     pending: bool,
     ink: [f32; 4],
     srgb: bool,
+    sizes: Sizes,
+}
+
+// GitHub light and dark, as the TS app's syntax tokens: comment, keyword, string, constant, type, function, tag.
+const SYNTAX: [[[u8; 3]; 7]; 2] = [
+    [[0x6e, 0x77, 0x81], [0xcf, 0x22, 0x2e], [0x0a, 0x30, 0x69], [0x05, 0x50, 0xae], [0x95, 0x38, 0x00], [0x82, 0x50, 0xdf], [0x11, 0x63, 0x29]],
+    [[0x8b, 0x94, 0x9e], [0xff, 0x7b, 0x72], [0xa5, 0xd6, 0xff], [0x79, 0xc0, 0xff], [0xff, 0xa6, 0x57], [0xd2, 0xa8, 0xff], [0x7e, 0xe7, 0x87]],
+];
+const CALLOUT_RGB: [[u8; 3]; 7] = [[8, 109, 221], [0, 191, 188], [8, 185, 78], [236, 117, 0], [233, 49, 71], [120, 82, 238], [158, 158, 158]];
+
+/// Target-space colour of a `Style::tint`, or `None` for the ink.
+fn tint_color(tint: u8, dark: bool, srgb: bool) -> Option<[f32; 4]> {
+    let c = |rgb: [f32; 3]| target_color([rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, 1.0], srgb);
+    match tint {
+        1..=7 => Some(c(SYNTAX[usize::from(dark)][usize::from(tint) - 1].map(f32::from))),
+        CALLOUT_TINT.. => {
+            // Mixed toward the text colour so titles stay legible on both light and dark pages.
+            let (rgb, ink) = (CALLOUT_RGB[usize::from(tint - CALLOUT_TINT).min(6)], if dark { 230.0 } else { 26.0 });
+            Some(c(rgb.map(|v| f32::from(v) * 0.75 + ink * 0.25)))
+        }
+        _ => None,
+    }
 }
 
 fn geometry(w: f32, p: &Page) -> Geometry {
@@ -146,6 +191,51 @@ fn scaled(c: [f32; 4], a: f32) -> [f32; 4] {
 fn paper(ink: [f32; 4]) -> [f32; 4] {
     let c = |v: f32| (1.0 - v) * 0.94 + 0.03;
     [c(ink[0]), c(ink[1]), c(ink[2]), 1.0]
+}
+
+/// The picture of an object, or a stand-in until its texture is ready; the textures render on the background executor.
+fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32; 4], dark: bool, sizes: &Sizes, side_cap: f32) -> Option<Quad> {
+    let rect = [at[0] + o.rect[0], at[1] + o.rect[1], o.rect[2], o.rect[3]];
+    let ppu = ctx.px_per_unit();
+    let stand_in = || Some(Quad::solid(rect, scaled(ink, 0.06)));
+    match &o.kind {
+        ObjKind::Missing => Some(Quad::solid(rect, [0.18, 0.02, 0.02, 0.2])),
+        ObjKind::Math { src, display } => {
+            let f = latex::formula(src, *display)?;
+            let b = latex::fit_bucket(f.size, ppu * rect[2] / f.size[0], side_cap);
+            let list = f.list.clone();
+            ctx.textures.request(f.key, b, move || latex::rasterize(&list, b));
+            match ctx.textures.best(f.key, b) {
+                Some(e) => Some(Quad { tint: ink, ..Quad::textured(rect, e.key, 1.0) }),
+                None if *display => stand_in(),
+                None => None,
+            }
+        }
+        ObjKind::Mermaid(src) => {
+            let nat = sizes.get(widget::key("mermaid", src, false));
+            let b = texture_bucket(ppu * nat.map_or(1.0, |n| rect[2] / n[0]));
+            let (k, s, sz) = (widget::key("mermaid", src, dark), src.clone(), sizes.clone());
+            ctx.textures.request(k, b, move || widget::render_mermaid(&s, dark, b, &sz));
+            ctx.textures.best(k, b).map(|e| Quad::textured(rect, e.key, 1.0)).or_else(stand_in)
+        }
+        ObjKind::Image(src) => {
+            let k = widget::key("image", src, false);
+            let sz = sizes.clone();
+            match widget::source(src) {
+                Some(Source::Blob(id)) => {
+                    if let Some(bytes) = ctx.blobs.get(id) {
+                        ctx.textures.request(k, 0, move || widget::decode_image(&bytes, k, &sz));
+                    }
+                }
+                Some(Source::File(path)) => {
+                    let path = path.to_owned();
+                    ctx.textures.request(k, 0, move || widget::decode_image(&std::fs::read(path).ok()?, k, &sz));
+                }
+                None => {}
+            }
+            ctx.textures.best(k, 0).map(|e| Quad::textured(rect, e.key, 1.0)).or_else(stand_in)
+        }
+    }
 }
 
 impl PageRenderer {
@@ -163,6 +253,7 @@ impl PageRenderer {
             pending: false,
             ink: [0.0, 0.0, 0.0, 1.0],
             srgb: init.format.is_srgb(),
+            sizes: Sizes::default(),
         }
     }
 
@@ -172,6 +263,8 @@ impl PageRenderer {
         let ppu = ctx.px_per_unit();
         let (vmin, vmax) = ([-ctx.offset[0], -ctx.offset[1]], [-ctx.offset[0] + ctx.viewport_px[0] / ppu, -ctx.offset[1] + ctx.viewport_px[1] / ppu]);
         let (ink, paper) = (self.ink, paper(self.ink));
+        let dark = ink[0] > 0.3;
+        let side_cap = ctx.device.limits().max_texture_dimension_2d.min(4096) as f32;
         let zk = (ppu.log2() * 8.0).round() as i32;
         for it in ctx.blocks {
             let BlockKind::Page(page) = &it.el.kind else { continue };
@@ -181,13 +274,13 @@ impl PageRenderer {
             let editing = self.editing == Some(id);
             let sel = self.sel.get();
             let mut hasher = DefaultHasher::new();
-            (&page.text, &page.tables, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, editing.then_some(sel)).hash(&mut hasher);
+            (&page.text, &page.tables, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, editing.then_some(sel), self.sizes.version()).hash(&mut hasher);
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }), used: 0 });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), objects: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }), used: 0 });
             if cached.sig != lsig {
                 // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
                 let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };
-                cached.laid = Arc::new(layout(paras, &page.tables, &g, &Gpui(&self.system), &mut cached.shapes));
+                cached.laid = Arc::new(layout(paras, &page.tables, &g, &Gpui { text: &self.system, sizes: &self.sizes, blobs: ctx.blobs }, &mut cached.shapes));
                 cached.sig = lsig;
             }
             cached.used = self.tick;
@@ -226,13 +319,15 @@ impl PageRenderer {
                     None => {
                         let mut q = Band { solid: Vec::new(), glyphs: Vec::new(), incomplete: false, used: true };
                         for d in laid.decos.iter().filter(|d| d.band == b) {
-                            q.solid.push(Quad::solid(d.rect, scaled(if d.link { LINK } else { ink }, d.alpha)));
+                            let c = if d.link { LINK } else { tint_color(d.tint, dark, self.srgb).unwrap_or(ink) };
+                            q.solid.push(Quad::solid(d.rect, scaled(c, d.alpha)));
                         }
                         let cells = laid.cells.iter().map(|c| &c.line).filter(|l| l.band == b);
                         for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]).chain(cells) {
                             for run in &l.runs {
                                 let k = bucket(run.size * ppu);
-                                let color = if run.style.dim { scaled(ink, DIM) } else if run.style.link { LINK } else { ink };
+                                let base = tint_color(run.style.tint, dark, self.srgb).unwrap_or(if run.style.link && !run.style.dim { LINK } else { ink });
+                                let color = if run.style.dim { scaled(base, DIM) } else { base };
                                 for gl in &run.glyphs {
                                     let (quad, partial) = glyphs.quad(ctx.queue, run.font, gl.id, run.size, k, [l.pos[0] + gl.pos[0], l.pos[1] + gl.pos[1]], color);
                                     q.incomplete |= partial;
@@ -248,6 +343,9 @@ impl PageRenderer {
                 band.used = true;
                 solid.extend(band.solid.iter().map(|q| Quad { rect: [q.rect[0] + x, q.rect[1] + y, q.rect[2], q.rect[3]], ..*q }));
                 text.extend(band.glyphs.iter().map(|q| Quad { rect: [q.rect[0] + x, q.rect[1] + y, q.rect[2], q.rect[3]], ..*q }));
+                for o in laid.objects.iter().filter(|o| o.band == b) {
+                    solid.extend(object_quad(ctx, o, [x, y], ink, dark, &self.sizes, side_cap));
+                }
             }
             ctx.quads.extend(solid);
             ctx.quads.extend(text);
