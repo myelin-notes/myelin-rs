@@ -2,7 +2,7 @@
 resolver = "3"
 members = ["crates/*"]
 # vendored crates keep their own manifests
-exclude = ["crates/gpui-ce", "crates/yrs"]
+exclude = ["crates/gpui-ce", "crates/yrs", "crates/hayro"]
 
 [workspace.package]
 version = "0.1.0"
@@ -20,6 +20,7 @@ myelin-core = { path = "crates/core" }
 ui = { path = "crates/ui" }
 editor = { path = "crates/editor" }
 yrs = { path = "crates/yrs" }
+hayro = { path = "crates/hayro" }
 bytemuck = { version = "1", features = ["derive"] }
 web-time = "1.1.0"
 anyhow = "1"
