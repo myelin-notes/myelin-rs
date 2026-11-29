@@ -7,10 +7,10 @@ use futures::{
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
     future::poll_fn,
 };
-use ui::button;
+use ui::{Button, Icon, Size, Variant};
 use gpui::{
     BackgroundExecutor, Context, DevicePixels, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
-    Point, Pixels, Render, ScrollDelta, Stateful, Div, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas, px,
+    Point, Pixels, Render, ScrollDelta, Stateful, Div, ScrollWheelEvent, TouchEvent, TouchPhase, Window, canvas, px,
     colors::Colors, div, prelude::*, size,
 };
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
@@ -31,14 +31,13 @@ use crate::{
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
+    chrome,
     session::{Phase, Session, Tool},
     textures::TextureCache,
 };
 
 const MARGIN_PX: f32 = 2.0;
 const MOUSE_ID: u64 = u64::MAX;
-const SYNTH_BATCH: u32 = 10_000;
-const PANEL_WIDTH: f32 = 200.0;
 const CULL_MARGIN_PX: f32 = 64.0;
 const HANDLE_PX: f32 = 12.0;
 
@@ -129,7 +128,7 @@ pub struct CanvasView {
     ranges: Vec<Vec<Range<u32>>>,
     stats: Stats,
     pending_synth: Option<u32>,
-    insets: WindowInsets,
+    chrome: chrome::Host,
 }
 
 fn xy(p: Point<Pixels>) -> [f32; 2] {
@@ -184,19 +183,6 @@ impl CanvasView {
         let touch = Feed::new(touch::subscribe());
         pen.pump(cx);
         touch.pump(cx);
-        let mut insets = mobl_adapter::insets::subscribe();
-        cx.spawn(async move |this, cx| {
-            while let Some(insets) = insets.next().await {
-                let updated = this.update(cx, |this, cx| {
-                    this.insets = insets;
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
         Self {
             pen,
             touch,
@@ -218,7 +204,7 @@ impl CanvasView {
             ranges: Vec::new(),
             stats: Stats::default(),
             pending_synth: std::env::var("INK_SYNTH").ok().and_then(|n| n.parse().ok()),
-            insets: WindowInsets::default(),
+            chrome: chrome::Host::new(cx.weak_entity(), cx),
         }
     }
 
@@ -277,8 +263,21 @@ impl CanvasView {
         self.touch_buf = buf;
     }
 
+    pub(crate) fn set_tool(&mut self, tool: Tool, cx: &mut Context<Self>) {
+        self.session.set_tool(tool);
+        cx.notify();
+    }
+
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e.button {
+            MouseButton::Right => {
+                self.chrome.open_wheel(e.position, cx);
+                return;
+            }
+            MouseButton::Left if e.click_count == 2 && self.session.tool == Tool::Select && self.session.editing().is_none() && self.session.selected_rect(&self.doc).is_none() => {
+                self.chrome.open_context_insert(e.position, window, cx);
+                return;
+            }
             MouseButton::Left => {
                 self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Started, xy(e.position), 0.5, false);
                 if self.session.editing().is_none() {
@@ -511,28 +510,6 @@ impl CanvasView {
         let ms = started.elapsed().as_secs_f32() * 1000.0;
         self.stats.gpu_ms += 0.1 * (ms - self.stats.gpu_ms);
     }
-
-    fn stats_text(&self) -> String {
-        let s = &self.stats;
-        let caches = self.gpu.iter().flat_map(|g| g.layers.values());
-        let strokes: u32 = caches.clone().map(|l| l.ink.strokes).sum();
-        let l0: u32 = caches.clone().map(|l| l.ink.total(0)).sum();
-        let bytes: u64 = caches.clone().map(|l| (0..ink::LEVELS).map(|k| l.ink.total(k) as u64 * 8).sum::<u64>()).sum();
-        let gpu_bytes: u64 = caches.map(|l| l.gpu.gpu_bytes()).sum();
-        format!(
-            "{:.0} fps | gpu fn {:.2} ms | strokes {strokes} | L0 pts {l0} | {:.2} MB gpu | tex {:.1} MB / {} | {:.0} B/stroke | inst {} | LOD {} | zoom {:.2} | age {}",
-            if s.frame_ms > 0.0 { 1000.0 / s.frame_ms } else { 0.0 },
-            s.gpu_ms,
-            gpu_bytes as f32 / (1 << 20) as f32,
-            self.gpu.as_ref().map_or(0, |g| g.textures.bytes()) as f32 / (1 << 20) as f32,
-            self.gpu.as_ref().map_or(0, |g| g.textures.len()),
-            bytes as f32 / strokes.max(1) as f32,
-            s.instances,
-            s.lod,
-            self.session.camera.zoom,
-            s.input_age_ms.map_or("–".to_string(), |a| format!("{a:.1} ms")),
-        )
-    }
 }
 
 impl CanvasView {
@@ -551,79 +528,25 @@ impl CanvasView {
         Some(outline.child(handle))
     }
 
-    fn anchor_bar(&self, colors: &Colors, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+    fn anchor_bar(&self, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let ui = self.session.anchor_ui(&self.doc)?;
         let (_, r) = self.session.selected_rect(&self.doc)?;
         let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
-        let anchor = button("anchor", if ui.anchored { "Unlink" } else { "Anchor" }, colors)
-            .when(!ui.anchored && !ui.can_anchor, |b| b.opacity(0.4))
+        let anchor = Button::new("canvas.anchor", if ui.anchored { "Unanchor from page" } else { "Anchor to page" })
+            .icon(if ui.anchored { Icon::Unlink } else { Icon::Anchor })
+            .size(Size::Sm)
+            .keep_focus()
+            .disabled(!ui.anchored && !ui.can_anchor)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.session.toggle_anchor(&mut this.doc);
                 cx.notify();
             }));
-        let space = button("anchor-space", if ui.makes_space { "Space: on" } else { "Space: off" }, colors).on_click(cx.listener(|this, _, _, cx| {
+        let space = Button::new("canvas.anchor.space", "Make space in page").size(Size::Sm).keep_focus().selected(ui.makes_space).variant(Variant::Outline).on_click(cx.listener(|this, _, _, cx| {
             this.session.toggle_space(&mut this.doc);
             cx.notify();
         }));
         let bar = div().id("anchor-bar").occlude().absolute().left(px((r[0] + o[0]) * z)).top(px((r[1] + r[3] + o[1]) * z + 6.0)).flex().gap_1().child(anchor);
         Some(bar.when(ui.anchored, |b| b.child(space)))
-    }
-
-    fn layers_panel(&self, colors: &Colors, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = self.session.active_layer(&self.doc);
-        let layers = self.doc.layers();
-        let rows = layers.iter().enumerate().rev().map(|(i, l)| {
-            let (id, visible) = (l.id, l.visible);
-            let act = |f: fn(&mut Document, &mut Session, LayerId, usize)| {
-                cx.listener(move |this, _, _, cx| {
-                    f(&mut this.doc, &mut this.session, id, i);
-                    cx.notify();
-                })
-            };
-            div()
-                .id(("layer", i))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_1()
-                .rounded_md()
-                .border_1()
-                .border_color(colors.border)
-                .when(active == Some(l.id), |d| d.bg(colors.selected).text_color(colors.selected_text))
-                .on_click(act(|d, s, id, _| s.set_active_layer(d, id)))
-                .child(format!("Layer {}", i + 1))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .child(button(("hide", i), if visible { "Hide" } else { "Show" }, colors).on_click(act(|d, _, id, _| {
-                            let v = d.layers().iter().find(|l| l.id == id).is_some_and(|l| l.visible);
-                            d.set_visible(id, !v)
-                        })))
-                        .child(button(("up", i), "Up", colors).on_click(act(|d, _, id, i| d.move_layer(id, i + 1))))
-                        .child(button(("down", i), "Down", colors).on_click(act(|d, _, id, i| d.move_layer(id, i.saturating_sub(1)))))
-                        .child(button(("del", i), "Delete", colors).on_click(act(|d, _, id, _| d.remove_layer(id)))),
-                )
-        });
-        div()
-            .id("layers")
-            .occlude()
-            .w(px(PANEL_WIDTH))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .bg(colors.container)
-            .text_color(colors.text)
-            .text_xs()
-            .child(button("add-layer", "+ Layer", colors).role(gpui::Role::Button).aria_label("+ Layer").accessibility_id("canvas.debug.add-layer").on_click(cx.listener(|this, _, _, cx| {
-                let id = this.doc.add_layer();
-                this.session.set_active_layer(&this.doc, id);
-                cx.notify();
-            })))
-            .children(rows)
     }
 }
 
@@ -645,48 +568,13 @@ impl Render for CanvasView {
         }
         self.drain_input();
         self.session.tick(now);
+        self.chrome.sync(&self.session, &self.doc, cx);
         if self.session.animating() {
             window.request_animation_frame();
         }
         self.render_gpu(window, &colors);
 
-        let bar = div()
-            .id("bar")
-            .occlude()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .pb_1()
-            .pt(self.insets.effective().top)
-            .bg(colors.container)
-            .text_color(colors.text)
-            .text_xs()
-            .child(self.stats_text())
-            .children([(Tool::Pen, "Pen"), (Tool::Select, "Select"), (Tool::Text, "Text"), (Tool::Latex, "LaTeX"), (Tool::Page, "Page")].map(|(tool, label)| {
-                button(("tool", tool as usize), label, &colors)
-                    .when(self.session.tool == tool, |d| d.bg(colors.selected).text_color(colors.selected_text))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.set_tool(tool);
-                        cx.notify();
-                    }))
-            }))
-            .child(button("import-pdf", "Import PDF", &colors).on_click(cx.listener(|this, _, window, cx| {
-                if let Some(g) = this.gpu.as_mut() {
-                    g.pdf.import(window, cx);
-                }
-            })))
-            .child(button("synth", "+10k strokes", &colors).on_click(cx.listener(|this, _, _, cx| {
-                this.session.synth(&mut this.doc, SYNTH_BATCH);
-                cx.notify();
-            })))
-            .child(button("clear", "Clear", &colors).on_click(cx.listener(|this, _, _, cx| {
-                this.session.reset();
-                this.doc = Document::new();
-                cx.notify();
-            })));
-        let area = div().flex_1().relative().child(
+        let area = div().absolute().size_full().child(
             canvas(
                 |bounds, _, _| {
                     pen::set_capture_region(Some(bounds));
@@ -698,9 +586,8 @@ impl Render for CanvasView {
             .size_full(),
         );
 
-        let panel = self.layers_panel(&colors, cx);
         let selection = self.selection_outline(&colors);
-        let anchor_bar = self.anchor_bar(&colors, cx);
+        let anchor_bar = self.anchor_bar(cx);
         let overlay = match self.gpu.as_mut() {
             // All run every frame: each applies its pending resizes and ends its own stale session.
             Some(g) => {
@@ -720,6 +607,7 @@ impl Render for CanvasView {
             .on_key_down(cx.listener(|this, e, _, cx| this.key_down(e, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))
             .on_mouse_move(cx.listener(|this, e, _, cx| this.mouse_move(e, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
@@ -735,6 +623,7 @@ impl Render for CanvasView {
             .children(selection)
             .children(anchor_bar)
             .children(overlay)
-            .child(div().absolute().size_full().flex().flex_col().child(bar).child(div().flex_1().flex().child(area).child(panel)))
+            .child(area)
+            .child(self.chrome.element())
     }
 }

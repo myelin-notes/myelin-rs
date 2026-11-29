@@ -434,8 +434,8 @@ impl PageRenderer {
             s.ed.page_h = page.page_h - 2.0 * page.margin;
             (s.origin, s.zoom) = (origin, z);
         });
-        let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));
+        let ink = to_hsla(self.ink, self.srgb);
         let editor = state.read(cx);
-        Some(editor.element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper))
+        Some(editor.element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, cx))
     }
 }

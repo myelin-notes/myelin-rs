@@ -1,4 +1,5 @@
 pub mod blocks;
+pub mod chrome;
 mod gpu;
 pub mod ink;
 mod render;

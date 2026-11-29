@@ -5,8 +5,8 @@ use gpui::AppContext as _;
 fn main() {
     let mut ui = Harness::open(1180, 820, |window, cx| cx.new(|cx| editor::CanvasView::new(window, cx)));
     let mut ms = Vec::new();
+    ui.click("canvas.toolbar.tool.select");
     for _ in 0..240 {
-        ui.click("canvas.debug.add-layer");
         ms.push(ui.frame().as_secs_f64() * 1e3);
     }
     ms.sort_by(f64::total_cmp);

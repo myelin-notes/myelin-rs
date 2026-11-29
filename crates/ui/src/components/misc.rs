@@ -182,12 +182,13 @@ pub struct ListRow {
     icon: Option<Icon>,
     trailing: Option<AnyElement>,
     selected: bool,
+    keep_focus: bool,
     on_click: Option<super::ClickHandler>,
 }
 
 impl ListRow {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), icon: None, trailing: None, selected: false, on_click: None }
+        Self { id: id.into(), label: label.into(), icon: None, trailing: None, selected: false, keep_focus: false, on_click: None }
     }
 
     pub fn icon(mut self, i: Icon) -> Self {
@@ -202,6 +203,12 @@ impl ListRow {
 
     pub fn selected(mut self, s: bool) -> Self {
         self.selected = s;
+        self
+    }
+
+    /// Pressing it leaves focus where it was, for rows floating over a text editor.
+    pub fn keep_focus(mut self) -> Self {
+        self.keep_focus = true;
         self
     }
 
@@ -236,6 +243,7 @@ impl RenderOnce for ListRow {
             .tab_stop(true);
         th.look(el, look)
             .when(!self.selected, |e| e.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active)))
+            .when(self.keep_focus, |e| e.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default()))
             .when_some(self.on_click, |e, f| e.on_click(move |ev, w, cx| f(ev, w, cx)))
             .when(self.selected, |e| e.child(marker_el(&r.marker).absolute().left(sp.xs)))
             .when_some(self.icon, |e, i| e.child(icon(i).size(sp.icon).text_color(look.text.color)))

@@ -120,7 +120,7 @@ impl Button {
         self
     }
 
-    pub(crate) fn icon_only(mut self, i: Icon) -> Self {
+    pub fn icon_only(mut self, i: Icon) -> Self {
         self.icon = Some(i);
         self.icon_only = true;
         self
@@ -251,6 +251,16 @@ impl IconButton {
 
     pub fn on_click(mut self, f: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static) -> Self {
         self.0 = self.0.on_click(f);
+        self
+    }
+
+    pub fn keep_focus(mut self) -> Self {
+        self.0 = self.0.keep_focus();
+        self
+    }
+
+    pub fn shortcut(mut self, k: &'static str) -> Self {
+        self.0 = self.0.shortcut(k);
         self
     }
 

@@ -3,6 +3,7 @@ use gpui::{Div, ElementId, Entity, SharedString, Window, App, div, prelude::*};
 use std::rc::Rc;
 
 pub mod button;
+pub mod canvas;
 pub mod dialog;
 pub mod form;
 pub mod input;
@@ -14,6 +15,7 @@ pub mod toast;
 pub mod tooltip;
 
 pub use button::{Button, IconButton, Size, Toolbar};
+pub use canvas::{DetailRow, Stepper, Swatch, ToolItem, section_label};
 pub use dialog::{Dialog, DialogAction, Sheet};
 pub use form::{Checkbox, RadioGroup, Segmented, Slider, Switch};
 pub use input::{SearchField, TextInput};
