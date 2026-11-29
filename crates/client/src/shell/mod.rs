@@ -10,7 +10,8 @@ use crate::{
 use editor::CanvasView;
 use futures::StreamExt as _;
 use gpui::{
-    Animation, AnimationExt as _, Context, Edges, Entity, FocusHandle, IntoElement, Pixels, Render, Window, div, ease_out_quint, px,
+    Animation, AnimationExt as _, AnyView, Context, Edges, Entity, FocusHandle, IntoElement, Pixels, Render, StyleRefinement, Window, div,
+    ease_out_quint, px,
     prelude::*,
 };
 use sidebar::Sidebar;
@@ -140,14 +141,22 @@ impl Root {
             self.canvas = None;
         }
         // Home on a phone is the library, as in the TS app's mobile build.
-        match screen {
-            Screen::Canvas => self.canvas.get_or_insert_with(|| cx.new(|cx| CanvasView::new(window, cx))).clone().into_any_element(),
-            Screen::Settings => self.settings.get_or_insert_with(|| cx.new(|cx| SettingsView::new(window, cx))).clone().into_any_element(),
-            Screen::Library => self.library.get_or_insert_with(|| cx.new(|cx| LibraryView::new(window, cx))).clone().into_any_element(),
-            Screen::Home if MOBILE => self.library.get_or_insert_with(|| cx.new(|cx| LibraryView::new(window, cx))).clone().into_any_element(),
-            Screen::Home => home::page(window, cx).into_any_element(),
-        }
+        let view: AnyView = match screen {
+            Screen::Canvas => self.canvas.get_or_insert_with(|| cx.new(|cx| CanvasView::new(window, cx))).clone().into(),
+            Screen::Settings => self.settings.get_or_insert_with(|| cx.new(|cx| SettingsView::new(window, cx))).clone().into(),
+            Screen::Library => self.library.get_or_insert_with(|| cx.new(|cx| LibraryView::new(window, cx))).clone().into(),
+            Screen::Home if MOBILE => {
+                self.library.get_or_insert_with(|| cx.new(|cx| LibraryView::new(window, cx))).clone().into()
+            }
+            Screen::Home => return home::page(window, cx).into_any_element(),
+        };
+        view.cached(full()).into_any_element()
     }
+}
+
+// Canvas frames notify every ancestor; cached children keep them from rebuilding the sidebar and screens.
+fn full() -> StyleRefinement {
+    StyleRefinement::default().size_full()
 }
 
 impl Render for Root {
@@ -181,7 +190,7 @@ impl Render for Root {
         let mut row = div().flex().size_full().overflow_hidden();
         if column {
             row = row
-                .child(div().h_full().flex_none().w(width).child(self.sidebar.clone()))
+                .child(div().h_full().flex_none().w(width).child(AnyView::from(self.sidebar.clone()).cached(full())))
                 .child(ResizeHandle::new("shell.sidebar.resize", "Resize sidebar", move |d, _, cx| {
                     chrome.update(cx, |c, cx| c.resize(d, cx))
                 }));
@@ -241,7 +250,7 @@ impl Render for Root {
                         .top_0()
                         .bottom_0()
                         .w(w)
-                        .child(self.sidebar.clone())
+                        .child(AnyView::from(self.sidebar.clone()).cached(full()))
                         .with_animation(if open { "drawer-in" } else { "drawer-out" }, anim(), move |e, t| e.left(-w * (1. - progress(t)))),
                 );
         }
