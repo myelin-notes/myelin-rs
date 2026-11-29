@@ -108,6 +108,14 @@ fn markdown_maps_rendered_text_back_to_source() {
     assert_eq!(&src[paras[0].src.clone()], "# Title");
 }
 
+#[test]
+fn task_markers_replace_the_bullet_in_tight_and_loose_lists() {
+    for src in ["- [ ] a\n- [x] b\n", "- [ ] a\n\n- [x] b\n"] {
+        let items: Vec<_> = parse(src).into_iter().map(|p| (p.marker, p.text)).collect();
+        assert_eq!(items, [(Some("\u{2610}".into()), "a".into()), (Some("\u{2611}".into()), "b".into())], "{src:?}");
+    }
+}
+
 /// Monospace shaper: 8 wide per char at size 16, wraps at spaces-free char boundaries, one run per line.
 struct Fake;
 

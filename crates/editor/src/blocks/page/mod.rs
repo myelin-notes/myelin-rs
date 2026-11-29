@@ -9,7 +9,7 @@ use gpui::{
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_area};
 use myelin_core::{
-    block::{BlockId, BlockKind, Layout, Page},
+    block::{Block, BlockId, BlockKind, Layout, Page},
     doc::{Document, ElementHandle},
 };
 
@@ -273,18 +273,24 @@ impl PageRenderer {
             window.focus(&gpui::Focusable::focus_handle(state.read(cx), cx), cx);
         }
         let typed = state.read(cx).as_str().to_owned();
-        if doc_text != self.synced {
-            let caret = edit::map_caret(&self.synced, &doc_text, state.read(cx).selected_byte_range().end);
-            self.synced.clone_from(&doc_text);
+        let mut doc_text = doc_text;
+        if typed != self.synced {
+            // Typing and a remote change can land in the same frame: rebase the keystroke onto the remote text.
+            let (range, with) = edit::diff(&self.synced, &typed);
+            let range = edit::map_caret(&self.synced, &doc_text, range.start)..edit::map_caret(&self.synced, &doc_text, range.end);
+            doc.edit_page_text(id, range, with);
+            if let Some((_, Block { kind: BlockKind::Page(p), .. })) = doc.find_block(id) {
+                doc_text.clone_from(&p.text);
+            }
+        }
+        if doc_text != typed {
+            let caret = edit::map_caret(&typed, &doc_text, state.read(cx).selected_byte_range().end);
             state.update(cx, |s, cx| {
                 s.emplace(&doc_text, cx);
                 s.move_to(caret, cx);
             });
-        } else if typed != self.synced {
-            let (range, with) = edit::diff(&self.synced, &typed);
-            doc.edit_page_text(id, range, with);
-            self.synced = typed;
         }
+        self.synced = doc_text;
 
         let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));
         let (o, z) = (session.camera.offset, session.camera.zoom);

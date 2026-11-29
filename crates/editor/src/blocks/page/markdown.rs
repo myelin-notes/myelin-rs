@@ -231,7 +231,14 @@ pub fn parse(src: &str) -> Vec<Para> {
             Event::SoftBreak => s.text(" ", &r, false),
             Event::HardBreak => s.text("\n", &r, false),
             Event::Rule => s.solid(Role::Rule, &r),
-            Event::TaskListMarker(done) => s.marker = Some(if done { "\u{2611}" } else { "\u{2610}" }.into()),
+            Event::TaskListMarker(done) => {
+                let m = Some(if done { "\u{2611}" } else { "\u{2610}" }.into());
+                // In a loose list the item's paragraph has already started and taken the bullet.
+                match s.cur.as_mut().filter(|p| p.text.is_empty()) {
+                    Some(p) => p.marker = m,
+                    None => s.marker = m,
+                }
+            }
             _ => {}
         }
     }

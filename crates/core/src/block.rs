@@ -73,14 +73,6 @@ impl Page {
     pub fn preset(p: Preset) -> Self {
         Self { preset: Some(p), page_h: p.size()[1], margin: 96.0, ..Self::custom() }
     }
-
-    /// Frame height for `pages` stacked pages; a continuous frame's `pages` is its content height.
-    pub fn frame_height(&self, pages: u32, content_h: f32) -> f32 {
-        match self.layout {
-            Layout::Continuous => self.page_h.max(content_h + self.margin * 2.0),
-            Layout::Vertical => pages.max(1) as f32 * self.page_h + (pages.max(1) - 1) as f32 * Self::GAP,
-        }
-    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
