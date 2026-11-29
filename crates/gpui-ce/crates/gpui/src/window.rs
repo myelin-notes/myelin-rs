@@ -361,6 +361,24 @@ thread_local! {
     static CURRENT_ELEMENT_ARENA: Cell<Option<*const RefCell<Arena>>> = const { Cell::new(None) };
 }
 
+const FRAME_RING: usize = 240;
+static FRAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static FRAME_NANOS: [std::sync::atomic::AtomicU32; FRAME_RING] = [const { std::sync::atomic::AtomicU32::new(0) }; FRAME_RING];
+
+fn record_frame_time(elapsed: Duration) {
+    let n = FRAME_COUNT.load(SeqCst);
+    FRAME_NANOS[n as usize % FRAME_RING].store(elapsed.as_nanos().min(u32::MAX as u128) as u32, SeqCst);
+    FRAME_COUNT.store(n + 1, SeqCst);
+}
+
+/// Total frames drawn and presented, and the draw-to-present time in nanoseconds of the last 240 of them.
+pub fn recent_frame_times() -> (u64, Vec<u32>) {
+    let total = FRAME_COUNT.load(SeqCst);
+    let n = (total as usize).min(FRAME_RING);
+    let times = (0..n).map(|i| FRAME_NANOS[(total as usize - n + i) % FRAME_RING].load(SeqCst)).collect();
+    (total, times)
+}
+
 /// Whether a window draw is currently in progress on this thread.
 ///
 /// This holds exactly while an `ElementArenaScope` is active: nested scopes
@@ -1862,8 +1880,10 @@ impl Window {
                                     // atlas tile references after a GPU device recovery.
                                     window.refresh();
                                 }
+                                let started = Instant::now();
                                 let arena_clear_needed = window.draw(cx);
                                 window.present();
+                                record_frame_time(started.elapsed());
                                 arena_clear_needed.clear(cx);
                             })
                             .log_err();
