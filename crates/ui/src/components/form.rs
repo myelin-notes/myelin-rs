@@ -120,7 +120,7 @@ impl Checkbox {
     }
 }
 
-fn check_box(th: &Theme, on: bool, radio: bool) -> gpui::Div {
+pub(crate) fn check_box(th: &Theme, on: bool, radio: bool) -> gpui::Div {
     let r = &th.recipes.check;
     let mut look: Surface = if on { r.on.clone() } else { r.off.clone() };
     if radio {
@@ -237,17 +237,39 @@ pub struct Segmented {
     id: SharedString,
     label: SharedString,
     options: Vec<(SharedString, SharedString)>,
+    leads: Vec<Option<Lead>>,
     selected: usize,
+    fill: bool,
     on_change: Option<ChangeHandler<usize>>,
+}
+
+/// What precedes an option's label.
+#[derive(Clone, Copy)]
+pub enum Lead {
+    Icon(Icon),
+    Swatch(gpui::Hsla),
 }
 
 impl Segmented {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), options: Vec::new(), selected: 0, on_change: None }
+        Self { id: id.into(), label: label.into(), options: Vec::new(), leads: Vec::new(), selected: 0, fill: false, on_change: None }
     }
 
     pub fn option(mut self, id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
         self.options.push((id.into(), label.into()));
+        self.leads.push(None);
+        self
+    }
+
+    pub fn option_lead(mut self, id: impl Into<SharedString>, label: impl Into<SharedString>, lead: Lead) -> Self {
+        self.options.push((id.into(), label.into()));
+        self.leads.push(Some(lead));
+        self
+    }
+
+    /// Stretches the track to its container with equal-width options.
+    pub fn fill(mut self) -> Self {
+        self.fill = true;
         self
     }
 
@@ -276,12 +298,13 @@ impl RenderOnce for Segmented {
                 .aria_label(self.label)
                 .accessibility_id(self.id.clone())
                 .flex()
-                .flex_none()
                 .gap(sp.xs / 2.)
                 .p(r.pad),
             &r.track,
         );
-        for (i, (oid, label)) in self.options.into_iter().enumerate() {
+        track = if self.fill { track.w_full() } else { track.flex_none() };
+        let fill = self.fill;
+        for (i, ((oid, label), lead)) in self.options.into_iter().zip(self.leads).enumerate() {
             let on = i == cur;
             let handler = self.on_change.clone();
             let state = state.clone();
@@ -296,6 +319,8 @@ impl RenderOnce for Segmented {
                         .aria_toggled(toggled(on))
                         .flex()
                         .items_center()
+                        .gap(sp.gap)
+                        .when(fill, |e| e.flex_1().justify_center())
                         .h(sp.control_sm - r.pad)
                         .px(sp.md)
                         .cursor_pointer()
@@ -305,6 +330,12 @@ impl RenderOnce for Segmented {
                 )
                 .when(!on, |e| e.hover_style(move |s| Theme::state(s, &hover)))
                 .on_click(move |_, w, cx| commit(&state, controlled, i, &handler, w, cx))
+                .when_some(lead, |e, l| {
+                    e.child(match l {
+                        Lead::Icon(ic) => icon(ic).size(sp.icon_sm).text_color(if on { r.item.selected.text.color } else { r.item.rest.text.color }).into_any_element(),
+                        Lead::Swatch(c) => div().size(sp.icon_sm).flex_none().rounded_full().border_1().border_color(th.tokens.palette.border_strong).bg(c).into_any_element(),
+                    })
+                })
                 .child(label),
             );
         }
