@@ -621,7 +621,7 @@ impl Document {
     pub fn page_anchor(&self, id: BlockId, offset: usize, after: bool) -> Option<Anchor> {
         let (_, text) = self.page_text(id)?;
         let assoc = if after { Assoc::After } else { Assoc::Before };
-        text.sticky_index(&mut self.doc.transact_mut(), u32::try_from(offset).ok()?, assoc).map(Anchor)
+        text.sticky_index(&self.doc.transact(), u32::try_from(offset).ok()?, assoc).map(Anchor)
     }
 
     pub fn page_resolve(&self, id: BlockId, a: &Anchor) -> Option<usize> {
