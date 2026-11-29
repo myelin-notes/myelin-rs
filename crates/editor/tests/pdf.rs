@@ -93,3 +93,21 @@ fn rotated_pages_swap_dimensions() {
     assert_eq!(size(0), [[200.0, 100.0]]);
     assert_eq!(size(90), [[100.0, 200.0]]);
 }
+
+#[test]
+fn crop_takes_the_tile_region_from_a_larger_render() {
+    // 4x3 image where every texel's channels hold its own index.
+    let img: Vec<u8> = (0..12u8).flat_map(|i| [i; 4]).collect();
+    let tile = crop(&img, 4, [1, 1], [2, 2]);
+    assert_eq!(tile.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), [5, 6, 9, 10]);
+}
+
+#[test]
+fn downsample_averages_each_source_block() {
+    let px = |v: u8| [v, v, v, 255];
+    let img: Vec<u8> = [0, 100, 50, 50, 200, 0, 50, 50].into_iter().flat_map(px).collect();
+    assert_eq!(downsample(&img, [4, 2], [2, 1]), [75, 75, 75, 255, 50, 50, 50, 255]);
+    // An uneven ratio still covers every source texel, so a flat image stays flat.
+    let flat: Vec<u8> = std::iter::repeat_n(px(80), 7 * 5).flatten().collect();
+    assert!(downsample(&flat, [7, 5], [3, 2]).as_chunks::<4>().0.iter().all(|p| *p == px(80)));
+}

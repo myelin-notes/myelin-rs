@@ -101,3 +101,41 @@ pub fn sub_uv(origin: [f32; 2], density: f32, tex: [u32; 2], region: [f32; 4]) -
     let u = |v: f32, o: f32, n: u32| (v - o) * density / n as f32;
     [u(region[0], origin[0], tex[0]), u(region[1], origin[1], tex[1]), u(region[2], origin[0], tex[0]), u(region[3], origin[1], tex[1])]
 }
+
+/// The `size` texel region at `at` of an RGBA8 image `width` texels wide.
+pub fn crop(rgba: &[u8], width: u32, at: [u32; 2], size: [u32; 2]) -> Vec<u8> {
+    let (stride, row) = (width as usize * 4, size[0] as usize * 4);
+    let mut out = Vec::with_capacity(row * size[1] as usize);
+    for y in 0..size[1] as usize {
+        let start = (at[1] as usize + y) * stride + at[0] as usize * 4;
+        out.extend_from_slice(&rgba[start..start + row]);
+    }
+    out
+}
+
+/// Box-filters a premultiplied RGBA8 image from `from` to the smaller `to` texels.
+pub fn downsample(rgba: &[u8], from: [u32; 2], to: [u32; 2]) -> Vec<u8> {
+    let span = |i: u32, a: u32, b: u32| {
+        let lo = (i as u64 * a as u64 / b as u64) as usize;
+        lo..(((i as u64 + 1) * a as u64 / b as u64) as usize).max(lo + 1).min(a as usize)
+    };
+    let mut out = Vec::with_capacity(to[0] as usize * to[1] as usize * 4);
+    for y in 0..to[1] {
+        let ys = span(y, from[1], to[1]);
+        for x in 0..to[0] {
+            let xs = span(x, from[0], to[0]);
+            let mut sum = [0u32; 4];
+            for sy in ys.clone() {
+                let row = &rgba[(sy * from[0] as usize + xs.start) * 4..(sy * from[0] as usize + xs.end) * 4];
+                for p in row.as_chunks::<4>().0 {
+                    for c in 0..4 {
+                        sum[c] += p[c] as u32;
+                    }
+                }
+            }
+            let n = (ys.len() * xs.len()) as u32;
+            out.extend(sum.map(|v| ((v + n / 2) / n) as u8));
+        }
+    }
+    out
+}

@@ -47,4 +47,4 @@ Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core`
 - `PdfRenderer::import`: prompts for a file, adds a block; the Import PDF button calls it.
 - Resizing the block to its measured size is `Document::set_rect`, only when the size changed.
 
-`TextureCache` is shared: `request(key, bucket, job)` runs `job` on the background executor (2 at a time, newest first, queued jobs not requested again next frame are dropped), `best(key, bucket)` returns the exact bucket or the nearest one. Entries are evicted least recently used under a byte budget and never while used in the current frame.
+`TextureCache` is shared: `request(key, bucket, job)` runs `job` on the background executor (2 jobs at a time, newest first, queued jobs none of whose textures are requested again next frame are dropped); `request_group(keys, job)` makes one job for all missing textures in `keys`, so a PDF page view (base + visible tiles) renders, and decodes its images, once; `best(key, bucket)` returns the exact bucket or the nearest one. Entries are evicted least recently used under a byte budget and never while used in the current frame.

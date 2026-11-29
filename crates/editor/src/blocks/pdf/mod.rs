@@ -34,6 +34,8 @@ const MARGIN_PX: f32 = 256.0;
 const MAX_ANCESTOR: i32 = 3;
 // Frames a parsed doc survives without being visible.
 const DOC_TTL: u64 = 1000;
+// Above this a view's tiles render one by one, bounding the transient raster (64 MB).
+const MAX_PASS_PX: u64 = 4096 * 4096;
 
 struct CachedPdf {
     // None: the blob failed to parse, so don't retry every frame.
@@ -70,21 +72,19 @@ impl PdfRenderer {
                 ctx.quads.push(Quad::solid(r, [1.0; 4]));
                 let base = layout::base_density(size);
                 let key = key(blob, i, None);
-                let job = pdf.clone();
-                ctx.textures.request(key, 0, move || render(&job, i, base, [0.0; 2], base_px(size, base)));
+                let vis = [(min[0] - r[0]) / s, (min[1] - r[1]) / s, (max[0] - r[0]) / s, (max[1] - r[1]) / s];
+                let tiles = layout::tiles(size, vis, b);
+                let keys: Vec<_> = std::iter::once((key, 0)).chain(tiles.iter().map(|t| (key_of(blob, i, *t), 0))).collect();
+                let (job, view) = (pdf.clone(), tiles.clone());
+                ctx.textures.request_group(&keys, move |missing| render_view(&job, i, size, &view, missing));
                 if let Some(e) = ctx.textures.best(key, 0) {
                     let mut q = Quad::textured(r, e.key, 1.0);
                     q.uv = layout::sub_uv([0.0; 2], base, [e.width, e.height], [0.0, 0.0, size[0], size[1]]);
                     ctx.quads.push(q);
                 }
-                let vis = [(min[0] - r[0]) / s, (min[1] - r[1]) / s, (max[0] - r[0]) / s, (max[1] - r[1]) / s];
-                for t in layout::tiles(size, vis, b) {
+                for t in tiles {
                     let pts = t.pts(size);
                     let at = |p: [f32; 4]| [r[0] + p[0] * s, r[1] + p[1] * s, (p[2] - p[0]) * s, (p[3] - p[1]) * s];
-                    let exact = key_of(blob, i, t);
-                    let (px, d) = (t.px(size), layout::density(b));
-                    let job = pdf.clone();
-                    ctx.textures.request(exact, 0, move || render(&job, i, d, [pts[0], pts[1]], px));
                     // Draw this tile, else the nearest coarser tile that already has pixels.
                     let found = (0..=MAX_ANCESTOR).find_map(|l| {
                         let a = t.ancestor(l);
@@ -171,6 +171,38 @@ fn key(blob: &str, page: usize, tile: Option<Tile>) -> u64 {
 
 fn key_of(blob: &str, page: usize, tile: Tile) -> u64 {
     key(blob, page, Some(tile))
+}
+
+/// Rasters for `missing` indices into [base, tiles...], from one render of the missing tiles' bounds so a page's images decode once per view.
+fn render_view(pdf: &Pdf, page: usize, size: [f32; 2], tiles: &[Tile], missing: &[usize]) -> Vec<Option<Raster>> {
+    let base_d = layout::base_density(size);
+    let base = || render(pdf, page, base_d, [0.0; 2], base_px(size, base_d));
+    let want: Vec<Tile> = missing.iter().filter_map(|&j| j.checked_sub(1).map(|j| tiles[j])).collect();
+    let Some(first) = want.first() else { return vec![base()] };
+    let d = layout::density(first.bucket);
+    let u = want.iter().map(|t| t.pts(size)).fold([f32::MAX, f32::MAX, 0.0, 0.0], |u, p| [u[0].min(p[0]), u[1].min(p[1]), u[2].max(p[2]), u[3].max(p[3])]);
+    let px = [((u[2] - u[0]) * d).ceil() as u32, ((u[3] - u[1]) * d).ceil() as u32];
+    if px[0] as u64 * px[1] as u64 > MAX_PASS_PX {
+        let tile = |t: Tile| render(pdf, page, d, [t.pts(size)[0], t.pts(size)[1]], t.px(size));
+        return missing.iter().map(|&j| j.checked_sub(1).map_or_else(base, |j| tile(tiles[j]))).collect();
+    }
+    let Some(full) = render(pdf, page, d, [u[0], u[1]], px) else { return Vec::new() };
+    let whole = u == [0.0, 0.0, size[0], size[1]];
+    missing
+        .iter()
+        .map(|&j| match j.checked_sub(1) {
+            None if whole => {
+                let [w, h] = base_px(size, base_d);
+                Some(Raster { width: w, height: h, rgba: layout::downsample(&full.rgba, px, [w, h]) })
+            }
+            None => base(),
+            Some(j) => {
+                let (p, tpx) = (tiles[j].pts(size), tiles[j].px(size));
+                let at = [((p[0] - u[0]) * d).round() as u32, ((p[1] - u[1]) * d).round() as u32];
+                Some(Raster { width: tpx[0], height: tpx[1], rgba: layout::crop(&full.rgba, px[0], at, tpx) })
+            }
+        })
+        .collect()
 }
 
 /// Renders the page region whose top-left is `origin` (points) at `density` px/pt into a white `px` raster.

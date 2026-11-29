@@ -115,8 +115,8 @@ pub struct TextureEntry {
     bind_group: wgpu::BindGroup,
 }
 
-type Job = Box<dyn FnOnce() -> Option<Raster> + Send>;
-type Done = Arc<Mutex<Vec<(TextureKey, Option<Raster>)>>>;
+type Job = Box<dyn FnOnce() -> Vec<Option<Raster>> + Send>;
+type Done = Arc<Mutex<Vec<Vec<(TextureKey, Option<Raster>)>>>>;
 
 pub struct TextureCache {
     store: BucketStore<TextureEntry>,
@@ -126,8 +126,9 @@ pub struct TextureCache {
     executor: BackgroundExecutor,
     wake: UnboundedSender<()>,
     done: Done,
-    queue: Vec<(TextureKey, Job)>,
+    queue: Vec<(Vec<TextureKey>, Job)>,
     in_flight: HashSet<TextureKey>,
+    running: usize,
     wanted: HashSet<TextureKey>,
     // shortcut: a failed job is never retried; clear this on document reload if jobs can fail transiently.
     failed: HashSet<TextureKey>,
@@ -157,6 +158,7 @@ impl TextureCache {
             done: Done::default(),
             queue: Vec::new(),
             in_flight: HashSet::new(),
+            running: 0,
             wanted: HashSet::new(),
             failed: HashSet::new(),
         }
@@ -178,7 +180,8 @@ impl TextureCache {
     pub fn begin_frame(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) {
         self.store.begin_frame();
         let done = std::mem::take(&mut *self.done.lock().unwrap());
-        for (key, raster) in done {
+        self.running -= done.len();
+        for (key, raster) in done.into_iter().flatten() {
             self.in_flight.remove(&key);
             match raster.and_then(|r| self.upload(device, queue, r)) {
                 Some((mut e, bytes)) => {
@@ -191,21 +194,23 @@ impl TextureCache {
             }
         }
         let wanted = &self.wanted;
-        self.queue.retain(|(k, _)| wanted.contains(k));
+        self.queue.retain(|(keys, _)| keys.iter().any(|k| wanted.contains(k)));
         self.wanted.clear();
     }
 
     /// Evicts over-budget entries and starts queued jobs, newest request first. Call once per frame after all requests.
     pub fn end_frame(&mut self) {
         self.store.evict(BUDGET);
-        while self.in_flight.len() < MAX_IN_FLIGHT {
-            let Some((key, job)) = self.queue.pop() else { break };
-            self.in_flight.insert(key);
+        while self.running < MAX_IN_FLIGHT {
+            let Some((keys, job)) = self.queue.pop() else { break };
+            self.in_flight.extend(&keys);
+            self.running += 1;
             let (done, wake) = (self.done.clone(), self.wake.clone());
             self.executor
                 .spawn(async move {
-                    let raster = job();
-                    done.lock().unwrap().push((key, raster));
+                    let mut rasters = job().into_iter();
+                    let out = keys.into_iter().map(|k| (k, rasters.next().flatten())).collect();
+                    done.lock().unwrap().push(out);
                     let _ = wake.unbounded_send(());
                 })
                 .detach();
@@ -214,12 +219,21 @@ impl TextureCache {
 
     /// Queues `job` unless that exact texture exists, is in flight, is queued, or failed before.
     pub fn request(&mut self, key: u64, bucket: i32, job: impl FnOnce() -> Option<Raster> + Send + 'static) {
-        let k = (key, bucket);
-        self.wanted.insert(k);
-        if self.store.contains(k) || self.in_flight.contains(&k) || self.failed.contains(&k) || self.queue.iter().any(|q| q.0 == k) {
+        self.request_group(&[(key, bucket)], move |_| vec![job()]);
+    }
+
+    /// One job for every texture in `keys` that is missing; it gets their indices in `keys` and returns their rasters in that order.
+    pub fn request_group(&mut self, keys: &[TextureKey], job: impl FnOnce(&[usize]) -> Vec<Option<Raster>> + Send + 'static) {
+        self.wanted.extend(keys);
+        let known = |k: &TextureKey| {
+            self.store.contains(*k) || self.in_flight.contains(k) || self.failed.contains(k) || self.queue.iter().any(|q| q.0.contains(k))
+        };
+        let missing: Vec<usize> = (0..keys.len()).filter(|&i| !known(&keys[i])).collect();
+        if missing.is_empty() {
             return;
         }
-        self.queue.push((k, Box::new(job)));
+        let group = missing.iter().map(|&i| keys[i]).collect();
+        self.queue.push((group, Box::new(move || job(&missing))));
     }
 
     /// Exact bucket if present, else the nearest, so stale content shows while the sharp one renders.
