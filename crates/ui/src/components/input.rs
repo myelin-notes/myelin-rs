@@ -13,11 +13,12 @@ pub struct TextInput {
     value: SharedString,
     disabled: bool,
     leading: Option<Icon>,
+    state: Option<gpui::Entity<EditableTextState>>,
 }
 
 impl TextInput {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), show_label: false, placeholder: None, value: "".into(), disabled: false, leading: None }
+        Self { id: id.into(), label: label.into(), show_label: false, placeholder: None, value: "".into(), disabled: false, leading: None, state: None }
     }
 
     /// Shows the label above the field (it is always the accessible name).
@@ -41,6 +42,12 @@ impl TextInput {
         self
     }
 
+    /// Uses a caller-owned text state instead of one keyed by `id`, so the owner can read and observe it.
+    pub fn state(mut self, s: gpui::Entity<EditableTextState>) -> Self {
+        self.state = Some(s);
+        self
+    }
+
     fn leading(mut self, i: Icon) -> Self {
         self.leading = Some(i);
         self
@@ -54,7 +61,10 @@ impl RenderOnce for TextInput {
         let r = &th.recipes.field;
         let eid = eid(&self.id);
         let init = self.value.to_string();
-        let state = EditableTextState::use_keyed_init(eid.clone(), window, cx, move |_, _| StringStorage::from(init));
+        let state = match self.state.clone() {
+            Some(s) => s,
+            None => EditableTextState::use_keyed_init(eid.clone(), window, cx, move |_, _| StringStorage::from(init)),
+        };
         let focus = r.surface.focus.clone();
         let hover = r.surface.hover.clone();
         let inset = if self.leading.is_some() { sp.xl + sp.sm } else { sp.md };
@@ -117,6 +127,11 @@ impl SearchField {
 
     pub fn placeholder(mut self, p: impl Into<SharedString>) -> Self {
         self.0 = self.0.placeholder(p);
+        self
+    }
+
+    pub fn state(mut self, s: gpui::Entity<EditableTextState>) -> Self {
+        self.0 = self.0.state(s);
         self
     }
 }
