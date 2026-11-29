@@ -1,7 +1,7 @@
 use super::{ClickHandler, Menu, eid, marker_el};
 use crate::{Icon, IconButton, Layout, Size, icon, theme::Theme};
 use gpui::{
-    App, ColorExt as _, Context, Hsla, IntoElement, MouseButton, Pixels, Render, Role, SharedString, Window, WindowControlArea, div, hsla, px,
+    App, ColorExt as _, Context, IntoElement, MouseButton, Pixels, Render, Role, SharedString, Window, WindowControlArea, div, px,
     prelude::*,
 };
 use std::rc::Rc;
@@ -55,7 +55,7 @@ impl TreeRow {
         self
     }
 
-    /// One of a few folder hues, by index.
+    /// A `Palette.folder` colour, by index.
     pub fn tint(mut self, hue: u8) -> Self {
         self.tint = Some(hue);
         self
@@ -81,11 +81,6 @@ impl TreeRow {
         self.menu = Some(m);
         self
     }
-}
-
-fn folder_hue(th: &Theme, i: u8) -> Hsla {
-    let (s, l) = if th.dark { (0.6, 0.62) } else { (0.55, 0.4) };
-    hsla(f32::from(i % 8) / 8., s, l, 1.)
 }
 
 impl RenderOnce for TreeRow {
@@ -140,7 +135,7 @@ impl RenderOnce for TreeRow {
             el = el.child(icon(if open { Icon::ChevronDown } else { Icon::ChevronRight }).size(sp.icon_sm).text_color(p.muted));
         }
         if let Some(i) = self.icon {
-            let color = self.tint.map_or(p.muted, |h| folder_hue(&th, h));
+            let color = self.tint.map_or(p.muted, |h| p.folder[h as usize % 8]);
             el = el.child(icon(i).size(if folder { sp.icon } else { sp.icon_sm }).text_color(color));
         }
         el = el.child(div().flex_1().min_w_0().truncate().child(self.label));
