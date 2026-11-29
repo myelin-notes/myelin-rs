@@ -95,11 +95,9 @@ impl Render for Gallery {
                 .option("gallery.theme.light", "Light")
                 .option("gallery.theme.dark", "Dark")
                 .selected(self.dark as usize)
-                .on_change(move |i, _, cx| {
-                    me.update(cx, |g, cx| {
-                        g.dark = i == 1;
-                        Theme::set(Arc::new(if g.dark { theme::dark() } else { theme::light() }), cx);
-                    })
+                .on_change(move |i, window, cx| {
+                    me.update(cx, |g, _| g.dark = i == 1);
+                    Theme::set_mode(if i == 1 { theme::Mode::Dark } else { theme::Mode::Light }, window, cx);
                 })
         };
 

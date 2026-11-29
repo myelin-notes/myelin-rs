@@ -89,8 +89,17 @@ fn run(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: 
             window.resize(size(px(w as f32), px(h as f32)));
             text(json!({ "ok": true, "width": w, "height": h }))
         }
-        // TODO(automation): call `ui::theme::Theme::set(name, cx)` once `ui::theme` lands.
-        "ui_theme" => Err(format!("ui_theme({}) is not wired to ui::theme yet", str_arg("name")?)),
+        "ui_theme" => {
+            let name = str_arg("name")?;
+            let mode = match name {
+                "light" => ui::theme::Mode::Light,
+                "dark" => ui::theme::Mode::Dark,
+                "system" => ui::theme::Mode::System,
+                _ => return Err(format!("unknown theme `{name}`")),
+            };
+            ui::theme::Theme::set_mode(mode, window, cx);
+            text(json!({ "ok": true, "theme": name }))
+        }
         "ui_screenshot" => {
             let image = window.render_to_image().map_err(|e| e.to_string())?;
             let mut png = std::io::Cursor::new(Vec::new());

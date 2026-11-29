@@ -1,7 +1,8 @@
 mod myelin;
 
 use gpui::{
-    App, BoxShadow, FontWeight, Global, Hsla, Pixels, SharedString, Styled,
+    App, BoxShadow, FontWeight, Global, Hsla, Pixels, SharedString, Styled, Subscription, Window,
+    WindowAppearance,
     linear_color_stop, linear_gradient, px,
 };
 use std::sync::Arc;
@@ -20,6 +21,19 @@ pub struct Theme {
 struct Current(Arc<Theme>);
 impl Global for Current {}
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Mode {
+    Light,
+    Dark,
+    System,
+}
+
+struct ModeState {
+    mode: Mode,
+    _follow: Option<Subscription>,
+}
+impl Global for ModeState {}
+
 impl Theme {
     pub fn get(cx: &App) -> Arc<Theme> {
         cx.try_global::<Current>().map_or_else(|| Arc::new(light()), |c| c.0.clone())
@@ -28,6 +42,30 @@ impl Theme {
     pub fn set(theme: Arc<Theme>, cx: &mut App) {
         cx.set_global(Current(theme));
         cx.refresh_windows();
+    }
+
+    fn resolve(mode: Mode, appearance: WindowAppearance) -> Theme {
+        match mode {
+            Mode::Light => light(),
+            Mode::Dark => dark(),
+            Mode::System => match appearance {
+                WindowAppearance::Dark | WindowAppearance::VibrantDark => dark(),
+                _ => light(),
+            },
+        }
+    }
+
+    pub fn mode(cx: &App) -> Mode {
+        cx.try_global::<ModeState>().map_or(Mode::Light, |m| m.mode)
+    }
+
+    // ponytail: one appearance subscription per app, kept for the window that last set the mode.
+    pub fn set_mode(mode: Mode, window: &mut Window, cx: &mut App) {
+        Self::set(Arc::new(Self::resolve(mode, window.appearance())), cx);
+        let follow = (mode == Mode::System).then(|| {
+            window.observe_window_appearance(move |window, cx| Self::set(Arc::new(Self::resolve(mode, window.appearance())), cx))
+        });
+        cx.set_global(ModeState { mode, _follow: follow });
     }
 
     pub fn space(&self, layout: Layout) -> &Space {
