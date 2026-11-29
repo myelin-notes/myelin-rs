@@ -426,7 +426,7 @@ impl PageRenderer {
         let (stem, ext) = (export::file_stem(&page.name), if format == Format::Pdf { "pdf" } else { "md" });
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_default();
         let picked = cx.prompt_for_new_path(&home, Some(&format!("{stem}.{ext}")));
-        let (system, sizes, blobs, slots) = (self.system.clone(), self.sizes.clone(), doc.blobs.clone(), doc.page_slots(id));
+        let (system, sizes, blobs, slots, over) = (self.system.clone(), self.sizes.clone(), doc.blobs.clone(), doc.page_slots(id), export::overlays(doc, id));
         cx.spawn(async move |_, cx| {
             let Ok(Ok(Some(path))) = picked.await else { return };
             let bg = cx.background_executor();
@@ -435,7 +435,8 @@ impl PageRenderer {
                 bg.spawn(async move { std::fs::write(&path, md).map_err(|e| e.to_string()) }).await
             } else {
                 // Diagrams and images are rendered first so layout knows their sizes.
-                let jobs = pdf::jobs(&parse(&page.text), |b| blobs.get(b));
+                let mut jobs = pdf::jobs(&parse(&page.text), |b| blobs.get(b));
+                jobs.extend(over.iter().filter_map(|o| if let export::Overlay::Latex { src, .. } = o { Some(pdf::Job::Math { src: src.clone(), display: true }) } else { None }));
                 let s = sizes.clone();
                 let pictures = bg.spawn(async move { pdf::prepare(jobs, &s) }).await;
                 let g = geometry(width, &page);
@@ -446,7 +447,7 @@ impl PageRenderer {
                 }
                 let origins = anchor::origins(&slots, &laid);
                 let ink: Vec<_> = page.ink.iter().filter_map(|i| Some(export::Anchored { ink: i, origin: origins.iter().find(|o| o.0 == i.id)?.1 })).collect();
-                let sheets = export::sheets(&laid, &g, &ink);
+                let sheets = export::sheets(&laid, &g, &ink, &over, &shaper);
                 bg.spawn(async move {
                     let bytes = pdf::render(&sheets, &pictures)?;
                     std::fs::write(&path, bytes).map_err(|e| e.to_string())

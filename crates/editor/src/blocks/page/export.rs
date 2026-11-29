@@ -1,7 +1,13 @@
-use myelin_core::{anchor::Ink, block::Page, stroke};
+use myelin_core::{
+    anchor::Ink,
+    block::{BlockId, BlockKind, Page},
+    doc::Document,
+    stroke,
+};
 
 use super::{
-    layout::{Geometry, Laid, Line, ObjKind},
+    layout::{Geometry, Laid, Line, ObjKind, Run, Shaper},
+    markdown::Style,
     tint_rgb,
 };
 use crate::render::COLORS;
@@ -33,6 +39,54 @@ pub struct Anchored<'a> {
     pub origin: [f32; 2],
 }
 
+/// A canvas element over a frame, in frame coordinates.
+pub enum Overlay {
+    /// `origin` shifts the packed points into frame coordinates; `bounds` is x0, y0, x1, y1 there.
+    Ink { points: Vec<[u32; 2]>, origin: [f32; 2], bounds: [f32; 4] },
+    Text { rect: [f32; 4], text: String, size: f32, color: u32 },
+    Latex { rect: [f32; 4], src: String },
+}
+
+impl Overlay {
+    fn bounds(&self) -> [f32; 4] {
+        match self {
+            Self::Ink { bounds, .. } => *bounds,
+            Self::Text { rect: [x, y, w, h], .. } | Self::Latex { rect: [x, y, w, h], .. } => [*x, *y, x + w, y + h],
+        }
+    }
+}
+
+/// What lies over a frame: strokes, text and LaTeX blocks of visible layers that touch it, in layer order, strokes under blocks.
+// ponytail: other page frames and PDF blocks are skipped (the TS app drew neither); rasterize a PDF block's overlap if wanted.
+pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
+    let Some((_, f)) = doc.find_block(frame) else { return Vec::new() };
+    let [fx, fy, fw, fh] = f.rect;
+    let hit = |b: [f32; 4]| b[0] < fx + fw && b[2] > fx && b[1] < fy + fh && b[3] > fy;
+    let mut out = Vec::new();
+    for l in doc.layers().iter().filter(|l| l.visible) {
+        let mut strokes = doc.strokes(l.id, 0).into_iter();
+        for b in l.stroke_bounds().iter().filter(|b| !b[0].is_nan()) {
+            let Some(points) = strokes.next() else { break };
+            if hit(*b) {
+                out.push(Overlay::Ink { points, origin: [-fx, -fy], bounds: [b[0] - fx, b[1] - fy, b[2] - fx, b[3] - fy] });
+            }
+        }
+        for e in doc.blocks(l.id) {
+            let [x, y, w, h] = e.rect;
+            if !hit([x, y, x + w, y + h]) {
+                continue;
+            }
+            let rect = [x - fx, y - fy, w, h];
+            match &e.kind {
+                BlockKind::Text { text, size, color } if !text.trim().is_empty() => out.push(Overlay::Text { rect, text: text.clone(), size: *size, color: *color }),
+                BlockKind::Latex { src, .. } if !src.trim().is_empty() => out.push(Overlay::Latex { rect, src: src.clone() }),
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
 /// A file-name stem from a frame's name.
 pub fn file_stem(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
@@ -40,7 +94,7 @@ pub fn file_stem(name: &str) -> String {
 }
 
 /// The sheets of an exported frame: one per page in vertical layout, one tall sheet in continuous layout.
-pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored]) -> Vec<Sheet> {
+pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], shaper: &dyn Shaper) -> Vec<Sheet> {
     let n = if g.continuous { 1 } else { laid.pages as usize };
     let step = if g.continuous { 0.0 } else { g.page_h + Page::GAP };
     let height = if g.continuous { laid.height } else { g.page_h };
@@ -60,18 +114,58 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored]) -> Vec<Sheet> {
     for (l, color) in laid.lines.iter().chain(laid.cells.iter().map(|c| &c.line)).map(|l| (l, None)).chain(numbers) {
         text_items(l, color, |x, y| pt(l.band, x, y), &mut out[at(l.band)].items);
     }
-    for a in ink {
-        let poly: Vec<[f32; 2]> = outline(&a.ink.points).into_iter().map(|p| [a.origin[0] + p[0], a.origin[1] + p[1]]).collect();
-        let color = COLORS.get(usize::from(stroke::unpack(a.ink.points[0]).1).wrapping_sub(1)).map_or(INK, |c| c.map(|v| (v * 255.0).round() as u8));
-        let (top, bottom) = (a.origin[1] + a.ink.bounds[1], a.origin[1] + a.ink.bounds[3]);
+    let fill = |out: &mut [Sheet], points: &[[u32; 2]], origin: [f32; 2], [top, bottom]: [f32; 2]| {
+        let poly: Vec<[f32; 2]> = outline(points).into_iter().map(|p| [origin[0] + p[0], origin[1] + p[1]]).collect();
+        let color = palette(u32::from(stroke::unpack(points[0]).1));
         for (i, sheet) in out.iter_mut().enumerate() {
             let y0 = i as f32 * step;
             if bottom >= y0 && top <= y0 + height {
                 sheet.items.push(Item::Fill { pts: poly.iter().map(|p| [p[0] * PT, (p[1] - y0) * PT]).collect(), color });
             }
         }
+    };
+    for a in ink {
+        fill(&mut out, &a.ink.points, a.origin, [a.origin[1] + a.ink.bounds[1], a.origin[1] + a.ink.bounds[3]]);
+    }
+    for o in over {
+        if let Overlay::Ink { points, origin, bounds } = o {
+            fill(&mut out, points, *origin, [bounds[1], bounds[3]]);
+            continue;
+        }
+        let [x0, y0, x1, y1] = o.bounds();
+        for (i, sheet) in out.iter_mut().enumerate() {
+            let top = i as f32 * step;
+            if !(x0 < g.width && x1 > 0.0 && y0 < top + height && y1 > top) {
+                continue;
+            }
+            let pt = |x: f32, y: f32| [x * PT, (y - top) * PT];
+            match o {
+                Overlay::Ink { .. } => {}
+                Overlay::Text { rect, text, size, color } => {
+                    let lh = size * 1.25;
+                    for (n, l) in shaper.shape(text, &[], *size, lh, rect[2]).into_iter().enumerate() {
+                        let y = rect[1] + n as f32 * lh;
+                        if y + lh <= top || y >= top + height {
+                            continue;
+                        }
+                        let runs = l.runs.into_iter().map(|r| Run { font: r.font, size: *size, style: Style::default(), src: 0..0, text: text[r.text].to_owned(), glyphs: r.glyphs }).collect();
+                        let line = Line { band: 0, pos: [rect[0], y], h: lh, src: 0..0, runs, para: 0, rend: 0..0, stops: Vec::new() };
+                        text_items(&line, Some(palette(*color)), pt, &mut sheet.items);
+                    }
+                }
+                Overlay::Latex { rect: [x, y, w, h], src } => {
+                    let [px, py] = pt(*x, *y);
+                    sheet.items.push(Item::Picture { rect: [px, py, w * PT, h * PT], kind: ObjKind::Math { src: src.clone(), display: true } });
+                }
+            }
+        }
     }
     out
+}
+
+/// Colour index 0 is the ink; 1..=8 are the pen palette.
+fn palette(i: u32) -> [u8; 3] {
+    COLORS.get((i as usize).wrapping_sub(1)).map_or(INK, |c| c.map(|v| (v * 255.0).round() as u8))
 }
 
 /// One text item per word, each at its own glyph position, so a substitute font's advances drift by at most a word; a run whose glyphs are not one per character goes whole.
