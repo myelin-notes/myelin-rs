@@ -7,6 +7,7 @@ use myelin_core::{
 use crate::{render::Quad, textures::TextureCache};
 
 pub mod latex;
+pub mod page;
 pub mod pdf;
 pub mod text;
 

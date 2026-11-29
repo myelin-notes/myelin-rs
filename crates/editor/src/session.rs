@@ -1,7 +1,7 @@
 use myelin_core::{
     camera::Camera,
     doc::{Document, ElementHandle, LayerId},
-    block::{Block, BlockId, BlockKind},
+    block::{Block, BlockId, BlockKind, Layout, Page},
     stroke::{self, P3},
     synth,
 };
@@ -22,6 +22,13 @@ pub enum Tool {
     Select,
     Text,
     Latex,
+    Page,
+}
+
+/// A preset page in vertical layout keeps its paper size.
+fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
+    let ElementHandle::Block(id) = e else { return false };
+    matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(Page { preset: Some(_), layout: Layout::Vertical, .. }), .. })))
 }
 
 const HANDLE_PX: f32 = 12.0;
@@ -326,7 +333,7 @@ impl Session {
                 if self.drag.is_some() {
                     return;
                 }
-                let on_handle = self.selected_rect(doc).filter(|(_, r)| {
+                let on_handle = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)).filter(|(_, r)| {
                     let reach = HANDLE_PX / zoom;
                     (world[0] - (r[0] + r[2])).abs() <= reach && (world[1] - (r[1] + r[3])).abs() <= reach
                 });
@@ -360,7 +367,7 @@ impl Session {
                     return;
                 }
                 let [x, y, w, h] = d.base;
-                let text = matches!(&d.target, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Text { .. }, .. }))));
+                let text = matches!(&d.target, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Text { .. } | BlockKind::Page(_), .. }))));
                 d.rect = if !d.resize {
                     [x + dx, y + dy, w, h]
                 } else if text {
@@ -377,6 +384,13 @@ impl Session {
                     && self.fresh(doc, &d.target)
                     && let Some(e) = doc.set_rect(&d.target, d.rect)
                 {
+                    if d.resize
+                        && let ElementHandle::Block(id) = &e
+                        && let Some((_, Block { kind: BlockKind::Page(page), .. })) = doc.find_block(*id)
+                        && page.preset.is_some()
+                    {
+                        doc.set_kind(*id, BlockKind::Page(Page { preset: None, ..page.clone() }));
+                    }
                     self.selected = Some(e);
                     self.selected_epoch = doc.epoch();
                 }
@@ -399,16 +413,24 @@ impl Session {
                     return;
                 }
                 let world = self.camera.screen_to_world(pos);
-                let latex = self.tool == Tool::Latex;
-                let hit = doc.hit(world, 0.0, false, |k| matches!(k, BlockKind::Latex { .. }) == latex && !matches!(k, BlockKind::Pdf { .. }));
+                let tool = self.tool;
+                let hit = doc.hit(world, 0.0, false, |k| match k {
+                    BlockKind::Text { .. } => tool == Tool::Text,
+                    BlockKind::Latex { .. } => tool == Tool::Latex,
+                    BlockKind::Page(_) => tool == Tool::Page,
+                    BlockKind::Pdf { .. } => false,
+                });
                 let id = match hit {
                     Some(ElementHandle::Block(id)) => Some(id),
                     _ => {
                         let layer = self.target_layer(doc);
-                        let (size, kind) = if latex {
-                            ([140.0, 44.0], BlockKind::Latex { src: String::new(), color: 0 })
-                        } else {
-                            ([240.0, 32.0], BlockKind::Text { text: String::new(), size: 24.0, color: 0 })
+                        let (size, kind) = match tool {
+                            Tool::Latex => ([140.0, 44.0], BlockKind::Latex { src: String::new(), color: 0 }),
+                            Tool::Page => {
+                                let page = Page::custom();
+                                ([680.0, page.page_h], BlockKind::Page(page))
+                            }
+                            _ => ([240.0, 32.0], BlockKind::Text { text: String::new(), size: 24.0, color: 0 }),
                         };
                         doc.add_block(layer, [world[0], world[1], size[0], size[1]], kind)
                     }

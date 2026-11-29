@@ -26,7 +26,7 @@ use myelin_core::{
 };
 
 use crate::{
-    blocks::{RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, pdf::PdfRenderer, text::TextRenderer},
+    blocks::{RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, text::TextRenderer},
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
@@ -82,6 +82,7 @@ struct Gpu {
     text: TextRenderer,
     latex: LatexRenderer,
     pdf: PdfRenderer,
+    page: PageRenderer,
     layers: HashMap<LayerId, LayerGpu>,
 }
 
@@ -237,8 +238,8 @@ impl CanvasView {
                 quad_layout: renderer.quad_layout(),
                 text_system: window.text_system().clone(),
             };
-            let (text, latex, pdf) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init));
-            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, layers: HashMap::new() });
+            let (text, latex, pdf, page) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init), PageRenderer::new(&init));
+            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, page, layers: HashMap::new() });
         }
     }
 
@@ -423,7 +424,7 @@ impl CanvasView {
                     BlockKind::Pdf { .. } => gpu.pdf.prepare(&mut ctx),
                     BlockKind::Latex { .. } => gpu.latex.prepare(&mut ctx),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
-                    BlockKind::Page(_) => {}
+                    BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
                 }
                 i += n;
             }
@@ -431,6 +432,7 @@ impl CanvasView {
         }
         gpu.pdf.end_frame();
         gpu.text.end_frame();
+        gpu.page.end_frame();
         gpu.textures.end_frame();
         let draws: Vec<_> = visible
             .iter()
@@ -600,7 +602,7 @@ impl Render for CanvasView {
             .text_color(colors.text)
             .text_xs()
             .child(self.stats_text())
-            .children([(Tool::Pen, "Pen"), (Tool::Select, "Select"), (Tool::Text, "Text"), (Tool::Latex, "LaTeX")].map(|(tool, label)| {
+            .children([(Tool::Pen, "Pen"), (Tool::Select, "Select"), (Tool::Text, "Text"), (Tool::Latex, "LaTeX"), (Tool::Page, "Page")].map(|(tool, label)| {
                 button(("tool", tool as usize), label, &colors)
                     .when(self.session.tool == tool, |d| d.bg(colors.selected).text_color(colors.selected_text))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -637,11 +639,12 @@ impl Render for CanvasView {
         let panel = self.layers_panel(&colors, cx);
         let selection = self.selection_outline(&colors);
         let overlay = match self.gpu.as_mut() {
-            // Both run every frame: each applies its pending resizes and ends its own stale session.
+            // All run every frame: each applies its pending resizes and ends its own stale session.
             Some(g) => {
                 let text = g.text.overlay(&mut self.doc, &mut self.session, window, cx);
                 let latex = g.latex.overlay(&mut self.doc, &mut self.session, window, cx);
-                text.or(latex)
+                let page = g.page.overlay(&mut self.doc, &mut self.session, window, cx);
+                text.or(latex).or(page)
             }
             None => None,
         };

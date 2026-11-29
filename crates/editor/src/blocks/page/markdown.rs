@@ -1,0 +1,245 @@
+use std::ops::Range;
+
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+
+pub const PAGE_BREAK: &str = "<!-- pagebreak -->";
+pub const INDENT: f32 = 24.0;
+const BODY: f32 = 16.0;
+const LINE: f32 = 26.0;
+const PARA_GAP: f32 = 14.4;
+const ITEM_GAP: f32 = 4.0;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
+pub struct Style {
+    pub bold: bool,
+    pub italic: bool,
+    pub mono: bool,
+    pub strike: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Role {
+    Body,
+    Heading(u8),
+    Code,
+    Rule,
+    Break,
+}
+
+/// One block of rendered text: markdown syntax is stripped, and `map` ties rendered offsets back to the source.
+#[derive(Clone, Debug)]
+pub struct Para {
+    pub role: Role,
+    pub text: String,
+    /// Byte lengths covering `text`.
+    pub runs: Vec<(usize, Style)>,
+    pub marker: Option<String>,
+    /// Horizontal offset of the text from the content edge; list markers hang in it.
+    pub indent: f32,
+    pub quote: u8,
+    pub size: f32,
+    pub line_h: f32,
+    pub top: f32,
+    pub bottom: f32,
+    pub src: Range<usize>,
+    map: Vec<(usize, usize)>,
+}
+
+impl Para {
+    fn new(role: Role, src: usize) -> Self {
+        let (size, line_h, top, bottom) = match role {
+            Role::Body => (BODY, LINE, 0.0, PARA_GAP),
+            Role::Heading(l) => {
+                let (em, lh) = [(2.35, 42.0), (1.8, 32.0), (1.4, 25.0), (1.15, 28.0), (1.0, LINE), (1.0, LINE)][usize::from(l.clamp(1, 6)) - 1];
+                (BODY * em, lh, 1.35 * BODY * em, 0.5 * BODY * em)
+            }
+            Role::Code => (14.0, 22.0, 0.0, PARA_GAP),
+            Role::Rule => (BODY, 1.0, 1.15 * BODY, 1.15 * BODY),
+            Role::Break => (BODY, 0.0, 0.0, 0.0),
+        };
+        Self { role, text: String::new(), runs: Vec::new(), marker: None, indent: 0.0, quote: 0, size, line_h, top, bottom, src: src..src, map: Vec::new() }
+    }
+
+    /// Source byte for a rendered offset; offsets inside an escape or entity land at its start.
+    pub fn source_at(&self, rendered: usize) -> usize {
+        if rendered == 0 {
+            return self.src.start;
+        }
+        if rendered >= self.text.len() {
+            return self.src.end;
+        }
+        let i = self.map.partition_point(|(r, _)| *r <= rendered);
+        self.map.get(i.wrapping_sub(1)).map_or(self.src.start, |(r, s)| (s + rendered - r).min(self.src.end))
+    }
+}
+
+#[derive(Default)]
+struct Parse {
+    out: Vec<Para>,
+    cur: Option<Para>,
+    lists: Vec<Option<u64>>,
+    quote: u8,
+    marker: Option<String>,
+    bold: u32,
+    italic: u32,
+    strike: u32,
+    last_end: usize,
+    html: Option<(String, usize)>,
+}
+
+impl Parse {
+    fn depth(&self) -> f32 {
+        (self.lists.len() as u8 + self.quote) as f32 * INDENT
+    }
+
+    fn begin(&mut self, role: Role, src: usize) {
+        self.flush(None);
+        let mut p = Para::new(role, src);
+        (p.indent, p.quote, p.marker) = (self.depth(), self.quote, self.marker.take());
+        if !self.lists.is_empty() && role == Role::Body {
+            p.bottom = ITEM_GAP;
+        }
+        self.cur = Some(p);
+    }
+
+    fn flush(&mut self, end: Option<usize>) {
+        let Some(mut p) = self.cur.take() else { return };
+        if p.role == Role::Code && p.text.ends_with('\n') {
+            p.text.pop();
+            if let Some(r) = p.runs.last_mut() {
+                r.0 -= 1;
+            }
+        }
+        p.src.end = end.unwrap_or(self.last_end).max(p.src.start);
+        if !p.text.is_empty() || p.marker.is_some() || p.role == Role::Code {
+            self.out.push(p);
+        }
+    }
+
+    fn text(&mut self, s: &str, src: &Range<usize>, mono: bool) {
+        if self.cur.is_none() {
+            self.begin(Role::Body, src.start);
+        }
+        let p = self.cur.as_mut().unwrap();
+        let style = Style {
+            bold: self.bold > 0 || matches!(p.role, Role::Heading(_)),
+            italic: self.italic > 0,
+            mono: mono || p.role == Role::Code,
+            strike: self.strike > 0,
+        };
+        p.map.push((p.text.len(), src.start));
+        p.text.push_str(s);
+        match p.runs.last_mut() {
+            Some((n, st)) if *st == style => *n += s.len(),
+            _ => p.runs.push((s.len(), style)),
+        }
+        self.last_end = src.end;
+    }
+
+    fn solid(&mut self, role: Role, src: &Range<usize>) {
+        self.flush(None);
+        let mut p = Para::new(role, src.start);
+        (p.src, p.indent) = (src.clone(), self.depth());
+        self.out.push(p);
+    }
+}
+
+pub fn parse(src: &str) -> Vec<Para> {
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS;
+    let mut s = Parse::default();
+    for (ev, r) in Parser::new_ext(src, opts).into_offset_iter() {
+        match ev {
+            Event::Start(tag) => match tag {
+                Tag::Paragraph => s.begin(Role::Body, r.start),
+                Tag::Heading { level, .. } => s.begin(Role::Heading(level as u8), r.start),
+                Tag::CodeBlock(_) => s.begin(Role::Code, r.start),
+                Tag::BlockQuote(_) => {
+                    s.flush(None);
+                    s.quote += 1;
+                }
+                Tag::List(start) => {
+                    s.flush(None);
+                    s.lists.push(start);
+                }
+                Tag::Item => {
+                    s.flush(None);
+                    s.marker = Some(match s.lists.last_mut() {
+                        Some(Some(n)) => {
+                            *n += 1;
+                            format!("{}.", *n - 1)
+                        }
+                        _ => "\u{2022}".into(),
+                    });
+                }
+                Tag::Emphasis => s.italic += 1,
+                Tag::Strong => s.bold += 1,
+                Tag::Strikethrough => s.strike += 1,
+                Tag::HtmlBlock => s.html = Some((String::new(), r.start)),
+                Tag::TableHead | Tag::TableRow => s.begin(Role::Body, r.start),
+                Tag::TableCell if s.cur.as_ref().is_some_and(|p| !p.text.is_empty()) => s.text(" | ", &(r.start..r.start), false),
+                _ => {}
+            },
+            Event::End(tag) => match tag {
+                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::TableHead | TagEnd::TableRow => s.flush(Some(r.end)),
+                TagEnd::Item => {
+                    if s.cur.is_none() && s.marker.is_some() {
+                        s.begin(Role::Body, r.start);
+                    }
+                    s.flush(None);
+                }
+                TagEnd::BlockQuote(_) => {
+                    s.flush(None);
+                    s.quote -= 1;
+                }
+                TagEnd::List(_) => {
+                    s.flush(None);
+                    s.lists.pop();
+                    if let (true, Some(p)) = (s.lists.is_empty(), s.out.last_mut()) {
+                        p.bottom = PARA_GAP;
+                    }
+                }
+                TagEnd::Emphasis => s.italic -= 1,
+                TagEnd::Strong => s.bold -= 1,
+                TagEnd::Strikethrough => s.strike -= 1,
+                TagEnd::HtmlBlock => {
+                    let Some((html, start)) = s.html.take() else { continue };
+                    if html.trim() == PAGE_BREAK {
+                        s.solid(Role::Break, &(start..r.end));
+                    } else {
+                        s.begin(Role::Body, start);
+                        s.text(html.trim_end(), &(start..r.end), false);
+                        s.flush(Some(r.end));
+                    }
+                }
+                // ponytail: tables render as plain rows of ` | `-joined cells; they become embedded shared maps later.
+                TagEnd::Table => {
+                    if let Some(p) = s.out.last_mut() {
+                        p.bottom = PARA_GAP;
+                    }
+                }
+                _ => {}
+            },
+            Event::Text(t) | Event::InlineHtml(t) => s.text(&t, &r, false),
+            Event::Html(t) => match &mut s.html {
+                Some((h, _)) => h.push_str(&t),
+                None => s.text(&t, &r, false),
+            },
+            Event::Code(t) => {
+                let ticks = src[r.clone()].bytes().take_while(|b| *b == b'`').count();
+                s.text(&t, &(r.start + ticks..r.end), true);
+            }
+            Event::SoftBreak => s.text(" ", &r, false),
+            Event::HardBreak => s.text("\n", &r, false),
+            Event::Rule => s.solid(Role::Rule, &r),
+            Event::TaskListMarker(done) => s.marker = Some(if done { "\u{2611}" } else { "\u{2610}" }.into()),
+            _ => {}
+        }
+    }
+    s.flush(None);
+    for p in &mut s.out {
+        while p.src.end > p.src.start && matches!(src.as_bytes()[p.src.end - 1], b'\n' | b'\r') {
+            p.src.end -= 1;
+        }
+    }
+    s.out
+}

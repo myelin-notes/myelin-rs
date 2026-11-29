@@ -334,3 +334,47 @@ fn tapping_away_from_an_empty_new_block_removes_it() {
     assert_eq!(d.blocks(l).len(), 1);
     assert_eq!(s.editing().map(ElementHandle::Block), s.selected);
 }
+
+fn page_kind(d: &Document, id: myelin_core::block::BlockId) -> myelin_core::block::Page {
+    match &d.find_block(id).unwrap().1.kind {
+        BlockKind::Page(p) => p.clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn empty_page_frames_survive_ending_the_edit() {
+    let (mut d, mut s) = setup(Tool::Page);
+    tap(&mut s, &mut d, [100.0, 100.0]);
+    s.set_editing(&mut d, None);
+    let l = d.layers()[0].id;
+    assert_eq!(d.blocks(l).len(), 1);
+    assert_eq!(d.blocks(l)[0].rect, [100.0, 100.0, 680.0, 880.0]);
+}
+
+#[test]
+fn page_frames_resize_only_when_not_a_vertical_preset() {
+    use myelin_core::block::{Layout, Page, Preset};
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    let drag = |s: &mut Session, d: &mut Document| {
+        p(s, d, 1, Phase::Started, [100.0, 100.0]);
+        p(s, d, 1, Phase::Moved, [150.0, 130.0]);
+        p(s, d, 1, Phase::Ended, [150.0, 130.0]);
+    };
+    let a4 = |layout| Page { layout, ..Page::preset(Preset::A4) };
+    let fixed = d.add_block(l, [0.0, 0.0, 100.0, 100.0], BlockKind::Page(a4(Layout::Vertical))).unwrap();
+    // Select the frame, then grab its bottom-right corner.
+    tap(&mut s, &mut d, [50.0, 50.0]);
+    drag(&mut s, &mut d);
+    // The corner drag moves the frame instead of resizing it.
+    assert_eq!(d.find_block(fixed).unwrap().1.rect, [50.0, 30.0, 100.0, 100.0]);
+
+    let strip = d.add_block(l, [200.0, 0.0, 100.0, 100.0], BlockKind::Page(a4(Layout::Continuous))).unwrap();
+    tap(&mut s, &mut d, [250.0, 50.0]);
+    p(&mut s, &mut d, 1, Phase::Started, [300.0, 100.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [350.0, 160.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [350.0, 160.0]);
+    assert_eq!(d.find_block(strip).unwrap().1.rect, [200.0, 0.0, 150.0, 100.0]);
+    assert_eq!(page_kind(&d, strip).preset, None);
+}
