@@ -365,6 +365,8 @@ const FRAME_RING: usize = 240;
 static FRAME_COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 static FRAME_NANOS: [std::sync::atomic::AtomicU32; FRAME_RING] = [const { std::sync::atomic::AtomicU32::new(0) }; FRAME_RING];
 
+static PENDING_DRAW_NANOS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
 fn record_frame_time(elapsed: Duration) {
     let n = FRAME_COUNT.load(SeqCst);
     FRAME_NANOS[n as usize % FRAME_RING].store(elapsed.as_nanos().min(u32::MAX as u128) as u32, SeqCst);
@@ -1880,10 +1882,8 @@ impl Window {
                                     // atlas tile references after a GPU device recovery.
                                     window.refresh();
                                 }
-                                let started = Instant::now();
                                 let arena_clear_needed = window.draw(cx);
                                 window.present();
-                                record_frame_time(started.elapsed());
                                 arena_clear_needed.clear(cx);
                             })
                             .log_err();
@@ -3236,6 +3236,7 @@ impl Window {
     /// the contents of the new [`Scene`], use [`Self::present`].
     #[profiling::function]
     pub fn draw(&mut self, cx: &mut App) -> ArenaClearNeeded {
+        let draw_started = Instant::now();
         // Drain every draw in profiler builds so a previous frame's
         // first-invalidation timestamp can't be attributed to this one.
         #[cfg(feature = "profiler")]
@@ -3375,6 +3376,7 @@ impl Window {
             self.refresh();
         }
         self.needs_present.set(true);
+        PENDING_DRAW_NANOS.fetch_add(draw_started.elapsed().as_nanos() as u64, SeqCst);
 
         #[cfg(feature = "profiler")]
         {
@@ -3413,6 +3415,7 @@ impl Window {
 
     #[profiling::function]
     fn present(&mut self) {
+        let present_started = Instant::now();
         #[cfg(feature = "profiler")]
         let _foreground_turn = profiler::journal::foreground_turn();
         #[cfg(feature = "profiler")]
@@ -3425,6 +3428,10 @@ impl Window {
             self.active.get(),
             !self.next_frame_callbacks.borrow().is_empty(),
         );
+        if self.needs_present.get() {
+            let drawn = Duration::from_nanos(PENDING_DRAW_NANOS.swap(0, SeqCst));
+            record_frame_time(drawn + present_started.elapsed());
+        }
         self.needs_present.set(false);
         profiling::finish_frame!();
     }

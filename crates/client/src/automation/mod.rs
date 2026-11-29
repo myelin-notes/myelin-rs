@@ -21,6 +21,8 @@ fn tools() -> Value {
         { "name": "ui_type", "description": "Type text into the focused element.", "inputSchema": obj(json!({ "text": s }), &["text"]) },
         { "name": "ui_key", "description": "Press a keystroke such as cmd-k or escape.", "inputSchema": obj(json!({ "keystroke": s }), &["keystroke"]) },
         { "name": "ui_resize", "description": "Resize the window content area in logical pixels.", "inputSchema": obj(json!({ "width": n, "height": n }), &["width", "height"]) },
+        { "name": "ui_hover", "description": "Move the pointer to window coordinates (logical px).", "inputSchema": obj(json!({ "x": n, "y": n }), &["x", "y"]) },
+        { "name": "ui_scroll", "description": "Scroll wheel at window coordinates; positive dy scrolls down (pixels).", "inputSchema": obj(json!({ "x": n, "y": n, "dx": n, "dy": n }), &["x", "y"]) },
         { "name": "ui_theme", "description": "Set the theme.", "inputSchema": obj(json!({ "name": { "enum": ["light", "dark", "system"] } }), &["name"]) },
         { "name": "ui_screenshot", "description": "PNG of the window.", "inputSchema": obj(json!({}), &[]) },
         { "name": "frame_stats", "description": "Frame time p50/p95/max in ms over the last 240 frames, and frames rendered since the previous call.",
@@ -83,6 +85,23 @@ fn run(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: 
             let keystroke = Keystroke::parse(str_arg("keystroke")?).map_err(|e| e.to_string())?;
             let handled = window.dispatch_keystroke(keystroke, cx);
             text(json!({ "ok": true, "handled": handled }))
+        }
+        "ui_hover" | "ui_scroll" => {
+            let coord = |k: &str| args.get(k).and_then(Value::as_f64).ok_or_else(|| format!("missing number `{k}`"));
+            let position = gpui::point(px(coord("x")? as f32), px(coord("y")? as f32));
+            let event = if tool == "ui_hover" {
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position, pressed_button: None, modifiers: Modifiers::default() })
+            } else {
+                let d = |k: &str| args.get(k).and_then(Value::as_f64).unwrap_or(0.0) as f32;
+                gpui::PlatformInput::ScrollWheel(gpui::ScrollWheelEvent {
+                    position,
+                    delta: gpui::ScrollDelta::Pixels(gpui::point(px(d("dx")), px(-d("dy")))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: gpui::TouchPhase::Moved,
+                })
+            };
+            window.dispatch_event(event, cx);
+            text(json!({ "ok": true }))
         }
         "ui_resize" => {
             let (w, h) = (num_arg("width")?, num_arg("height")?);
