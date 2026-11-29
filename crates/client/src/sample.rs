@@ -86,7 +86,7 @@ pub fn library() -> &'static Library {
         let notes = (0..600)
             .map(|i| Note {
                 id: format!("note.{i}"),
-                name: format!("L{:02} {}", i % 40 + 1, TOPICS[i % TOPICS.len()]),
+                name: format!("L{:02} {}", i / TOPICS.len() + 1, TOPICS[i % TOPICS.len()]),
                 folder: i % FOLDERS.len(),
                 kind: [NoteKind::Canvas, NoteKind::Canvas, NoteKind::Canvas, NoteKind::Pdf, NoteKind::Image, NoteKind::Csv][i % 6],
                 tags: [&[0, 1][..], &[2], &[], &[3, 4], &[5]][i % 5],
