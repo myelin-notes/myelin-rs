@@ -27,6 +27,8 @@ pub mod highlight;
 pub mod layout;
 pub mod markdown;
 pub mod paginate;
+#[cfg(not(target_family = "wasm"))]
+pub mod pdf;
 pub mod search;
 pub mod slash;
 pub mod ui;

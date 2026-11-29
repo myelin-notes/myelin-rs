@@ -59,7 +59,7 @@ pub struct Deco {
     pub tint: u8,
 }
 
-#[derive(Clone, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
 pub enum ObjKind {
     Math { src: String, display: bool },
     Mermaid(String),
