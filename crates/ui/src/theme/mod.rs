@@ -36,7 +36,11 @@ impl Global for ModeState {}
 
 impl Theme {
     pub fn get(cx: &App) -> Arc<Theme> {
-        cx.try_global::<Current>().map_or_else(|| Arc::new(light()), |c| c.0.clone())
+        cx.global::<Current>().0.clone()
+    }
+
+    pub(crate) fn install(cx: &mut App) {
+        cx.set_global(Current(Arc::new(light())));
     }
 
     pub fn set(theme: Arc<Theme>, cx: &mut App) {

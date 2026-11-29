@@ -21,6 +21,7 @@ fn popup(id: &'static str, kind: Kind) -> Overlay {
 
 #[gpui::test]
 fn close_unwinds_children_and_returns_focus(cx: &mut TestAppContext) {
+    cx.update(ui::init);
     let window = cx.add_window(|window, cx| {
         let host = OverlayHost::install(window, cx);
         Root { host, trigger: cx.focus_handle() }
@@ -42,6 +43,7 @@ fn close_unwinds_children_and_returns_focus(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn escape_closes_only_the_top_overlay(cx: &mut TestAppContext) {
+    cx.update(ui::init);
     let window = cx.add_window(|window, cx| {
         let host = OverlayHost::install(window, cx);
         Root { host, trigger: cx.focus_handle() }

@@ -29,5 +29,6 @@ pub fn init(cx: &mut App) {
         .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect())
         .expect("load bundled UI fonts");
     cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
+    crate::theme::Theme::install(cx);
     crate::overlay::init(cx);
 }
