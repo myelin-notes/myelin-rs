@@ -1395,6 +1395,7 @@ dependencies = [
  "rayon",
  "resvg",
  "ui",
+ "unicode-segmentation",
  "usvg",
  "web-time",
 ]

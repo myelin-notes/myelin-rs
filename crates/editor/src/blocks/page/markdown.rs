@@ -15,9 +15,12 @@ pub struct Style {
     pub italic: bool,
     pub mono: bool,
     pub strike: bool,
+    pub link: bool,
+    /// Markdown syntax shown while its paragraph is being edited.
+    pub dim: bool,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Role {
     Body,
     Heading(u8),
@@ -60,6 +63,66 @@ impl Para {
         Self { role, text: String::new(), runs: Vec::new(), marker: None, indent: 0.0, quote: 0, size, line_h, top, bottom, src: src..src, map: Vec::new() }
     }
 
+    pub fn blank(at: usize) -> Self {
+        Self::new(Role::Body, at)
+    }
+
+    /// Rendered offset for a source byte; inside syntax that is not rendered it lands at the end of the text before it.
+    pub fn rendered_at(&self, src: usize) -> usize {
+        let i = self.map.partition_point(|(_, s)| *s <= src);
+        let Some(&(r, s)) = i.checked_sub(1).and_then(|i| self.map.get(i)) else { return 0 };
+        let end = self.map.get(i).map_or(self.text.len(), |m| m.0);
+        (r + src - s).min(end)
+    }
+
+    /// The paragraph with its markdown syntax visible: the source lines it covers become its text, and the markers are dimmed.
+    pub fn reveal(&self, src: &str) -> Para {
+        let a = line_start(src, self.src.start);
+        let b = self.src.end.max(a);
+        let mut p = if matches!(self.role, Role::Rule | Role::Break) { Para::new(Role::Body, a) } else { self.clone() };
+        let marker = Style { mono: self.role == Role::Code, dim: true, ..Style::default() };
+        let mut pieces: Vec<(usize, usize, Style)> = Vec::new();
+        let (mut run, mut run_from) = (0, 0);
+        for (i, &(r, s)) in self.map.iter().enumerate() {
+            let end = self.map.get(i + 1).map_or(self.text.len(), |m| m.0);
+            let mut r = r;
+            while r < end {
+                while run < self.runs.len() && run_from + self.runs[run].0 <= r {
+                    run_from += self.runs[run].0;
+                    run += 1;
+                }
+                let Some(&(len, style)) = self.runs.get(run) else { break };
+                let n = (run_from + len).min(end) - r;
+                pieces.push((s + r - self.map[i].0, n, style));
+                r += n;
+            }
+        }
+        let (mut runs, mut cursor): (Vec<(usize, Style)>, usize) = (Vec::new(), a);
+        let mut push = |n: usize, st: Style| match runs.last_mut() {
+            Some((len, last)) if *last == st => *len += n,
+            _ if n > 0 => runs.push((n, st)),
+            _ => {}
+        };
+        for (start, n, st) in pieces {
+            let (start, end) = (start.max(cursor), (start + n).min(b));
+            if end > start {
+                push(start - cursor, marker);
+                push(end - start, st);
+                cursor = end;
+            }
+        }
+        push(b - cursor, marker);
+        p.text = src[a..b].to_owned();
+        p.runs = runs;
+        p.map = vec![(0, a)];
+        p.src = a..b;
+        p.marker = None;
+        if self.marker.is_some() {
+            p.indent = (p.indent - INDENT).max(0.0);
+        }
+        p
+    }
+
     /// Source byte for a rendered offset; offsets inside an escape or entity land at its start.
     pub fn source_at(&self, rendered: usize) -> usize {
         if rendered == 0 {
@@ -83,6 +146,7 @@ struct Parse {
     bold: u32,
     italic: u32,
     strike: u32,
+    link: u32,
     last_end: usize,
     html: Option<(String, usize)>,
 }
@@ -126,6 +190,8 @@ impl Parse {
             italic: self.italic > 0,
             mono: mono || p.role == Role::Code,
             strike: self.strike > 0,
+            link: self.link > 0,
+            dim: false,
         };
         p.map.push((p.text.len(), src.start));
         p.text.push_str(s);
@@ -142,6 +208,28 @@ impl Parse {
         (p.src, p.indent) = (src.clone(), self.depth());
         self.out.push(p);
     }
+}
+
+pub fn line_start(src: &str, at: usize) -> usize {
+    src[..at].rfind('\n').map_or(0, |i| i + 1)
+}
+
+/// Like `parse`, but paragraphs touching the selection show their syntax, and a caret between paragraphs gets a blank one to sit on.
+pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
+    let mut paras = parse(src);
+    let (lo, hi) = (anchor.min(head), anchor.max(head));
+    let mut at_head = false;
+    for p in &mut paras {
+        if line_start(src, p.src.start) <= hi && lo <= p.src.end {
+            *p = p.reveal(src);
+            at_head |= p.src.start <= head && head <= p.src.end;
+        }
+    }
+    if !at_head {
+        let i = paras.partition_point(|p| p.src.start <= head);
+        paras.insert(i, Para::blank(head));
+    }
+    paras
 }
 
 pub fn parse(src: &str) -> Vec<Para> {
@@ -174,6 +262,7 @@ pub fn parse(src: &str) -> Vec<Para> {
                 Tag::Emphasis => s.italic += 1,
                 Tag::Strong => s.bold += 1,
                 Tag::Strikethrough => s.strike += 1,
+                Tag::Link { .. } => s.link += 1,
                 Tag::HtmlBlock => s.html = Some((String::new(), r.start)),
                 Tag::TableHead | Tag::TableRow => s.begin(Role::Body, r.start),
                 Tag::TableCell if s.cur.as_ref().is_some_and(|p| !p.text.is_empty()) => s.text(" | ", &(r.start..r.start), false),
@@ -201,6 +290,7 @@ pub fn parse(src: &str) -> Vec<Para> {
                 TagEnd::Emphasis => s.italic -= 1,
                 TagEnd::Strong => s.bold -= 1,
                 TagEnd::Strikethrough => s.strike -= 1,
+                TagEnd::Link => s.link -= 1,
                 TagEnd::HtmlBlock => {
                     let Some((html, start)) = s.html.take() else { continue };
                     if html.trim() == PAGE_BREAK {

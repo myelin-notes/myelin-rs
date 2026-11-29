@@ -1,7 +1,7 @@
 use editor::blocks::page::{
     edit::{diff, map_caret},
-    layout::{Geometry, Glyph, Laid, ShapedLine, ShapedRun, Shaper, layout},
-    markdown::{PAGE_BREAK, Role, Style, parse},
+    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
+    markdown::{PAGE_BREAK, Role, Style, parse, parse_live},
     paginate::{At, Item, paginate},
 };
 use myelin_core::block::Page;
@@ -134,7 +134,8 @@ impl Shaper for Fake {
                 end = start + i + c.len_utf8();
             }
             let glyphs = text[start..end].chars().enumerate().map(|(i, _)| Glyph { id: 1, pos: [i as f32 * cw, line_h * 0.8] }).collect();
-            lines.push(ShapedLine { text: start..end, width: (end - start) as f32 * cw, runs: vec![ShapedRun { font: 0, text: start..end, glyphs }] });
+            let stops = text[start..end].char_indices().map(|(i, _)| (start + i, i as f32 * cw)).chain([(end, (end - start) as f32 * cw)]).collect();
+            lines.push(ShapedLine { text: start..end, width: (end - start) as f32 * cw, runs: vec![ShapedRun { font: 0, style: Style::default(), text: start..end, glyphs }], stops });
             start = end + text[end..].starts_with('\n') as usize;
         }
         lines
@@ -142,7 +143,7 @@ impl Shaper for Fake {
 }
 
 fn laid(src: &str, continuous: bool) -> Laid {
-    layout(&parse(src), &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous }, &Fake)
+    layout(parse(src), &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous }, &Fake, &mut ShapeCache::default())
 }
 
 #[test]
@@ -174,4 +175,101 @@ fn layout_page_break_and_continuous_height() {
     assert!(c.lines.iter().all(|l| l.pos[1] < 200.0));
     let long = laid(&"word\n\n".repeat(30), true);
     assert!(long.height > 200.0 && long.lines.len() == 30);
+}
+
+fn live(src: &str, anchor: usize, head: usize, cache: &mut ShapeCache) -> Laid {
+    layout(parse_live(src, anchor, head), &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false }, &Fake, cache)
+}
+
+#[test]
+fn only_paragraphs_touching_the_selection_show_their_syntax() {
+    let src = "# Title\n\nSome **bold** text\n\n- item\n";
+    let hidden = parse(src);
+    assert_eq!(hidden[1].text, "Some bold text");
+    let caret = src.find("bold").unwrap() + 2;
+    let l = live(src, caret, caret, &mut ShapeCache::default());
+    let texts: Vec<_> = l.paras.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(texts, ["Title", "Some **bold** text", "item"]);
+    let marker_runs: Vec<_> = l.paras[1].runs.iter().map(|(n, s)| (*n, s.dim, s.bold)).collect();
+    assert_eq!(marker_runs, [(5, false, false), (2, true, false), (4, false, true), (2, true, false), (5, false, false)]);
+    let all = live(src, 0, src.len() - 1, &mut ShapeCache::default());
+    let texts: Vec<_> = all.paras.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(texts, ["# Title", "Some **bold** text", "- item"]);
+}
+
+#[test]
+fn caret_and_hit_round_trip_on_every_offset_across_pages() {
+    let src = format!("# Head\n\n{}\n\n- a **b** c\n- second\n\n{PAGE_BREAK}\n\n> quoted `code`\n", "word ".repeat(120));
+    let l = live(&src, 0, src.len(), &mut ShapeCache::default());
+    assert!(l.pages > 1);
+    for p in &l.paras {
+        for o in p.src.clone().filter(|o| src.is_char_boundary(*o)) {
+            let c = l.caret(o, false).unwrap();
+            let hit = l.hit([c.x + 0.5, c.y + c.h / 2.0]);
+            assert_eq!(hit.off, o, "offset {o} in {:?}", p.text);
+        }
+    }
+}
+
+#[test]
+fn clicking_hidden_text_lands_inside_the_styled_source() {
+    let src = "plain **bold** end";
+    let l = live(src, src.len(), src.len(), &mut ShapeCache::default());
+    assert_eq!(l.paras[0].text, src, "caret at the end reveals the paragraph");
+    let hidden = laid(src, false);
+    assert_eq!(hidden.paras[0].text, "plain bold end");
+    // 8 per char: x = margin 20 + 8 * 8 puts the point inside "bold".
+    let off = hidden.hit([20.0 + 8.0 * 8.0 + 1.0, 30.0]).off;
+    assert_eq!(&src[off..], "ld** end");
+    // A wrapped line's end and the next line's start are the same offset; the hit says which side was clicked.
+    let long = format!("{}\n", "a".repeat(30));
+    let w = laid(&long, false);
+    let end = w.hit([1000.0, w.lines[0].pos[1] + 1.0]);
+    assert_eq!((end.off, end.end), (20, true));
+    assert_eq!(w.caret(20, true).unwrap().line, 0);
+    assert_eq!(w.caret(20, false).unwrap().line, 1);
+}
+
+#[test]
+fn a_caret_between_paragraphs_gets_a_blank_line_to_sit_on() {
+    let src = "one\n\n\n\ntwo\n";
+    let l = live(src, 5, 5, &mut ShapeCache::default());
+    assert_eq!(l.paras.len(), 3);
+    let c = l.caret(5, false).unwrap();
+    assert!(c.y > l.lines[0].pos[1] && c.y < l.lines[2].pos[1]);
+    let empty = live("", 0, 0, &mut ShapeCache::default());
+    assert_eq!(empty.lines.len(), 1);
+}
+
+#[test]
+fn rects_cover_a_selection_across_lines_and_pages() {
+    let src = format!("{}\n\n{}\n", "a".repeat(20 * 6), "b".repeat(10));
+    let l = live(&src, 0, src.len() - 1, &mut ShapeCache::default());
+    let r = l.rects(5..src.len() - 3);
+    assert_eq!(r.len(), l.lines.len());
+    assert_eq!(r[0].1[0], 20.0 + 5.0 * 8.0);
+    assert_eq!(r.iter().map(|r| r.0).collect::<Vec<_>>(), l.lines.iter().map(|l| l.band).collect::<Vec<_>>());
+    assert!(l.rects(5..5).is_empty());
+}
+
+#[test]
+fn a_keystroke_reshapes_only_the_edited_paragraph() {
+    use std::cell::Cell;
+    struct Count(Cell<usize>);
+    impl Shaper for Count {
+        fn shape(&self, t: &str, r: &[(usize, Style)], s: f32, h: f32, w: f32) -> Vec<ShapedLine> {
+            self.0.set(self.0.get() + 1);
+            Fake.shape(t, r, s, h, w)
+        }
+    }
+    let g = Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false };
+    let (shaper, mut cache) = (Count(Cell::new(0)), ShapeCache::default());
+    let a = "one\n\ntwo\n\nthree\n";
+    layout(parse_live(a, 0, 0), &g, &shaper, &mut cache);
+    assert_eq!(shaper.0.get(), 3);
+    let b = "one\n\ntwox\n\nthree\n";
+    layout(parse_live(b, 8, 8), &g, &shaper, &mut cache);
+    assert_eq!(shaper.0.get(), 4);
+    layout(parse_live(b, 8, 8), &g, &shaper, &mut cache);
+    assert_eq!(shaper.0.get(), 4);
 }

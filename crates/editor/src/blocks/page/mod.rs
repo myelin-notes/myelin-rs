@@ -5,8 +5,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ColorExt, Context, Font, IntoElement, ParentElement, SharedString, Styled, Subscription, TextRun, Window, WindowTextSystem, black, div, font, px, relative,
+    AnyElement, ColorExt, Context, Font, IntoElement, ParentElement, SharedString, Styled, Subscription, CaretAffinity, CaretPosition, TextRun, Window, WindowTextSystem, black, div, font, px, relative,
 };
+use unicode_segmentation::UnicodeSegmentation;
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_area};
 use myelin_core::{
     block::{Block, BlockId, BlockKind, Layout, Page},
@@ -16,12 +17,13 @@ use myelin_core::{
 use super::{PrepareCtx, RendererInit, text::{Glyphs, atlas::bucket, to_hsla}};
 use crate::{render::Quad, session::Session, view::CanvasView};
 
+pub mod caret;
 pub mod edit;
 pub mod layout;
 pub mod markdown;
 pub mod paginate;
 
-use layout::{Geometry, Glyph, Laid, ShapedLine, ShapedRun, Shaper, layout};
+use layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout};
 use markdown::Style;
 
 const FAMILY: &str = ".SystemUIFont";
@@ -45,9 +47,10 @@ impl Shaper for Gpui<'_> {
             .map(|(len, s)| TextRun { len: *len, font: font_for(*s), color: black(), background_color: None, underline: None, strikethrough: None, letter_spacing: None })
             .collect();
         let Ok(shaped) = self.0.shape_text(SharedString::from(text.to_owned()), px(size), &text_runs, Some(px(width.max(1.0))), None) else { return Vec::new() };
+        let runs_in = runs;
         let top = (line_h - shaped.ascent().as_f32() - shaped.descent().as_f32()) / 2.0 + shaped.ascent().as_f32();
         let mut starts = vec![0];
-        for (len, _) in runs {
+        for (len, _) in runs_in {
             starts.push(starts.last().unwrap() + len);
         }
         shaped
@@ -62,13 +65,26 @@ impl Shaper for Gpui<'_> {
                         let glyphs = f.glyphs.iter().filter(|g| !g.is_emoji);
                         ShapedRun {
                             font: f.font_id.0,
+                            style: runs_in[f.source_run].1,
                             text: a.max(line.text_range.start)..b.min(line.text_range.end),
                             glyphs: glyphs.map(|g| Glyph { id: g.id.0, pos: [line.offset.as_f32() + g.position.x.as_f32(), top + g.position.y.as_f32()] }).collect(),
                         }
                     })
                     .collect();
+                let range = line.text_range.clone();
+                let mut stops: Vec<_> = text[range.clone()]
+                    .grapheme_indices(true)
+                    .map(|(i, _)| range.start + i)
+                    .filter_map(|i| Some((i, shaped.visual_position_for_byte_index(i, px(line_h))?.x.as_f32())))
+                    .collect();
+                // The line's end is the upstream side of a wrap boundary, which the downstream lookup above would put on the next line.
+                let end = CaretPosition { index: range.end, affinity: CaretAffinity::Upstream };
+                stops.extend(shaped.visual_position_for_caret(end, px(line_h)).map(|p| (range.end, p.x.as_f32())));
+                if stops.is_empty() {
+                    stops.push((range.start, line.offset.as_f32()));
+                }
                 // shortcut: left-to-right alignment only; honour right-aligned and RTL lines when text alignment is exposed.
-                ShapedLine { text: line.text_range.clone(), width: line.advance_width.as_f32(), runs }
+                ShapedLine { text: range, width: line.advance_width.as_f32(), runs, stops }
             })
             .collect()
     }
@@ -77,6 +93,7 @@ impl Shaper for Gpui<'_> {
 struct Cached {
     sig: u64,
     laid: Laid,
+    shapes: ShapeCache,
     used: u64,
 }
 
@@ -156,9 +173,9 @@ impl PageRenderer {
             let mut hasher = DefaultHasher::new();
             (&page.text, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous).hash(&mut hasher);
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, laid: Laid { lines: Vec::new(), decos: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }, used: 0 });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Laid { paras: Vec::new(), lines: Vec::new(), decos: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0 }, used: 0 });
             if cached.sig != lsig {
-                cached.laid = layout(&markdown::parse(&page.text), &g, &Gpui(&self.system));
+                cached.laid = layout(markdown::parse(&page.text), &g, &Gpui(&self.system), &mut cached.shapes);
                 cached.sig = lsig;
             }
             cached.used = self.tick;
