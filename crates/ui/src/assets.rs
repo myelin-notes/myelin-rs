@@ -1,4 +1,5 @@
 use crate::icon::ICONS;
+use gpui_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};
 use gpui::{App, AssetSource, SharedString};
 use std::borrow::Cow;
 
@@ -27,5 +28,6 @@ pub fn init(cx: &mut App) {
     cx.text_system()
         .add_fonts(FONTS.iter().map(|f| Cow::Borrowed(*f)).collect())
         .expect("load bundled UI fonts");
+    cx.bind_keys(default_bindings().as_keybindings(Some(DEFAULT_INPUT_CONTEXT)));
     crate::overlay::init(cx);
 }

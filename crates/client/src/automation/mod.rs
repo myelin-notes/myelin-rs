@@ -52,9 +52,12 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
 }
 
 fn call(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: &mut u64) -> Result<Vec<Value>, String> {
+    if matches!(tool, "ui_tree" | "ui_screenshot") {
+        // An idle window presents nothing, so its last frame can be stale (or missing a resize).
+        window.draw(cx).clear(cx);
+    }
     let out = run(window, cx, tool, args, last_total);
-    if matches!(tool, "ui_click" | "ui_focus" | "ui_type" | "ui_key") {
-        // Applies the input's effects now so ui_tree/ui_screenshot see them even when the display link is idle (occluded or locked screen).
+    if matches!(tool, "ui_click" | "ui_focus" | "ui_type" | "ui_key" | "ui_hover" | "ui_scroll" | "ui_resize" | "ui_theme") {
         window.draw(cx).clear(cx);
     }
     out
