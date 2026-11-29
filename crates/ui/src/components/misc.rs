@@ -1,7 +1,10 @@
 use super::{ChangeHandler, commit, eid, marker_el, value};
 use crate::{Icon, Layout, icon, theme::Theme};
-use gpui::{AnyElement, App, ClickEvent, Div, Role, SharedString, Stateful, Window, div, prelude::*};
-use std::rc::Rc;
+use gpui::{
+    AnyElement, App, Bounds, ClickEvent, ColorExt as _, Div, Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Window, canvas, deferred, div, fill, point,
+    prelude::*, px, size,
+};
+use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, time::{Duration, Instant}};
 
 #[derive(IntoElement)]
 pub struct Kbd(SharedString);
@@ -315,7 +318,53 @@ impl RenderOnce for Tabs {
     }
 }
 
-/// A vertically scrolling region; `id` is required for scroll state.
+struct Bar {
+    handle: ScrollHandle,
+    seen: Cell<Point<Pixels>>,
+    moved: Cell<Option<Instant>>,
+}
+
+const BAR_HOLD: Duration = Duration::from_millis(600);
+const BAR_FADE: Duration = Duration::from_millis(300);
+
+thread_local! {
+    // ponytail: one entry per scroll_area id, never freed; fine while ids are static, key by window state if they become dynamic.
+    static BARS: RefCell<HashMap<SharedString, Rc<Bar>>> = RefCell::default();
+}
+
+/// A vertically scrolling region with a Pointer-only overlay thumb that fades out when idle; `id` is required for scroll state.
 pub fn scroll_area(id: impl Into<SharedString>) -> Stateful<Div> {
-    div().id(eid(&id.into())).overflow_y_scroll()
+    let id: SharedString = id.into();
+    let bar = BARS.with(|b| {
+        b.borrow_mut().entry(id.clone()).or_insert_with(|| Rc::new(Bar { handle: ScrollHandle::new(), seen: Cell::default(), moved: Cell::new(None) })).clone()
+    });
+    let handle = bar.handle.clone();
+    let thumb = canvas(
+        |_, _, _| (),
+        move |_, _, window, cx| {
+            if Layout::get(cx).touch() {
+                return;
+            }
+            let (view, off, max) = (bar.handle.bounds(), bar.handle.offset(), bar.handle.max_offset());
+            if off != bar.seen.replace(off) {
+                bar.moved.set(Some(Instant::now()));
+            }
+            let Some(since) = bar.moved.get().map(|t| t.elapsed()) else { return };
+            if since >= BAR_HOLD + BAR_FADE {
+                return;
+            }
+            window.request_animation_frame();
+            if max.y <= px(0.) || view.size.height <= px(0.) {
+                return;
+            }
+            let fade = since.saturating_sub(BAR_HOLD).as_secs_f32() / BAR_FADE.as_secs_f32();
+            let r = &Theme::get(cx).recipes.scroll;
+            let len = (view.size.height * (view.size.height / (view.size.height + max.y))).max(r.width * 4.);
+            let top = view.top() + (view.size.height - len) * (-off.y / max.y).clamp(0., 1.);
+            let bounds = Bounds::new(point(view.right() - r.width - px(2.), top), size(r.width, len));
+            window.paint_quad(fill(bounds, r.thumb.opacity(1. - fade)).corner_radii(r.width / 2.));
+        },
+    )
+    .absolute();
+    div().id(eid(&id)).overflow_y_scroll().track_scroll(&handle).child(deferred(thumb))
 }
