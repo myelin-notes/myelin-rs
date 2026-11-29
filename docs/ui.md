@@ -66,13 +66,16 @@ One overlay stack per window, in `ui`, renders popups over everything (`deferred
 
 ## Performance
 
-Under 8 ms per frame on this MacBook (M-series, release build), including the canvas.
+The floor is 60 fps at all times on an iPad (7th gen) (A10 Fusion, 3 GB RAM, 2160x1620): no frame over 16.7 ms on device, canvas included, while drawing, scrolling, opening menus and animating. The A10 is several times slower than this Mac, so the Mac proxy budget is p95 under 4 ms and max under 8 ms (release build). Aim below both.
+
+- Memory is part of the budget on that device: bounded glyph atlases, textures and caches, no per-frame growth.
+- In debug builds, iOS and Android log `frame_stats` (p50/p95/max) to the device console every 5 s, so device runs are measurable without the MCP bridge.
 
 - An idle window renders no frames. Hover uses gpui style refinements (`.hover`, `.active`), not entity state plus `notify`.
 - Notify only the entity that changed. Chrome and screens are separate entities from `CanvasView`.
 - Lists past ~50 rows use `uniform_list` or `list`. Labels are `&'static str` or `SharedString`; no formatting or allocation per frame for static content.
 - Theme reads borrow the `Arc`; never clone recipes per element.
-- `frame_stats` reports p50/p95/max over the last 240 frames, and the stress test (sidebar full, all menus open, drawing) fails at p95 ≥ 8 ms.
+- `frame_stats` reports p50/p95/max over the last 240 frames, and the stress test (sidebar full, all menus open, drawing) fails at p95 ≥ 4 ms or max ≥ 8 ms.
 
 ## Motion
 
