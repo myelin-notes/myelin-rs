@@ -267,6 +267,7 @@ impl Element for EditableTextElement {
     }
 
     fn write_a11y_info(&self, node: &mut accesskit::Node) {
+        self.interactivity.write_a11y_info(node);
         if !self.accepts_input {
             node.set_read_only();
         }
