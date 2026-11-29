@@ -1,15 +1,19 @@
+mod tables;
+
 use std::{
+    borrow::Cow,
     collections::{HashMap, HashSet},
     ops::Range,
     sync::{Arc, Mutex},
 };
 
 use crate::{
-    block::{self, Blobs, Block, BlockId, BlockKind, Id},
+    block::{self, Blobs, Block, BlockId, BlockKind, Id, Page},
     stroke,
+    table::{self, EMBED},
 };
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, Assoc, DeepObservable, Doc, GetString, In, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, StickyIndex, Text, Transact,
+    Any, Array, ArrayPrelim, ArrayRef, Assoc, DeepObservable, Doc, In, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, StickyIndex, Text, Transact,
     TransactionMut,
     undo::{Options as UndoOptions, UndoManager},
     error::Error,
@@ -530,6 +534,7 @@ impl Document {
         self.edit_block(id, |el, write| {
             if let (BlockKind::Page(new), BlockKind::Page(old)) = (&mut kind, &el.kind) {
                 new.text.clone_from(&old.text);
+                new.tables.clone_from(&old.tables);
             }
             let same = std::mem::discriminant(&el.kind) == std::mem::discriminant(&kind);
             let old = if same { block::kind_fields(&el.kind) } else { Vec::new() };
@@ -551,11 +556,29 @@ impl Document {
         }
     }
 
-    fn page_cache(&mut self, layer: LayerId, id: BlockId) -> Option<&mut String> {
+    fn page_mut(&mut self, layer: LayerId, id: BlockId) -> Option<&mut Page> {
         match self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.blocks).find(|e| e.id == id).map(|e| &mut e.kind) {
-            Some(BlockKind::Page(p)) => Some(&mut p.text),
+            Some(BlockKind::Page(p)) => Some(p),
             _ => None,
         }
+    }
+
+    fn undoable(&mut self, id: BlockId, text: &yrs::TextRef) {
+        self.undo.entry(id).or_insert_with(|| {
+            let mut u = undo_manager();
+            u.expand_scope(&self.doc, text);
+            u
+        });
+    }
+
+    /// Re-reads the cached text and tables from the shared text.
+    fn refresh_page(&mut self, layer: LayerId, id: BlockId, text: &yrs::TextRef) -> bool {
+        let (s, tables) = table::read_text(&self.doc.transact(), text);
+        let Some(p) = self.page_mut(layer, id) else { return false };
+        let changed = p.text != s || p.tables != tables;
+        (p.text, p.tables) = (s, tables);
+        self.blocks_rev += changed as u64;
+        changed
     }
 
     /// Replaces `range` (utf8 bytes of the page's markdown) with `with`; ignored for a non-page, out of range or mid-character range.
@@ -564,21 +587,20 @@ impl Document {
     }
 
     /// One undoable step of replaces, all in the coordinates of the text before the call; ignored unless sorted, disjoint and on character boundaries.
+    /// A table embed counts as one byte, and removing it removes the table. `EMBED` in inserted text becomes a space.
     pub fn edit_page_texts(&mut self, id: BlockId, edits: &[(Range<usize>, &str)]) {
         let Some((layer, text)) = self.page_text(id) else { return };
         let Some((_, Block { kind: BlockKind::Page(page), .. })) = self.find_block(id) else { return };
-        let added: usize = edits.iter().map(|e| e.1.len()).sum();
+        let with: Vec<Cow<str>> = edits.iter().map(|e| if e.1.contains(EMBED) { Cow::Owned(e.1.replace(EMBED, " ")) } else { Cow::Borrowed(e.1) }).collect();
+        let added: usize = with.iter().map(|w| w.len()).sum();
         let sorted = edits.windows(2).all(|w| w[0].0.end <= w[1].0.start);
         if !sorted || edits.iter().any(|(r, _)| r.start > r.end || page.text.get(r.clone()).is_none()) || u32::try_from(page.text.len() + added).is_err() {
             return;
         }
-        self.undo.entry(id).or_insert_with(|| {
-            let mut u = undo_manager();
-            u.expand_scope(&self.doc, &text);
-            u
-        });
+        let drops_table = edits.iter().any(|(r, _)| page.text[r.clone()].contains(EMBED));
+        self.undoable(id, &text);
         let mut txn = self.doc.transact_mut();
-        for (r, with) in edits.iter().rev() {
+        for ((r, _), with) in edits.iter().zip(&with).rev() {
             if !r.is_empty() {
                 text.remove_range(&mut txn, r.start as u32, (r.end - r.start) as u32);
             }
@@ -587,9 +609,13 @@ impl Document {
             }
         }
         drop(txn);
-        let Some(cache) = self.page_cache(layer, id) else { return };
-        for (r, with) in edits.iter().rev() {
-            cache.replace_range(r.clone(), with);
+        if drops_table {
+            self.refresh_page(layer, id, &text);
+            return;
+        }
+        let Some(p) = self.page_mut(layer, id) else { return };
+        for ((r, _), with) in edits.iter().zip(&with).rev() {
+            p.text.replace_range(r.clone(), with);
         }
         self.blocks_rev += 1;
     }
@@ -608,14 +634,7 @@ impl Document {
         u.reset();
         let done = if redo { u.redo_blocking() } else { u.undo_blocking() };
         u.reset();
-        let now = text.get_string(&self.doc.transact());
-        let Some(cache) = self.page_cache(layer, id) else { return false };
-        if *cache == now {
-            return false;
-        }
-        *cache = now;
-        self.blocks_rev += 1;
-        done
+        self.refresh_page(layer, id, &text) && done
     }
 
     pub fn page_anchor(&self, id: BlockId, offset: usize, after: bool) -> Option<Anchor> {

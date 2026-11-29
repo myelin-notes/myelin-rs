@@ -1,6 +1,8 @@
 use std::{collections::HashMap, sync::Arc};
 
-use yrs::{Any, GetString, In, Map, MapRef, Out, ReadTxn, TextPrelim};
+use yrs::{Any, In, Map, MapRef, Out, ReadTxn, TextPrelim};
+
+use crate::table::{self, Table};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct Id {
@@ -51,6 +53,7 @@ pub enum Layout {
 }
 
 /// Page frame settings; `rect[2]` is the page width. The markdown source is a nested yrs text, cached here.
+/// Each table embed in it is one `table::EMBED` byte in `text`, and `tables` holds them in order.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub name: String,
@@ -60,6 +63,7 @@ pub struct Page {
     pub layout: Layout,
     pub page_numbers: bool,
     pub text: String,
+    pub tables: Vec<Table>,
 }
 
 impl Page {
@@ -67,7 +71,7 @@ impl Page {
     pub const MAX_MARGIN: f32 = 192.0;
 
     pub fn custom() -> Self {
-        Self { name: "Page Frame".into(), preset: None, page_h: 880.0, margin: 48.0, layout: Layout::Vertical, page_numbers: false, text: String::new() }
+        Self { name: "Page Frame".into(), preset: None, page_h: 880.0, margin: 48.0, layout: Layout::Vertical, page_numbers: false, text: String::new(), tables: Vec::new() }
     }
 
     pub fn preset(p: Preset) -> Self {
@@ -164,7 +168,8 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
             let layout = if string(m.get(txn, "layout")).as_deref() == Some("continuous") { Layout::Continuous } else { Layout::Vertical };
             let name = string(m.get(txn, "name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| Page::custom().name);
             let page_numbers = matches!(m.get(txn, "page_numbers"), Some(Out::Any(Any::Bool(true))));
-            BlockKind::Page(Page { name, preset, page_h, margin, layout, page_numbers, text: t.get_string(txn) })
+            let (text, tables) = table::read_text(txn, &t);
+            BlockKind::Page(Page { name, preset, page_h, margin, layout, page_numbers, text, tables })
         }
         "pdf" => {
             let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "pages") else { return None };
