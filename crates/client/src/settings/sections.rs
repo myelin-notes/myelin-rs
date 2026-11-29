@@ -452,16 +452,15 @@ impl RenderOnce for About {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let th = Theme::get(cx);
         let sp = th.space(Layout::get(cx));
-        div().child(section_header(&th, "About", "Application")).child(
-            panel(&th)
-                .flex()
-                .items_center()
-                .justify_between()
-                .gap(sp.lg)
-                .px(sp.lg)
-                .py(sp.md)
+        let row = || panel(&th).flex().items_center().justify_between().gap(sp.lg).px(sp.lg).py(sp.md);
+        div().flex().flex_col().gap(sp.md).child(section_header(&th, "About", "Application")).child(
+            row()
                 .child(text_block(&th, "Version", "The version of Myelin Notes currently installed."))
                 .child(th.text(div(), &th.recipes.text.mono).child(env!("CARGO_PKG_VERSION"))),
+        ).child(
+            row()
+                .child(text_block(&th, "What's new", "See what changed in recent versions."))
+                .child(Button::new("settings.about.whats-new", "What's new").variant(Variant::Outline).size(Size::Sm).on_click(|_, w, cx| crate::dialogs::whats_new(w, cx))),
         )
     }
 }

@@ -157,8 +157,9 @@ impl RenderOnce for Button {
         let icon_px = if small { sp.icon_sm } else { sp.icon };
 
         let color = rest.text.color;
-        let hover = states.hover.clone();
-        let active = states.active.clone();
+        // Selected wins over hover and press: the icon colour is fixed to the selected text, so a lighter fill would wash it out.
+        let hover = if on { states.selected.clone() } else { states.hover.clone() };
+        let active = if on { states.selected.clone() } else { states.active.clone() };
         let ring = th.recipes.focus.clone();
         let mut el = div()
             .id(eid(&self.id))
