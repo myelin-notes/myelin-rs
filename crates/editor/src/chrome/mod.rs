@@ -115,8 +115,19 @@ impl Render for Chrome {
                     .child(rail),
             )
         } else {
-            root.child(div().absolute().top(sp.lg).left_0().right_0().flex().justify_center().child(top))
-                .child(div().absolute().top(sp.lg).right(sp.lg).child(title))
+            // One row so the presets centre in what the title bar leaves and never sit under it.
+            root.child(
+                div()
+                    .absolute()
+                    .top(sp.lg)
+                    .left(sp.xl * 3.)
+                    .right(sp.lg)
+                    .flex()
+                    .items_start()
+                    .gap(sp.lg)
+                    .child(div().flex_1().min_w_0().flex().justify_center().child(top))
+                    .child(div().flex_none().child(title)),
+            )
                 .child(div().absolute().left(sp.lg).top_0().bottom_0().flex().items_center().child(rail))
         };
         root.children(self.floating(&th, window, cx))

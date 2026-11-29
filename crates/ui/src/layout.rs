@@ -3,6 +3,9 @@ use gpui::{App, Global, Window};
 const COMPACT_BELOW: f32 = 768.;
 const WIDE_FROM: f32 = 1200.;
 
+// Debug builds only: `MYELIN_TOUCH=1` previews Touch density on desktop.
+static FORCE_TOUCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cfg!(debug_assertions) && std::env::var_os("MYELIN_TOUCH").is_some());
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Width {
     Compact,
@@ -35,7 +38,7 @@ impl Layout {
         } else {
             Width::Wide
         };
-        let input = if cfg!(any(target_os = "ios", target_os = "android")) { Input::Touch } else { Input::Pointer };
+        let input = if cfg!(any(target_os = "ios", target_os = "android")) || *FORCE_TOUCH { Input::Touch } else { Input::Pointer };
         let next = Layout { width, input };
         if cx.try_global::<Layout>() != Some(&next) {
             cx.set_global(next);
