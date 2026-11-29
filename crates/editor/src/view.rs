@@ -83,7 +83,6 @@ struct Gpu {
     latex: LatexRenderer,
     pdf: PdfRenderer,
     layers: HashMap<LayerId, LayerGpu>,
-    epoch: u64,
 }
 
 /// `seen` counts the doc's stroke entries already added to `ink`; `removed` the layer's removal log entries applied.
@@ -92,6 +91,7 @@ struct LayerGpu {
     gpu: GpuInk,
     seen: u32,
     removed: usize,
+    epoch: u64,
 }
 
 #[derive(Default)]
@@ -238,7 +238,7 @@ impl CanvasView {
                 text_system: window.text_system().clone(),
             };
             let (text, latex, pdf) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init));
-            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, layers: HashMap::new(), epoch: 0 });
+            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, layers: HashMap::new() });
         }
     }
 
@@ -328,17 +328,14 @@ impl CanvasView {
         gpu.target.resize(&gpu.ctx, target_size(window));
         gpu.textures.begin_frame(device, queue);
         let doc = &self.doc;
-        if doc.epoch() != gpu.epoch {
-            gpu.layers.clear();
-            gpu.epoch = doc.epoch();
-        }
-        gpu.layers.retain(|id, _| doc.layers().iter().any(|l| l.id == *id));
+        gpu.layers.retain(|id, c| doc.layers().iter().any(|l| l.id == *id && l.epoch() == c.epoch));
         for l in doc.layers() {
             let cache = gpu.layers.entry(l.id).or_insert_with(|| LayerGpu {
                 ink: Ink::default(),
                 gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()),
                 seen: 0,
                 removed: 0,
+                epoch: l.epoch(),
             });
             for &i in &l.removed()[cache.removed..] {
                 cache.ink.remove(i as usize);

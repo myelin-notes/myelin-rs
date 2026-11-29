@@ -199,10 +199,14 @@ fn remote_update_invalidates_stroke_selection() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
     d.add_stroke(l, &line(0.0, 0.0, 1));
-    tap(&mut s, &mut d, [50.0, 0.0]);
-    assert!(s.selected_rect(&d).is_some());
+    d.add_stroke(l, &line(0.0, 100.0, 1));
+    let mut remote = Document::load(&d.encode()).unwrap();
+    tap(&mut s, &mut d, [50.0, 100.0]);
     let update = d.encode();
     d.apply_update(&update).unwrap();
+    assert!(s.selected_rect(&d).is_some());
+    remote.remove_stroke(l, 0);
+    d.apply_update(&remote.encode()).unwrap();
     assert!(s.selected_rect(&d).is_none());
 }
 

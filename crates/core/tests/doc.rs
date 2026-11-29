@@ -1,4 +1,8 @@
-use myelin_core::{doc::Document, stroke::simplify};
+use myelin_core::{
+    block::{Block, BlockKind},
+    doc::{Document, ElementHandle, LayerId},
+    stroke::simplify,
+};
 use yrs::{Any, ArrayPrelim, Doc, In, Map, MapPrelim, ReadTxn, StateVector, Transact};
 
 fn stroke(x: f32, color: u8) -> Vec<[u32; 2]> {
@@ -49,13 +53,80 @@ fn concurrent_edits_converge() {
     let orders = |d: &Document| d.layers().iter().map(|l| l.order).collect::<Vec<_>>();
     assert_eq!(orders(&a), orders(&b));
 
-    let (epoch, n) = (a.epoch(), a.strokes(l1, 0).len());
+    let n = a.strokes(l1, 0).len();
     a.add_stroke(l1, &stroke(40.0, 5));
-    assert_eq!(a.epoch(), epoch);
     assert_eq!(a.strokes(l1, n), vec![stroke(40.0, 5)]);
     b.apply_update(&a.encode()).unwrap();
-    assert_ne!(b.epoch(), epoch);
     assert_eq!(b.strokes(l1, n).len(), 1);
+}
+
+type Cache = Vec<(LayerId, u64, bool, Vec<[u32; 4]>, Vec<Block>)>;
+
+fn cache(d: &Document) -> Cache {
+    let bits = |b: &[f32; 4]| b.map(f32::to_bits);
+    d.layers().iter().map(|l| (l.id, l.order.to_bits(), l.visible, l.stroke_bounds().iter().map(bits).collect(), d.blocks(l.id).to_vec())).collect()
+}
+
+fn sync(from: &Document, to: &mut Document) {
+    to.apply_update(&from.encode()).unwrap();
+    assert_eq!(cache(to), cache(&Document::load(&to.encode()).unwrap()));
+}
+
+fn text(s: &str) -> BlockKind {
+    BlockKind::Text { text: s.into(), size: 20.0, color: 0 }
+}
+
+#[test]
+fn remote_updates_patch_caches_incrementally() {
+    let mut a = Document::new();
+    let (l1, l2) = (a.add_layer(), a.add_layer());
+    a.add_stroke(l1, &stroke(0.0, 1));
+    a.add_stroke(l1, &stroke(100.0, 2));
+    let mut b = Document::load(&a.encode()).unwrap();
+    let layer_epoch = |d: &Document, id| d.layers().iter().find(|l| l.id == id).unwrap().epoch();
+    let (epoch, e1) = (b.epoch(), layer_epoch(&b, l1));
+
+    a.add_stroke(l1, &stroke(200.0, 3));
+    sync(&a, &mut b);
+    assert_eq!((b.epoch(), layer_epoch(&b, l1)), (epoch, e1));
+
+    a.remove_stroke(l1, 0);
+    sync(&a, &mut b);
+    assert_eq!(b.layers()[0].removed(), [0]);
+    assert_eq!(layer_epoch(&b, l1), e1);
+    assert_ne!(b.epoch(), epoch);
+
+    // Concurrent appends interleave by client id, so one side sees an insert below its own stroke.
+    a.add_stroke(l1, &stroke(300.0, 4));
+    b.add_stroke(l1, &stroke(400.0, 5));
+    let (ea, eb) = (layer_epoch(&a, l1), layer_epoch(&b, l1));
+    sync(&b, &mut a);
+    sync(&a, &mut b);
+    assert!(layer_epoch(&a, l1) != ea || layer_epoch(&b, l1) != eb);
+    assert_eq!(a.strokes(l1, 0), b.strokes(l1, 0));
+
+    let (e2, rev) = (layer_epoch(&b, l2), b.blocks_rev());
+    let blk = a.add_block(l2, [0.0, 0.0, 10.0, 10.0], text("x")).unwrap();
+    sync(&a, &mut b);
+    a.set_kind(blk, text("y"));
+    a.set_rect(&ElementHandle::Block(blk), [5.0, 5.0, 20.0, 20.0]);
+    a.set_visible(l1, false);
+    a.move_layer(l2, 0);
+    sync(&a, &mut b);
+    assert_eq!(layer_epoch(&b, l2), e2);
+    assert!(b.blocks_rev() > rev);
+    assert!(b.add_block(l2, [0.0; 4], text("z")).unwrap() > blk);
+
+    a.remove_block(blk);
+    a.remove_layer(l1);
+    let l3 = a.add_layer();
+    a.add_stroke(l3, &stroke(0.0, 6));
+    sync(&a, &mut b);
+    assert_eq!(b.layers().len(), 2);
+
+    let rev = b.blocks_rev();
+    sync(&a, &mut b);
+    assert_eq!(b.blocks_rev(), rev);
 }
 
 #[test]

@@ -1,12 +1,17 @@
-use std::sync::Arc;
+use std::{
+    collections::HashSet,
+    sync::{Arc, Mutex},
+};
 
 use crate::{
     block::{self, Blobs, Block, BlockId, BlockKind, Id},
     stroke,
 };
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Transact,
+    Any, Array, ArrayPrelim, ArrayRef, DeepObservable, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Transact,
+    TransactionMut,
     error::Error,
+    types::{Change, Event, Events, PathSegment},
     updates::decoder::Decode,
 };
 
@@ -22,6 +27,8 @@ pub struct Layer {
     pub id: LayerId,
     pub order: f64,
     pub visible: bool,
+    key: Arc<str>,
+    epoch: u64,
     stroke_bounds: Vec<[f32; 4]>,
     removed: Vec<u32>,
     blocks: Vec<Block>,
@@ -38,9 +45,56 @@ impl Layer {
         &self.stroke_bounds
     }
 
-    /// Array indices of local removals in order; reset when the layer is rebuilt from yrs.
+    /// Array indices of removals, local and remote, in order; reset when the layer is rebuilt from yrs.
     pub fn removed(&self) -> &[u32] {
         &self.removed
+    }
+
+    /// Changes when the layer is rebuilt from yrs; per-stroke caches of it are stale then.
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+}
+
+const REMOTE: &str = "remote";
+
+/// Remote changes collected by the deep observer, applied to the caches after the update commits.
+#[derive(Default)]
+struct Pending {
+    /// Layers added, removed, or with their `strokes`/`blocks` collection replaced.
+    layers: HashSet<Arc<str>>,
+    meta: HashSet<Arc<str>>,
+    strokes: Vec<(Arc<str>, Vec<Change>)>,
+    blocks: HashSet<(Arc<str>, Arc<str>)>,
+}
+
+impl Pending {
+    fn record(&mut self, txn: &TransactionMut, events: &Events) {
+        for e in events.iter() {
+            let path = e.path();
+            let key = |i: usize| match path.get(i) {
+                Some(PathSegment::Key(k)) => Some(k.clone()),
+                _ => None,
+            };
+            let (Some(layer), field) = (key(0), key(1)) else {
+                if let Event::Map(m) = e {
+                    self.layers.extend(m.keys(txn).keys().cloned());
+                }
+                continue;
+            };
+            match (e, field.as_deref(), key(2)) {
+                (Event::Map(m), None, _) => {
+                    if m.keys(txn).keys().any(|k| matches!(&**k, "strokes" | "blocks")) {
+                        self.layers.insert(layer.clone());
+                    }
+                    self.meta.insert(layer);
+                }
+                (Event::Array(a), Some("strokes"), None) => self.strokes.push((layer, a.delta(txn).to_vec())),
+                (Event::Map(m), Some("blocks"), None) => self.blocks.extend(m.keys(txn).keys().map(|k| (layer.clone(), k.clone()))),
+                (_, Some("blocks"), Some(b)) => drop(self.blocks.insert((layer, b))),
+                _ => {}
+            }
+        }
     }
 }
 
@@ -51,6 +105,7 @@ pub struct Document {
     counter: u32,
     epoch: u64,
     blocks_rev: u64,
+    pending: Arc<Mutex<Pending>>,
     pub blobs: Blobs,
 }
 
@@ -88,9 +143,31 @@ fn stroke_array(txn: &impl ReadTxn, layer: &MapRef) -> Option<ArrayRef> {
     }
 }
 
+fn layer_meta(txn: &impl ReadTxn, m: &MapRef) -> (f64, bool) {
+    (number(m.get(txn, "order")).unwrap_or(0.0), !matches!(m.get(txn, "visible"), Some(Out::Any(Any::Bool(false)))))
+}
+
+fn parse_layer(txn: &impl ReadTxn, key: Arc<str>, id: LayerId, m: &MapRef, epoch: u64, max_counter: &mut Option<u32>) -> Layer {
+    let stroke_bounds = stroke_array(txn, m).map_or(Vec::new(), |a| a.iter(txn).map(|v| stroke_bounds(&v)).collect());
+    let mut blocks = Vec::new();
+    if let Some(Out::YMap(em)) = m.get(txn, "blocks") {
+        for (eid, v) in em.iter(txn) {
+            let Out::YMap(e) = v else { continue };
+            let Ok(eid) = eid.parse::<BlockId>() else { continue };
+            if let Some(el) = block::parse(txn, eid, &e) {
+                *max_counter = (*max_counter).max(Some(eid.counter));
+                blocks.push(el);
+            }
+        }
+        blocks.sort_by_key(|e| e.id);
+    }
+    let (order, visible) = layer_meta(txn, m);
+    Layer { id, order, visible, key, epoch, stroke_bounds, removed: Vec::new(), blocks }
+}
+
 fn read_strokes(txn: &impl ReadTxn, layer: &MapRef, from: usize) -> Vec<Vec<[u32; 2]>> {
     let Some(arr) = stroke_array(txn, layer) else { return Vec::new() };
-    arr.iter(txn).skip(from).filter_map(parse_stroke).collect()
+    (from as u32..arr.len(txn)).filter_map(|i| arr.get(txn, i)).filter_map(parse_stroke).collect()
 }
 
 fn blob_bytes(l0: &[[u32; 2]]) -> Any {
@@ -108,7 +185,14 @@ impl Document {
         let doc = Doc::new();
         let root = doc.get_or_insert_map("layers");
         let blobs = Blobs::new(doc.client_id().get());
-        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, blobs }
+        let pending = Arc::new(Mutex::new(Pending::default()));
+        let sink = pending.clone();
+        root.observe_deep("cache", move |txn, events| {
+            if txn.origin().is_some_and(|o| o.as_ref() == REMOTE.as_bytes()) {
+                sink.lock().unwrap().record(txn, events);
+            }
+        });
+        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, pending, blobs }
     }
 
     pub fn load(bytes: &[u8]) -> Result<Self, Error> {
@@ -121,50 +205,83 @@ impl Document {
         self.doc.transact().encode_state_as_update_v1(&StateVector::default())
     }
 
-    /// shortcut: rebuilds every layer cache from yrs; make it observer-driven/incremental when live sync lands.
     pub fn apply_update(&mut self, update: &[u8]) -> Result<(), Error> {
         let update = yrs::Update::decode_v1(update)?;
-        self.doc.transact_mut().apply_update(update)?;
+        self.doc.transact_mut_with(REMOTE).apply_update(update)?;
+        let p = std::mem::take(&mut *self.pending.lock().unwrap());
         let txn = self.doc.transact();
-        let mut max_counter = None;
-        let layers: Vec<Layer> = self
-            .root
-            .iter(&txn)
-            .filter_map(|(id, v)| {
-                let Out::YMap(m) = v else { return None };
-                let id = id.parse::<LayerId>().ok()?;
-                max_counter = max_counter.max(Some(id.counter));
-                let stroke_bounds = stroke_array(&txn, &m).map_or(Vec::new(), |a| a.iter(&txn).map(|v| stroke_bounds(&v)).collect());
-                let mut blocks = Vec::new();
-                if let Some(Out::YMap(em)) = m.get(&txn, "blocks") {
-                    for (eid, v) in em.iter(&txn) {
-                        let Out::YMap(e) = v else { continue };
-                        let Ok(eid) = eid.parse::<BlockId>() else { continue };
-                        if let Some(el) = block::parse(&txn, eid, &e) {
-                            max_counter = max_counter.max(Some(eid.counter));
-                            blocks.push(el);
-                        }
+        let mut rebuild = p.layers;
+        let (mut shifted, mut blocks_changed) = (false, false);
+        for (key, ops) in &p.strokes {
+            let Some(l) = self.layers.iter_mut().find(|l| l.key == *key) else { continue };
+            if rebuild.contains(key) {
+                continue;
+            }
+            let mut i = 0;
+            for op in ops {
+                match op {
+                    Change::Retain(n) => i += *n as usize,
+                    Change::Removed(n) => {
+                        let n = (*n as usize).min(l.stroke_bounds.len().saturating_sub(i));
+                        l.stroke_bounds.drain(i..i + n);
+                        l.removed.extend(std::iter::repeat_n(i as u32, n));
+                        shifted |= n > 0;
                     }
-                    blocks.sort_by_key(|e| e.id);
+                    // ponytail: an insert below existing strokes (concurrent appends) rebuilds that layer; splice into Ink if it shows up in profiles.
+                    Change::Added(v) if i == l.stroke_bounds.len() => {
+                        l.stroke_bounds.extend(v.iter().map(stroke_bounds));
+                        i += v.len();
+                    }
+                    Change::Added(_) => {
+                        rebuild.insert(key.clone());
+                        break;
+                    }
                 }
-                Some(Layer {
-                    id,
-                    order: number(m.get(&txn, "order")).unwrap_or(0.0),
-                    visible: !matches!(m.get(&txn, "visible"), Some(Out::Any(Any::Bool(false)))),
-                    stroke_bounds,
-                    removed: Vec::new(),
-                    blocks,
-                })
-            })
-            .collect();
+            }
+        }
+        let mut max_counter = None;
+        // Bumped before rebuilding so rebuilt layers carry a fresh epoch.
+        self.epoch += (shifted || !rebuild.is_empty()) as u64;
+        for key in &rebuild {
+            self.layers.retain(|l| l.key != *key);
+            blocks_changed = true;
+            let (Some(Out::YMap(m)), Ok(id)) = (self.root.get(&txn, key), key.parse::<LayerId>()) else { continue };
+            max_counter = max_counter.max(Some(id.counter));
+            self.layers.push(parse_layer(&txn, key.clone(), id, &m, self.epoch, &mut max_counter));
+        }
+        for key in p.meta.iter().filter(|k| !rebuild.contains(*k)) {
+            let (Some(l), Some(Out::YMap(m))) = (self.layers.iter_mut().find(|l| l.key == *key), self.root.get(&txn, key)) else { continue };
+            (l.order, l.visible) = layer_meta(&txn, &m);
+        }
+        for (key, bkey) in p.blocks.iter().filter(|(k, _)| !rebuild.contains(k)) {
+            let (Some(l), Ok(bid)) = (self.layers.iter_mut().find(|l| l.key == *key), bkey.parse::<BlockId>()) else { continue };
+            let parsed = match self.root.get(&txn, key) {
+                Some(Out::YMap(m)) => match m.get(&txn, "blocks") {
+                    Some(Out::YMap(bm)) => match bm.get(&txn, bkey) {
+                        Some(Out::YMap(e)) => block::parse(&txn, bid, &e),
+                        _ => None,
+                    },
+                    _ => None,
+                },
+                _ => None,
+            };
+            blocks_changed = true;
+            match (l.blocks.binary_search_by_key(&bid, |b| b.id), parsed) {
+                (Ok(i), Some(b)) => l.blocks[i] = b,
+                (Ok(i), None) => drop(l.blocks.remove(i)),
+                (Err(i), Some(b)) => {
+                    max_counter = max_counter.max(Some(bid.counter));
+                    l.blocks.insert(i, b);
+                }
+                (Err(_), None) => {}
+            }
+        }
         drop(txn);
         // New ids must sort above loaded blocks, which is also their z-order.
         if let Some(c) = max_counter {
             self.counter = self.counter.max(c + 1);
         }
-        self.layers = layers;
-        self.epoch += 1;
-        self.blocks_rev += 1;
+        self.blocks_rev += blocks_changed as u64;
         self.sort();
         Ok(())
     }
@@ -173,7 +290,7 @@ impl Document {
         &self.layers
     }
 
-    /// Bumps when layers are rebuilt from yrs; per-stroke caches are stale then.
+    /// Bumps when a remote update shifts stroke indices or rebuilds a layer; stroke handles from before are stale then.
     pub fn epoch(&self) -> u64 {
         self.epoch
     }
@@ -207,8 +324,9 @@ impl Document {
             ("strokes", In::from(ArrayPrelim::default())),
             ("blocks", In::from(MapPrelim::default())),
         ]);
-        self.root.insert(&mut self.doc.transact_mut(), id.to_string(), layer);
-        self.layers.push(Layer { id, order, visible: true, stroke_bounds: Vec::new(), removed: Vec::new(), blocks: Vec::new() });
+        let key: Arc<str> = id.to_string().into();
+        self.root.insert(&mut self.doc.transact_mut(), key.clone(), layer);
+        self.layers.push(Layer { id, order, visible: true, key, epoch: self.epoch, stroke_bounds: Vec::new(), removed: Vec::new(), blocks: Vec::new() });
         id
     }
 
