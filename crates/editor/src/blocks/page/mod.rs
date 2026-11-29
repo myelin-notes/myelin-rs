@@ -19,9 +19,12 @@ use crate::{render::Quad, session::Session, view::CanvasView};
 
 pub mod caret;
 pub mod edit;
+pub mod input;
+pub mod keys;
 pub mod layout;
 pub mod markdown;
 pub mod paginate;
+pub mod slash;
 
 use layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout};
 use markdown::Style;
