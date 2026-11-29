@@ -1,6 +1,6 @@
 use super::{ChangeHandler, commit, eid, marker_el, value};
 use crate::{Icon, Layout, icon, theme::Theme};
-use gpui::{ColorExt as _, AnyElement, App, ClickEvent, Div, Role, SharedString, Stateful, Window, div, prelude::*};
+use gpui::{AnyElement, App, ClickEvent, Div, Role, SharedString, Stateful, Window, div, prelude::*};
 use std::rc::Rc;
 
 #[derive(IntoElement)]
@@ -54,16 +54,15 @@ impl Chip {
 impl RenderOnce for Chip {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let th = Theme::get(cx);
-        let p = &th.tokens.palette;
         let sp = &th.tokens.space;
-        let mut look = th.recipes.chip.clone();
-        match self.tone {
-            Tone::Neutral => {}
-            Tone::Accent => (look.surface.fill, look.text.color) = (crate::theme::Fill::Solid(p.accent), p.on_accent),
-            Tone::Destructive => (look.surface.fill, look.text.color) = (crate::theme::Fill::Solid(p.destructive_soft), p.destructive_text),
-            Tone::Success => (look.surface.fill, look.text.color) = (crate::theme::Fill::Solid(p.accent.opacity(0.35)), p.success),
-        }
-        let el = th.look(div().flex().items_center().gap(sp.xs).px(sp.sm).h(sp.control_xs - sp.xs), &look);
+        let c = &th.recipes.chip;
+        let look = match self.tone {
+            Tone::Neutral => &c.neutral,
+            Tone::Accent => &c.accent,
+            Tone::Destructive => &c.destructive,
+            Tone::Success => &c.success,
+        };
+        let el = th.look(div().flex().items_center().gap(sp.xs).px(sp.sm).h(sp.control_xs - sp.xs), look);
         el.when_some(self.icon, |e, i| e.child(icon(i).size(sp.icon_sm).text_color(look.text.color))).child(self.label)
     }
 }

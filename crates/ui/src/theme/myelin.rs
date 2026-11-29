@@ -9,6 +9,10 @@ fn ca(hex: u32) -> Hsla {
     gpui::rgb_to_hsla(rgba(hex))
 }
 
+fn folder() -> [Hsla; 8] {
+    [0xfbbf24, 0xef4444, 0xf97316, 0x22c55e, 0x14b8a6, 0x3b82f6, 0x8b5cf6, 0xec4899].map(c)
+}
+
 pub fn light() -> Theme {
     build("Myelin", false, Palette {
         page: c(0xf7f9fb),
@@ -43,6 +47,7 @@ pub fn light() -> Theme {
         on_tooltip: c(0xffffff),
         edge: c(0x0e1520),
         highlight: ca(0xffffff24),
+        folder: folder(),
     })
 }
 
@@ -80,6 +85,7 @@ pub fn dark() -> Theme {
         on_tooltip: c(0x11161d),
         edge: ca(0x00000066),
         highlight: ca(0xffffff80),
+        folder: folder(),
     })
 }
 
@@ -171,7 +177,7 @@ fn recipes(t: &Tokens, dark: bool, elevated: Vec<Shadow>) -> Recipes {
     destructive.active.surface.fill = Fill::Solid(lift(p.destructive_soft, accent_hover * 1.6));
 
     let mut linkv = States::all(look(clear(r.lg), medium.clone().color(p.primary)));
-    linkv.hover.text.color = p.on_accent;
+    linkv.hover = look(solid(p.accent, r.lg), medium.clone().color(p.on_accent));
 
     let marker = Marker { kind: Mark::Segment, color: p.marker, long: px(14.), short: px(3.) };
 
@@ -207,7 +213,7 @@ fn recipes(t: &Tokens, dark: bool, elevated: Vec<Shadow>) -> Recipes {
 
     let mut tag = States::all(look(solid(p.tag, r.full), ui(t.text.small, FontWeight::MEDIUM, p.tag_text)));
     tag.selected = look(solid(p.primary, r.full), ui(t.text.small, FontWeight::MEDIUM, p.on_primary));
-    tag.hover.surface.fill = Fill::Solid(lift(p.tag, accent_hover));
+    tag.hover = look(solid(lift(p.tag, accent_hover), r.full), ui(t.text.small, FontWeight::MEDIUM, p.fg_soft));
 
     let field_rest = solid(p.field, r.lg).border(Stroke::solid(1., gpui::transparent_black()));
     let field_focus = solid(p.card, r.lg)
@@ -306,7 +312,15 @@ fn recipes(t: &Tokens, dark: bool, elevated: Vec<Shadow>) -> Recipes {
                 .border(Stroke::solid(1., if dark { gpui::white().opacity(0.12) } else { gpui::black().opacity(0.08) })),
             mono(t.text.micro, FontWeight::MEDIUM, p.fg_soft),
         ),
-        chip: look(solid(p.control, r.full), ui(t.text.small, FontWeight::MEDIUM, p.fg_soft)),
+        chip: {
+            let chip = |fill: Hsla, text: Hsla| look(solid(fill, r.full), ui(t.text.small, FontWeight::MEDIUM, text));
+            ChipRecipe {
+                neutral: chip(p.control, p.fg_soft),
+                accent: chip(p.accent, p.on_accent),
+                destructive: chip(p.destructive_soft, p.destructive_text),
+                success: chip(p.accent.opacity(if dark { 0.15 } else { 0.35 }), p.success),
+            }
+        },
         tag,
         tabs: TabsRecipe { list: clear(px(0.)), item: tab, marker: Marker { kind: Mark::Underline, color: p.marker, long: px(16.), short: px(2.) } },
         card: solid(p.card, r.xl).border(hair),

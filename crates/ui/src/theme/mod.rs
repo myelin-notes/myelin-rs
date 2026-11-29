@@ -117,6 +117,7 @@ pub struct Palette {
     pub on_tooltip: Hsla,
     pub edge: Hsla,
     pub highlight: Hsla,
+    pub folder: [Hsla; 8],
 }
 
 pub struct Fonts {
@@ -198,7 +199,7 @@ impl Shadow {
         Self::drop(0., 0., spread, color)
     }
 
-    fn to_gpui(&self) -> BoxShadow {
+    pub(crate) fn to_gpui(&self) -> BoxShadow {
         let s = BoxShadow::new(self.x, self.y, self.color).blur_radius(self.blur).spread_radius(self.spread);
         if self.inset { s.inset() } else { s }
     }
@@ -376,7 +377,7 @@ pub struct Recipes {
     pub field: FieldRecipe,
     pub slider: SliderRecipe,
     pub kbd: Look,
-    pub chip: Look,
+    pub chip: ChipRecipe,
     pub tag: States<Look>,
     pub tabs: TabsRecipe,
     pub card: Surface,
@@ -404,6 +405,13 @@ impl ButtonRecipe {
     pub fn variant(&self, v: Variant) -> &States<Look> {
         &self.variants[v as usize]
     }
+}
+
+pub struct ChipRecipe {
+    pub neutral: Look,
+    pub accent: Look,
+    pub destructive: Look,
+    pub success: Look,
 }
 
 pub struct ToolbarRecipe {

@@ -30,6 +30,8 @@ pub struct Button {
     tool: bool,
     tip: Option<SharedString>,
     full: bool,
+    keep_focus: bool,
+    shortcut: Option<&'static str>,
 }
 
 impl Button {
@@ -49,6 +51,8 @@ impl Button {
             tool: false,
             tip: None,
             full: false,
+            keep_focus: false,
+            shortcut: None,
         }
     }
 
@@ -101,6 +105,18 @@ impl Button {
 
     pub fn tooltip(mut self, tip: impl Into<SharedString>) -> Self {
         self.tip = Some(tip.into());
+        self
+    }
+
+    /// Shown as a key cap in the tooltip.
+    pub fn shortcut(mut self, k: &'static str) -> Self {
+        self.shortcut = Some(k);
+        self
+    }
+
+    /// Pressing it leaves focus where it was, for buttons floating over a text editor.
+    pub fn keep_focus(mut self) -> Self {
+        self.keep_focus = true;
         self
     }
 
@@ -178,6 +194,7 @@ impl RenderOnce for Button {
             .focus_visible_style(move |s| s.shadow(vec![gpui::BoxShadow::new(gpui::px(0.), gpui::px(0.), ring.color).spread_radius(ring.width)]))
             .when(self.selected, |e| e.aria_toggled(gpui::Toggled::True))
             .when_some(self.expanded, |e, x| e.aria_expanded(x))
+            .when(self.keep_focus, |e| e.on_mouse_down(gpui::MouseButton::Left, |_, w, _| w.prevent_default()))
             .when(self.disabled, |e| e.disabled(true).aria_disabled(true).opacity(0.5).cursor_not_allowed())
             .when_some(self.on_click.filter(|_| !self.disabled), |e, f| e.on_click(move |ev, w, cx| f(ev, w, cx)))
             .when_some(self.icon.filter(|_| true), |e, i| e.child(icon(i).size(icon_px).text_color(color)))
@@ -187,8 +204,8 @@ impl RenderOnce for Button {
                 e.child(marker_el(&th.recipes.toolbar.marker).absolute().bottom(sp.xs - gpui::px(1.)))
             });
         match (&self.tip, self.icon_only) {
-            (Some(t), _) => super::tooltip::attach(el, t.clone(), None, layout),
-            (None, true) => super::tooltip::attach(el, self.label.clone(), None, layout),
+            (Some(t), _) => super::tooltip::attach(el, t.clone(), self.shortcut.map(Into::into), layout),
+            (None, true) => super::tooltip::attach(el, self.label.clone(), self.shortcut.map(Into::into), layout),
             _ => el.into_any_element(),
         }
     }
@@ -237,7 +254,7 @@ impl IconButton {
         self
     }
 
-    pub(crate) fn button(self) -> Button {
+    pub fn button(self) -> Button {
         self.0
     }
 
@@ -258,12 +275,18 @@ impl RenderOnce for IconButton {
 pub struct Toolbar {
     id: SharedString,
     label: SharedString,
+    vertical: bool,
     children: Vec<gpui::AnyElement>,
 }
 
 impl Toolbar {
     pub fn new(id: impl Into<SharedString>, label: impl Into<SharedString>) -> Self {
-        Self { id: id.into(), label: label.into(), children: Vec::new() }
+        Self { id: id.into(), label: label.into(), vertical: false, children: Vec::new() }
+    }
+
+    pub fn vertical(mut self) -> Self {
+        self.vertical = true;
+        self
     }
 }
 
@@ -283,6 +306,8 @@ impl RenderOnce for Toolbar {
             .accessibility_id(self.id)
             .aria_label(self.label)
             .flex()
+            .self_start()
+            .when(self.vertical, |e| e.flex_col())
             .items_center()
             .gap(th.tokens.space.xs / 2.)
             .p(r.pad);
