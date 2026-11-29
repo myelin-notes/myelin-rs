@@ -98,3 +98,53 @@ fn page_without_a_text_type_is_skipped() {
     let d = Document::load(&yd.transact().encode_state_as_update_v1(&StateVector::default())).unwrap();
     assert!(d.blocks("a-1".parse().unwrap()).is_empty());
 }
+
+#[test]
+fn undo_reverts_only_local_steps_and_never_remote_edits() {
+    let (mut a, mut b, id) = pair();
+    a.edit_page_text(id, 11..11, "!");
+    a.page_undo_boundary(id);
+    a.edit_page_text(id, 0..0, "# ");
+    b.apply_update(&a.encode()).unwrap();
+    b.edit_page_text(id, 2..7, "HELLO");
+    a.apply_update(&b.encode()).unwrap();
+    assert_eq!(page(&a, id).text, "# HELLO world!");
+    assert!(a.page_undo(id, false));
+    assert_eq!(page(&a, id).text, "HELLO world!");
+    assert!(a.page_undo(id, false));
+    assert_eq!(page(&a, id).text, "HELLO world");
+    assert!(!a.page_undo(id, false));
+    assert!(a.page_undo(id, true) && a.page_undo(id, true));
+    assert_eq!(page(&a, id).text, "# HELLO world!");
+    b.apply_update(&a.encode()).unwrap();
+    assert_eq!(page(&b, id).text, "# HELLO world!");
+}
+
+#[test]
+fn batched_edits_use_original_offsets_and_undo_as_one_step() {
+    let (mut a, _, id) = pair();
+    a.edit_page_texts(id, &[(0..0, "**"), (5..5, "**")]);
+    assert_eq!(page(&a, id).text, "**hello** world");
+    a.edit_page_texts(id, &[(3..2, "x")]);
+    a.edit_page_texts(id, &[(0..4, "a"), (2..3, "b")]);
+    assert_eq!(page(&a, id).text, "**hello** world", "reversed and overlapping batches are ignored");
+    a.page_undo_boundary(id);
+    a.edit_page_texts(id, &[(0..2, ""), (7..9, "")]);
+    assert_eq!(page(&a, id).text, "hello world");
+    a.page_undo(id, false);
+    assert_eq!(page(&a, id).text, "**hello** world");
+}
+
+#[test]
+fn anchors_follow_concurrent_edits() {
+    let (mut a, mut b, id) = pair();
+    let caret = a.page_anchor(id, 6, true).unwrap();
+    let end = a.page_anchor(id, 11, false).unwrap();
+    b.apply_update(&a.encode()).unwrap();
+    b.edit_page_text(id, 0..0, ">>> ");
+    b.edit_page_text(id, 9..9, "é");
+    a.apply_update(&b.encode()).unwrap();
+    assert_eq!(page(&a, id).text, ">>> helloé world");
+    assert_eq!(a.page_resolve(id, &caret), Some(12));
+    assert_eq!(a.page_resolve(id, &end), Some(17));
+}

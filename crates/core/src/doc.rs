@@ -1,5 +1,5 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ops::Range,
     sync::{Arc, Mutex},
 };
@@ -9,8 +9,9 @@ use crate::{
     stroke,
 };
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, DeepObservable, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Text, Transact,
+    Any, Array, ArrayPrelim, ArrayRef, Assoc, DeepObservable, Doc, GetString, In, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, StickyIndex, Text, Transact,
     TransactionMut,
+    undo::{Options as UndoOptions, UndoManager},
     error::Error,
     types::{Change, Event, Events, PathSegment},
     updates::decoder::Decode,
@@ -107,7 +108,24 @@ pub struct Document {
     epoch: u64,
     blocks_rev: u64,
     pending: Arc<Mutex<Pending>>,
+    undo: HashMap<BlockId, UndoManager<()>>,
     pub blobs: Blobs,
+}
+
+/// A position in a page's markdown that follows the text through concurrent edits.
+#[derive(Clone)]
+pub struct Anchor(StickyIndex);
+
+fn undo_manager() -> UndoManager<()> {
+    let now = || web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
+    UndoManager::with_options(UndoOptions {
+        capture_timeout_millis: 500,
+        tracked_origins: HashSet::new(),
+        capture_transaction: None,
+        timestamp: Arc::new(now),
+        init_undo_stack: Vec::new(),
+        init_redo_stack: Vec::new(),
+    })
 }
 
 fn number(v: Option<Out>) -> Option<f64> {
@@ -193,7 +211,7 @@ impl Document {
                 sink.lock().unwrap().record(txn, events);
             }
         });
-        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, pending, blobs }
+        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, pending, undo: HashMap::new(), blobs }
     }
 
     pub fn load(bytes: &[u8]) -> Result<Self, Error> {
@@ -524,30 +542,96 @@ impl Document {
         });
     }
 
+    fn page_text(&self, id: BlockId) -> Option<(LayerId, yrs::TextRef)> {
+        let (layer, el) = self.find_block(id)?;
+        let BlockKind::Page(_) = &el.kind else { return None };
+        match self.block_map(layer, id)?.get(&self.doc.transact(), "text") {
+            Some(Out::YText(t)) => Some((layer, t)),
+            _ => None,
+        }
+    }
+
+    fn page_cache(&mut self, layer: LayerId, id: BlockId) -> Option<&mut String> {
+        match self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.blocks).find(|e| e.id == id).map(|e| &mut e.kind) {
+            Some(BlockKind::Page(p)) => Some(&mut p.text),
+            _ => None,
+        }
+    }
+
     /// Replaces `range` (utf8 bytes of the page's markdown) with `with`; ignored for a non-page, out of range or mid-character range.
     pub fn edit_page_text(&mut self, id: BlockId, range: Range<usize>, with: &str) {
-        let Some((layer, el)) = self.find_block(id) else { return };
-        let BlockKind::Page(page) = &el.kind else { return };
-        if page.text.get(range.clone()).is_none() || u32::try_from(page.text.len() + with.len()).is_err() {
+        self.edit_page_texts(id, &[(range, with)]);
+    }
+
+    /// One undoable step of replaces, all in the coordinates of the text before the call; ignored unless sorted, disjoint and on character boundaries.
+    pub fn edit_page_texts(&mut self, id: BlockId, edits: &[(Range<usize>, &str)]) {
+        let Some((layer, text)) = self.page_text(id) else { return };
+        let Some((_, Block { kind: BlockKind::Page(page), .. })) = self.find_block(id) else { return };
+        let added: usize = edits.iter().map(|e| e.1.len()).sum();
+        let sorted = edits.windows(2).all(|w| w[0].0.end <= w[1].0.start);
+        if !sorted || edits.iter().any(|(r, _)| r.start > r.end || page.text.get(r.clone()).is_none()) || u32::try_from(page.text.len() + added).is_err() {
             return;
         }
-        let Some(map) = self.block_map(layer, id) else { return };
-        let Some(Out::YText(text)) = map.get(&self.doc.transact(), "text") else { return };
+        self.undo.entry(id).or_insert_with(|| {
+            let mut u = undo_manager();
+            u.expand_scope(&self.doc, &text);
+            u
+        });
         let mut txn = self.doc.transact_mut();
-        if !range.is_empty() {
-            text.remove_range(&mut txn, range.start as u32, (range.end - range.start) as u32);
-        }
-        if !with.is_empty() {
-            text.insert(&mut txn, range.start as u32, with);
+        for (r, with) in edits.iter().rev() {
+            if !r.is_empty() {
+                text.remove_range(&mut txn, r.start as u32, (r.end - r.start) as u32);
+            }
+            if !with.is_empty() {
+                text.insert(&mut txn, r.start as u32, with);
+            }
         }
         drop(txn);
-        let Some(BlockKind::Page(page)) = self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.blocks).find(|e| e.id == id).map(|e| &mut e.kind) else { return };
-        page.text.replace_range(range, with);
+        let Some(cache) = self.page_cache(layer, id) else { return };
+        for (r, with) in edits.iter().rev() {
+            cache.replace_range(r.clone(), with);
+        }
         self.blocks_rev += 1;
+    }
+
+    /// Ends the current undo step so the next edit starts a new one.
+    pub fn page_undo_boundary(&mut self, id: BlockId) {
+        if let Some(u) = self.undo.get_mut(&id) {
+            u.reset();
+        }
+    }
+
+    /// Undoes (or redoes) this client's last step on the page's text, never anyone else's; the new text is read back into the cache.
+    pub fn page_undo(&mut self, id: BlockId, redo: bool) -> bool {
+        let Some((layer, text)) = self.page_text(id) else { return false };
+        let Some(u) = self.undo.get_mut(&id) else { return false };
+        u.reset();
+        let done = if redo { u.redo_blocking() } else { u.undo_blocking() };
+        u.reset();
+        let now = text.get_string(&self.doc.transact());
+        let Some(cache) = self.page_cache(layer, id) else { return false };
+        if *cache == now {
+            return false;
+        }
+        *cache = now;
+        self.blocks_rev += 1;
+        done
+    }
+
+    pub fn page_anchor(&self, id: BlockId, offset: usize, after: bool) -> Option<Anchor> {
+        let (_, text) = self.page_text(id)?;
+        let assoc = if after { Assoc::After } else { Assoc::Before };
+        text.sticky_index(&mut self.doc.transact_mut(), u32::try_from(offset).ok()?, assoc).map(Anchor)
+    }
+
+    pub fn page_resolve(&self, id: BlockId, a: &Anchor) -> Option<usize> {
+        self.page_text(id)?;
+        a.0.get_offset(&self.doc.transact()).map(|o| o.index as usize)
     }
 
     pub fn remove_block(&mut self, id: BlockId) {
         let Some((layer, _)) = self.find_block(id) else { return };
+        self.undo.remove(&id);
         if let Some(Out::YMap(blocks)) = self.layer_map(layer).and_then(|m| m.get(&self.doc.transact(), "blocks")) {
             blocks.remove(&mut self.doc.transact_mut(), &id.to_string());
         }
