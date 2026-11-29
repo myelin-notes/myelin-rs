@@ -20,3 +20,8 @@ pub fn enter<E: Styled + IntoElement + 'static>(el: E, id: impl Into<ElementId>,
         }
     })
 }
+
+/// Fades out over `fast_ms`; the host drops the element when it ends.
+pub fn exit<E: Styled + IntoElement + 'static>(el: E, id: impl Into<ElementId>, theme: &Theme) -> impl IntoElement {
+    el.with_animation(id, Animation::new(Duration::from_millis(theme.tokens.motion.fast_ms)).with_easing(ease_out_quint()), |el, t| el.opacity(1. - t))
+}

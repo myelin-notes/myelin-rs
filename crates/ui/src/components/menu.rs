@@ -8,7 +8,7 @@ use gpui::{
     App, Bounds, Context, Div, FocusHandle, MouseButton, Pixels, Point, Render, Role, SharedString, Stateful,
     Window, div, px, prelude::*,
 };
-use std::{cell::{Cell, RefCell}, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc, time::Duration};
 
 pub struct Item {
     id: SharedString,
@@ -124,6 +124,7 @@ impl Menu {
             focus: cx.focus_handle(),
             sheet: false,
             bounds: Rc::default(),
+            hover_open: 0,
         });
         let focus = view.read(cx).focus.clone();
         let mut o = Overlay::new(self.id.clone(), Kind::Menu, place, move |sheet, _, cx| {
@@ -190,7 +191,10 @@ struct MenuView {
     focus: FocusHandle,
     sheet: bool,
     bounds: Rc<RefCell<Vec<Bounds<Pixels>>>>,
+    hover_open: u64,
 }
+
+const SUBMENU_DELAY: Duration = Duration::from_millis(120);
 
 impl MenuView {
     fn enabled(&self) -> Vec<bool> {
@@ -199,7 +203,7 @@ impl MenuView {
 
     fn activate(&mut self, i: usize, window: &mut Window, cx: &mut App) {
         let Some(Entry::Item(item)) = self.menu.entries.get(i) else { return };
-        if item.disabled {
+        if item.disabled || !overlay::is_open(window, cx, &self.menu.id) {
             return;
         }
         if let Some(sub) = &item.sub {
@@ -324,12 +328,24 @@ impl Render for MenuView {
                         .when(is_sub_item, |e| e.aria_expanded(false))
                         .when(item.disabled, |e| e.aria_disabled(true).opacity(0.5).cursor_not_allowed())
                         .on_hover(cx.listener(move |this, hovered: &bool, window, cx| {
-                            if *hovered && !this.menu.entries.is_empty() {
-                                if is_sub_item {
-                                    this.activate(i, window, cx);
-                                } else {
-                                    overlay::close_children(window, cx, &hover_menu);
-                                }
+                            this.hover_open += 1;
+                            if !*hovered || this.menu.entries.is_empty() {
+                                return;
+                            }
+                            if is_sub_item {
+                                let token = this.hover_open;
+                                cx.spawn_in(window, async move |this, cx| {
+                                    cx.background_executor().timer(SUBMENU_DELAY).await;
+                                    this.update_in(cx, |this, window, cx| {
+                                        if this.hover_open == token {
+                                            this.activate(i, window, cx);
+                                        }
+                                    })
+                                    .ok();
+                                })
+                                .detach();
+                            } else {
+                                overlay::close_children(window, cx, &hover_menu);
                             }
                         }))
                         .on_click(cx.listener(move |this, _, window, cx| this.activate(i, window, cx)))

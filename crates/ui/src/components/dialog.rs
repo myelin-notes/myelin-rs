@@ -113,6 +113,9 @@ impl Dialog {
                 let (close, run) = (id.clone(), a.on_click.clone());
                 row = row.child(
                     Button::new(format!("{id}.{}", a.id), a.label.clone()).variant(a.variant).on_click(move |_, w, cx| {
+                        if !overlay::is_open(w, cx, &close) {
+                            return;
+                        }
                         if let Some(f) = &run {
                             f(w, cx);
                         }

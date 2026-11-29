@@ -6,7 +6,7 @@ use crate::{
 };
 use gpui::{AnyElement, Role, StatefulInteractiveElement as _, div, prelude::*};
 
-pub(crate) fn render(t: &Toast, seq: u64, th: &Theme, layout: Layout) -> AnyElement {
+pub(crate) fn render(t: &Toast, seq: u64, closing: bool, th: &Theme, layout: Layout) -> AnyElement {
     let r = &th.recipes.toast;
     let sp = th.space(layout);
     let mut marker = r.marker.clone();
@@ -23,17 +23,17 @@ pub(crate) fn render(t: &Toast, seq: u64, th: &Theme, layout: Layout) -> AnyElem
         .aria_label(t.message.clone())
         .aria_live(gpui::accesskit::Live::Polite)
         .accessibility_id(t.id.clone())
-        .occlude()
         .flex()
         .items_center()
         .gap(sp.md)
         .py(sp.md - gpui::px(2.))
         .px(sp.md);
+    let el = if closing { el.aria_hidden() } else { el.occlude() };
     let el = Theme::surface(el, &r.surface);
     let el = el
         .child(super::marker_el(&marker))
         .child(th.text(div().flex_1(), &r.text).child(t.message.clone()))
-        .when_some(action, |e, (label, run)| {
+        .when_some(action.filter(|_| !closing), |e, (label, run)| {
             let btn_id = gpui::SharedString::from(format!("{id}.action"));
             let dismiss = id.clone();
             e.child(
@@ -51,5 +51,9 @@ pub(crate) fn render(t: &Toast, seq: u64, th: &Theme, layout: Layout) -> AnyElem
                     .child(label),
             )
         });
-    motion::enter(el, ("toast", seq as usize), Enter::Below, th).into_any_element()
+    if closing {
+        motion::exit(el, ("toast-out", seq as usize), th).into_any_element()
+    } else {
+        motion::enter(el, ("toast", seq as usize), Enter::Below, th).into_any_element()
+    }
 }
