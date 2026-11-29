@@ -148,6 +148,7 @@ pub struct Block {
 }
 
 // shortcut: in memory only; persistence lands with save/load.
+#[derive(Clone)]
 pub struct Blobs {
     prefix: u64,
     counter: u32,

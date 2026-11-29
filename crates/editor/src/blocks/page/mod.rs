@@ -19,6 +19,7 @@ use super::latex;
 
 pub mod anchor;
 pub mod caret;
+pub mod chrome;
 pub mod edit;
 pub mod export;
 pub mod input;
@@ -39,6 +40,7 @@ use layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, Sh
 use markdown::{CALLOUT_TINT, OBJECT_CHAR, Style, Widget, parse, parse_live};
 use widget::{Sizes, Source};
 use ui::PageEditor;
+use chrome::{Chrome, Format};
 
 const FAMILY: &str = ".SystemUIFont";
 // ponytail: Menlo exists on Apple platforms only; other platforms fall back to gpui's default font until a bundled mono face exists.
@@ -132,6 +134,8 @@ struct Cached {
     /// Origins of the page's anchored elements, until the overlay hands them to the document.
     origins: Vec<(Id, [f32; 2])>,
     unsent: bool,
+    /// Find matches on this page as (band, rect, is current), valid for the signature in `.0`.
+    marks: (u64, Vec<(u32, [f32; 4], bool)>),
 }
 
 /// Quads of one band, relative to the frame's top-left.
@@ -164,6 +168,7 @@ pub struct PageRenderer {
     ink: [f32; 4],
     srgb: bool,
     sizes: Sizes,
+    pub chrome: Chrome,
 }
 
 // GitHub light and dark, as the TS app's syntax tokens: comment, keyword, string, constant, type, function, tag.
@@ -267,6 +272,7 @@ impl PageRenderer {
             ink: [0.0, 0.0, 0.0, 1.0],
             srgb: init.format.is_srgb(),
             sizes: Sizes::default(),
+            chrome: Chrome::default(),
         }
     }
 
@@ -277,6 +283,8 @@ impl PageRenderer {
         let (vmin, vmax) = ([-ctx.offset[0], -ctx.offset[1]], [-ctx.offset[0] + ctx.viewport_px[0] / ppu, -ctx.offset[1] + ctx.viewport_px[1] / ppu]);
         let (ink, paper) = (self.ink, paper(self.ink));
         let dark = ink[0] > 0.3;
+        let find = self.chrome.find();
+        let cur = find.cur;
         let side_cap = ctx.device.limits().max_texture_dimension_2d.min(4096) as f32;
         let zk = (ppu.log2() * 8.0).round() as i32;
         for it in ctx.blocks {
@@ -291,7 +299,7 @@ impl PageRenderer {
             let slots = ctx.slots.get(&id).map_or(&[][..], Vec::as_slice);
             slots.iter().for_each(|s| (s.id, s.offset, s.gap.map(f32::to_bits)).hash(&mut hasher));
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), objects: Vec::new(), numbers: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0, gaps: Vec::new() }), used: 0, origins: Vec::new(), unsent: false });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), objects: Vec::new(), numbers: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0, gaps: Vec::new() }), used: 0, origins: Vec::new(), unsent: false, marks: (0, Vec::new()) });
             if cached.sig != lsig {
                 // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
                 let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };
@@ -305,6 +313,13 @@ impl PageRenderer {
                 (cached.sig, cached.unsent) = (lsig, true);
             }
             cached.used = self.tick;
+            let mut hasher = DefaultHasher::new();
+            (lsig, find.version, find.open).hash(&mut hasher);
+            if cached.marks.0 != hasher.finish() {
+                let hits = find.hits.iter().enumerate().filter(|(_, h)| find.open && h.block == id);
+                let marks = hits.flat_map(|(i, h)| h.at.rects(&cached.laid).into_iter().map(move |(b, r)| (b, r, i == cur))).collect();
+                cached.marks = (hasher.finish(), marks);
+            }
             let laid = &cached.laid;
             if (laid.height - h).abs() > 0.01 {
                 self.heights.push((id, laid.height));
@@ -364,6 +379,10 @@ impl PageRenderer {
                 };
                 band.used = true;
                 solid.extend(band.solid.iter().map(|q| Quad { rect: [q.rect[0] + x, q.rect[1] + y, q.rect[2], q.rect[3]], ..*q }));
+                for &(_, r, current) in cached.marks.1.iter().filter(|m| m.0 == b) {
+                    let (c, a) = if current { ([1.0, 0.55, 0.1], 0.6) } else { ([1.0, 0.85, 0.2], 0.45) };
+                    solid.push(Quad::solid([r[0] + x, r[1] + y, r[2], r[3]], scaled(target_color([c[0], c[1], c[2], 1.0], self.srgb), a)));
+                }
                 text.extend(band.glyphs.iter().map(|q| Quad { rect: [q.rect[0] + x, q.rect[1] + y, q.rect[2], q.rect[3]], ..*q }));
                 for o in laid.objects.iter().filter(|o| o.band == b) {
                     solid.extend(object_quad(ctx, o, [x, y], ink, dark, &self.sizes, side_cap));
@@ -385,6 +404,61 @@ impl PageRenderer {
             let cutoff = used[used.len() / 2];
             self.laid.retain(|_, c| c.used >= cutoff);
         }
+    }
+
+    pub fn chrome(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
+        let (el, export) = self.chrome.view(doc, session, window, cx);
+        if let Some((id, format)) = export {
+            self.export(id, format, doc, cx);
+        }
+        el
+    }
+
+    #[cfg(target_family = "wasm")]
+    fn export(&mut self, _: BlockId, _: Format, _: &Document, _: &mut Context<CanvasView>) {}
+
+    // ponytail: the file dialog opens in the home folder and the result is only logged; add a toast and a remembered folder with the app's notification UI.
+    #[cfg(not(target_family = "wasm"))]
+    fn export(&mut self, id: BlockId, format: Format, doc: &Document, cx: &mut Context<CanvasView>) {
+        let Some((_, el)) = doc.find_block(id) else { return };
+        let BlockKind::Page(page) = &el.kind else { return };
+        let (page, width) = (page.clone(), el.rect[2]);
+        let (stem, ext) = (export::file_stem(&page.name), if format == Format::Pdf { "pdf" } else { "md" });
+        let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_default();
+        let picked = cx.prompt_for_new_path(&home, Some(&format!("{stem}.{ext}")));
+        let (system, sizes, blobs, slots) = (self.system.clone(), self.sizes.clone(), doc.blobs.clone(), doc.page_slots(id));
+        cx.spawn(async move |_, cx| {
+            let Ok(Ok(Some(path))) = picked.await else { return };
+            let bg = cx.background_executor();
+            let written = if format == Format::Markdown {
+                let md = page.markdown(0..page.text.len());
+                bg.spawn(async move { std::fs::write(&path, md).map_err(|e| e.to_string()) }).await
+            } else {
+                // Diagrams and images are rendered first so layout knows their sizes.
+                let jobs = pdf::jobs(&parse(&page.text), |b| blobs.get(b));
+                let s = sizes.clone();
+                let pictures = bg.spawn(async move { pdf::prepare(jobs, &s) }).await;
+                let g = geometry(width, &page);
+                let shaper = Gpui { text: &system, sizes: &sizes, blobs: &blobs };
+                let mut laid = layout_gaps(parse(&page.text), &page.tables, &g, &anchor::gaps(&slots), &shaper, &mut ShapeCache::default());
+                if page.page_numbers {
+                    number_pages(&mut laid, &g, &shaper);
+                }
+                let origins = anchor::origins(&slots, &laid);
+                let ink: Vec<_> = page.ink.iter().filter_map(|i| Some(export::Anchored { ink: i, origin: origins.iter().find(|o| o.0 == i.id)?.1 })).collect();
+                let sheets = export::sheets(&laid, &g, &ink);
+                bg.spawn(async move {
+                    let bytes = pdf::render(&sheets, &pictures)?;
+                    std::fs::write(&path, bytes).map_err(|e| e.to_string())
+                })
+                .await
+            };
+            match written {
+                Ok(()) => log::info!("exported page frame"),
+                Err(e) => log::error!("page frame export failed: {e}"),
+            }
+        })
+        .detach();
     }
 
     /// An anchored element's origin as laid out this frame.

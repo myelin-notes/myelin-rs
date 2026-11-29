@@ -308,9 +308,11 @@ impl CanvasView {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+        let typing = self.gpu.as_ref().is_some_and(|g| g.page.chrome.typing());
         match e.keystroke.key.as_str() {
             "escape" => self.session.set_editing(&mut self.doc, None),
-            "delete" | "backspace" if self.session.editing().is_none() => self.session.delete_selected(&mut self.doc),
+            "delete" | "backspace" if self.session.editing().is_none() && !typing => self.session.delete_selected(&mut self.doc),
+            _ if self.gpu.as_ref().is_some_and(|g| g.page.chrome.key(e)) => {}
             _ => return,
         }
         cx.notify();
@@ -701,12 +703,14 @@ impl Render for CanvasView {
         let panel = self.layers_panel(&colors, cx);
         let selection = self.selection_outline(&colors);
         let anchor_bar = self.anchor_bar(&colors, cx);
+        let mut chrome = None;
         let overlay = match self.gpu.as_mut() {
             // All run every frame: each applies its pending resizes and ends its own stale session.
             Some(g) => {
                 let text = g.text.overlay(&mut self.doc, &mut self.session, window, cx);
                 let latex = g.latex.overlay(&mut self.doc, &mut self.session, window, cx);
                 let page = g.page.overlay(&mut self.doc, &mut self.session, window, cx);
+                chrome = g.page.chrome(&mut self.doc, &mut self.session, window, cx);
                 text.or(latex).or(page)
             }
             None => None,
@@ -734,6 +738,7 @@ impl Render for CanvasView {
             )
             .children(selection)
             .children(anchor_bar)
+            .children(chrome)
             .children(overlay)
             .child(div().absolute().size_full().flex().flex_col().child(bar).child(div().flex_1().flex().child(area).child(panel)))
     }

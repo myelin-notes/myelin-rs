@@ -66,7 +66,7 @@ fn png(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
 }
 
 fn unpremultiply(rgba: &mut [u8]) {
-    for p in rgba.chunks_exact_mut(4) {
+    for p in rgba.as_chunks_mut::<4>().0 {
         let a = u16::from(p[3]);
         if a != 0 && a != 255 {
             for c in &mut p[..3] {
@@ -86,7 +86,7 @@ pub fn prepare(jobs: Vec<Job>, sizes: &Sizes) -> Pictures {
                 let b = latex::fit_bucket(f.size, RASTER * 1.5, 4096.0);
                 let Some(r) = latex::rasterize(&f.list, b) else { continue };
                 // The raster is white premultiplied by its alpha; paper wants dark ink under the same alpha.
-                let rgba: Vec<u8> = r.rgba.chunks_exact(4).flat_map(|p| [26, 26, 26, p[3]]).collect();
+                let rgba: Vec<u8> = r.rgba.as_chunks::<4>().0.iter().flat_map(|p| [26, 26, 26, p[3]]).collect();
                 out.extend(png(&rgba, r.width, r.height).map(|p| (ObjKind::Math { src, display }, Picture::Png(p))));
             }
             Job::Mermaid(src) => {

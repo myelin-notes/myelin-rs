@@ -18,7 +18,8 @@ fn case_folding_maps_back_to_original_bytes() {
     // 'İ' lowercases to two chars; the match still ends on a char boundary of the original.
     let hay = "xİy";
     let m = find_ci(hay, "i\u{307}y");
-    assert_eq!(m, [1..hay.len()]);
+    assert_eq!(m.len(), 1);
+    assert_eq!(m[0], 1..hay.len());
     assert!(find_ci("abc", "").is_empty());
     assert_eq!(find_ci("aaaa", "aa"), [0..2, 2..4]);
 }

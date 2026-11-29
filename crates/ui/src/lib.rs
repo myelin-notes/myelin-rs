@@ -11,3 +11,7 @@ pub fn button(id: impl Into<ElementId>, label: impl IntoElement, colors: &Colors
         .cursor_pointer()
         .child(label)
 }
+
+pub fn panel(id: impl Into<ElementId>, colors: &Colors) -> Stateful<Div> {
+    div().id(id).occlude().flex().flex_col().gap_1().p_2().rounded_md().border_1().border_color(colors.border).bg(colors.container).text_color(colors.text).text_xs()
+}
