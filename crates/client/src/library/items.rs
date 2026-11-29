@@ -4,13 +4,12 @@ use crate::{
     nav::{self, Screen},
     sample::{self, NoteKind, TAGS},
 };
-use gpui::{AnyElement, App, Entity, FontWeight, IntoElement, SharedString, Window, div, prelude::*};
+use gpui::{AnyElement, App, Entity, IntoElement, SharedString, Window, div, prelude::*};
 use gpui_elements::editable_text::EditableTextState;
 use model::{Hit, Node, Query, View};
 use std::rc::Rc;
 use ui::{
     Button, Card, CardMedia, Icon, IconButton, ExplorerRow, ItemCard, Layout, LinkCard, SearchField, Size, Tag, Theme, Variant, icon,
-    theme::{Family, TextStyle},
 };
 
 #[derive(Clone, Copy)]
@@ -78,15 +77,14 @@ pub fn title(s: &Snap, _: &mut Window, cx: &mut App) -> AnyElement {
     let th = Theme::get(cx);
     let layout = Layout::get(cx);
     let sp = th.space(layout);
-    let size = th.tokens.text.title * 2.;
-    let heading = TextStyle::new(Family::Heading, size, FontWeight::EXTRA_LIGHT, th.tokens.palette.fg);
+    let heading = &th.recipes.text.display;
     let _ = s;
     let el = div()
         .flex()
         .items_center()
         .justify_between()
         .gap(sp.md)
-        .child(th.text(div(), &heading).child("Digital Library"))
+        .child(th.text(div(), heading).child("Digital Library"))
         .when(layout.compact(), |e| {
             e.child(IconButton::new("library.settings", Icon::Settings, "Settings").on_click(|_, _, cx| nav::go(Screen::Settings, cx)))
         });
@@ -341,13 +339,13 @@ fn tags(s: &Snap, th: &Theme, cx: &App) -> AnyElement {
 fn recents(s: &Snap, th: &Theme, cx: &App) -> AnyElement {
     let sp = th.space(Layout::get(cx));
     let lib = sample::library();
-    let heading = TextStyle::new(Family::Heading, th.tokens.text.title, FontWeight::NORMAL, th.tokens.palette.fg);
+    let heading = &th.recipes.text.title;
     let _ = s;
     div()
         .flex()
         .flex_col()
         .gap(sp.lg)
-        .child(th.text(div(), &heading).child("Recently Opened"))
+        .child(th.text(div(), heading).child("Recently Opened"))
         .children(lib.notes.iter().take(RECENT).enumerate().map(|(i, n)| {
             ItemCard::new(
                 format!("library.recent.{}", n.id),

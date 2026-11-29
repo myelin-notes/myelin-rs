@@ -7,7 +7,6 @@ use gpui::{Context, IntoElement, Pixels, Render, SharedString, Window, div, px, 
 use std::{collections::HashSet, ops::Range};
 use ui::{
     Icon, IconButton, Item, Layout, ListRow, Menu, ResizeHandle, SearchField, Size, TreeRow, Theme, Variant, scroll_area,
-    theme::{Family, TextStyle},
 };
 
 const TAGS_MIN: Pixels = px(80.);
@@ -204,7 +203,7 @@ impl Render for Sidebar {
         let label = |text: &'static str| {
             th.text(
                 div(),
-                &TextStyle { upper: true, tracking: px(1.), ..TextStyle::new(Family::Mono, th.tokens.text.micro, gpui::FontWeight::SEMIBOLD, p.muted) },
+                &th.recipes.text.eyebrow,
             )
             .child(text)
         };
@@ -274,7 +273,7 @@ impl Render for Sidebar {
                     .flex()
                     .items_center()
                     .gap(sp.xs)
-                    .child(div().text_size(th.tokens.text.caption).text_color(p.muted).child(format!("{}", self.tag_ids.len())))
+                    .child(th.text(div(), &th.recipes.text.muted).child(format!("{}", self.tag_ids.len())))
                     .child(IconButton::new("shell.sidebar.tags.add", Icon::Plus, "Add tag").size(Size::Xs)),
             );
 
@@ -295,7 +294,7 @@ impl Render for Sidebar {
                 list = list.child(
                     ListRow::new(self.tag_ids[t].clone(), self.tag_labels[t].clone())
                         .selected(on)
-                        .trailing(div().text_size(th.tokens.text.micro).text_color(p.muted).child(self.tag_counts[t].clone()))
+                        .trailing(th.text(div(), &th.recipes.text.muted).child(self.tag_counts[t].clone()))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if !this.active_tags.remove(&t) {
                                 this.active_tags.insert(t);

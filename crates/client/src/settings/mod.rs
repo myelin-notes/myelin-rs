@@ -8,7 +8,6 @@ mod sections;
 use gpui::{AnyElement, Context, IntoElement, Pixels, Render, ScrollHandle, Window, div, point, px, prelude::*};
 use ui::{Button, Icon, Item, Layout, ListRow, Menu, Variant, Width, scroll_area, theme::Theme};
 
-use parts::{style_eyebrow, style_title};
 
 struct Meta {
     id: &'static str,
@@ -119,7 +118,7 @@ impl Render for SettingsView {
                     .flex()
                     .flex_col()
                     .gap(sp.md)
-                    .child(th.text(div(), &style_title(&th)).text_size(th.tokens.text.title * 1.6).child("Settings"))
+                    .child(th.text(div(), &th.recipes.text.page_title).child("Settings"))
                     .when(!railed, |e| {
                         let scroll = self.scroll.clone();
                         let mut menu = Menu::new("settings.jump.menu");
@@ -151,7 +150,7 @@ impl Render for SettingsView {
                 .w(px(RAIL_WIDTH))
                 .flex_none()
                 .pt(sp.xl * 2.)
-                .child(th.text(div(), &style_eyebrow(&th)).mb(sp.lg).child("Settings"))
+                .child(th.text(div(), &th.recipes.text.eyebrow).mb(sp.lg).child("Settings"))
                 .child(nav)
                 // The rail sits outside the scroll area, so wheel events over it are forwarded.
                 .on_scroll_wheel(move |e, w, _| {

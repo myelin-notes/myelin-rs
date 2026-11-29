@@ -4,11 +4,10 @@ use crate::{
     palette, sample,
 };
 use gpui::{
-    Context, Entity, FontWeight, IntoElement, MouseButton, Pixels, Render, Window, WindowControlArea, div, px, prelude::*,
+    Context, Entity, IntoElement, MouseButton, Pixels, Render, Window, WindowControlArea, div, px, prelude::*,
 };
 use ui::{
     IconButton, Icon, Item, Layout, Menu, Size, TabItem, Theme, WindowControl,
-    theme::{Family, TextStyle},
 };
 
 const TRAFFIC_LIGHT_INSET: Pixels = px(78.);
@@ -85,7 +84,7 @@ impl Render for TabBar {
         if phone {
             let title = sample::TABS.get(self.active).map_or("Library", |t| t.title);
             bar = bar.child(
-                th.text(div(), &TextStyle::new(Family::Ui, th.tokens.text.caption, FontWeight::MEDIUM, p.fg))
+                th.text(div(), &th.recipes.text.caption)
                     .flex_1()
                     .min_w_0()
                     .flex()

@@ -1,14 +1,14 @@
 use super::{
     canvas_style::CanvasStyleEditor,
     dialogs,
-    parts::{ActionCard, OptionsRow, ToggleRow, icon_box, opt, panel, row_surface, section_header, stack, style_desc, style_label, style_value, text_block},
+    parts::{ActionCard, OptionsRow, ToggleRow, icon_box, opt, panel, row_surface, section_header, stack, text_block},
 };
 use gpui::{App, ElementId, FontWeight, SharedString, Window, div, prelude::*};
 use std::time::Duration;
 use ui::{
     Button, Choice, Icon, Layout, Menu, Item, Separator, Size, TextInput, Variant, icon,
     components::Lead,
-    theme::{Family, Mode, TextStyle, Theme},
+    theme::{Mode, Theme},
 };
 
 const MOD_KEY: &str = if cfg!(target_vendor = "apple") { "⌘" } else { "Ctrl" };
@@ -39,7 +39,7 @@ impl RenderOnce for Appearance {
                             .gap(sp.sm)
                             .px(sp.xs)
                             .child(icon(i).size(sp.icon).text_color(color))
-                            .child(th.text(div(), &style_desc(&th)).text_color(color).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(label)),
+                            .child(th.text(div(), &th.recipes.text.muted).text_color(color).font_weight(if on { FontWeight::SEMIBOLD } else { FontWeight::NORMAL }).child(label)),
                     ),
             );
         }
@@ -182,8 +182,7 @@ impl RenderOnce for Transcription {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let th = Theme::get(cx);
         let sp = th.space(Layout::get(cx));
-        let p = &th.tokens.palette;
-        let size_style = TextStyle::new(Family::Ui, th.tokens.text.small, FontWeight::NORMAL, p.muted);
+        let size_style = &th.recipes.text.muted;
         let mut list = div().id("settings.transcription.models").flex().flex_col();
         for (id, label, mb, desc) in MODELS {
             let installed = mb == 0;
@@ -209,10 +208,10 @@ impl RenderOnce for Transcription {
                                                 .flex()
                                                 .items_baseline()
                                                 .gap(sp.sm)
-                                                .child(th.text(div(), &style_label(&th)).child(label))
+                                                .child(th.text(div(), &th.recipes.text.label).child(label))
                                                 .child(th.text(div(), &size_style).child(if installed { SharedString::from("Included") } else { format!("{mb} MB").into() })),
                                         )
-                                        .child(th.text(div(), &style_desc(&th)).child(desc)),
+                                        .child(th.text(div(), &th.recipes.text.muted).child(desc)),
                                 ),
                             ),
                     )
@@ -321,7 +320,7 @@ impl RenderOnce for Mcp {
         let prompt = "Install the Myelin Notes MCP server for this running desktop app. Use Streamable HTTP with the endpoint http://127.0.0.1:3846/mcp. Name the server myelin. This server is local to this computer, so Myelin Notes must stay open with MCP enabled.";
         let copied = window.use_keyed_state(ElementId::from("settings.mcp.copied"), cx, |_, _| false);
         let done = *copied.read(cx);
-        let mono = TextStyle::new(Family::Mono, th.tokens.text.small, FontWeight::NORMAL, p.muted);
+        let mono = &th.recipes.text.mono;
         let copy = Button::new("settings.mcp.copy", if done { "Copied" } else { "Copy" })
             .icon(if done { Icon::Check } else { Icon::ClipboardCopy })
             .variant(Variant::Outline)
@@ -462,7 +461,7 @@ impl RenderOnce for About {
                 .px(sp.lg)
                 .py(sp.md)
                 .child(text_block(&th, "Version", "The version of Myelin Notes currently installed."))
-                .child(th.text(div(), &style_value(&th)).child(env!("CARGO_PKG_VERSION"))),
+                .child(th.text(div(), &th.recipes.text.mono).child(env!("CARGO_PKG_VERSION"))),
         )
     }
 }

@@ -1,13 +1,12 @@
 use crate::nav::{self, Screen};
-use gpui::{FontWeight, IntoElement, Window, div, prelude::*};
-use ui::{Button, Card, Icon, Layout, Size, Theme, icon, theme::Family, theme::TextStyle};
+use gpui::{IntoElement, Window, div, prelude::*};
+use ui::{Button, Card, Icon, Layout, Size, Theme, icon};
 
 pub fn page(window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
     let th = Theme::get(cx);
     let layout = Layout::get(cx);
     let sp = th.space(layout);
     let p = &th.tokens.palette;
-    let heading = if layout.compact() { th.tokens.text.title * 1.5 } else { th.tokens.text.title * 2. };
     let _ = window;
     div()
         .id("home")
@@ -31,12 +30,12 @@ pub fn page(window: &mut Window, cx: &mut gpui::App) -> impl IntoElement {
                     )),
                 )
                 .child(
-                    th.text(div(), &TextStyle::new(Family::Heading, heading, FontWeight::EXTRA_LIGHT, p.fg))
+                    th.text(div(), if layout.compact() { &th.recipes.text.display_compact } else { &th.recipes.text.display })
                         .line_height(gpui::relative(1.05))
                         .child("Digital Library"),
                 )
                 .child(
-                    th.text(div(), &TextStyle::new(Family::Ui, th.tokens.text.field, FontWeight::NORMAL, p.muted))
+                    th.text(div(), &th.recipes.text.lead)
                         .max_w(sp.xl * 14.)
                         .child("Create a canvas to start collecting ideas, notes, and research."),
                 )

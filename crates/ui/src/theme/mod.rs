@@ -385,6 +385,23 @@ pub struct Recipes {
     pub separator: Hsla,
     pub scroll: ScrollRecipe,
     pub link: Stroke,
+    pub text: TextRecipe,
+}
+
+pub struct TextRecipe {
+    pub display: TextStyle,
+    pub display_compact: TextStyle,
+    pub page_title: TextStyle,
+    pub title: TextStyle,
+    pub heading: TextStyle,
+    pub strong: TextStyle,
+    pub eyebrow: TextStyle,
+    pub action: TextStyle,
+    pub label: TextStyle,
+    pub lead: TextStyle,
+    pub muted: TextStyle,
+    pub caption: TextStyle,
+    pub mono: TextStyle,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]

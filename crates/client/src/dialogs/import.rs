@@ -140,17 +140,17 @@ impl Render for Job {
             Phase::Preview => {
                 let mut col = div().flex().flex_col().gap(sp.md).child(
                     panel(div())
-                        .child(div().font_weight(gpui::FontWeight::MEDIUM).text_color(p.fg).child(self.p.name))
+                        .child(th.text(div(), &th.recipes.text.label).child(self.p.name))
                         .children(self.p.lines.iter().map(|(i, t)| {
                             div().flex().items_center().gap(sp.sm).text_color(p.fg_soft).child(icon(*i).size(sp.icon_sm)).child(*t)
                         }))
-                        .children(self.p.skipped.map(|s| div().text_size(th.tokens.text.small).text_color(p.muted).child(s))),
+                        .children(self.p.skipped.map(|s| th.text(div(), &th.recipes.text.muted).child(s))),
                 );
                 if self.p.conflict {
                     let replace = self.replace;
                     col = col.child(
                         panel(div())
-                            .child(div().flex().items_center().gap(sp.sm).font_weight(gpui::FontWeight::MEDIUM).text_color(p.fg).child(icon(Icon::TriangleAlert).size(sp.icon)).child("A folder with this name already exists"))
+                            .child(th.text(div(), &th.recipes.text.label).flex().items_center().gap(sp.sm).child(icon(Icon::TriangleAlert).size(sp.icon)).child("A folder with this name already exists"))
                             .child(
                                 ui::RadioGroup::new("dialogs.import.conflict", "Conflict")
                                     .option("dialogs.import.conflict.rename", "Keep both (rename)")
@@ -187,7 +187,7 @@ impl Render for Job {
                 .flex_col()
                 .gap(sp.sm)
                 .child(
-                    div().flex().items_center().gap(sp.sm).font_weight(gpui::FontWeight::MEDIUM).text_color(p.fg).child(icon(Icon::CircleCheck).size(sp.icon).text_color(p.success)).child("Import complete"),
+                    th.text(div(), &th.recipes.text.label).flex().items_center().gap(sp.sm).child(icon(Icon::CircleCheck).size(sp.icon).text_color(p.success)).child("Import complete"),
                 )
                 .child(panel(div()).child(div().text_color(p.fg_soft).child(self.p.summary)))
                 .into_any_element(),
@@ -246,8 +246,8 @@ pub fn import_picker(window: &mut Window, cx: &mut gpui::App) {
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .child(div().font_weight(gpui::FontWeight::MEDIUM).text_color(p.fg).child(pr.label))
-                                .child(div().text_size(th.tokens.text.small).text_color(p.muted).child(pr.description)),
+                                .child(th.text(div(), &th.recipes.text.label).child(pr.label))
+                                .child(th.text(div(), &th.recipes.text.muted).child(pr.description)),
                         )
                         .child(icon(Icon::ChevronRight).size(sp.icon).text_color(p.muted))
                 }))

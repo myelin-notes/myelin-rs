@@ -1,8 +1,8 @@
-use super::parts::{panel, section_header, style_desc, style_label, text_block};
-use gpui::{App, ColorExt as _, Entity, FontWeight, SharedString, Window, div, prelude::*};
+use super::parts::{panel, section_header, text_block};
+use gpui::{App, ColorExt as _, Entity, SharedString, Window, div, prelude::*};
 use ui::{
     Button, Choice, Chip, Icon, Item, Layout, Menu, Separator, Size, TextInput, Tone, Variant, icon,
-    theme::{Family, TextStyle, Theme},
+    theme::Theme,
 };
 
 const KINDS: [(&str, &str, &str, Icon); 3] = [
@@ -49,7 +49,7 @@ impl RenderOnce for Repository {
             (s.kind, s.signed_in, s.owner, s.repo, s.branch)
         };
 
-        let heading = TextStyle::new(Family::Heading, th.tokens.text.large, FontWeight::NORMAL, p.fg);
+        let heading = &th.recipes.text.heading;
         let mut kinds = div().flex().flex_col();
         for (i, (id, label, desc, ic)) in KINDS.into_iter().enumerate() {
             let on = kind == i;
@@ -84,8 +84,8 @@ impl RenderOnce for Repository {
                                     .flex()
                                     .flex_col()
                                     .gap(sp.xs / 2.)
-                                    .child(th.text(div(), &heading).text_color(if on { p.primary } else { p.fg }).child(label))
-                                    .child(th.text(div(), &style_desc(&th)).child(desc)),
+                                    .child(th.text(div(), heading).text_color(if on { p.primary } else { p.fg }).child(label))
+                                    .child(th.text(div(), &th.recipes.text.muted).child(desc)),
                             ),
                     ),
             );
@@ -143,8 +143,8 @@ impl RenderOnce for Repository {
                 .child(right)
         };
 
-        let caption = |text: &'static str| th.text(div(), &super::parts::style_eyebrow(&th)).mb(sp.xs).child(text);
-        let slash = |t: &'static str| th.text(div(), &heading).text_color(p.muted).child(t);
+        let caption = |text: &'static str| th.text(div(), &th.recipes.text.eyebrow).mb(sp.xs).child(text);
+        let slash = |t: &'static str| th.text(div(), heading).text_color(p.muted).child(t);
         let field = |id: &'static str, label: SharedString, icon: Icon, disabled: bool, menu: Menu, window: &Window| {
             div().flex_1().min_w_0().child(menu.dropdown(Button::new(id, label).variant(Variant::Ghost).icon(icon).icon_end(Icon::ChevronDown).disabled(disabled), window, cx))
         };
@@ -213,7 +213,7 @@ impl RenderOnce for Repository {
             ("Setup required", Tone::Neutral, None, "Sign in and choose a repository to enable sync.")
         };
         let stat = |label: &'static str, value: &'static str| {
-            div().child(th.text(div(), &super::parts::style_eyebrow(&th)).child(label)).child(th.text(div(), &style_label(&th)).mt(sp.xs).child(value))
+            div().child(th.text(div(), &th.recipes.text.eyebrow).child(label)).child(th.text(div(), &th.recipes.text.label).mt(sp.xs).child(value))
         };
         let status = panel(&th)
             .px(sp.xl)

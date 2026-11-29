@@ -1,6 +1,6 @@
 use super::{
     dialogs,
-    parts::{OptionsRow, opt, stack, style_desc},
+    parts::{OptionsRow, opt, stack, },
 };
 use gpui::{App, Bounds, ColorExt as _, Hsla, PaintQuad, Window, canvas, div, hsla, point, px, size, prelude::*};
 use ui::{
@@ -121,7 +121,7 @@ impl RenderOnce for CanvasStyleEditor {
                                             preview(i, line, back).into_any_element()
                                         }),
                                 )
-                                .child(th.text(div(), &style_desc(&th)).text_color(color).child(label)),
+                                .child(th.text(div(), &th.recipes.text.muted).text_color(color).child(label)),
                         ),
                 ),
             );

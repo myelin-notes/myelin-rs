@@ -328,5 +328,24 @@ fn recipes(t: &Tokens, dark: bool, elevated: Vec<Shadow>) -> Recipes {
         separator: p.divider,
         scroll: ScrollRecipe { thumb: p.muted.opacity(0.4), width: px(6.) },
         link: Stroke::solid(3., p.accent),
+        text: {
+            let heading = |size: Pixels, w: FontWeight| TextStyle::new(Family::Heading, size, w, p.fg);
+            let eyebrow = |size: Pixels, w: FontWeight, track: f32| TextStyle { upper: true, tracking: px(track), ..mono(size, w, p.muted) };
+            TextRecipe {
+                display: heading(t.text.title * 2., FontWeight::EXTRA_LIGHT),
+                display_compact: heading(t.text.title * 1.5, FontWeight::EXTRA_LIGHT),
+                page_title: heading(t.text.title * 1.6, FontWeight::NORMAL),
+                title: heading(t.text.title, FontWeight::NORMAL),
+                heading: heading(t.text.large, FontWeight::NORMAL),
+                strong: ui(t.text.large, FontWeight::SEMIBOLD, p.fg),
+                eyebrow: eyebrow(t.text.micro, FontWeight::NORMAL, 1.2),
+                action: TextStyle { upper: true, tracking: px(1.), ..ui(t.text.small, FontWeight::MEDIUM, p.muted) },
+                label: ui(t.text.field, FontWeight::MEDIUM, p.fg),
+                lead: ui(t.text.field, FontWeight::NORMAL, p.muted),
+                muted: ui(t.text.small, FontWeight::NORMAL, p.muted),
+                caption: ui(t.text.caption, FontWeight::MEDIUM, p.fg),
+                mono: mono(t.text.field, FontWeight::NORMAL, p.muted),
+            }
+        },
     }
 }

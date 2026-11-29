@@ -1,34 +1,14 @@
-use gpui::{App, ColorExt as _, Div, ElementId, FontWeight, Role, SharedString, Window, div, px, prelude::*};
+use gpui::{App, ColorExt as _, Div, ElementId, Role, SharedString, Window, div, prelude::*};
 use std::rc::Rc;
 use ui::{
     Icon, Layout, Segmented, Switch,
     components::{ChangeHandler, Handler, Lead},
     icon,
-    theme::{Family, Fill, Space, Stroke, Surface, TextStyle, Theme},
+    theme::{Fill, Space, Stroke, Surface, Theme},
 };
 
 pub fn eid(id: &SharedString) -> ElementId {
     ElementId::from(id.clone())
-}
-
-pub fn style_title(th: &Theme) -> TextStyle {
-    TextStyle::new(Family::Heading, th.tokens.text.title, FontWeight::NORMAL, th.tokens.palette.fg)
-}
-
-pub fn style_eyebrow(th: &Theme) -> TextStyle {
-    TextStyle { upper: true, tracking: px(1.2), ..TextStyle::new(Family::Mono, th.tokens.text.micro, FontWeight::NORMAL, th.tokens.palette.muted) }
-}
-
-pub fn style_label(th: &Theme) -> TextStyle {
-    TextStyle::new(Family::Ui, th.tokens.text.field, FontWeight::MEDIUM, th.tokens.palette.fg)
-}
-
-pub fn style_desc(th: &Theme) -> TextStyle {
-    TextStyle::new(Family::Ui, th.tokens.text.small, FontWeight::NORMAL, th.tokens.palette.muted)
-}
-
-pub fn style_value(th: &Theme) -> TextStyle {
-    TextStyle::new(Family::Mono, th.tokens.text.field, FontWeight::NORMAL, th.tokens.palette.muted)
 }
 
 pub fn row_surface(th: &Theme, hover: bool) -> Surface {
@@ -47,8 +27,8 @@ pub fn text_block(th: &Theme, label: impl Into<SharedString>, desc: impl Into<Sh
         .flex()
         .flex_col()
         .gap(th.tokens.space.xs / 2.)
-        .child(th.text(div(), &style_label(th)).child(label.into()))
-        .child(th.text(div(), &style_desc(th)).child(desc.into()))
+        .child(th.text(div(), &th.recipes.text.label).child(label.into()))
+        .child(th.text(div(), &th.recipes.text.muted).child(desc.into()))
 }
 
 pub fn icon_box(th: &Theme, sp: &Space, i: Icon) -> Div {
@@ -70,8 +50,8 @@ pub fn section_header(th: &Theme, title: impl Into<SharedString>, eyebrow: impl 
         .justify_between()
         .gap(th.tokens.space.md)
         .mb(th.tokens.space.xl)
-        .child(th.text(div(), &style_title(th)).child(title.into()))
-        .child(th.text(div(), &style_eyebrow(th)).child(eyebrow.into()))
+        .child(th.text(div(), &th.recipes.text.title).child(title.into()))
+        .child(th.text(div(), &th.recipes.text.eyebrow).child(eyebrow.into()))
 }
 
 pub fn stack(th: &Theme) -> Div {
@@ -215,7 +195,7 @@ impl RenderOnce for ActionCard {
         let th = Theme::get(cx);
         let sp = th.space(Layout::get(cx));
         let hover = row_surface(&th, true);
-        let action = TextStyle { upper: true, tracking: px(1.), ..TextStyle::new(Family::Ui, th.tokens.text.small, FontWeight::MEDIUM, th.tokens.palette.muted) };
+        let action = &th.recipes.text.action;
         panel(&th)
             .id(eid(&self.id))
             .role(Role::Button)
@@ -233,7 +213,7 @@ impl RenderOnce for ActionCard {
             .child(icon_box(&th, sp, self.icon))
             .child(div().flex_1().min_w_0().child(text_block(&th, self.label, self.desc)))
             .child(
-                th.text(div(), &action)
+                th.text(div(), action)
                     .flex()
                     .flex_none()
                     .items_center()

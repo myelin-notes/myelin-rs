@@ -58,7 +58,7 @@ impl Render for WhatsNew {
                     .flex_col()
                     .gap(sp.sm)
                     .min_h(sp.xl * 5.)
-                    .child(div().font_weight(gpui::FontWeight::SEMIBOLD).text_size(th.tokens.text.large).text_color(p.fg).child(title))
+                    .child(th.text(div(), &th.recipes.text.strong).child(title))
                     .child(div().text_color(p.fg_soft).child(text)),
             )
             .child(div().flex().items_center().justify_between().gap(sp.lg).child(dots).child(buttons))

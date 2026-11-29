@@ -4,7 +4,6 @@ use ui::{
     theme::Theme,
 };
 
-use super::parts::{style_desc, style_label};
 
 const FEATURES: [(&str, &str); 6] = [
     ("AI agents over MCP", "Let the AI app you already use read your notes and, when you allow it, write to them."),
@@ -30,8 +29,8 @@ pub fn upgrade(feature: usize, window: &mut Window, cx: &mut App) {
                 .flex()
                 .flex_col()
                 .gap(sp.xs)
-                .child(th.text(div(), &super::parts::style_label(&th)).child(title))
-                .child(th.text(div(), &style_desc(&th)).child(desc))
+                .child(th.text(div(), &th.recipes.text.label).child(title))
+                .child(th.text(div(), &th.recipes.text.muted).child(desc))
                 .into_any_element()
         })
         .actions(vec![
@@ -55,7 +54,7 @@ pub fn color_picker(title: &'static str, window: &mut Window, cx: &mut App) {
                 .flex()
                 .flex_col()
                 .gap(sp.sm)
-                .child(th.text(div(), &style_label(&th)).child("Colors"))
+                .child(th.text(div(), &th.recipes.text.label).child("Colors"))
                 .child(grid)
                 .into_any_element()
         })

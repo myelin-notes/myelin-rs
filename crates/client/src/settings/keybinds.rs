@@ -1,4 +1,4 @@
-use super::parts::{eid, icon_box, panel, row_surface, style_desc, style_eyebrow, style_label};
+use super::parts::{eid, icon_box, panel, row_surface, };
 use gpui::{App, ColorExt as _, Role, SharedString, Window, div, prelude::*};
 use ui::{Button, Icon, Kbd, Layout, Size, Variant, theme::Theme};
 
@@ -81,8 +81,8 @@ impl RenderOnce for Row {
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(th.text(div(), &style_label(&th)).child(label))
-                    .child(th.text(div(), &style_desc(&th)).child(desc)),
+                    .child(th.text(div(), &th.recipes.text.label).child(label))
+                    .child(th.text(div(), &th.recipes.text.muted).child(desc)),
             )
             .child(if on {
                 div().flex_none().child(Button::new(format!("{id}.capture"), "Press a key...").size(Size::Sm)).into_any_element()
@@ -105,7 +105,7 @@ fn group(th: &Theme, title: &'static str, binds: &'static [Bind]) -> impl IntoEl
                 .gap(sp.sm)
                 .px(sp.lg)
                 .child(div().w(sp.md).h(gpui::px(1.)).bg(th.tokens.palette.muted.opacity(0.5)))
-                .child(th.text(div(), &style_eyebrow(th)).child(title)),
+                .child(th.text(div(), &th.recipes.text.eyebrow).child(title)),
         )
         .children(binds.iter().map(Row))
 }
@@ -117,7 +117,7 @@ impl RenderOnce for Keybinds {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         let th = Theme::get(cx);
         let sp = &th.tokens.space;
-        let title = th.text(div(), &super::parts::style_title(&th)).child("Keybinds");
+        let title = th.text(div(), &th.recipes.text.title).child("Keybinds");
         div()
             .child(
                 div()
