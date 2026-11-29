@@ -26,6 +26,7 @@ pub mod highlight;
 pub mod layout;
 pub mod markdown;
 pub mod paginate;
+pub mod search;
 pub mod slash;
 pub mod ui;
 pub mod widget;
