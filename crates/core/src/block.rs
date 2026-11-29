@@ -100,6 +100,33 @@ impl Page {
     pub fn preset(p: Preset) -> Self {
         Self { preset: Some(p), page_h: p.size()[1], margin: 96.0, ..Self::custom() }
     }
+
+    pub const PX_PER_INCH: f32 = 96.0;
+
+    /// A trimmed name, or the default when empty.
+    pub fn clean_name(name: &str) -> String {
+        let n = name.trim();
+        if n.is_empty() { Self::custom().name } else { n.to_owned() }
+    }
+
+    /// The margin a preset starts with in the setup panel: paper margin when coming from a custom size, else the current one.
+    pub fn margin_for(&self, preset: Option<Preset>) -> f32 {
+        if preset.is_some() && self.preset.is_none() { Self::preset(Preset::Letter).margin } else { self.margin }
+    }
+
+    /// The page after applying panel settings, and its new frame width when the paper size changes. A preset sets the paper size, a custom size keeps the current one; `None` when the margin (inches) is out of range.
+    pub fn setup(&self, preset: Option<Preset>, margin_in: f32, page_numbers: bool) -> Option<(Self, Option<f32>)> {
+        let margin = margin_in * Self::PX_PER_INCH;
+        if !margin.is_finite() || !(0.0..=Self::MAX_MARGIN).contains(&margin) {
+            return None;
+        }
+        let mut page = Self { preset, margin, page_numbers, ..self.clone() };
+        let width = preset.map(|p| {
+            page.page_h = p.size()[1];
+            p.size()[0]
+        });
+        Some((page, width))
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

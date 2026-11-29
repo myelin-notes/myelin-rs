@@ -147,3 +147,19 @@ fn anchors_follow_concurrent_edits() {
     assert_eq!(a.page_resolve(id, &caret), Some(12));
     assert_eq!(a.page_resolve(id, &end), Some(17));
 }
+
+#[test]
+fn setup_applies_paper_and_validates_margin() {
+    let custom = Page { margin: 30.0, page_h: 500.0, ..Page::custom() };
+    let (p, w) = custom.setup(Some(Preset::A4), 0.5, true).unwrap();
+    assert_eq!((p.preset, p.page_h, p.margin, p.page_numbers, w), (Some(Preset::A4), 1123.0, 48.0, true, Some(794.0)));
+    let (kept, w) = p.setup(None, 2.0, false).unwrap();
+    assert_eq!((kept.preset, kept.page_h, kept.margin, w), (None, 1123.0, 192.0, None));
+    for bad in [-0.1, 2.01, f32::NAN, f32::INFINITY] {
+        assert!(custom.setup(None, bad, false).is_none(), "{bad}");
+    }
+    assert_eq!(custom.margin_for(Some(Preset::Letter)), 96.0);
+    assert_eq!(p.margin_for(Some(Preset::Letter)), 48.0);
+    assert_eq!(Page::clean_name("  \t "), "Page Frame");
+    assert_eq!(Page::clean_name(" Notes "), "Notes");
+}
