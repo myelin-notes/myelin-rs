@@ -200,7 +200,7 @@ impl Render for Root {
             .flex_col()
             .flex_1()
             .min_w_0()
-            .child(self.tab_bar.clone())
+            .child(AnyView::from(self.tab_bar.clone()).cached(StyleRefinement::default().w_full().h(bar_height(&th, layout))))
             .child(div().flex_1().min_h_0().bg(p.page).child(content));
 
         let mut root = th

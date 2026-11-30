@@ -30,6 +30,7 @@ gpui_fonts = { path = "../gpui-ce/crates/gpui_ce_fonts", package = "gpui-ce-font
 mimalloc = "0.1"
 
 [dev-dependencies]
+libc = "0.2"
 image = { version = "0.25", default-features = false, features = ["png"] }
 gpui = { workspace = true, features = ["test-support"] }
 gpui_platform = { workspace = true, features = ["test-support"] }
