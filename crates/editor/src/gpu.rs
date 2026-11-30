@@ -132,10 +132,6 @@ impl GpuInk {
         &self.levels[level].bind_group
     }
 
-    pub fn gpu_bytes(&self) -> u64 {
-        self.levels.iter().map(|l| l.buf.size()).sum()
-    }
-
     pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ink: &mut Ink) {
         for (k, lv) in self.levels.iter_mut().enumerate() {
             let (start, staged) = ink.staged(k);
