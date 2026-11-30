@@ -5,7 +5,7 @@ mod parts;
 mod repository;
 mod sections;
 
-use gpui::{AnyElement, App, Bounds, Context, IntoElement, ListAlignment, ListOffset, ListState, Pixels, Render, Window, div, list, px, prelude::*};
+use gpui::{AnyElement, App, Context, IntoElement, ListAlignment, ListOffset, ListState, Pixels, Render, Window, div, list, px, prelude::*};
 use ui::{Button, Icon, Item, Layout, ListRow, Menu, Variant, Width, theme::Theme};
 
 
