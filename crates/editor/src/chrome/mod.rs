@@ -1,4 +1,4 @@
-mod dialogs;
+pub mod dialogs;
 mod kit;
 mod misc;
 mod panels;

@@ -1,6 +1,5 @@
 use super::{
-    dialogs,
-    parts::{OptionsRow, opt, stack, },
+    parts::{OptionsRow, opt, stack},
 };
 use gpui::{App, Bounds, ColorExt as _, Hsla, PaintQuad, Window, canvas, div, hsla, point, px, size, prelude::*};
 use ui::{
@@ -92,7 +91,7 @@ impl RenderOnce for CanvasStyleEditor {
                         .selected(on)
                         .on_click(move |_, w, cx| {
                             if i == IMAGE {
-                                dialogs::upgrade(dialogs::CANVAS_IMAGE, w, cx);
+                                crate::dialogs::upgrade(crate::dialogs::Feature::CanvasImage, w, cx);
                             } else {
                                 st.update(cx, |s, cx| {
                                     s.pattern = i;
@@ -146,7 +145,7 @@ impl RenderOnce for CanvasStyleEditor {
                     cx.notify();
                 });
                 if i == 1 {
-                    dialogs::color_picker(if field { "Background color" } else { "Pattern color" }, w, cx);
+                    editor::chrome::dialogs::color_picker(if field { "Background color" } else { "Pattern color" }, w, cx);
                 }
             })
         };

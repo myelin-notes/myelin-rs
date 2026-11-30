@@ -3,8 +3,8 @@ use ui::{Dialog, DialogAction, Icon, Layout, Segmented, Slider, Switch, TextInpu
 
 use super::kit::labelled;
 
-pub fn color_picker(window: &mut Window, cx: &mut App) {
-    Dialog::new("canvas.color-picker", "Custom color")
+pub fn color_picker(title: &'static str, window: &mut Window, cx: &mut App) {
+    Dialog::new("canvas.color-picker", title)
         .body(|window, cx| {
             let th = Theme::get(cx);
             let sp = th.space(Layout::get(cx));

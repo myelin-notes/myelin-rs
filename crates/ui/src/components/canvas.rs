@@ -60,7 +60,7 @@ impl RenderOnce for Swatch {
             .cursor_pointer()
             .focusable()
             .tab_stop(true)
-            .hover(move |s| s.border_color(hover))
+            .hover_style(move |s| s.border_color(hover))
             .when(self.selected, move |e| e.shadow(vec![ring]))
             .when_some(self.on_click, |e, f| e.on_click(move |ev, w, cx| f(ev, w, cx)))
     }

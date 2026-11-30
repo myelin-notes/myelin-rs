@@ -1,7 +1,7 @@
 use super::{ChangeHandler, commit, eid, marker_el, value};
 use crate::{Icon, Layout, icon, theme::Theme};
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ColorExt as _, Div, Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Window, canvas, deferred, div, fill, point,
+    AnyElement, App, Bounds, ClickEvent, ColorExt as _, Div, Pixels, Point, Role, ScrollHandle, SharedString, Stateful, Window, canvas, deferred, div, point,
     prelude::*, px, size,
 };
 use std::{cell::{Cell, RefCell}, collections::HashMap, rc::Rc, time::{Duration, Instant}};
@@ -370,7 +370,7 @@ pub fn scroll_area(id: impl Into<SharedString>) -> Stateful<Div> {
             let len = (view.size.height * (view.size.height / (view.size.height + max.y))).max(r.width * 4.);
             let top = view.top() + (view.size.height - len) * (-off.y / max.y).clamp(0., 1.);
             let bounds = Bounds::new(point(view.right() - r.width - px(2.), top), size(r.width, len));
-            window.paint_quad(fill(bounds, r.thumb.opacity(1. - fade)).corner_radii(r.width / 2.));
+            window.paint_quad(gpui::PaintQuad { background: r.thumb.opacity(1. - fade).into(), ..gpui::PaintQuad::new(bounds).corner_radii(r.width / 2.) });
         },
     )
     .absolute();

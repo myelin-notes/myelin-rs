@@ -1,7 +1,6 @@
 use gpui::{AppContext as _, Context, IntoElement, Render, Window, div, prelude::*};
 use ui::{Button, Dialog, Layout, Theme, Variant};
 
-#[allow(dead_code)]
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Feature {
     Agents,

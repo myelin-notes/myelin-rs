@@ -1,5 +1,4 @@
 mod canvas_style;
-mod dialogs;
 mod keybinds;
 mod parts;
 mod repository;

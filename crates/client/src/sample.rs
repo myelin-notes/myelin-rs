@@ -27,14 +27,8 @@ pub enum NoteKind {
 pub struct Tab {
     pub id: &'static str,
     pub title: &'static str,
-    pub kind: NoteKind,
 }
 
-pub struct Version {
-    pub id: &'static str,
-    pub when: &'static str,
-    pub label: &'static str,
-}
 
 pub struct Library {
     pub folders: Vec<Folder>,
@@ -44,19 +38,12 @@ pub struct Library {
 pub const TAGS: &[&str] = &["physics", "lecture", "exam", "todo", "reading", "lab", "proof", "draft"];
 
 pub const TABS: &[Tab] = &[
-    Tab { id: "tab.l07", title: "L07 Substitution", kind: NoteKind::Canvas },
-    Tab { id: "tab.quantum", title: "Quantum Mechanics — Ch. 3", kind: NoteKind::Pdf },
-    Tab { id: "tab.lab", title: "Lab 4 results", kind: NoteKind::Csv },
-    Tab { id: "tab.sketch", title: "Bridge sketch", kind: NoteKind::Image },
+    Tab { id: "tab.l07", title: "L07 Substitution" },
+    Tab { id: "tab.quantum", title: "Quantum Mechanics — Ch. 3" },
+    Tab { id: "tab.lab", title: "Lab 4 results" },
+    Tab { id: "tab.sketch", title: "Bridge sketch" },
 ];
 
-pub const VERSIONS: &[Version] = &[
-    Version { id: "v.now", when: "Just now", label: "Current" },
-    Version { id: "v.1", when: "Today, 10:42", label: "Added worked example" },
-    Version { id: "v.2", when: "Today, 09:15", label: "Lecture notes" },
-    Version { id: "v.3", when: "Yesterday, 16:03", label: "Outline" },
-    Version { id: "v.4", when: "Mon, 11:20", label: "Created" },
-];
 
 const FOLDERS: &[(&str, &str, Option<u8>, Option<usize>)] = &[
     ("f.calc", "Calculus II", Some(1), None),

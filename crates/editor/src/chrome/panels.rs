@@ -55,7 +55,7 @@ pub fn options(tool: usize, values: &Values, window: &Window, th: &Theme, cx: &A
                     row = row.child(
                         IconButton::new(format!("canvas.options.{}.{key}.add", def.id), Icon::Plus, "Add custom color")
                             .size(Size::Sm)
-                            .on_click(|_, w, cx| super::dialogs::color_picker(w, cx)),
+                            .on_click(|_, w, cx| super::dialogs::color_picker("Custom color", w, cx)),
                     );
                 }
                 labelled(label, th, row)

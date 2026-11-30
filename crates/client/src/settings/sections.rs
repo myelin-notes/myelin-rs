@@ -1,6 +1,5 @@
 use super::{
     canvas_style::CanvasStyleEditor,
-    dialogs,
     parts::{ActionCard, OptionsRow, ToggleRow, icon_box, opt, panel, row_surface, section_header, stack, text_block},
 };
 use gpui::{App, ElementId, FontWeight, SharedString, Window, div, prelude::*};
@@ -221,7 +220,7 @@ impl RenderOnce for Transcription {
                                 .icon(Icon::Download)
                                 .variant(Variant::Outline)
                                 .size(Size::Sm)
-                                .on_click(|_, w, cx| dialogs::upgrade(dialogs::TRANSCRIPTION, w, cx)),
+                                .on_click(|_, w, cx| crate::dialogs::upgrade(crate::dialogs::Feature::Transcription, w, cx)),
                         )
                     }),
             );
@@ -349,7 +348,7 @@ impl RenderOnce for Mcp {
                         "Expose this running Myelin Notes app to local AI agents on 127.0.0.1.",
                         false,
                     )
-                    .intercept(|w, cx| dialogs::upgrade(dialogs::AGENTS, w, cx)),
+                    .intercept(|w, cx| crate::dialogs::upgrade(crate::dialogs::Feature::Agents, w, cx)),
                 )
                 .child(
                     panel(&th)
