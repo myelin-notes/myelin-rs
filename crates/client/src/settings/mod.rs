@@ -72,6 +72,13 @@ impl SettingsView {
 
     fn spy(&mut self) {
         let view = self.list.viewport_bounds();
+        let top = self.list.logical_scroll_top();
+        let last = self.sections.len();
+        // The last sections are shorter than the band, so at the bottom the last one wins.
+        if (top.item_ix > 0 || top.offset_in_item > Pixels::ZERO) && self.list.bounds_for_item(last).is_some_and(|b| b.bottom() <= view.bottom() + px(1.)) {
+            self.active = last - 1;
+            return;
+        }
         let (band_top, band_bottom) = (view.top() + view.size.height * 0.2, view.top() + view.size.height * 0.3);
         for i in 0..self.sections.len() {
             if let Some(b) = self.list.bounds_for_item(i + 1)

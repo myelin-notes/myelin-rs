@@ -121,6 +121,8 @@ pub struct Palette {
     pub on_tooltip: Hsla,
     pub edge: Hsla,
     pub highlight: Hsla,
+    pub canvas_grid: Hsla,
+    pub selection: Hsla,
     pub folder: [Hsla; 8],
 }
 

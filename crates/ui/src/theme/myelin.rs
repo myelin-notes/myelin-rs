@@ -47,6 +47,8 @@ pub fn light() -> Theme {
         on_tooltip: c(0xffffff),
         edge: c(0x0e1520),
         highlight: ca(0xffffff24),
+        canvas_grid: ca(0xa4a8ac59),
+        selection: c(0x2f3e46),
         folder: folder(),
     })
 }
@@ -85,6 +87,8 @@ pub fn dark() -> Theme {
         on_tooltip: c(0x11161d),
         edge: ca(0x00000066),
         highlight: ca(0xffffff80),
+        canvas_grid: ca(0xffffff14),
+        selection: c(0x9fb0c4),
         folder: folder(),
     })
 }

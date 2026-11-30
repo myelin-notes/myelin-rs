@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Window, colors::Colors, div, px};
+use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Window, div, px};
 use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
 use myelin_core::{
     doc::{Document, ElementHandle},
@@ -230,7 +230,8 @@ impl LatexRenderer {
         let (_, e) = doc.find_block(edit.id)?;
         let r = session.block_rect(e);
         let (o, z) = (session.camera.offset, session.camera.zoom);
-        let colors = Colors::for_appearance(window);
+        let th = ui::Theme::get(cx);
+        let p = &th.tokens.palette;
         Some(
             div()
                 .absolute()
@@ -240,11 +241,11 @@ impl LatexRenderer {
                 .p_1()
                 .rounded_md()
                 .border_1()
-                .border_color(colors.border)
-                .bg(colors.container)
-                .text_color(colors.text)
+                .border_color(p.border)
+                .bg(p.field)
+                .text_color(p.fg)
                 .text_sm()
-                .child(text_input("latex-src").state(edit.state.downgrade()).placeholder("LaTeX").caret_color(gpui::rgb_to_hsla(colors.text)).w_full())
+                .child(text_input("latex-src").state(edit.state.downgrade()).placeholder("LaTeX").caret_color(p.fg).w_full())
                 .into_any_element(),
         )
     }

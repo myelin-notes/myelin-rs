@@ -7,11 +7,11 @@ use futures::{
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
     future::poll_fn,
 };
-use ui::{Button, Icon, Size, Variant};
+use ui::{Button, Icon, Size, Theme, Variant, theme::Palette};
 use gpui::{
     BackgroundExecutor, Context, DevicePixels, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
     Point, Pixels, Render, ScrollDelta, Stateful, Div, ScrollWheelEvent, TouchEvent, TouchPhase, Window, canvas, px,
-    colors::Colors, div, prelude::*, size,
+    div, prelude::*, size,
 };
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use mobl_adapter::{
@@ -329,7 +329,7 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn render_gpu(&mut self, window: &Window, colors: &Colors) {
+    fn render_gpu(&mut self, window: &Window, p: &Palette) {
         let Some(gpu) = self.gpu.as_mut() else { return };
         let started = Instant::now();
         let (vp, scale) = (window.viewport_size(), window.scale_factor());
@@ -366,7 +366,7 @@ impl CanvasView {
                 [$c.red, $c.green, $c.blue, $c.alpha]
             };
         }
-        gpu.renderer.set_ink_color(queue, rgba!(colors.text), srgb);
+        gpu.renderer.set_ink_color(queue, rgba!(gpui::hsla_to_rgba(p.fg)), srgb);
 
         ink::live_records(self.session.live_points(), &mut self.live);
 
@@ -489,14 +489,14 @@ impl CanvasView {
             })
             .collect();
 
-        let [r, g, b, _] = target_color(rgba!(colors.background), srgb);
+        let [r, g, b, _] = target_color(rgba!(gpui::hsla_to_rgba(p.page)), srgb);
         let frame = Frame {
             offset: camera.offset,
             zoom: camera.zoom,
             scale,
             viewport_px: [gpu.target.size().width.0 as f32, gpu.target.size().height.0 as f32],
             background: [r, g, b, 1.0],
-            grid_color: target_color([164.0 / 255.0, 168.0 / 255.0, 172.0 / 255.0, 0.35], srgb),
+            grid_color: target_color(rgba!(gpui::hsla_to_rgba(p.canvas_grid)), srgb),
             layers: &draws,
             live: &self.live,
             preview: &self.preview,
@@ -513,7 +513,7 @@ impl CanvasView {
 }
 
 impl CanvasView {
-    fn selection_outline(&self, colors: &Colors) -> Option<Div> {
+    fn selection_outline(&self, p: &Palette) -> Option<Div> {
         let (_, r) = self.session.selected_rect(&self.doc)?;
         let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
         let (x, y, w, h) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z);
@@ -523,8 +523,8 @@ impl CanvasView {
             .top(px(h - HANDLE_PX / 2.0))
             .size(px(HANDLE_PX))
             .rounded_full()
-            .bg(colors.selected);
-        let outline = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border_1().border_color(colors.selected);
+            .bg(p.selection);
+        let outline = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border_1().border_color(p.selection);
         Some(outline.child(handle))
     }
 
@@ -559,7 +559,8 @@ impl Render for CanvasView {
                 self.stats.frame_ms += 0.1 * (dt - self.stats.frame_ms);
             }
         }
-        let colors = Colors::for_appearance(window);
+        let th = Theme::get(cx);
+        let p = &th.tokens.palette;
         self.ensure_gpu(window);
         if self.gpu.is_some()
             && let Some(n) = self.pending_synth.take()
@@ -572,7 +573,7 @@ impl Render for CanvasView {
         if self.session.animating() {
             window.request_animation_frame();
         }
-        self.render_gpu(window, &colors);
+        self.render_gpu(window, p);
 
         let area = div().absolute().size_full().child(
             canvas(
@@ -586,7 +587,7 @@ impl Render for CanvasView {
             .size_full(),
         );
 
-        let selection = self.selection_outline(&colors);
+        let selection = self.selection_outline(p);
         let anchor_bar = self.anchor_bar(cx);
         let overlay = match self.gpu.as_mut() {
             // All run every frame: each applies its pending resizes and ends its own stale session.
@@ -602,7 +603,7 @@ impl Render for CanvasView {
         div()
             .size_full()
             .relative()
-            .bg(colors.background)
+            .bg(p.page)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e, _, cx| this.key_down(e, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))

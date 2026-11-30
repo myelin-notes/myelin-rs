@@ -302,7 +302,6 @@ impl RenderOnce for TabItem {
                     .aria_selected(on)
                     .relative()
                     .flex()
-                    .flex_none()
                     .items_center()
                     .gap(sp.sm)
                     .h(sp.control_sm)
