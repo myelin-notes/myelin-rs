@@ -913,3 +913,55 @@ fn modality_change_renders_only_the_hovered_view(cx: &mut TestAppContext) {
     assert!(hovered.get() > before.0);
     assert_eq!(other.get(), before.1);
 }
+
+struct Focusable {
+    renders: Rc<Cell<usize>>,
+    handle: Option<crate::FocusHandle>,
+}
+
+impl Render for Focusable {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders.set(self.renders.get() + 1);
+        match &self.handle {
+            Some(h) => div().size_full().track_focus(h),
+            None => div().size_full(),
+        }
+    }
+}
+
+struct TwoFocusables(crate::Entity<Focusable>, crate::Entity<Focusable>);
+
+impl Render for TwoFocusables {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let cached = crate::StyleRefinement::default().size(px(100.));
+        div()
+            .flex()
+            .child(self.0.clone().cached(cached.clone()))
+            .child(self.1.clone().cached(cached))
+    }
+}
+
+#[gpui::test]
+fn focus_change_renders_only_the_focused_view(cx: &mut TestAppContext) {
+    let (focused, other) = (Rc::new(Cell::new(0)), Rc::new(Cell::new(0)));
+    let handle = cx.update(|cx| cx.focus_handle());
+    let window = cx.add_window({
+        let (focused, other, handle) = (focused.clone(), other.clone(), handle.clone());
+        move |_, cx| {
+            let a = cx.new(|_| Focusable { renders: focused, handle: Some(handle) });
+            let b = cx.new(|_| Focusable { renders: other, handle: None });
+            TwoFocusables(a, b)
+        }
+    });
+    let any = AnyWindowHandle::from(window);
+    cx.update_window(any, |_, window, cx| window.draw(cx).clear(cx)).unwrap();
+    let before = (focused.get(), other.get());
+    cx.update_window(any, |_, window, cx| {
+        window.focus(&handle, cx);
+        window.draw(cx).clear(cx);
+    })
+    .unwrap();
+    // The first focus has no old path in the frame and the new handle is rendered, so only its view redraws.
+    assert!(focused.get() > before.0);
+    assert_eq!(other.get(), before.1);
+}

@@ -2405,11 +2405,12 @@ impl Window {
             return;
         }
 
+        let old = self.focus;
         self.focus = Some(handle.id);
         self.focus_generation = self.focus_generation.wrapping_add(1);
         self.clear_pending_keystrokes(cx);
 
-        self.refresh();
+        self.invalidate_focus_views(old, cx);
     }
 
     /// Remove focus from all elements within this context's window.
@@ -2423,8 +2424,25 @@ impl Window {
         if self.focus.is_some() {
             self.focus_generation = self.focus_generation.wrapping_add(1);
         }
-        self.focus = None;
-        self.refresh();
+        let old = self.focus.take();
+        self.invalidate_focus_views(old, cx);
+    }
+
+    // Focus styling lives in the views on the old and new focus paths; refresh when neither is in the frame.
+    fn invalidate_focus_views(&mut self, old: Option<FocusId>, cx: &mut App) {
+        let tree = &self.rendered_frame.dispatch_tree;
+        let mut views = SmallVec::<[EntityId; 8]>::new();
+        for id in [old, self.focus].into_iter().flatten() {
+            if let Some(node) = tree.focusable_node_id(id) {
+                views.extend(tree.enclosing_view(node));
+            }
+        }
+        if views.is_empty() {
+            return self.refresh();
+        }
+        for view in views {
+            self.invalidator.invalidate_view(view, cx);
+        }
     }
 
     /// Blur the window and don't allow anything in it to be focused again.
