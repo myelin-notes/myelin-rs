@@ -624,6 +624,23 @@ impl Render for CanvasView {
             .children(anchor_bar)
             .children(overlay)
             .child(area)
-            .child(self.chrome.element())
+    }
+}
+
+/// The canvas beside its chrome. The chrome is not a descendant of `CanvasView`, so chrome hover never re-renders (and redraws) the canvas.
+pub struct CanvasScreen {
+    canvas: gpui::Entity<CanvasView>,
+}
+
+impl CanvasScreen {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { canvas: cx.new(|cx| CanvasView::new(window, cx)) }
+    }
+}
+
+impl Render for CanvasScreen {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let full = || gpui::StyleRefinement::default().size_full();
+        div().size_full().relative().child(gpui::AnyView::from(self.canvas.clone()).cached(full())).child(self.canvas.read(cx).chrome.element())
     }
 }

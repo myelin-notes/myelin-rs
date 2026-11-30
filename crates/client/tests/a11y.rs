@@ -3,7 +3,7 @@ use common::Harness;
 use gpui::AppContext as _;
 
 fn main() {
-    let mut ui = Harness::open(1180, 820, |window, cx| cx.new(|cx| editor::CanvasView::new(window, cx)));
+    let mut ui = Harness::open(1180, 820, |window, cx| cx.new(|cx| editor::CanvasScreen::new(window, cx)));
     for _ in 0..6 {
         ui.frame();
         ui.frame();

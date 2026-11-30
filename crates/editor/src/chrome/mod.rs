@@ -184,6 +184,8 @@ impl Host {
         let full = || StyleRefinement::default().size_full();
         div()
             .absolute()
+            .top_0()
+            .left_0()
             .size_full()
             .child(div().absolute().size_full().child(AnyView::from(self.selection.clone()).cached(full())))
             .child(div().absolute().size_full().child(AnyView::from(self.status.clone()).cached(full())))

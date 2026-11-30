@@ -3,7 +3,7 @@ use crate::{
     nav::{self, Screen},
     sample::{self, NoteKind},
 };
-use gpui::{Context, IntoElement, Pixels, Render, SharedString, Window, div, px, prelude::*, uniform_list};
+use gpui::{Context, Entity, IntoElement, Pixels, Render, SharedString, StyleRefinement, WeakEntity, Window, div, px, prelude::*, uniform_list};
 use std::{collections::HashSet, ops::Range};
 use ui::{
     Icon, IconButton, Item, Layout, ListRow, Menu, ResizeHandle, SearchField, Size, TreeRow, Theme, Variant, scroll_area,
@@ -40,6 +40,7 @@ pub struct Sidebar {
     roots: Vec<Node>,
     expanded: HashSet<usize>,
     rows: Vec<Row>,
+    views: Vec<Option<Entity<RowView>>>,
     selected: Option<Node>,
     sort: usize,
     tags_open: bool,
@@ -115,6 +116,7 @@ impl Sidebar {
             roots,
             expanded: HashSet::from([0, 5]),
             rows: Vec::new(),
+            views: Vec::new(),
             selected: None,
             sort: 0,
             tags_open: false,
@@ -143,52 +145,132 @@ impl Sidebar {
         self.rows = rows;
     }
 
-    fn row(&self, i: usize, cx: &mut Context<Self>) -> TreeRow {
+    fn view(&mut self, node: Node, depth: usize, cx: &mut Context<Self>) -> Entity<RowView> {
         let lib = sample::library();
-        let Row { node, depth } = self.rows[i];
-        let on = self.selected == Some(node);
-        match node {
+        let slot = match node {
+            Node::Folder(f) => f,
+            Node::Note(n) => lib.folders.len() + n,
+        };
+        if self.views.len() <= slot {
+            self.views.resize(slot + 1, None);
+        }
+        if let Some(v) = &self.views[slot] {
+            return v.clone();
+        }
+        let owner = cx.weak_entity();
+        let selected = self.selected == Some(node);
+        let view = match node {
             Node::Folder(f) => {
                 let folder = &lib.folders[f];
-                let open = self.expanded.contains(&f);
-                let mut row = TreeRow::new(folder.id, folder.name)
-                    .depth(depth)
-                    .folder(open)
-                    .icon(if open { Icon::FolderOpen } else { Icon::Folder })
-                    .selected(on)
-                    .menu(self.folder_menu.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(Node::Folder(f));
-                        if !this.expanded.remove(&f) {
-                            this.expanded.insert(f);
-                        }
-                        this.rebuild();
-                        cx.notify();
-                    }));
-                if let Some(c) = folder.color {
-                    row = row.tint(c);
+                RowView {
+                    node,
+                    id: folder.id.into(),
+                    label: folder.name.into(),
+                    depth,
+                    open: Some(self.expanded.contains(&f)),
+                    icon: Icon::Folder,
+                    tint: folder.color,
+                    tags: Vec::new(),
+                    selected,
+                    menu: self.folder_menu.clone(),
+                    owner,
                 }
-                row
             }
             Node::Note(n) => {
                 let note = &lib.notes[n];
-                TreeRow::new(self.note_ids[n].clone(), self.note_names[n].clone())
-                    .depth(depth)
-                    .icon(match note.kind {
+                RowView {
+                    node,
+                    id: self.note_ids[n].clone(),
+                    label: self.note_names[n].clone(),
+                    depth,
+                    open: None,
+                    icon: match note.kind {
                         NoteKind::Canvas => Icon::LayoutGrid,
                         NoteKind::Pdf => Icon::FileText,
                         NoteKind::Image => Icon::Image,
                         NoteKind::Csv => Icon::Table2,
-                    })
-                    .tags(note.tags.iter().map(|&t| sample::TAGS[t]))
-                    .selected(on)
-                    .menu(self.file_menu.clone())
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.selected = Some(Node::Note(n));
-                        cx.notify();
-                    }))
+                    },
+                    tint: None,
+                    tags: note.tags.iter().map(|&t| sample::TAGS[t]).collect(),
+                    selected,
+                    menu: self.file_menu.clone(),
+                    owner,
+                }
+            }
+        };
+        let v = cx.new(|_| view);
+        self.views[slot] = Some(v.clone());
+        v
+    }
+
+    fn slot(node: Node) -> usize {
+        match node {
+            Node::Folder(f) => f,
+            Node::Note(n) => sample::library().folders.len() + n,
+        }
+    }
+
+    fn select(&mut self, node: Node, cx: &mut Context<Self>) {
+        let prev = self.selected.replace(node);
+        if let Node::Folder(f) = node
+            && !self.expanded.remove(&f)
+        {
+            self.expanded.insert(f);
+        }
+        self.rebuild();
+        for n in [prev, Some(node)].into_iter().flatten() {
+            if let Some(Some(v)) = self.views.get(Self::slot(n)) {
+                let (on, open) = (n == node, matches!(n, Node::Folder(f) if self.expanded.contains(&f)));
+                v.update(cx, |row, cx| {
+                    row.selected = on;
+                    if row.open.is_some() {
+                        row.open = Some(open);
+                    }
+                    cx.notify();
+                });
             }
         }
+        cx.notify();
+    }
+}
+
+// One entity per tree row, so a hover change on a row re-renders only that row.
+struct RowView {
+    node: Node,
+    id: SharedString,
+    label: SharedString,
+    depth: usize,
+    open: Option<bool>,
+    icon: Icon,
+    tint: Option<u8>,
+    tags: Vec<&'static str>,
+    selected: bool,
+    menu: Menu,
+    owner: WeakEntity<Sidebar>,
+}
+
+impl Render for RowView {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (owner, node) = (self.owner.clone(), self.node);
+        let mut row = TreeRow::new(self.id.clone(), self.label.clone())
+            .depth(self.depth)
+            .icon(match self.open {
+                Some(true) => Icon::FolderOpen,
+                _ => self.icon,
+            })
+            .tags(self.tags.iter().copied())
+            .selected(self.selected)
+            .menu(self.menu.clone())
+            .on_click(move |_, _, cx| {
+                owner.update(cx, |s, cx| s.select(node, cx)).ok();
+            });
+        if let Some(open) = self.open {
+            row = row.folder(open);
+        }
+        if let Some(c) = self.tint {
+            row = row.tint(c);
+        }
+        row
     }
 }
 
@@ -236,10 +318,18 @@ impl Render for Sidebar {
                     )),
             );
 
+        let row_h = sp.row;
         let list = uniform_list(
             "shell.sidebar.tree",
             self.rows.len(),
-            cx.processor(|this, range: Range<usize>, _, cx| range.map(|i| this.row(i, cx)).collect::<Vec<_>>()),
+            cx.processor(move |this, range: Range<usize>, _, cx| {
+                range
+                    .map(|i| {
+                        let Row { node, depth } = this.rows[i];
+                        this.view(node, depth, cx).cached(StyleRefinement::default().w_full().h(row_h))
+                    })
+                    .collect::<Vec<_>>()
+            }),
         )
         .size_full();
         let tree = self.new_menu.clone().context(div().id("shell.sidebar.tree-area")).flex_1().min_h_0().px(sp.xs).pb(sp.sm).child(list);

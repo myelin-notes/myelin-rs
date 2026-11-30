@@ -7,7 +7,7 @@ use crate::{
     nav::{self, Screen},
     settings::SettingsView,
 };
-use editor::CanvasView;
+use editor::CanvasScreen;
 use futures::StreamExt as _;
 use gpui::{
     Animation, AnimationExt as _, AnyView, Context, Edges, Entity, FocusHandle, IntoElement, Pixels, Render, StyleRefinement, Window, div,
@@ -97,7 +97,7 @@ pub struct Root {
     sidebar: Entity<Sidebar>,
     tab_bar: Entity<TabBar>,
     host: Entity<OverlayHost>,
-    canvas: Option<Entity<CanvasView>>,
+    canvas: Option<Entity<CanvasScreen>>,
     settings: Option<Entity<SettingsView>>,
     library: Option<Entity<LibraryView>>,
     insets: Edges<Pixels>,
@@ -142,7 +142,7 @@ impl Root {
         }
         // Home on a phone is the library, as in the TS app's mobile build.
         let view: AnyView = match screen {
-            Screen::Canvas => self.canvas.get_or_insert_with(|| cx.new(|cx| CanvasView::new(window, cx))).clone().into(),
+            Screen::Canvas => return div().size_full().child(self.canvas.get_or_insert_with(|| cx.new(|cx| CanvasScreen::new(window, cx))).clone()).into_any_element(),
             Screen::Settings => self.settings.get_or_insert_with(|| cx.new(|cx| SettingsView::new(window, cx))).clone().into(),
             Screen::Library => self.library.get_or_insert_with(|| cx.new(|cx| LibraryView::new(window, cx))).clone().into(),
             Screen::Home if MOBILE => {
@@ -190,7 +190,7 @@ impl Render for Root {
         let mut row = div().flex().size_full().overflow_hidden();
         if column {
             row = row
-                .child(div().h_full().flex_none().w(width).child(AnyView::from(self.sidebar.clone()).cached(full())))
+                .child(div().h_full().flex_none().w(width).child(self.sidebar.clone()))
                 .child(ResizeHandle::new("shell.sidebar.resize", "Resize sidebar", move |d, _, cx| {
                     chrome.update(cx, |c, cx| c.resize(d, cx))
                 }));
@@ -250,7 +250,7 @@ impl Render for Root {
                         .top_0()
                         .bottom_0()
                         .w(w)
-                        .child(AnyView::from(self.sidebar.clone()).cached(full()))
+                        .child(self.sidebar.clone())
                         .with_animation(if open { "drawer-in" } else { "drawer-out" }, anim(), move |e, t| e.left(-w * (1. - progress(t)))),
                 );
         }

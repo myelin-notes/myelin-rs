@@ -7,4 +7,4 @@ pub mod session;
 pub mod textures;
 mod view;
 
-pub use view::CanvasView;
+pub use view::{CanvasScreen, CanvasView};

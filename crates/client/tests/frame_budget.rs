@@ -105,6 +105,7 @@ fn main() {
         go(&mut ui, screen);
         let triggers: Vec<_> = ["shell.sidebar.new", "canvas.toolbar.insert", "canvas.title.export"].into_iter().filter_map(|id| ui.find(id)?.bounds).map(|b| b.center()).collect();
         let tools = centers(&mut ui, |n| n.role == "Button" && n.bounds.is_some_and(|b| b.center().x > px(260.)));
+        let content = centers(&mut ui, |n| n.bounds.is_some_and(|b| b.center().x > px(260.) && b.center().y > px(60.)));
         a11y(&mut ui, false);
         run(&format!("{screen}.refresh"), &mut |ms| (0..16).for_each(|_| step(&mut ui, None, ms)));
         run(&format!("{screen}.modality"), &mut |ms| {
@@ -119,6 +120,11 @@ fn main() {
         let sidebar = centers(&mut ui, |n| n.bounds.is_some_and(|b| b.center().x < px(260.)) && matches!(n.role.as_str(), "ListBoxOption" | "TreeItem" | "Button"));
         run(&format!("{screen}.hover-sidebar"), &mut |ms| {
             for c in sidebar.iter().cycle().take(sidebar.len().max(120)) {
+                step(&mut ui, Some(mv(*c)), ms);
+            }
+        });
+        run(&format!("{screen}.hover-content"), &mut |ms| {
+            for c in content.iter().cycle().take(content.len().max(120)) {
                 step(&mut ui, Some(mv(*c)), ms);
             }
         });
