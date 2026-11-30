@@ -115,7 +115,7 @@ impl Render for Chrome {
                     .child(rail),
             )
         } else {
-            // One row so the presets centre in what the title bar leaves and never sit under it.
+            // One row so the presets centre in what the title bar leaves; when they don't fit beside it they wrap under it.
             root.child(
                 div()
                     .absolute()
@@ -123,9 +123,10 @@ impl Render for Chrome {
                     .left(sp.xl * 3.)
                     .right(sp.lg)
                     .flex()
-                    .items_start()
+                    .flex_wrap_reverse()
+                    .items_end()
                     .gap(sp.lg)
-                    .child(div().flex_1().min_w_0().flex().justify_center().child(top))
+                    .child(div().flex_1().flex().justify_center().child(top))
                     .child(div().flex_none().child(title)),
             )
                 .child(div().absolute().left(sp.lg).top_0().bottom_0().flex().items_center().child(rail))

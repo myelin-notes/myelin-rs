@@ -305,7 +305,7 @@ fn recipes(t: &Tokens, dark: bool, elevated: Vec<Shadow>) -> Recipes {
             selection: p.halo,
         },
         slider: SliderRecipe {
-            track: solid(p.control, r.full),
+            track: solid(if dark { p.off } else { p.control }, r.full),
             fill: p.primary,
             thumb: solid(p.card, r.full).border(Stroke::solid(2., p.primary)).shadows(t.shadows.thumb.clone()),
             thickness: px(4.),
