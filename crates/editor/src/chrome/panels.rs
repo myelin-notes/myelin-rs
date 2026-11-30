@@ -222,7 +222,7 @@ pub fn embed(th: &Theme, cx: &App) -> AnyElement {
         .flex_col()
         .gap(sp.md)
         .min_w(th.recipes.menu.min_width * 1.5)
-        .child(div().flex().flex_col().child(th.text(div(), &th.recipes.dialog.description).child("Add media")).child(th.text(div(), &th.recipes.menu.shortcut).child("Paste, drop, or pick an image or PDF.")))
+        .child(div().flex().flex_col().child(th.text(div(), &th.recipes.dialog.description).child("Add media")).child(th.text(div(), &th.recipes.text.caption).child("Paste, drop, or pick an image or PDF.")))
         .child(drop)
         .child(div().flex().items_center().gap(sp.sm).child(div().flex_1().child(TextInput::new("canvas.embed.url", "URL").placeholder("Paste a URL"))).child(Button::new("canvas.embed.fetch", "Fetch").variant(Variant::Secondary)))
         .child(div().flex().justify_center().child(Button::new("canvas.embed.paste", "paste from clipboard").icon(Icon::ClipboardPaste).variant(Variant::Ghost).size(Size::Sm)))

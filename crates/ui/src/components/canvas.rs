@@ -235,7 +235,7 @@ impl RenderOnce for DetailRow {
                     .when_some(self.body, |e, b| e.child(b))
                     .when(!has_body, |e| e.child(div().truncate().child(title)))
                     .when_some(self.description, |e, d| {
-                        e.child(th.text(div(), &th.recipes.menu.shortcut).whitespace_normal().text_color(muted).child(d))
+                        e.child(th.text(div(), &th.recipes.text.caption).whitespace_normal().text_color(muted).child(d))
                     }),
             )
             .when_some(self.keys, |e, k| e.child(super::Kbd::new(k)))

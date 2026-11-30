@@ -132,14 +132,18 @@ impl Chrome {
             };
             kit::frame(sheet, &id, "Canvas panel", body, cx)
         })
+        // Deferred: closing from the chrome's own click handler runs this while the chrome is leased.
         .on_close(move |_, cx| {
-            me.update(cx, |c, cx| {
-                if c.panel == Some(p) {
-                    c.panel = None;
-                    cx.notify();
-                }
-            })
-            .ok();
+            let me = me.clone();
+            cx.defer(move |cx| {
+                me.update(cx, |c, cx| {
+                    if c.panel == Some(p) {
+                        c.panel = None;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            });
         });
         overlay::open(window, cx, o);
         cx.notify();

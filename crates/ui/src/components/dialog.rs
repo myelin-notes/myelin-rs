@@ -4,7 +4,7 @@ use crate::{
     overlay::{self, Kind, Overlay, Place},
     theme::{Theme, Variant},
 };
-use gpui::{AnyElement, App, Role, SharedString, Window, div, px, relative, prelude::*};
+use gpui::{AnyElement, App, Role, SharedString, Window, div, px, prelude::*};
 use std::rc::Rc;
 
 type Body = Rc<dyn Fn(&mut Window, &mut App) -> AnyElement>;
@@ -85,7 +85,7 @@ impl Dialog {
         let sp = th.space(Layout::get(cx));
         let r = &th.recipes.dialog;
         let id = self.id.clone();
-        let mut el = Theme::surface(div().w(r.width).max_w(relative(0.92)).p(sp.xl).flex().flex_col().gap(sp.md), &r.surface)
+        let mut el = Theme::surface(div().w(r.width.min(window.viewport_size().width * 0.92)).p(sp.xl).flex().flex_col().gap(sp.md), &r.surface)
             .id(gpui::ElementId::from(self.id.clone()))
             .role(if self.alert { Role::AlertDialog } else { Role::Dialog })
             .aria_modal(true)
