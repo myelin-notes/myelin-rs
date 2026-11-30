@@ -62,6 +62,7 @@ impl Render for TabBar {
 
         let mut bar = div()
             .id("shell.tabbar")
+            .w_full()
             .flex()
             .flex_none()
             .items_stretch()

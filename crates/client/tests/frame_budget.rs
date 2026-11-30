@@ -146,6 +146,9 @@ fn main() {
                         key(&mut ui, "escape");
                         ui.frame();
                         ms.push(start.elapsed().as_secs_f64() * 1e3);
+                        // Let the exit fade finish, as real time would between interactions.
+                        ui.cx.advance_clock(Duration::from_millis(400));
+                        ui.frame();
                     }
                 });
             }
