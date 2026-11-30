@@ -38,7 +38,6 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
         eprintln!("automation: cannot bind port {}: {e}", server::port());
         return;
     }
-    window.update(cx, |_, window, _| window.set_a11y_forced(true)).ok();
     eprintln!("automation: MCP at http://127.0.0.1:{}/mcp", server::port());
     cx.spawn(async move |cx| {
         let mut last_total = gpui::recent_frame_times().0;
@@ -54,6 +53,20 @@ pub fn start(window: AnyWindowHandle, cx: &mut App) {
 }
 
 fn call(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: &mut u64) -> Result<Vec<Value>, String> {
+    // The tree is only built while a tool needs it, so hover, scroll and draw frames are timed as on a device without a screen reader.
+    let needs_tree = matches!(tool, "ui_tree" | "ui_click" | "ui_focus");
+    if needs_tree {
+        window.set_a11y_forced(true);
+        window.draw(cx).clear(cx);
+    }
+    let out = call_inner(window, cx, tool, args, last_total);
+    if needs_tree {
+        window.set_a11y_forced(false);
+    }
+    out
+}
+
+fn call_inner(window: &mut Window, cx: &mut App, tool: &str, args: &Value, last_total: &mut u64) -> Result<Vec<Value>, String> {
     if matches!(tool, "ui_tree" | "ui_screenshot") {
         // An idle window presents nothing, so its last frame can be stale (or missing a resize).
         window.draw(cx).clear(cx);
