@@ -45,7 +45,7 @@ use chrome::{Chrome, Format};
 
 const FAMILY: &str = ".SystemUIFont";
 // ponytail: Menlo exists on Apple platforms only; other platforms fall back to gpui's default font until a bundled mono face exists.
-const MONO: &str = "Menlo";
+pub(crate) const MONO: &str = "Menlo";
 const MAX_LAYOUTS: usize = 64;
 const LINK: [f32; 4] = [0.2, 0.45, 0.95, 1.0];
 const DIM: f32 = 0.4;
@@ -524,6 +524,9 @@ impl PageRenderer {
             s.ed.page_h = page.page_h - 2.0 * page.margin;
             (s.origin, s.zoom) = (origin, z);
         });
+        if state.update(cx, |s, pcx| s.sync_math(doc, window, pcx)) {
+            cx.notify();
+        }
         let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));
         let editor = state.read(cx);
         Some(editor.element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper))

@@ -259,7 +259,7 @@ fn block_syntax_inside_a_line_stays_literal() {
     assert_eq!((literal.runs.len(), literal.source_at(2)), (1, 4));
     let mixed = &parse("> a $x$ b\n> [l](u)\n")[0];
     assert_eq!(mixed.text, "a \u{a0} b l");
-    assert_eq!(mixed.objects, [(2, "x".into())]);
+    assert_eq!(mixed.objects.iter().map(|o| (o.at, o.latex.as_str(), o.src.clone())).collect::<Vec<_>>(), [(2, "x", 4..7)]);
     assert!(mixed.runs.iter().any(|(n, s)| *n == 1 && s.link));
 }
 
@@ -267,7 +267,7 @@ fn block_syntax_inside_a_line_stays_literal() {
 fn objects_of_a_later_line_are_offset_into_the_joined_text() {
     let p = &parse("> [!note] a\n> $x$ b\n")[0];
     assert_eq!(p.text, "[!note] a\n\u{a0} b");
-    assert_eq!(p.objects, [(10, "x".into())]);
+    assert_eq!(p.objects.iter().map(|o| (o.at, o.latex.as_str(), o.src.clone())).collect::<Vec<_>>(), [(10, "x", 14..17)]);
 }
 
 #[test]
@@ -291,6 +291,42 @@ fn the_scanner_leaves_fences_math_rules_and_embeds_to_pulldown() {
     assert_eq!(t, [Role::Body, Role::Table(0), Role::Body, Role::Table(1)]);
     let crlf: Vec<_> = parse("- a\r\n> b\r\n").iter().map(|p| (p.text.clone(), p.src.clone())).collect();
     assert_eq!(crlf, [("a".into(), 0..3), ("b".into(), 5..8)]);
+}
+
+#[test]
+fn display_math_is_a_widget_with_hidden_delimiters_only_when_it_closes() {
+    let math = |src: &str| {
+        let p = &parse(src)[0];
+        let Some(Widget::Math(m)) = &p.widget else { panic!("{src:?} is not display math") };
+        (m.clone(), src[p.source_at(0)..p.src.end - p.trail].to_owned())
+    };
+    assert_eq!(math("$$\nx^2\n$$"), ("x^2".into(), "x^2".into()));
+    assert_eq!(math("$$\na\n\nb\n$$"), ("a\n\nb".into(), "a\n\nb".into()), "a display body keeps its blank lines");
+    assert_eq!(math("$$\n- a\n$$"), ("- a".into(), "- a".into()), "and is no block syntax");
+    assert_eq!(math("$$x^2$$"), ("x^2".into(), "x^2".into()));
+    assert_eq!(math("  $$ x $$  "), (" x ".into(), " x ".into()), "the single-line form keeps the body's spaces");
+    assert_eq!(math("$$\n\n$$"), (String::new(), String::new()));
+    // Unclosed, or not alone on its row, `$$` is text.
+    for src in ["$$\nx", "$$ x\n$$", "a $$x$$ b", "$$\nx\n$$ y"] {
+        assert!(parse(src).iter().all(|p| p.widget.is_none()), "{src:?}");
+    }
+    // A formula ends the paragraph before it and the one after it starts anew.
+    assert_eq!(parse("a\n$$\nx\n$$\nb").iter().map(|p| p.role).collect::<Vec<_>>(), [Role::Body, Role::Widget, Role::Body]);
+    // A pair starts at the first row and ends at the next; the third is text.
+    assert_eq!(parse("$$\nx\n$$\n$$\ny").iter().map(|p| p.role).collect::<Vec<_>>(), [Role::Widget, Role::Body]);
+}
+
+#[test]
+fn an_inline_formula_that_does_not_lay_out_is_an_object_only_while_the_caret_is_in_it() {
+    let src = r"a $\nosuchcmd$ b";
+    let body = src.find('\\').unwrap()..src.rfind('$').unwrap();
+    let (plain, edited, outside) = (parse(src), parse_live(src, body.start + 3, body.start + 3), parse_live(src, 0, 0));
+    assert_eq!((plain[0].objects.len(), plain[0].text.as_str()), (0, src));
+    assert_eq!((outside[0].objects.len(), outside[0].text.as_str()), (0, src));
+    assert_eq!(edited[0].objects.iter().map(|o| (o.body(), o.latex.as_str())).collect::<Vec<_>>(), [(body.clone(), r"\nosuchcmd")]);
+    // The caret right outside the `$`s is not in it.
+    let before = parse_live(src, body.start - 1, body.start - 1);
+    assert!(before[0].objects.is_empty());
 }
 
 #[test]

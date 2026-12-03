@@ -74,6 +74,8 @@ pub struct Object {
     pub band: u32,
     pub rect: [f32; 4],
     pub kind: ObjKind,
+    /// The source of the formula this picture is, which a click on it edits.
+    pub edit: Option<Range<usize>>,
 }
 
 /// A code block's language chip, in frame coordinates.
@@ -283,11 +285,16 @@ fn box_widget(p: &Para, w: &Widget, content_w: f32, content_h: f32, shaper: &dyn
     Boxed { h: dh + 2.0 * WIDGET_PAD, kind, rect: [p.indent + (avail - dw) / 2.0, WIDGET_PAD, dw, dh], caption: None }
 }
 
+/// The width of the box that stands in for an inline formula that does not lay out, while it is edited.
+fn stand_in(size: f32) -> f32 {
+    2.0 * size
+}
+
 /// Gives each inline object's placeholder run its advance, so shaping wraps around it as it would around a word.
 fn size_objects(p: &mut Para) {
     let k = p.size / BODY_SIZE;
     let width = |at: usize| {
-        let w = p.objects.iter().find(|o| o.0 == at).and_then(|o| formula(&o.1, false)).map_or(0.0, |f| f.size[0] * k);
+        let w = p.objects.iter().find(|o| o.at == at).map_or(0.0, |o| formula(&o.latex, false).map_or(stand_in(p.size), |f| f.size[0] * k));
         (w * 4.0).round().clamp(4.0, f32::from(u16::MAX)) as u16
     };
     let (mut runs, mut at) = (Vec::with_capacity(p.runs.len()), 0);
@@ -480,8 +487,13 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                 }
             }
             let rect = [g.margin + bx.rect[0], y + bx.rect[1], bx.rect[2], bx.rect[3]];
-            objects.push(Object { band, rect, kind: bx.kind.clone() });
-            lines.push(Line { band, pos: [g.margin + p.indent, y], h: bx.h, src: p.src.start..p.src.start, runs, para: pi, rend: 0..0, stops: vec![(0, 0.0)] });
+            // A formula's lines cover its body, where the caret of its popover is.
+            let (src, edit) = match &p.widget {
+                Some(Widget::Math(_)) => (p.source_at(0)..p.src.end - p.trail, Some(p.source_at(0)..p.src.end - p.trail)),
+                _ => (p.src.start..p.src.start, None),
+            };
+            objects.push(Object { band, rect, kind: bx.kind.clone(), edit });
+            lines.push(Line { band, pos: [g.margin + p.indent, y], h: bx.h, src, runs, para: pi, rend: 0..0, stops: vec![(0, 0.0)] });
             continue;
         }
         let marker = p.marker.as_ref().and_then(|m| {
@@ -545,12 +557,15 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                 }
             }
             // ponytail: line height does not grow for a tall inline formula, so a fraction overlaps its neighbours.
-            for (off, msrc) in p.objects.iter().filter(|o| sl.text.start <= o.0 && o.0 < sl.text.end) {
-                let Some(f) = formula(msrc, false) else { continue };
+            for o in p.objects.iter().filter(|o| sl.text.start <= o.at && o.at < sl.text.end) {
                 let k = p.size / BODY_SIZE;
                 let base = sl.runs.iter().find_map(|r| r.glyphs.first()).map_or(p.line_h * 0.8, |g| g.pos[1]);
-                let rect = [x + x_at(&sl.stops, *off), y + base - f.ascent * k, f.size[0] * k, f.size[1] * k];
-                objects.push(Object { band, rect, kind: ObjKind::Math { src: msrc.clone(), display: false } });
+                let left = x + x_at(&sl.stops, o.at);
+                let (rect, kind) = match formula(&o.latex, false) {
+                    Some(f) => ([left, y + base - f.ascent * k, f.size[0] * k, f.size[1] * k], ObjKind::Math { src: o.latex.clone(), display: false }),
+                    None => ([left, y + 2.0, stand_in(p.size), p.line_h - 4.0], ObjKind::Missing),
+                };
+                objects.push(Object { band, rect, kind, edit: Some(o.body()) });
             }
             if p.role == Role::Rule {
                 decos.push(Deco { band, rect: [x, y, content_w - p.indent, 1.0], alpha: 0.4, link: false, tint: 0 });

@@ -42,7 +42,7 @@ pub enum Job {
 pub fn jobs(paras: &[Para], blob: impl Fn(&str) -> Option<Arc<[u8]>>) -> Vec<Job> {
     let mut out = Vec::new();
     for p in paras {
-        out.extend(p.objects.iter().map(|o| Job::Math { src: o.1.clone(), display: false }));
+        out.extend(p.objects.iter().map(|o| Job::Math { src: o.latex.clone(), display: false }));
         match &p.widget {
             Some(Widget::Math(src)) => out.push(Job::Math { src: src.clone(), display: true }),
             Some(Widget::Mermaid(src)) => out.push(Job::Mermaid(src.clone())),

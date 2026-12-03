@@ -1,4 +1,4 @@
-use std::{ops::Range, sync::Arc};
+use std::{cell::RefCell, ops::Range, sync::Arc};
 
 mod cell;
 
@@ -14,6 +14,7 @@ use super::{
     highlight,
     keys::{self, Change, Mark},
     layout::Laid,
+    markdown::{Nested, nested_at},
     slash,
     syntax::row_at,
     widget::figure_markdown,
@@ -139,13 +140,15 @@ pub struct PageEdit {
     seen_tables: Vec<Table>,
     /// The caret is in a table cell; the page selection then sits on the table's embed.
     pub cell: Option<CellSel>,
+    /// `math` for the text and selection as they are, which the popover asks every frame; any change of either clears it.
+    nested: RefCell<Option<Option<Nested>>>,
 }
 
 impl PageEdit {
     pub fn new(doc: &Document, id: BlockId, at: Option<usize>) -> Self {
         let t = text(doc, id).unwrap_or_default();
         let at = at.map_or(t.len(), |a| clamp(t, a));
-        let mut e = Self { id, anchor: at, head: at, end: false, goal: None, marked: None, laid: None, page_h: 800.0, slash_pick: 0, slash_off: None, unit: None, anchors: None, lang_menu: None, seen: t.to_owned(), seen_tables: Vec::new(), cell: None };
+        let mut e = Self { id, anchor: at, head: at, end: false, goal: None, marked: None, laid: None, page_h: 800.0, slash_pick: 0, slash_off: None, unit: None, anchors: None, lang_menu: None, seen: t.to_owned(), seen_tables: Vec::new(), cell: None, nested: RefCell::new(None) };
         e.snapshot(doc);
         e.reanchor(doc);
         e
@@ -162,6 +165,7 @@ impl PageEdit {
     /// Anchors the selection to the text, after settling a collapsed caret out of a block's hidden prefix; every way of setting the selection ends here, and closes the language menu.
     fn reanchor(&mut self, doc: &Document) {
         self.lang_menu = None;
+        *self.nested.get_mut() = None;
         if self.anchor == self.head {
             let at = keys::settle(self.text(doc), Some(self.head), self.head, true);
             (self.anchor, self.head) = (at, at);
@@ -324,8 +328,8 @@ impl PageEdit {
                     match (up, c.line) {
                         (true, 0) => 0,
                         (false, n) if n + 1 == laid.lines.len() => t.len(),
-                        (true, n) => at(laid.hit_in(n - 1, goal), &mut end),
-                        (false, n) => at(laid.hit_in(n + 1, goal), &mut end),
+                        (true, n) => at(laid.enter_in(n - 1, goal), &mut end),
+                        (false, n) => at(laid.enter_in(n + 1, goal), &mut end),
                     }
                 } else {
                     let dy = if up { -self.page_h } else { self.page_h };
@@ -349,7 +353,7 @@ impl PageEdit {
     pub fn select_all(&mut self, doc: &mut Document) {
         self.cell = None;
         let t = self.text(doc);
-        let r = keys::code_body(t, self.head).unwrap_or(0..t.len());
+        let r = keys::block_body(t, self.head).unwrap_or(0..t.len());
         self.select(doc, r.start, r.end);
     }
 
@@ -360,7 +364,7 @@ impl PageEdit {
         }
         let t = self.text(doc).to_owned();
         let (sel, h) = (self.sel(), self.head);
-        if sel.is_empty() && back && let Some(c) = keys::empty_code_block(&t, h) {
+        if sel.is_empty() && back && let Some(c) = keys::empty_block(&t, h) {
             return self.apply(doc, c, false);
         }
         if sel.is_empty() && back && unit == Unit::Grapheme && let Some(c) = keys::backspace(&t, h) {
@@ -384,7 +388,7 @@ impl PageEdit {
                 (false, Unit::Line) => row_at(&t, h).at.end,
             };
             // A delete across a block boundary takes the hidden prefix of the block it pulls in; it never takes a code block's fence, and stays in a code body.
-            let (to, body) = (settle(raw), keys::code_body(&t, h));
+            let (to, body) = (settle(raw), keys::block_body(&t, h));
             if body.is_none() && keys::on_fence(&t, h, raw) {
                 return self.select(doc, to, to);
             }
@@ -469,7 +473,7 @@ impl PageEdit {
         }
         let r = self.sel();
         // Text pasted into a code body is just text.
-        if keys::code_body(self.text(doc), r.start).is_some() {
+        if keys::block_body(self.text(doc), r.start).is_some() {
             return self.insert_text(doc, r, s, false);
         }
         doc.page_undo_boundary(self.id);
@@ -515,14 +519,19 @@ impl PageEdit {
         self.reanchor(doc);
     }
 
-    /// Pointer down at a frame-space point; `count` is the click count.
-    pub fn click(&mut self, doc: &mut Document, p: [f32; 2], count: usize, shift: bool) {
-        let Some(laid) = self.laid.clone() else { return };
+    /// Pointer down at a frame-space point; `count` is the click count. A click on a formula opens its popover and no drag follows (`false`).
+    pub fn click(&mut self, doc: &mut Document, p: [f32; 2], count: usize, shift: bool) -> bool {
+        let Some(laid) = self.laid.clone() else { return false };
         self.unit = None;
         if let Some(cr) = laid.cell_at(p) {
-            return self.click_cell(doc, &laid, cr, p, count, shift);
+            self.click_cell(doc, &laid, cr, p, count, shift);
+            return true;
         }
         self.cell = None;
+        if let Some(body) = laid.formula_at(p) {
+            self.open_math(doc, body);
+            return false;
+        }
         let hit = laid.hit(p);
         let t = self.text(doc).to_owned();
         match count {
@@ -538,6 +547,7 @@ impl PageEdit {
                 self.set(doc, b.start, b.end, false, false);
             }
         }
+        true
     }
 
     pub fn drag(&mut self, doc: &mut Document, p: [f32; 2]) {
@@ -563,6 +573,97 @@ impl PageEdit {
         let a = slash::find(self.text(doc), self.head)?;
         let items = slash::filter(&a);
         (self.slash_off != Some(a.range.start) && !items.is_empty()).then_some((a, items))
+    }
+
+    /// The formula the selection is in, if all of it is in the formula's source: its popover is open.
+    pub fn math(&self, doc: &Document) -> Option<Nested> {
+        self.nested.borrow_mut().get_or_insert_with(|| nested_at(self.text(doc), self.head, self.sel())).clone()
+    }
+
+    /// Puts the caret at the end of a formula's source, which opens its popover.
+    pub fn open_math(&mut self, doc: &mut Document, body: Range<usize>) {
+        self.select(doc, body.end, body.end);
+    }
+
+    /// Makes the formula's source `text` with the selection `sel` in it, as a popover shows it. A selection or text that is already so changes nothing; a blank inline formula goes, as there is no empty one.
+    pub fn math_replace(&mut self, doc: &mut Document, text: &str, sel: Range<usize>) {
+        let Some(n) = self.math(doc) else { return };
+        let text = if n.display { text.to_owned() } else { text.replace('\n', " ") };
+        if !n.display && text.trim().is_empty() {
+            return self.math_delete(doc);
+        }
+        let old = self.text(doc)[n.body.clone()].to_owned();
+        let sel = (n.body.start + sel.start.min(text.len()), n.body.start + sel.end.min(text.len()));
+        let (r, with) = diff(&old, &text);
+        if r.is_empty() && with.is_empty() {
+            if self.sel() != (sel.0..sel.1) {
+                self.select(doc, sel.0, sel.1);
+            }
+            return;
+        }
+        let at = n.body.start;
+        self.apply(doc, Change::replace(at + r.start..at + r.end, with, sel), true);
+    }
+
+    /// Leaves the formula for the text before it: the end of the block above for a display one.
+    fn math_before(&mut self, doc: &mut Document) {
+        let Some(n) = self.math(doc) else { return };
+        let at = if n.display { keys::settle(self.text(doc), Some(self.head), n.body.start - 1, false) } else { n.body.start - 1 };
+        self.select(doc, at, at);
+    }
+
+    /// An arrow key in a popover whose `text` and selection `sel` are at the edge the key goes to leaves the formula; `false` when it is not at that edge.
+    pub fn math_arrow(&mut self, doc: &mut Document, text: &str, sel: Range<usize>, dir: Dir) -> bool {
+        let (back, line) = (matches!(dir, Dir::Left | Dir::Up), matches!(dir, Dir::Up | Dir::Down));
+        if !matches!(dir, Dir::Left | Dir::Right | Dir::Up | Dir::Down) || !keys::at_edge(text, sel.clone(), back, line) {
+            return false;
+        }
+        self.math_replace(doc, text, sel);
+        if back {
+            self.math_before(doc);
+        } else {
+            self.math_exit(doc);
+        }
+        true
+    }
+
+    /// Enter in a popover: out of the formula when it is inline or at the very end of the text, otherwise a new line (`false`, for the field to insert).
+    pub fn math_enter(&mut self, doc: &mut Document, text: &str, sel: Range<usize>) -> bool {
+        let Some(n) = self.math(doc) else { return false };
+        if n.display && !(sel.is_empty() && sel.start == text.len()) {
+            return false;
+        }
+        self.math_replace(doc, text, sel);
+        self.math_exit(doc);
+        true
+    }
+
+    /// Out of the formula, caret after it: for a display one in the paragraph after the block, made when there is none.
+    pub fn math_exit(&mut self, doc: &mut Document) {
+        let Some(n) = self.math(doc) else { return };
+        match keys::exit_block(self.text(doc), self.head).filter(|_| n.display) {
+            Some(c) => self.apply(doc, c, false),
+            None => self.select(doc, n.body.end + 1, n.body.end + 1),
+        }
+    }
+
+    /// Backspace in an empty popover: a display formula becomes an empty paragraph, an inline one goes.
+    pub fn math_delete(&mut self, doc: &mut Document) {
+        let Some(n) = self.math(doc) else { return };
+        let c = if n.display {
+            keys::empty_block(self.text(doc), self.head)
+        } else {
+            let r = n.body.start - 1..n.body.end + 1;
+            Some(Change::replace(r.clone(), "", (r.start, r.start)))
+        };
+        if let Some(c) = c {
+            self.apply(doc, c, false);
+        }
+    }
+
+    /// The popover lost the focus to something else: the caret goes after the formula.
+    pub fn math_close(&mut self, doc: &mut Document) {
+        self.math_exit(doc);
     }
 
     /// The open language menu: its rows as (label, value) and the picked one.

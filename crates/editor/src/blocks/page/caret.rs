@@ -1,8 +1,8 @@
 use std::ops::Range;
 
 use super::{
-    layout::{CellRef, Chip, Laid, Line, TableBox, x_at},
-    markdown::Role,
+    layout::{CellRef, Chip, Laid, Line, Object, TableBox, x_at},
+    markdown::{Nested, Role, nested_in},
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -59,6 +59,16 @@ impl Laid {
         Hit { off, end: best == l.rend.end && self.lines.get(line + 1).is_some_and(|n| n.src.start == off) }
     }
 
+    /// `hit_in`, except that a point over an inline formula's picture is in its source, nearer the end the point is closer to.
+    pub fn enter_in(&self, line: usize, x: f32) -> Hit {
+        let l = &self.lines[line];
+        let over = |o: &&Object| o.edit.as_ref().is_some_and(|e| l.src.start <= e.start && e.end <= l.src.end) && o.rect[0] <= x && x < o.rect[0] + o.rect[2] && o.rect[1] < l.pos[1] + l.h && l.pos[1] < o.rect[1] + o.rect[3];
+        match self.objects.iter().find(over).and_then(|o| Some((o, o.edit.clone()?))) {
+            Some((o, e)) if self.paras[l.para].widget.is_none() => Hit { off: if x < o.rect[0] + o.rect[2] / 2.0 { e.start } else { e.end }, end: false },
+            _ => self.hit_in(line, x),
+        }
+    }
+
     /// Per-line rectangles (band, [x, y, w, h]) covering source range `r`; lines the range continues past get a little extra width.
     pub fn rects(&self, r: Range<usize>) -> Vec<(u32, [f32; 4])> {
         const NEWLINE: f32 = 4.0;
@@ -81,6 +91,17 @@ impl Laid {
             }
         }
         out
+    }
+
+    /// The source of the formula whose picture is under a frame-space point.
+    pub fn formula_at(&self, p: [f32; 2]) -> Option<Range<usize>> {
+        let hit = |o: &&Object| p[0] >= o.rect[0] && p[0] < o.rect[0] + o.rect[2] && p[1] >= o.rect[1] && p[1] < o.rect[1] + o.rect[3];
+        self.objects.iter().filter(hit).find_map(|o| o.edit.clone())
+    }
+
+    /// The formula holding all of `sel` in its source.
+    pub fn nested(&self, sel: Range<usize>) -> Option<Nested> {
+        nested_in(&self.paras, sel)
     }
 
     /// The language chip under a frame-space point.

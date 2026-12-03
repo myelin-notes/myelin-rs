@@ -67,7 +67,7 @@ fn laid(src: &str, width: f32) -> Laid {
 }
 
 fn objects(src: &str) -> Vec<(usize, String)> {
-    parse(src).into_iter().flat_map(|p| p.objects).collect()
+    parse(src).into_iter().flat_map(|p| p.objects).map(|o| (o.at, o.latex)).collect()
 }
 
 #[test]
@@ -89,7 +89,7 @@ fn inline_math_follows_the_ts_delimiter_rules() {
     assert_eq!(parse(r"$\frac{$")[0].text, r"$\frac{$");
     let p = &parse("a $x$ b")[0];
     assert_eq!(p.text, "a \u{a0} b");
-    assert_eq!(p.objects[0].0, 2);
+    assert_eq!(p.objects[0].at, 2);
 }
 
 #[test]
@@ -115,30 +115,32 @@ fn inline_math_is_an_object_of_measured_width_that_wraps_with_the_text() {
 }
 
 #[test]
-fn widgets_show_their_source_only_while_the_selection_touches_them() {
+fn figures_and_diagrams_show_their_source_while_the_selection_touches_them_and_formulas_never_do() {
     let src = "intro\n\n$$\nx^2\n$$\n\n![cat](blob:1-0 \"A cat\")\n\n```mermaid\ngraph TD\n```\n\nouter\n";
     let roles = |ps: &[Para]| ps.iter().map(|p| p.role).collect::<Vec<_>>();
     assert_eq!(roles(&parse(src)), [Role::Body, Role::Widget, Role::Widget, Role::Widget, Role::Body]);
+    // A caret in the formula's source is a popover's: the page still draws the formula.
     let inside = src.find("x^2").unwrap() + 1;
     let live = parse_live(src, inside, inside);
-    assert_eq!(roles(&live), [Role::Body, Role::Body, Role::Widget, Role::Widget, Role::Body]);
-    assert_eq!(live[1].text, "$$\nx^2\n$$");
-    assert!(live[1].widget.is_none());
-    // Fence lines are syntax, the formula is source.
-    let dims: Vec<_> = live[1].runs.iter().map(|(n, s)| (*n, s.dim)).collect();
-    assert_eq!(dims, [(3, true), (4, false), (2, true)]);
+    assert_eq!(roles(&live), [Role::Body, Role::Widget, Role::Widget, Role::Widget, Role::Body]);
+    assert_eq!(live[1].widget, Some(Widget::Math("x^2".into())));
     // A caret just before a widget's first line, or after its last, touches it too.
     let at_fig = src.find("![cat]").unwrap();
     let live = parse_live(src, at_fig, at_fig);
     assert_eq!(live[2].text, "![cat](blob:1-0 \"A cat\")");
-    // Selecting across the whole page reveals every widget.
+    // Mermaid shows its fences and its source, until a popover edits it.
+    let at_graph = src.find("graph").unwrap();
+    assert_eq!(parse_live(src, at_graph, at_graph)[3].text, "```mermaid\ngraph TD\n```");
+    // Selecting across the whole page reveals every widget but the formula.
     let all = parse_live(src, 0, src.len());
-    assert!(all.iter().all(|p| p.widget.is_none() && p.role == Role::Body));
-    // Inline math reveals with its paragraph and nowhere else.
-    let src = "a $x$ b\n\nc $y$ d\n";
+    assert_eq!(all.iter().filter(|p| p.widget.is_some()).map(|p| p.role).collect::<Vec<_>>(), [Role::Widget]);
+    // Inline formulas stay pictures in a paragraph that shows its syntax, with the rest of its markup visible.
+    let src = "a $x$ **b**\n\nc $y$ d\n";
     let live = parse_live(src, 3, 3);
-    assert_eq!((live[0].text.as_str(), live[0].objects.len()), ("a $x$ b", 0));
-    assert_eq!(live[1].objects.len(), 1);
+    assert_eq!((live[0].text.as_str(), live[0].objects.len(), live[1].objects.len()), ("a \u{a0} **b**", 1, 1));
+    assert_eq!((live[0].objects[0].at, live[0].objects[0].src.clone()), (2, 2..5));
+    assert_eq!(&src[live[0].source_at(2)..live[0].source_at(4)], "$x$");
+    assert!(live[0].runs.iter().any(|r| r.1.obj != 0) && live[0].runs.iter().any(|r| r.1.dim));
 }
 
 #[test]

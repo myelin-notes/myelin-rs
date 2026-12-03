@@ -3,8 +3,9 @@ use std::{ops::Range, sync::Arc};
 use editor::blocks::page::{
     input::{Dir, PageEdit, Unit, block_at},
     keys::{self, Change, Mark, enter, heading, link, tab, toggle},
-    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
-    markdown::{Role, Style, parse, parse_live},
+    layout::{Geometry, Glyph, Laid, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
+    markdown::{Role, Style, Widget, parse, parse_live},
+
     slash,
     syntax::{self, Kind, prefix},
 };
@@ -129,7 +130,7 @@ fn enter_in_a_callout_adds_a_line_and_a_blank_last_line_leaves() {
         assert_eq!(enter_at(flat, true), None, "{flat:?}");
     }
     assert_eq!(enter_at("a|b", true).unwrap(), "a\\\n|b");
-    assert_eq!(enter_at("$$\nx|\n$$", true).unwrap(), "$$\nx\n|\n$$");
+    assert_eq!(enter_at("$$\nx|\n$$", true).unwrap(), "$$\nx\n$$\n\n|");
 }
 
 #[test]
@@ -182,7 +183,7 @@ fn tab_indents_and_outdents_list_items_only() {
     assert_eq!(run_tab("- a|", true), None);
     assert_eq!(run_tab("plain|", false), None);
     assert_eq!(run_tab("# T|", false), None);
-    assert_eq!(run_tab("$$\n- a|\n$$", false).unwrap(), "$$\n- a  |\n$$");
+    assert_eq!(run_tab("$$\n- a|\n$$", false).unwrap(), "$$\n  - a|\n$$");
     let src = "- a\n- b\n- c";
     let c = tab(src, 2..6, false).unwrap();
     assert_eq!(apply(src, &c), "  - a\n  - b\n- c");
@@ -642,10 +643,10 @@ fn picking_a_language_is_its_own_undo_step_and_the_menu_closes_with_anything_els
     // One undo takes it back, and a later pick works from the new language.
     r.ed.undo(&mut r.doc, false);
     assert_eq!(r.text(), "x\n\n```\nab\n```");
-    assert_eq!(keys::code_body(&r.text(), r.ed.head), Some(7..9), "the caret is back in the body, not on the fence");
+    assert_eq!(keys::block_body(&r.text(), r.ed.head), Some(7..9), "the caret is back in the body, not on the fence");
     assert_eq!(r.relayout().paras[1].role, Role::Code);
     r.ed.undo(&mut r.doc, true);
-    assert_eq!((r.text().as_str(), keys::code_body(&r.text(), r.ed.head)), ("x\n\n```javascript\nab\n```", Some(17..19)));
+    assert_eq!((r.text().as_str(), keys::block_body(&r.text(), r.ed.head)), ("x\n\n```javascript\nab\n```", Some(17..19)));
     r.ed.undo(&mut r.doc, false);
     r.ed.toggle_language(&r.doc, opening);
     assert!(r.ed.pick_language(&mut r.doc, Some(js)));
@@ -680,6 +681,238 @@ fn picking_a_language_is_its_own_undo_step_and_the_menu_closes_with_anything_els
     let mut r = Rig::new("ab", 1);
     r.ed.toggle_language(&r.doc, 0);
     assert_eq!(r.ed.language_menu(&r.doc), None, "no block there");
+}
+
+/// A page with the caret at `|`.
+fn rig(s: &str) -> Rig {
+    let (src, at) = caret(s);
+    Rig::new(&src, at)
+}
+
+fn body(r: &Rig) -> Option<(String, bool)> {
+    r.ed.math(&r.doc).map(|n| (r.text()[n.body].to_owned(), n.display))
+}
+
+#[test]
+fn the_caret_enters_and_leaves_a_formula_by_the_arrows_and_a_click_on_its_picture() {
+    // A display formula: Right and Down from above, Left and Up from below, all land in the body.
+    for (from, dir, to) in [
+        ("a|\n\n$$\nx\n$$\n\nb", Dir::Right, "a\n\n$$\n|x\n$$\n\nb"),
+        ("a|\n\n$$\nx\n$$\n\nb", Dir::Down, "a\n\n$$\n|x\n$$\n\nb"),
+        ("a\n\n$$\nx\n$$\n\n|b", Dir::Left, "a\n\n$$\nx|\n$$\n\nb"),
+        ("a\n\n$$\nx\n$$\n\n|b", Dir::Up, "a\n\n$$\n|x\n$$\n\nb"),
+        ("a\n\n$$\n|x\n$$\n\nb", Dir::Left, "a|\n\n$$\nx\n$$\nb".replace("\nb", "\n\nb").as_str()),
+        ("a\n\n$$\nx|\n$$\n\nb", Dir::Right, "a\n\n$$\nx\n$$\n\n|b"),
+        ("$$x$$\n\nb|", Dir::Left, "$$x$$\n\n|b"),
+    ] {
+        assert_eq!(go(from, dir), to, "{from:?} {dir:?}");
+    }
+    // The single-line form hides its delimiters, so the caret goes from before it to its body and out the other end.
+    assert_eq!(go("|a\n\n$$x$$", Dir::Down), "a\n\n$$|x$$");
+    assert_eq!(go("a\n\n$$x|$$\n\nb", Dir::Right), "a\n\n$$x$$\n\n|b");
+    // An inline formula: the `$`s are single steps, so Right from before it is in its body, and the ends of the body are the edges.
+    for (from, dir, to) in [
+        ("a |$x$ b", Dir::Right, "a $|x$ b"),
+        ("a $|x$ b", Dir::Left, "a |$x$ b"),
+        ("a $x|$ b", Dir::Right, "a $x$| b"),
+        ("a $x$| b", Dir::Left, "a $x|$ b"),
+    ] {
+        assert_eq!(go(from, dir), to, "{from:?} {dir:?}");
+    }
+    // A click on a picture puts the caret at the end of its source, and no drag follows.
+    for (src, inside) in [("a\n\n$$\nx^2\n$$\n\nb", "x^2"), ("a $y+1$ b", "y+1"), ("$$z$$", "z")] {
+        let mut r = Rig::new(src, 0);
+        let l = r.relayout();
+        let o = l.objects.iter().find(|o| o.edit.is_some()).unwrap();
+        assert!(!r.ed.click(&mut r.doc, [o.rect[0] + o.rect[2] / 2.0, o.rect[1] + o.rect[3] / 2.0], 1, false));
+        let at = src.find(inside).unwrap() + inside.len();
+        assert_eq!((r.ed.sel(), body(&r).map(|b| b.0)), (at..at, Some(inside.to_owned())), "{src:?}");
+    }
+    // A click on plain text still drags.
+    let mut r = Rig::new("a $x$ b", 0);
+    let l = r.relayout();
+    assert!(r.ed.click(&mut r.doc, [l.lines[0].pos[0] + 1.0, l.lines[0].pos[1] + 5.0], 1, false));
+}
+
+#[test]
+fn up_and_down_enter_an_inline_formula_whose_picture_is_over_the_column() {
+    let (formula, plain) = ("ab $xyz$ cd", "wwwwwwwwwwwwwwww");
+    for (src, from, dir) in [(format!("{formula}\n\n{plain}"), formula.len() + 2, Dir::Up), (format!("{plain}\n\n{formula}"), 0, Dir::Down)] {
+        let l = Rig::new(&src, 0).ed.laid.clone().unwrap();
+        let o = l.objects.iter().find(|o| o.edit.is_some()).unwrap();
+        let src_range = o.edit.clone().unwrap();
+        let landed: Vec<_> = (from..=from + plain.len())
+            .map(|at| {
+                let mut r = Rig::new(&src, at);
+                r.mv(dir, false);
+                (l.caret(at, false).unwrap().x, r.ed.head, body(&r).is_some())
+            })
+            .collect();
+        assert!(landed.iter().any(|l| l.2), "some column is over the picture: {landed:?}");
+        for (x, head, inside) in landed {
+            assert_eq!(inside, o.rect[0] <= x && x < o.rect[0] + o.rect[2], "{dir:?} from column {x}");
+            // At the end of the source that the column is nearer to.
+            assert!(!inside || head == if x < o.rect[0] + o.rect[2] / 2.0 { src_range.start } else { src_range.end }, "{dir:?} from column {x}");
+        }
+    }
+}
+
+#[test]
+fn a_formula_is_made_by_the_slash_menu_dollars_and_a_space_or_enter_and_the_caret_opens_it() {
+    let mut r = Rig::new("a\n\n/math", 9);
+    let (active, items) = r.ed.slash(&r.doc).unwrap();
+    r.ed.pick_slash(&mut r.doc, &active, items.iter().find(|i| i.title == "Math block").unwrap());
+    assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n$$\n\n$$", 6, Some((String::new(), true))));
+    let mut r = Rig::new("a\n\n", 3);
+    type_keys(&mut r, "$$");
+    assert_eq!(body(&r), None, "until the space it is text");
+    type_keys(&mut r, " ");
+    assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n$$\n\n$$", 6, Some((String::new(), true))));
+    let mut r = rig("a\n\n$$|");
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n$$\n\n$$", 6, Some((String::new(), true))));
+    // Typed above a formula that is closed, the new `$$` is text until then and pairs with nothing.
+    let mut r = Rig::new("\n\n$$\nx\n$$", 0);
+    type_keys(&mut r, "$$");
+    let l = r.relayout();
+    assert_eq!((l.paras[0].text.as_str(), l.paras[1].widget.clone(), r.ed.head), ("$$", Some(Widget::Math("x".into())), 2));
+    type_keys(&mut r, " ");
+    assert_eq!((r.text().as_str(), r.ed.head), ("$$\n\n$$\n\n$$\nx\n$$", 3));
+    // `$$x$$` typed as a paragraph is the formula at once, with the caret at the end of its source.
+    let mut r = Rig::new("", 0);
+    type_keys(&mut r, "$$x$$");
+    assert_eq!((r.ed.head, body(&r)), (3, Some(("x".into(), true))));
+}
+
+#[test]
+fn typing_the_closing_dollar_makes_the_formula_and_the_caret_goes_after_it() {
+    let mut r = Rig::new("", 0);
+    type_keys(&mut r, "a $x+1");
+    assert_eq!(body(&r), None);
+    type_keys(&mut r, "$");
+    let l = r.relayout();
+    assert_eq!((l.paras[0].objects.len(), l.paras[0].text.as_str(), r.ed.head, body(&r)), (1, "a \u{a0}", 7, None), "drawn, the caret after it, no popover");
+    // Currency is not a formula, nor is a box that starts or ends with a space.
+    for typed in ["it costs $5 and $6", "a $ x$", "a $x $", "a \\$x$", "a $$x$"] {
+        let mut r = Rig::new("", 0);
+        type_keys(&mut r, typed);
+        let l = r.relayout();
+        assert!(l.paras[0].objects.is_empty() && l.paras[0].text == typed, "{typed:?}");
+    }
+}
+
+#[test]
+fn the_popover_text_goes_into_the_page_with_its_selection_and_a_display_formula_has_lines() {
+    let mut r = rig("a\n\n$$\nx|\n$$\n\nb");
+    r.ed.math_replace(&mut r.doc, "x+y", 1..2);
+    assert_eq!((r.text().as_str(), r.ed.sel(), body(&r)), ("a\n\n$$\nx+y\n$$\n\nb", 7..8, Some(("x+y".into(), true))));
+    // The same again is no change; a new line is part of a display formula's source.
+    let before = r.text();
+    r.ed.math_replace(&mut r.doc, "x+y", 1..2);
+    assert_eq!(r.text(), before);
+    r.ed.math_replace(&mut r.doc, "x+y\nz", 5..5);
+    assert_eq!((r.text().as_str(), r.ed.head), ("a\n\n$$\nx+y\nz\n$$\n\nb", 11));
+    assert_eq!(body(&r), Some(("x+y\nz".into(), true)));
+    // An inline formula has one line.
+    let mut r = rig("a $x|$ b");
+    r.ed.math_replace(&mut r.doc, "x\ny", 3..3);
+    assert_eq!((r.text().as_str(), r.ed.head), ("a $x y$ b", 6));
+    // Typing groups into one undo step, and undo and redo move the page text under the popover.
+    let mut r = rig("a $x|$ b");
+    r.ed.math_replace(&mut r.doc, "xy", 2..2);
+    r.ed.math_replace(&mut r.doc, "xyz", 3..3);
+    r.ed.undo(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), body(&r)), ("a $x$ b", Some(("x".into(), false))));
+    r.ed.undo(&mut r.doc, true);
+    assert_eq!((r.text().as_str(), body(&r)), ("a $xyz$ b", Some(("xyz".into(), false))));
+    // Someone else's edit before it moves the body, and the caret in it.
+    let mut r = rig("a $x|$ b");
+    let mut other = Document::new();
+    other.apply_update(&r.doc.encode()).unwrap();
+    other.edit_page_text(r.id, 0..0, "new ");
+    r.doc.apply_update(&other.encode()).unwrap();
+    r.relayout();
+    assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("new a $x$ b", 8, Some(("x".into(), false))));
+    // A formula that does not lay out is still a formula while the caret is in it, and text when it is not.
+    let mut r = rig("a $\\nosuchcmd|$ b");
+    assert_eq!(body(&r), Some(("\\nosuchcmd".into(), false)));
+    let l = r.relayout();
+    assert_eq!((l.paras[0].objects.len(), l.objects.iter().map(|o| o.kind.clone()).collect::<Vec<_>>()), (1, vec![ObjKind::Missing]));
+    r.ed.select(&mut r.doc, 0, 0);
+    let l = r.relayout();
+    assert_eq!((l.paras[0].objects.len(), l.paras[0].text.as_str()), (0, "a $\\nosuchcmd$ b"));
+}
+
+#[test]
+fn enter_and_the_escape_keys_leave_a_formula_and_backspace_on_an_empty_one_deletes_it() {
+    // Enter at the very end leaves a display formula, anywhere else it is a new line for the field.
+    let mut r = rig("a\n\n$$\nxy|\n$$\n\nb");
+    assert!(!r.ed.math_enter(&mut r.doc, "xy", 1..1));
+    assert!(!r.ed.math_enter(&mut r.doc, "xy", 0..2));
+    assert!(r.ed.math_enter(&mut r.doc, "xy", 2..2));
+    assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n$$\nxy\n$$\n\nb", 13, None), "in the paragraph below");
+    // Leaving the last block makes the paragraph, and so does a block that is not a paragraph below it.
+    for (src, to) in [("$$\nx|\n$$", "$$\nx\n$$\n\n|"), ("$$\nx|\n$$\n\n# h", "$$\nx\n$$\n\n|\n\n# h"), ("$$x|$$", "$$x$$\n\n|")] {
+        let mut r = rig(src);
+        r.ed.math_exit(&mut r.doc);
+        let mut shown = r.text();
+        shown.insert(r.ed.head, '|');
+        assert_eq!((shown.as_str(), body(&r)), (to, None), "{src:?}");
+    }
+    // An inline formula: Enter anywhere, and every exit, put the caret right after it.
+    for exit in 0..2 {
+        let mut r = rig("a $xy|$ b");
+        if exit == 0 {
+            assert!(r.ed.math_enter(&mut r.doc, "xy", 0..0));
+        } else {
+            r.ed.math_exit(&mut r.doc);
+        }
+        assert_eq!((r.ed.head, body(&r)), (6, None));
+    }
+    // The arrows leave only from the edge they go to, and land before or after the formula (the block above or below for a display one).
+    // `None` stays in the formula for the field to move in.
+    let cases = [
+        ("a\n\n$$\nxy|\n$$\n\nb", "xy", 0..0, Dir::Left, Some(1)),
+        ("a\n\n$$\nxy|\n$$\n\nb", "xy", 0..0, Dir::Up, Some(1)),
+        ("a\n\n$$\nxy|\n$$\n\nb", "xy", 2..2, Dir::Right, Some(13)),
+        ("a\n\n$$\nxy|\n$$\n\nb", "xy", 2..2, Dir::Down, Some(13)),
+        ("a\n\n$$\nxy|\n$$\n\nb", "xy", 1..1, Dir::Left, None),
+        ("a\n\n$$\nxy|\n$$\n\nb", "xy", 0..2, Dir::Right, None),
+        ("a\n\n$$\nxy|\n$$\n\nb", "x\ny", 1..1, Dir::Up, Some(1)),
+        ("a\n\n$$\nxy|\n$$\n\nb", "x\ny", 3..3, Dir::Up, None),
+        ("a\n\n$$\nxy|\n$$\n\nb", "x\ny", 1..1, Dir::Down, None),
+        ("a $xy|$ b", "xy", 0..0, Dir::Left, Some(2)),
+        ("a $xy|$ b", "xy", 0..0, Dir::Up, Some(2)),
+        ("a $xy|$ b", "xy", 2..2, Dir::Right, Some(6)),
+        ("a $xy|$ b", "xy", 2..2, Dir::Down, Some(6)),
+        ("a $xy|$ b", "xy", 1..1, Dir::Right, None),
+    ];
+    for (src, text, sel, dir, to) in cases {
+        let mut r = rig(src);
+        let before = r.ed.head;
+        assert_eq!(r.ed.math_arrow(&mut r.doc, text, sel.clone(), dir), to.is_some(), "{src:?} {sel:?} {dir:?}");
+        assert_eq!(r.ed.head, to.unwrap_or(before), "{src:?} {sel:?} {dir:?}");
+    }
+    // What was typed since the page last saw the popover goes into the page first.
+    let mut r = rig("a $x|$ b");
+    assert!(r.ed.math_arrow(&mut r.doc, "xy", 2..2, Dir::Right));
+    assert_eq!((r.text().as_str(), r.ed.head), ("a $xy$ b", 6));
+    // Backspace on an empty one: a display formula becomes an empty paragraph, an inline one is gone.
+    let mut r = rig("a\n\n$$\n|\n$$\n\nb");
+    r.ed.math_replace(&mut r.doc, "", 0..0);
+    r.ed.math_delete(&mut r.doc);
+    assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n\n\nb", 3, None));
+    let mut r = rig("a $x|$ b");
+    r.ed.math_replace(&mut r.doc, "", 0..0);
+    assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a  b", 2, None));
+    // The popover losing the focus leaves the caret after the formula.
+    let mut r = rig("a $x|$ b");
+    r.ed.math_close(&mut r.doc);
+    assert_eq!((r.ed.head, body(&r)), (5, None));
+    // Right and Down at the end of the last block leave it for a new paragraph.
+    let mut r = rig("a\n\n$$\nx|\n$$");
+    assert!(r.ed.math_arrow(&mut r.doc, "x", 1..1, Dir::Right));
+    assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n$$\nx\n$$\n\n", 12, None));
 }
 
 #[test]
@@ -800,7 +1033,7 @@ fn a_hidden_prefix_is_part_of_the_block_boundary_for_arrows_and_words() {
         ("x\n\n1. |a", Dir::WordLeft, "x|\n\n1. a"),
         ("a|\n1. b", Dir::WordRight, "a\n1. |b"),
         ("```\n- |a\n```", Dir::Left, "```\n-| a\n```"),
-        ("$$\nx|\n$$\n\n# h", Dir::Right, "$$\nx\n|$$\n\n# h"),
+        ("$$\nx|\n$$\n\n# h", Dir::Right, "$$\nx\n$$\n\n# |h"),
     ];
     for (from, dir, to) in cases {
         assert_eq!(go(from, dir), to, "{from:?} {dir:?}");
@@ -872,11 +1105,11 @@ fn a_collapsed_caret_never_rests_in_a_hidden_prefix_but_ranges_keep_their_ends()
 
 #[test]
 fn no_key_leaves_a_collapsed_caret_inside_a_hidden_prefix_or_fence() {
-    let src = "# Head\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> body\n> \n\n```js\n- x\n# y\n```\n```\n```\n\n```\n\n```\n$$\n- z\n$$\n\ntail\n\n```\nlast\n```";
+    let src = "# Head\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> body\n> \n\n```js\n- x\n# y\n```\n```\n```\n\n```\n\n```\n$$\n- z\n$$\n\n$$x$$\n\n$$\n\n$$\nin $y$ line\n\ntail\n\n```\nlast\n```";
     let rests = |r: &Rig| {
         let rows = syntax::scan(&r.text(), Some(r.ed.head));
         let row = &rows[syntax::row_of(&rows, r.ed.head)];
-        r.ed.head >= row.content() && (!row.hidden() || syntax::code_at(&rows, r.ed.head).is_some())
+        r.ed.head >= row.content() && (!row.hidden() || syntax::body_at(&rows, r.ed.head).is_some())
     };
     let offsets: Vec<_> = (0..=src.len()).filter(|o| src.is_char_boundary(*o)).collect();
     let (mut hidden, mut fences) = (0, 0);

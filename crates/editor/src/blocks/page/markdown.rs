@@ -59,6 +59,21 @@ pub enum Role {
     Table(usize),
 }
 
+/// A formula inside a paragraph: its placeholder character in the text and the LaTeX, and the `$x$` it is in the source, whose `$`s are hidden.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inline {
+    pub at: usize,
+    pub latex: String,
+    pub src: Range<usize>,
+}
+
+impl Inline {
+    /// The source between the `$`s, where a popover edits it.
+    pub fn body(&self) -> Range<usize> {
+        self.src.start + 1..self.src.end - 1
+    }
+}
+
 /// One block of rendered text: markdown syntax is stripped, and `map` ties rendered offsets back to the source.
 #[derive(Clone, Debug)]
 pub struct Para {
@@ -80,8 +95,7 @@ pub struct Para {
     pub bottom: f32,
     pub src: Range<usize>,
     pub widget: Option<Widget>,
-    /// Inline math: rendered offset of its placeholder character and the LaTeX.
-    pub objects: Vec<(usize, String)>,
+    pub objects: Vec<Inline>,
     /// Accent of a `> [!type]` callout (see `callout_kind`).
     pub callout: Option<u8>,
     pub lang: Option<String>,
@@ -111,14 +125,21 @@ impl Para {
 
     /// Rendered offset for a source byte; inside syntax that is not rendered it lands at the end of the text before it.
     pub fn rendered_at(&self, src: usize) -> usize {
+        // Inside a formula's source the caret is a popover's, and the text sees it after the picture.
+        if let Some(o) = self.objects.iter().find(|o| o.src.start < src && src < o.src.end) {
+            return o.at + OBJECT_CHAR.len();
+        }
         let i = self.map.partition_point(|(_, s)| *s <= src);
         let Some(&(r, s)) = i.checked_sub(1).and_then(|i| self.map.get(i)) else { return 0 };
         let end = self.map.get(i).map_or(self.text.len(), |m| m.0);
         (r + src - s).min(end)
     }
 
-    /// The paragraph with its inline markdown syntax visible: the source lines it covers become its text, and the markers are dimmed; block prefixes stay hidden.
+    /// The paragraph with its inline markdown syntax visible: the source lines it covers become its text, and the markers are dimmed; block prefixes stay hidden and formulas stay pictures. Display math is never revealed.
     pub fn reveal(&self, src: &str) -> Para {
+        if matches!(self.widget, Some(Widget::Math(_))) {
+            return self.clone();
+        }
         let a = line_start(src, self.src.start);
         let b = self.src.end.max(a);
         let mut p = if matches!(self.role, Role::Rule | Role::Break) { Para::new(Role::Body, a) } else { self.clone() };
@@ -141,11 +162,8 @@ impl Para {
                 }
                 let Some(&(len, style)) = self.runs.get(run) else { break };
                 let n = (run_from + len).min(end) - r;
-                let at = s + r - self.map[i].0;
-                match self.objects.iter().find(|o| o.0 == r).filter(|_| style.obj != 0) {
-                    // The `$`s stay syntax; the formula between them is source.
-                    Some((_, m)) => pieces.push((at + 1, m.len(), Style::default())),
-                    None => pieces.push((at, n, style)),
+                if style.obj == 0 {
+                    pieces.push((s + r - self.map[i].0, n, style));
                 }
                 r += n;
             }
@@ -164,11 +182,11 @@ impl Para {
                 })
                 .collect()
         };
-        let mut runs = Vec::new();
+        let (mut text, mut map, mut runs) = (String::new(), Vec::new(), Vec::new());
         let mut push = |n: usize, st: Style| push_run(&mut runs, n, st);
         match &self.widget {
-            // The fence lines are syntax, the lines between them are the source.
-            Some(Widget::Math(_) | Widget::Mermaid(_)) => {
+            // ponytail: a diagram still reveals its fences and source in place; move it to the formula's popover to match.
+            Some(Widget::Mermaid(_)) => {
                 let body = &src[a..b];
                 let (open, close) = (body.find('\n').map_or(body.len(), |i| i + 1), body.rfind('\n').map_or(0, |i| i + 1));
                 let code = Style { mono: true, ..Style::default() };
@@ -179,33 +197,45 @@ impl Para {
                 } else {
                     push(body.len(), code);
                 }
+                (text, map) = (body.to_owned(), vec![(0, a)]);
             }
-            Some(Widget::Figure { .. }) => push(b - a, Style::default()),
+            Some(Widget::Figure { .. } | Widget::Math(_)) => {
+                push(b - a, Style::default());
+                (text, map) = (src[a..b].to_owned(), vec![(0, a)]);
+            }
             None => {
                 for seg in &segs {
+                    // Each formula's source is cut out of the text and stands as one placeholder character.
                     let mut cursor = seg.start;
-                    for &(start, n, st) in &pieces {
-                        let (start, end) = (start.max(cursor), (start + n).min(seg.end));
-                        if end > start {
-                            push(start - cursor, marker);
-                            push(end - start, st);
-                            cursor = end;
+                    let inside = self.objects.iter().filter(|o| seg.start <= o.src.start && o.src.end <= seg.end);
+                    for hole in inside.map(Some).chain([None]) {
+                        let to = hole.map_or(seg.end, |o| o.src.start);
+                        if to > cursor {
+                            map.push((text.len(), cursor));
+                            text.push_str(&src[cursor..to]);
+                            let mut at = cursor;
+                            for &(start, n, st) in &pieces {
+                                let (start, end) = (start.max(at), (start + n).min(to));
+                                if end > start {
+                                    push(start - at, marker);
+                                    push(end - start, st);
+                                    at = end;
+                                }
+                            }
+                            push(to - at, marker);
+                        }
+                        if let Some(o) = hole {
+                            map.push((text.len(), o.src.start));
+                            p.objects.push(Inline { at: text.len(), ..o.clone() });
+                            text.push_str(OBJECT_CHAR);
+                            push(OBJECT_CHAR.len(), Style { obj: 1, ..Style::default() });
+                            cursor = o.src.end;
                         }
                     }
-                    push(seg.end - cursor, marker);
                 }
             }
         }
-        p.text = segs.iter().map(|s| &src[s.clone()]).collect();
-        p.map = segs
-            .iter()
-            .scan(0, |r, s| {
-                *r += s.len();
-                Some((*r - s.len(), s.start))
-            })
-            .collect();
-        p.runs = runs;
-        p.src = a..b;
+        (p.text, p.map, p.runs, p.src) = (text, map, runs, a..b);
         p
     }
 
@@ -236,6 +266,8 @@ struct Parse {
     obj_next: bool,
     last_end: usize,
     html: Option<(String, usize)>,
+    /// The caret, which keeps the formula around it a formula even when it does not lay out.
+    hold: Option<usize>,
 }
 
 /// Accents of `> [!type]` callouts: blue, teal, green, orange, red, purple, grey.
@@ -355,7 +387,10 @@ impl Parse {
     }
 
     fn inline_math(&mut self, t: &str, r: &Range<usize>, src: &str) {
-        if t.contains('\n') || formula(t, false).is_none() {
+        let edited = self.hold.is_some_and(|h| r.start < h && h < r.end);
+        // A `$` after another one is part of a `$$` run, which opens nothing.
+        let doubled = r.start > 0 && src.as_bytes()[r.start - 1] == b'$';
+        if doubled || t.contains('\n') || (formula(t, false).is_none() && !edited) {
             return self.text(&src[r.clone()], r, false);
         }
         if self.cur.is_none() {
@@ -365,7 +400,7 @@ impl Parse {
         self.obj_next = true;
         self.text(OBJECT_CHAR, r, false);
         if let Some(p) = self.cur.as_mut() {
-            p.objects.push((at, t.to_owned()));
+            p.objects.push(Inline { at, latex: t.to_owned(), src: r.clone() });
         }
     }
 
@@ -399,6 +434,27 @@ pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
         paras.insert(i, Para::blank(head));
     }
     paras
+}
+
+/// A formula whose source the selection is in, which a popover edits: the source between its delimiters.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct Nested {
+    pub body: Range<usize>,
+    pub display: bool,
+}
+
+/// The formula holding all of `sel` in its body.
+pub fn nested_in(paras: &[Para], sel: Range<usize>) -> Option<Nested> {
+    let contains = |b: &Range<usize>| b.start <= sel.start && sel.end <= b.end;
+    paras.iter().find_map(|p| match &p.widget {
+        Some(Widget::Math(_)) => Some(p.src.start + p.lead..p.src.end - p.trail).filter(contains).map(|body| Nested { body, display: true }),
+        _ => p.objects.iter().map(Inline::body).find(contains).map(|body| Nested { body, display: false }),
+    })
+}
+
+/// `nested_in` for the page as it parses with the caret at `hold`, which keeps a formula that does not lay out an object while it is edited.
+pub fn nested_at(src: &str, hold: usize, sel: Range<usize>) -> Option<Nested> {
+    nested_in(&parse_with(src, Some(hold)), sel)
 }
 
 /// Table embeds split the source; each becomes a `Role::Table` para and the text around it is parsed on its own.
@@ -452,13 +508,15 @@ fn parse_blocks(src: &str, hold: Option<usize>) -> Vec<Para> {
             i += 1;
             continue;
         }
-        chunk(src, from..r.at.start, &mut tables, &mut out);
+        chunk(src, from..r.at.start, hold, &mut tables, &mut out);
         let n = match r.pre.kind {
             _ if r.fence.opens() => rows[i..].iter().position(|r| r.fence.closes()).map_or(1, |k| k + 1),
             Kind::Quote => quote_run(&rows, i).len(),
             _ => 1,
         };
-        out.push(if r.fence.opens() {
+        out.push(if matches!(r.fence, Fence::Math(_)) {
+            math(src, &rows[i..i + n])
+        } else if r.fence.opens() {
             code(src, &rows[i..i + n])
         } else if loose {
             let mut p = literal(&src[r.at.clone()], false);
@@ -466,12 +524,12 @@ fn parse_blocks(src: &str, hold: Option<usize>) -> Vec<Para> {
             p.src = r.at.clone();
             p
         } else {
-            block(src, &rows[i..i + n])
+            block(src, &rows[i..i + n], hold)
         });
         i += n;
         from = rows.get(i).map_or(src.len(), |r| r.at.start);
     }
-    chunk(src, from..src.len(), &mut tables, &mut out);
+    chunk(src, from..src.len(), hold, &mut tables, &mut out);
     for i in 0..out.len() {
         if out[i].marker.is_some() && out.get(i + 1).is_none_or(|n| n.marker.is_none()) {
             out[i].bottom = PARA_GAP;
@@ -483,12 +541,13 @@ fn parse_blocks(src: &str, hold: Option<usize>) -> Vec<Para> {
 fn shift(p: &mut Para, by: usize) {
     p.src = p.src.start + by..p.src.end + by;
     p.map.iter_mut().for_each(|m| m.1 += by);
+    p.objects.iter_mut().for_each(|o| o.src = o.src.start + by..o.src.end + by);
 }
 
 /// Lines pulldown parses; table embeds split them, and each becomes a `Role::Table` para numbered across the whole page.
-fn chunk(src: &str, range: Range<usize>, tables: &mut usize, out: &mut Vec<Para>) {
+fn chunk(src: &str, range: Range<usize>, hold: Option<usize>, tables: &mut usize, out: &mut Vec<Para>) {
     let text = |out: &mut Vec<Para>, from: usize, to: usize| {
-        for mut p in parse_text(&src[from..to], 0) {
+        for mut p in parse_text(&src[from..to], 0, hold.and_then(|h| h.checked_sub(from))) {
             shift(&mut p, from);
             out.push(p);
         }
@@ -514,14 +573,26 @@ fn literal(content: &str, bold: bool) -> Para {
 }
 
 /// A line's content as a single plain paragraph; anything else (block syntax, a widget, nothing) is shown as typed.
-fn part(content: &str, bold: bool) -> Para {
+fn part(content: &str, bold: bool, hold: Option<usize>) -> Para {
     if prefix(content).kind == Kind::Plain && !is_rule(content) {
-        let mut ps = parse_text(content, u32::from(bold));
+        let mut ps = parse_text(content, u32::from(bold), hold);
         if ps.len() == 1 && ps[0].role == Role::Body && ps[0].widget.is_none() {
             return ps.swap_remove(0);
         }
     }
     literal(content, bold)
+}
+
+/// A display formula on its own lines (or on one, `$$x$$`), drawn as a widget: the delimiters are hidden and the caret rests in the body.
+fn math(src: &str, rows: &[Row]) -> Para {
+    let (first, last) = (&rows[0], &rows[rows.len() - 1]);
+    let body = rows.get(1..rows.len() - 1).unwrap_or_default();
+    let (start, end) = if rows.len() == 1 { (first.content(), first.at.end - first.tail) } else { (body.first().map_or(last.at.start, |r| r.at.start), body.last().map_or(last.at.start, |r| r.at.end)) };
+    let mut p = Para::new(Role::Widget, first.at.start);
+    p.src = first.at.start..last.at.end;
+    (p.lead, p.trail) = (start - p.src.start, p.src.end - end);
+    p.widget = Some(Widget::Math(src[start..end].replace("\r\n", "\n")));
+    p
 }
 
 /// A closed fenced block: code, whose fences stay hidden, or a mermaid widget.
@@ -557,7 +628,7 @@ fn code(src: &str, rows: &[Row]) -> Para {
 }
 
 /// A heading, a list item, or a run of quote lines as one paragraph; the prefixes are hidden and quote lines are joined as in the TS parser.
-fn block(src: &str, rows: &[Row]) -> Para {
+fn block(src: &str, rows: &[Row], hold: Option<usize>) -> Para {
     let (first, pre) = (&rows[0].at, &rows[0].pre);
     let content = |r: &Row| r.content()..r.at.end;
     let callout = if pre.kind == Kind::Quote { callout_marker(&src[content(&rows[0])]).map(|(name, _)| callout_kind(name)) } else { None };
@@ -587,10 +658,10 @@ fn block(src: &str, rows: &[Row]) -> Para {
         if at.is_empty() {
             p.map.push((p.text.len(), at.start));
         } else {
-            let line = part(&src[at.clone()], heading);
+            let line = part(&src[at.clone()], heading, hold.and_then(|h| h.checked_sub(at.start)));
             let r = p.text.len();
             p.map.extend(line.map.iter().map(|&(a, s)| (r + a, at.start + s)));
-            p.objects.extend(line.objects.into_iter().map(|(o, m)| (r + o, m)));
+            p.objects.extend(line.objects.into_iter().map(|o| Inline { at: r + o.at, src: o.src.start + at.start..o.src.end + at.start, ..o }));
             p.text.push_str(&line.text);
             line.runs.into_iter().for_each(|(n, st)| push_run(&mut p.runs, n, st));
         }
@@ -605,9 +676,9 @@ fn block(src: &str, rows: &[Row]) -> Para {
 }
 
 /// `bold` starts every run bold, for headings.
-fn parse_text(src: &str, bold: u32) -> Vec<Para> {
+fn parse_text(src: &str, bold: u32, hold: Option<usize>) -> Vec<Para> {
     let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_MATH;
-    let mut s = Parse { bold, ..Parse::default() };
+    let mut s = Parse { bold, hold, ..Parse::default() };
     for (ev, r) in Parser::new_ext(src, opts).into_offset_iter() {
         match ev {
             Event::Start(tag) => match tag {
@@ -681,13 +752,8 @@ fn parse_text(src: &str, bold: u32) -> Vec<Para> {
                 _ => s.text(&t, &r, false),
             },
             Event::InlineMath(t) => s.inline_math(&t, &r, src),
-            Event::DisplayMath(t) => {
-                if s.alone(src, &r) {
-                    s.widget(Widget::Math(t.trim_matches(['\n', '\r']).to_owned()), r.end);
-                } else {
-                    s.text(&src[r.clone()], &r, false);
-                }
-            }
+            // Display math is the scanner's: a `$$` pair pulldown finds anywhere else is text.
+            Event::DisplayMath(_) => s.text(&src[r.clone()], &r, false),
             Event::Html(t) => match &mut s.html {
                 Some((h, _)) => h.push_str(&t),
                 None => s.text(&t, &r, false),
