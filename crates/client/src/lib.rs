@@ -15,6 +15,7 @@ pub fn run() -> gpui::ApplicationHandle {
         cx.text_system()
             .add_fonts(vec![std::borrow::Cow::Borrowed(*gpui_fonts::IBM_PLEX)])
             .expect("load bundled font");
+        editor::bind_text_input_keys(cx);
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         cx.open_window(
             WindowOptions {
