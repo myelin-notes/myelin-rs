@@ -578,6 +578,111 @@ fn select_all_in_a_code_body_selects_the_body_and_paste_there_is_raw() {
 }
 
 #[test]
+fn set_language_rewrites_the_info_string_of_the_block_holding_the_offset() {
+    let run = |s: &str, value: &str| {
+        let (src, at) = caret(s);
+        keys::set_language(&src, at, at, value, at..at).map(|c| show(&src, &c))
+    };
+    let cases = [
+        ("```\nx|\n```", "js", Some("```js\nx|\n```")),
+        ("```js\n|x\n```", "", Some("```\n|x\n```")),
+        ("```js\nx|\n```", "rust", Some("```rust\nx|\n```")),
+        ("~~~py\nx|\n~~~", "rust", Some("~~~rust\nx|\n~~~")),
+        ("````\n```\nx|\n````", "go", Some("````go\n```\nx|\n````")),
+        ("  ```js\nx|\n```", "c", Some("  ```c\nx|\n```")),
+        ("a\n\n```\nx\n```\n\nb|", "sql", None),
+        ("a\n\n```\n|\n```\n\nb", "sql", Some("a\n\n```sql\n|\n```\n\nb")),
+        ("```\n|```", "sql", Some("```sql\n|```")),
+        // The same language again is no change, however it is spelled: a value outside the list stays as it is.
+        ("```js\nx|\n```", "js", None),
+        ("```weird\nx|\n```", "weird", None),
+        ("``` py  extra\nx|\n```", "py", None),
+        ("```\nx|\n```", "", None),
+        // No code block, or one that is a diagram.
+        ("plain|", "js", None),
+        ("```mermaid\ngraph|\n```", "js", None),
+        ("$$\nx|\n$$", "js", None),
+    ];
+    for (from, value, to) in cases {
+        assert_eq!(run(from, value).as_deref(), to, "{from:?} {value:?}");
+    }
+    // The selection follows the text wherever it is, and any offset in the block finds it.
+    let src = "x\n\n```\nab\ncd\n```\n\ny";
+    let c = keys::set_language(src, 8, 3, "js", 8..14).unwrap();
+    assert_eq!((apply(src, &c), c.sel), ("x\n\n```js\nab\ncd\n```\n\ny".to_owned(), (10, 16)));
+    for at in [3, 5, 7, 8, 11] {
+        assert!(keys::set_language(src, 8, at, "js", 0..0).is_some(), "{at}");
+    }
+    assert_eq!((keys::code_lang(src, 9, 9), keys::code_lang("```c#\nx\n```", 6, 6), keys::code_lang(src, 0, 0)), (Some(""), Some("c#"), None));
+    // The caret decides what is a block: a fence typed above one is text, so the block below keeps its own fence.
+    let typed = "```\n\n```js\nx\n```";
+    assert_eq!(keys::code_lang(typed, 3, 11), Some("js"));
+    assert_eq!(keys::code_lang(typed, 11, 11), Some(""));
+}
+
+#[test]
+fn picking_a_language_is_its_own_undo_step_and_the_menu_closes_with_anything_else() {
+    let mut r = Rig::new("x\n\n```\nab\n```", 10);
+    let (opening, caret) = (3, r.ed.head);
+    assert_eq!(r.ed.language_menu(&r.doc), None);
+    r.ed.toggle_language(&r.doc, opening);
+    let (m, rows) = r.ed.language_menu(&r.doc).unwrap();
+    assert_eq!((m.at, m.pick, rows[m.pick].1), (opening, 0, ""), "it opens on the block's language");
+    // Up and down walk the rows and wrap, and the caret stays where it was.
+    r.ed.move_language(&r.doc, -1);
+    assert_eq!(r.ed.language_menu(&r.doc).unwrap().0.pick, rows.len() - 1);
+    r.ed.move_language(&r.doc, 1);
+    r.ed.move_language(&r.doc, 1);
+    let js = rows.iter().position(|r| r.1 == "javascript").unwrap();
+    assert_eq!((r.ed.language_menu(&r.doc).unwrap().0.pick, r.ed.head, r.text().as_str()), (1, caret, "x\n\n```\nab\n```"));
+    assert!(r.ed.pick_language(&mut r.doc, Some(js)));
+    assert_eq!((r.text().as_str(), r.ed.head, r.ed.lang_menu), ("x\n\n```javascript\nab\n```", caret + "javascript".len(), None));
+    let l = r.relayout();
+    assert_eq!((l.paras[1].lang.as_deref(), l.paras[1].text.as_str()), (Some("javascript"), "ab"));
+    // One undo takes it back, and a later pick works from the new language.
+    r.ed.undo(&mut r.doc, false);
+    assert_eq!(r.text(), "x\n\n```\nab\n```");
+    assert_eq!(keys::code_body(&r.text(), r.ed.head), Some(7..9), "the caret is back in the body, not on the fence");
+    assert_eq!(r.relayout().paras[1].role, Role::Code);
+    r.ed.undo(&mut r.doc, true);
+    assert_eq!((r.text().as_str(), keys::code_body(&r.text(), r.ed.head)), ("x\n\n```javascript\nab\n```", Some(17..19)));
+    r.ed.undo(&mut r.doc, false);
+    r.ed.toggle_language(&r.doc, opening);
+    assert!(r.ed.pick_language(&mut r.doc, Some(js)));
+    r.ed.toggle_language(&r.doc, opening);
+    let (m, rows) = r.ed.language_menu(&r.doc).unwrap();
+    assert_eq!(rows[m.pick].0, "JavaScript", "it opens on the new language");
+    r.ed.toggle_language(&r.doc, opening);
+    assert_eq!(r.ed.language_menu(&r.doc), None, "the chip again closes it");
+
+    // A language the list does not have is its own last row: opening is no rewrite, and picking it is none either.
+    let mut r = Rig::new("```py\nab\n```", 7);
+    r.ed.toggle_language(&r.doc, 0);
+    let (m, rows) = r.ed.language_menu(&r.doc).unwrap();
+    assert_eq!((m.pick, rows.last().copied()), (rows.len() - 1, Some(("py", "py"))));
+    assert!(r.ed.pick_language(&mut r.doc, None));
+    assert_eq!((r.text().as_str(), r.ed.lang_menu), ("```py\nab\n```", None));
+    r.ed.undo(&mut r.doc, false);
+    assert_eq!(r.text(), "```py\nab\n```", "a pick that changes nothing leaves nothing to undo");
+
+    // Any change of the selection or the text, and a block that is gone, close it.
+    for act in [0, 1, 2] {
+        let mut r = Rig::new("```\nab\n```", 5);
+        r.ed.toggle_language(&r.doc, 0);
+        assert!(r.ed.lang_menu.is_some());
+        match act {
+            0 => r.ed.select(&mut r.doc, 6, 6),
+            1 => r.type_("x"),
+            _ => r.mv(Dir::Left, false),
+        }
+        assert_eq!(r.ed.lang_menu, None, "{act}");
+    }
+    let mut r = Rig::new("ab", 1);
+    r.ed.toggle_language(&r.doc, 0);
+    assert_eq!(r.ed.language_menu(&r.doc), None, "no block there");
+}
+
+#[test]
 fn a_list_item_through_enter_type_tab_enter_enter_backspace() {
     let mut r = Rig::new("- one", 5);
     r.ed.enter(&mut r.doc, false);

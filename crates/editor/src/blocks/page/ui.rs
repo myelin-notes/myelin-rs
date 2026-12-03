@@ -132,12 +132,28 @@ impl PageEditor {
         .unwrap_or(false)
     }
 
+    fn lang_open(&mut self, cx: &mut Context<Self>) -> bool {
+        self.with_doc(cx, |ed, _| ed.lang_menu.is_some()).unwrap_or(false)
+    }
+
+    fn lang_pick(&mut self, cx: &mut Context<Self>, at: Option<usize>) -> bool {
+        self.with_doc(cx, |ed, doc| ed.pick_language(doc, at)).unwrap_or(false)
+    }
+
     fn go(&mut self, cx: &mut Context<Self>, dir: Dir, extend: bool) {
         self.with_doc(cx, |ed, doc| ed.move_to(doc, dir, extend));
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, cx: &mut Context<Self>) {
         let p = self.to_frame(e.position);
+        // A click on a language chip opens its menu and leaves the selection alone.
+        if let Some(laid) = self.ed.laid.as_ref()
+            && let Some(chip) = laid.chip_at(p)
+        {
+            let at = laid.paras[chip.para].src.start;
+            self.with_doc(cx, |ed, doc| ed.toggle_language(doc, at));
+            return;
+        }
         self.dragging = true;
         self.with_doc(cx, |ed, doc| ed.click(doc, p, e.click_count, e.modifiers.shift));
     }
@@ -346,18 +362,20 @@ impl PageEditor {
         let mut root = div().absolute().left(px(rect_px[0])).top(px(rect_px[1])).w(px(rect_px[2])).h(px(rect_px[3])).key_context(CONTEXT).track_focus(&self.focus).child(surface);
         let (e, w) = (&me, &*window);
         root = on!(root, e, w, Escape, |s, w, cx| {
-            if s.slash_open(cx) {
+            if s.lang_open(cx) {
+                s.command(cx, |ed, _| ed.lang_menu = None);
+            } else if s.slash_open(cx) {
                 s.command(cx, |ed, doc| ed.dismiss_slash(doc));
             } else {
                 s.exit(cx);
             }
         });
-        root = on!(root, e, w, Enter, |s, w, cx| if !s.slash_pick(cx, None) {
+        root = on!(root, e, w, Enter, |s, w, cx| if !s.lang_pick(cx, None) && !s.slash_pick(cx, None) {
             s.command(cx, |ed, doc| ed.enter(doc, false));
         });
         root = on!(root, e, w, SoftBreak, |s, w, cx| s.command(cx, |ed, doc| ed.enter(doc, true)));
         root = on!(root, e, w, ExitBlock, |s, w, cx| s.command(cx, |ed, doc| ed.exit_block(doc)));
-        root = on!(root, e, w, Tab, |s, w, cx| if !s.slash_pick(cx, None) {
+        root = on!(root, e, w, Tab, |s, w, cx| if !s.lang_pick(cx, None) && !s.slash_pick(cx, None) {
             s.command(cx, |ed, doc| ed.tab(doc, false));
         });
         root = on!(root, e, w, Outdent, |s, w, cx| s.command(cx, |ed, doc| ed.tab(doc, true)));
@@ -369,8 +387,8 @@ impl PageEditor {
         root = on!(root, e, w, DeleteToLineEnd, |s, w, cx| s.command(cx, |ed, doc| ed.delete(doc, false, Unit::Line)));
         root = on!(root, e, w, NavLeft, |s, w, cx| s.go(cx, Dir::Left, false));
         root = on!(root, e, w, NavRight, |s, w, cx| s.go(cx, Dir::Right, false));
-        root = on!(root, e, w, NavUp, |s, w, cx| if s.slash_open(cx) { s.slash_move(cx, -1) } else { s.go(cx, Dir::Up, false) });
-        root = on!(root, e, w, NavDown, |s, w, cx| if s.slash_open(cx) { s.slash_move(cx, 1) } else { s.go(cx, Dir::Down, false) });
+        root = on!(root, e, w, NavUp, |s, w, cx| if s.lang_open(cx) { s.command(cx, |ed, doc| ed.move_language(doc, -1)) } else if s.slash_open(cx) { s.slash_move(cx, -1) } else { s.go(cx, Dir::Up, false) });
+        root = on!(root, e, w, NavDown, |s, w, cx| if s.lang_open(cx) { s.command(cx, |ed, doc| ed.move_language(doc, 1)) } else if s.slash_open(cx) { s.slash_move(cx, 1) } else { s.go(cx, Dir::Down, false) });
         root = on!(root, e, w, NavLineStart, |s, w, cx| s.go(cx, Dir::LineStart, w.modifiers().shift));
         root = on!(root, e, w, NavLineEnd, |s, w, cx| s.go(cx, Dir::LineEnd, w.modifiers().shift));
         root = on!(root, e, w, NavDocumentStart, |s, w, cx| s.go(cx, Dir::DocStart, false));
@@ -408,6 +426,9 @@ impl PageEditor {
         });
         let mut out = div().absolute().size_full().child(root);
         if let Some(menu) = self.slash_menu(entity, doc, ink, paper) {
+            out = out.child(menu);
+        }
+        if let Some(menu) = self.language_menu(entity, doc, ink, paper) {
             out = out.child(menu);
         }
         if let Some(bar) = self.toolbar(entity, doc, ink, paper) {
@@ -460,6 +481,58 @@ impl PageEditor {
                     });
                 });
             menu = menu.child(row);
+        }
+        Some(menu)
+    }
+
+    fn language_menu(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Stateful<gpui::Div>> {
+        const SHOWN: usize = 10;
+        const WIDTH: f32 = 160.0;
+        let (m, rows) = self.ed.language_menu(doc)?;
+        let laid = self.ed.laid.as_ref()?;
+        let chip = laid.chips.iter().find(|c| laid.paras[c.para].src.start == m.at)?;
+        let at = self.to_window([chip.rect[0] + chip.rect[2], chip.rect[1] + chip.rect[3]]);
+        let first = (m.pick + 1).saturating_sub(SHOWN);
+        let wheel = entity.clone();
+        let mut menu = div()
+            .id("language-menu")
+            .absolute()
+            .left(at.x - px(WIDTH))
+            .top(at.y + px(4.0))
+            .w(px(WIDTH))
+            .p(px(4.0))
+            .rounded(px(8.0))
+            .bg(paper)
+            .border_1()
+            .border_color(ink.opacity(0.2))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            // The wheel moves the pick instead of panning the canvas under the menu.
+            .on_scroll_wheel(move |e, _, cx| {
+                cx.stop_propagation();
+                let by = if e.delta.pixel_delta(px(20.0)).y.as_f32() < 0.0 { 1 } else { -1 };
+                wheel.update(cx, |s, cx| s.command(cx, |ed, doc| ed.move_language(doc, by)));
+            });
+        for (i, (label, _)) in rows.iter().enumerate().skip(first).take(SHOWN) {
+            let e = entity.clone();
+            menu = menu.child(
+                div()
+                    .id(("language-row", i))
+                    .px(px(8.0))
+                    .py(px(4.0))
+                    .rounded(px(5.0))
+                    .text_size(px(13.0))
+                    .text_color(ink)
+                    .when(i == m.pick, |d| d.bg(ink.opacity(0.12)))
+                    .child(label.to_string())
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        e.update(cx, |s, cx| {
+                            s.lang_pick(cx, Some(i));
+                        });
+                    }),
+            );
         }
         Some(menu)
     }

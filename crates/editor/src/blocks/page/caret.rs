@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use super::{
-    layout::{CellRef, Laid, Line, TableBox, x_at},
+    layout::{CellRef, Chip, Laid, Line, TableBox, x_at},
     markdown::Role,
 };
 
@@ -81,6 +81,11 @@ impl Laid {
             }
         }
         out
+    }
+
+    /// The language chip under a frame-space point.
+    pub fn chip_at(&self, p: [f32; 2]) -> Option<&Chip> {
+        self.chips.iter().find(|c| p[0] >= c.rect[0] && p[0] < c.rect[0] + c.rect[2] && p[1] >= c.rect[1] && p[1] < c.rect[1] + c.rect[3])
     }
 
     /// Range of `cells` holding the lines of a cell.

@@ -300,7 +300,7 @@ impl PageRenderer {
             let slots = ctx.slots.get(&id).map_or(&[][..], Vec::as_slice);
             slots.iter().for_each(|s| (s.id, s.offset, s.gap.map(f32::to_bits)).hash(&mut hasher));
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), objects: Vec::new(), numbers: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0, gaps: Vec::new() }), used: 0, origins: Vec::new(), unsent: false, marks: (0, Vec::new()) });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), chips: Vec::new(), objects: Vec::new(), numbers: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0, gaps: Vec::new() }), used: 0, origins: Vec::new(), unsent: false, marks: (0, Vec::new()) });
             if cached.sig != lsig {
                 // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
                 let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };

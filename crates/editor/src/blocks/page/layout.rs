@@ -11,6 +11,7 @@ use myelin_core::{
 };
 
 use super::{
+    highlight,
     markdown::{BODY_SIZE, CALLOUT_TINT, CODE_PAD, INDENT, LINE_H, OBJECT_CHAR, Para, Role, Style, Widget},
     paginate::{At, Item, paginate},
 };
@@ -75,6 +76,15 @@ pub struct Object {
     pub kind: ObjKind,
 }
 
+/// A code block's language chip, in frame coordinates.
+#[derive(Clone, Debug)]
+pub struct Chip {
+    pub para: usize,
+    pub band: u32,
+    /// x, y, w, h.
+    pub rect: [f32; 4],
+}
+
 /// A table cell by table ordinal, row (0 is the header) and column position.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct CellRef {
@@ -112,6 +122,7 @@ pub struct Laid {
     pub cells: Vec<CellLine>,
     pub tables: Vec<TableBox>,
     pub decos: Vec<Deco>,
+    pub chips: Vec<Chip>,
     pub objects: Vec<Object>,
     /// One page number line per band, set by `number_pages`; never mixed into `lines`.
     pub numbers: Vec<Line>,
@@ -217,6 +228,11 @@ const CAPTION_LH: f32 = 22.0;
 const CAPTION_GAP: f32 = 8.0;
 const PENDING_ASPECT: f32 = 1.6;
 const LABEL_SIZE: f32 = 11.0;
+const CHIP_H: f32 = 18.0;
+const CHIP_PAD: f32 = 6.0;
+const CHIP_INSET: f32 = 8.0;
+/// Longest label a chip shows.
+const CHIP_CHARS: usize = 16;
 
 struct Boxed {
     h: f32,
@@ -406,7 +422,7 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
     let gap_y: Vec<f32> = gap_item.iter().map(|&i| flow.at[i].first().map_or(0.0, |a| y_of(*a))).collect();
     let flow_at: Vec<Vec<At>> = para_item.iter().map(|&i| std::mem::take(&mut flow.at[i])).collect();
     let height = if g.continuous { g.page_h.max(flow.end + 2.0 * g.margin) } else { flow.pages as f32 * g.page_h + (flow.pages - 1) as f32 * Page::GAP };
-    let (mut lines, mut decos, mut cells, mut tboxes, mut objects) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut lines, mut decos, mut chips, mut cells, mut tboxes, mut objects) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for (pi, ((p, shaped), at)) in paras.iter().zip(&shaped).zip(&flow_at).enumerate() {
         if let (Role::Table(n), Some(grid)) = (p.role, &grids[pi]) {
             let t = tables.get(n).unwrap_or(&empty);
@@ -511,13 +527,18 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                 let (top, bottom) = (if i == 0 { CODE_PAD / 3.0 } else { 0.0 }, if i + 1 == shaped.len() { CODE_PAD / 3.0 } else { 0.0 });
                 let left = x - CODE_PAD;
                 decos.push(Deco { band, rect: [left, y - top, content_w + g.margin - left, p.line_h + top + bottom], alpha: 0.07, link: false, tint: 0 });
-                if let (0, Some(lang)) = (i, p.lang.as_ref().filter(|l| !l.is_empty())) {
-                    let mut l = shaper.shape(lang, &[(lang.len(), Style { dim: true, ..Style::default() })], LABEL_SIZE, p.line_h, f32::MAX / 4.0);
+                if i == 0 {
+                    let label: String = highlight::label(p.lang.as_deref().unwrap_or("")).chars().take(CHIP_CHARS).collect();
+                    let mut l = shaper.shape(&label, &[(label.len(), Style { mono: true, dim: true, ..Style::default() })], LABEL_SIZE, p.line_h, f32::MAX / 4.0);
                     if !l.is_empty() {
-                        let dx = content_w - p.indent - l[0].width - CODE_PAD / 2.0;
+                        let w = l[0].width + 2.0 * CHIP_PAD;
+                        let rect = [g.margin + content_w - CHIP_INSET - w, y + (p.line_h - CHIP_H) / 2.0, w, CHIP_H];
+                        decos.push(Deco { band, rect, alpha: 0.14, link: false, tint: 0 });
+                        chips.push(Chip { para: pi, band, rect });
+                        let dx = rect[0] + CHIP_PAD - x;
                         for r in l.swap_remove(0).runs {
                             let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1]] }).collect();
-                            let text = lang.get(r.text.clone()).unwrap_or_default().to_owned();
+                            let text = label.get(r.text.clone()).unwrap_or_default().to_owned();
                             runs.push(Run { font: r.font, size: LABEL_SIZE, style: r.style, src: p.src.start..p.src.start, text, glyphs });
                         }
                     }
@@ -543,7 +564,7 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
         let b = &mut bands[l.band as usize];
         *b = if b.start == b.end { i..i + 1 } else { b.start..i + 1 };
     }
-    Laid { paras, lines, cells, tables: tboxes, decos, objects, numbers: Vec::new(), bands, pages: flow.pages, height, gaps: gap_y }
+    Laid { paras, lines, cells, tables: tboxes, decos, chips, objects, numbers: Vec::new(), bands, pages: flow.pages, height, gaps: gap_y }
 }
 
 const NUMBER_SIZE: f32 = 12.0;

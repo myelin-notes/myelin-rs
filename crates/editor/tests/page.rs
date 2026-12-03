@@ -367,6 +367,48 @@ fn the_line_holding_the_caret_is_never_a_fence() {
 }
 
 #[test]
+fn a_code_block_has_a_language_chip_in_its_corner_that_is_found_by_a_point() {
+    let src = "```javascript\nlet a;\nlet b;\n```\n\n```py\nx\n```\n\n```\ny\n```\n\n```mermaid\nm\n```\n\nplain\n";
+    let l = laid(src, false);
+    // Every code block has one, whatever its language, and nothing else does.
+    let codes: Vec<_> = l.paras.iter().enumerate().filter(|p| p.1.role == Role::Code).map(|p| p.0).collect();
+    assert_eq!(l.chips.iter().map(|c| c.para).collect::<Vec<_>>(), codes);
+    assert_eq!(codes.len(), 3);
+    // It names the language by its label, an alias as written, and none as plain text.
+    let label = |c: &editor::blocks::page::layout::Chip| l.lines.iter().find(|x| x.para == c.para).unwrap().runs.last().unwrap().text.clone();
+    assert_eq!(l.chips.iter().map(label).collect::<Vec<_>>(), ["JavaScript", "py", "Plain text"]);
+    for c in &l.chips {
+        // On the first line of its block, inside the block's right edge, and in the frame band of that line.
+        let line = l.lines.iter().find(|x| x.para == c.para).unwrap();
+        assert!(c.rect[1] >= line.pos[1] && c.rect[1] + c.rect[3] <= line.pos[1] + line.h, "{c:?} {:?}", line.pos);
+        assert!(c.rect[0] + c.rect[2] <= 20.0 + 160.0 && c.rect[0] > 20.0);
+        assert_eq!(c.band, line.band);
+        let mid = [c.rect[0] + c.rect[2] / 2.0, c.rect[1] + c.rect[3] / 2.0];
+        assert_eq!(l.chip_at(mid).map(|h| h.para), Some(c.para));
+        // Just outside misses, on each side.
+        for miss in [[c.rect[0] - 1.0, mid[1]], [mid[0], c.rect[1] - 1.0], [c.rect[0] + c.rect[2], mid[1]], [mid[0], c.rect[1] + c.rect[3]]] {
+            assert!(l.chip_at(miss).is_none(), "{miss:?}");
+        }
+    }
+    // A chip takes no room: the lines of a block with and without one are where plain paragraphs of the same size would put them.
+    let bare = laid("```\nlet a;\nlet b;\n```\n", false);
+    assert_eq!(bare.lines.iter().map(|x| x.pos[1]).collect::<Vec<_>>(), laid("```js\nlet a;\nlet b;\n```\n", false).lines.iter().map(|x| x.pos[1]).collect::<Vec<_>>());
+    assert_eq!(bare.height, laid("```js\nlet a;\nlet b;\n```\n", false).height);
+    // The label is drawn text on the chip, dim and mono.
+    struct Styled;
+    impl Shaper for Styled {
+        fn shape(&self, t: &str, r: &[(usize, Style)], s: f32, h: f32, w: f32) -> Vec<ShapedLine> {
+            let mut lines = Fake.shape(t, r, s, h, w);
+            lines.iter_mut().flat_map(|l| l.runs.iter_mut()).for_each(|x| x.style = r[0].1);
+            lines
+        }
+    }
+    let rust = layout(parse("```rust\nx\n```"), &[], &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false }, &Styled, &mut ShapeCache::default());
+    let run = rust.lines[0].runs.last().unwrap();
+    assert_eq!((run.text.as_str(), run.style.dim, run.style.mono), ("Rust", true, true));
+}
+
+#[test]
 fn caret_and_hit_round_trip_on_every_offset_across_pages() {
     let src = format!("# Head\n\n{}\n\n- a **b** c\n- second\n\n{PAGE_BREAK}\n\n> quoted `code`\n\n```rs\nlet x;\n  y\n```\n", "word ".repeat(120));
     let l = live(&src, 0, src.len(), &mut ShapeCache::default());

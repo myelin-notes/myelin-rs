@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use editor::blocks::page::{
-    highlight::{KEYWORD, highlight},
+    highlight::{KEYWORD, LANGUAGES, highlight, label, options, supports},
     layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
     markdown::{CALLOUT_TINT, Para, Role, Style, Widget, callout_marker, parse, parse_live},
     slash,
@@ -222,6 +222,37 @@ fn underline_marks_pair_up_within_a_paragraph_only() {
     assert_eq!(live.text, src);
     assert_eq!(live.runs.iter().filter(|(_, s)| s.underline).map(|r| r.0).sum::<usize>(), 1);
     assert!(live.runs.iter().any(|(n, s)| *n == 3 && s.dim));
+}
+
+#[test]
+fn every_language_the_chip_lists_is_one_the_tokenizer_knows_and_the_menu_never_rewrites_a_fence() {
+    // A digit is a token in every language that is not plain text.
+    for (name, value) in LANGUAGES {
+        assert!(supports(value) && highlight(value, "1").iter().any(|s| s.1 != 0), "{name}: {value}");
+        assert_eq!(label(value), *name);
+    }
+    assert!(!supports("whatever") && highlight("whatever", "1").iter().all(|s| s.1 == 0));
+    let sorted: Vec<_> = LANGUAGES.iter().map(|l| l.0.to_ascii_lowercase()).collect();
+    assert!(sorted.windows(2).all(|w| w[0] < w[1]), "by label, once each");
+    let mut values: Vec<_> = LANGUAGES.iter().map(|l| l.1).collect();
+    values.sort_unstable();
+    values.dedup();
+    assert_eq!(values.len(), LANGUAGES.len());
+
+    // Plain text first, Mermaid in its place by label, and a value the list does not have (an alias, an unknown language) last.
+    let rows = options("");
+    let labels: Vec<_> = rows.iter().map(|r| r.0).collect();
+    assert_eq!((labels[0], rows[0].1), ("Plain text", ""));
+    let at = labels.iter().position(|l| *l == "Mermaid").unwrap();
+    assert_eq!((labels[at - 1], labels[at + 1], rows[at].1), ("Lua", "Objective-C", "mermaid"));
+    assert_eq!(rows.len(), LANGUAGES.len() + 2);
+    for current in ["py", "Python", "klingon"] {
+        let rows = options(current);
+        assert_eq!((rows.len(), rows.last().copied()), (LANGUAGES.len() + 3, Some((current, current))));
+        assert_eq!(label(current), current);
+    }
+    assert_eq!(options("rust").len(), LANGUAGES.len() + 2);
+    assert_eq!((label(""), label("rust")), ("Plain text", "Rust"));
 }
 
 #[test]

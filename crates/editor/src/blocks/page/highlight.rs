@@ -43,6 +43,72 @@ pub fn highlight(lang: &str, src: &str) -> Spans {
     spans
 }
 
+/// (label, value) of the languages the tokenizer knows, by label: what a code block's language chip lists, with one value each that `family` accepts.
+pub const LANGUAGES: &[(&str, &str)] = &[
+    ("Bash", "bash"),
+    ("C", "c"),
+    ("C#", "c#"),
+    ("C++", "c++"),
+    ("CSS", "css"),
+    ("Dart", "dart"),
+    ("Fish", "fish"),
+    ("Go", "go"),
+    ("Haskell", "haskell"),
+    ("HTML", "html"),
+    ("Java", "java"),
+    ("JavaScript", "javascript"),
+    ("JSON", "json"),
+    ("JSX", "jsx"),
+    ("Kotlin", "kotlin"),
+    ("Less", "less"),
+    ("Lua", "lua"),
+    ("Objective-C", "objc"),
+    ("Perl", "perl"),
+    ("PHP", "php"),
+    ("Python", "python"),
+    ("R", "r"),
+    ("Ruby", "ruby"),
+    ("Rust", "rust"),
+    ("Scala", "scala"),
+    ("SCSS", "scss"),
+    ("Shell", "shell"),
+    ("SQL", "sql"),
+    ("Svelte", "svelte"),
+    ("SVG", "svg"),
+    ("Swift", "swift"),
+    ("TOML", "toml"),
+    ("TSX", "tsx"),
+    ("TypeScript", "typescript"),
+    ("Vue", "vue"),
+    ("XML", "xml"),
+    ("YAML", "yaml"),
+    ("Zsh", "zsh"),
+];
+
+/// Whether `lang` selects a tokenizer rather than plain text.
+pub fn supports(lang: &str) -> bool {
+    family(&lang.to_ascii_lowercase()).0 != Family::Plain
+}
+
+/// What a code block's chip shows for its fence language: the label from the list, `Plain text` for none, or the value itself when it is not in the list (an alias like `py`).
+pub fn label(lang: &str) -> &str {
+    match lang {
+        "" => "Plain text",
+        _ => LANGUAGES.iter().find(|l| l.1 == lang).map_or(lang, |l| l.0),
+    }
+}
+
+/// The rows of the language menu as (label, value): plain text, the languages and Mermaid by label, and the block's own `current` value last when it is none of them, so that opening the menu never rewrites a fence.
+pub fn options(current: &str) -> Vec<(&str, &str)> {
+    let mut rows = vec![("Plain text", "")];
+    rows.extend(LANGUAGES);
+    rows.insert(1 + LANGUAGES.partition_point(|l| l.0.to_ascii_lowercase().as_str() < "mermaid"), ("Mermaid", "mermaid"));
+    if !current.is_empty() && !rows.iter().any(|r| r.1 == current) {
+        rows.push((current, current));
+    }
+    rows
+}
+
 #[derive(Clone, Copy, PartialEq)]
 enum Family {
     C,

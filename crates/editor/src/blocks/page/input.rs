@@ -11,6 +11,7 @@ use myelin_core::{
 use super::{
     caret::Hit,
     edit::diff,
+    highlight,
     keys::{self, Change, Mark},
     layout::Laid,
     slash,
@@ -106,6 +107,13 @@ fn clamp(s: &str, mut at: usize) -> usize {
     at
 }
 
+/// A code block's language menu: the source offset of the block's opening fence, and the row picked.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct LangMenu {
+    pub at: usize,
+    pub pick: usize,
+}
+
 /// A page's editing state: the selection as source byte offsets, kept in step with other people's edits through yrs anchors.
 pub struct PageEdit {
     pub id: BlockId,
@@ -125,6 +133,8 @@ pub struct PageEdit {
     /// What a double or triple click selected: dragging grows by the same unit (is a block).
     unit: Option<(Range<usize>, bool)>,
     anchors: Option<(Anchor, Anchor)>,
+    /// The open language menu of a code block, which closes with any change of the text or the selection.
+    pub lang_menu: Option<LangMenu>,
     seen: String,
     seen_tables: Vec<Table>,
     /// The caret is in a table cell; the page selection then sits on the table's embed.
@@ -135,7 +145,7 @@ impl PageEdit {
     pub fn new(doc: &Document, id: BlockId, at: Option<usize>) -> Self {
         let t = text(doc, id).unwrap_or_default();
         let at = at.map_or(t.len(), |a| clamp(t, a));
-        let mut e = Self { id, anchor: at, head: at, end: false, goal: None, marked: None, laid: None, page_h: 800.0, slash_pick: 0, slash_off: None, unit: None, anchors: None, seen: t.to_owned(), seen_tables: Vec::new(), cell: None };
+        let mut e = Self { id, anchor: at, head: at, end: false, goal: None, marked: None, laid: None, page_h: 800.0, slash_pick: 0, slash_off: None, unit: None, anchors: None, lang_menu: None, seen: t.to_owned(), seen_tables: Vec::new(), cell: None };
         e.snapshot(doc);
         e.reanchor(doc);
         e
@@ -149,8 +159,9 @@ impl PageEdit {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
 
-    /// Anchors the selection to the text, after settling a collapsed caret out of a block's hidden prefix; every way of setting the selection ends here.
+    /// Anchors the selection to the text, after settling a collapsed caret out of a block's hidden prefix; every way of setting the selection ends here, and closes the language menu.
     fn reanchor(&mut self, doc: &Document) {
+        self.lang_menu = None;
         if self.anchor == self.head {
             let at = keys::settle(self.text(doc), Some(self.head), self.head, true);
             (self.anchor, self.head) = (at, at);
@@ -496,7 +507,8 @@ impl PageEdit {
             return self.fix_cell(doc);
         }
         let (r, with) = diff(&before, &now);
-        let at = clamp(&now, r.start + with.len());
+        // A change inside a code block's fence ends at its hidden line: the caret goes to the body, as no caret of the page is typing a fence.
+        let at = keys::settle(&now, None, clamp(&now, r.start + with.len()), true);
         self.snapshot(doc);
         self.cell = None;
         (self.anchor, self.head) = (at, at);
@@ -551,6 +563,36 @@ impl PageEdit {
         let a = slash::find(self.text(doc), self.head)?;
         let items = slash::filter(&a);
         (self.slash_off != Some(a.range.start) && !items.is_empty()).then_some((a, items))
+    }
+
+    /// The open language menu: its rows as (label, value) and the picked one.
+    pub fn language_menu<'a>(&self, doc: &'a Document) -> Option<(LangMenu, Vec<(&'a str, &'a str)>)> {
+        let m = self.lang_menu?;
+        Some((m, highlight::options(keys::code_lang(self.text(doc), self.head, m.at)?)))
+    }
+
+    /// Opens the language menu of the code block whose opening fence starts at `at` on its current language, or closes it when it is already open there.
+    pub fn toggle_language(&mut self, doc: &Document, at: usize) {
+        let t = self.text(doc);
+        let pick = keys::code_lang(t, self.head, at).and_then(|l| highlight::options(l).iter().position(|r| r.1 == l));
+        self.lang_menu = pick.filter(|_| self.lang_menu.is_none_or(|m| m.at != at)).map(|pick| LangMenu { at, pick });
+    }
+
+    pub fn move_language(&mut self, doc: &Document, by: isize) {
+        if let Some((m, rows)) = self.language_menu(doc) {
+            self.lang_menu = Some(LangMenu { pick: (m.pick as isize + by).rem_euclid(rows.len() as isize) as usize, ..m });
+        }
+    }
+
+    /// Applies the row `at` (default the picked one) to the block as its own undo step and closes the menu.
+    pub fn pick_language(&mut self, doc: &mut Document, at: Option<usize>) -> bool {
+        let Some((m, rows)) = self.language_menu(doc) else { return false };
+        let value = rows[at.unwrap_or(m.pick).min(rows.len() - 1)].1.to_owned();
+        self.lang_menu = None;
+        if let Some(c) = keys::set_language(self.text(doc), self.head, m.at, &value, self.sel()) {
+            self.apply(doc, c, false);
+        }
+        true
     }
 
     pub fn dismiss_slash(&mut self, doc: &Document) {

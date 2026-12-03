@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     markdown::callout_marker,
-    syntax::{Code, Fence, Kind, Part, Row, code_at, code_block, fence_open, is_rule, prefix, quote_run, row_at, row_of, scan},
+    syntax::{Code, Fence, Kind, Part, Row, code_at, code_block, fence_open, is_rule, lang, prefix, quote_run, row_at, row_of, scan},
 };
 
 const UNIT: &str = "  ";
@@ -295,6 +295,23 @@ pub fn on_fence(src: &str, hold: usize, at: usize) -> bool {
 /// Whether the caret is in a code body that has no line of its own (`"```\n```"`), where typing needs one made.
 pub fn bare_body(src: &str, at: usize) -> bool {
     fence_open(&src[line_range(src, at)]).is_some() && code_at(&scan(src, Some(at)), at).is_some_and(|c| c.rows.len() == 2)
+}
+
+/// The language in the opening fence of the code block holding `at`, as the page looks with the caret at `hold`.
+pub fn code_lang(src: &str, hold: usize, at: usize) -> Option<&str> {
+    let rows = scan(src, Some(hold));
+    let code = code_block(&rows, row_of(&rows, at))?;
+    Some(lang(&src[rows[code.rows.start].at.clone()]))
+}
+
+/// Sets the language of the code block holding `at` (as the page looks with the caret at `hold`), keeping its fence and the selection `sel`; `None` for no code block, or one that already has it. An empty `value` is a bare fence.
+pub fn set_language(src: &str, hold: usize, at: usize, value: &str, sel: Range<usize>) -> Option<Change> {
+    let rows = scan(src, Some(hold));
+    let open = &rows[code_block(&rows, row_of(&rows, at))?.rows.start];
+    let line = &src[open.at.clone()];
+    let fence = line.trim_start_matches(' ');
+    let info = fence.trim_start_matches(fence.as_bytes()[0] as char).len();
+    (lang(line) != value).then(|| Change { edits: vec![(open.at.end - info..open.at.end, value.to_owned())], sel: (0, 0) }.keep(sel))
 }
 
 /// Backspace in an empty code body replaces the whole block with an empty paragraph.
