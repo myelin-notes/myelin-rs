@@ -163,7 +163,7 @@ fn layout_page_break_and_continuous_height() {
     let c = laid(&src, true);
     assert_eq!(c.pages, 1);
     assert!(c.lines.iter().all(|l| l.pos[1] < 200.0));
-    let long = laid(&"word\n\n".repeat(30), true);
+    let long = laid(&["word"; 30].join("\n\n"), true);
     assert!(long.height > 200.0 && long.lines.len() == 30);
 }
 

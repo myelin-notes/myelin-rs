@@ -432,6 +432,41 @@ pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
 
 /// Table embeds split the source; each becomes a `Role::Table` para and the text around it is parsed on its own.
 pub fn parse(src: &str) -> Vec<Para> {
+    let mut out = parse_blocks(src);
+    add_empties(src, &mut out);
+    out
+}
+
+/// Paragraphs are separated by `\n\n`, so each further `\n\n` in a run of blank lines is an empty paragraph (what Enter on an empty one makes).
+fn add_empties(src: &str, paras: &mut Vec<Para>) {
+    let gap = |from: usize, to: usize, prev: bool, next: bool| -> Vec<Para> {
+        let k = match src.get(from..to) {
+            Some(g) if g.bytes().all(|b| b == b'\n') => to - from,
+            _ => return Vec::new(),
+        };
+        let n = match (prev, next) {
+            (true, true) => (k / 2).saturating_sub(1),
+            (false, false) => if k >= 2 { k / 2 + 1 } else { 0 },
+            _ => k / 2,
+        };
+        let first = if prev { from + 2 } else { from };
+        (0..n).map(|j| Para::blank(first + 2 * j)).collect()
+    };
+    let mut out = Vec::with_capacity(paras.len());
+    let mut end = 0;
+    let mut prev = false;
+    for p in paras.drain(..) {
+        let to = line_start(src, p.src.start);
+        out.extend(gap(end.min(to), to, prev, true));
+        end = p.src.end.max(end);
+        prev = true;
+        out.push(p);
+    }
+    out.extend(gap(end, src.len(), prev, false));
+    *paras = out;
+}
+
+fn parse_blocks(src: &str) -> Vec<Para> {
     if !src.contains(EMBED) {
         return parse_text(src);
     }

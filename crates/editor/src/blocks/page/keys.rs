@@ -135,7 +135,9 @@ pub fn enter(src: &str, sel: Range<usize>, soft: bool) -> Change {
     }
     let item = matches!(p.kind, Kind::Bullet | Kind::Ordered | Kind::Task | Kind::Quote);
     if item && sel.is_empty() && src[content..line.end].trim().is_empty() && sel.start >= content {
-        return Change::replace(line.start..line.end, "", caret(line.start));
+        // The next line must not be a lazy continuation of the list it leaves.
+        let gap = if line.start == 0 || src[..line.start].ends_with("\n\n") { "" } else { "\n" };
+        return Change::replace(line.start..line.end, gap, caret(line.start + gap.len()));
     }
     if item && sel.start >= content {
         // A quote line is a paragraph of its own; a list line continues the list.
@@ -260,11 +262,42 @@ pub fn heading(src: &str, at: usize, level: usize) -> Change {
     Change { sel: (m, m), ..c }
 }
 
+/// Lines that are a block of their own, which text can't be joined into or out of.
+fn solid(line: &str) -> bool {
+    let t = line.trim();
+    ["---", "***", "___", "<!--", "```", "~~~", "$$", "![", "|"].iter().any(|p| t.starts_with(p)) || t.ends_with("$$") || t.contains('\u{1}')
+}
+
+/// The paragraph break (`\n\n`) right before or after `at`: the caret position across it, and whether the paragraphs on its sides may merge.
+pub fn para_gap(src: &str, at: usize, back: bool) -> Option<(usize, bool)> {
+    if in_fence(src, at) {
+        return None;
+    }
+    if back {
+        let to = at.checked_sub(2).filter(|_| src[..at].ends_with("\n\n"))?;
+        let empty = to == 0 || src[..to].ends_with('\n');
+        let (far, near) = (&src[line_range(src, to)], &src[line_range(src, at)]);
+        Some((to, empty || !(solid(far) || solid(near))))
+    } else {
+        let to = at + 2;
+        src[at..].starts_with("\n\n").then_some(())?;
+        let empty = to == src.len() || src[to..].starts_with('\n');
+        let (near, far) = (&src[line_range(src, at)], &src[line_range(src, to)]);
+        Some((to, empty || !(solid(far) || solid(near))))
+    }
+}
+
 pub fn prev_grapheme(src: &str, at: usize) -> usize {
+    if let Some((to, _)) = para_gap(src, at, true) {
+        return to;
+    }
     src[..at].grapheme_indices(true).next_back().map_or(0, |(i, _)| i)
 }
 
 pub fn next_grapheme(src: &str, at: usize) -> usize {
+    if let Some((to, _)) = para_gap(src, at, false) {
+        return to;
+    }
     src[at..].graphemes(true).next().map_or(at, |g| at + g.len())
 }
 

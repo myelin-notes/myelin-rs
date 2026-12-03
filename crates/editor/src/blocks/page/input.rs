@@ -328,6 +328,11 @@ impl PageEdit {
             return self.apply(doc, c, false);
         }
         let h = self.head;
+        if sel.is_empty() && unit == Unit::Grapheme
+            && let Some((to, false)) = keys::para_gap(&t, h, back)
+        {
+            return self.select(doc, to, to);
+        }
         let r = if !sel.is_empty() {
             sel
         } else {

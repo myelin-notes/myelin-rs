@@ -52,7 +52,8 @@ fn enter_continues_lists_quotes_and_leaves_on_an_empty_item() {
     assert_eq!(run_enter("- a|b"), "- a\n- |b");
     assert_eq!(run_enter("> a|"), "> a\n>\n> |");
     assert_eq!(run_enter("> - a|"), "> - a\n> - |");
-    assert_eq!(run_enter("x\n- |"), "x\n|");
+    assert_eq!(run_enter("x\n- |"), "x\n\n|");
+    assert_eq!(run_enter("- a\n\n- |"), "- a\n\n|");
     assert_eq!(run_enter("> |"), "|");
     assert_eq!(run_enter("plain|"), "plain\n\n|");
     assert_eq!(run_enter("# Head|"), "# Head\n\n|");
@@ -339,7 +340,7 @@ fn editing_commands_go_through_the_document() {
     assert_eq!(r.text(), "- one\n    - two");
     r.ed.enter(&mut r.doc, false);
     r.ed.enter(&mut r.doc, false);
-    assert_eq!(r.text(), "- one\n    - two\n");
+    assert_eq!(r.text(), "- one\n    - two\n\n");
     r.ed.delete(&mut r.doc, true, Unit::Grapheme);
     assert_eq!(r.text(), "- one\n    - two");
     r.ed.select_all(&mut r.doc);
@@ -386,4 +387,36 @@ fn pasted_images_become_blob_figure_paragraphs_and_non_images_are_ignored() {
     r.ed.paste_image(&mut r.doc, "p", PNG.into());
     assert!(r.text().starts_with("a\n\n![p](blob:") && r.text().ends_with(")\n\n"));
     assert_eq!(r.ed.head, r.text().len());
+}
+
+#[test]
+fn paragraph_breaks_are_one_unit_for_enter_backspace_and_arrows() {
+    let mut r = Rig::new("abc", 3);
+    for _ in 0..3 {
+        r.ed.enter(&mut r.doc, false);
+        r.relayout();
+    }
+    assert_eq!((r.text().as_str(), r.ed.head), ("abc\n\n\n\n\n\n", 9));
+    let l = r.relayout();
+    assert_eq!(l.lines.len(), 4);
+    assert_eq!(l.caret(r.ed.head, false).unwrap().line, 3);
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("abc\n\n\n\n", 7));
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("abc", 3));
+
+    let mut r = Rig::new("abc\n\ndef", 5);
+    r.mv(Dir::Left, false);
+    assert_eq!(r.ed.head, 3);
+    r.mv(Dir::Right, false);
+    assert_eq!(r.ed.head, 5);
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("abcdef", 3));
+    r.ed.delete(&mut r.doc, false, Unit::Grapheme);
+    assert_eq!(r.text(), "abcef");
+
+    let mut r = Rig::new("---\n\nabc", 5);
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("---\n\nabc", 3));
 }
