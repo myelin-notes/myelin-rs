@@ -1,7 +1,7 @@
 use editor::blocks::page::{
     edit::diff,
     layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout, number_pages},
-    markdown::{PAGE_BREAK, Role, Style, parse, parse_live},
+    markdown::{INDENT, PAGE_BREAK, Para, Role, Style, parse, parse_live},
     paginate::{At, Item, paginate},
 };
 use myelin_core::block::Page;
@@ -96,6 +96,9 @@ fn markdown_maps_rendered_text_back_to_source() {
     assert_eq!(paras[4].marker.as_deref(), Some("1."));
     assert_eq!(&src[paras[5].src.clone()], PAGE_BREAK);
     assert_eq!(&src[paras[0].src.clone()], "# Title");
+    // Rendered offset 0 is the content, not the hidden `# `.
+    assert_eq!(paras[0].source_at(0), 2);
+    assert_eq!(paras[0].rendered_at(0), 0);
 }
 
 #[test]
@@ -184,7 +187,108 @@ fn only_paragraphs_touching_the_selection_show_their_syntax() {
     assert_eq!(marker_runs, [(5, false, false), (2, true, false), (4, false, true), (2, true, false), (5, false, false)]);
     let all = live(src, 0, src.len() - 1, &mut ShapeCache::default());
     let texts: Vec<_> = all.paras.iter().map(|p| p.text.as_str()).collect();
-    assert_eq!(texts, ["# Title", "Some **bold** text", "- item"]);
+    assert_eq!(texts, ["Title", "Some **bold** text", "item"]);
+    // Revealing keeps what the block prefix stands for.
+    assert_eq!((all.paras[0].role, all.paras[0].size), (Role::Heading(1), hidden[0].size));
+    assert_eq!((all.paras[2].marker.as_deref(), all.paras[2].indent), (Some("\u{2022}"), hidden[2].indent));
+}
+
+#[test]
+fn live_syntax_is_inline_only_for_every_scanner_block() {
+    let src = "## a **b**\n\n  1. c *d*\n\n- [x] `e`\n\n> f ~~g~~\n> h\n";
+    let l = live(src, 0, src.len() - 1, &mut ShapeCache::default());
+    let texts: Vec<_> = l.paras.iter().map(|p| p.text.as_str()).collect();
+    assert_eq!(texts, ["a **b**", "c *d*", "`e`", "f ~~g~~\nh"]);
+    let dim = |p: &Para| p.runs.iter().filter(|r| r.1.dim).map(|r| r.0).sum::<usize>();
+    assert_eq!(l.paras.iter().map(dim).collect::<Vec<_>>(), [4, 2, 2, 4]);
+    assert_eq!(l.paras[2].marker.as_deref(), Some("\u{2611}"));
+    // Each text line of the quote is one visual line, and the source offsets skip the `> `.
+    let q = &l.paras[3];
+    let at = src.find("h\n").unwrap();
+    assert_eq!((l.lines.iter().filter(|x| x.para == 3).count(), &src[q.source_at(8)..q.source_at(9)]), (2, "h"));
+    assert_eq!(l.caret(at, false).unwrap().x, 24.0 + 20.0);
+}
+
+fn one(src: &str) -> Para {
+    let mut ps = parse(src);
+    assert_eq!(ps.len(), 1, "{src:?}");
+    ps.remove(0)
+}
+
+#[test]
+fn a_bare_block_prefix_is_an_empty_block_of_its_own() {
+    let h = one("### ");
+    assert_eq!((h.role, h.text.as_str(), h.src.clone(), h.source_at(0)), (Role::Heading(3), "", 0..4, 4));
+    let q = one("> ");
+    assert_eq!((q.quote, q.callout, q.text.as_str(), q.marker.clone()), (1, None, "", None));
+    let c = one("> [!note] ");
+    assert_eq!((c.quote, c.callout, c.text.as_str()), (1, Some(0), "[!note]"));
+    assert_eq!(c.runs.iter().map(|r| (r.0, r.1.tint != 0)).collect::<Vec<_>>(), [(7, true)]);
+    for (src, marker) in [("- ", "\u{2022}"), ("7. ", "7."), ("- [ ] ", "\u{2610}"), ("* [x] ", "\u{2611}")] {
+        let p = one(src);
+        assert_eq!((p.role, p.text.as_str(), p.marker.as_deref(), p.src.clone()), (Role::Body, "", Some(marker), 0..src.len()), "{src:?}");
+    }
+    // Between other blocks it neither merges nor leaves extra empties.
+    let roles: Vec<_> = parse("a\n\n# \n\nb").iter().map(|p| p.role).collect();
+    assert_eq!(roles, [Role::Body, Role::Heading(1), Role::Body]);
+    let l = laid("# ", false);
+    assert_eq!((l.lines.len(), l.lines[0].h), (1, l.paras[0].line_h));
+}
+
+#[test]
+fn list_items_are_flat_and_each_carries_its_own_indent() {
+    let src = "    - first\n- second\n      3) deep\n                    - capped\n\ntext\n";
+    let ps = parse(src);
+    let marks: Vec<_> = ps.iter().map(|p| (p.marker.clone().unwrap_or_default(), p.indent / INDENT)).collect();
+    assert_eq!(marks, [("\u{2022}".into(), 3.0), ("\u{2022}".into(), 1.0), ("3.".into(), 4.0), ("\u{2022}".into(), 5.0), (String::new(), 0.0)]);
+    assert_eq!(ps[0].text, "first");
+    assert_eq!(&src[ps[0].src.clone()], "    - first");
+    assert_eq!(ps[0].source_at(0), 6);
+    // Items sit close together; the last one of a run spaces like a paragraph.
+    assert!(ps[0].bottom < ps[3].bottom && ps[3].bottom == ps[4].bottom);
+    let tail = parse("- a\n");
+    assert_eq!(tail[0].bottom, ps[4].bottom);
+}
+
+#[test]
+fn block_syntax_inside_a_line_stays_literal() {
+    let src = "- - a\n- # b\n- 1. c\n-     d\n- <div>x</div>\n- $$x$$\n- ![a](blob:1)\n- ***\n- see ![a](b) and **c**\n";
+    let texts: Vec<_> = parse(src).iter().map(|p| p.text.clone()).collect();
+    assert_eq!(texts, ["- a", "# b", "1. c", "    d", "<div>x</div>", "$$x$$", "![a](blob:1)", "***", "see a and c"]);
+    let literal = &parse("- - a")[0];
+    assert_eq!((literal.runs.len(), literal.source_at(2)), (1, 4));
+    let mixed = &parse("> a $x$ b\n> [l](u)\n")[0];
+    assert_eq!(mixed.text, "a \u{a0} b l");
+    assert_eq!(mixed.objects, [(2, "x".into())]);
+    assert!(mixed.runs.iter().any(|(n, s)| *n == 1 && s.link));
+}
+
+#[test]
+fn objects_of_a_later_line_are_offset_into_the_joined_text() {
+    let p = &parse("> [!note] a\n> $x$ b\n")[0];
+    assert_eq!(p.text, "[!note] a\n\u{a0} b");
+    assert_eq!(p.objects, [(10, "x".into())]);
+}
+
+#[test]
+fn the_scanner_leaves_fences_math_rules_and_embeds_to_pulldown() {
+    let roles = |src: &str| parse(src).iter().map(|p| (p.role, p.marker.is_some())).collect::<Vec<_>>();
+    let code = "```\n- a\n# b\n> c\n```\n\n$$\nx^2\n$$\n\n~~~\n1. y\n~~~\n\n````\n```\n- z\n````\n";
+    let ps = parse(code);
+    assert_eq!(ps.iter().map(|p| p.role).collect::<Vec<_>>(), [Role::Code, Role::Widget, Role::Code, Role::Code]);
+    assert_eq!(ps[0].text, "- a\n# b\n> c");
+    assert_eq!(ps[3].text, "```\n- z");
+    // An unclosed fence runs to the end, an unclosed `$$` does not hide the lines after it.
+    assert_eq!(roles("```\n- a"), [(Role::Code, false)]);
+    assert_eq!(roles("$$\n- a"), [(Role::Body, false), (Role::Body, true)]);
+    assert_eq!(roles("---\n***\n___\n- - -\n * * *\n").iter().filter(|r| r.0 == Role::Rule).count(), 5);
+    // Block syntax ends a paragraph, as in the TS parser.
+    assert_eq!(roles("text\n- a\nmore\n"), [(Role::Body, false), (Role::Body, true), (Role::Body, false)]);
+    // Table embeds keep their page-wide numbering around scanner lines.
+    let t: Vec<_> = parse("- a\n\u{1}\n- b\n\n\u{1}\n").iter().map(|p| p.role).collect();
+    assert_eq!(t, [Role::Body, Role::Table(0), Role::Body, Role::Table(1)]);
+    let crlf: Vec<_> = parse("- a\r\n> b\r\n").iter().map(|p| (p.text.clone(), p.src.clone())).collect();
+    assert_eq!(crlf, [("a".into(), 0..3), ("b".into(), 5..8)]);
 }
 
 #[test]
@@ -196,9 +300,31 @@ fn caret_and_hit_round_trip_on_every_offset_across_pages() {
         for o in p.src.clone().filter(|o| src.is_char_boundary(*o)) {
             let c = l.caret(o, false).unwrap();
             let hit = l.hit([c.x + 0.5, c.y + c.h / 2.0]);
-            assert_eq!(hit.off, o, "offset {o} in {:?}", p.text);
+            // Inside the hidden prefix the caret sits at the content start.
+            let want = o.max(p.src.start + p.lead);
+            assert_eq!(hit.off, want, "offset {o} in {:?}", p.text);
         }
     }
+}
+
+#[test]
+fn caret_and_hit_round_trip_through_multi_line_quotes_and_callouts() {
+    let src = "> [!tip] Ti **t**\n>\n> body *x*\n> \n\n> a\n>b\n";
+    let l = live(src, 0, src.len(), &mut ShapeCache::default());
+    let prefix = |o: usize| {
+        let ls = src[..o].rfind('\n').map_or(0, |i| i + 1);
+        o < ls + editor::blocks::page::keys::prefix(&src[ls..src[ls..].find('\n').map_or(src.len(), |i| ls + i)]).len
+    };
+    for p in &l.paras {
+        for o in p.src.clone().filter(|o| !prefix(*o)) {
+            let c = l.caret(o, false).unwrap();
+            assert_eq!(l.hit([c.x + 0.5, c.y + c.h / 2.0]).off, o, "offset {o} in {:?}", p.text);
+        }
+    }
+    // The empty trailing line of the callout is where the caret goes at its end.
+    let end = src.find("\n\n").unwrap();
+    let c = l.caret(end, false).unwrap();
+    assert_eq!(l.lines[c.line].src, end..end);
 }
 
 #[test]

@@ -290,19 +290,24 @@ const MARKER_GAP: f32 = 6.0;
 const CELL_PAD: [f32; 2] = [16.0, 12.5];
 const BAR_W: f32 = 3.0;
 
-fn blank() -> ShapedLine {
-    ShapedLine { text: 0..0, width: 0.0, runs: Vec::new(), stops: vec![(0, 0.0)] }
+fn blank(at: usize) -> ShapedLine {
+    ShapedLine { text: at..at, width: 0.0, runs: Vec::new(), stops: vec![(at, 0.0)] }
 }
 
 fn shape_para(p: &Para, width: f32, shaper: &dyn Shaper) -> Vec<ShapedLine> {
     let mut lines = match p.role {
         Role::Break => Vec::new(),
-        Role::Rule => vec![blank()],
-        _ if p.text.is_empty() => vec![blank()],
+        Role::Rule => vec![blank(0)],
+        _ if p.text.is_empty() => vec![blank(0)],
         _ => shaper.shape(&p.text, &p.runs, p.size, p.line_h, (width - p.indent).max(1.0)),
     };
     if p.role != Role::Break && lines.is_empty() {
-        lines.push(blank());
+        lines.push(blank(0));
+    }
+    // The caret needs a line after a final newline, which not every shaper returns.
+    let end = p.text.len();
+    if p.text.ends_with('\n') && lines.last().is_none_or(|l| l.text.start < end) {
+        lines.push(blank(end));
     }
     lines
 }
@@ -495,13 +500,10 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                     runs.push(Run { font: r.font, size: p.size, style: r.style, src: p.src.start..p.src.start, text, glyphs });
                 }
             }
-            if let Some((kind, id)) = p.callout {
-                // The fill runs on through the gap to the next paragraph of the same callout.
-                let next = paras.get(pi + 1).filter(|n| n.callout.is_some_and(|c| c.1 == id)).and_then(|_| flow_at.get(pi + 1)?.first());
-                let h = next.filter(|n| n.page == at.page && i + 1 == shaped.len()).map_or(p.line_h, |n| n.y - at.y);
+            if let Some(kind) = p.callout {
                 let (left, tint) = (x - INDENT + 4.0, CALLOUT_TINT + kind);
-                decos.push(Deco { band, rect: [left, y, content_w + g.margin - left, h], alpha: 0.1, link: false, tint });
-                decos.push(Deco { band, rect: [left, y, BAR_W, h], alpha: 0.7, link: false, tint });
+                decos.push(Deco { band, rect: [left, y, content_w + g.margin - left, p.line_h], alpha: 0.1, link: false, tint });
+                decos.push(Deco { band, rect: [left, y, BAR_W, p.line_h], alpha: 0.7, link: false, tint });
             } else if p.quote > 0 {
                 decos.push(Deco { band, rect: [x - INDENT + 4.0, y, BAR_W, p.line_h], alpha: 0.35, link: false, tint: 0 });
             }

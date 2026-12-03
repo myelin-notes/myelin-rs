@@ -160,24 +160,53 @@ fn a_paragraph_that_is_only_an_image_is_a_figure() {
 }
 
 #[test]
-fn callouts_tint_their_marker_and_title_and_group_their_paragraphs() {
+fn a_callout_is_one_paragraph_with_its_blank_lines_and_a_tinted_marker_and_title() {
     let src = "> [!warning] Heads up\n> first line\n>\n> second\n\n> plain quote\n";
     let ps = parse(src);
-    assert_eq!(ps[0].text, "[!warning] Heads up\nfirst line");
+    assert_eq!(ps.len(), 2);
+    assert_eq!(ps[0].text, "[!warning] Heads up\nfirst line\n\nsecond");
     let tint = CALLOUT_TINT + 3;
     let runs: Vec<_> = ps[0].runs.iter().map(|(n, s)| (*n, s.tint, s.dim, s.bold)).collect();
-    assert_eq!(runs, [(10, tint, true, false), (9, tint, false, true), (11, 0, false, false)]);
-    assert_eq!(ps[0].callout.map(|c| c.0), Some(3));
-    assert_eq!(ps[1].callout, ps[0].callout);
-    assert!(ps[2].callout.is_none() && ps[2].quote == 1);
+    assert_eq!(runs, [(10, tint, true, false), (9, tint, false, true), (19, 0, false, false)]);
+    assert_eq!((ps[0].callout, ps[0].quote), (Some(3), 1));
+    assert_eq!((ps[1].callout, ps[1].quote, ps[1].text.as_str()), (None, 1, "plain quote"));
     assert_eq!(callout_marker("[!tip]- Folded"), Some(("tip", 7)));
     assert_eq!(callout_marker("[!my-type_2]"), Some(("my-type_2", 12)));
     assert_eq!(callout_marker("[!] x"), None);
     assert_eq!(callout_marker("[ !note]"), None);
-    // The callout survives its paragraph being revealed.
+    // The callout survives its paragraph being revealed, one source line per text line and no `> `.
     let live = parse_live(src, 5, 5);
-    assert_eq!(live[0].callout.map(|c| c.0), Some(3));
-    assert!(live[0].text.starts_with("> [!warning]"));
+    assert_eq!(live[0].callout, Some(3));
+    assert_eq!(live[0].text, "[!warning] Heads up\nfirst line\n\nsecond");
+    assert_eq!(live[1].text, "plain quote");
+}
+
+#[test]
+fn plain_quote_lines_join_with_a_space_and_the_prefix_is_never_part_of_the_text() {
+    let src = ">a\n>   b\n> c\n";
+    let p = &parse(src)[0];
+    assert_eq!(p.text, "a b c");
+    assert_eq!((p.src.clone(), p.source_at(0)), (0..src.len() - 1, 1));
+    // Offsets in a continuation line land in that line's content, not on a neighbour.
+    assert_eq!(&src[p.source_at(2)..p.source_at(3)], "b");
+    assert_eq!(&src[p.source_at(4)..p.source_at(5)], "c");
+    // The hidden prefix of line 2 maps to the start of its text.
+    assert_eq!(p.rendered_at(src.find(">   b").unwrap()), 2);
+}
+
+#[test]
+fn a_callout_with_a_trailing_empty_line_still_lays_out_a_line_for_the_caret() {
+    let src = "> [!note]\n> body\n> ";
+    let ps = parse(src);
+    assert_eq!((ps.len(), ps[0].text.as_str(), ps[0].src.clone()), (1, "[!note]\nbody\n", 0..src.len()));
+    let l = laid(src, 200.0);
+    assert_eq!(l.lines.len(), 3);
+    assert_eq!(l.lines[2].src, src.len()..src.len());
+    // The caret on the empty last line, and not on the line above it.
+    let c = l.caret(src.len(), false).unwrap();
+    assert_eq!((c.line, c.y), (2, l.lines[2].pos[1]));
+    let live = parse_live(src, src.len(), src.len());
+    assert_eq!(live[0].text, "[!note]\nbody\n");
 }
 
 #[test]

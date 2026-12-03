@@ -3,7 +3,10 @@ use std::ops::Range;
 use myelin_core::table::EMBED;
 use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
-use super::highlight::{COMMENT, highlight};
+use super::{
+    highlight::{COMMENT, highlight},
+    keys::{Kind, Prefix, prefix},
+};
 use crate::blocks::latex::formula;
 
 pub const PAGE_BREAK: &str = "<!-- pagebreak -->";
@@ -67,6 +70,8 @@ pub struct Para {
     /// Horizontal offset of the text from the content edge; list markers hang in it.
     pub indent: f32,
     pub quote: u8,
+    /// Source bytes of the first line's block prefix, which is never shown: rendered offset 0 is `src.start + lead`. Zero when pulldown parsed the block.
+    pub lead: usize,
     pub size: f32,
     pub line_h: f32,
     pub top: f32,
@@ -75,8 +80,8 @@ pub struct Para {
     pub widget: Option<Widget>,
     /// Inline math: rendered offset of its placeholder character and the LaTeX.
     pub objects: Vec<(usize, String)>,
-    /// Accent (index into `CALLOUT_KINDS`) and the id shared by the paragraphs of one callout.
-    pub callout: Option<(u8, usize)>,
+    /// Accent of a `> [!type]` callout (see `callout_kind`).
+    pub callout: Option<u8>,
     pub lang: Option<String>,
     map: Vec<(usize, usize)>,
 }
@@ -95,7 +100,7 @@ impl Para {
             Role::Widget => (BODY, LINE, 0.0, PARA_GAP),
             Role::Table(_) => (BODY, LINE, TABLE_GAP, TABLE_GAP),
         };
-        Self { role, text: String::new(), runs: Vec::new(), marker: None, indent: 0.0, quote: 0, size, line_h, top, bottom, src: src..src, widget: None, objects: Vec::new(), callout: None, lang: None, map: Vec::new() }
+        Self { role, text: String::new(), runs: Vec::new(), marker: None, indent: 0.0, quote: 0, lead: 0, size, line_h, top, bottom, src: src..src, widget: None, objects: Vec::new(), callout: None, lang: None, map: Vec::new() }
     }
 
     pub fn blank(at: usize) -> Self {
@@ -110,7 +115,7 @@ impl Para {
         (r + src - s).min(end)
     }
 
-    /// The paragraph with its markdown syntax visible: the source lines it covers become its text, and the markers are dimmed.
+    /// The paragraph with its inline markdown syntax visible: the source lines it covers become its text, and the markers are dimmed; block prefixes stay hidden.
     pub fn reveal(&self, src: &str) -> Para {
         let a = line_start(src, self.src.start);
         let b = self.src.end.max(a);
@@ -143,12 +148,22 @@ impl Para {
                 r += n;
             }
         }
-        let (mut runs, mut cursor): (Vec<(usize, Style)>, usize) = (Vec::new(), a);
-        let mut push = |n: usize, st: Style| match runs.last_mut() {
-            Some((len, last)) if *last == st => *len += n,
-            _ if n > 0 => runs.push((n, st)),
-            _ => {}
+        // The source that becomes text: a block prefix is left out of each line.
+        let segs: Vec<Range<usize>> = if self.lead == 0 {
+            std::iter::once(a..b).collect()
+        } else {
+            let mut at = a;
+            src[a..b]
+                .split('\n')
+                .map(|l| {
+                    let seg = at + prefix(l).len..(at + l.len() + 1).min(b);
+                    at += l.len() + 1;
+                    seg
+                })
+                .collect()
         };
+        let mut runs = Vec::new();
+        let mut push = |n: usize, st: Style| push_run(&mut runs, n, st);
         match &self.widget {
             // The fence lines are syntax, the lines between them are the source.
             Some(Widget::Math(_) | Widget::Mermaid(_)) => {
@@ -165,32 +180,37 @@ impl Para {
             }
             Some(Widget::Figure { .. }) => push(b - a, Style::default()),
             None => {
-                for (start, n, st) in pieces {
-                    let (start, end) = (start.max(cursor), (start + n).min(b));
-                    if end > start {
-                        push(start - cursor, marker);
-                        push(end - start, st);
-                        cursor = end;
+                for seg in &segs {
+                    let mut cursor = seg.start;
+                    for &(start, n, st) in &pieces {
+                        let (start, end) = (start.max(cursor), (start + n).min(seg.end));
+                        if end > start {
+                            push(start - cursor, marker);
+                            push(end - start, st);
+                            cursor = end;
+                        }
                     }
+                    push(seg.end - cursor, marker);
                 }
-                push(b - cursor, marker);
             }
         }
-        p.text = src[a..b].to_owned();
+        p.text = segs.iter().map(|s| &src[s.clone()]).collect();
+        p.map = segs
+            .iter()
+            .scan(0, |r, s| {
+                *r += s.len();
+                Some((*r - s.len(), s.start))
+            })
+            .collect();
         p.runs = runs;
-        p.map = vec![(0, a)];
         p.src = a..b;
-        p.marker = None;
-        if self.marker.is_some() {
-            p.indent = (p.indent - INDENT).max(0.0);
-        }
         p
     }
 
     /// Source byte for a rendered offset; offsets inside an escape or entity land at its start.
     pub fn source_at(&self, rendered: usize) -> usize {
         if rendered == 0 {
-            return self.src.start;
+            return self.src.start + self.lead;
         }
         if rendered >= self.text.len() {
             return self.src.end;
@@ -204,20 +224,11 @@ impl Para {
 struct Parse {
     out: Vec<Para>,
     cur: Option<Para>,
-    lists: Vec<Option<u64>>,
-    quote: u8,
-    marker: Option<String>,
     bold: u32,
     italic: u32,
     strike: u32,
     link: u32,
     underline: u32,
-    callouts: Vec<Option<(u8, usize)>>,
-    /// The next paragraph opens a callout, and the one being built does.
-    pending_head: bool,
-    head: bool,
-    /// The head paragraph has not broken its first line yet.
-    head_open: bool,
     /// Inside the image that makes the current paragraph a figure.
     fig: bool,
     obj_next: bool,
@@ -273,6 +284,14 @@ fn restyle(runs: &mut Vec<(usize, Style)>, a: usize, b: usize, f: impl Fn(&mut S
     *runs = out;
 }
 
+fn push_run(runs: &mut Vec<(usize, Style)>, n: usize, st: Style) {
+    match runs.last_mut() {
+        Some((len, last)) if *last == st => *len += n,
+        _ if n > 0 => runs.push((n, st)),
+        _ => {}
+    }
+}
+
 fn finish_code(p: &mut Para) {
     if p.text.ends_with('\n') {
         p.text.pop();
@@ -288,49 +307,24 @@ fn finish_code(p: &mut Para) {
     p.indent += CODE_PAD;
     p.runs.clear();
     for &(n, tint) in highlight(p.lang.as_deref().unwrap_or(""), &p.text).iter() {
-        let st = Style { mono: true, tint, italic: tint == COMMENT, ..Style::default() };
-        match p.runs.last_mut() {
-            Some((len, last)) if *last == st => *len += n,
-            _ => p.runs.push((n, st)),
-        }
+        push_run(&mut p.runs, n, Style { mono: true, tint, italic: tint == COMMENT, ..Style::default() });
     }
 }
 
 impl Parse {
-    fn depth(&self) -> f32 {
-        (self.lists.len() as u8 + self.quote) as f32 * INDENT
-    }
-
     fn begin(&mut self, role: Role, src: usize) {
         self.flush(None);
         self.underline = 0;
-        self.head = std::mem::take(&mut self.pending_head) && role == Role::Body;
-        self.head_open = self.head;
-        let mut p = Para::new(role, src);
-        p.callout = self.callouts.iter().rev().find_map(|c| *c);
-        (p.indent, p.quote, p.marker) = (self.depth(), self.quote, self.marker.take());
-        if !self.lists.is_empty() && role == Role::Body {
-            p.bottom = ITEM_GAP;
-        }
-        self.cur = Some(p);
+        self.cur = Some(Para::new(role, src));
     }
 
     fn flush(&mut self, end: Option<usize>) {
         let Some(mut p) = self.cur.take() else { return };
-        if std::mem::take(&mut self.head)
-            && let (Some(c), Some((_, n))) = (p.callout, callout_marker(&p.text))
-        {
-            let tint = CALLOUT_TINT + c.0;
-            let title = p.text.find('\n').unwrap_or(p.text.len()).max(n);
-            restyle(&mut p.runs, 0, n, |s| (s.tint, s.dim) = (tint, true));
-            restyle(&mut p.runs, n, title, |s| (s.tint, s.bold) = (tint, true));
-        }
-        self.head_open = false;
         if p.role == Role::Code {
             finish_code(&mut p);
         }
         p.src.end = end.unwrap_or(self.last_end).max(p.src.start);
-        if !p.text.is_empty() || p.marker.is_some() || p.role == Role::Code || p.widget.is_some() {
+        if !p.text.is_empty() || p.role == Role::Code || p.widget.is_some() {
             self.out.push(p);
         }
     }
@@ -363,10 +357,7 @@ impl Parse {
         };
         p.map.push((p.text.len(), src.start));
         p.text.push_str(s);
-        match p.runs.last_mut() {
-            Some((n, st)) if *st == style => *n += s.len(),
-            _ => p.runs.push((s.len(), style)),
-        }
+        push_run(&mut p.runs, s.len(), style);
         self.last_end = src.end;
     }
 
@@ -401,7 +392,7 @@ impl Parse {
     fn solid(&mut self, role: Role, src: &Range<usize>) {
         self.flush(None);
         let mut p = Para::new(role, src.start);
-        (p.src, p.indent) = (src.clone(), self.depth());
+        p.src = src.clone();
         self.out.push(p);
     }
 }
@@ -466,51 +457,190 @@ fn add_empties(src: &str, paras: &mut Vec<Para>) {
     *paras = out;
 }
 
-fn parse_blocks(src: &str) -> Vec<Para> {
-    if !src.contains(EMBED) {
-        return parse_text(src);
-    }
-    let (mut out, mut at) = (Vec::new(), 0);
-    let chunk = |out: &mut Vec<Para>, from: usize, to: usize| {
-        for mut p in parse_text(&src[from..to]) {
-            p.src = p.src.start + from..p.src.end + from;
-            p.map.iter_mut().for_each(|m| m.1 += from);
-            out.push(p);
+/// Source lines the scanner owns: block syntax per `keys::prefix`, outside code and math fences. Their `Prefix` is plain when pulldown parses them instead.
+fn scan(src: &str) -> Vec<(Range<usize>, Prefix)> {
+    let mut at = 0;
+    let rows: Vec<Range<usize>> = src
+        .split('\n')
+        .map(|l| {
+            let r = at..at + l.len() - usize::from(l.ends_with('\r'));
+            at += l.len() + 1;
+            r
+        })
+        .collect();
+    let (mut out, mut i) = (Vec::with_capacity(rows.len()), 0);
+    while i < rows.len() {
+        let line = &src[rows[i].clone()];
+        let held = if let Some((c, n)) = fence_open(line) {
+            Some(rows[i + 1..].iter().position(|r| fence_close(&src[r.clone()], c, n)).map_or(rows.len(), |k| i + k + 2))
+        // ponytail: pulldown still splits a `$$` block at a line that starts a block (`- x`); build the math para from the fenced lines to fix it.
+        } else if line.trim() == "$$" {
+            rows[i + 1..].iter().position(|r| src[r.clone()].trim() == "$$").map(|k| i + k + 2)
+        } else {
+            None
+        };
+        if let Some(end) = held {
+            out.extend(rows[i..end].iter().map(|r| (r.clone(), Prefix::default())));
+            i = end;
+            continue;
         }
-    };
-    for (n, (i, _)) in src.match_indices(EMBED).enumerate() {
-        chunk(&mut out, at, i);
-        let mut t = Para::new(Role::Table(n), i);
-        t.src = i..i + 1;
-        out.push(t);
-        at = i + 1;
+        let p = prefix(line);
+        let owned = p.kind != Kind::Plain && !is_rule(line) && !line.contains(EMBED);
+        out.push((rows[i].clone(), if owned { p } else { Prefix::default() }));
+        i += 1;
     }
-    chunk(&mut out, at, src.len());
     out
 }
 
-fn parse_text(src: &str) -> Vec<Para> {
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_TASKLISTS | Options::ENABLE_MATH;
-    let mut s = Parse::default();
+/// A run of at least three of one of `-*_`, spaces between allowed.
+fn is_rule(line: &str) -> bool {
+    let t = line.trim();
+    let c = t.bytes().next();
+    matches!(c, Some(b'-' | b'*' | b'_')) && t.bytes().all(|b| Some(b) == c || matches!(b, b' ' | b'\t')) && t.bytes().filter(|b| Some(*b) == c).count() >= 3
+}
+
+/// The character and length of the fence a line opens.
+fn fence_open(line: &str) -> Option<(u8, usize)> {
+    let t = line.trim_start_matches(' ');
+    let c = *t.as_bytes().first().filter(|c| matches!(**c, b'`' | b'~'))?;
+    let n = t.bytes().take_while(|b| *b == c).count();
+    (line.len() - t.len() <= 3 && n >= 3 && (c == b'~' || !t[n..].contains('`'))).then_some((c, n))
+}
+
+fn fence_close(line: &str, c: u8, n: usize) -> bool {
+    let t = line.trim_start_matches(' ');
+    let run = t.bytes().take_while(|b| *b == c).count();
+    line.len() - t.len() <= 3 && run >= n && t[run..].trim().is_empty()
+}
+
+fn parse_blocks(src: &str) -> Vec<Para> {
+    let rows = scan(src);
+    let (mut out, mut tables, mut from, mut i) = (Vec::new(), 0, 0, 0);
+    while i < rows.len() {
+        let kind = rows[i].1.kind;
+        if kind == Kind::Plain {
+            i += 1;
+            continue;
+        }
+        chunk(src, from..rows[i].0.start, &mut tables, &mut out);
+        let n = if kind == Kind::Quote { rows[i..].iter().take_while(|r| r.1.kind == Kind::Quote).count() } else { 1 };
+        out.push(block(src, &rows[i..i + n]));
+        i += n;
+        from = rows.get(i).map_or(src.len(), |r| r.0.start);
+    }
+    chunk(src, from..src.len(), &mut tables, &mut out);
+    for i in 0..out.len() {
+        if out[i].marker.is_some() && out.get(i + 1).is_none_or(|n| n.marker.is_none()) {
+            out[i].bottom = PARA_GAP;
+        }
+    }
+    out
+}
+
+fn shift(p: &mut Para, by: usize) {
+    p.src = p.src.start + by..p.src.end + by;
+    p.map.iter_mut().for_each(|m| m.1 += by);
+}
+
+/// Lines pulldown parses; table embeds split them, and each becomes a `Role::Table` para numbered across the whole page.
+fn chunk(src: &str, range: Range<usize>, tables: &mut usize, out: &mut Vec<Para>) {
+    let text = |out: &mut Vec<Para>, from: usize, to: usize| {
+        for mut p in parse_text(&src[from..to], 0) {
+            shift(&mut p, from);
+            out.push(p);
+        }
+    };
+    let mut at = range.start;
+    for (i, _) in src[range.clone()].match_indices(EMBED) {
+        let i = range.start + i;
+        text(out, at, i);
+        let mut t = Para::new(Role::Table(*tables), i);
+        t.src = i..i + 1;
+        out.push(t);
+        (*tables, at) = (*tables + 1, i + 1);
+    }
+    text(out, at, range.end);
+}
+
+/// A line's content as a single plain paragraph; anything else (block syntax, a widget, nothing) is shown as typed.
+fn part(content: &str, bold: bool) -> Para {
+    if prefix(content).kind == Kind::Plain && !is_rule(content) {
+        let mut ps = parse_text(content, u32::from(bold));
+        if ps.len() == 1 && ps[0].role == Role::Body && ps[0].widget.is_none() {
+            return ps.swap_remove(0);
+        }
+    }
+    let mut p = Para::new(Role::Body, 0);
+    p.text = content.to_owned();
+    p.runs = vec![(content.len(), Style { bold, ..Style::default() })];
+    p.map = vec![(0, 0)];
+    p
+}
+
+/// A heading, a list item, or a run of quote lines as one paragraph; the prefixes are hidden and quote lines are joined as in the TS parser.
+fn block(src: &str, rows: &[(Range<usize>, Prefix)]) -> Para {
+    let (first, pre) = &rows[0];
+    let content = |(r, p): &(Range<usize>, Prefix)| r.start + p.len..r.end;
+    let callout = if pre.kind == Kind::Quote { callout_marker(&src[content(&rows[0])]).map(|(name, _)| callout_kind(name)) } else { None };
+    let heading = pre.kind == Kind::Heading;
+    let mut p = Para::new(if heading { Role::Heading(pre.level) } else { Role::Body }, first.start);
+    (p.src.end, p.lead, p.callout) = (rows[rows.len() - 1].0.end, pre.len, callout);
+    match pre.kind {
+        Kind::Quote => (p.quote, p.indent) = (1, INDENT),
+        Kind::Heading => {}
+        kind => {
+            p.marker = Some(match kind {
+                Kind::Bullet => "\u{2022}".into(),
+                Kind::Ordered => format!("{}.", pre.number),
+                _ if pre.checked => "\u{2611}".into(),
+                _ => "\u{2610}".into(),
+            });
+            (p.indent, p.bottom) = ((f32::from(pre.level) + 1.0) * INDENT, ITEM_GAP);
+        }
+    }
+    for (k, row) in rows.iter().enumerate() {
+        let at = content(row);
+        if k > 0 {
+            let join = if callout.is_some() { "\n" } else { " " };
+            p.text.push_str(join);
+            push_run(&mut p.runs, join.len(), Style::default());
+        }
+        if at.is_empty() {
+            p.map.push((p.text.len(), at.start));
+        } else {
+            let line = part(&src[at.clone()], heading);
+            let r = p.text.len();
+            p.map.extend(line.map.iter().map(|&(a, s)| (r + a, at.start + s)));
+            p.objects.extend(line.objects.into_iter().map(|(o, m)| (r + o, m)));
+            p.text.push_str(&line.text);
+            line.runs.into_iter().for_each(|(n, st)| push_run(&mut p.runs, n, st));
+        }
+    }
+    if let (Some(kind), Some((_, n))) = (callout, callout_marker(&p.text)) {
+        let tint = CALLOUT_TINT + kind;
+        let title = p.text.find('\n').unwrap_or(p.text.len()).max(n);
+        restyle(&mut p.runs, 0, n, |s| (s.tint, s.dim) = (tint, true));
+        restyle(&mut p.runs, n, title, |s| (s.tint, s.bold) = (tint, true));
+    }
+    p
+}
+
+/// `bold` starts every run bold, for headings.
+fn parse_text(src: &str, bold: u32) -> Vec<Para> {
+    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_MATH;
+    let mut s = Parse { bold, ..Parse::default() };
     for (ev, r) in Parser::new_ext(src, opts).into_offset_iter() {
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => s.begin(Role::Body, r.start),
-                Tag::Heading { level, .. } => s.begin(Role::Heading(level as u8), r.start),
                 Tag::CodeBlock(kind) => {
                     s.begin(Role::Code, r.start);
                     if let (CodeBlockKind::Fenced(info), Some(p)) = (&kind, s.cur.as_mut()) {
                         p.lang = info.split_whitespace().next().map(str::to_owned);
                     }
                 }
-                Tag::BlockQuote(_) => {
-                    s.flush(None);
-                    s.quote += 1;
-                    let rest = src[r.start..].strip_prefix('>').map(|t| t.strip_prefix(' ').unwrap_or(t));
-                    let kind = rest.and_then(callout_marker).map(|(name, _)| (callout_kind(name), r.start));
-                    s.pending_head = kind.is_some();
-                    s.callouts.push(kind);
-                }
+                // Block syntax the scanner leaves here (`-\t`, setext) only breaks paragraphs.
+                Tag::Heading { .. } | Tag::List(_) | Tag::Item | Tag::BlockQuote(_) => s.flush(None),
                 Tag::Image { dest_url, title, .. } => {
                     if s.alone(src, &r) {
                         s.widget(Widget::Figure { src: dest_url.to_string(), alt: String::new(), caption: title.to_string() }, r.end);
@@ -519,20 +649,6 @@ fn parse_text(src: &str) -> Vec<Para> {
                         // ponytail: an image beside other text is link-styled alt text, not drawn inline.
                         s.link += 1;
                     }
-                }
-                Tag::List(start) => {
-                    s.flush(None);
-                    s.lists.push(start);
-                }
-                Tag::Item => {
-                    s.flush(None);
-                    s.marker = Some(match s.lists.last_mut() {
-                        Some(Some(n)) => {
-                            *n += 1;
-                            format!("{}.", *n - 1)
-                        }
-                        _ => "\u{2022}".into(),
-                    });
                 }
                 Tag::Emphasis => s.italic += 1,
                 Tag::Strong => s.bold += 1,
@@ -544,28 +660,11 @@ fn parse_text(src: &str) -> Vec<Para> {
                 _ => {}
             },
             Event::End(tag) => match tag {
-                TagEnd::Paragraph | TagEnd::Heading(_) | TagEnd::CodeBlock | TagEnd::TableHead | TagEnd::TableRow => s.flush(Some(r.end)),
-                TagEnd::Item => {
-                    if s.cur.is_none() && s.marker.is_some() {
-                        s.begin(Role::Body, r.start);
-                    }
-                    s.flush(None);
-                }
-                TagEnd::BlockQuote(_) => {
-                    s.flush(None);
-                    s.quote -= 1;
-                    s.callouts.pop();
-                }
+                TagEnd::Paragraph | TagEnd::CodeBlock | TagEnd::TableHead | TagEnd::TableRow => s.flush(Some(r.end)),
+                TagEnd::Heading(_) | TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_) => s.flush(None),
                 TagEnd::Image => {
                     if !std::mem::take(&mut s.fig) {
                         s.link -= 1;
-                    }
-                }
-                TagEnd::List(_) => {
-                    s.flush(None);
-                    s.lists.pop();
-                    if let (true, Some(p)) = (s.lists.is_empty(), s.out.last_mut()) {
-                        p.bottom = PARA_GAP;
                     }
                 }
                 TagEnd::Emphasis => s.italic -= 1,
@@ -613,23 +712,9 @@ fn parse_text(src: &str) -> Vec<Para> {
                 s.text(&t, &(r.start + ticks..r.end), true);
             }
             Event::SoftBreak if s.cur.as_ref().is_some_and(|p| p.widget.is_some()) => s.flush(None),
-            Event::SoftBreak => {
-                let head = std::mem::take(&mut s.head_open);
-                s.text(if head { "\n" } else { " " }, &r, false);
-            }
-            Event::HardBreak => {
-                s.head_open = false;
-                s.text("\n", &r, false);
-            }
+            Event::SoftBreak => s.text(" ", &r, false),
+            Event::HardBreak => s.text("\n", &r, false),
             Event::Rule => s.solid(Role::Rule, &r),
-            Event::TaskListMarker(done) => {
-                let m = Some(if done { "\u{2611}" } else { "\u{2610}" }.into());
-                // In a loose list the item's paragraph has already started and taken the bullet.
-                match s.cur.as_mut().filter(|p| p.text.is_empty()) {
-                    Some(p) => p.marker = m,
-                    None => s.marker = m,
-                }
-            }
             _ => {}
         }
     }

@@ -2,9 +2,9 @@ use std::sync::Arc;
 
 use editor::blocks::page::{
     input::{Dir, PageEdit, Unit, block_at},
-    keys::{self, Change, Mark, enter, heading, link, prefix, tab, toggle},
+    keys::{self, Change, Kind, Mark, enter, heading, link, prefix, tab, toggle},
     layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
-    markdown::{Style, parse_live},
+    markdown::{Role, Style, parse_live},
     slash,
 };
 use myelin_core::{
@@ -51,7 +51,8 @@ fn enter_continues_lists_quotes_and_leaves_on_an_empty_item() {
     assert_eq!(run_enter("- [x] done|"), "- [x] done\n- [ ] |");
     assert_eq!(run_enter("- a|b"), "- a\n- |b");
     assert_eq!(run_enter("> a|"), "> a\n>\n> |");
-    assert_eq!(run_enter("> - a|"), "> - a\n> - |");
+    // A quote holds one line of text: what follows its bar is content, not a list.
+    assert_eq!(run_enter("> - a|"), "> - a\n>\n> |");
     assert_eq!(run_enter("x\n- |"), "x\n\n|");
     assert_eq!(run_enter("- a\n\n- |"), "- a\n\n|");
     assert_eq!(run_enter("> |"), "|");
@@ -68,16 +69,17 @@ fn run_tab(s: &str, outdent: bool) -> Option<String> {
 
 #[test]
 fn tab_indents_and_outdents_list_items_only() {
-    assert_eq!(run_tab("- a|", false).unwrap(), "    - a|");
-    assert_eq!(run_tab("> 1. a|", false).unwrap(), "> 1. a|".replace("1.", "    1."));
-    assert_eq!(run_tab("    - a|", true).unwrap(), "- a|");
+    assert_eq!(run_tab("- a|", false).unwrap(), "  - a|");
+    assert_eq!(run_tab("> 1. a|", false), None);
+    assert_eq!(run_tab("    - a|", true).unwrap(), "  - a|");
+    assert_eq!(run_tab(" - a|", true).unwrap(), "- a|");
     assert_eq!(run_tab("- a|", true), None);
     assert_eq!(run_tab("plain|", false), None);
     let src = "- a\n- b\n- c";
     let c = tab(src, 2..6, false).unwrap();
-    assert_eq!(apply(src, &c), "    - a\n    - b\n- c");
-    let max = "                - a";
-    assert_eq!(tab(max, 17..17, false), None);
+    assert_eq!(apply(src, &c), "  - a\n  - b\n- c");
+    let max = "        - a";
+    assert_eq!(tab(max, 9..9, false), None);
 }
 
 #[test]
@@ -90,10 +92,48 @@ fn backspace_after_a_marker_removes_the_marker() {
     assert_eq!(run("  1. |a").unwrap(), "|a");
     assert_eq!(run("- [ ] |a").unwrap(), "|a");
     assert_eq!(run("## |x").unwrap(), "|x");
-    assert_eq!(run("> > |x").unwrap(), "|x");
+    assert_eq!(run("> |x").unwrap(), "|x");
+    assert_eq!(run("> > |x"), None);
     assert_eq!(run("-| a"), None);
     assert_eq!(run("plain|"), None);
     assert_eq!(run("a #|"), None);
+}
+
+#[test]
+fn a_prefix_is_one_flat_block_syntax_whatever_follows_it() {
+    let k = |l: &str| {
+        let p = prefix(l);
+        (p.kind, p.len, p.level, p.number, p.checked)
+    };
+    assert_eq!(k("> - a"), (Kind::Quote, 2, 0, 0, false));
+    assert_eq!(k(">> a"), (Kind::Quote, 1, 0, 0, false));
+    assert_eq!(k("   >a"), (Kind::Quote, 4, 0, 0, false));
+    assert_eq!(k("      - [X] a"), (Kind::Task, 12, 3, 0, true));
+    assert_eq!(k("12) a"), (Kind::Ordered, 4, 0, 12, false));
+    assert_eq!(k("## a"), (Kind::Heading, 3, 2, 0, false));
+    assert_eq!(k("                    - a").2, 4);
+    for plain in ["    > a", "1234567890. a", " # a", "#a", "-a", "-", "####### a", "a - b"] {
+        assert_eq!(prefix(plain).kind, Kind::Plain, "{plain:?}");
+    }
+    assert_eq!(prefix("- [ ]x").kind, Kind::Bullet);
+}
+
+#[test]
+fn typing_a_block_prefix_leaves_an_empty_block_with_the_caret_in_it() {
+    for typed in ["# ", "> ", "- ", "1. ", "- [ ] ", "> [!note] "] {
+        let mut r = Rig::new("", 0);
+        r.type_(typed);
+        let l = r.relayout();
+        assert_eq!((l.paras.len(), l.lines.len()), (1, 1), "{typed:?}");
+        let c = l.caret(r.ed.head, false).unwrap();
+        assert_eq!((c.line, c.h), (0, l.paras[0].line_h), "{typed:?}");
+        r.type_("x");
+        let l = r.relayout();
+        assert!(l.paras.len() == 1 && l.paras[0].text.ends_with('x'), "{typed:?}");
+    }
+    let mut r = Rig::new("", 0);
+    r.type_("# ");
+    assert_eq!(r.relayout().paras[0].role, Role::Heading(1));
 }
 
 #[test]
@@ -337,20 +377,20 @@ fn editing_commands_go_through_the_document() {
     r.ed.enter(&mut r.doc, false);
     r.type_("two");
     r.ed.tab(&mut r.doc, false);
-    assert_eq!(r.text(), "- one\n    - two");
+    assert_eq!(r.text(), "- one\n  - two");
     r.ed.enter(&mut r.doc, false);
     r.ed.enter(&mut r.doc, false);
-    assert_eq!(r.text(), "- one\n    - two\n\n");
+    assert_eq!(r.text(), "- one\n  - two\n\n");
     r.ed.delete(&mut r.doc, true, Unit::Grapheme);
-    assert_eq!(r.text(), "- one\n    - two");
+    assert_eq!(r.text(), "- one\n  - two");
     r.ed.select_all(&mut r.doc);
     r.ed.toggle(&mut r.doc, Mark::Bold);
-    assert_eq!(r.text(), "**- one\n    - two**");
+    assert_eq!(r.text(), "**- one\n  - two**");
     r.ed.undo(&mut r.doc, false);
-    assert_eq!(r.text(), "- one\n    - two");
+    assert_eq!(r.text(), "- one\n  - two");
     r.ed.select(&mut r.doc, 0, 0);
     r.ed.delete(&mut r.doc, false, Unit::Word);
-    assert_eq!(r.text(), "\n    - two");
+    assert_eq!(r.text(), "\n  - two");
     r.ed.move_to(&mut r.doc, Dir::DocEnd, false);
     r.ed.delete(&mut r.doc, true, Unit::Line);
     assert_eq!(r.text(), "\n");

@@ -36,8 +36,9 @@ impl Change {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Kind {
+    #[default]
     Plain,
     Quote,
     Bullet,
@@ -46,13 +47,18 @@ pub enum Kind {
     Heading,
 }
 
-/// The syntax a line starts with: quote bars, indentation, a list marker or heading hashes.
-#[derive(Debug)]
+/// The block syntax a line starts with: a quote bar, an indented list marker or heading hashes. Blocks do not nest, so whatever follows is content.
+#[derive(Debug, Default)]
 pub struct Prefix {
     pub len: usize,
     pub kind: Kind,
     /// What the next line of the same block starts with.
     pub next: String,
+    /// The heading level, or the indent level (0..=4) of a list item.
+    pub level: u8,
+    /// An ordered item's number as typed.
+    pub number: u64,
+    pub checked: bool,
 }
 
 pub fn line_range(src: &str, at: usize) -> Range<usize> {
@@ -60,48 +66,32 @@ pub fn line_range(src: &str, at: usize) -> Range<usize> {
     start..src[at..].find('\n').map_or(src.len(), |i| at + i)
 }
 
-fn quote_len(b: &[u8]) -> usize {
-    let mut i = 0;
-    loop {
-        let sp = b[i..].iter().take(3).take_while(|c| **c == b' ').count();
-        if b.get(i + sp) != Some(&b'>') {
-            return i;
-        }
-        i += sp + 1 + usize::from(b.get(i + sp + 1) == Some(&b' '));
-    }
-}
-
 pub fn prefix(line: &str) -> Prefix {
     let b = line.as_bytes();
-    let i = quote_len(b);
-    let quote = i > 0;
-    let lead = &line[..i];
-    let ws = b[i..].iter().take_while(|c| matches!(**c, b' ' | b'\t')).count();
-    let (rest, base) = (&line[i + ws..], i + ws);
-    let indent = &line[i..base];
-    let mut it = rest.chars();
-    let (c0, c1) = (it.next(), it.next());
-    if matches!(c0, Some('-' | '*' | '+')) && c1 == Some(' ') {
-        let m = c0.unwrap();
-        let task = ["[ ] ", "[x] ", "[X] "].iter().any(|t| rest[2..].starts_with(t));
-        let len = base + 2 + if task { 4 } else { 0 };
-        let next = format!("{lead}{indent}{m} {}", if task { "[ ] " } else { "" });
-        return Prefix { len, kind: if task { Kind::Task } else { Kind::Bullet }, next };
+    let sp = b.iter().take_while(|c| **c == b' ').count();
+    if sp <= 3 && b.get(sp) == Some(&b'>') {
+        let len = sp + 1 + usize::from(b.get(sp + 1) == Some(&b' '));
+        return Prefix { len, kind: Kind::Quote, next: line[..len].to_owned(), ..Prefix::default() };
     }
-    let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-    if (1..=9).contains(&digits) && matches!(rest.as_bytes().get(digits), Some(b'.' | b')')) && rest.as_bytes().get(digits + 1) == Some(&b' ') {
-        let n: u64 = rest[..digits].parse().unwrap_or(0);
-        let next = format!("{lead}{indent}{}{} ", n + 1, &rest[digits..digits + 1]);
-        return Prefix { len: base + digits + 2, kind: Kind::Ordered, next };
+    let (indent, rest) = line.split_at(sp);
+    let (r, level) = (rest.as_bytes(), (sp / 2).min(4) as u8);
+    if matches!(r.first(), Some(b'-' | b'*' | b'+')) && r.get(1) == Some(&b' ') {
+        let task = matches!(r.get(2..6), Some([b'[', b' ' | b'x' | b'X', b']', b' ']));
+        let next = format!("{indent}{} {}", r[0] as char, if task { "[ ] " } else { "" });
+        let kind = if task { Kind::Task } else { Kind::Bullet };
+        return Prefix { len: sp + 2 + if task { 4 } else { 0 }, kind, next, level, checked: task && r[3] != b' ', ..Prefix::default() };
     }
-    if quote {
-        return Prefix { len: i, kind: Kind::Quote, next: lead.to_owned() };
+    let digits = r.iter().take_while(|c| c.is_ascii_digit()).count();
+    if (1..=9).contains(&digits) && matches!(r.get(digits), Some(b'.' | b')')) && r.get(digits + 1) == Some(&b' ') {
+        let number: u64 = rest[..digits].parse().unwrap_or(0);
+        let next = format!("{indent}{}{} ", number + 1, &rest[digits..=digits]);
+        return Prefix { len: sp + digits + 2, kind: Kind::Ordered, next, level, number, ..Prefix::default() };
     }
-    let hashes = rest.bytes().take_while(|c| *c == b'#').count();
-    if (1..=6).contains(&hashes) && rest.as_bytes().get(hashes) == Some(&b' ') && ws == 0 {
-        return Prefix { len: hashes + 1, kind: Kind::Heading, next: String::new() };
+    let hashes = r.iter().take_while(|c| **c == b'#').count();
+    if sp == 0 && (1..=6).contains(&hashes) && r.get(hashes) == Some(&b' ') {
+        return Prefix { len: hashes + 1, kind: Kind::Heading, level: hashes as u8, ..Prefix::default() };
     }
-    Prefix { len: 0, kind: Kind::Plain, next: String::new() }
+    Prefix::default()
 }
 
 /// Whether `at` sits inside a fenced code block.
@@ -149,20 +139,19 @@ pub fn enter(src: &str, sel: Range<usize>, soft: bool) -> Change {
 
 /// Indents or outdents the list items the selection touches.
 pub fn tab(src: &str, sel: Range<usize>, outdent: bool) -> Option<Change> {
-    const UNIT: &str = "    ";
+    const UNIT: &str = "  ";
     let first = line_range(src, sel.start).start;
     let last = line_range(src, sel.end).end;
     let (mut edits, mut at) = (Vec::new(), first);
     for line in src[first..last].split('\n') {
         let p = prefix(line);
-        let q = quote_len(line.as_bytes());
         let list = matches!(p.kind, Kind::Bullet | Kind::Ordered | Kind::Task);
-        if list && !outdent && (line.len() - line.trim_start().len()) / UNIT.len() < 4 {
-            edits.push((at + q..at + q, UNIT.to_owned()));
+        if list && !outdent && p.level < 4 {
+            edits.push((at..at, UNIT.to_owned()));
         } else if list && outdent {
-            let n = line[q..].bytes().take_while(|c| *c == b' ').count().min(UNIT.len());
+            let n = line.bytes().take_while(|c| *c == b' ').count().min(UNIT.len());
             if n > 0 {
-                edits.push((at + q..at + q + n, String::new()));
+                edits.push((at..at + n, String::new()));
             }
         }
         at += line.len() + 1;
