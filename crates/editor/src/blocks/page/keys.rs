@@ -1,11 +1,14 @@
 use std::ops::Range;
 
+use myelin_core::table::EMBED;
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     markdown::callout_marker,
-    syntax::{Kind, prefix, quote_run, row_at, row_of, scan},
+    syntax::{Code, Fence, Kind, Part, Row, code_at, code_block, fence_open, is_rule, prefix, quote_run, row_at, row_of, scan},
 };
+
+const UNIT: &str = "  ";
 
 /// Replaces in the coordinates of the text before the change (sorted, disjoint), then selects `sel` in the text after it.
 #[derive(Debug, PartialEq)]
@@ -19,11 +22,11 @@ impl Change {
         Self { edits: vec![(range, with.into())], sel }
     }
 
-    /// Where `pos` of the old text sits in the new one.
+    /// Where `pos` of the old text sits in the new one; a position at an insertion lands after it.
     pub fn map(&self, pos: usize) -> usize {
         let mut delta = 0isize;
         for (r, with) in &self.edits {
-            if pos <= r.start {
+            if pos < r.start || (pos == r.start && !r.is_empty()) {
                 break;
             }
             if pos < r.end {
@@ -78,14 +81,66 @@ fn put(range: Range<usize>, s: String) -> Option<Change> {
     Some(Change::replace(range, s, (at, at)))
 }
 
+/// ```` ```lang ```` alone on a line, the way TS spells a code block fence.
+fn fence_lang(line: &str) -> Option<&str> {
+    line.strip_prefix("```").filter(|l| !l.contains(char::is_whitespace) && !l.contains('`'))
+}
+
+/// The empty code block that ```` ```lang ```` on `row` (up to `upto`) becomes, with the caret in its body.
+fn open_code(row: &Row, lang: &str, upto: usize) -> Change {
+    let caret = row.at.start + 3 + lang.len() + 1;
+    Change::replace(row.at.start..upto, format!("```{lang}\n\n```"), (caret, caret))
+}
+
+/// Leaves a code block for the paragraph below it, which is made when the block is last or something else follows; `drop` removes the two blank lines that asked for it.
+fn exit_code(src: &str, rows: &[Row], code: &Code, drop: bool) -> Change {
+    let after = rows[code.rows.end - 1].at.end;
+    let k = src[after..].bytes().take_while(|b| *b == b'\n').count();
+    let next = rows[code.rows.end..].iter().find(|r| !src[r.at.clone()].trim().is_empty());
+    let paragraph = next.is_some_and(|r| r.pre.kind == Kind::Plain && !r.fenced() && !is_rule(&src[r.at.clone()]) && !src[r.at.clone()].contains(EMBED));
+    // Four newlines already hold an empty paragraph, and so do two at the end of the page.
+    let need: usize = if next.is_none() { 2 } else { 4 };
+    let (add, caret) = match next {
+        Some(r) if paragraph && k < 4 => (0, r.at.start),
+        _ => (need.saturating_sub(k), after + 2),
+    };
+    let cut = code.body.end - 2 * usize::from(drop)..code.body.end;
+    let at = caret - cut.len();
+    let edits = [(cut, String::new()), (after..after, "\n".repeat(add))].into_iter().filter(|e| !e.0.is_empty() || !e.1.is_empty()).collect();
+    Change { edits, sel: (at, at) }
+}
+
+/// Enter in a code body: a new line with the same indentation, or out of the block after two blank lines. Shift+Enter always leaves.
+fn code_enter(src: &str, rows: &[Row], code: &Code, at: usize, soft: bool) -> Option<Change> {
+    if soft || (at == code.body.end && src[code.body.clone()].ends_with("\n\n")) {
+        return Some(exit_code(src, rows, code, !soft));
+    }
+    let row = &rows[row_of(rows, at)];
+    let line = if row.fence == Fence::Code(Part::Body) { &src[row.at.clone()] } else { "" };
+    put(at..at, format!("\n{}", &line[..line.len() - line.trim_start_matches(' ').len()]))
+}
+
+/// Leaves the code block holding the caret without dropping anything (Cmd/Ctrl-Enter).
+pub fn exit_block(src: &str, at: usize) -> Option<Change> {
+    let rows = scan(src, Some(at));
+    let code = code_at(&rows, at)?;
+    Some(exit_code(src, &rows, &code, false))
+}
+
 fn split(src: &str, at: usize, soft: bool) -> Option<Change> {
-    let rows = scan(src);
+    let rows = scan(src, Some(at));
     let i = row_of(&rows, at);
     let row = &rows[i];
+    if let Some(code) = code_block(&rows, i) {
+        return code_enter(src, &rows, &code, at.clamp(code.body.start, code.body.end), soft);
+    }
     let at = at.max(row.content());
-    if row.fenced {
+    if row.fenced() {
         let indent: String = src[row.at.clone()].chars().take_while(|c| *c == ' ').collect();
         return put(at..at, format!("\n{indent}"));
+    }
+    if row.pre.kind == Kind::Plain && at == row.at.end && let Some(lang) = fence_lang(&src[row.at.clone()]) {
+        return Some(open_code(row, lang, at));
     }
     let lead = &src[row.at.start..row.content()];
     let run = if row.pre.kind == Kind::Quote { quote_run(&rows, i) } else { i..i + 1 };
@@ -127,33 +182,35 @@ fn split(src: &str, at: usize, soft: bool) -> Option<Change> {
     }
 }
 
-/// Indents or outdents the list items the selection touches.
+/// Indents or outdents the list items the selection touches, or the lines of a code body.
 pub fn tab(src: &str, sel: Range<usize>, outdent: bool) -> Option<Change> {
-    const UNIT: &str = "  ";
-    let rows = scan(src);
+    let rows = scan(src, Some(sel.start));
     let (first, last) = (row_of(&rows, sel.start), row_of(&rows, sel.end));
+    let code = code_at(&rows, sel.start);
+    let lines: Vec<&Row> = match &code {
+        // The body lines the selection touches; one that it only reaches the start of is not.
+        Some(c) => (first.max(c.rows.start + 1)..=last.min(c.rows.end - 2)).map(|i| &rows[i]).filter(|r| sel.is_empty() || sel.end > r.at.start).collect(),
+        None => rows[first..=last].iter().filter(|r| matches!(r.pre.kind, Kind::Bullet | Kind::Ordered | Kind::Task)).collect(),
+    };
     let mut edits = Vec::new();
-    for r in &rows[first..=last] {
-        let list = matches!(r.pre.kind, Kind::Bullet | Kind::Ordered | Kind::Task);
-        if list && !outdent && r.pre.level < 4 {
+    for r in lines {
+        let n = src[r.at.clone()].bytes().take_while(|c| *c == b' ').count().min(UNIT.len());
+        if !outdent && (code.is_some() || r.pre.level < 4) {
             edits.push((r.at.start..r.at.start, UNIT.to_owned()));
-        } else if list && outdent && r.pre.level > 0 {
-            let n = src[r.at.clone()].bytes().take_while(|c| *c == b' ').count().min(UNIT.len());
-            if n > 0 {
-                edits.push((r.at.start..r.at.start + n, String::new()));
-            }
+        } else if outdent && n > 0 && (code.is_some() || r.pre.level > 0) {
+            edits.push((r.at.start..r.at.start + n, String::new()));
         }
     }
     if edits.is_empty() {
         let at = sel.start + UNIT.len();
-        return rows[first].fenced.then(|| Change::replace(sel.clone(), UNIT, (at, at)));
+        return (code.is_none() && rows[first].fenced()).then(|| Change::replace(sel.clone(), UNIT, (at, at)));
     }
     Some(Change { edits, sel: (0, 0) }.keep(sel))
 }
 
 /// Backspace at the start of a block's text clears the block's formatting, or joins a later quote line to the one above it.
 pub fn backspace(src: &str, caret: usize) -> Option<Change> {
-    let rows = scan(src);
+    let rows = scan(src, Some(caret));
     let i = row_of(&rows, caret);
     let (row, above) = (&rows[i], i.checked_sub(1).map(|j| &rows[j]));
     if row.pre.len == 0 || caret != row.content() {
@@ -166,12 +223,15 @@ pub fn backspace(src: &str, caret: usize) -> Option<Change> {
     Some(Change::replace(from..caret, "", (from, from)))
 }
 
-/// The TS prefix rule for `[] `, `[ ] ` and `[x] `: typed at the start of a paragraph or a bullet item (`at` is right after the typed space) they make a check item.
+/// The TS prefix rules for what is typed at the start of a paragraph or a bullet item (`at` is right after the typed space): `[] `, `[ ] ` and `[x] ` make a check item, and ```` ```lang ```` alone on a line makes a code block.
 pub fn autoformat(src: &str, at: usize) -> Option<Change> {
     let row = row_at(src, at);
     let bullet = row.pre.kind == Kind::Bullet;
-    if row.fenced || !(bullet || row.pre.kind == Kind::Plain) {
+    if row.fenced() || !(bullet || row.pre.kind == Kind::Plain) {
         return None;
+    }
+    if !bullet && row.at.end == at && let Some(lang) = src[row.at.start..at].strip_suffix(' ').and_then(fence_lang) {
+        return Some(open_code(&row, lang, at));
     }
     let from = if bullet { row.content() } else { at - src[row.at.start..at].trim_start_matches(' ').len() };
     let check = match &src[from..at] {
@@ -183,21 +243,66 @@ pub fn autoformat(src: &str, at: usize) -> Option<Change> {
     Some(Change::replace(from..at, to.clone(), (from + to.len(), from + to.len())))
 }
 
-/// Where a caret at `at` may rest: not in the hidden prefix of a block, so it goes on to the block's text (`forward`) or back to the end of the block before.
-pub fn settle(src: &str, at: usize, forward: bool) -> usize {
-    // A caret past what looks like a prefix needs no page scan: the scanner can only own less of the line.
+/// Where a caret at `at` may rest: not in the hidden prefix of a block or a code block's fence lines, so it goes on to the block's text (`forward`) or back to the end of the block before.
+/// `hold` is the caret that decides which lines are fences.
+pub fn settle(src: &str, hold: Option<usize>, at: usize, forward: bool) -> usize {
+    // A caret past what looks like a prefix on a line that is no fence needs no page scan: the scanner can only own less of the line.
     let line = line_range(src, at);
-    if prefix(&src[line.clone()]).len <= at - line.start {
+    let text = &src[line.clone()];
+    if prefix(text).len <= at - line.start && fence_open(text).is_none() {
         return at;
     }
-    let row = row_at(src, at);
+    let rows = scan(src, hold);
+    let i = row_of(&rows, at);
+    let row = &rows[i];
+    if let Some(code) = code_block(&rows, i).filter(|_| row.hidden()) {
+        let (open, close) = (&rows[code.rows.start], &rows[code.rows.end - 1]);
+        // The empty body of a block with no line between its fences sits at the closing one.
+        return if code.body.start <= at && at <= code.body.end {
+            at
+        } else if forward && i == code.rows.start {
+            code.body.start
+        } else if forward && close.at.end < src.len() {
+            settle(src, hold, next_grapheme(src, close.at.end), true)
+        } else if forward || i == code.rows.end - 1 {
+            code.body.end
+        } else if open.at.start > 0 {
+            settle(src, hold, prev_grapheme(src, open.at.start), false)
+        } else {
+            code.body.start
+        };
+    }
     if at >= row.content() {
         at
     } else if forward || row.at.start == 0 {
         row.content()
     } else {
-        prev_grapheme(src, row.at.start)
+        settle(src, hold, prev_grapheme(src, row.at.start), false)
     }
+}
+
+/// The body of the code block that holds the caret at `at`, in the source.
+pub fn code_body(src: &str, at: usize) -> Option<Range<usize>> {
+    code_at(&scan(src, Some(at)), at).map(|c| c.body)
+}
+
+/// Whether `at` is on a fence line of a code block, where no caret may be and nothing may be deleted into.
+pub fn on_fence(src: &str, hold: usize, at: usize) -> bool {
+    let rows = scan(src, Some(hold));
+    rows[row_of(&rows, at)].hidden() && code_at(&rows, at).is_none()
+}
+
+/// Whether the caret is in a code body that has no line of its own (`"```\n```"`), where typing needs one made.
+pub fn bare_body(src: &str, at: usize) -> bool {
+    fence_open(&src[line_range(src, at)]).is_some() && code_at(&scan(src, Some(at)), at).is_some_and(|c| c.rows.len() == 2)
+}
+
+/// Backspace in an empty code body replaces the whole block with an empty paragraph.
+pub fn empty_code_block(src: &str, at: usize) -> Option<Change> {
+    let rows = scan(src, Some(at));
+    let code = code_at(&rows, at).filter(|c| c.body.is_empty())?;
+    let (from, to) = (rows[code.rows.start].at.start, rows[code.rows.end - 1].at.end);
+    Some(Change::replace(from..to, "", (from, from)))
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -289,7 +394,9 @@ fn solid(line: &str) -> bool {
 
 /// The paragraph break (`\n\n`) right before or after `at`: the caret position across it, and whether the paragraphs on its sides may merge.
 pub fn para_gap(src: &str, at: usize, back: bool) -> Option<(usize, bool)> {
-    if row_at(src, at).fenced {
+    // A blank line inside a code or math block is no paragraph gap.
+    let rows = scan(src, Some(at));
+    if rows[row_of(&rows, if back { at.checked_sub(1)? } else { at + 1 })].fenced() {
         return None;
     }
     if back {

@@ -1,7 +1,7 @@
 use editor::blocks::page::{
     edit::diff,
     layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout, number_pages},
-    markdown::{INDENT, PAGE_BREAK, Para, Role, Style, parse, parse_live},
+    markdown::{INDENT, PAGE_BREAK, Para, Role, Style, Widget, parse, parse_live},
     paginate::{At, Item, paginate},
 };
 use myelin_core::block::Page;
@@ -254,7 +254,7 @@ fn list_items_are_flat_and_each_carries_its_own_indent() {
 fn block_syntax_inside_a_line_stays_literal() {
     let src = "- - a\n- # b\n- 1. c\n-     d\n- <div>x</div>\n- $$x$$\n- ![a](blob:1)\n- ***\n- see ![a](b) and **c**\n";
     let texts: Vec<_> = parse(src).iter().map(|p| p.text.clone()).collect();
-    assert_eq!(texts, ["- a", "# b", "1. c", "    d", "<div>x</div>", "$$x$$", "![a](blob:1)", "***", "see a and c"]);
+    assert_eq!(texts, ["- a", "# b", "1. c", "d", "<div>x</div>", "$$x$$", "![a](blob:1)", "***", "see a and c"]);
     let literal = &parse("- - a")[0];
     assert_eq!((literal.runs.len(), literal.source_at(2)), (1, 4));
     let mixed = &parse("> a $x$ b\n> [l](u)\n")[0];
@@ -278,10 +278,12 @@ fn the_scanner_leaves_fences_math_rules_and_embeds_to_pulldown() {
     assert_eq!(ps.iter().map(|p| p.role).collect::<Vec<_>>(), [Role::Code, Role::Widget, Role::Code, Role::Code]);
     assert_eq!(ps[0].text, "- a\n# b\n> c");
     assert_eq!(ps[3].text, "```\n- z");
-    // An unclosed fence runs to the end, an unclosed `$$` does not hide the lines after it.
-    assert_eq!(roles("```\n- a"), [(Role::Code, false)]);
+    // An unclosed fence is plain text, and so is an unclosed `$$`: the lines after them stay what they are.
+    assert_eq!(roles("```\n- a"), [(Role::Body, false), (Role::Body, true)]);
     assert_eq!(roles("$$\n- a"), [(Role::Body, false), (Role::Body, true)]);
     assert_eq!(roles("---\n***\n___\n- - -\n * * *\n").iter().filter(|r| r.0 == Role::Rule).count(), 5);
+    // An indented block is text, as in the TS parser.
+    assert_eq!(parse("    foo\n    bar").iter().map(|p| (p.role, p.text.as_str())).collect::<Vec<_>>(), [(Role::Body, "foo\nbar")]);
     // Block syntax ends a paragraph, as in the TS parser.
     assert_eq!(roles("text\n- a\nmore\n"), [(Role::Body, false), (Role::Body, true), (Role::Body, false)]);
     // Table embeds keep their page-wide numbering around scanner lines.
@@ -292,15 +294,89 @@ fn the_scanner_leaves_fences_math_rules_and_embeds_to_pulldown() {
 }
 
 #[test]
+fn a_fence_makes_a_code_block_only_when_it_closes_and_hides_its_fences() {
+    let src = "```js\nlet a = 1;\n```";
+    let p = one(src);
+    assert_eq!((p.role, p.text.as_str(), p.lang.as_deref(), p.src.clone()), (Role::Code, "let a = 1;", Some("js"), 0..src.len()));
+    // Rendered offset 0 and the end of the text are the body bounds, not the fences.
+    assert_eq!((p.lead, p.trail, p.source_at(0), p.source_at(p.text.len())), (6, 4, 6, 16));
+    assert_eq!(&src[p.source_at(4)..p.source_at(7)], "a =");
+    assert!(p.runs.iter().all(|r| r.1.mono));
+
+    for (src, text, lang) in [("~~~\nx\n~~~", "x", None), ("``` rust  extra\nx\n```", "x", Some("rust")), ("```\nx\n````", "x", None), ("```\n- a\n# b\n> c\n```", "- a\n# b\n> c", None), ("```\n\n```", "", None), ("```\n```", "", None), ("```\n\n\n```", "\n", None)] {
+        let p = one(src);
+        assert_eq!((p.role, p.text.as_str(), p.lang.as_deref()), (Role::Code, text, lang), "{src:?}");
+        assert!(p.source_at(0) <= p.source_at(p.text.len()) && p.source_at(p.text.len()) <= p.src.end, "{src:?}");
+    }
+    // An empty body sits between the fences, or at the closing fence when there is no line between them.
+    let (blank, bare) = (one("```\n\n```"), one("```\n```"));
+    assert_eq!((blank.source_at(0), blank.trail, bare.source_at(0), bare.trail), (4, 4, 4, 3));
+    // A fence that never closes, or closes with another kind, is text, and so is everything after it.
+    for src in ["```js\n- a\n\nb", "```\nx\n~~~", "````\nx\n```", "~~~\nx\n```"] {
+        let ps = parse(src);
+        assert!(ps.iter().all(|p| p.role != Role::Code), "{src:?}");
+        assert!(ps[0].text.starts_with(&src[..3]), "{src:?}");
+    }
+    let ps = parse("```js\n- a\n\nb");
+    assert_eq!((ps[0].text.as_str(), ps[1].marker.as_deref(), ps[2].text.as_str()), ("```js", Some("\u{2022}"), "b"));
+    // Blocks next to each other and between paragraphs.
+    let roles: Vec<_> = parse("x\n\n```\na\n```\n```\nb\n```\n\ny").iter().map(|p| p.role).collect();
+    assert_eq!(roles, [Role::Body, Role::Code, Role::Code, Role::Body]);
+    // Mermaid keeps its widget and shows its fences while the caret is inside.
+    let m = one("```mermaid\ngraph TD\n```");
+    assert_eq!((m.role, m.widget.clone()), (Role::Widget, Some(Widget::Mermaid("graph TD".into()))));
+    assert_eq!(parse_live("```mermaid\ngraph TD\n```", 14, 14)[0].text, "```mermaid\ngraph TD\n```");
+}
+
+#[test]
+fn a_code_block_never_shows_its_fences_and_the_caret_is_in_the_body() {
+    let src = "a\n\n```\nlet\n  x\n```\n\nb";
+    let body = src.find("let").unwrap();
+    for caret in [body, body + 2, src.find("x\n```").unwrap() + 1] {
+        let l = live(src, caret, caret, &mut ShapeCache::default());
+        let code = &l.paras[1];
+        assert_eq!((code.role, code.text.as_str()), (Role::Code, "let\n  x"));
+        assert!(code.runs.iter().all(|r| !r.1.dim));
+        let c = l.caret(caret, false).unwrap();
+        assert_eq!(l.lines[c.line].para, 1);
+    }
+    // Both ends of the body are carets on its first and last line, and the lines above and below are other paragraphs.
+    let l = live(src, body, body, &mut ShapeCache::default());
+    let (first, last) = (l.caret(body, false).unwrap(), l.caret(src.find("x\n```").unwrap() + 1, false).unwrap());
+    assert_eq!((first.line, last.line), (last.line - 1, last.line));
+    assert_eq!((l.lines[first.line].src.start, l.lines[last.line].src.end), (body, src.rfind("\n```").unwrap()));
+}
+
+#[test]
+fn the_line_holding_the_caret_is_never_a_fence() {
+    // Typing a fence above a closed block must not pair it with that block's fence.
+    let src = "a\n\n```\n\n```js\nx\n```\n";
+    let typed = 6;
+    let live_roles = |hold: usize| parse_live(src, hold, hold).iter().map(|p| (p.role, p.text.clone())).collect::<Vec<_>>();
+    let with = live_roles(typed);
+    assert_eq!(with.iter().filter(|p| p.0 == Role::Code).collect::<Vec<_>>(), [&(Role::Code, "x".into())]);
+    assert!(with.iter().any(|p| p.0 == Role::Body && p.1 == "```"));
+    assert!(with.iter().any(|p| p.0 == Role::Code && p.1 == "x"));
+    // With the caret elsewhere it pairs, as a plain fence does.
+    let without = parse(src);
+    let code: Vec<_> = without.iter().filter(|p| p.role == Role::Code).map(|p| p.text.as_str()).collect();
+    assert_eq!(code, ["\n```js\nx"]);
+    // The same line is a fence for a caret at its start, or on another line.
+    assert_eq!(parse_live(src, 3, 3).iter().filter(|p| p.role == Role::Code).count(), 1);
+    assert_eq!(parse_live(src, 0, 0).iter().filter(|p| p.role == Role::Code).count(), 1);
+}
+
+#[test]
 fn caret_and_hit_round_trip_on_every_offset_across_pages() {
-    let src = format!("# Head\n\n{}\n\n- a **b** c\n- second\n\n{PAGE_BREAK}\n\n> quoted `code`\n", "word ".repeat(120));
+    let src = format!("# Head\n\n{}\n\n- a **b** c\n- second\n\n{PAGE_BREAK}\n\n> quoted `code`\n\n```rs\nlet x;\n  y\n```\n", "word ".repeat(120));
     let l = live(&src, 0, src.len(), &mut ShapeCache::default());
     assert!(l.pages > 1);
     for p in &l.paras {
-        for o in p.src.clone().filter(|o| src.is_char_boundary(*o)) {
+        // A closing fence is no place for a caret and belongs to no line.
+        for o in (p.src.start..p.src.end - p.trail.min(p.src.end - p.src.start)).filter(|o| src.is_char_boundary(*o)) {
             let c = l.caret(o, false).unwrap();
             let hit = l.hit([c.x + 0.5, c.y + c.h / 2.0]);
-            // Inside the hidden prefix the caret sits at the content start.
+            // Inside a hidden prefix or opening fence the caret sits at the text.
             let want = o.max(p.src.start + p.lead);
             assert_eq!(hit.off, want, "offset {o} in {:?}", p.text);
         }

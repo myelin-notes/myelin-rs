@@ -23,11 +23,12 @@ fn read_images(paths: &[std::path::PathBuf]) -> Vec<(String, Vec<u8>)> {
     paths.iter().filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), std::fs::read(p).ok()?))).collect()
 }
 
-gpui::actions!(page_edit, [SoftBreak, Outdent, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Code, Strike, Link]);
+gpui::actions!(page_edit, [SoftBreak, ExitBlock, Outdent, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Code, Strike, Link]);
 
 pub fn bindings() -> Vec<KeyBinding> {
     default_bindings()
         .with::<SoftBreak>("shift-enter")
+        .with::<ExitBlock>("secondary-enter")
         .with::<Outdent>("shift-tab")
         .with::<PageUp>("pageup")
         .with::<PageDown>("pagedown")
@@ -355,6 +356,7 @@ impl PageEditor {
             s.command(cx, |ed, doc| ed.enter(doc, false));
         });
         root = on!(root, e, w, SoftBreak, |s, w, cx| s.command(cx, |ed, doc| ed.enter(doc, true)));
+        root = on!(root, e, w, ExitBlock, |s, w, cx| s.command(cx, |ed, doc| ed.exit_block(doc)));
         root = on!(root, e, w, Tab, |s, w, cx| if !s.slash_pick(cx, None) {
             s.command(cx, |ed, doc| ed.tab(doc, false));
         });

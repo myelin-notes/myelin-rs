@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use editor::blocks::page::{
     input::{Dir, PageEdit, Unit, block_at},
@@ -129,7 +129,7 @@ fn enter_in_a_callout_adds_a_line_and_a_blank_last_line_leaves() {
         assert_eq!(enter_at(flat, true), None, "{flat:?}");
     }
     assert_eq!(enter_at("a|b", true).unwrap(), "a\\\n|b");
-    assert_eq!(enter_at("```\nx|\n```", true).unwrap(), "```\nx\n|\n```");
+    assert_eq!(enter_at("$$\nx|\n$$", true).unwrap(), "$$\nx\n|\n$$");
 }
 
 #[test]
@@ -182,7 +182,7 @@ fn tab_indents_and_outdents_list_items_only() {
     assert_eq!(run_tab("- a|", true), None);
     assert_eq!(run_tab("plain|", false), None);
     assert_eq!(run_tab("# T|", false), None);
-    assert_eq!(run_tab("```\n- a|\n```", false).unwrap(), "```\n- a  |\n```");
+    assert_eq!(run_tab("$$\n- a|\n$$", false).unwrap(), "$$\n- a  |\n$$");
     let src = "- a\n- b\n- c";
     let c = tab(src, 2..6, false).unwrap();
     assert_eq!(apply(src, &c), "  - a\n  - b\n- c");
@@ -376,7 +376,7 @@ fn autoformat_turns_a_typed_box_into_a_check_item_only_in_paragraphs_and_bullets
 #[test]
 fn enter_over_any_range_of_a_multi_block_document_makes_valid_edits_and_a_caret_that_rests() {
     let src = "# Hé\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> bödy\n> \n\n```\n- x\n```\n$$\n- z\n$$\n\ntail\n";
-    let cuts: Vec<_> = (0..=src.len()).filter(|o| src.is_char_boundary(*o) && keys::settle(src, *o, true) == *o).collect();
+    let cuts: Vec<_> = (0..=src.len()).filter(|o| src.is_char_boundary(*o) && keys::settle(src, Some(*o), *o, true) == *o).collect();
     for &a in &cuts {
         for &b in cuts.iter().filter(|b| **b >= a && **b <= a + 9) {
             for soft in [false, true] {
@@ -386,11 +386,195 @@ fn enter_over_any_range_of_a_multi_block_document_makes_valid_edits_and_a_caret_
                 assert!(c.sel.0 == c.sel.1 && after.is_char_boundary(c.sel.0), "{a}..{b} {soft}: {after:?}");
                 // Cutting a selection can leave the text after the caret as new block syntax; `PageEdit` settles that caret.
                 if a == b {
-                    assert_eq!(keys::settle(&after, c.sel.0, true), c.sel.0, "{a} {soft}: {after:?}");
+                    assert_eq!(keys::settle(&after, Some(c.sel.0), c.sel.0, true), c.sel.0, "{a} {soft}: {after:?}");
                 }
             }
         }
     }
+}
+
+#[test]
+fn a_code_body_is_left_and_entered_like_a_text_block_without_its_fences() {
+    let cases = [
+        ("x\n\n```\n|ab\n```", Dir::Left, "x|\n\n```\nab\n```"),
+        ("a\n```js\n|ab\n```", Dir::Left, "a|\n```js\nab\n```"),
+        ("```\n|ab\n```", Dir::Left, "```\n|ab\n```"),
+        ("x\n\n```js\n|ab\n```", Dir::WordLeft, "x|\n\n```js\nab\n```"),
+        ("```\na|b\n```", Dir::Right, "```\nab|\n```"),
+        ("```\nab|\n```\n\nz", Dir::Right, "```\nab\n```\n\n|z"),
+        ("```\nab|\n```\nz", Dir::Right, "```\nab\n```\n|z"),
+        ("```\nab|\n```\n\n\n\nz", Dir::Right, "```\nab\n```\n\n|\n\nz"),
+        ("```\nab|\n```", Dir::Right, "```\nab|\n```"),
+        ("```\nab|\n```", Dir::DocEnd, "```\nab|\n```"),
+        ("```\nab|\n```", Dir::WordRight, "```\nab|\n```"),
+        ("```js\nab|\n```\n```\nc\n```", Dir::Right, "```js\nab\n```\n```\n|c\n```"),
+        ("```js\nab\n```\n```\n|c\n```", Dir::Left, "```js\nab|\n```\n```\nc\n```"),
+        ("```\n|\n```\n\nz", Dir::Right, "```\n\n```\n\n|z"),
+        ("```\n|```\nz", Dir::Left, "```\n|```\nz"),
+        ("```\nab\n|cd\n```", Dir::LineEnd, "```\nab\ncd|\n```"),
+        ("```\nab|\ncd\n```", Dir::Down, "```\nab\ncd|\n```"),
+        ("```\nab\ncd|\n```", Dir::Up, "```\nab|\ncd\n```"),
+        ("x\n\n```\n|ab\n```\n\ny", Dir::Up, "x|\n\n```\nab\n```\n\ny"),
+        ("x\n\n```\nab|\n```\n\ny", Dir::Down, "x\n\n```\nab\n```\n\ny|"),
+    ];
+    for (from, dir, to) in cases {
+        assert_eq!(go(from, dir), to, "{from:?} {dir:?}");
+    }
+}
+
+#[test]
+fn a_code_block_is_made_by_a_fence_and_a_space_or_enter_and_the_new_block_leaves_others_alone() {
+    let run = |s: &str| {
+        let (src, at) = caret(s);
+        keys::autoformat(&src, at).map(|c| show(&src, &c))
+    };
+    assert_eq!(run("```js |").as_deref(), Some("```js\n|\n```"));
+    assert_eq!(run("``` |").as_deref(), Some("```\n|\n```"));
+    assert_eq!(run("a\n\n```c# |\n\nb").as_deref(), Some("a\n\n```c#\n|\n```\n\nb"));
+    for none in ["```js x |", "a ```js |", "  ```js |", "``js |", "> ```js |", "- ```js |", "```js| ", "```js | x", "```\n```js |\n```"] {
+        assert_eq!(run(none), None, "{none:?}");
+    }
+    assert_eq!(run_enter("```js|"), "```js\n|\n```");
+    assert_eq!(run_enter("```|"), "```\n|\n```");
+    assert_eq!(run_enter("a\n\n```ts|\n\nb"), "a\n\n```ts\n|\n```\n\nb");
+    assert_eq!(run_enter("``|`js"), "``\n\n|`js");
+    assert_eq!(run_enter("```js x|"), "```js x\n\n|");
+    assert_eq!(run_enter("> ```js|"), "> ```js\n\n|");
+    // Typed key by key above a closed block, the new fence is text until the space or Enter, and then a block of its own.
+    let mut r = Rig::new("\n\n```js\nx\n```", 0);
+    type_keys(&mut r, "```");
+    let l = r.relayout();
+    assert_eq!((l.paras[0].text.as_str(), l.paras[1].role, l.paras[1].text.as_str(), r.ed.head), ("```", Role::Code, "x", 3));
+    type_keys(&mut r, "py ");
+    assert_eq!((r.text().as_str(), r.ed.head), ("```py\n\n```\n\n```js\nx\n```", 6));
+    let l = r.relayout();
+    assert_eq!(l.paras.iter().map(|p| (p.role, p.text.as_str())).collect::<Vec<_>>(), [(Role::Code, ""), (Role::Code, "x")]);
+    r.type_("a");
+    assert_eq!(r.text(), "```py\na\n```\n\n```js\nx\n```");
+    let mut r = Rig::new("a\n\n```ts", 8);
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("a\n\n```ts\n\n```", 9));
+    // The slash menu's code block is a block at once, with the caret in its body.
+    let mut r = Rig::new("a\n\n/code", 9);
+    let (active, items) = r.ed.slash(&r.doc).unwrap();
+    r.ed.pick_slash(&mut r.doc, &active, items.iter().find(|i| i.title == "Code block").unwrap());
+    let l = r.relayout();
+    assert_eq!((r.text().as_str(), r.ed.head), ("a\n\n```\n\n```", 7));
+    assert_eq!((l.paras[1].role, l.paras[1].text.as_str(), l.caret(7, false).unwrap().line), (Role::Code, "", 1));
+}
+
+#[test]
+fn enter_in_a_code_body_keeps_the_indent_and_three_in_a_row_leave_the_block() {
+    assert_eq!(run_enter("```\n  ab|\n```"), "```\n  ab\n  |\n```");
+    assert_eq!(run_enter("```\nab|cd\n```"), "```\nab\n|cd\n```");
+    assert_eq!(run_enter("```\n|```"), "```\n\n|```");
+    let mut r = Rig::new("```\na\n```", 5);
+    r.ed.enter(&mut r.doc, false);
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("```\na\n\n\n```", 7));
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("```\na\n```\n\n", 11), "the blank lines go and the last block gets a paragraph below it");
+    let l = r.relayout();
+    assert_eq!(l.paras.iter().map(|p| (p.role, p.text.as_str())).collect::<Vec<_>>(), [(Role::Code, "a"), (Role::Body, "")]);
+    // A paragraph below takes the caret; anything else gets an empty paragraph first.
+    assert_eq!(run_enter("```\na\n\n|\n```\n\nz"), "```\na\n```\n\n|z");
+    assert_eq!(run_enter("```\na\n\n|\n```\n# h"), "```\na\n```\n\n|\n\n# h");
+    assert_eq!(run_enter("```\na\n\n|\n```\n\n# h"), "```\na\n```\n\n|\n\n# h");
+    assert_eq!(run_enter("```\n\n\n|\n```"), "```\n\n```\n\n|");
+    // Two blank lines are needed, and only at the end of the body.
+    assert_eq!(run_enter("```\na\n|\n```"), "```\na\n\n|\n```");
+    assert_eq!(run_enter("```\na\n\n|\nb\n```"), "```\na\n\n\n|\nb\n```");
+    // Shift+Enter and Cmd/Ctrl+Enter leave at once and drop nothing.
+    assert_eq!(enter_at("```\na|\n\n```\n\nz", true).unwrap(), "```\na\n\n```\n\n|z");
+    let exit = |s: &str| {
+        let (src, at) = caret(s);
+        keys::exit_block(&src, at).map(|c| show(&src, &c))
+    };
+    assert_eq!(exit("```\na|\n```").as_deref(), Some("```\na\n```\n\n|"));
+    assert_eq!(exit("x\n\n```\n|\n```\n\ny\n").as_deref(), Some("x\n\n```\n\n```\n\n|y\n"));
+    assert_eq!(exit("x\n\n```\na|\n```\n\n\n\ny").as_deref(), Some("x\n\n```\na\n```\n\n|\n\ny"));
+    assert_eq!(exit("a|\n"), None);
+}
+
+#[test]
+fn backspace_and_delete_stay_in_a_code_body_and_an_empty_one_goes_away() {
+    use Unit::{Grapheme as G, Line, Word};
+    let cases = [
+        ("x\n\n```\n|\n```\n\ny", true, G, "x\n\n|\n\ny"),
+        ("x\n\n```js\n|\n```", true, Word, "x\n\n|"),
+        ("```\n|\n```\n\ny", true, Line, "|\n\ny"),
+        ("```\n|```", true, G, "|"),
+        ("```\n|\n```", false, G, "```\n|\n```"),
+        ("x\n```\n|ab\n```", true, G, "x\n```\n|ab\n```"),
+        ("x\n```js\n|ab\n```", true, Word, "x\n```js\n|ab\n```"),
+        ("```\n|ab\n```", true, Line, "```\n|ab\n```"),
+        ("```\nab|\n```\nx", false, G, "```\nab|\n```\nx"),
+        ("```\nab|\n```\n\nx", false, Word, "```\nab|\n```\n\nx"),
+        ("```\nab|\n```", false, Line, "```\nab|\n```"),
+        ("```\nab c|\n```", true, Word, "```\nab |\n```"),
+        ("```\na|b\n```", true, G, "```\n|b\n```"),
+        // From outside, the caret goes into the block and no fence is touched.
+        ("```\nx\n```\n|y", true, G, "```\nx|\n```\ny"),
+        ("```\nx\n```\n\n|y", true, G, "```\nx|\n```\n\ny"),
+        ("y|\n```js\nx\n```", false, G, "y\n```js\n|x\n```"),
+        ("y|\n\n```js\nx\n```", false, G, "y\n\n```js\n|x\n```"),
+        ("y|\n\n```js\nx\n```", false, Word, "y\n\n```js\n|x\n```"),
+    ];
+    for (from, back, unit, to) in cases {
+        assert_eq!(del(from, back, unit), to, "{from:?} back={back} {unit:?}");
+    }
+    // A range that covers a whole block, fences and all, is an ordinary range.
+    let mut r = Rig::new("x\n\n```\nab\n```\n\ny", 1);
+    r.ed.select(&mut r.doc, 1, 13);
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("x\n\ny", 1));
+    // Typing into a body that has no line of its own makes one.
+    let mut r = Rig::new("```\n```", 4);
+    r.type_("a");
+    assert_eq!((r.text().as_str(), r.ed.head), ("```\na\n```", 5));
+}
+
+#[test]
+fn tab_indents_the_lines_of_a_code_body_the_selection_touches() {
+    let run = |s: &str, outdent: bool| {
+        let (src, at) = caret(s);
+        tab(&src, at..at, outdent).map(|c| show(&src, &c))
+    };
+    assert_eq!(run("```\na|b\nc\n```", false).as_deref(), Some("```\n  a|b\nc\n```"));
+    assert_eq!(run("```\n|ab\n```", false).as_deref(), Some("```\n  |ab\n```"));
+    assert_eq!(run("```\n   a|b\n```", true).as_deref(), Some("```\n a|b\n```"));
+    assert_eq!(run("```\n a|\n```", true).as_deref(), Some("```\na|\n```"));
+    assert_eq!(run("```\nab|\n```", true), None);
+    assert_eq!(run("a|b", false), None);
+    // The selection follows the text, so one that starts at a line start ends up after the new indent.
+    let src = "```\na\n  b\nc\n```\n\n- d";
+    let sel = |sel: Range<usize>, outdent: bool| tab(src, sel, outdent).map(|c| show(src, &c));
+    assert_eq!(sel(4..8, false).as_deref(), Some("```\n  [a\n    ]b\nc\n```\n\n- d"));
+    assert_eq!(sel(4..8, true).as_deref(), Some("```\n[a\n]b\nc\n```\n\n- d"));
+    // A line the selection only reaches the start of is not touched, and nothing outside the body is.
+    assert_eq!(sel(4..10, false).as_deref(), Some("```\n  [a\n    b\n]c\n```\n\n- d"));
+    assert_eq!(sel(6..src.len(), false).as_deref(), Some("```\na\n  [  b\n  c\n```\n\n- d]"));
+}
+
+#[test]
+fn select_all_in_a_code_body_selects_the_body_and_paste_there_is_raw() {
+    let mut r = Rig::new("x\n\n```\nab\ncd\n```\n\ny", 9);
+    r.ed.select_all(&mut r.doc);
+    assert_eq!(r.ed.sel(), 7..12);
+    r.ed.select(&mut r.doc, 0, 0);
+    r.ed.select_all(&mut r.doc);
+    assert_eq!(r.ed.sel(), 0..r.text().len());
+    let mut r = Rig::new("x\n\n```\nab\n```", 9);
+    r.ed.select(&mut r.doc, 7, 9);
+    let table = "| a | b |\n|---|---|\n| 1 | 2 |\n";
+    r.ed.paste(&mut r.doc, table);
+    assert_eq!(r.text(), format!("x\n\n```\n{table}\n```"), "no table embed in a code body");
+    let mut p = Rig::new("x", 1);
+    p.ed.paste(&mut p.doc, table);
+    assert!(p.text().contains('\u{1}'), "a table is made of it elsewhere");
+    let mut b = Rig::new("```\n```", 4);
+    b.ed.paste(&mut b.doc, "ab");
+    assert_eq!((b.text().as_str(), b.ed.head), ("```\nab\n```", 6));
 }
 
 #[test]
@@ -510,9 +694,7 @@ fn a_hidden_prefix_is_part_of_the_block_boundary_for_arrows_and_words() {
         ("1. |a", Dir::WordLeft, "1. |a"),
         ("x\n\n1. |a", Dir::WordLeft, "x|\n\n1. a"),
         ("a|\n1. b", Dir::WordRight, "a\n1. |b"),
-        ("```\n- a|\n```", Dir::Right, "```\n- a\n|```"),
         ("```\n- |a\n```", Dir::Left, "```\n-| a\n```"),
-        ("```\nc\n```|\n- b", Dir::Right, "```\nc\n```\n- |b"),
         ("$$\nx|\n$$\n\n# h", Dir::Right, "$$\nx\n|$$\n\n# h"),
     ];
     for (from, dir, to) in cases {
@@ -584,18 +766,19 @@ fn a_collapsed_caret_never_rests_in_a_hidden_prefix_but_ranges_keep_their_ends()
 }
 
 #[test]
-fn no_key_leaves_a_collapsed_caret_inside_a_hidden_prefix() {
-    let src = "# Head\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> body\n> \n\n```\n- x\n# y\n```\n$$\n- z\n$$\n\ntail\n";
+fn no_key_leaves_a_collapsed_caret_inside_a_hidden_prefix_or_fence() {
+    let src = "# Head\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> body\n> \n\n```js\n- x\n# y\n```\n```\n```\n\n```\n\n```\n$$\n- z\n$$\n\ntail\n\n```\nlast\n```";
     let rests = |r: &Rig| {
-        let t = r.text();
-        let row = syntax::row_at(&t, r.ed.head);
-        r.ed.head >= row.at.start + row.pre.len
+        let rows = syntax::scan(&r.text(), Some(r.ed.head));
+        let row = &rows[syntax::row_of(&rows, r.ed.head)];
+        r.ed.head >= row.content() && (!row.hidden() || syntax::code_at(&rows, r.ed.head).is_some())
     };
     let offsets: Vec<_> = (0..=src.len()).filter(|o| src.is_char_boundary(*o)).collect();
-    let mut hidden = 0;
-    let mut r = Rig::new(src, 0);
+    let (mut hidden, mut fences) = (0, 0);
+    let (plain, mut r) = (syntax::scan(src, None), Rig::new(src, 0));
     for &o in &offsets {
-        hidden += usize::from(syntax::row_at(src, o).pre.len > 0);
+        let row = &plain[syntax::row_of(&plain, o)];
+        (hidden, fences) = (hidden + usize::from(row.pre.len > 0), fences + usize::from(row.hidden()));
         for dir in [Dir::Left, Dir::Right, Dir::WordLeft, Dir::WordRight, Dir::Up, Dir::Down, Dir::PageUp, Dir::PageDown, Dir::LineStart, Dir::LineEnd, Dir::DocStart, Dir::DocEnd] {
             r.ed.select(&mut r.doc, o, o);
             r.relayout();
@@ -611,9 +794,8 @@ fn no_key_leaves_a_collapsed_caret_inside_a_hidden_prefix() {
             assert!(rests(&d), "delete back={back} {unit:?} at {o}");
         }
     }
-    assert!(hidden > 20, "the document has prefixes to test");
+    assert!(hidden > 20 && fences > 20, "the document has prefixes and fences to test");
 }
-
 
 #[test]
 fn toggling_marks_wraps_unwraps_and_keeps_bold_and_italic_apart() {

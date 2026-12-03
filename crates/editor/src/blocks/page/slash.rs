@@ -79,7 +79,7 @@ pub fn find(src: &str, caret: usize) -> Option<Active> {
     let query = &before[slash + 1..];
     let at = row.at.start + slash;
     let ok = slash == 0 || before[..slash].ends_with(char::is_whitespace);
-    if !ok || query.contains(char::is_whitespace) || row.fenced {
+    if !ok || query.contains(char::is_whitespace) || row.fenced() {
         return None;
     }
     let block = row.content() == at;

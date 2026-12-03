@@ -1,11 +1,11 @@
 use std::ops::Range;
 
 use myelin_core::table::EMBED;
-use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
 
 use super::{
     highlight::{COMMENT, highlight},
-    syntax::{Kind, Row, is_rule, prefix, quote_run, scan},
+    syntax::{Fence, Kind, Row, fence_open, is_rule, lang, prefix, quote_run, scan},
 };
 use crate::blocks::latex::formula;
 
@@ -70,8 +70,10 @@ pub struct Para {
     /// Horizontal offset of the text from the content edge; list markers hang in it.
     pub indent: f32,
     pub quote: u8,
-    /// Source bytes of the first line's block prefix, which is never shown: rendered offset 0 is `src.start + lead`. Zero when pulldown parsed the block.
+    /// Source bytes of the first line's block prefix (or of a code block's opening fence), which is never shown: rendered offset 0 is `src.start + lead`. Zero when pulldown parsed the block.
     pub lead: usize,
+    /// Source bytes of a code block's closing fence, likewise hidden: the text ends at `src.end - trail`.
+    pub trail: usize,
     pub size: f32,
     pub line_h: f32,
     pub top: f32,
@@ -100,7 +102,7 @@ impl Para {
             Role::Widget => (BODY, LINE, 0.0, PARA_GAP),
             Role::Table(_) => (BODY, LINE, TABLE_GAP, TABLE_GAP),
         };
-        Self { role, text: String::new(), runs: Vec::new(), marker: None, indent: 0.0, quote: 0, lead: 0, size, line_h, top, bottom, src: src..src, widget: None, objects: Vec::new(), callout: None, lang: None, map: Vec::new() }
+        Self { role, text: String::new(), runs: Vec::new(), marker: None, indent: 0.0, quote: 0, lead: 0, trail: 0, size, line_h, top, bottom, src: src..src, widget: None, objects: Vec::new(), callout: None, lang: None, map: Vec::new() }
     }
 
     pub fn blank(at: usize) -> Self {
@@ -126,7 +128,7 @@ impl Para {
         }
         (p.widget, p.lang) = (None, None);
         p.objects.clear();
-        let marker = Style { mono: self.role == Role::Code, dim: true, ..Style::default() };
+        let marker = Style { dim: true, ..Style::default() };
         let mut pieces: Vec<(usize, usize, Style)> = Vec::new();
         let (mut run, mut run_from) = (0, 0);
         for (i, &(r, s)) in self.map.iter().enumerate() {
@@ -213,7 +215,7 @@ impl Para {
             return self.src.start + self.lead;
         }
         if rendered >= self.text.len() {
-            return self.src.end;
+            return self.src.end - self.trail;
         }
         let i = self.map.partition_point(|(r, _)| *r <= rendered);
         self.map.get(i.wrapping_sub(1)).map_or(self.src.start, |(r, s)| (s + rendered - r).min(self.src.end))
@@ -292,25 +294,6 @@ fn push_run(runs: &mut Vec<(usize, Style)>, n: usize, st: Style) {
     }
 }
 
-fn finish_code(p: &mut Para) {
-    if p.text.ends_with('\n') {
-        p.text.pop();
-    }
-    if p.lang.as_deref() == Some("mermaid") {
-        let body = Para::new(Role::Widget, p.src.start);
-        (p.role, p.size, p.line_h, p.top, p.bottom) = (body.role, body.size, body.line_h, body.top, body.bottom);
-        p.widget = Some(Widget::Mermaid(std::mem::take(&mut p.text)));
-        p.runs.clear();
-        p.map.clear();
-        return;
-    }
-    p.indent += CODE_PAD;
-    p.runs.clear();
-    for &(n, tint) in highlight(p.lang.as_deref().unwrap_or(""), &p.text).iter() {
-        push_run(&mut p.runs, n, Style { mono: true, tint, italic: tint == COMMENT, ..Style::default() });
-    }
-}
-
 impl Parse {
     fn begin(&mut self, role: Role, src: usize) {
         self.flush(None);
@@ -320,11 +303,8 @@ impl Parse {
 
     fn flush(&mut self, end: Option<usize>) {
         let Some(mut p) = self.cur.take() else { return };
-        if p.role == Role::Code {
-            finish_code(&mut p);
-        }
         p.src.end = end.unwrap_or(self.last_end).max(p.src.start);
-        if !p.text.is_empty() || p.role == Role::Code || p.widget.is_some() {
+        if !p.text.is_empty() || p.widget.is_some() {
             self.out.push(p);
         }
     }
@@ -347,7 +327,7 @@ impl Parse {
         let style = Style {
             bold: self.bold > 0 || matches!(p.role, Role::Heading(_)),
             italic: self.italic > 0,
-            mono: mono || p.role == Role::Code,
+            mono,
             strike: self.strike > 0,
             link: self.link > 0,
             underline: self.underline > 0,
@@ -403,12 +383,12 @@ pub fn line_start(src: &str, at: usize) -> usize {
 
 /// Like `parse`, but paragraphs touching the selection show their syntax, and a caret between paragraphs gets a blank one to sit on.
 pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
-    let mut paras = parse(src);
+    let mut paras = parse_with(src, Some(head));
     let (lo, hi) = (anchor.min(head), anchor.max(head));
     let mut at_head = false;
     for p in &mut paras {
         if line_start(src, p.src.start) <= hi && lo <= p.src.end {
-            if !matches!(p.role, Role::Table(_)) {
+            if !matches!(p.role, Role::Table(_) | Role::Code) {
                 *p = p.reveal(src);
             }
             at_head |= p.src.start <= head && head <= p.src.end;
@@ -423,7 +403,11 @@ pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
 
 /// Table embeds split the source; each becomes a `Role::Table` para and the text around it is parsed on its own.
 pub fn parse(src: &str) -> Vec<Para> {
-    let mut out = parse_blocks(src);
+    parse_with(src, None)
+}
+
+fn parse_with(src: &str, hold: Option<usize>) -> Vec<Para> {
+    let mut out = parse_blocks(src, hold);
     add_empties(src, &mut out);
     out
 }
@@ -457,18 +441,33 @@ fn add_empties(src: &str, paras: &mut Vec<Para>) {
     *paras = out;
 }
 
-fn parse_blocks(src: &str) -> Vec<Para> {
-    let rows = scan(src);
+fn parse_blocks(src: &str, hold: Option<usize>) -> Vec<Para> {
+    let rows = scan(src, hold);
     let (mut out, mut tables, mut from, mut i) = (Vec::new(), 0, 0, 0);
     while i < rows.len() {
-        let kind = rows[i].pre.kind;
-        if kind == Kind::Plain {
+        let r = &rows[i];
+        // A fence line that opens no block (never closed, or under the caret) is text that pulldown must not take for a fence.
+        let loose = r.fence == Fence::None && fence_open(&src[r.at.clone()]).is_some();
+        if r.pre.kind == Kind::Plain && !loose && !r.fence.opens() {
             i += 1;
             continue;
         }
-        chunk(src, from..rows[i].at.start, &mut tables, &mut out);
-        let n = if kind == Kind::Quote { quote_run(&rows, i).len() } else { 1 };
-        out.push(block(src, &rows[i..i + n]));
+        chunk(src, from..r.at.start, &mut tables, &mut out);
+        let n = match r.pre.kind {
+            _ if r.fence.opens() => rows[i..].iter().position(|r| r.fence.closes()).map_or(1, |k| k + 1),
+            Kind::Quote => quote_run(&rows, i).len(),
+            _ => 1,
+        };
+        out.push(if r.fence.opens() {
+            code(src, &rows[i..i + n])
+        } else if loose {
+            let mut p = literal(&src[r.at.clone()], false);
+            shift(&mut p, r.at.start);
+            p.src = r.at.clone();
+            p
+        } else {
+            block(src, &rows[i..i + n])
+        });
         i += n;
         from = rows.get(i).map_or(src.len(), |r| r.at.start);
     }
@@ -506,6 +505,14 @@ fn chunk(src: &str, range: Range<usize>, tables: &mut usize, out: &mut Vec<Para>
     text(out, at, range.end);
 }
 
+fn literal(content: &str, bold: bool) -> Para {
+    let mut p = Para::new(Role::Body, 0);
+    p.text = content.to_owned();
+    p.runs = vec![(content.len(), Style { bold, ..Style::default() })];
+    p.map = vec![(0, 0)];
+    p
+}
+
 /// A line's content as a single plain paragraph; anything else (block syntax, a widget, nothing) is shown as typed.
 fn part(content: &str, bold: bool) -> Para {
     if prefix(content).kind == Kind::Plain && !is_rule(content) {
@@ -514,10 +521,38 @@ fn part(content: &str, bold: bool) -> Para {
             return ps.swap_remove(0);
         }
     }
-    let mut p = Para::new(Role::Body, 0);
-    p.text = content.to_owned();
-    p.runs = vec![(content.len(), Style { bold, ..Style::default() })];
-    p.map = vec![(0, 0)];
+    literal(content, bold)
+}
+
+/// A closed fenced block: code, whose fences stay hidden, or a mermaid widget.
+fn code(src: &str, rows: &[Row]) -> Para {
+    let (open, close) = (&rows[0], &rows[rows.len() - 1]);
+    let body = &rows[1..rows.len() - 1];
+    let lang = lang(&src[open.at.clone()]);
+    let mut p = Para::new(Role::Code, open.at.start);
+    p.src = open.at.start..close.at.end;
+    p.lang = (!lang.is_empty()).then(|| lang.to_owned());
+    for (k, r) in body.iter().enumerate() {
+        if k > 0 {
+            p.text.push('\n');
+        }
+        p.map.push((p.text.len(), r.at.start));
+        p.text.push_str(&src[r.at.clone()]);
+    }
+    if lang == "mermaid" {
+        let w = Para::new(Role::Widget, p.src.start);
+        (p.role, p.size, p.line_h, p.top, p.bottom) = (w.role, w.size, w.line_h, w.top, w.bottom);
+        p.widget = Some(Widget::Mermaid(std::mem::take(&mut p.text)));
+        p.map.clear();
+        return p;
+    }
+    // An empty body with no line of its own sits at the closing fence.
+    let start = body.first().map_or(close.at.start, |r| r.at.start);
+    let end = body.last().map_or(start, |r| r.at.end);
+    (p.lead, p.trail, p.indent) = (start - p.src.start, p.src.end - end, CODE_PAD);
+    for &(n, tint) in highlight(lang, &p.text).iter() {
+        push_run(&mut p.runs, n, Style { mono: true, tint, italic: tint == COMMENT, ..Style::default() });
+    }
     p
 }
 
@@ -577,12 +612,8 @@ fn parse_text(src: &str, bold: u32) -> Vec<Para> {
         match ev {
             Event::Start(tag) => match tag {
                 Tag::Paragraph => s.begin(Role::Body, r.start),
-                Tag::CodeBlock(kind) => {
-                    s.begin(Role::Code, r.start);
-                    if let (CodeBlockKind::Fenced(info), Some(p)) = (&kind, s.cur.as_mut()) {
-                        p.lang = info.split_whitespace().next().map(str::to_owned);
-                    }
-                }
+                // Only an indented block is left, which TS treats as text.
+                Tag::CodeBlock(_) => s.begin(Role::Body, r.start),
                 // Block syntax the scanner leaves here (`-\t`, setext) only breaks paragraphs.
                 Tag::Heading { .. } | Tag::List(_) | Tag::Item | Tag::BlockQuote(_) => s.flush(None),
                 Tag::Image { dest_url, title, .. } => {
@@ -604,7 +635,17 @@ fn parse_text(src: &str, bold: u32) -> Vec<Para> {
                 _ => {}
             },
             Event::End(tag) => match tag {
-                TagEnd::Paragraph | TagEnd::CodeBlock | TagEnd::TableHead | TagEnd::TableRow => s.flush(Some(r.end)),
+                TagEnd::CodeBlock => {
+                    if let Some(p) = s.cur.as_mut().filter(|p| p.text.ends_with('\n')) {
+                        p.text.pop();
+                        if let Some(last) = p.runs.last_mut() {
+                            last.0 -= 1;
+                        }
+                        p.runs.retain(|r| r.0 > 0);
+                    }
+                    s.flush(Some(r.end));
+                }
+                TagEnd::Paragraph | TagEnd::TableHead | TagEnd::TableRow => s.flush(Some(r.end)),
                 TagEnd::Heading(_) | TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_) => s.flush(None),
                 TagEnd::Image => {
                     if !std::mem::take(&mut s.fig) {

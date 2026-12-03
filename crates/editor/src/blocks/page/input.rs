@@ -152,7 +152,7 @@ impl PageEdit {
     /// Anchors the selection to the text, after settling a collapsed caret out of a block's hidden prefix; every way of setting the selection ends here.
     fn reanchor(&mut self, doc: &Document) {
         if self.anchor == self.head {
-            let at = keys::settle(self.text(doc), self.head, true);
+            let at = keys::settle(self.text(doc), Some(self.head), self.head, true);
             (self.anchor, self.head) = (at, at);
         }
         self.anchors = doc.page_anchor(self.id, self.anchor, true).zip(doc.page_anchor(self.id, self.head, true));
@@ -233,12 +233,18 @@ impl PageEdit {
         }
         let typed = range.is_none() && self.marked.is_none() && self.sel().is_empty() && with == " ";
         let r = range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.sel()));
-        let at = r.start + with.len();
-        self.apply(doc, Change::replace(r, with, (at, at)), true);
+        self.insert_text(doc, r, with, true);
         // The conversion joins the typed space's undo step, so undo never leaves a half-converted line.
         if typed && let Some(c) = keys::autoformat(self.text(doc), self.head) {
             self.apply(doc, c, true);
         }
+    }
+
+    /// Replaces `r` with `with` and puts the caret after it; a code block with no line for its body gets one first.
+    fn insert_text(&mut self, doc: &mut Document, r: Range<usize>, with: &str, group: bool) {
+        let at = r.start + with.len();
+        let text = if keys::bare_body(self.text(doc), r.start) { format!("{with}\n") } else { with.to_owned() };
+        self.apply(doc, Change::replace(r, text, (at, at)), group);
     }
 
     /// IME composition: `with` replaces `range` and stays marked; `sel` is relative to it.
@@ -316,7 +322,10 @@ impl PageEdit {
                 }
             }
         };
-        let settled = keys::settle(&t, head, collapse || head > self.head);
+        // The target is settled in the page the caret sees, then again in the one it will see from there.
+        let forward = collapse || head > self.head;
+        let settled = keys::settle(&t, Some(self.head), head, forward);
+        let settled = keys::settle(&t, Some(settled), settled, forward);
         end &= settled == head;
         let head = settled;
         if !extend && !vertical && head != self.head && self.land(doc, head, head > self.head) {
@@ -325,10 +334,12 @@ impl PageEdit {
         self.set(doc, if extend { self.anchor } else { head }, head, vertical, end);
     }
 
+    /// The whole page, or the body of the code block the caret is in.
     pub fn select_all(&mut self, doc: &mut Document) {
         self.cell = None;
-        let n = self.text(doc).len();
-        self.select(doc, 0, n);
+        let t = self.text(doc);
+        let r = keys::code_body(t, self.head).unwrap_or(0..t.len());
+        self.select(doc, r.start, r.end);
     }
 
     /// Removes the selection, or the unit before or after the caret.
@@ -337,33 +348,37 @@ impl PageEdit {
             return self.cell_delete(doc, back, unit);
         }
         let t = self.text(doc).to_owned();
-        let sel = self.sel();
-        if sel.is_empty()
-            && back
-            && unit == Unit::Grapheme
-            && let Some(c) = keys::backspace(&t, sel.start)
-        {
+        let (sel, h) = (self.sel(), self.head);
+        if sel.is_empty() && back && let Some(c) = keys::empty_code_block(&t, h) {
             return self.apply(doc, c, false);
         }
-        let h = self.head;
-        if sel.is_empty() && unit == Unit::Grapheme
-            && let Some((to, false)) = keys::para_gap(&t, h, back)
-        {
+        if sel.is_empty() && back && unit == Unit::Grapheme && let Some(c) = keys::backspace(&t, h) {
+            return self.apply(doc, c, false);
+        }
+        // Past a block boundary the caret lands where the arrows would.
+        let settle = |at: usize| keys::settle(&t, Some(h), at, !back);
+        if sel.is_empty() && unit == Unit::Grapheme && let Some((to, false)) = keys::para_gap(&t, h, back) {
+            let to = settle(to);
             return self.select(doc, to, to);
         }
         let r = if !sel.is_empty() {
             sel
         } else {
-            // A delete across a block boundary takes the hidden prefix of the block it pulls in.
-            let settle = |at: usize, forward: bool| keys::settle(&t, at, forward);
-            match (back, unit) {
-                (true, Unit::Grapheme) => settle(keys::prev_grapheme(&t, h), false)..h,
-                (false, Unit::Grapheme) => h..settle(keys::next_grapheme(&t, h), true),
-                (true, Unit::Word) => settle(keys::prev_word(&t, h), false)..h,
-                (false, Unit::Word) => h..settle(keys::next_word(&t, h), true),
-                (true, Unit::Line) => row_at(&t, h).content().min(h)..h,
-                (false, Unit::Line) => h..row_at(&t, h).at.end,
+            let raw = match (back, unit) {
+                (true, Unit::Grapheme) => keys::prev_grapheme(&t, h),
+                (false, Unit::Grapheme) => keys::next_grapheme(&t, h),
+                (true, Unit::Word) => keys::prev_word(&t, h),
+                (false, Unit::Word) => keys::next_word(&t, h),
+                (true, Unit::Line) => row_at(&t, h).content().min(h),
+                (false, Unit::Line) => row_at(&t, h).at.end,
+            };
+            // A delete across a block boundary takes the hidden prefix of the block it pulls in; it never takes a code block's fence, and stays in a code body.
+            let (to, body) = (settle(raw), keys::code_body(&t, h));
+            if body.is_none() && keys::on_fence(&t, h, raw) {
+                return self.select(doc, to, to);
             }
+            let r = if back { to..h } else { h..to };
+            body.map_or(r.clone(), |b| r.start.max(b.start)..r.end.min(b.end))
         };
         if !r.is_empty() {
             let at = r.start;
@@ -379,6 +394,15 @@ impl PageEdit {
             return;
         }
         if let Some(c) = keys::enter(self.text(doc), self.sel(), soft) {
+            self.apply(doc, c, false);
+        }
+    }
+
+    /// Leaves the code block the caret is in for the paragraph below it.
+    pub fn exit_block(&mut self, doc: &mut Document) {
+        if self.cell.is_none()
+            && let Some(c) = keys::exit_block(self.text(doc), self.head)
+        {
             self.apply(doc, c, false);
         }
     }
@@ -433,6 +457,10 @@ impl PageEdit {
             return doc.page_undo_boundary(self.id);
         }
         let r = self.sel();
+        // Text pasted into a code body is just text.
+        if keys::code_body(self.text(doc), r.start).is_some() {
+            return self.insert_text(doc, r, s, false);
+        }
         doc.page_undo_boundary(self.id);
         let Some(n) = doc.paste_page_markdown(self.id, r.clone(), s) else { return };
         doc.page_undo_boundary(self.id);
