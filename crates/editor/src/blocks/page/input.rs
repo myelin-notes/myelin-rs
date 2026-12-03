@@ -231,9 +231,14 @@ impl PageEdit {
             let r = range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.cell_sel()));
             return self.cell_replace(doc, r, with, true);
         }
+        let typed = range.is_none() && self.marked.is_none() && self.sel().is_empty() && with == " ";
         let r = range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.sel()));
         let at = r.start + with.len();
         self.apply(doc, Change::replace(r, with, (at, at)), true);
+        // The conversion joins the typed space's undo step, so undo never leaves a half-converted line.
+        if typed && let Some(c) = keys::autoformat(self.text(doc), self.head) {
+            self.apply(doc, c, true);
+        }
     }
 
     /// IME composition: `with` replaces `range` and stays marked; `sel` is relative to it.
@@ -373,8 +378,9 @@ impl PageEdit {
             }
             return;
         }
-        let c = keys::enter(self.text(doc), self.sel(), soft);
-        self.apply(doc, c, false);
+        if let Some(c) = keys::enter(self.text(doc), self.sel(), soft) {
+            self.apply(doc, c, false);
+        }
     }
 
     pub fn tab(&mut self, doc: &mut Document, outdent: bool) {

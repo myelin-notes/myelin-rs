@@ -4,7 +4,7 @@ use editor::blocks::page::{
     input::{Dir, PageEdit, Unit, block_at},
     keys::{self, Change, Mark, enter, heading, link, tab, toggle},
     layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
-    markdown::{Role, Style, parse_live},
+    markdown::{Role, Style, parse, parse_live},
     slash,
     syntax::{self, Kind, prefix},
 };
@@ -39,30 +39,134 @@ fn caret(s: &str) -> (String, usize) {
     (s.replacen('|', "", 1), i)
 }
 
-fn run_enter(s: &str) -> String {
+fn enter_at(s: &str, soft: bool) -> Option<String> {
     let (src, at) = caret(s);
-    show(&src, &enter(&src, at..at, false))
+    enter(&src, at..at, soft).map(|c| show(&src, &c))
+}
+
+fn run_enter(s: &str) -> String {
+    enter_at(s, false).unwrap()
 }
 
 #[test]
-fn enter_continues_lists_quotes_and_leaves_on_an_empty_item() {
-    assert_eq!(run_enter("- a|"), "- a\n- |");
-    assert_eq!(run_enter("  * a|"), "  * a\n  * |");
-    assert_eq!(run_enter("9. a|"), "9. a\n10. |");
-    assert_eq!(run_enter("- [x] done|"), "- [x] done\n- [ ] |");
-    assert_eq!(run_enter("- a|b"), "- a\n- |b");
-    assert_eq!(run_enter("> a|"), "> a\n>\n> |");
-    // A quote holds one line of text: what follows its bar is content, not a list.
-    assert_eq!(run_enter("> - a|"), "> - a\n>\n> |");
-    assert_eq!(run_enter("x\n- |"), "x\n\n|");
-    assert_eq!(run_enter("- a\n\n- |"), "- a\n\n|");
-    assert_eq!(run_enter("> |"), "|");
-    assert_eq!(run_enter("plain|"), "plain\n\n|");
-    assert_eq!(run_enter("# Head|"), "# Head\n\n|");
-    assert_eq!(run_enter("|- a"), "\n\n|- a");
-    assert_eq!(run_enter("```\n  code|\n```"), "```\n  code\n  |\n```");
-    assert_eq!(run_enter("$$\nx|\n$$"), "$$\nx\n|\n$$");
-    assert_eq!(run_enter("```\n- a|\n```"), "```\n- a\n|\n```");
+fn enter_splits_paragraphs_and_continues_or_leaves_lists() {
+    let cases = [
+        ("a|", "a\n\n|"),
+        ("a|b", "a\n\n|b"),
+        ("- a|", "- a\n- |"),
+        ("- a|b", "- a\n- |b"),
+        ("  * a|", "  * a\n  * |"),
+        ("  - a|", "  - a\n  - |"),
+        ("9. a|", "9. a\n10. |"),
+        ("- [x] done|", "- [x] done\n- [ ] |"),
+        ("- [ ] a|b", "- [ ] a\n- [ ] |b"),
+        // At the start of a non-empty item an empty one goes above it and the caret stays with the text.
+        ("- |a", "- \n- |a"),
+        ("3. |a", "3. \n4. |a"),
+        ("- [x] |a", "- [x] \n- [ ] |a"),
+        // An empty item becomes an empty paragraph, indent and all.
+        ("- |", "|"),
+        ("x\n- |", "x\n\n|"),
+        ("- a\n\n- |", "- a\n\n|"),
+        ("x\n  1. |", "x\n\n|"),
+        ("- [ ] |", "|"),
+    ];
+    for (from, to) in cases {
+        assert_eq!(run_enter(from), to, "{from:?}");
+    }
+}
+
+#[test]
+fn enter_splits_a_heading_or_plain_quote_like_a_text_block() {
+    let cases = [
+        // End: a paragraph follows. Middle: the type stays. Start: an empty paragraph goes above.
+        ("# Title|", "# Title\n\n|"),
+        ("# Ti|tle", "# Ti\n\n# |tle"),
+        ("## Ti|tle", "## Ti\n\n## |tle"),
+        ("# |Title", "\n\n# |Title"),
+        ("a\n\n# |Title", "a\n\n\n\n# |Title"),
+        ("- x\n# |Title", "- x\n\n\n\n# |Title"),
+        ("# |", "# \n\n|"),
+        ("> a|", "> a\n\n|"),
+        ("> a|b", "> a\n\n> |b"),
+        ("> |a", "\n\n> |a"),
+        ("x\n\n> |a", "x\n\n\n\n> |a"),
+        ("> |", "> \n\n|"),
+        ("> - a|", "> - a\n\n|"),
+        // A quote of several lines is one text block.
+        ("> a\n> b|", "> a\n> b\n\n|"),
+        ("> a|\n> b", "> a\n\n> |b"),
+        ("> a\n> |b", "> a\n> \n\n> |b"),
+        ("> |a\n> b", "\n\n> |a\n> b"),
+    ];
+    for (from, to) in cases {
+        assert_eq!(run_enter(from), to, "{from:?}");
+    }
+}
+
+#[test]
+fn enter_in_a_callout_adds_a_line_and_a_blank_last_line_leaves() {
+    let cases = [
+        ("> [!info] Info|", "> [!info] Info\n> |"),
+        ("> [!info] Ti|tle", "> [!info] Ti\n> |tle"),
+        ("> |[!info] Ti", "> [!info]\n> | Ti"),
+        ("> [!in|fo] Ti", "> [!info]\n> | Ti"),
+        ("> [!info]|", "> [!info]\n> |"),
+        (">[!info] A|", ">[!info] A\n>|"),
+        ("> [!info] A|\n> B", "> [!info] A\n> |\n> B"),
+        ("> [!info] A\n> B|", "> [!info] A\n> B\n> |"),
+        ("> [!info] A\n> |\n> B", "> [!info] A\n> \n> |\n> B"),
+        ("> [!info] Info\n> Body\n> |", "> [!info] Info\n> Body\n\n|"),
+        ("> [!info]\n> |", "> [!info]\n\n|"),
+        ("x\n\n> [!info] A\n>  |", "x\n\n> [!info] A\n\n|"),
+    ];
+    for (from, to) in cases {
+        assert_eq!(run_enter(from), to, "{from:?}");
+    }
+    // Shift+Enter is the same in a callout, nothing in other blocks that cannot hold a hard break, a backslash break in a paragraph.
+    assert_eq!(enter_at("> [!info] A|", true).unwrap(), "> [!info] A\n> |");
+    for flat in ["# T|", "- a|", "1. a|", "- [ ] a|", "> a|"] {
+        assert_eq!(enter_at(flat, true), None, "{flat:?}");
+    }
+    assert_eq!(enter_at("a|b", true).unwrap(), "a\\\n|b");
+    assert_eq!(enter_at("```\nx|\n```", true).unwrap(), "```\nx\n|\n```");
+}
+
+#[test]
+fn enter_over_a_selection_deletes_it_first_then_splits_where_it_was() {
+    let sel = |s: &str| {
+        let (a, b) = (s.find('{').unwrap(), s.find('}').unwrap() - 1);
+        let src = s.replace(['{', '}'], "");
+        enter(&src, a..b, false).map(|c| show(&src, &c))
+    };
+    let cases = [
+        ("a{bc}d", "a\n\n|d"),
+        ("- a{b}c", "- a\n- |c"),
+        ("- {ab}", "|"),
+        ("# Ti{tle}", "# Ti\n\n|"),
+        ("# {Ti}tle", "\n\n# |tle"),
+        ("x{y\n- z}w", "x\n\n|w"),
+        ("> [!info] A{b\n> c}d", "> [!info] A\n> |d"),
+        ("{a\n\n}# t", "\n\n# |t"),
+    ];
+    for (from, to) in cases {
+        assert_eq!(sel(from).unwrap(), to, "{from:?}");
+    }
+    assert_eq!(sel("# {T}"), Some("# \n\n|".into()));
+}
+
+#[test]
+fn an_empty_paragraph_above_a_block_is_one_the_parser_keeps() {
+    for (src, at) in [("# Title", 2), ("a\n\n# Title", 5), ("- x\n## Title", 7), ("> quote", 2), ("a\n\n> quote", 5), ("- x\n> quote", 4)] {
+        let c = enter(src, at..at, false).unwrap();
+        let after = apply(src, &c);
+        let (before, now) = (parse(src), parse(&after));
+        assert_eq!(now.len(), before.len() + 1, "{after:?}");
+        let (above, block) = (&now[now.len() - 2], &now[now.len() - 1]);
+        assert_eq!((above.role, above.text.as_str()), (Role::Body, ""), "{after:?}");
+        assert_eq!((block.role, block.quote), (before[before.len() - 1].role, before[before.len() - 1].quote));
+        assert!(block.src.start <= c.sel.0 && c.sel.0 <= block.src.end, "the caret stays in the block");
+    }
 }
 
 fn run_tab(s: &str, outdent: bool) -> Option<String> {
@@ -75,15 +179,42 @@ fn tab_indents_and_outdents_list_items_only() {
     assert_eq!(run_tab("- a|", false).unwrap(), "  - a|");
     assert_eq!(run_tab("> 1. a|", false), None);
     assert_eq!(run_tab("    - a|", true).unwrap(), "  - a|");
-    assert_eq!(run_tab(" - a|", true).unwrap(), "- a|");
     assert_eq!(run_tab("- a|", true), None);
     assert_eq!(run_tab("plain|", false), None);
+    assert_eq!(run_tab("# T|", false), None);
     assert_eq!(run_tab("```\n- a|\n```", false).unwrap(), "```\n- a  |\n```");
     let src = "- a\n- b\n- c";
     let c = tab(src, 2..6, false).unwrap();
     assert_eq!(apply(src, &c), "  - a\n  - b\n- c");
-    let max = "        - a";
-    assert_eq!(tab(max, 9..9, false), None);
+}
+
+#[test]
+fn tab_nests_an_item_whatever_its_place_up_to_four_levels_and_the_caret_stays_in_the_text() {
+    // The first item indents too, whatever the caret position, whatever the list kind.
+    for (from, to) in [("- |a", "  - |a"), ("- a|b", "  - a|b"), ("1. ab|", "  1. ab|"), ("- [x] |a", "  - [x] |a"), ("x\n- a|", "x\n  - a|"), ("  - a|", "    - a|"), ("* a|", "  * a|")] {
+        assert_eq!(run_tab(from, false).unwrap(), to, "{from:?}");
+    }
+    let mut src = "- a|".to_owned();
+    let mut levels = Vec::new();
+    for _ in 0..6 {
+        let (text, at) = caret(&src);
+        let next = tab(&text, at..at, false).map(|c| show(&text, &c));
+        levels.push(next.as_ref().map(|n| n.find('-').unwrap() / 2));
+        src = next.unwrap_or(src);
+    }
+    // The fifth Tab does nothing: the item stays at level 4.
+    assert_eq!(levels, [Some(1), Some(2), Some(3), Some(4), None, None]);
+    assert_eq!(src, "        - a|");
+    // Shift-Tab walks back down to level 0 and stops.
+    let mut down = 0;
+    while let Some(next) = run_tab(&src, true) {
+        src = next;
+        down += 1;
+    }
+    assert_eq!((down, src.as_str()), (4, "- a|"));
+    // A single space is still level 0; there is nothing to outdent.
+    assert_eq!(run_tab(" - a|", true), None);
+    assert_eq!(run_tab("   - a|", true).unwrap(), " - a|");
 }
 
 #[test]
@@ -132,22 +263,212 @@ fn a_prefix_is_one_flat_block_syntax_whatever_follows_it() {
     assert_eq!(prefix("- [ ]x").kind, Kind::Bullet);
 }
 
-#[test]
-fn typing_a_block_prefix_leaves_an_empty_block_with_the_caret_in_it() {
-    for typed in ["# ", "> ", "- ", "1. ", "- [ ] ", "> [!note] "] {
-        let mut r = Rig::new("", 0);
-        r.type_(typed);
-        let l = r.relayout();
-        assert_eq!((l.paras.len(), l.lines.len()), (1, 1), "{typed:?}");
-        let c = l.caret(r.ed.head, false).unwrap();
-        assert_eq!((c.line, c.h), (0, l.paras[0].line_h), "{typed:?}");
-        r.type_("x");
-        let l = r.relayout();
-        assert!(l.paras.len() == 1 && l.paras[0].text.ends_with('x'), "{typed:?}");
+fn type_keys(r: &mut Rig, s: &str) {
+    for c in s.chars() {
+        r.type_(&c.to_string());
     }
+}
+
+#[test]
+fn typing_a_block_prefix_key_by_key_leaves_an_empty_block_with_the_caret_in_it() {
+    // Marker, quote, callout accent; `[]`, `[ ]` and `[x]` make a check item by the TS prefix rule.
+    for (typed, marker, quote, callout) in [
+        ("# ", None, 0, None),
+        ("## ", None, 0, None),
+        ("> ", None, 1, None),
+        ("- ", Some("\u{2022}"), 0, None),
+        ("1. ", Some("1."), 0, None),
+        ("- [ ] ", Some("\u{2610}"), 0, None),
+        ("[] ", Some("\u{2610}"), 0, None),
+        ("[ ] ", Some("\u{2610}"), 0, None),
+        ("[x] ", Some("\u{2611}"), 0, None),
+        ("  [] ", Some("\u{2610}"), 0, None),
+        ("- [] ", Some("\u{2610}"), 0, None),
+        ("> [!Warning] ", None, 1, Some(3)),
+    ] {
+        let mut r = Rig::new("", 0);
+        type_keys(&mut r, typed);
+        let l = r.relayout();
+        let p = &l.paras[0];
+        assert_eq!((l.paras.len(), l.lines.len()), (1, 1), "{typed:?}");
+        assert_eq!((p.marker.as_deref(), p.quote, p.callout), (marker, quote, callout), "{typed:?}");
+        assert_eq!(p.text.is_empty(), callout.is_none(), "{typed:?}");
+        let c = l.caret(r.ed.head, false).unwrap();
+        assert_eq!((c.line, c.h, r.ed.head), (0, p.line_h, r.text().len()), "{typed:?}");
+        type_keys(&mut r, "x");
+        assert!(r.relayout().paras[0].text.ends_with('x'), "{typed:?}");
+    }
+}
+
+#[test]
+fn typing_prefix_characters_inside_another_block_or_a_paragraph_stays_text() {
+    for outer in ["# ", "> ", "- ", "1. ", "- [ ] "] {
+        // Only a bullet item takes a typed box.
+        for inner in ["- ", "1. ", "# ", "> ", "[] ", "[x] "].into_iter().filter(|i| outer != "- " || !i.starts_with('[')) {
+            let mut r = Rig::new("", 0);
+            type_keys(&mut r, &format!("{outer}{inner}x"));
+            let l = r.relayout();
+            let (shown, bare) = (&l.paras[0], &Rig::new(outer, outer.len()).relayout().paras[0].clone());
+            assert_eq!(l.paras.len(), 1, "{outer:?}{inner:?}");
+            assert_eq!((shown.role, shown.marker.clone(), shown.quote), (bare.role, bare.marker.clone(), bare.quote), "{outer:?}{inner:?}");
+            assert_eq!(shown.text, format!("{inner}x"), "{outer:?}{inner:?}");
+        }
+    }
+    // `[!note] ` is no rule in a paragraph; neither is a box after other text.
+    for typed in ["[!note] ", "a [] "] {
+        let mut r = Rig::new("", 0);
+        type_keys(&mut r, typed);
+        assert_eq!(r.text(), typed);
+    }
+}
+
+#[test]
+fn the_checkbox_rule_is_one_undo_step_with_the_space_that_fires_it() {
     let mut r = Rig::new("", 0);
-    r.type_("# ");
-    assert_eq!(r.relayout().paras[0].role, Role::Heading(1));
+    type_keys(&mut r, "[]");
+    r.doc.page_undo_boundary(r.id);
+    type_keys(&mut r, " ");
+    assert_eq!((r.text().as_str(), r.ed.head), ("- [ ] ", 6));
+    r.ed.undo(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("[]", 2), "back to what was typed before the space, not half converted");
+    r.ed.undo(&mut r.doc, true);
+    assert_eq!(r.text(), "- [ ] ");
+    // Typed quickly the whole run is one step.
+    let mut r = Rig::new("", 0);
+    type_keys(&mut r, "[x] ");
+    assert_eq!(r.text(), "- [x] ");
+    r.ed.undo(&mut r.doc, false);
+    assert_eq!(r.text(), "");
+}
+
+#[test]
+fn autoformat_turns_a_typed_box_into_a_check_item_only_in_paragraphs_and_bullets() {
+    let run = |s: &str| {
+        let (src, at) = caret(s);
+        keys::autoformat(&src, at).map(|c| show(&src, &c))
+    };
+    let cases = [
+        ("[] |", Some("- [ ] |")),
+        ("[ ] |", Some("- [ ] |")),
+        ("[x] |", Some("- [x] |")),
+        ("[X] |", Some("- [x] |")),
+        ("  [] |", Some("  - [ ] |")),
+        ("[] |rest", Some("- [ ] |rest")),
+        ("a\n\n[x] |", Some("a\n\n- [x] |")),
+        ("- [] |", Some("- [ ] |")),
+        ("  * [] |", Some("  * [ ] |")),
+        ("# [] |", None),
+        ("> [] |", None),
+        ("1. [] |", None),
+        ("- [ ] [] |", None),
+        ("- [x] [] |", None),
+        ("[!note] |", None),
+        ("a [] |", None),
+        ("[]  |", None),
+        ("```\n[] |\n```", None),
+        ("$$\n- [] |\n$$", None),
+    ];
+    for (from, to) in cases {
+        assert_eq!(run(from).as_deref(), to, "{from:?}");
+    }
+}
+
+#[test]
+fn enter_over_any_range_of_a_multi_block_document_makes_valid_edits_and_a_caret_that_rests() {
+    let src = "# Hé\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> bödy\n> \n\n```\n- x\n```\n$$\n- z\n$$\n\ntail\n";
+    let cuts: Vec<_> = (0..=src.len()).filter(|o| src.is_char_boundary(*o) && keys::settle(src, *o, true) == *o).collect();
+    for &a in &cuts {
+        for &b in cuts.iter().filter(|b| **b >= a && **b <= a + 9) {
+            for soft in [false, true] {
+                let Some(c) = enter(src, a..b, soft) else { continue };
+                assert!(c.edits.windows(2).all(|w| w[0].0.end <= w[1].0.start) && c.edits.iter().all(|(r, _)| r.end <= src.len()), "{a}..{b} {soft}");
+                let after = apply(src, &c);
+                assert!(c.sel.0 == c.sel.1 && after.is_char_boundary(c.sel.0), "{a}..{b} {soft}: {after:?}");
+                // Cutting a selection can leave the text after the caret as new block syntax; `PageEdit` settles that caret.
+                if a == b {
+                    assert_eq!(keys::settle(&after, c.sel.0, true), c.sel.0, "{a} {soft}: {after:?}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_list_item_through_enter_type_tab_enter_enter_backspace() {
+    let mut r = Rig::new("- one", 5);
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- one\n- ", 8));
+    r.type_("two");
+    r.ed.tab(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- one\n  - two", 13));
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- one\n  - two\n  - ", 18));
+    r.ed.tab(&mut r.doc, false);
+    assert_eq!(r.text(), "- one\n  - two\n    - ");
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- one\n  - two\n\n", 15), "an empty item, indent and all, becomes a paragraph");
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- one\n  - two", 13));
+    r.ed.tab(&mut r.doc, true);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- one\n- two", 11));
+    // At the start of the item's text Backspace clears the marker, and the next Backspace joins the paragraph up.
+    r.mv(Dir::Left, false);
+    r.mv(Dir::Left, false);
+    r.mv(Dir::Left, false);
+    assert_eq!(r.ed.head, 8);
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- one\ntwo", 6));
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- onetwo", 5));
+}
+
+#[test]
+fn a_callout_through_enter_type_enter_enter_backspace() {
+    let mut r = Rig::new("> [!info] Info", 14);
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> [!info] Info\n> ", 17));
+    r.type_("Body");
+    r.ed.enter(&mut r.doc, true);
+    assert_eq!(r.text(), "> [!info] Info\n> Body\n> ", "Shift+Enter is a new line in a callout too");
+    r.type_("more");
+    r.ed.enter(&mut r.doc, false);
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> [!info] Info\n> Body\n> more\n\n", 30), "a blank last line leaves the callout");
+    let l = r.relayout();
+    assert_eq!(l.paras.len(), 2);
+    assert_eq!((l.paras[0].callout, l.paras[0].text.as_str()), (Some(0), "[!info] Info\nBody\nmore"));
+    assert!(l.paras[1].text.is_empty() && l.paras[1].callout.is_none());
+    r.type_("after");
+    for _ in 0..5 {
+        r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    }
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> [!info] Info\n> Body\n> more", 28), "Backspace in the empty paragraph below returns to the callout");
+    // In the middle of the line the callout splits the line, whatever follows moves down.
+    r.ed.select(&mut r.doc, 26, 26);
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> [!info] Info\n> Body\n> mo\n> re", 29));
+    // Backspace at the start of a later line joins it to the one above.
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> [!info] Info\n> Body\n> more", 26));
+}
+
+#[test]
+fn a_quote_through_enter_type_split_backspace_backspace() {
+    let mut r = Rig::new("", 0);
+    type_keys(&mut r, "> ab");
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> ab\n\n", 6), "Enter at the end of a plain quote leaves it");
+    type_keys(&mut r, "x");
+    r.ed.select(&mut r.doc, 3, 3);
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> a\n\n> b\n\nx", 7), "in the middle the quote is split in two");
+    let l = r.relayout();
+    assert_eq!(l.paras.iter().map(|p| (p.quote, p.text.as_str())).collect::<Vec<_>>(), [(1, "a"), (1, "b"), (0, "x")]);
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> a\n\nb\n\nx", 5), "Backspace at the start of the quote clears its bar");
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("> ab\n\nx", 3), "and the next one joins the paragraphs");
 }
 
 fn at_caret(r: &Rig) -> String {

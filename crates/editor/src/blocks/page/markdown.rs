@@ -5,7 +5,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::{
     highlight::{COMMENT, highlight},
-    syntax::{Kind, Row, is_rule, prefix, scan},
+    syntax::{Kind, Row, is_rule, prefix, quote_run, scan},
 };
 use crate::blocks::latex::formula;
 
@@ -467,7 +467,7 @@ fn parse_blocks(src: &str) -> Vec<Para> {
             continue;
         }
         chunk(src, from..rows[i].at.start, &mut tables, &mut out);
-        let n = if kind == Kind::Quote { rows[i..].iter().take_while(|r| r.pre.kind == Kind::Quote).count() } else { 1 };
+        let n = if kind == Kind::Quote { quote_run(&rows, i).len() } else { 1 };
         out.push(block(src, &rows[i..i + n]));
         i += n;
         from = rows.get(i).map_or(src.len(), |r| r.at.start);

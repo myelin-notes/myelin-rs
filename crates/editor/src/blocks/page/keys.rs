@@ -2,7 +2,10 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::syntax::{Kind, prefix, row_at, row_of, scan};
+use super::{
+    markdown::callout_marker,
+    syntax::{Kind, prefix, quote_run, row_at, row_of, scan},
+};
 
 /// Replaces in the coordinates of the text before the change (sorted, disjoint), then selects `sel` in the text after it.
 #[derive(Debug, PartialEq)]
@@ -43,33 +46,85 @@ pub fn line_range(src: &str, at: usize) -> Range<usize> {
     start..src[at..].find('\n').map_or(src.len(), |i| at + i)
 }
 
-pub fn enter(src: &str, sel: Range<usize>, soft: bool) -> Change {
-    let row = row_at(src, sel.start);
-    let (line, p) = (row.at.clone(), &row.pre);
-    let content = row.content();
-    let caret = |at: usize| (at, at);
-    if soft {
-        let s = "\\\n";
-        return Change::replace(sel.clone(), s, caret(sel.start + s.len()));
+/// Enter, or Shift+Enter when `soft`, as ProseMirror's `splitBlock` and the TS keymap do it; `None` when there is nothing to do.
+pub fn enter(src: &str, sel: Range<usize>, soft: bool) -> Option<Change> {
+    if sel.is_empty() {
+        return split(src, sel.start, soft);
     }
+    // The selection goes first, then the split happens where it was; the split's one edit folds into the deletion.
+    let rest = format!("{}{}", &src[..sel.start], &src[sel.end..]);
+    let c = split(&rest, sel.start, soft)?;
+    let (r, with) = c.edits.into_iter().next()?;
+    let (cut, n) = ((sel.clone(), String::new()), sel.len());
+    let edits = if r.end <= sel.start {
+        vec![(r, with), cut]
+    } else if r.start >= sel.start {
+        vec![cut, (r.start + n..r.end + n, with)]
+    } else {
+        vec![(r.start..r.end + n, with)]
+    };
+    Some(Change { edits, sel: c.sel })
+}
+
+/// The paragraph break that puts an empty paragraph above the block starting at `at`.
+fn blank_above(src: &str, at: usize) -> &'static str {
+    // A single newline is no paragraph gap, so one more is needed for the empty paragraph to show.
+    if at > 1 && src[..at].ends_with('\n') && !src[..at].ends_with("\n\n") { "\n\n\n" } else { "\n\n" }
+}
+
+/// Replaces `range` with `s` and puts the caret after it.
+fn put(range: Range<usize>, s: String) -> Option<Change> {
+    let at = range.start + s.len();
+    Some(Change::replace(range, s, (at, at)))
+}
+
+fn split(src: &str, at: usize, soft: bool) -> Option<Change> {
+    let rows = scan(src);
+    let i = row_of(&rows, at);
+    let row = &rows[i];
+    let at = at.max(row.content());
     if row.fenced {
-        let indent: String = src[line.clone()].chars().take_while(|c| *c == ' ').collect();
-        let s = format!("\n{indent}");
-        return Change::replace(sel.clone(), s.clone(), caret(sel.start + s.len()));
+        let indent: String = src[row.at.clone()].chars().take_while(|c| *c == ' ').collect();
+        return put(at..at, format!("\n{indent}"));
     }
-    let item = matches!(p.kind, Kind::Bullet | Kind::Ordered | Kind::Task | Kind::Quote);
-    if item && sel.is_empty() && src[content..line.end].trim().is_empty() && sel.start >= content {
-        // The next line must not be a lazy continuation of the list it leaves.
-        let gap = if line.start == 0 || src[..line.start].ends_with("\n\n") { "" } else { "\n" };
-        return Change::replace(line.start..line.end, gap, caret(line.start + gap.len()));
+    let lead = &src[row.at.start..row.content()];
+    let run = if row.pre.kind == Kind::Quote { quote_run(&rows, i) } else { i..i + 1 };
+    let (first, last) = (&rows[run.start], &rows[run.end - 1]);
+    let marker = callout_marker(&src[first.content()..first.at.end]).filter(|_| row.pre.kind == Kind::Quote);
+    match row.pre.kind {
+        // A callout's newlines are real line breaks; a blank last line leaves it.
+        Kind::Quote if marker.is_some() => {
+            if i + 1 == run.end && i > run.start && src[row.content()..row.at.end].trim().is_empty() {
+                return put(rows[i - 1].at.end..row.at.end, "\n\n".into());
+            }
+            // The marker is the callout's type, not text to break.
+            let from = marker.filter(|_| i == run.start).map_or(at, |(_, n)| at.max(first.content() + n));
+            put(from..from, format!("\n{lead}"))
+        }
+        Kind::Plain => put(at..at, if soft { "\\\n" } else { "\n\n" }.into()),
+        // ponytail: TS inserts a hard break in headings, items and plain quotes; the flat markdown has no way to write one yet.
+        _ if soft => None,
+        Kind::Bullet | Kind::Ordered | Kind::Task => {
+            if src[row.content()..row.at.end].trim().is_empty() {
+                // The next line must not be a lazy continuation of the list it leaves.
+                let gap = if row.at.start == 0 || src[..row.at.start].ends_with("\n\n") { "" } else { "\n" };
+                return put(row.at.clone(), gap.into());
+            }
+            put(at..at, format!("\n{}", row.pre.next(&src[row.at.clone()])))
+        }
+        // A heading or quote splits like a text block: at its end a paragraph follows, at its start one goes above, elsewhere the type stays.
+        Kind::Heading | Kind::Quote => {
+            if at == last.at.end {
+                put(at..at, "\n\n".into())
+            } else if at == first.content() {
+                put(first.at.start..at, format!("{}{lead}", blank_above(src, first.at.start)))
+            } else {
+                // The line below a split at a line end gives up its bar, which the new block brings.
+                let to = if at == row.at.end && i + 1 < run.end { rows[i + 1].content() } else { at };
+                put(at..to, format!("\n\n{lead}"))
+            }
+        }
     }
-    if item && sel.start >= content {
-        // A quote line is a paragraph of its own; a list line continues the list.
-        let next = p.next(&src[line.clone()]);
-        let s = if p.kind == Kind::Quote { format!("\n{}\n{next}", next.trim_end()) } else { format!("\n{next}") };
-        return Change::replace(sel.clone(), s.clone(), caret(sel.start + s.len()));
-    }
-    Change::replace(sel.clone(), "\n\n", caret(sel.start + 2))
 }
 
 /// Indents or outdents the list items the selection touches.
@@ -82,7 +137,7 @@ pub fn tab(src: &str, sel: Range<usize>, outdent: bool) -> Option<Change> {
         let list = matches!(r.pre.kind, Kind::Bullet | Kind::Ordered | Kind::Task);
         if list && !outdent && r.pre.level < 4 {
             edits.push((r.at.start..r.at.start, UNIT.to_owned()));
-        } else if list && outdent {
+        } else if list && outdent && r.pre.level > 0 {
             let n = src[r.at.clone()].bytes().take_while(|c| *c == b' ').count().min(UNIT.len());
             if n > 0 {
                 edits.push((r.at.start..r.at.start + n, String::new()));
@@ -109,6 +164,23 @@ pub fn backspace(src: &str, caret: usize) -> Option<Change> {
         _ => row.at.start,
     };
     Some(Change::replace(from..caret, "", (from, from)))
+}
+
+/// The TS prefix rule for `[] `, `[ ] ` and `[x] `: typed at the start of a paragraph or a bullet item (`at` is right after the typed space) they make a check item.
+pub fn autoformat(src: &str, at: usize) -> Option<Change> {
+    let row = row_at(src, at);
+    let bullet = row.pre.kind == Kind::Bullet;
+    if row.fenced || !(bullet || row.pre.kind == Kind::Plain) {
+        return None;
+    }
+    let from = if bullet { row.content() } else { at - src[row.at.start..at].trim_start_matches(' ').len() };
+    let check = match &src[from..at] {
+        "[] " | "[ ] " => "[ ] ",
+        "[x] " | "[X] " => "[x] ",
+        _ => return None,
+    };
+    let to = if bullet { check.to_owned() } else { format!("- {check}") };
+    Some(Change::replace(from..at, to.clone(), (from + to.len(), from + to.len())))
 }
 
 /// Where a caret at `at` may rest: not in the hidden prefix of a block, so it goes on to the block's text (`forward`) or back to the end of the block before.

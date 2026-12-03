@@ -26,17 +26,17 @@ pub struct Prefix {
 }
 
 impl Prefix {
-    /// What the next line of the same block starts with, given the line this prefix is of.
+    /// What the next item of a list starts with, given the line this prefix is of.
     pub fn next(&self, line: &str) -> String {
         let p = &line[..self.len];
         match self.kind {
-            Kind::Quote | Kind::Bullet => p.to_owned(),
+            Kind::Bullet => p.to_owned(),
             Kind::Task => format!("{}[ ] ", &p[..self.len - 4]),
             Kind::Ordered => {
                 let marker = p.trim_start_matches(' ');
                 format!("{}{}{} ", &p[..self.len - marker.len()], self.number + 1, &marker[marker.len() - 2..marker.len() - 1])
             }
-            Kind::Heading | Kind::Plain => String::new(),
+            Kind::Quote | Kind::Heading | Kind::Plain => String::new(),
         }
     }
 }
@@ -123,6 +123,13 @@ pub fn scan(src: &str) -> Vec<Row> {
 /// The index of the row holding byte `at`; a row's newline belongs to it.
 pub fn row_of(rows: &[Row], at: usize) -> usize {
     rows.partition_point(|r| r.at.start <= at).saturating_sub(1)
+}
+
+/// The rows of the quote (consecutive quote lines) that holds row `i`.
+pub fn quote_run(rows: &[Row], i: usize) -> Range<usize> {
+    let quote = |r: &Row| r.pre.kind == Kind::Quote;
+    let start = rows[..i].iter().rposition(|r| !quote(r)).map_or(0, |j| j + 1);
+    start..i + rows[i..].iter().take_while(|r| quote(r)).count()
 }
 
 pub fn row_at(src: &str, at: usize) -> Row {
