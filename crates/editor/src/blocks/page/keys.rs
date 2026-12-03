@@ -2,6 +2,8 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use super::syntax::{Kind, prefix, row_at, row_of, scan};
+
 /// Replaces in the coordinates of the text before the change (sorted, disjoint), then selects `sel` in the text after it.
 #[derive(Debug, PartialEq)]
 pub struct Change {
@@ -36,89 +38,21 @@ impl Change {
     }
 }
 
-#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
-pub enum Kind {
-    #[default]
-    Plain,
-    Quote,
-    Bullet,
-    Ordered,
-    Task,
-    Heading,
-}
-
-/// The block syntax a line starts with: a quote bar, an indented list marker or heading hashes. Blocks do not nest, so whatever follows is content.
-#[derive(Debug, Default)]
-pub struct Prefix {
-    pub len: usize,
-    pub kind: Kind,
-    /// What the next line of the same block starts with.
-    pub next: String,
-    /// The heading level, or the indent level (0..=4) of a list item.
-    pub level: u8,
-    /// An ordered item's number as typed.
-    pub number: u64,
-    pub checked: bool,
-}
-
 pub fn line_range(src: &str, at: usize) -> Range<usize> {
     let start = src[..at].rfind('\n').map_or(0, |i| i + 1);
     start..src[at..].find('\n').map_or(src.len(), |i| at + i)
 }
 
-pub fn prefix(line: &str) -> Prefix {
-    let b = line.as_bytes();
-    let sp = b.iter().take_while(|c| **c == b' ').count();
-    if sp <= 3 && b.get(sp) == Some(&b'>') {
-        let len = sp + 1 + usize::from(b.get(sp + 1) == Some(&b' '));
-        return Prefix { len, kind: Kind::Quote, next: line[..len].to_owned(), ..Prefix::default() };
-    }
-    let (indent, rest) = line.split_at(sp);
-    let (r, level) = (rest.as_bytes(), (sp / 2).min(4) as u8);
-    if matches!(r.first(), Some(b'-' | b'*' | b'+')) && r.get(1) == Some(&b' ') {
-        let task = matches!(r.get(2..6), Some([b'[', b' ' | b'x' | b'X', b']', b' ']));
-        let next = format!("{indent}{} {}", r[0] as char, if task { "[ ] " } else { "" });
-        let kind = if task { Kind::Task } else { Kind::Bullet };
-        return Prefix { len: sp + 2 + if task { 4 } else { 0 }, kind, next, level, checked: task && r[3] != b' ', ..Prefix::default() };
-    }
-    let digits = r.iter().take_while(|c| c.is_ascii_digit()).count();
-    if (1..=9).contains(&digits) && matches!(r.get(digits), Some(b'.' | b')')) && r.get(digits + 1) == Some(&b' ') {
-        let number: u64 = rest[..digits].parse().unwrap_or(0);
-        let next = format!("{indent}{}{} ", number + 1, &rest[digits..=digits]);
-        return Prefix { len: sp + digits + 2, kind: Kind::Ordered, next, level, number, ..Prefix::default() };
-    }
-    let hashes = r.iter().take_while(|c| **c == b'#').count();
-    if sp == 0 && (1..=6).contains(&hashes) && r.get(hashes) == Some(&b' ') {
-        return Prefix { len: hashes + 1, kind: Kind::Heading, level: hashes as u8, ..Prefix::default() };
-    }
-    Prefix::default()
-}
-
-/// Whether `at` sits inside a fenced code block.
-pub fn in_fence(src: &str, at: usize) -> bool {
-    let mut open = None::<&str>;
-    for line in src[..line_range(src, at).start].lines() {
-        let t = line.trim_start();
-        let f = if t.starts_with("```") { "```" } else if t.starts_with("~~~") { "~~~" } else { continue };
-        open = match open {
-            None => Some(f),
-            Some(o) if o == f => None,
-            o => o,
-        };
-    }
-    open.is_some()
-}
-
 pub fn enter(src: &str, sel: Range<usize>, soft: bool) -> Change {
-    let line = line_range(src, sel.start);
-    let p = prefix(&src[line.clone()]);
-    let content = line.start + p.len;
+    let row = row_at(src, sel.start);
+    let (line, p) = (row.at.clone(), &row.pre);
+    let content = row.content();
     let caret = |at: usize| (at, at);
     if soft {
         let s = "\\\n";
         return Change::replace(sel.clone(), s, caret(sel.start + s.len()));
     }
-    if in_fence(src, sel.start) {
+    if row.fenced {
         let indent: String = src[line.clone()].chars().take_while(|c| *c == ' ').collect();
         let s = format!("\n{indent}");
         return Change::replace(sel.clone(), s.clone(), caret(sel.start + s.len()));
@@ -131,7 +65,8 @@ pub fn enter(src: &str, sel: Range<usize>, soft: bool) -> Change {
     }
     if item && sel.start >= content {
         // A quote line is a paragraph of its own; a list line continues the list.
-        let s = if p.kind == Kind::Quote { format!("\n{}\n{}", p.next.trim_end(), p.next) } else { format!("\n{}", p.next) };
+        let next = p.next(&src[line.clone()]);
+        let s = if p.kind == Kind::Quote { format!("\n{}\n{next}", next.trim_end()) } else { format!("\n{next}") };
         return Change::replace(sel.clone(), s.clone(), caret(sel.start + s.len()));
     }
     Change::replace(sel.clone(), "\n\n", caret(sel.start + 2))
@@ -140,34 +75,57 @@ pub fn enter(src: &str, sel: Range<usize>, soft: bool) -> Change {
 /// Indents or outdents the list items the selection touches.
 pub fn tab(src: &str, sel: Range<usize>, outdent: bool) -> Option<Change> {
     const UNIT: &str = "  ";
-    let first = line_range(src, sel.start).start;
-    let last = line_range(src, sel.end).end;
-    let (mut edits, mut at) = (Vec::new(), first);
-    for line in src[first..last].split('\n') {
-        let p = prefix(line);
-        let list = matches!(p.kind, Kind::Bullet | Kind::Ordered | Kind::Task);
-        if list && !outdent && p.level < 4 {
-            edits.push((at..at, UNIT.to_owned()));
+    let rows = scan(src);
+    let (first, last) = (row_of(&rows, sel.start), row_of(&rows, sel.end));
+    let mut edits = Vec::new();
+    for r in &rows[first..=last] {
+        let list = matches!(r.pre.kind, Kind::Bullet | Kind::Ordered | Kind::Task);
+        if list && !outdent && r.pre.level < 4 {
+            edits.push((r.at.start..r.at.start, UNIT.to_owned()));
         } else if list && outdent {
-            let n = line.bytes().take_while(|c| *c == b' ').count().min(UNIT.len());
+            let n = src[r.at.clone()].bytes().take_while(|c| *c == b' ').count().min(UNIT.len());
             if n > 0 {
-                edits.push((at..at + n, String::new()));
+                edits.push((r.at.start..r.at.start + n, String::new()));
             }
         }
-        at += line.len() + 1;
     }
     if edits.is_empty() {
         let at = sel.start + UNIT.len();
-        return in_fence(src, sel.start).then(|| Change::replace(sel.clone(), UNIT, (at, at)));
+        return rows[first].fenced.then(|| Change::replace(sel.clone(), UNIT, (at, at)));
     }
     Some(Change { edits, sel: (0, 0) }.keep(sel))
 }
 
-/// Backspace right after a block marker removes the marker instead of one character.
+/// Backspace at the start of a block's text clears the block's formatting, or joins a later quote line to the one above it.
 pub fn backspace(src: &str, caret: usize) -> Option<Change> {
-    let line = line_range(src, caret);
-    let p = prefix(&src[line.clone()]);
-    (p.kind != Kind::Plain && caret == line.start + p.len).then(|| Change::replace(line.start..caret, "", (line.start, line.start)))
+    let rows = scan(src);
+    let i = row_of(&rows, caret);
+    let (row, above) = (&rows[i], i.checked_sub(1).map(|j| &rows[j]));
+    if row.pre.len == 0 || caret != row.content() {
+        return None;
+    }
+    let from = match above {
+        Some(a) if row.pre.kind == Kind::Quote && a.pre.kind == Kind::Quote => a.at.end,
+        _ => row.at.start,
+    };
+    Some(Change::replace(from..caret, "", (from, from)))
+}
+
+/// Where a caret at `at` may rest: not in the hidden prefix of a block, so it goes on to the block's text (`forward`) or back to the end of the block before.
+pub fn settle(src: &str, at: usize, forward: bool) -> usize {
+    // A caret past what looks like a prefix needs no page scan: the scanner can only own less of the line.
+    let line = line_range(src, at);
+    if prefix(&src[line.clone()]).len <= at - line.start {
+        return at;
+    }
+    let row = row_at(src, at);
+    if at >= row.content() {
+        at
+    } else if forward || row.at.start == 0 {
+        row.content()
+    } else {
+        prev_grapheme(src, row.at.start)
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -240,8 +198,8 @@ pub fn link(src: &str, sel: Range<usize>) -> Change {
 
 /// Sets the heading level of the line at `at` (0 removes it); the same level again removes it.
 pub fn heading(src: &str, at: usize, level: usize) -> Change {
-    let line = line_range(src, at);
-    let p = prefix(&src[line.clone()]);
+    let row = row_at(src, at);
+    let (line, p) = (row.at.clone(), &row.pre);
     let old = if p.kind == Kind::Heading { p.len - 1 } else { 0 };
     let new = if old == level { 0 } else { level };
     let with = if new == 0 { String::new() } else { format!("{} ", "#".repeat(new)) };
@@ -259,7 +217,7 @@ fn solid(line: &str) -> bool {
 
 /// The paragraph break (`\n\n`) right before or after `at`: the caret position across it, and whether the paragraphs on its sides may merge.
 pub fn para_gap(src: &str, at: usize, back: bool) -> Option<(usize, bool)> {
-    if in_fence(src, at) {
+    if row_at(src, at).fenced {
         return None;
     }
     if back {

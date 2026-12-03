@@ -2,10 +2,11 @@ use std::sync::Arc;
 
 use editor::blocks::page::{
     input::{Dir, PageEdit, Unit, block_at},
-    keys::{self, Change, Kind, Mark, enter, heading, link, prefix, tab, toggle},
+    keys::{self, Change, Mark, enter, heading, link, tab, toggle},
     layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
     markdown::{Role, Style, parse_live},
     slash,
+    syntax::{self, Kind, prefix},
 };
 use myelin_core::{
     block::{BlockId, BlockKind, Page, Preset},
@@ -60,6 +61,8 @@ fn enter_continues_lists_quotes_and_leaves_on_an_empty_item() {
     assert_eq!(run_enter("# Head|"), "# Head\n\n|");
     assert_eq!(run_enter("|- a"), "\n\n|- a");
     assert_eq!(run_enter("```\n  code|\n```"), "```\n  code\n  |\n```");
+    assert_eq!(run_enter("$$\nx|\n$$"), "$$\nx\n|\n$$");
+    assert_eq!(run_enter("```\n- a|\n```"), "```\n- a\n|\n```");
 }
 
 fn run_tab(s: &str, outdent: bool) -> Option<String> {
@@ -75,6 +78,7 @@ fn tab_indents_and_outdents_list_items_only() {
     assert_eq!(run_tab(" - a|", true).unwrap(), "- a|");
     assert_eq!(run_tab("- a|", true), None);
     assert_eq!(run_tab("plain|", false), None);
+    assert_eq!(run_tab("```\n- a|\n```", false).unwrap(), "```\n- a  |\n```");
     let src = "- a\n- b\n- c";
     let c = tab(src, 2..6, false).unwrap();
     assert_eq!(apply(src, &c), "  - a\n  - b\n- c");
@@ -94,6 +98,16 @@ fn backspace_after_a_marker_removes_the_marker() {
     assert_eq!(run("## |x").unwrap(), "|x");
     assert_eq!(run("> |x").unwrap(), "|x");
     assert_eq!(run("> > |x"), None);
+    // The later line of a quote or callout joins the one above; the first line only loses its bar.
+    assert_eq!(run("> a\n> |b").unwrap(), "> a|b");
+    assert_eq!(run("> [!note] T\n> |body").unwrap(), "> [!note] T|body");
+    assert_eq!(run("> a\n> |").unwrap(), "> a|");
+    assert_eq!(run("> a\n\n> |b").unwrap(), "> a\n\n|b");
+    assert_eq!(run("- a\n> |b").unwrap(), "- a\n|b");
+    // Nothing inside a fence is a block marker.
+    assert_eq!(run("```\n- |a\n```"), None);
+    assert_eq!(run("```\n## |a\n```"), None);
+    assert_eq!(run("$$\n> |a\n$$"), None);
     assert_eq!(run("-| a"), None);
     assert_eq!(run("plain|"), None);
     assert_eq!(run("a #|"), None);
@@ -136,6 +150,150 @@ fn typing_a_block_prefix_leaves_an_empty_block_with_the_caret_in_it() {
     assert_eq!(r.relayout().paras[0].role, Role::Heading(1));
 }
 
+fn at_caret(r: &Rig) -> String {
+    let mut s = r.text();
+    s.insert(r.ed.head, '|');
+    s
+}
+
+fn go(s: &str, d: Dir) -> String {
+    let (src, at) = caret(s);
+    let mut r = Rig::new(&src, at);
+    r.mv(d, false);
+    at_caret(&r)
+}
+
+fn del(s: &str, back: bool, unit: Unit) -> String {
+    let (src, at) = caret(s);
+    let mut r = Rig::new(&src, at);
+    r.ed.delete(&mut r.doc, back, unit);
+    r.relayout();
+    at_caret(&r)
+}
+
+#[test]
+fn a_hidden_prefix_is_part_of_the_block_boundary_for_arrows_and_words() {
+    let cases = [
+        ("- a|\n- b", Dir::Right, "- a\n- |b"),
+        ("- a\n- |b", Dir::Left, "- a|\n- b"),
+        ("a\n\n## |b", Dir::Left, "a|\n\n## b"),
+        ("a|\n\n## b", Dir::Right, "a\n\n## |b"),
+        ("x|\n1. y", Dir::Right, "x\n1. |y"),
+        ("x\n1. |y", Dir::Left, "x|\n1. y"),
+        ("- [ ] a|\n> b", Dir::Right, "- [ ] a\n> |b"),
+        ("> b\n- [x] |a", Dir::Left, "> b|\n- [x] a"),
+        ("> [!note] T|\n> body", Dir::Right, "> [!note] T\n> |body"),
+        ("> [!note] T\n> |body", Dir::Left, "> [!note] T|\n> body"),
+        ("## |T", Dir::Left, "## |T"),
+        ("# T|", Dir::DocStart, "# |T"),
+        ("1. |a", Dir::WordLeft, "1. |a"),
+        ("x\n\n1. |a", Dir::WordLeft, "x|\n\n1. a"),
+        ("a|\n1. b", Dir::WordRight, "a\n1. |b"),
+        ("```\n- a|\n```", Dir::Right, "```\n- a\n|```"),
+        ("```\n- |a\n```", Dir::Left, "```\n-| a\n```"),
+        ("```\nc\n```|\n- b", Dir::Right, "```\nc\n```\n- |b"),
+        ("$$\nx|\n$$\n\n# h", Dir::Right, "$$\nx\n|$$\n\n# h"),
+    ];
+    for (from, dir, to) in cases {
+        assert_eq!(go(from, dir), to, "{from:?} {dir:?}");
+    }
+    // Up on the first line goes to the start of the text, not into the prefix.
+    assert_eq!(go("# T|", Dir::Up), "# |T");
+    assert_eq!(go("a\n\n- b|", Dir::LineStart), "a\n\n- |b");
+}
+
+#[test]
+fn deleting_across_a_block_boundary_takes_the_hidden_prefix_of_the_block_it_pulls_in() {
+    use Unit::{Grapheme as G, Line, Word};
+    let cases = [
+        ("- a|\n- b", false, G, "- a|b"),
+        ("x|\n\n## y", false, G, "x|y"),
+        ("> a|\n> b", false, G, "> a|b"),
+        ("x\n\n|y", true, G, "x|y"),
+        ("- x\n\n|y", true, G, "- x|y"),
+        ("> x\n\n|y", true, G, "> x|y"),
+        ("- a\n|b", true, G, "- a|b"),
+        // At the start of a block's text Backspace clears its formatting.
+        ("- a\n- |b", true, G, "- a\n|b"),
+        ("x\n\n## |y", true, G, "x\n\n|y"),
+        ("x\n\n> |a", true, G, "x\n\n|a"),
+        // But a later line of a quote joins the line above.
+        ("> a\n> |b", true, G, "> a|b"),
+        ("> [!note] T\n> |body", true, G, "> [!note] T|body"),
+        ("> a\n> |", true, G, "> a|"),
+        // Word deletes end where the arrows would.
+        ("- a\n- |b", true, Word, "- |b"),
+        ("x\n\n1. |a", true, Word, "x|a"),
+        ("a|\n1. b", false, Word, "a|b"),
+        ("1. |a", true, Word, "1. |a"),
+        ("- ab|", true, Line, "- |"),
+        ("- |ab", false, Line, "- |"),
+        // Code and math lines have no prefix to protect or take.
+        ("```\n- |a\n```", true, G, "```\n-|a\n```"),
+        ("```\n## |a\n```", true, G, "```\n##|a\n```"),
+        ("```\n- a|\n- b\n```", false, G, "```\n- a|- b\n```"),
+        ("$$\n- a|\n- b\n$$", false, G, "$$\n- a|- b\n$$"),
+    ];
+    for (from, back, unit, to) in cases {
+        assert_eq!(del(from, back, unit), to, "{from:?} back={back} {unit:?}");
+    }
+}
+
+#[test]
+fn a_collapsed_caret_never_rests_in_a_hidden_prefix_but_ranges_keep_their_ends() {
+    let mut r = Rig::new("- a\n\n> b", 0);
+    assert_eq!(r.ed.head, 2, "a caret placed in the prefix goes to the text");
+    r.ed.select(&mut r.doc, 0, 4);
+    assert_eq!(r.ed.sel(), 0..4);
+    r.ed.select(&mut r.doc, 5, 5);
+    assert_eq!(r.ed.head, 7);
+
+    // An edit that leaves the caret at the start of a block, and a remote edit that turns its line into one.
+    let mut r = Rig::new("z\n- a", 0);
+    r.ed.select(&mut r.doc, 0, 2);
+    r.ed.delete(&mut r.doc, true, Unit::Grapheme);
+    assert_eq!((r.text().as_str(), r.ed.head), ("- a", 2));
+    let mut r = Rig::new("x", 0);
+    let mut other = Document::new();
+    other.apply_update(&r.doc.encode()).unwrap();
+    other.edit_page_text(r.id, 0..0, "## ");
+    r.doc.apply_update(&other.encode()).unwrap();
+    r.relayout();
+    assert_eq!((r.text().as_str(), r.ed.head), ("## x", 3));
+}
+
+#[test]
+fn no_key_leaves_a_collapsed_caret_inside_a_hidden_prefix() {
+    let src = "# Head\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> body\n> \n\n```\n- x\n# y\n```\n$$\n- z\n$$\n\ntail\n";
+    let rests = |r: &Rig| {
+        let t = r.text();
+        let row = syntax::row_at(&t, r.ed.head);
+        r.ed.head >= row.at.start + row.pre.len
+    };
+    let offsets: Vec<_> = (0..=src.len()).filter(|o| src.is_char_boundary(*o)).collect();
+    let mut hidden = 0;
+    let mut r = Rig::new(src, 0);
+    for &o in &offsets {
+        hidden += usize::from(syntax::row_at(src, o).pre.len > 0);
+        for dir in [Dir::Left, Dir::Right, Dir::WordLeft, Dir::WordRight, Dir::Up, Dir::Down, Dir::PageUp, Dir::PageDown, Dir::LineStart, Dir::LineEnd, Dir::DocStart, Dir::DocEnd] {
+            r.ed.select(&mut r.doc, o, o);
+            r.relayout();
+            r.mv(dir, false);
+            assert!(rests(&r), "{dir:?} from {o}: head {}", r.ed.head);
+            r.ed.select(&mut r.doc, o, o);
+            r.mv(dir, true);
+            assert!(rests(&r), "extending {dir:?} from {o}: head {}", r.ed.head);
+        }
+        for (back, unit) in [(true, Unit::Grapheme), (false, Unit::Grapheme), (true, Unit::Word), (false, Unit::Word), (true, Unit::Line), (false, Unit::Line)] {
+            let mut d = Rig::new(src, o);
+            d.ed.delete(&mut d.doc, back, unit);
+            assert!(rests(&d), "delete back={back} {unit:?} at {o}");
+        }
+    }
+    assert!(hidden > 20, "the document has prefixes to test");
+}
+
+
 #[test]
 fn toggling_marks_wraps_unwraps_and_keeps_bold_and_italic_apart() {
     let t = |src: &str, a: usize, b: usize, m: Mark| show(src, &toggle(src, a..b, m));
@@ -177,6 +335,9 @@ fn slash_menu_finds_filters_and_transforms() {
     assert_eq!(find("a/b|"), None);
     assert_eq!(find("/a b|"), None);
     assert_eq!(find("```\n/|\n```"), None);
+    assert_eq!(find("$$\n/|\n$$"), None);
+    assert_eq!(find("```\n- /|\n```"), None);
+    assert_eq!(find("> /|"), Some(("/".into(), true)));
     let titles = |s: &str| {
         let (src, at) = caret(s);
         slash::filter(&slash::find(&src, at).unwrap()).iter().map(|i| i.title).collect::<Vec<_>>()
@@ -390,14 +551,14 @@ fn editing_commands_go_through_the_document() {
     assert_eq!(r.text(), "- one\n  - two");
     r.ed.select(&mut r.doc, 0, 0);
     r.ed.delete(&mut r.doc, false, Unit::Word);
-    assert_eq!(r.text(), "\n  - two");
+    assert_eq!(r.text(), "- \n  - two");
     r.ed.move_to(&mut r.doc, Dir::DocEnd, false);
     r.ed.delete(&mut r.doc, true, Unit::Line);
-    assert_eq!(r.text(), "\n");
+    assert_eq!(r.text(), "- \n  - ");
     r.type_("é😀");
-    assert_eq!(r.ed.text(&r.doc), "\né😀");
+    assert_eq!(r.ed.text(&r.doc), "- \n  - é😀");
     r.ed.delete(&mut r.doc, true, Unit::Grapheme);
-    assert_eq!(r.text(), "\né");
+    assert_eq!(r.text(), "- \n  - é");
 }
 
 #[test]

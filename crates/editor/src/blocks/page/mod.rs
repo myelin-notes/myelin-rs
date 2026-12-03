@@ -32,6 +32,7 @@ pub mod paginate;
 pub mod pdf;
 pub mod search;
 pub mod slash;
+pub mod syntax;
 pub mod ui;
 pub mod widget;
 

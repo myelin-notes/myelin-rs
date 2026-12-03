@@ -14,6 +14,7 @@ use super::{
     keys::{self, Change, Mark},
     layout::Laid,
     slash,
+    syntax::row_at,
     widget::figure_markdown,
 };
 
@@ -148,7 +149,12 @@ impl PageEdit {
         self.anchor.min(self.head)..self.anchor.max(self.head)
     }
 
+    /// Anchors the selection to the text, after settling a collapsed caret out of a block's hidden prefix; every way of setting the selection ends here.
     fn reanchor(&mut self, doc: &Document) {
+        if self.anchor == self.head {
+            let at = keys::settle(self.text(doc), self.head, true);
+            (self.anchor, self.head) = (at, at);
+        }
         self.anchors = doc.page_anchor(self.id, self.anchor, true).zip(doc.page_anchor(self.id, self.head, true));
     }
 
@@ -305,6 +311,9 @@ impl PageEdit {
                 }
             }
         };
+        let settled = keys::settle(&t, head, collapse || head > self.head);
+        end &= settled == head;
+        let head = settled;
         if !extend && !vertical && head != self.head && self.land(doc, head, head > self.head) {
             return;
         }
@@ -324,7 +333,11 @@ impl PageEdit {
         }
         let t = self.text(doc).to_owned();
         let sel = self.sel();
-        if let Some(c) = keys::backspace(&t, sel.start).filter(|_| sel.is_empty() && back && unit == Unit::Grapheme) {
+        if sel.is_empty()
+            && back
+            && unit == Unit::Grapheme
+            && let Some(c) = keys::backspace(&t, sel.start)
+        {
             return self.apply(doc, c, false);
         }
         let h = self.head;
@@ -336,14 +349,15 @@ impl PageEdit {
         let r = if !sel.is_empty() {
             sel
         } else {
-            let line = keys::line_range(&t, h);
+            // A delete across a block boundary takes the hidden prefix of the block it pulls in.
+            let settle = |at: usize, forward: bool| keys::settle(&t, at, forward);
             match (back, unit) {
-                (true, Unit::Grapheme) => keys::prev_grapheme(&t, h)..h,
-                (false, Unit::Grapheme) => h..keys::next_grapheme(&t, h),
-                (true, Unit::Word) => keys::prev_word(&t, h)..h,
-                (false, Unit::Word) => h..keys::next_word(&t, h),
-                (true, Unit::Line) => line.start..h,
-                (false, Unit::Line) => h..line.end,
+                (true, Unit::Grapheme) => settle(keys::prev_grapheme(&t, h), false)..h,
+                (false, Unit::Grapheme) => h..settle(keys::next_grapheme(&t, h), true),
+                (true, Unit::Word) => settle(keys::prev_word(&t, h), false)..h,
+                (false, Unit::Word) => h..settle(keys::next_word(&t, h), true),
+                (true, Unit::Line) => row_at(&t, h).content().min(h)..h,
+                (false, Unit::Line) => h..row_at(&t, h).at.end,
             }
         };
         if !r.is_empty() {

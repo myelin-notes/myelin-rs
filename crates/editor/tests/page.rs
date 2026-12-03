@@ -313,7 +313,7 @@ fn caret_and_hit_round_trip_through_multi_line_quotes_and_callouts() {
     let l = live(src, 0, src.len(), &mut ShapeCache::default());
     let prefix = |o: usize| {
         let ls = src[..o].rfind('\n').map_or(0, |i| i + 1);
-        o < ls + editor::blocks::page::keys::prefix(&src[ls..src[ls..].find('\n').map_or(src.len(), |i| ls + i)]).len
+        o < ls + editor::blocks::page::syntax::prefix(&src[ls..src[ls..].find('\n').map_or(src.len(), |i| ls + i)]).len
     };
     for p in &l.paras {
         for o in p.src.clone().filter(|o| !prefix(*o)) {

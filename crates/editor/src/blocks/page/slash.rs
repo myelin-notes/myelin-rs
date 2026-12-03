@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use web_time::{SystemTime, UNIX_EPOCH};
 
-use super::keys::{Change, line_range, prefix};
+use super::{keys::{Change, line_range}, syntax::row_at};
 
 #[derive(Clone, Copy)]
 enum Action {
@@ -73,16 +73,16 @@ pub struct Active {
 
 /// A slash typed at the start of a block's text or after whitespace, with no whitespace between it and the caret.
 pub fn find(src: &str, caret: usize) -> Option<Active> {
-    let line = line_range(src, caret);
-    let before = &src[line.start..caret];
+    let row = row_at(src, caret);
+    let before = &src[row.at.start..caret];
     let slash = before.rfind('/')?;
     let query = &before[slash + 1..];
-    let at = line.start + slash;
+    let at = row.at.start + slash;
     let ok = slash == 0 || before[..slash].ends_with(char::is_whitespace);
-    if !ok || query.contains(char::is_whitespace) || super::keys::in_fence(src, caret) {
+    if !ok || query.contains(char::is_whitespace) || row.fenced {
         return None;
     }
-    let block = line.start + prefix(&src[line.clone()]).len == at;
+    let block = row.content() == at;
     Some(Active { range: at..caret, query: query.to_lowercase(), block })
 }
 
@@ -125,7 +125,7 @@ pub fn apply(src: &str, a: &Active, item: &Item) -> Change {
             Change::replace(a.range.clone(), s, at(a.range.start + open.len()))
         }
         Action::Fenced(text, caret) => {
-            let p = prefix(&src[line.clone()]).len;
+            let p = row_at(src, a.range.start).pre.len;
             Change::replace(line.start + p..a.range.end, text, at(line.start + p + caret))
         }
         // The menu inserts an embed through `PageEdit::pick_slash`; this only clears the slash.

@@ -5,7 +5,7 @@ use pulldown_cmark::{CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
 
 use super::{
     highlight::{COMMENT, highlight},
-    keys::{Kind, Prefix, prefix},
+    syntax::{Kind, Row, is_rule, prefix, scan},
 };
 use crate::blocks::latex::formula;
 
@@ -457,76 +457,20 @@ fn add_empties(src: &str, paras: &mut Vec<Para>) {
     *paras = out;
 }
 
-/// Source lines the scanner owns: block syntax per `keys::prefix`, outside code and math fences. Their `Prefix` is plain when pulldown parses them instead.
-fn scan(src: &str) -> Vec<(Range<usize>, Prefix)> {
-    let mut at = 0;
-    let rows: Vec<Range<usize>> = src
-        .split('\n')
-        .map(|l| {
-            let r = at..at + l.len() - usize::from(l.ends_with('\r'));
-            at += l.len() + 1;
-            r
-        })
-        .collect();
-    let (mut out, mut i) = (Vec::with_capacity(rows.len()), 0);
-    while i < rows.len() {
-        let line = &src[rows[i].clone()];
-        let held = if let Some((c, n)) = fence_open(line) {
-            Some(rows[i + 1..].iter().position(|r| fence_close(&src[r.clone()], c, n)).map_or(rows.len(), |k| i + k + 2))
-        // ponytail: pulldown still splits a `$$` block at a line that starts a block (`- x`); build the math para from the fenced lines to fix it.
-        } else if line.trim() == "$$" {
-            rows[i + 1..].iter().position(|r| src[r.clone()].trim() == "$$").map(|k| i + k + 2)
-        } else {
-            None
-        };
-        if let Some(end) = held {
-            out.extend(rows[i..end].iter().map(|r| (r.clone(), Prefix::default())));
-            i = end;
-            continue;
-        }
-        let p = prefix(line);
-        let owned = p.kind != Kind::Plain && !is_rule(line) && !line.contains(EMBED);
-        out.push((rows[i].clone(), if owned { p } else { Prefix::default() }));
-        i += 1;
-    }
-    out
-}
-
-/// A run of at least three of one of `-*_`, spaces between allowed.
-fn is_rule(line: &str) -> bool {
-    let t = line.trim();
-    let c = t.bytes().next();
-    matches!(c, Some(b'-' | b'*' | b'_')) && t.bytes().all(|b| Some(b) == c || matches!(b, b' ' | b'\t')) && t.bytes().filter(|b| Some(*b) == c).count() >= 3
-}
-
-/// The character and length of the fence a line opens.
-fn fence_open(line: &str) -> Option<(u8, usize)> {
-    let t = line.trim_start_matches(' ');
-    let c = *t.as_bytes().first().filter(|c| matches!(**c, b'`' | b'~'))?;
-    let n = t.bytes().take_while(|b| *b == c).count();
-    (line.len() - t.len() <= 3 && n >= 3 && (c == b'~' || !t[n..].contains('`'))).then_some((c, n))
-}
-
-fn fence_close(line: &str, c: u8, n: usize) -> bool {
-    let t = line.trim_start_matches(' ');
-    let run = t.bytes().take_while(|b| *b == c).count();
-    line.len() - t.len() <= 3 && run >= n && t[run..].trim().is_empty()
-}
-
 fn parse_blocks(src: &str) -> Vec<Para> {
     let rows = scan(src);
     let (mut out, mut tables, mut from, mut i) = (Vec::new(), 0, 0, 0);
     while i < rows.len() {
-        let kind = rows[i].1.kind;
+        let kind = rows[i].pre.kind;
         if kind == Kind::Plain {
             i += 1;
             continue;
         }
-        chunk(src, from..rows[i].0.start, &mut tables, &mut out);
-        let n = if kind == Kind::Quote { rows[i..].iter().take_while(|r| r.1.kind == Kind::Quote).count() } else { 1 };
+        chunk(src, from..rows[i].at.start, &mut tables, &mut out);
+        let n = if kind == Kind::Quote { rows[i..].iter().take_while(|r| r.pre.kind == Kind::Quote).count() } else { 1 };
         out.push(block(src, &rows[i..i + n]));
         i += n;
-        from = rows.get(i).map_or(src.len(), |r| r.0.start);
+        from = rows.get(i).map_or(src.len(), |r| r.at.start);
     }
     chunk(src, from..src.len(), &mut tables, &mut out);
     for i in 0..out.len() {
@@ -578,13 +522,13 @@ fn part(content: &str, bold: bool) -> Para {
 }
 
 /// A heading, a list item, or a run of quote lines as one paragraph; the prefixes are hidden and quote lines are joined as in the TS parser.
-fn block(src: &str, rows: &[(Range<usize>, Prefix)]) -> Para {
-    let (first, pre) = &rows[0];
-    let content = |(r, p): &(Range<usize>, Prefix)| r.start + p.len..r.end;
+fn block(src: &str, rows: &[Row]) -> Para {
+    let (first, pre) = (&rows[0].at, &rows[0].pre);
+    let content = |r: &Row| r.content()..r.at.end;
     let callout = if pre.kind == Kind::Quote { callout_marker(&src[content(&rows[0])]).map(|(name, _)| callout_kind(name)) } else { None };
     let heading = pre.kind == Kind::Heading;
     let mut p = Para::new(if heading { Role::Heading(pre.level) } else { Role::Body }, first.start);
-    (p.src.end, p.lead, p.callout) = (rows[rows.len() - 1].0.end, pre.len, callout);
+    (p.src.end, p.lead, p.callout) = (rows[rows.len() - 1].at.end, pre.len, callout);
     match pre.kind {
         Kind::Quote => (p.quote, p.indent) = (1, INDENT),
         Kind::Heading => {}

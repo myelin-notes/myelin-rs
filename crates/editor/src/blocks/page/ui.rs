@@ -12,6 +12,7 @@ use super::{
     layout::CellRef,
     input::{Dir, page, PageEdit, TableCmd, Unit, utf8_to_utf16, utf16_to_utf8},
     keys::{self, Mark},
+    syntax::{Kind, row_at},
 };
 use crate::view::CanvasView;
 
@@ -506,10 +507,9 @@ impl PageEditor {
         let at = self.to_window([c.x, c.y]);
         let src = self.ed.text(doc);
         let on = |m| keys::is_on(src, sel.clone(), m);
-        let line = keys::line_range(src, sel.start);
         let level = {
-            let p = keys::prefix(&src[line]);
-            if p.kind == keys::Kind::Heading { p.len - 1 } else { 0 }
+            let p = row_at(src, sel.start).pre;
+            if p.kind == Kind::Heading { p.level } else { 0 }
         };
         let cmd = |f: fn(&mut PageEdit, &mut Document)| {
             let e = entity.clone();
