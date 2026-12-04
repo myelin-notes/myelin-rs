@@ -52,6 +52,7 @@ impl Shaper for Mono {
 
     fn measure(&self, w: &Widget) -> Measure {
         match w {
+            Widget::Mermaid(s) if s.contains("bad") => Measure::Failed,
             Widget::Mermaid(s) if s.contains("tall") => Measure::Size([100.0, 900.0]),
             Widget::Mermaid(s) if s.contains("big") => Measure::Size([100.0, 130.0]),
             Widget::Mermaid(_) => Measure::Size([100.0, 100.0]),
@@ -115,7 +116,7 @@ fn inline_math_is_an_object_of_measured_width_that_wraps_with_the_text() {
 }
 
 #[test]
-fn figures_and_diagrams_show_their_source_while_the_selection_touches_them_and_formulas_never_do() {
+fn figures_show_their_source_while_the_selection_touches_them_and_formulas_and_diagrams_never_do() {
     let src = "intro\n\n$$\nx^2\n$$\n\n![cat](blob:1-0 \"A cat\")\n\n```mermaid\ngraph TD\n```\n\nouter\n";
     let roles = |ps: &[Para]| ps.iter().map(|p| p.role).collect::<Vec<_>>();
     assert_eq!(roles(&parse(src)), [Role::Body, Role::Widget, Role::Widget, Role::Widget, Role::Body]);
@@ -128,12 +129,13 @@ fn figures_and_diagrams_show_their_source_while_the_selection_touches_them_and_f
     let at_fig = src.find("![cat]").unwrap();
     let live = parse_live(src, at_fig, at_fig);
     assert_eq!(live[2].text, "![cat](blob:1-0 \"A cat\")");
-    // Mermaid shows its fences and its source, until a popover edits it.
+    // So is a diagram, with the caret in its source.
     let at_graph = src.find("graph").unwrap();
-    assert_eq!(parse_live(src, at_graph, at_graph)[3].text, "```mermaid\ngraph TD\n```");
-    // Selecting across the whole page reveals every widget but the formula.
+    let live = parse_live(src, at_graph, at_graph);
+    assert_eq!((roles(&live), live[3].widget.clone()), ([Role::Body, Role::Widget, Role::Widget, Role::Widget, Role::Body].to_vec(), Some(Widget::Mermaid("graph TD".into()))));
+    // Selecting across the whole page reveals every widget but formulas and diagrams.
     let all = parse_live(src, 0, src.len());
-    assert_eq!(all.iter().filter(|p| p.widget.is_some()).map(|p| p.role).collect::<Vec<_>>(), [Role::Widget]);
+    assert_eq!(all.iter().filter_map(|p| p.widget.clone()).collect::<Vec<_>>(), [Widget::Math("x^2".into()), Widget::Mermaid("graph TD".into())]);
     // Inline formulas stay pictures in a paragraph that shows its syntax, with the rest of its markup visible.
     let src = "a $x$ **b**\n\nc $y$ d\n";
     let live = parse_live(src, 3, 3);
@@ -271,6 +273,21 @@ fn highlight_is_cached_per_language_and_source() {
     assert_eq!((p.role, p.lang.as_deref(), p.text.as_str()), (Role::Code, Some("rust"), "fn a() {}"));
     assert_eq!(p.runs[0].1.tint, KEYWORD);
     assert_eq!(p.runs.iter().map(|r| r.0).sum::<usize>(), p.text.len());
+}
+
+#[test]
+fn a_diagram_that_does_not_render_keeps_its_stand_in_and_its_source_hidden_with_the_caret_in_it() {
+    let src = "a\n\n```mermaid\nbad\n```\n";
+    let body = src.find("bad").unwrap()..src.find("bad").unwrap() + 3;
+    for head in [0, body.start + 1] {
+        let l = layout(parse_live(src, head, head), &[], &Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false }, &Mono, &mut ShapeCache::default());
+        let o = l.objects.iter().find(|o| o.edit.is_some()).unwrap();
+        assert_eq!((o.kind.clone(), o.edit.clone()), (ObjKind::Missing, Some(body.clone())), "caret at {head}");
+        assert!(l.paras.iter().all(|p| !p.text.contains("```") && !p.text.contains("bad")), "caret at {head}");
+        // The picture's line is the body, where the caret of its popover is; it is found there and the popover is the diagram's.
+        assert!(l.lines.iter().any(|x| x.src == body));
+        assert_eq!(l.picture_at([o.rect[0] + 1.0, o.rect[1] + 1.0]), Some(body.clone()));
+    }
 }
 
 #[test]

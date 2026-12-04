@@ -487,9 +487,9 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                 }
             }
             let rect = [g.margin + bx.rect[0], y + bx.rect[1], bx.rect[2], bx.rect[3]];
-            // A formula's lines cover its body, where the caret of its popover is.
+            // A formula's or diagram's lines cover its body, where the caret of its popover is.
             let (src, edit) = match &p.widget {
-                Some(Widget::Math(_)) => (p.source_at(0)..p.src.end - p.trail, Some(p.source_at(0)..p.src.end - p.trail)),
+                Some(Widget::Math(_) | Widget::Mermaid(_)) => (p.source_at(0)..p.src.end - p.trail, Some(p.source_at(0)..p.src.end - p.trail)),
                 _ => (p.src.start..p.src.start, None),
             };
             objects.push(Object { band, rect, kind: bx.kind.clone(), edit });

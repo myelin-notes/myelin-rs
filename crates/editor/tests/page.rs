@@ -408,6 +408,31 @@ fn display_math_is_a_widget_with_hidden_delimiters_only_when_it_closes() {
 }
 
 #[test]
+fn a_closed_mermaid_fence_is_a_widget_with_hidden_fences_that_is_never_revealed() {
+    for (src, body) in [("```mermaid\ngraph TD\n  A-->B\n```", "graph TD\n  A-->B"), ("~~~mermaid\nx\n~~~", "x"), ("```mermaid\n\n```", ""), ("  ```mermaid title\nx\n```", "x"), ("```mermaid\n```", "")] {
+        let ps = parse(src);
+        let p = &ps[0];
+        assert_eq!((ps.len(), p.role, p.widget.clone()), (1, Role::Widget, Some(Widget::Mermaid(body.into()))), "{src:?}");
+        assert_eq!(&src[p.source_at(0)..p.src.end - p.trail], body, "{src:?}");
+        assert!(p.lead > 0 && p.trail > 0 && p.src == (0..src.len()), "{src:?}");
+        // The caret in the body or before the block leaves the picture alone, and so does a selection across it (its head being the fence-less start).
+        let inside = p.source_at(0)..p.src.end - p.trail;
+        for head in [0, inside.start, inside.end] {
+            let live = parse_live(src, head, head);
+            assert_eq!((live[0].role, live[0].widget.clone(), live[0].text.as_str()), (Role::Widget, p.widget.clone(), ""), "{src:?} at {head}");
+        }
+        assert_eq!(parse_live(src, src.len(), 0)[0].widget, p.widget);
+    }
+    // Unclosed, or closed by another kind of fence, it is text.
+    for src in ["```mermaid\nx", "```mermaid\nx\n~~~", "~~~mermaid\nx\n```", "```mermaidx\nx\n```"] {
+        assert!(parse(src).iter().all(|p| !matches!(p.widget, Some(Widget::Mermaid(_)))), "{src:?}");
+    }
+    // It is a block next to code and formulas, and rows in it are never block syntax.
+    let ps = parse("```js\na\n```\n```mermaid\n- b\n# c\n```\n$$\nx\n$$");
+    assert_eq!(ps.iter().map(|p| (p.role, p.widget.clone())).collect::<Vec<_>>(), [(Role::Code, None), (Role::Widget, Some(Widget::Mermaid("- b\n# c".into()))), (Role::Widget, Some(Widget::Math("x".into())))]);
+}
+
+#[test]
 fn an_inline_formula_that_does_not_lay_out_is_an_object_only_while_the_caret_is_in_it() {
     let src = r"a $\nosuchcmd$ b";
     let body = src.find('\\').unwrap()..src.rfind('$').unwrap();
@@ -449,10 +474,6 @@ fn a_fence_makes_a_code_block_only_when_it_closes_and_hides_its_fences() {
     // Blocks next to each other and between paragraphs.
     let roles: Vec<_> = parse("x\n\n```\na\n```\n```\nb\n```\n\ny").iter().map(|p| p.role).collect();
     assert_eq!(roles, [Role::Body, Role::Code, Role::Code, Role::Body]);
-    // Mermaid keeps its widget and shows its fences while the caret is inside.
-    let m = one("```mermaid\ngraph TD\n```");
-    assert_eq!((m.role, m.widget.clone()), (Role::Widget, Some(Widget::Mermaid("graph TD".into()))));
-    assert_eq!(parse_live("```mermaid\ngraph TD\n```", 14, 14)[0].text, "```mermaid\ngraph TD\n```");
 }
 
 #[test]

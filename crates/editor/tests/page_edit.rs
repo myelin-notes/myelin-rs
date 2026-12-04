@@ -4,7 +4,7 @@ use editor::blocks::page::{
     input::{Dir, PageEdit, Unit, block_at},
     keys::{self, Change, Mark, enter, heading, link, tab, toggle},
     layout::{Geometry, Glyph, Laid, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
-    markdown::{Role, Style, Widget, parse, parse_live},
+    markdown::{NestKind, Role, Style, Widget, parse, parse_live},
     slash,
     syntax::{self, Kind, prefix},
 };
@@ -619,10 +619,12 @@ fn set_language_rewrites_the_info_string_of_the_block_holding_the_offset() {
         ("```weird\nx|\n```", "weird", None),
         ("``` py  extra\nx|\n```", "py", None),
         ("```\nx|\n```", "", None),
-        // No code block, or one that is a diagram.
+        // A diagram has a language like any fenced block; no code block, or display math, has none to set.
+        ("```mermaid\ngraph|\n```", "js", Some("```js\ngraph|\n```")),
+        ("```js\nx|\n```", "mermaid", Some("```mermaid\nx|\n```")),
         ("plain|", "js", None),
-        ("```mermaid\ngraph|\n```", "js", None),
         ("$$\nx|\n$$", "js", None),
+        ("$$x|$$", "js", None),
     ];
     for (from, value, to) in cases {
         assert_eq!(run(from, value).as_deref(), to, "{from:?} {value:?}");
@@ -710,7 +712,7 @@ fn rig(s: &str) -> Rig {
 }
 
 fn body(r: &Rig) -> Option<(String, bool)> {
-    r.ed.math(&r.doc).map(|n| (r.text()[n.body].to_owned(), n.display))
+    r.ed.nested(&r.doc).map(|n| (r.text()[n.body.clone()].to_owned(), n.block()))
 }
 
 #[test]
@@ -752,6 +754,190 @@ fn the_caret_enters_and_leaves_a_formula_by_the_arrows_and_a_click_on_its_pictur
     let mut r = Rig::new("a $x$ b", 0);
     let l = r.relayout();
     assert!(r.ed.click(&mut r.doc, [l.lines[0].pos[0] + 1.0, l.lines[0].pos[1] + 5.0], 1, false));
+}
+
+/// The source a popover edits at the caret, as the body text and the kind.
+fn nest(r: &Rig) -> Option<(String, NestKind)> {
+    r.ed.nested(&r.doc).map(|n| (r.text()[n.body.clone()].to_owned(), n.kind))
+}
+
+/// What the popover's field holds and has selected, as the page sees it.
+fn field(r: &Rig) -> (String, Range<usize>) {
+    let n = r.ed.nested(&r.doc).unwrap();
+    let sel = r.ed.sel();
+    (r.text()[n.body.clone()].to_owned(), sel.start - n.body.start..sel.end - n.body.start)
+}
+
+fn mermaid(s: &str) -> Rig {
+    let r = rig(s);
+    assert_eq!(nest(&r).map(|n| n.1), Some(NestKind::Mermaid), "{s:?}");
+    r
+}
+
+#[test]
+fn a_diagram_opens_its_popover_by_the_arrows_a_click_on_it_or_by_typing_its_fence() {
+    // Whether the caret ends in the source, which is what opens the popover.
+    for (from, dir, to, inside) in [
+        ("a|\n\n```mermaid\ng\n```\n\nb", Dir::Right, "a\n\n```mermaid\n|g\n```\n\nb", true),
+        ("a|\n\n```mermaid\ng\n```\n\nb", Dir::Down, "a\n\n```mermaid\n|g\n```\n\nb", true),
+        ("a\n\n```mermaid\ng\n```\n\n|b", Dir::Left, "a\n\n```mermaid\ng|\n```\n\nb", true),
+        ("a\n\n```mermaid\ng\n```\n\n|b", Dir::Up, "a\n\n```mermaid\n|g\n```\n\nb", true),
+        ("a\n\n```mermaid\n|g\n```\n\nb", Dir::Left, "a|\n\n```mermaid\ng\n```\n\nb", false),
+        ("a\n\n```mermaid\ng|\n```\n\nb", Dir::Right, "a\n\n```mermaid\ng\n```\n\n|b", false),
+        ("a|\n\n~~~mermaid\n\n~~~\n\nb", Dir::Right, "a\n\n~~~mermaid\n|\n~~~\n\nb", true),
+    ] {
+        assert_eq!(go(from, dir), to, "{from:?} {dir:?}");
+        let (src, at) = caret(to);
+        assert_eq!(nest(&Rig::new(&src, at)).is_some(), inside, "{to:?}");
+    }
+    // A click on the picture, or on the stand-in of an empty one, puts the caret at the end of the source and starts no drag.
+    for (src, inside) in [("a\n\n```mermaid\ngraph\n  A\n```\n\nb", "graph\n  A"), ("```mermaid\n\n```", "")] {
+        let mut r = Rig::new(src, 0);
+        let l = r.relayout();
+        let o = l.objects.iter().find(|o| o.edit.is_some()).unwrap();
+        assert!(!r.ed.click(&mut r.doc, [o.rect[0] + o.rect[2] / 2.0, o.rect[1] + o.rect[3] / 2.0], 1, false));
+        let at = src.find(inside).unwrap() + inside.len() + if inside.is_empty() { 11 } else { 0 };
+        assert_eq!((r.ed.sel(), nest(&r)), (at..at, Some((inside.to_owned(), NestKind::Mermaid))), "{src:?}");
+    }
+    // The fence typed in a paragraph is text until the space (or Enter at its end), which makes the block with the caret in its empty body.
+    let mut r = Rig::new("a\n\n", 3);
+    type_keys(&mut r, "```mermaid");
+    assert_eq!(nest(&r), None);
+    type_keys(&mut r, " ");
+    assert_eq!((r.text().as_str(), r.ed.head, nest(&r)), ("a\n\n```mermaid\n\n```", 14, Some((String::new(), NestKind::Mermaid))));
+    let mut r = rig("a\n\n```mermaid|");
+    r.ed.enter(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), r.ed.head, nest(&r)), ("a\n\n```mermaid\n\n```", 14, Some((String::new(), NestKind::Mermaid))));
+    // Picking Mermaid on a code block's chip makes it a diagram with the caret still in its source, so the popover is open at once; picking another language gives the source back to the page.
+    let mut r = rig("a\n\n```js\nx|\n```");
+    r.ed.toggle_language(&r.doc, 3);
+    let (_, rows) = r.ed.language_menu(&r.doc).unwrap();
+    let at = rows.iter().position(|r| r.1 == "mermaid").unwrap();
+    assert!(r.ed.pick_language(&mut r.doc, Some(at)));
+    assert_eq!((r.text().as_str(), at_caret(&r).as_str(), nest(&r)), ("a\n\n```mermaid\nx\n```", "a\n\n```mermaid\nx|\n```", Some(("x".into(), NestKind::Mermaid))));
+    r.ed.toggle_nested_language(&r.doc);
+    let (m, rows) = r.ed.language_menu(&r.doc).unwrap();
+    assert_eq!(rows[m.pick].1, "mermaid", "the menu opens on the diagram's language");
+    let at = rows.iter().position(|r| r.1 == "rust").unwrap();
+    assert!(r.ed.pick_language(&mut r.doc, Some(at)));
+    assert_eq!((at_caret(&r).as_str(), nest(&r), keys::block_body(&r.text(), r.ed.head)), ("a\n\n```rust\nx|\n```", None, Some(11..12)), "an ordinary code block, the caret still in its body");
+    // The menu of the popover is the menu of a fenced block: none for display math, and a second toggle closes it.
+    let mut r = rig("$$\nx|\n$$");
+    r.ed.toggle_nested_language(&r.doc);
+    assert!(r.ed.language_menu(&r.doc).is_none());
+    let mut r = mermaid("```mermaid\nx|\n```");
+    r.ed.toggle_nested_language(&r.doc);
+    r.ed.toggle_nested_language(&r.doc);
+    assert!(r.ed.language_menu(&r.doc).is_none());
+}
+
+#[test]
+fn a_diagram_popover_mirrors_its_text_and_selection_and_follows_undo_and_remote_edits() {
+    let mut r = mermaid("a\n\n```mermaid\ng|\n```\n\nb");
+    r.ed.nested_replace(&mut r.doc, "gr", 1..2);
+    assert_eq!((r.text().as_str(), r.ed.sel(), field(&r)), ("a\n\n```mermaid\ngr\n```\n\nb", 15..16, ("gr".into(), 1..2)));
+    // A line of its own is part of the source, and a bare body (no line between the fences) gets one made.
+    r.ed.nested_replace(&mut r.doc, "gr\n  x", 6..6);
+    assert_eq!(nest(&r), Some(("gr\n  x".into(), NestKind::Mermaid)));
+    let mut bare = mermaid("```mermaid\n|```");
+    bare.ed.nested_replace(&mut bare.doc, "g", 1..1);
+    assert_eq!((bare.text().as_str(), nest(&bare)), ("```mermaid\ng\n```", Some(("g".into(), NestKind::Mermaid))));
+    // Typing groups into one undo step; undo and redo move the page text under the popover.
+    let mut r = mermaid("```mermaid\ng|\n```");
+    r.ed.nested_replace(&mut r.doc, "gx", 2..2);
+    r.ed.nested_replace(&mut r.doc, "gxy", 3..3);
+    r.ed.undo(&mut r.doc, false);
+    assert_eq!((r.text().as_str(), field(&r).0), ("```mermaid\ng\n```", "g".into()));
+    r.ed.undo(&mut r.doc, true);
+    assert_eq!((r.text().as_str(), field(&r)), ("```mermaid\ngxy\n```", ("gxy".into(), 3..3)));
+    // Someone else's edit above it moves the source, and the caret in it.
+    let mut r = mermaid("a\n\n```mermaid\ng|\n```");
+    let mut other = Document::new();
+    other.apply_update(&r.doc.encode()).unwrap();
+    other.edit_page_text(r.id, 0..0, "new\n\n");
+    r.doc.apply_update(&other.encode()).unwrap();
+    r.relayout();
+    assert_eq!((r.text().as_str(), r.ed.head, nest(&r)), ("new\n\na\n\n```mermaid\ng\n```", 20, Some(("g".into(), NestKind::Mermaid))));
+}
+
+#[test]
+fn enter_in_a_diagram_is_a_line_with_the_indent_and_three_in_a_row_leave_it_and_the_other_exits_keep_the_source() {
+    // Enter is a new line with the same indentation, also at the end of the text, where a formula would be left.
+    let mut r = mermaid("```mermaid\n  graph|\n```");
+    assert!(r.ed.nested_enter(&mut r.doc, "  graph", 7..7));
+    assert_eq!((r.text().as_str(), r.ed.head, field(&r)), ("```mermaid\n  graph\n  \n```", 21, ("  graph\n  ".into(), 10..10)));
+    // A selection is replaced first, and the line breaks where the caret is.
+    let mut r = mermaid("```mermaid\nab|\n```");
+    assert!(r.ed.nested_enter(&mut r.doc, "ab", 1..1));
+    assert_eq!(r.text(), "```mermaid\na\nb\n```");
+    // Two blank lines at the very end and Enter leave the block, dropping them, for the paragraph below (made when it is the last block).
+    let mut r = mermaid("```mermaid\ng|\n```");
+    for _ in 0..2 {
+        let (t, sel) = field(&r);
+        assert!(r.ed.nested_enter(&mut r.doc, &t, sel) && nest(&r).is_some());
+    }
+    assert_eq!(field(&r).0, "g\n\n");
+    let (t, sel) = field(&r);
+    assert!(r.ed.nested_enter(&mut r.doc, &t, sel));
+    assert_eq!((at_caret(&r).as_str(), nest(&r)), ("```mermaid\ng\n```\n\n|", None));
+    // With a non-paragraph below, one is made; with a paragraph below, the caret goes to it.
+    for (src, to) in [("```mermaid\ng\n\n|\n```\n\n# h", "```mermaid\ng\n```\n\n|\n\n# h"), ("```mermaid\ng\n\n|\n```\n\nb", "```mermaid\ng\n```\n\n|b")] {
+        let mut r = rig(src);
+        let (t, sel) = field(&r);
+        assert!(r.ed.nested_enter(&mut r.doc, &t, sel));
+        assert_eq!(at_caret(&r), to);
+    }
+    // Shift-Enter, Cmd/Ctrl-Enter and Escape leave without dropping anything.
+    for (src, to) in [("```mermaid\ng\n\n|\n```", "```mermaid\ng\n\n\n```\n\n|"), ("a\n\n```mermaid\ng|\n```\n\nb", "a\n\n```mermaid\ng\n```\n\n|b")] {
+        let mut r = rig(src);
+        r.ed.nested_exit(&mut r.doc);
+        assert_eq!((at_caret(&r).as_str(), nest(&r)), (to, None), "{src:?}");
+    }
+    // A formula still leaves at the end with Enter, and a diagram's Tab is no formula's.
+    let mut r = rig("$$\nx|\n$$");
+    assert!(r.ed.nested_enter(&mut r.doc, "x", 1..1) && nest(&r).is_none());
+}
+
+#[test]
+fn a_diagrams_tab_and_arrows_and_backspace_work_on_its_source_like_a_code_block() {
+    let mut r = mermaid("```mermaid\na|\nb\n```");
+    assert!(r.ed.nested_tab(&mut r.doc, "a\nb", 1..1, false));
+    assert_eq!(r.text(), "```mermaid\n  a\nb\n```");
+    assert!(r.ed.nested_tab(&mut r.doc, "  a\nb", 0..5, false));
+    assert_eq!((r.text().as_str(), nest(&r).unwrap().0), ("```mermaid\n    a\n  b\n```", "    a\n  b".into()));
+    assert!(r.ed.nested_tab(&mut r.doc, "    a\n  b", 0..9, true));
+    assert_eq!(r.text(), "```mermaid\n  a\nb\n```");
+    // Not for a formula, which leaves the key to its field.
+    for src in ["$$\nx|\n$$", "a $x|$ b"] {
+        let mut r = rig(src);
+        assert!(!r.ed.nested_tab(&mut r.doc, "x", 1..1, false));
+        assert_eq!(at_caret(&r), src);
+    }
+    // The arrows leave only from the edge they go to: Left and Up from the start, Right and Down from the end, on the first or last line.
+    let cases = [
+        ("a\n\n```mermaid\nxy|\n```\n\nb", "xy", 0..0, Dir::Left, Some(1)),
+        ("a\n\n```mermaid\nxy|\n```\n\nb", "xy", 0..0, Dir::Up, Some(1)),
+        ("a\n\n```mermaid\nxy|\n```\n\nb", "xy", 2..2, Dir::Right, Some(22)),
+        ("a\n\n```mermaid\nxy|\n```\n\nb", "xy", 2..2, Dir::Down, Some(22)),
+        ("a\n\n```mermaid\nxy|\n```\n\nb", "xy", 1..1, Dir::Left, None),
+        ("a\n\n```mermaid\nxy|\n```\n\nb", "xy", 0..2, Dir::Right, None),
+        ("a\n\n```mermaid\nxy|\n```\n\nb", "x\ny", 3..3, Dir::Up, None),
+        ("a\n\n```mermaid\nxy|\n```\n\nb", "x\ny", 1..1, Dir::Down, None),
+    ];
+    for (src, text, sel, dir, to) in cases {
+        let mut r = rig(src);
+        let before = r.ed.head;
+        assert_eq!(r.ed.nested_arrow(&mut r.doc, text, sel.clone(), dir), to.is_some(), "{src:?} {sel:?} {dir:?}");
+        assert_eq!(r.ed.head, to.unwrap_or(before), "{src:?} {sel:?} {dir:?}");
+    }
+    // Backspace on an empty source replaces the block with an empty paragraph, the caret in it; the popover losing the focus leaves the caret after the block.
+    let mut r = mermaid("a\n\n```mermaid\n|\n```\n\nb");
+    r.ed.nested_replace(&mut r.doc, "", 0..0);
+    r.ed.nested_delete(&mut r.doc);
+    assert_eq!((r.text().as_str(), r.ed.head, nest(&r)), ("a\n\n\n\nb", 3, None));
+    let mut r = mermaid("a\n\n```mermaid\ng|\n```\n\nb");
+    r.ed.nested_close(&mut r.doc);
+    assert_eq!((at_caret(&r).as_str(), nest(&r)), ("a\n\n```mermaid\ng\n```\n\n|b", None));
 }
 
 #[test]
@@ -824,23 +1010,23 @@ fn typing_the_closing_dollar_makes_the_formula_and_the_caret_goes_after_it() {
 #[test]
 fn the_popover_text_goes_into_the_page_with_its_selection_and_a_display_formula_has_lines() {
     let mut r = rig("a\n\n$$\nx|\n$$\n\nb");
-    r.ed.math_replace(&mut r.doc, "x+y", 1..2);
+    r.ed.nested_replace(&mut r.doc, "x+y", 1..2);
     assert_eq!((r.text().as_str(), r.ed.sel(), body(&r)), ("a\n\n$$\nx+y\n$$\n\nb", 7..8, Some(("x+y".into(), true))));
     // The same again is no change; a new line is part of a display formula's source.
     let before = r.text();
-    r.ed.math_replace(&mut r.doc, "x+y", 1..2);
+    r.ed.nested_replace(&mut r.doc, "x+y", 1..2);
     assert_eq!(r.text(), before);
-    r.ed.math_replace(&mut r.doc, "x+y\nz", 5..5);
+    r.ed.nested_replace(&mut r.doc, "x+y\nz", 5..5);
     assert_eq!((r.text().as_str(), r.ed.head), ("a\n\n$$\nx+y\nz\n$$\n\nb", 11));
     assert_eq!(body(&r), Some(("x+y\nz".into(), true)));
     // An inline formula has one line.
     let mut r = rig("a $x|$ b");
-    r.ed.math_replace(&mut r.doc, "x\ny", 3..3);
+    r.ed.nested_replace(&mut r.doc, "x\ny", 3..3);
     assert_eq!((r.text().as_str(), r.ed.head), ("a $x y$ b", 6));
     // Typing groups into one undo step, and undo and redo move the page text under the popover.
     let mut r = rig("a $x|$ b");
-    r.ed.math_replace(&mut r.doc, "xy", 2..2);
-    r.ed.math_replace(&mut r.doc, "xyz", 3..3);
+    r.ed.nested_replace(&mut r.doc, "xy", 2..2);
+    r.ed.nested_replace(&mut r.doc, "xyz", 3..3);
     r.ed.undo(&mut r.doc, false);
     assert_eq!((r.text().as_str(), body(&r)), ("a $x$ b", Some(("x".into(), false))));
     r.ed.undo(&mut r.doc, true);
@@ -867,14 +1053,14 @@ fn the_popover_text_goes_into_the_page_with_its_selection_and_a_display_formula_
 fn enter_and_the_escape_keys_leave_a_formula_and_backspace_on_an_empty_one_deletes_it() {
     // Enter at the very end leaves a display formula, anywhere else it is a new line for the field.
     let mut r = rig("a\n\n$$\nxy|\n$$\n\nb");
-    assert!(!r.ed.math_enter(&mut r.doc, "xy", 1..1));
-    assert!(!r.ed.math_enter(&mut r.doc, "xy", 0..2));
-    assert!(r.ed.math_enter(&mut r.doc, "xy", 2..2));
+    assert!(!r.ed.nested_enter(&mut r.doc, "xy", 1..1));
+    assert!(!r.ed.nested_enter(&mut r.doc, "xy", 0..2));
+    assert!(r.ed.nested_enter(&mut r.doc, "xy", 2..2));
     assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n$$\nxy\n$$\n\nb", 13, None), "in the paragraph below");
     // Leaving the last block makes the paragraph, and so does a block that is not a paragraph below it.
     for (src, to) in [("$$\nx|\n$$", "$$\nx\n$$\n\n|"), ("$$\nx|\n$$\n\n# h", "$$\nx\n$$\n\n|\n\n# h"), ("$$x|$$", "$$x$$\n\n|")] {
         let mut r = rig(src);
-        r.ed.math_exit(&mut r.doc);
+        r.ed.nested_exit(&mut r.doc);
         let mut shown = r.text();
         shown.insert(r.ed.head, '|');
         assert_eq!((shown.as_str(), body(&r)), (to, None), "{src:?}");
@@ -883,9 +1069,9 @@ fn enter_and_the_escape_keys_leave_a_formula_and_backspace_on_an_empty_one_delet
     for exit in 0..2 {
         let mut r = rig("a $xy|$ b");
         if exit == 0 {
-            assert!(r.ed.math_enter(&mut r.doc, "xy", 0..0));
+            assert!(r.ed.nested_enter(&mut r.doc, "xy", 0..0));
         } else {
-            r.ed.math_exit(&mut r.doc);
+            r.ed.nested_exit(&mut r.doc);
         }
         assert_eq!((r.ed.head, body(&r)), (6, None));
     }
@@ -910,28 +1096,28 @@ fn enter_and_the_escape_keys_leave_a_formula_and_backspace_on_an_empty_one_delet
     for (src, text, sel, dir, to) in cases {
         let mut r = rig(src);
         let before = r.ed.head;
-        assert_eq!(r.ed.math_arrow(&mut r.doc, text, sel.clone(), dir), to.is_some(), "{src:?} {sel:?} {dir:?}");
+        assert_eq!(r.ed.nested_arrow(&mut r.doc, text, sel.clone(), dir), to.is_some(), "{src:?} {sel:?} {dir:?}");
         assert_eq!(r.ed.head, to.unwrap_or(before), "{src:?} {sel:?} {dir:?}");
     }
     // What was typed since the page last saw the popover goes into the page first.
     let mut r = rig("a $x|$ b");
-    assert!(r.ed.math_arrow(&mut r.doc, "xy", 2..2, Dir::Right));
+    assert!(r.ed.nested_arrow(&mut r.doc, "xy", 2..2, Dir::Right));
     assert_eq!((r.text().as_str(), r.ed.head), ("a $xy$ b", 6));
     // Backspace on an empty one: a display formula becomes an empty paragraph, an inline one is gone.
     let mut r = rig("a\n\n$$\n|\n$$\n\nb");
-    r.ed.math_replace(&mut r.doc, "", 0..0);
-    r.ed.math_delete(&mut r.doc);
+    r.ed.nested_replace(&mut r.doc, "", 0..0);
+    r.ed.nested_delete(&mut r.doc);
     assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n\n\nb", 3, None));
     let mut r = rig("a $x|$ b");
-    r.ed.math_replace(&mut r.doc, "", 0..0);
+    r.ed.nested_replace(&mut r.doc, "", 0..0);
     assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a  b", 2, None));
     // The popover losing the focus leaves the caret after the formula.
     let mut r = rig("a $x|$ b");
-    r.ed.math_close(&mut r.doc);
+    r.ed.nested_close(&mut r.doc);
     assert_eq!((r.ed.head, body(&r)), (5, None));
     // Right and Down at the end of the last block leave it for a new paragraph.
     let mut r = rig("a\n\n$$\nx|\n$$");
-    assert!(r.ed.math_arrow(&mut r.doc, "x", 1..1, Dir::Right));
+    assert!(r.ed.nested_arrow(&mut r.doc, "x", 1..1, Dir::Right));
     assert_eq!((r.text().as_str(), r.ed.head, body(&r)), ("a\n\n$$\nx\n$$\n\n", 12, None));
 }
 
@@ -1125,7 +1311,7 @@ fn a_collapsed_caret_never_rests_in_a_hidden_prefix_but_ranges_keep_their_ends()
 
 #[test]
 fn no_key_leaves_a_collapsed_caret_inside_a_hidden_prefix_or_fence() {
-    let src = "# Head\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> body\n> \n\n```js\n- x\n# y\n```\n```\n```\n\n```\n\n```\n$$\n- z\n$$\n\n$$x$$\n\n$$\n\n$$\nin $y$ line\n\ntail\n\n```\nlast\n```";
+    let src = "# Head\n\npara\n- a\n  - b\n1. c\n- [ ] d\n> q1\n> q2\n\n> [!note] T\n> body\n> \n\n```js\n- x\n# y\n```\n```\n```\n\n```\n\n```\n$$\n- z\n$$\n\n$$x$$\n\n$$\n\n$$\nin $y$ line\n\n```mermaid\ng TD\n  A\n```\n```mermaid\n\n```\n~~~mermaid\n~~~\n\ntail\n\n```\nlast\n```";
     let rests = |r: &Rig| {
         let rows = syntax::scan(&r.text(), Some(r.ed.head));
         let row = &rows[syntax::row_of(&rows, r.ed.head)];

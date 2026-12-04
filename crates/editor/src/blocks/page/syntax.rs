@@ -76,26 +76,31 @@ pub enum Part {
     Whole,
 }
 
-/// The block a row is a line of, besides block prefixes: code, mermaid and `$$` lines are never block syntax.
+/// The block a row is a line of, besides block prefixes: code, diagram and `$$` lines are never block syntax. The delimiters of either kind are hidden and the caret rests in the body only.
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum Fence {
     #[default]
     None,
-    /// Display math, drawn as the formula: its delimiters are hidden and the caret rests in the body, which a popover edits.
-    Math(Part),
-    /// Its fences show while the caret is inside.
-    Mermaid(Part),
-    /// Its fences are hidden: the caret rests in the body only.
+    /// Edited in the page.
     Code(Part),
+    /// Drawn as a picture (display math or a diagram) and edited in a popover.
+    Popover(Part),
 }
 
 impl Fence {
+    pub fn part(self) -> Option<Part> {
+        match self {
+            Fence::None => None,
+            Fence::Code(p) | Fence::Popover(p) => Some(p),
+        }
+    }
+
     pub fn opens(self) -> bool {
-        matches!(self, Fence::Code(Part::Open) | Fence::Mermaid(Part::Open) | Fence::Math(Part::Open | Part::Whole))
+        matches!(self.part(), Some(Part::Open | Part::Whole))
     }
 
     pub fn closes(self) -> bool {
-        matches!(self, Fence::Code(Part::Close) | Fence::Mermaid(Part::Close) | Fence::Math(Part::Close | Part::Whole))
+        matches!(self.part(), Some(Part::Close | Part::Whole))
     }
 }
 
@@ -105,7 +110,7 @@ pub struct Row {
     pub at: Range<usize>,
     /// Plain unless the scanner owns the line: then its prefix is hidden.
     pub pre: Prefix,
-    /// The code, mermaid or `$$` block the line is a line of.
+    /// The code, diagram or `$$` block the line is a line of.
     pub fence: Fence,
     /// Hidden bytes at the end of a `$$x$$` line.
     pub tail: usize,
@@ -117,14 +122,14 @@ impl Row {
         self.at.start + self.pre.len
     }
 
-    /// A line of a code, mermaid or `$$` block, fences included.
+    /// A line of a code, diagram or `$$` block, fences included.
     pub fn fenced(&self) -> bool {
         self.fence != Fence::None
     }
 
-    /// A line with a hidden fence: of a code block or display math, which the caret rests in only between the fences.
+    /// A line with a hidden fence, which the caret rests in only between the fences: a fence of a code block, or any line of a popover block.
     pub fn hidden(&self) -> bool {
-        matches!(self.fence, Fence::Code(Part::Open | Part::Close) | Fence::Math(_))
+        matches!(self.fence, Fence::Code(Part::Open | Part::Close) | Fence::Popover(_))
     }
 }
 
@@ -150,10 +155,10 @@ pub fn scan(src: &str, hold: Option<usize>) -> Vec<Row> {
         // A fence that is never closed is plain text.
         let close = fence_open(line).filter(|_| !held(&rows[i])).and_then(|(c, n)| rows[i + 1..].iter().position(|r| !held(r) && fence_close(&src[r.clone()], c, n)));
         if let Some(k) = close {
-            let (end, mermaid) = (i + 1 + k, lang(line) == "mermaid");
+            let (end, diagram) = (i + 1 + k, lang(line) == "mermaid");
             for (j, r) in rows[i..=end].iter().enumerate() {
                 let part = if j == 0 { Part::Open } else if i + j == end { Part::Close } else { Part::Body };
-                out.push(row(r, Prefix::default(), if mermaid { Fence::Mermaid(part) } else { Fence::Code(part) }, 0));
+                out.push(row(r, Prefix::default(), if diagram { Fence::Popover(part) } else { Fence::Code(part) }, 0));
             }
             i = end + 1;
             continue;
@@ -162,13 +167,13 @@ pub fn scan(src: &str, hold: Option<usize>) -> Vec<Row> {
         if let Some(k) = close {
             let end = i + 1 + k;
             for (j, r) in rows[i..=end].iter().enumerate() {
-                out.push(row(r, Prefix::default(), Fence::Math(if j == 0 { Part::Open } else if i + j == end { Part::Close } else { Part::Body }), 0));
+                out.push(row(r, Prefix::default(), Fence::Popover(if j == 0 { Part::Open } else if i + j == end { Part::Close } else { Part::Body }), 0));
             }
             i = end + 1;
             continue;
         }
         if let Some((lead, tail)) = single_math(line) {
-            out.push(row(&rows[i], Prefix { len: lead, ..Prefix::default() }, Fence::Math(Part::Whole), tail));
+            out.push(row(&rows[i], Prefix { len: lead, ..Prefix::default() }, Fence::Popover(Part::Whole), tail));
             i += 1;
             continue;
         }
@@ -199,7 +204,7 @@ pub fn row_at(src: &str, at: usize) -> Row {
     rows.swap_remove(i)
 }
 
-/// A block with hidden fences, code or display math: its rows, and the body between the fences in the source.
+/// A block with hidden fences (code, a diagram or display math): its rows, and the body between the fences in the source.
 pub struct Block {
     pub rows: Range<usize>,
     pub body: Range<usize>,
@@ -209,9 +214,9 @@ pub struct Block {
 pub fn block_of(rows: &[Row], i: usize) -> Option<Block> {
     let (open, close) = match rows[i].fence {
         Fence::Code(_) => (Fence::Code(Part::Open), Fence::Code(Part::Close)),
-        Fence::Math(Part::Whole) => return Some(Block { rows: i..i + 1, body: rows[i].content()..rows[i].at.end - rows[i].tail }),
-        Fence::Math(_) => (Fence::Math(Part::Open), Fence::Math(Part::Close)),
-        _ => return None,
+        Fence::Popover(Part::Whole) => return Some(Block { rows: i..i + 1, body: rows[i].content()..rows[i].at.end - rows[i].tail }),
+        Fence::Popover(_) => (Fence::Popover(Part::Open), Fence::Popover(Part::Close)),
+        Fence::None => return None,
     };
     let open = rows[..=i].iter().rposition(|r| r.fence == open)?;
     let close = i + rows[i..].iter().position(|r| r.fence == close)?;

@@ -229,6 +229,7 @@ fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32
                 None => None,
             }
         }
+        // ponytail: each change of a diagram's source requests its picture afresh and shows the stand-in until it renders; TS debounces and keeps the last picture meanwhile.
         ObjKind::Mermaid(src) => {
             let nat = sizes.get(widget::key("mermaid", src, false));
             let b = texture_bucket(ppu * nat.map_or(1.0, |n| rect[2] / n[0]));
@@ -524,7 +525,7 @@ impl PageRenderer {
             s.ed.page_h = page.page_h - 2.0 * page.margin;
             (s.origin, s.zoom) = (origin, z);
         });
-        if state.update(cx, |s, pcx| s.sync_math(doc, window, pcx)) {
+        if state.update(cx, |s, pcx| s.sync_popover(doc, window, pcx)) {
             cx.notify();
         }
         let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));

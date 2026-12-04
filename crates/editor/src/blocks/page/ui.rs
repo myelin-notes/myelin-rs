@@ -11,7 +11,9 @@ use myelin_core::{doc::Document, table::Align};
 use super::{
     layout::CellRef,
     input::{Dir, page, PageEdit, TableCmd, Unit, utf8_to_utf16, utf16_to_utf8},
+    highlight,
     keys::{self, Mark},
+    markdown::{NestKind, Nested},
     syntax::{Kind, row_at},
 };
 use crate::view::CanvasView;
@@ -23,15 +25,15 @@ fn read_images(paths: &[std::path::PathBuf]) -> Vec<(String, Vec<u8>)> {
     paths.iter().filter_map(|p| Some((p.file_stem()?.to_string_lossy().into_owned(), std::fs::read(p).ok()?))).collect()
 }
 
-/// Gives the page the popover's text, then leaves the formula.
+/// Gives the page the popover's text, then leaves the source.
 fn exit(ed: &mut PageEdit, doc: &mut Document, text: &str, sel: Range<usize>) -> bool {
-    ed.math_replace(doc, text, sel);
-    ed.math_exit(doc);
+    ed.nested_replace(doc, text, sel);
+    ed.nested_exit(doc);
     true
 }
 
 fn history(ed: &mut PageEdit, doc: &mut Document, text: &str, sel: Range<usize>, redo: bool) -> bool {
-    ed.math_replace(doc, text, sel);
+    ed.nested_replace(doc, text, sel);
     ed.undo(doc, redo);
     true
 }
@@ -46,8 +48,11 @@ fn select(s: &mut EditableTextState, sel: &Range<usize>, cx: &mut Context<Editab
 
 gpui::actions!(page_edit, [SoftBreak, ExitBlock, Outdent, PageUp, PageDown, SelectPageUp, SelectPageDown, Bold, Italic, Code, Strike, Link]);
 
-/// The popover that edits a formula's source; the page's own key context does not reach it.
-const MATH_CONTEXT: &str = "PageMath";
+/// The popover that edits a formula's or diagram's source; the page's own key context does not reach it.
+const POPOVER_CONTEXT: &str = "PagePopover";
+const POPOVER_H: f32 = 330.0;
+const POPOVER_PAD: f32 = 8.0;
+const POPOVER_CHIP_H: f32 = 22.0;
 
 pub fn bindings() -> Vec<KeyBinding> {
     let mut keys: Vec<KeyBinding> = default_bindings()
@@ -65,12 +70,16 @@ pub fn bindings() -> Vec<KeyBinding> {
         .with::<Link>("secondary-k")
         .as_keybindings(Some(CONTEXT))
         .collect();
-    keys.extend([KeyBinding::new("shift-enter", SoftBreak, Some(MATH_CONTEXT)), KeyBinding::new("secondary-enter", ExitBlock, Some(MATH_CONTEXT))]);
+    keys.extend([
+        KeyBinding::new("shift-enter", SoftBreak, Some(POPOVER_CONTEXT)),
+        KeyBinding::new("secondary-enter", ExitBlock, Some(POPOVER_CONTEXT)),
+        KeyBinding::new("shift-tab", Outdent, Some(POPOVER_CONTEXT)),
+    ]);
     keys
 }
 
-/// The text field of a formula's popover, and what it and the page last agreed on: the text and the selection in it.
-struct MathPopover {
+/// The text field of a popover, and what it and the page last agreed on: the text and the selection in it.
+struct Popover {
     state: Entity<EditableTextState>,
     agreed: (String, Range<usize>),
     was_focused: bool,
@@ -92,13 +101,13 @@ pub struct PageEditor {
     mirror: String,
     /// The cell being edited, for input-method geometry.
     cell_ref: Option<CellRef>,
-    math: Option<MathPopover>,
+    pop: Option<Popover>,
 }
 
 impl PageEditor {
     pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, focus: FocusHandle, shared: Rc<Cell<(usize, usize)>>, mirror: String) -> Self {
         shared.set((ed.anchor, ed.head));
-        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, shared, mirror, cell_ref: None, math: None }
+        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, shared, mirror, cell_ref: None, pop: None }
     }
 
     /// Runs `f` on the editing state and the document, then publishes the result.
@@ -167,10 +176,10 @@ impl PageEditor {
         .unwrap_or(false)
     }
 
-    /// Brings the popover in step with the page once a frame: it opens while the caret is in a formula's source, follows the page when the text moved under it (undo, someone else's edit), and gives the page what was typed in it. `true` when the page changed.
-    pub fn sync_math(&mut self, doc: &mut Document, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(n) = self.ed.math(doc) else {
-            if self.math.take().is_some() {
+    /// Brings the popover in step with the page once a frame: it opens while the caret is in a formula's or diagram's source, follows the page when the text moved under it (undo, someone else's edit), and gives the page what was typed in it. `true` when the page changed.
+    pub fn sync_popover(&mut self, doc: &mut Document, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(n) = self.ed.nested(doc) else {
+            if self.pop.take().is_some() {
                 window.focus(&self.focus, cx);
             }
             return false;
@@ -178,7 +187,7 @@ impl PageEditor {
         let body = self.ed.text(doc)[n.body.clone()].to_owned();
         let sel = self.ed.sel();
         let sel = sel.start - n.body.start..sel.end - n.body.start;
-        let Some(m) = self.math.as_mut() else {
+        let Some(m) = self.pop.as_mut() else {
             let state = cx.new(|cx| EditableTextState::new(StringStorage::from(body.as_str()), cx));
             // The page takes what is typed on its next frame.
             let observe = cx.observe(&state, |s, _, cx| {
@@ -188,13 +197,13 @@ impl PageEditor {
             });
             state.update(cx, |s, cx| select(s, &sel, cx));
             window.focus(&state.read(cx).focus_handle(cx), cx);
-            self.math = Some(MathPopover { state, agreed: (body, sel), was_focused: false, _observe: observe });
+            self.pop = Some(Popover { state, agreed: (body, sel), was_focused: false, _observe: observe });
             return false;
         };
         let (text, typed) = (m.state.read(cx).as_str().to_owned(), m.state.read(cx).selected_byte_range());
         let mut changed = false;
         if (text.as_str(), &typed) != (m.agreed.0.as_str(), &m.agreed.1) {
-            self.ed.math_replace(doc, &text, typed.clone());
+            self.ed.nested_replace(doc, &text, typed.clone());
             m.agreed = (text, typed);
             changed = true;
         } else if body != m.agreed.0 || sel != m.agreed.1 {
@@ -210,7 +219,7 @@ impl PageEditor {
         let focused = m.state.read(cx).focus_handle(cx).is_focused(window);
         m.was_focused |= focused;
         if m.was_focused && !focused {
-            self.ed.math_close(doc);
+            self.ed.nested_close(doc);
             changed = true;
         }
         if changed {
@@ -220,8 +229,8 @@ impl PageEditor {
     }
 
     /// Runs `f` on the page with the popover's text and selection, which it first gives to the page.
-    fn math_do(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut PageEdit, &mut Document, &str, Range<usize>) -> bool) -> bool {
-        let Some(m) = &self.math else { return false };
+    fn popover_do(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut PageEdit, &mut Document, &str, Range<usize>) -> bool) -> bool {
+        let Some(m) = &self.pop else { return false };
         let (text, sel) = (m.state.read(cx).as_str().to_owned(), m.state.read(cx).selected_byte_range());
         self.with_doc(cx, |ed, doc| f(ed, doc, &text, sel)).unwrap_or(false)
     }
@@ -382,8 +391,8 @@ impl PageEditor {
     /// The editing surface for the frame: selection and caret painting, pointer and input-method wiring, key actions, the slash menu and the selection toolbar.
     pub fn element(&self, entity: &Entity<Self>, doc: &Document, window: &mut Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> AnyElement {
         let (laid, sel, end, marked) = (self.ed.laid.clone(), self.ed.sel(), self.ed.end, self.ed.marked.clone());
-        // The formula's popover has the caret, not the page.
-        let in_math = self.math.is_some();
+        // The popover has the caret, not the page.
+        let in_popover = self.pop.is_some();
         let cell = self.ed.cell_ref(doc).zip(self.ed.cell.clone());
         let (origin, zoom, focus) = (self.origin, self.zoom, self.focus.clone());
         let me = entity.clone();
@@ -408,7 +417,7 @@ impl PageEditor {
                     {
                         window.paint_quad(PaintQuad::new(to_px([k.x, k.y, 1.5 / zoom.max(0.5), k.h])).background(ink));
                     }
-                } else if let Some(laid) = laid.as_ref().filter(|_| !in_math) {
+                } else if let Some(laid) = laid.as_ref().filter(|_| !in_popover) {
                     for (_, r) in laid.rects(sel.clone()) {
                         window.paint_quad(PaintQuad::new(to_px(r)).background(ink.opacity(0.25)));
                     }
@@ -523,11 +532,12 @@ impl PageEditor {
         if let Some(menu) = self.slash_menu(entity, doc, ink, paper) {
             out = out.child(menu);
         }
-        if let Some(menu) = self.language_menu(entity, doc, ink, paper) {
-            out = out.child(menu);
-        }
-        if let Some(pop) = self.math_popover(entity, window, rect_px, ink, paper) {
+        // The language menu of a diagram opens over its popover.
+        if let Some(pop) = self.popover(entity, window, rect_px, ink, paper) {
             out = out.child(pop);
+        }
+        if let Some(menu) = self.language_menu(entity, doc, window, rect_px, ink, paper) {
+            out = out.child(menu);
         }
         if let Some(bar) = self.toolbar(entity, doc, ink, paper) {
             out = out.child(bar);
@@ -583,115 +593,172 @@ impl PageEditor {
         Some(menu)
     }
 
-    /// The source editor of the formula the caret is in, under the formula.
-    fn math_popover(&self, entity: &Entity<Self>, window: &mut Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+    /// Where the popover of the source the caret is in goes, in window pixels: left, top and width. A block's is under it and as wide, an inline formula's starts at the formula.
+    fn popover_frame(&self, window: &Window, rect_px: [f32; 4]) -> Option<(Nested, f32, f32, f32)> {
         const MIN_W: f32 = 240.0;
-        const MAX_H: f32 = 300.0;
-        let (m, laid) = (self.math.as_ref()?, self.ed.laid.as_ref()?);
+        let laid = self.ed.laid.as_ref()?;
         let n = laid.nested(self.ed.sel())?;
         let obj = laid.objects.iter().find(|o| o.edit.as_ref() == Some(&n.body))?;
-        // A display formula's popover is as wide as its block, an inline one starts at the formula.
-        let (left, width) = match laid.lines.iter().find(|l| l.src == n.body).filter(|_| n.display) {
+        let (left, width) = match laid.lines.iter().find(|l| l.src == n.body).filter(|_| n.block()) {
             Some(l) => (l.pos[0], rect_px[2] / self.zoom - 2.0 * l.pos[0]),
             None => (obj.rect[0], obj.rect[2]),
         };
         let (at, w) = (self.to_window([left, obj.rect[1] + obj.rect[3]]), (width * self.zoom).max(MIN_W));
         let vp = window.viewport_size();
-        let (x, y) = (at.x.as_f32().min(vp.width.as_f32() - w - 8.0).max(8.0), (at.y.as_f32() + 6.0).min(vp.height.as_f32() - MAX_H - 8.0).max(8.0));
-        let me = entity.clone();
-        let w_ = &*window;
-        Some(
-            div()
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(w))
-                .p(px(8.0))
-                .rounded(px(10.0))
-                .bg(paper)
-                .border_1()
-                .border_color(ink.opacity(0.2))
-                .shadow_md()
-                .key_context(MATH_CONTEXT)
-                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                // The page's keys that the field would otherwise take.
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Enter, _, cx| {
-                    if s.math_do(cx, |ed, doc, t, sel| ed.math_enter(doc, t, sel)) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Escape, _, cx| {
-                    cx.stop_propagation();
-                    s.math_do(cx, exit);
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &SoftBreak, _, cx| {
-                    cx.stop_propagation();
-                    s.math_do(cx, exit);
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &ExitBlock, _, cx| {
-                    cx.stop_propagation();
-                    s.math_do(cx, exit);
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavLeft, _, cx| {
-                    if s.math_do(cx, |ed, doc, t, sel| ed.math_arrow(doc, t, sel, Dir::Left)) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavRight, _, cx| {
-                    if s.math_do(cx, |ed, doc, t, sel| ed.math_arrow(doc, t, sel, Dir::Right)) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavUp, _, cx| {
-                    if s.math_do(cx, |ed, doc, t, sel| ed.math_arrow(doc, t, sel, Dir::Up)) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavDown, _, cx| {
-                    if s.math_do(cx, |ed, doc, t, sel| ed.math_arrow(doc, t, sel, Dir::Down)) {
-                        cx.stop_propagation();
-                    }
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &DeleteLeft, _, cx| {
-                    let gone = s.math_do(cx, |ed, doc, t, sel| {
-                        let empty = t.is_empty();
-                        if empty {
-                            ed.math_replace(doc, t, sel);
-                            ed.math_delete(doc);
-                        }
-                        empty
-                    });
-                    if gone {
-                        cx.stop_propagation();
-                    }
-                }))
-                // The page keeps the history, so the field's own is not used.
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Undo, _, cx| {
-                    cx.stop_propagation();
-                    s.math_do(cx, |ed, doc, t, sel| history(ed, doc, t, sel, false));
-                }))
-                .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Redo, _, cx| {
-                    cx.stop_propagation();
-                    s.math_do(cx, |ed, doc, t, sel| history(ed, doc, t, sel, true));
-                }))
-                .child(text_area("math-source").state(m.state.downgrade()).placeholder("LaTeX").caret_color(ink).text_color(ink).font_family(super::MONO).text_size(px(13.0)).w_full().max_h(px(MAX_H - 16.0))),
-        )
+        let (x, y) = (at.x.as_f32().min(vp.width.as_f32() - w - 8.0).max(8.0), (at.y.as_f32() + 6.0).min(vp.height.as_f32() - POPOVER_H - 8.0).max(8.0));
+        Some((n, x, y, w))
     }
 
-    fn language_menu(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Stateful<gpui::Div>> {
+    /// The source editor of the formula or diagram the caret is in; a diagram's has its language chip above the text.
+    fn popover(&self, entity: &Entity<Self>, window: &mut Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+        let p = self.pop.as_ref()?;
+        let (n, x, y, w) = self.popover_frame(window, rect_px)?;
+        let me = entity.clone();
+        let w_ = &*window;
+        let mut pop = div()
+            .absolute()
+            .left(px(x))
+            .top(px(y))
+            .w(px(w))
+            .p(px(POPOVER_PAD))
+            .rounded(px(10.0))
+            .bg(paper)
+            .border_1()
+            .border_color(ink.opacity(0.2))
+            .shadow_md()
+            .flex()
+            .flex_col()
+            .gap(px(4.0))
+            .key_context(POPOVER_CONTEXT)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            // The page's keys that the field would otherwise take.
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Enter, _, cx| {
+                if s.lang_pick(cx, None) || s.popover_do(cx, |ed, doc, t, sel| ed.nested_enter(doc, t, sel)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Escape, _, cx| {
+                cx.stop_propagation();
+                if s.lang_open(cx) {
+                    s.command(cx, |ed, _| ed.lang_menu = None);
+                } else {
+                    s.popover_do(cx, exit);
+                }
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &SoftBreak, _, cx| {
+                cx.stop_propagation();
+                s.popover_do(cx, exit);
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &ExitBlock, _, cx| {
+                cx.stop_propagation();
+                s.popover_do(cx, exit);
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Tab, _, cx| {
+                if s.popover_do(cx, |ed, doc, t, sel| ed.nested_tab(doc, t, sel, false)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Outdent, _, cx| {
+                if s.popover_do(cx, |ed, doc, t, sel| ed.nested_tab(doc, t, sel, true)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavLeft, _, cx| {
+                if s.popover_do(cx, |ed, doc, t, sel| ed.nested_arrow(doc, t, sel, Dir::Left)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavRight, _, cx| {
+                if s.popover_do(cx, |ed, doc, t, sel| ed.nested_arrow(doc, t, sel, Dir::Right)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavUp, _, cx| {
+                if s.lang_open(cx) {
+                    s.command(cx, |ed, doc| ed.move_language(doc, -1));
+                    cx.stop_propagation();
+                } else if s.popover_do(cx, |ed, doc, t, sel| ed.nested_arrow(doc, t, sel, Dir::Up)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavDown, _, cx| {
+                if s.lang_open(cx) {
+                    s.command(cx, |ed, doc| ed.move_language(doc, 1));
+                    cx.stop_propagation();
+                } else if s.popover_do(cx, |ed, doc, t, sel| ed.nested_arrow(doc, t, sel, Dir::Down)) {
+                    cx.stop_propagation();
+                }
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &DeleteLeft, _, cx| {
+                let gone = s.popover_do(cx, |ed, doc, t, sel| {
+                    let empty = t.is_empty();
+                    if empty {
+                        ed.nested_replace(doc, t, sel);
+                        ed.nested_delete(doc);
+                    }
+                    empty
+                });
+                if gone {
+                    cx.stop_propagation();
+                }
+            }))
+            // The page keeps the history, so the field's own is not used.
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Undo, _, cx| {
+                cx.stop_propagation();
+                s.popover_do(cx, |ed, doc, t, sel| history(ed, doc, t, sel, false));
+            }))
+            .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Redo, _, cx| {
+                cx.stop_propagation();
+                s.popover_do(cx, |ed, doc, t, sel| history(ed, doc, t, sel, true));
+            }));
+        if n.kind == NestKind::Mermaid {
+            let e = me.clone();
+            pop = pop.child(
+                div()
+                    .id("popover-language")
+                    .h(px(POPOVER_CHIP_H))
+                    .flex()
+                    .items_center()
+                    .self_start()
+                    .px(px(6.0))
+                    .rounded(px(5.0))
+                    .bg(ink.opacity(0.08))
+                    .text_size(px(11.0))
+                    .text_color(ink.opacity(0.7))
+                    .child(format!("{} \u{25be}", highlight::label("mermaid")))
+                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                        cx.stop_propagation();
+                        e.update(cx, |s, cx| s.command(cx, |ed, doc| ed.toggle_nested_language(doc)));
+                    }),
+            );
+        }
+        let hint = if n.kind == NestKind::Mermaid { "Mermaid diagram" } else { "LaTeX" };
+        Some(pop.child(text_area("popover-source").state(p.state.downgrade()).placeholder(hint).caret_color(ink).text_color(ink).font_family(super::MONO).text_size(px(13.0)).w_full().max_h(px(POPOVER_H - 2.0 * POPOVER_PAD - POPOVER_CHIP_H - 4.0))))
+    }
+
+    fn language_menu(&self, entity: &Entity<Self>, doc: &Document, window: &Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> Option<gpui::Stateful<gpui::Div>> {
         const SHOWN: usize = 10;
         const WIDTH: f32 = 160.0;
         let (m, rows) = self.ed.language_menu(doc)?;
         let laid = self.ed.laid.as_ref()?;
-        let chip = laid.chips.iter().find(|c| laid.paras[c.para].src.start == m.at)?;
-        let at = self.to_window([chip.rect[0] + chip.rect[2], chip.rect[1] + chip.rect[3]]);
+        // Under the code block's chip, or under the chip in the popover of a diagram, which has none in the page.
+        let (left, top) = match laid.chips.iter().find(|c| laid.paras[c.para].src.start == m.at) {
+            Some(chip) => {
+                let at = self.to_window([chip.rect[0] + chip.rect[2], chip.rect[1] + chip.rect[3]]);
+                (at.x - px(WIDTH), at.y + px(4.0))
+            }
+            None => {
+                let (_, x, y, _) = self.popover_frame(window, rect_px)?;
+                (px(x + POPOVER_PAD), px(y + POPOVER_PAD + POPOVER_CHIP_H + 4.0))
+            }
+        };
         let first = (m.pick + 1).saturating_sub(SHOWN);
         let wheel = entity.clone();
         let mut menu = div()
             .id("language-menu")
             .absolute()
-            .left(at.x - px(WIDTH))
-            .top(at.y + px(4.0))
+            .left(left)
+            .top(top)
             .w(px(WIDTH))
             .p(px(4.0))
             .rounded(px(8.0))

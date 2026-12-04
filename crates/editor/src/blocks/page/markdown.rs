@@ -135,9 +135,9 @@ impl Para {
         (r + src - s).min(end)
     }
 
-    /// The paragraph with its inline markdown syntax visible: the source lines it covers become its text, and the markers are dimmed; block prefixes stay hidden and formulas stay pictures. Display math is never revealed.
+    /// The paragraph with its inline markdown syntax visible: the source lines it covers become its text, and the markers are dimmed; block prefixes stay hidden and formulas stay pictures. Formulas and diagrams are never revealed.
     pub fn reveal(&self, src: &str) -> Para {
-        if matches!(self.widget, Some(Widget::Math(_))) {
+        if matches!(self.widget, Some(Widget::Math(_) | Widget::Mermaid(_))) {
             return self.clone();
         }
         let a = line_start(src, self.src.start);
@@ -185,21 +185,7 @@ impl Para {
         let (mut text, mut map, mut runs) = (String::new(), Vec::new(), Vec::new());
         let mut push = |n: usize, st: Style| push_run(&mut runs, n, st);
         match &self.widget {
-            // ponytail: a diagram still reveals its fences and source in place; move it to the formula's popover to match.
-            Some(Widget::Mermaid(_)) => {
-                let body = &src[a..b];
-                let (open, close) = (body.find('\n').map_or(body.len(), |i| i + 1), body.rfind('\n').map_or(0, |i| i + 1));
-                let code = Style { mono: true, ..Style::default() };
-                if open <= close {
-                    push(open, marker);
-                    push(close - open, code);
-                    push(body.len() - close, marker);
-                } else {
-                    push(body.len(), code);
-                }
-                (text, map) = (body.to_owned(), vec![(0, a)]);
-            }
-            Some(Widget::Figure { .. } | Widget::Math(_)) => {
+            Some(_) => {
                 push(b - a, Style::default());
                 (text, map) = (src[a..b].to_owned(), vec![(0, a)]);
             }
@@ -436,19 +422,38 @@ pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
     paras
 }
 
-/// A formula whose source the selection is in, which a popover edits: the source between its delimiters.
+/// What a popover edits the source of: a formula on lines of its own or inside text, or a diagram.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum NestKind {
+    Display,
+    Inline,
+    Mermaid,
+}
+
+/// A formula or diagram whose source the selection is in, which a popover edits: the source between its delimiters.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct Nested {
     pub body: Range<usize>,
-    pub display: bool,
+    pub kind: NestKind,
 }
 
-/// The formula holding all of `sel` in its body.
+impl Nested {
+    /// A block of its own, whose popover is as wide as the block and which holds lines.
+    pub fn block(&self) -> bool {
+        self.kind != NestKind::Inline
+    }
+}
+
+/// The formula or diagram holding all of `sel` in its body.
 pub fn nested_in(paras: &[Para], sel: Range<usize>) -> Option<Nested> {
     let contains = |b: &Range<usize>| b.start <= sel.start && sel.end <= b.end;
-    paras.iter().find_map(|p| match &p.widget {
-        Some(Widget::Math(_)) => Some(p.src.start + p.lead..p.src.end - p.trail).filter(contains).map(|body| Nested { body, display: true }),
-        _ => p.objects.iter().map(Inline::body).find(contains).map(|body| Nested { body, display: false }),
+    paras.iter().find_map(|p| {
+        let kind = match &p.widget {
+            Some(Widget::Math(_)) => NestKind::Display,
+            Some(Widget::Mermaid(_)) => NestKind::Mermaid,
+            _ => return p.objects.iter().map(Inline::body).find(contains).map(|body| Nested { body, kind: NestKind::Inline }),
+        };
+        Some(p.src.start + p.lead..p.src.end - p.trail).filter(contains).map(|body| Nested { body, kind })
     })
 }
 
@@ -514,8 +519,8 @@ fn parse_blocks(src: &str, hold: Option<usize>) -> Vec<Para> {
             Kind::Quote => quote_run(&rows, i).len(),
             _ => 1,
         };
-        out.push(if matches!(r.fence, Fence::Math(_)) {
-            math(src, &rows[i..i + n])
+        out.push(if matches!(r.fence, Fence::Popover(_)) {
+            popover(src, &rows[i..i + n])
         } else if r.fence.opens() {
             code(src, &rows[i..i + n])
         } else if loose {
@@ -599,19 +604,20 @@ fn part(content: &str, bold: bool, hold: Option<usize>) -> Para {
     literal(content, bold)
 }
 
-/// A display formula on its own lines (or on one, `$$x$$`), drawn as a widget: the delimiters are hidden and the caret rests in the body.
-fn math(src: &str, rows: &[Row]) -> Para {
+/// A display formula (on its own lines, or on one as `$$x$$`) or a diagram, drawn as a widget: the delimiters are hidden and the caret rests in the body.
+fn popover(src: &str, rows: &[Row]) -> Para {
     let (first, last) = (&rows[0], &rows[rows.len() - 1]);
     let body = rows.get(1..rows.len() - 1).unwrap_or_default();
     let (start, end) = if rows.len() == 1 { (first.content(), first.at.end - first.tail) } else { (body.first().map_or(last.at.start, |r| r.at.start), body.last().map_or(last.at.start, |r| r.at.end)) };
     let mut p = Para::new(Role::Widget, first.at.start);
     p.src = first.at.start..last.at.end;
     (p.lead, p.trail) = (start - p.src.start, p.src.end - end);
-    p.widget = Some(Widget::Math(src[start..end].replace("\r\n", "\n")));
+    let body = src[start..end].replace("\r\n", "\n");
+    p.widget = Some(if src[first.at.clone()].trim_start().starts_with('$') { Widget::Math(body) } else { Widget::Mermaid(body) });
     p
 }
 
-/// A closed fenced block: code, whose fences stay hidden, or a mermaid widget.
+/// A closed fenced block of code, whose fences stay hidden.
 fn code(src: &str, rows: &[Row]) -> Para {
     let (open, close) = (&rows[0], &rows[rows.len() - 1]);
     let body = &rows[1..rows.len() - 1];
@@ -625,13 +631,6 @@ fn code(src: &str, rows: &[Row]) -> Para {
         }
         p.map.push((p.text.len(), r.at.start));
         p.text.push_str(&src[r.at.clone()]);
-    }
-    if lang == "mermaid" {
-        let w = Para::new(Role::Widget, p.src.start);
-        (p.role, p.size, p.line_h, p.top, p.bottom) = (w.role, w.size, w.line_h, w.top, w.bottom);
-        p.widget = Some(Widget::Mermaid(std::mem::take(&mut p.text)));
-        p.map.clear();
-        return p;
     }
     // An empty body with no line of its own sits at the closing fence.
     let start = body.first().map_or(close.at.start, |r| r.at.start);

@@ -93,13 +93,13 @@ impl Laid {
         out
     }
 
-    /// The source of the formula whose picture is under a frame-space point.
-    pub fn formula_at(&self, p: [f32; 2]) -> Option<Range<usize>> {
+    /// The source of the formula or diagram whose picture is under a frame-space point.
+    pub fn picture_at(&self, p: [f32; 2]) -> Option<Range<usize>> {
         let hit = |o: &&Object| p[0] >= o.rect[0] && p[0] < o.rect[0] + o.rect[2] && p[1] >= o.rect[1] && p[1] < o.rect[1] + o.rect[3];
         self.objects.iter().filter(hit).find_map(|o| o.edit.clone())
     }
 
-    /// The formula holding all of `sel` in its source.
+    /// The formula or diagram holding all of `sel` in its source.
     pub fn nested(&self, sel: Range<usize>) -> Option<Nested> {
         nested_in(&self.paras, sel)
     }

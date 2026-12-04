@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     markdown::callout_marker,
-    syntax::{Block, Fence, Kind, Part, Row, block_of, body_at, fence_like, is_rule, lang, prefix, quote_run, row_at, row_of, scan},
+    syntax::{Block, Kind, Part, Row, block_of, body_at, fence_like, fence_open, is_rule, lang, prefix, quote_run, row_at, row_of, scan},
 };
 
 const UNIT: &str = "  ";
@@ -116,7 +116,7 @@ fn code_enter(src: &str, rows: &[Row], code: &Block, at: usize, soft: bool) -> O
         return Some(exit_code(src, rows, code, !soft));
     }
     let row = &rows[row_of(rows, at)];
-    let line = if row.fence == Fence::Code(Part::Body) { &src[row.at.clone()] } else { "" };
+    let line = if row.fence.part() == Some(Part::Body) { &src[row.at.clone()] } else { "" };
     put(at..at, format!("\n{}", &line[..line.len() - line.trim_start_matches(' ').len()]))
 }
 
@@ -295,6 +295,12 @@ pub fn block_body(src: &str, at: usize) -> Option<Range<usize>> {
     body_at(&scan(src, Some(at)), at).map(|c| c.body)
 }
 
+/// Where the block whose body holds the caret at `at` starts, which is its opening fence.
+pub fn block_start(src: &str, at: usize) -> Option<usize> {
+    let rows = scan(src, Some(at));
+    body_at(&rows, at).map(|b| rows[b.rows.start].at.start)
+}
+
 /// Whether `at` is on a fence line of a code block, where no caret may be and nothing may be deleted into.
 pub fn on_fence(src: &str, hold: usize, at: usize) -> bool {
     let rows = scan(src, Some(hold));
@@ -306,17 +312,21 @@ pub fn bare_body(src: &str, at: usize) -> bool {
     fence_like(&src[line_range(src, at)]) && body_at(&scan(src, Some(at)), at).is_some_and(|c| c.rows.len() == 2)
 }
 
-/// The language in the opening fence of the code block holding `at`, as the page looks with the caret at `hold`.
-pub fn code_lang(src: &str, hold: usize, at: usize) -> Option<&str> {
-    let rows = scan(src, Some(hold));
-    let code = block_of(&rows, row_of(&rows, at)).filter(|_| matches!(rows[row_of(&rows, at)].fence, Fence::Code(_)))?;
-    Some(lang(&src[rows[code.rows.start].at.clone()]))
+/// The opening row of the fenced block (code or a diagram, not display math) holding `at`.
+fn fenced(src: &str, rows: &[Row], at: usize) -> Option<usize> {
+    block_of(rows, row_of(rows, at)).map(|b| b.rows.start).filter(|&i| fence_open(&src[rows[i].at.clone()]).is_some())
 }
 
-/// Sets the language of the code block holding `at` (as the page looks with the caret at `hold`), keeping its fence and the selection `sel`; `None` for no code block, or one that already has it. An empty `value` is a bare fence.
+/// The language in the opening fence of the block holding `at`, as the page looks with the caret at `hold`.
+pub fn code_lang(src: &str, hold: usize, at: usize) -> Option<&str> {
+    let rows = scan(src, Some(hold));
+    Some(lang(&src[rows[fenced(src, &rows, at)?].at.clone()]))
+}
+
+/// Sets the language of the fenced block holding `at` (as the page looks with the caret at `hold`), keeping its fence and the selection `sel`; `None` for no such block, or one that already has it. An empty `value` is a bare fence.
 pub fn set_language(src: &str, hold: usize, at: usize, value: &str, sel: Range<usize>) -> Option<Change> {
     let rows = scan(src, Some(hold));
-    let open = &rows[block_of(&rows, row_of(&rows, at)).filter(|_| matches!(rows[row_of(&rows, at)].fence, Fence::Code(_)))?.rows.start];
+    let open = &rows[fenced(src, &rows, at)?];
     let line = &src[open.at.clone()];
     let fence = line.trim_start_matches(' ');
     let info = fence.trim_start_matches(fence.as_bytes()[0] as char).len();
