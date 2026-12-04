@@ -547,10 +547,26 @@ fn shift(p: &mut Para, by: usize) {
 /// Lines pulldown parses; table embeds split them, and each becomes a `Role::Table` para numbered across the whole page.
 fn chunk(src: &str, range: Range<usize>, hold: Option<usize>, tables: &mut usize, out: &mut Vec<Para>) {
     let text = |out: &mut Vec<Para>, from: usize, to: usize| {
-        for mut p in parse_text(&src[from..to], 0, hold.and_then(|h| h.checked_sub(from))) {
-            shift(&mut p, from);
-            out.push(p);
+        let mut ps = parse_text(&src[from..to], 0, hold.and_then(|h| h.checked_sub(from)));
+        ps.iter_mut().for_each(|p| shift(p, from));
+        // Whatever pulldown reads as markup without text (a bare `#` or `-`, a reference definition, a setext underline) shows as typed.
+        let (mut lost, mut k, mut line) = (Vec::new(), 0, from);
+        for l in src[from..to].split_inclusive('\n') {
+            let text = l.trim_end_matches(['\n', '\r']);
+            while ps.get(k).is_some_and(|p| p.src.end <= line) {
+                k += 1;
+            }
+            if !text.trim().is_empty() && ps.get(k).is_none_or(|p| p.src.start >= line + text.len()) {
+                let mut p = literal(text, false);
+                shift(&mut p, line);
+                p.src = line..line + text.len();
+                lost.push(p);
+            }
+            line += l.len();
         }
+        ps.extend(lost);
+        ps.sort_by_key(|p| p.src.start);
+        out.extend(ps);
     };
     let mut at = range.start;
     for (i, _) in src[range.clone()].match_indices(EMBED) {
@@ -685,8 +701,6 @@ fn parse_text(src: &str, bold: u32, hold: Option<usize>) -> Vec<Para> {
                 Tag::Paragraph => s.begin(Role::Body, r.start),
                 // Only an indented block is left, which TS treats as text.
                 Tag::CodeBlock(_) => s.begin(Role::Body, r.start),
-                // Block syntax the scanner leaves here (`-\t`, setext) only breaks paragraphs.
-                Tag::Heading { .. } | Tag::List(_) | Tag::Item | Tag::BlockQuote(_) => s.flush(None),
                 Tag::Image { dest_url, title, .. } => {
                     if s.alone(src, &r) {
                         s.widget(Widget::Figure { src: dest_url.to_string(), alt: String::new(), caption: title.to_string() }, r.end);
@@ -716,7 +730,9 @@ fn parse_text(src: &str, bold: u32, hold: Option<usize>) -> Vec<Para> {
                     }
                     s.flush(Some(r.end));
                 }
-                TagEnd::Paragraph | TagEnd::TableHead | TagEnd::TableRow => s.flush(Some(r.end)),
+                TagEnd::Paragraph | TagEnd::TableRow => s.flush(Some(r.end)),
+                // The delimiter row after the head is syntax, hidden within the head's paragraph.
+                TagEnd::TableHead => s.flush(Some(src[r.end..].find('\n').map_or(src.len(), |i| r.end + i))),
                 TagEnd::Heading(_) | TagEnd::List(_) | TagEnd::Item | TagEnd::BlockQuote(_) => s.flush(None),
                 TagEnd::Image => {
                     if !std::mem::take(&mut s.fig) {

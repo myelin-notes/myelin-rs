@@ -5,7 +5,6 @@ use editor::blocks::page::{
     keys::{self, Change, Mark, enter, heading, link, tab, toggle},
     layout::{Geometry, Glyph, Laid, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
     markdown::{Role, Style, Widget, parse, parse_live},
-
     slash,
     syntax::{self, Kind, prefix},
 };
@@ -267,6 +266,27 @@ fn a_prefix_is_one_flat_block_syntax_whatever_follows_it() {
 fn type_keys(r: &mut Rig, s: &str) {
     for c in s.chars() {
         r.type_(&c.to_string());
+    }
+}
+
+#[test]
+fn a_marker_typed_key_by_key_shows_as_text_until_the_space_makes_the_empty_block() {
+    for (typed, role, marker) in [("#", Role::Heading(1), None), ("##", Role::Heading(2), None), ("-", Role::Body, Some("\u{2022}")), ("*", Role::Body, Some("\u{2022}")), ("1.", Role::Body, Some("1.")), ("1)", Role::Body, Some("1."))] {
+        for lead in ["", "a\n\n"] {
+            let mut r = Rig::new(lead, lead.len());
+            let paras = |r: &mut Rig| r.relayout().paras.iter().map(|p| (p.role, p.text.clone(), p.marker.clone())).collect::<Vec<_>>();
+            let before: Vec<_> = if lead.is_empty() { Vec::new() } else { vec![(Role::Body, "a".to_owned(), None)] };
+            for (i, c) in typed.char_indices() {
+                r.type_(&c.to_string());
+                let shown = [before.clone(), vec![(Role::Body, typed[..=i].to_owned(), None)]].concat();
+                assert_eq!(paras(&mut r), shown, "{lead:?} after {:?}", &typed[..=i]);
+                assert_eq!(r.ed.head, lead.len() + i + 1);
+            }
+            r.type_(" ");
+            let block = [before.clone(), vec![(role, String::new(), marker.map(str::to_owned))]].concat();
+            assert_eq!(paras(&mut r), block, "{lead:?} after {typed:?} and the space");
+            assert_eq!(r.ed.head, lead.len() + typed.len() + 1);
+        }
     }
 }
 

@@ -293,6 +293,97 @@ fn the_scanner_leaves_fences_math_rules_and_embeds_to_pulldown() {
     assert_eq!(crlf, [("a".into(), 0..3), ("b".into(), 5..8)]);
 }
 
+/// The non-blank lines of `src` as source ranges.
+fn lines(src: &str) -> Vec<std::ops::Range<usize>> {
+    let mut at = 0;
+    src.split('\n')
+        .map(|l| {
+            let r = at..at + l.len();
+            at += l.len() + 1;
+            r
+        })
+        .filter(|r| !src[r.clone()].trim().is_empty())
+        .collect()
+}
+
+/// Every non-blank line lies in some paragraph, so nothing typed is ever invisible; a hidden fence row or embed byte lies in its block's or table's.
+fn assert_covered(src: &str, paras: &[Para], what: &str) {
+    for l in lines(src) {
+        assert!(paras.iter().any(|p| p.src.start < l.end && l.start < p.src.end), "{src:?} {what}: line {:?} is in no paragraph, which are {:?}", &src[l.clone()], paras.iter().map(|p| (p.text.as_str(), p.src.clone())).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn a_bare_block_marker_or_other_markup_without_text_shows_as_typed() {
+    let shown = |src: &str| parse(src).iter().map(|p| (p.role, p.text.clone())).collect::<Vec<_>>();
+    for bare in ["#", "##", "######", "-", "*", "+", "1.", "1)", "-\t", "#\t", "[a]: http://x", "===", "  #", "#hash"] {
+        assert_eq!(shown(bare), [(Role::Body, bare.to_owned())], "{bare:?}");
+        let live = parse_live(bare, bare.len(), bare.len());
+        assert_eq!(live.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), [bare], "{bare:?} with the caret on it has no blank line of its own");
+        assert_eq!(shown(&format!("a\n\n{bare}\n\nb")).iter().map(|p| p.1.as_str()).collect::<Vec<_>>(), ["a", bare, "b"], "{bare:?} between paragraphs");
+    }
+    // A setext underline is its own plain paragraph below the text; the TS parser has no setext headings.
+    assert_eq!(shown("Title\n==="), [(Role::Body, "Title".into()), (Role::Body, "===".into())]);
+    assert_eq!(shown("Title\n---"), [(Role::Body, "Title".into()), (Role::Body, "---".into())]);
+    // A bare `>` is still a quote line and `---` a rule.
+    assert_eq!(parse("> a\n>\n> b").len(), 1);
+    assert_eq!(shown("---"), [(Role::Rule, String::new())]);
+}
+
+#[test]
+fn every_non_blank_line_is_in_some_paragraph_whatever_the_lines_around_it() {
+    let tricky = [
+        "a", "#", "##", "-", "*", "+", "1.", "1)", "-\t", "#\t", "[a]: http://x", "===", "---", ">", "> a", "# h", "- i", "1. n", "- [ ] t", "$$", "$$x$$", "```", "```js", "<!-- c -->", "<div>", "    code", "| a | b |", "|---|---|", "\u{1}", "***", "  - x", "![a](b)", "<u>", "\\",
+    ];
+    let check = |src: &str| {
+        assert_covered(src, &parse(src), "parsed");
+        for head in [0, src.len()] {
+            assert_covered(src, &parse_live(src, head, head), "live");
+        }
+    };
+    for a in tricky {
+        for sep in ["\n", "\n\n"] {
+            for b in tricky {
+                check(&format!("{a}{sep}{b}"));
+                check(&format!("{a}{sep}{b}\n"));
+            }
+        }
+    }
+    for a in &tricky[..14] {
+        for b in &tricky[..14] {
+            for c in &tricky[..14] {
+                check(&format!("{a}\n{b}\n{c}"));
+                check(&format!("{a}\n\n{b}\n{c}\n\n"));
+            }
+        }
+    }
+    // With the caret on a plain line the live page adds no paragraph of its own.
+    for a in ["#", "##", "-", "1.", "-\t", "[a]: http://x", "===", "a"] {
+        for src in [a.to_owned(), format!("x\n\n{a}\n\ny")] {
+            let at = src.find(a).unwrap();
+            for head in [at, at + a.len()] {
+                assert_eq!(parse_live(&src, head, head).len(), parse(&src).len(), "{src:?} at {head}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_typed_pipe_table_shows_its_rows_and_the_delimiter_row_hides_in_the_head() {
+    let src = "| a | b |\n|---|---|\n| 1 | 2 |";
+    let ps = parse(src);
+    assert_eq!(ps.iter().map(|p| p.text.as_str()).collect::<Vec<_>>(), ["a | b", "1 | 2"]);
+    assert_eq!(ps.iter().map(|p| p.src.clone()).collect::<Vec<_>>(), [0..19, 20..29], "the head covers the delimiter line");
+    assert_covered(src, &ps, "parsed");
+    // The caret on the delimiter line is in the head, which shows its source then; nowhere does the page add a paragraph for it.
+    for head in [0, 14, 19, 20, src.len()] {
+        let live = parse_live(src, head, head);
+        assert_eq!(live.len(), 2, "caret at {head}");
+        assert_covered(src, &live, "live");
+    }
+    assert_eq!(parse_live(src, 15, 15)[0].text, "| a | b |\n|---|---|");
+}
+
 #[test]
 fn display_math_is_a_widget_with_hidden_delimiters_only_when_it_closes() {
     let math = |src: &str| {
