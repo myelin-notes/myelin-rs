@@ -1,15 +1,19 @@
 use myelin_core::{
     block::{BlockId, BlockKind, Page},
     doc::{Document, ElementHandle},
+    node::{Kind, NodeData, Pos},
     stroke,
 };
 
 const FRAME: [f32; 4] = [100.0, 200.0, 700.0, 1000.0];
 
-fn page(text: &str) -> (Document, BlockId) {
+fn page(paras: &[&str]) -> (Document, BlockId) {
     let mut d = Document::new();
     let l = d.add_layer();
-    let id = d.add_block(l, FRAME, BlockKind::Page(Page { text: text.into(), ..Page::custom() })).unwrap();
+    let id = d.add_block(l, FRAME, BlockKind::Page(Page::custom())).unwrap();
+    for (i, p) in paras.iter().enumerate() {
+        d.insert_node(id, i, NodeData::plain(Kind::Para, p)).unwrap();
+    }
     (d, id)
 }
 
@@ -28,44 +32,50 @@ fn near(a: [f32; 4], b: [f32; 4]) {
 }
 
 fn offsets(d: &Document, page: BlockId) -> Vec<usize> {
-    d.page_slots(page).iter().map(|s| s.offset).collect()
+    d.page_slots(page).iter().map(|s| s.node).collect()
 }
 
 #[test]
-fn anchor_follows_text_edited_before_it_and_collapses_when_its_text_is_deleted() {
-    let (mut d, id) = page("first\n\nsecond\n\nthird");
+fn anchor_follows_nodes_edited_before_it_and_collapses_when_its_node_is_deleted() {
+    let (mut d, id) = page(&["first", "second", "third"]);
     let s = stroke_at(&mut d, 150.0, 300.0);
-    d.anchor(&s, id, 7, [0.0, 80.0], false).unwrap();
-    assert_eq!(offsets(&d, id), [7]);
-    d.edit_page_text(id, 0..0, "new ");
-    assert_eq!(offsets(&d, id), [11]);
-    d.edit_page_text(id, 4..11, "");
-    assert_eq!(offsets(&d, id), [4]);
-    d.edit_page_text(id, 0..d.find_block(id).map_or(0, |(_, b)| match &b.kind { BlockKind::Page(p) => p.text.len(), _ => 0 }), "");
-    assert_eq!(offsets(&d, id), [0]);
+    d.anchor(&s, id, 1, [0.0, 80.0], false).unwrap();
+    assert_eq!(offsets(&d, id), [1]);
+    d.insert_node(id, 0, NodeData::plain(Kind::Para, "new")).unwrap();
+    assert_eq!(offsets(&d, id), [2]);
+    d.insert(id, Pos { node: 2, at: 0 }, "typing in it moves nothing ", &Default::default()).unwrap();
+    d.split(id, Pos { node: 2, at: 3 }).unwrap();
+    assert_eq!(offsets(&d, id), [2]);
+    d.remove_node(id, 2).unwrap();
+    assert_eq!(offsets(&d, id), [2], "collapses to where the node was");
+    d.remove_node(id, 2).unwrap();
+    d.remove_node(id, 2).unwrap();
+    assert_eq!(offsets(&d, id), [2], "after the last node");
+    d.page_undo_boundary(id);
+    d.remove_node(id, 0).unwrap();
+    assert_eq!(offsets(&d, id), [1]);
 }
 
 #[test]
-fn concurrent_remote_text_edit_moves_the_anchor() {
-    let (mut a, id) = page("first\n\nsecond");
+fn concurrent_remote_node_edits_move_the_anchor() {
+    let (mut a, id) = page(&["first", "second"]);
     let s = stroke_at(&mut a, 150.0, 300.0);
-    a.anchor(&s, id, 7, [0.0, 80.0], true).unwrap();
+    a.anchor(&s, id, 1, [0.0, 80.0], true).unwrap();
     let mut b = Document::load(&a.encode()).unwrap();
-    b.edit_page_text(id, 0..0, "remote ");
-    a.edit_page_text(id, 5..5, "!");
+    b.insert_node(id, 0, NodeData::plain(Kind::Para, "remote")).unwrap();
+    a.insert_node(id, 2, NodeData::plain(Kind::Para, "local")).unwrap();
     a.apply_update(&b.encode()).unwrap();
     b.apply_update(&a.encode()).unwrap();
-    assert_eq!(offsets(&a, id), [15]);
-    assert_eq!(offsets(&b, id), [15]);
+    assert_eq!(offsets(&a, id), [2]);
     assert_eq!(a.page_slots(id), b.page_slots(id));
 }
 
 #[test]
 fn stroke_anchor_and_unlink_round_trip_preserves_world_position() {
-    let (mut d, id) = page("some text");
+    let (mut d, id) = page(&["some text"]);
     let s = stroke_at(&mut d, 150.0, 300.0);
     let before = d.bounds(&s).unwrap();
-    let ink = d.anchor(&s, id, 3, [0.0, 37.3], false).unwrap();
+    let ink = d.anchor(&s, id, 1, [0.0, 37.3], false).unwrap();
     assert_eq!(d.layers()[0].strokes(), 0);
     near(d.bounds(&ink).unwrap(), before);
     assert_eq!(d.anchored(&ink), Some((id, false)));
@@ -77,7 +87,7 @@ fn stroke_anchor_and_unlink_round_trip_preserves_world_position() {
 
 #[test]
 fn anchored_elements_move_with_their_frame_and_their_origin() {
-    let (mut d, id) = page("some text");
+    let (mut d, id) = page(&["some text"]);
     let layer = d.layers()[0].id;
     let block = d.add_block(layer, [300.0, 400.0, 80.0, 30.0], BlockKind::Text { text: "t".into(), size: 20.0, color: 0 }).unwrap();
     let s = stroke_at(&mut d, 150.0, 300.0);
@@ -97,7 +107,7 @@ fn anchored_elements_move_with_their_frame_and_their_origin() {
 
 #[test]
 fn dragging_anchored_ink_keeps_its_gap_distance_and_unlinking_a_block_keeps_its_place() {
-    let (mut d, id) = page("some text");
+    let (mut d, id) = page(&["some text"]);
     let layer = d.layers()[0].id;
     let block = d.add_block(layer, [300.0, 400.0, 80.0, 30.0], BlockKind::Text { text: "t".into(), size: 20.0, color: 0 }).unwrap();
     d.anchor(&ElementHandle::Block(block), id, 0, [0.0, 100.0], true).unwrap();
@@ -113,12 +123,12 @@ fn dragging_anchored_ink_keeps_its_gap_distance_and_unlinking_a_block_keeps_its_
 
 #[test]
 fn anchors_round_trip_and_ink_goes_with_its_frame() {
-    let (mut d, id) = page("some text");
+    let (mut d, id) = page(&["some text"]);
     let layer = d.layers()[0].id;
     let block = d.add_block(layer, [300.0, 400.0, 80.0, 30.0], BlockKind::Text { text: "t".into(), size: 20.0, color: 0 }).unwrap();
     let s = stroke_at(&mut d, 150.0, 300.0);
-    let ink = d.anchor(&s, id, 2, [0.0, 10.0], false).unwrap();
-    d.anchor(&ElementHandle::Block(block), id, 5, [0.0, 10.0], true).unwrap();
+    let ink = d.anchor(&s, id, 0, [0.0, 10.0], false).unwrap();
+    d.anchor(&ElementHandle::Block(block), id, 1, [0.0, 10.0], true).unwrap();
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(loaded.page_slots(id), d.page_slots(id));
     assert_eq!(loaded.find_block(block).unwrap().1.anchor, d.find_block(block).unwrap().1.anchor);

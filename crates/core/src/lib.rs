@@ -1,7 +1,9 @@
 pub mod anchor;
+pub mod block;
 pub mod camera;
 pub mod doc;
-pub mod block;
+pub mod markdown;
+pub mod node;
 pub mod stroke;
 pub mod synth;
 pub mod table;

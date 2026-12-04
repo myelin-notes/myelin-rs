@@ -43,7 +43,7 @@ pub struct PrepareCtx<'a> {
     pub blobs: &'a Blobs,
     /// `Document::blocks_rev`; unchanged means no block changed since the last frame.
     pub blocks_rev: u64,
-    /// Anchored elements per page, with their text offsets resolved.
+    /// Anchored elements per page, with their node indices resolved.
     pub slots: &'a HashMap<BlockId, Vec<Slot>>,
     /// Appended in draw order, before the layer's ink.
     pub quads: &'a mut Vec<Quad>,

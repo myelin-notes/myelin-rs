@@ -1,22 +1,21 @@
 mod anchors;
+mod autoformat;
+mod nodes;
 mod tables;
 
 use std::{
-    borrow::Cow,
-    collections::{HashMap, HashSet},
-    ops::Range,
+    collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex},
 };
 
 use crate::{
     anchor::Ink,
     block::{self, Blobs, Block, BlockId, BlockKind, Id, Page},
+    node::Node,
     stroke,
-    table::{self, EMBED},
 };
 use yrs::{
-    Any, Array, ArrayPrelim, ArrayRef, Assoc, DeepObservable, Doc, In, IndexedSequence, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Text, Transact,
-    TransactionMut,
+    Any, Array, ArrayPrelim, ArrayRef, DeepObservable, Doc, In, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector, Transact, TransactionMut,
     undo::{Options as UndoOptions, UndoManager},
     error::Error,
     types::{Change, Event, Events, PathSegment},
@@ -24,6 +23,7 @@ use yrs::{
 };
 
 pub use crate::anchor::Anchor;
+pub use autoformat::Autoformat;
 
 pub type LayerId = Id;
 
@@ -78,6 +78,13 @@ struct Pending {
     meta: HashSet<Arc<str>>,
     strokes: Vec<(Arc<str>, Vec<Change>)>,
     blocks: HashSet<(Arc<str>, Arc<str>)>,
+    nodes: HashMap<(Arc<str>, Arc<str>), Dirty>,
+}
+
+/// Which of a page's nodes a remote update touched, by array index.
+enum Dirty {
+    All,
+    Some(BTreeSet<usize>),
 }
 
 impl Pending {
@@ -103,6 +110,14 @@ impl Pending {
                 }
                 (Event::Array(a), Some("strokes"), None) => self.strokes.push((layer, a.delta(txn).to_vec())),
                 (Event::Map(m), Some("blocks"), None) => self.blocks.extend(m.keys(txn).keys().map(|k| (layer.clone(), k.clone()))),
+                (_, Some("blocks"), Some(b)) if key(3).as_deref() == Some("nodes") => {
+                    let d = self.nodes.entry((layer, b)).or_insert_with(|| Dirty::Some(BTreeSet::new()));
+                    match (path.get(4), &mut *d) {
+                        (Some(PathSegment::Index(i)), Dirty::Some(set)) => drop(set.insert(*i as usize)),
+                        (Some(PathSegment::Index(_)), Dirty::All) => {}
+                        _ => *d = Dirty::All,
+                    }
+                }
                 (_, Some("blocks"), Some(b)) => drop(self.blocks.insert((layer, b))),
                 _ => {}
             }
@@ -117,6 +132,9 @@ pub struct Document {
     counter: u32,
     epoch: u64,
     blocks_rev: u64,
+    node_rev: u64,
+    /// Array indices of malformed entries in each page's nodes array, which the cache leaves out.
+    skips: HashMap<BlockId, Vec<u32>>,
     pending: Arc<Mutex<Pending>>,
     undo: HashMap<BlockId, UndoManager<()>>,
     /// Frame-local origin of each anchored element, resolved by the editor from the page layout.
@@ -174,14 +192,14 @@ fn layer_meta(txn: &impl ReadTxn, m: &MapRef) -> (f64, bool) {
     (number(m.get(txn, "order")).unwrap_or(0.0), !matches!(m.get(txn, "visible"), Some(Out::Any(Any::Bool(false)))))
 }
 
-fn parse_layer(txn: &impl ReadTxn, key: Arc<str>, id: LayerId, m: &MapRef, epoch: u64, max_counter: &mut Option<u32>) -> Layer {
+fn parse_layer(txn: &impl ReadTxn, key: Arc<str>, id: LayerId, m: &MapRef, epoch: u64, max_counter: &mut Option<u32>, skips: &mut HashMap<BlockId, Vec<u32>>) -> Layer {
     let stroke_bounds = stroke_array(txn, m).map_or(Vec::new(), |a| a.iter(txn).map(|v| stroke_bounds(&v)).collect());
     let mut blocks = Vec::new();
     if let Some(Out::YMap(em)) = m.get(txn, "blocks") {
         for (eid, v) in em.iter(txn) {
             let Out::YMap(e) = v else { continue };
             let Ok(eid) = eid.parse::<BlockId>() else { continue };
-            if let Some(el) = block::parse(txn, eid, &e) {
+            if let Some(el) = block::parse(txn, eid, &e, skips) {
                 *max_counter = (*max_counter).max(Some(eid.counter));
                 blocks.push(el);
             }
@@ -219,7 +237,7 @@ impl Document {
                 sink.lock().unwrap().record(txn, events);
             }
         });
-        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, pending, undo: HashMap::new(), origins: HashMap::new(), blobs }
+        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, node_rev: 0, skips: HashMap::new(), pending, undo: HashMap::new(), origins: HashMap::new(), blobs }
     }
 
     pub fn load(bytes: &[u8]) -> Result<Self, Error> {
@@ -238,6 +256,8 @@ impl Document {
         let p = std::mem::take(&mut *self.pending.lock().unwrap());
         let txn = self.doc.transact();
         let mut rebuild = p.layers;
+        let node_dirty = p.nodes;
+        let blocks_seen = p.blocks.clone();
         let (mut shifted, mut blocks_changed) = (false, false);
         for (key, ops) in &p.strokes {
             let Some(l) = self.layers.iter_mut().find(|l| l.key == *key) else { continue };
@@ -270,11 +290,22 @@ impl Document {
         // Bumped before rebuilding so rebuilt layers carry a fresh epoch.
         self.epoch += (shifted || !rebuild.is_empty()) as u64;
         for key in &rebuild {
-            self.layers.retain(|l| l.key != *key);
+            let old = self.layers.iter().position(|l| l.key == *key).map(|i| self.layers.remove(i));
             blocks_changed = true;
             let (Some(Out::YMap(m)), Ok(id)) = (self.root.get(&txn, key), key.parse::<LayerId>()) else { continue };
             max_counter = max_counter.max(Some(id.counter));
-            self.layers.push(parse_layer(&txn, key.clone(), id, &m, self.epoch, &mut max_counter));
+            let mut layer = parse_layer(&txn, key.clone(), id, &m, self.epoch, &mut max_counter, &mut self.skips);
+            for b in &mut layer.blocks {
+                if let BlockKind::Page(p) = &mut b.kind {
+                    let was = old.as_ref().and_then(|o| o.blocks.iter().find(|ob| ob.id == b.id));
+                    let was = match was.map(|b| &b.kind) {
+                        Some(BlockKind::Page(op)) => op.nodes.as_slice(),
+                        _ => &[],
+                    };
+                    stamp(&mut self.node_rev, was, &mut p.nodes);
+                }
+            }
+            self.layers.push(layer);
         }
         for key in p.meta.iter().filter(|k| !rebuild.contains(*k)) {
             let (Some(l), Some(Out::YMap(m))) = (self.layers.iter_mut().find(|l| l.key == *key), self.root.get(&txn, key)) else { continue };
@@ -285,7 +316,7 @@ impl Document {
             let parsed = match self.root.get(&txn, key) {
                 Some(Out::YMap(m)) => match m.get(&txn, "blocks") {
                     Some(Out::YMap(bm)) => match bm.get(&txn, bkey) {
-                        Some(Out::YMap(e)) => block::parse(&txn, bid, &e),
+                        Some(Out::YMap(e)) => block::parse(&txn, bid, &e, &mut self.skips),
                         _ => None,
                     },
                     _ => None,
@@ -293,6 +324,14 @@ impl Document {
                 _ => None,
             };
             blocks_changed = true;
+            let mut parsed = parsed;
+            if let Some(Block { kind: BlockKind::Page(p), .. }) = &mut parsed {
+                let was = match l.blocks.iter().find(|b| b.id == bid).map(|b| &b.kind) {
+                    Some(BlockKind::Page(op)) => op.nodes.as_slice(),
+                    _ => &[],
+                };
+                stamp(&mut self.node_rev, was, &mut p.nodes);
+            }
             match (l.blocks.binary_search_by_key(&bid, |b| b.id), parsed) {
                 (Ok(i), Some(b)) => l.blocks[i] = b,
                 (Ok(i), None) => drop(l.blocks.remove(i)),
@@ -304,6 +343,20 @@ impl Document {
             }
         }
         drop(txn);
+        let node_pages: Vec<_> = node_dirty.into_iter().filter(|(k, _)| !rebuild.contains(&k.0) && !blocks_seen.contains(k)).collect();
+        for ((key, bkey), dirty) in node_pages {
+            let (Some(l), Ok(bid)) = (self.layers.iter().find(|l| l.key == key), bkey.parse::<BlockId>()) else { continue };
+            let layer = l.id;
+            let all = match dirty {
+                Dirty::All => true,
+                Dirty::Some(set) => !self.reread_some(layer, bid, &set),
+            };
+            if all {
+                blocks_changed |= self.reread_all(layer, bid);
+            } else {
+                blocks_changed = true;
+            }
+        }
         // New ids must sort above loaded blocks, which is also their z-order.
         if let Some(c) = max_counter {
             self.counter = self.counter.max(c + 1);
@@ -503,7 +556,11 @@ impl Document {
         self.layers.iter().find_map(|l| l.blocks.iter().find(|e| e.id == id).map(|e| (l.id, e)))
     }
 
-    pub fn add_block(&mut self, layer: LayerId, rect: [f32; 4], kind: BlockKind) -> Option<BlockId> {
+    /// A page starts without nodes whatever `kind` holds; add them with `insert_node`.
+    pub fn add_block(&mut self, layer: LayerId, rect: [f32; 4], mut kind: BlockKind) -> Option<BlockId> {
+        if let BlockKind::Page(p) = &mut kind {
+            p.nodes.clear();
+        }
         let map = self.layer_map(layer)?;
         let id = self.new_id();
         let mut txn = self.doc.transact_mut();
@@ -512,7 +569,7 @@ impl Document {
             _ => map.insert(&mut txn, "blocks", MapPrelim::default()),
         };
         let fields = block::rect_fields(rect).into_iter().chain(block::kind_fields(&kind));
-        let fields = fields.map(|(k, v)| (k, In::from(v))).chain(block::page_text_prelim(&kind));
+        let fields = fields.map(|(k, v)| (k, In::from(v))).chain(block::page_nodes_prelim(&kind));
         blocks.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields));
         drop(txn);
         let l = self.layers.iter_mut().find(|l| l.id == layer)?;
@@ -562,12 +619,11 @@ impl Document {
         self.relocate();
     }
 
-    /// A page's markdown is never touched here; edit it with `edit_page_text`.
+    /// A page's nodes are never touched here; edit them with the node methods.
     pub fn set_kind(&mut self, id: BlockId, mut kind: BlockKind) {
         self.edit_block(id, |el, write| {
             if let (BlockKind::Page(new), BlockKind::Page(old)) = (&mut kind, &el.kind) {
-                new.text.clone_from(&old.text);
-                new.tables.clone_from(&old.tables);
+                new.nodes.clone_from(&old.nodes);
                 new.ink.clone_from(&old.ink);
             }
             let same = std::mem::discriminant(&el.kind) == std::mem::discriminant(&kind);
@@ -581,105 +637,8 @@ impl Document {
         });
     }
 
-    fn page_text(&self, id: BlockId) -> Option<(LayerId, yrs::TextRef)> {
-        let (layer, el) = self.find_block(id)?;
-        let BlockKind::Page(_) = &el.kind else { return None };
-        match self.block_map(layer, id)?.get(&self.doc.transact(), "text") {
-            Some(Out::YText(t)) => Some((layer, t)),
-            _ => None,
-        }
-    }
-
     fn page_mut(&mut self, layer: LayerId, id: BlockId) -> Option<&mut Page> {
-        match self.layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.blocks).find(|e| e.id == id).map(|e| &mut e.kind) {
-            Some(BlockKind::Page(p)) => Some(p),
-            _ => None,
-        }
-    }
-
-    fn undoable(&mut self, id: BlockId, text: &yrs::TextRef) {
-        self.undo.entry(id).or_insert_with(|| {
-            let mut u = undo_manager();
-            u.expand_scope(&self.doc, text);
-            u
-        });
-    }
-
-    /// Re-reads the cached text and tables from the shared text.
-    fn refresh_page(&mut self, layer: LayerId, id: BlockId, text: &yrs::TextRef) -> bool {
-        let (s, tables) = table::read_text(&self.doc.transact(), text);
-        let Some(p) = self.page_mut(layer, id) else { return false };
-        let changed = p.text != s || p.tables != tables;
-        (p.text, p.tables) = (s, tables);
-        self.blocks_rev += changed as u64;
-        changed
-    }
-
-    /// Replaces `range` (utf8 bytes of the page's markdown) with `with`; ignored for a non-page, out of range or mid-character range.
-    pub fn edit_page_text(&mut self, id: BlockId, range: Range<usize>, with: &str) {
-        self.edit_page_texts(id, &[(range, with)]);
-    }
-
-    /// One undoable step of replaces, all in the coordinates of the text before the call; ignored unless sorted, disjoint and on character boundaries.
-    /// A table embed counts as one byte, and removing it removes the table. `EMBED` in inserted text becomes a space.
-    pub fn edit_page_texts(&mut self, id: BlockId, edits: &[(Range<usize>, &str)]) {
-        let Some((layer, text)) = self.page_text(id) else { return };
-        let Some((_, Block { kind: BlockKind::Page(page), .. })) = self.find_block(id) else { return };
-        let with: Vec<Cow<str>> = edits.iter().map(|e| if e.1.contains(EMBED) { Cow::Owned(e.1.replace(EMBED, " ")) } else { Cow::Borrowed(e.1) }).collect();
-        let added: usize = with.iter().map(|w| w.len()).sum();
-        let sorted = edits.windows(2).all(|w| w[0].0.end <= w[1].0.start);
-        if !sorted || edits.iter().any(|(r, _)| r.start > r.end || page.text.get(r.clone()).is_none()) || u32::try_from(page.text.len() + added).is_err() {
-            return;
-        }
-        let drops_table = edits.iter().any(|(r, _)| page.text[r.clone()].contains(EMBED));
-        self.undoable(id, &text);
-        let mut txn = self.doc.transact_mut();
-        for ((r, _), with) in edits.iter().zip(&with).rev() {
-            if !r.is_empty() {
-                text.remove_range(&mut txn, r.start as u32, (r.end - r.start) as u32);
-            }
-            if !with.is_empty() {
-                text.insert(&mut txn, r.start as u32, with);
-            }
-        }
-        drop(txn);
-        if drops_table {
-            self.refresh_page(layer, id, &text);
-            return;
-        }
-        let Some(p) = self.page_mut(layer, id) else { return };
-        for ((r, _), with) in edits.iter().zip(&with).rev() {
-            p.text.replace_range(r.clone(), with);
-        }
-        self.blocks_rev += 1;
-    }
-
-    /// Ends the current undo step so the next edit starts a new one.
-    pub fn page_undo_boundary(&mut self, id: BlockId) {
-        if let Some(u) = self.undo.get_mut(&id) {
-            u.reset();
-        }
-    }
-
-    /// Undoes (or redoes) this client's last step on the page's text, never anyone else's; the new text is read back into the cache.
-    pub fn page_undo(&mut self, id: BlockId, redo: bool) -> bool {
-        let Some((layer, text)) = self.page_text(id) else { return false };
-        let Some(u) = self.undo.get_mut(&id) else { return false };
-        u.reset();
-        let done = if redo { u.redo_blocking() } else { u.undo_blocking() };
-        u.reset();
-        self.refresh_page(layer, id, &text) && done
-    }
-
-    pub fn page_anchor(&self, id: BlockId, offset: usize, after: bool) -> Option<Anchor> {
-        let (_, text) = self.page_text(id)?;
-        let assoc = if after { Assoc::After } else { Assoc::Before };
-        text.sticky_index(&self.doc.transact(), u32::try_from(offset).ok()?, assoc).map(Anchor)
-    }
-
-    pub fn page_resolve(&self, id: BlockId, a: &Anchor) -> Option<usize> {
-        self.page_text(id)?;
-        a.0.get_offset(&self.doc.transact()).map(|o| o.index as usize)
+        page_of_mut(&mut self.layers, layer, id)
     }
 
     pub fn remove_block(&mut self, id: BlockId) {
@@ -688,6 +647,7 @@ impl Document {
             self.unanchor(&ElementHandle::Block(child));
         }
         self.undo.remove(&id);
+        self.skips.remove(&id);
         if let Some(Out::YMap(blocks)) = self.layer_map(layer).and_then(|m| m.get(&self.doc.transact(), "blocks")) {
             blocks.remove(&mut self.doc.transact_mut(), &id.to_string());
         }
@@ -721,5 +681,33 @@ impl Document {
             }
         }
         None
+    }
+}
+
+pub(super) fn page_of(layers: &[Layer], layer: LayerId, id: BlockId) -> Option<&Page> {
+    match layers.iter().filter(|l| l.id == layer).flat_map(|l| &l.blocks).find(|b| b.id == id).map(|b| &b.kind) {
+        Some(BlockKind::Page(p)) => Some(p),
+        _ => None,
+    }
+}
+
+pub(super) fn page_of_mut(layers: &mut [Layer], layer: LayerId, id: BlockId) -> Option<&mut Page> {
+    match layers.iter_mut().filter(|l| l.id == layer).flat_map(|l| &mut l.blocks).find(|b| b.id == id).map(|b| &mut b.kind) {
+        Some(BlockKind::Page(p)) => Some(p),
+        _ => None,
+    }
+}
+
+/// Gives `new` the rev of the old node with the same id and content, and a fresh one otherwise.
+fn stamp(rev: &mut u64, old: &[Node], new: &mut [Node]) {
+    let by_id: HashMap<Id, &Node> = old.iter().map(|n| (n.id, n)).collect();
+    for n in new {
+        n.rev = match by_id.get(&n.id) {
+            Some(o) if o.same_content(n) => o.rev,
+            _ => {
+                *rev += 1;
+                *rev
+            }
+        };
     }
 }

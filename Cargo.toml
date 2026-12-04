@@ -23,6 +23,7 @@ yrs = { path = "crates/yrs" }
 hayro = { path = "crates/hayro" }
 bytemuck = { version = "1", features = ["derive"] }
 web-time = "1.1.0"
+pulldown-cmark = { version = "0.13", default-features = false }
 anyhow = "1"
 futures = "0.3"
 log = "0.4"

@@ -1,10 +1,10 @@
 use std::{collections::HashMap, sync::Arc};
 
-use yrs::{Any, In, Map, MapRef, Out, ReadTxn, TextPrelim};
+use yrs::{Any, ArrayPrelim, In, Map, MapRef, Out, ReadTxn};
 
 use crate::{
     anchor::{BlockAnchor, Ink, Placement},
-    table::{self, Table},
+    node::{self, Node},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -55,8 +55,7 @@ pub enum Layout {
     Continuous,
 }
 
-/// Page frame settings; `rect[2]` is the page width. The markdown source is a nested yrs text, cached here.
-/// Each table embed in it is one `table::EMBED` byte in `text`, and `tables` holds them in order.
+/// Page frame settings; `rect[2]` is the page width. The content is a nested yrs array of nodes, cached here.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Page {
     pub name: String,
@@ -65,8 +64,7 @@ pub struct Page {
     pub margin: f32,
     pub layout: Layout,
     pub page_numbers: bool,
-    pub text: String,
-    pub tables: Vec<Table>,
+    pub nodes: Vec<Node>,
     /// Strokes anchored to this page, by id.
     pub ink: Vec<Ink>,
 }
@@ -94,7 +92,7 @@ impl Page {
     pub const MAX_MARGIN: f32 = 192.0;
 
     pub fn custom() -> Self {
-        Self { name: "Page Frame".into(), preset: None, page_h: 880.0, margin: 48.0, layout: Layout::Vertical, page_numbers: false, text: String::new(), tables: Vec::new(), ink: Vec::new() }
+        Self { name: "Page Frame".into(), preset: None, page_h: 880.0, margin: 48.0, layout: Layout::Vertical, page_numbers: false, nodes: Vec::new(), ink: Vec::new() }
     }
 
     pub fn preset(p: Preset) -> Self {
@@ -183,7 +181,7 @@ pub(crate) fn number(v: Option<Out>) -> Option<f64> {
     }
 }
 
-fn string(v: Option<Out>) -> Option<String> {
+pub(crate) fn string(v: Option<Out>) -> Option<String> {
     match v {
         Some(Out::Any(Any::String(s))) => Some(s.to_string()),
         _ => None,
@@ -195,7 +193,7 @@ fn color(txn: &impl ReadTxn, m: &MapRef) -> u32 {
 }
 
 /// Remote data is untrusted: anything malformed yields `None`.
-pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block> {
+pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef, skips: &mut HashMap<BlockId, Vec<u32>>) -> Option<Block> {
     let f = |k| number(m.get(txn, k)).map(|v| v as f32).filter(|v| v.is_finite());
     let rect = [f("x")?, f("y")?, f("w")?, f("h")?];
     if rect[2] < 0.0 || rect[3] < 0.0 {
@@ -209,7 +207,7 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
         },
         "latex" => BlockKind::Latex { src: string(m.get(txn, "src"))?, color: color(txn, m) },
         "page" => {
-            let Some(Out::YText(t)) = m.get(txn, "text") else { return None };
+            let Some(Out::YArray(arr)) = m.get(txn, "nodes") else { return None };
             let page_h = f("page_h").filter(|h| *h > 0.0)?;
             let margin = f("margin").filter(|m| (0.0..=Page::MAX_MARGIN).contains(m)).unwrap_or(48.0);
             let preset = match string(m.get(txn, "preset")).as_deref() {
@@ -220,13 +218,18 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
             let layout = if string(m.get(txn, "layout")).as_deref() == Some("continuous") { Layout::Continuous } else { Layout::Vertical };
             let name = string(m.get(txn, "name")).filter(|n| !n.trim().is_empty()).unwrap_or_else(|| Page::custom().name);
             let page_numbers = matches!(m.get(txn, "page_numbers"), Some(Out::Any(Any::Bool(true))));
-            let (text, tables) = table::read_text(txn, &t);
+            let (nodes, skipped) = node::read_nodes(txn, &arr);
+            if skipped.is_empty() {
+                skips.remove(&id);
+            } else {
+                skips.insert(id, skipped);
+            }
             let mut ink: Vec<Ink> = match m.get(txn, "ink") {
                 Some(Out::YMap(im)) => im.iter(txn).filter_map(|(k, v)| if let Out::YMap(e) = v { Ink::read(txn, k.parse().ok()?, &e) } else { None }).collect(),
                 _ => Vec::new(),
             };
             ink.sort_by_key(|i| i.id);
-            BlockKind::Page(Page { name, preset, page_h, margin, layout, page_numbers, text, tables, ink })
+            BlockKind::Page(Page { name, preset, page_h, margin, layout, page_numbers, nodes, ink })
         }
         "pdf" => {
             let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "pages") else { return None };
@@ -252,7 +255,7 @@ pub(crate) fn rect_fields(r: [f32; 4]) -> [(&'static str, Any); 4] {
     [("x", r[0]), ("y", r[1]), ("w", r[2]), ("h", r[3])].map(|(k, v)| (k, Any::from(f64::from(v))))
 }
 
-/// The nested text is created separately by `Document::add_block`.
+/// A page's nodes array is created separately by `Document::add_block`.
 pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
     let n = |v: f64| Any::from(v);
     match k {
@@ -286,9 +289,6 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
     }
 }
 
-pub(crate) fn page_text_prelim(k: &BlockKind) -> Option<(&'static str, In)> {
-    match k {
-        BlockKind::Page(p) => Some(("text", In::from(TextPrelim::new(p.text.as_str())))),
-        _ => None,
-    }
+pub(crate) fn page_nodes_prelim(k: &BlockKind) -> Option<(&'static str, In)> {
+    matches!(k, BlockKind::Page(_)).then(|| ("nodes", In::from(ArrayPrelim::default())))
 }

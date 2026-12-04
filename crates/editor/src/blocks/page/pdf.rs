@@ -17,7 +17,7 @@ use usvg::fontdb::{Family, Query, Stretch, Style as FontStyle, Weight};
 use super::{
     export::{Item, Sheet},
     layout::ObjKind,
-    markdown::{Para, Widget},
+    para::{Para, Widget},
     widget::{self, Sizes, Source},
 };
 use crate::blocks::latex;

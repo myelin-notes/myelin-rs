@@ -9,4 +9,5 @@ name = "myelin_core"
 [dependencies]
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 web-time.workspace = true
+pulldown-cmark.workspace = true
 yrs.workspace = true

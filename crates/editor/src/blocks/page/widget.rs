@@ -158,9 +158,3 @@ fn premultiplied(img: &DynamicImage) -> Raster {
     }
     Raster { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
 }
-
-/// The page-markdown for an image file the user pasted or dropped: the alt text is its name.
-pub fn figure_markdown(alt: &str, blob: &str) -> String {
-    let alt: String = alt.chars().filter(|c| !matches!(c, '[' | ']' | '\n' | '\r')).collect();
-    format!("![{alt}](blob:{blob})")
-}

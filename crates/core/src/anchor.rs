@@ -10,7 +10,7 @@ use crate::{
     stroke,
 };
 
-/// A position in a page's markdown that follows the text through concurrent edits.
+/// A boundary between a page's nodes that follows them through concurrent edits.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Anchor(pub(crate) StickyIndex);
 
@@ -58,7 +58,7 @@ pub struct BlockAnchor {
     pub d: [f32; 2],
 }
 
-/// A stroke stored in a page's `ink` map, in coordinates relative to its anchor's origin, which moves with the text.
+/// A stroke stored in a page's `ink` map, in coordinates relative to its anchor's origin, which moves with its node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ink {
     pub id: Id,
@@ -84,10 +84,10 @@ impl Ink {
     }
 }
 
-/// An element anchored to a page, its text offset resolved; `gap` is the height it reserves in the flow.
+/// An element anchored to a page, its node index resolved; `gap` is the height it reserves in the flow.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Slot {
     pub id: Id,
-    pub offset: usize,
+    pub node: usize,
     pub gap: Option<f32>,
 }

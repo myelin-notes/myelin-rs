@@ -9,7 +9,7 @@ use myelin_core::{
 };
 use web_time::Instant;
 
-use crate::blocks::page::layout::{Laid, para_for};
+use crate::blocks::page::layout::Laid;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -160,8 +160,8 @@ impl Session {
                 let anchored = [pts[0], pts[pts.len() - 1]].iter().find_map(|p| {
                     let at = [p[0], p[1]];
                     let (page, _) = page_overlap(doc, [at[0], at[1], 0.0, 0.0], None)?;
-                    let (offset, origin) = self.spot(doc, page, at, false, None)?;
-                    doc.add_anchored_stroke(page, &packed, offset, origin, false, 0.0)
+                    let (node, origin) = self.spot(doc, page, at, false, None)?;
+                    doc.add_anchored_stroke(page, &packed, node, origin, false, 0.0)
                 });
                 if anchored.is_none() {
                     let layer = self.target_layer(doc);
@@ -364,39 +364,37 @@ impl Session {
         self.drag.as_ref().filter(|d| d.target == *e && d.rect != d.base).map(|d| (d.base, d.rect))
     }
 
-    /// The text offset and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
-    /// paragraph under `at` (after the last one when `at` is below the text). `own` is the element's id: its current gap is not part of
+    /// The node index and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
+    /// node under `at` (after the last one when `at` is below the text). `own` is the element's id: its current gap is not part of
     /// the layout it is being placed in, so a point inside the gap means the text after it, and positions below it move up by its height.
     fn spot(&self, doc: &Document, page: BlockId, at: [f32; 2], space: bool, own: Option<Id>) -> Option<(usize, [f32; 2])> {
         let laid = self.layouts.get(&page)?;
-        let (_, Block { kind: BlockKind::Page(p), rect, .. }) = doc.find_block(page)? else { return None };
+        let (_, Block { kind: BlockKind::Page(_), rect, .. }) = doc.find_block(page)? else { return None };
         let n = laid.paras.len();
         let slots = doc.page_slots(page);
         let own = own.and_then(|id| {
             let k = slots.iter().filter(|s| s.gap.is_some()).position(|s| s.id == id)?;
             let s = slots.iter().find(|s| s.id == id)?;
-            Some((para_for(&laid.paras, s.offset), s.gap?, *laid.gaps.get(k)?))
+            Some((s.node.min(n), s.gap?, *laid.gaps.get(k)?))
         });
         let mut local = [at[0] - rect[0], at[1] - rect[1]];
         if let Some((_, h, top)) = own.filter(|o| local[1] >= o.2 && local[1] < o.2 + o.1) {
             local[1] = top + h;
         }
         let shift = |idx: usize| own.filter(|o| o.0 < n && o.0 <= idx).map_or(0.0, |o| o.1);
-        let hit = laid.hit(local);
-        let idx = laid.line_for(hit.off, hit.end).map_or(0, |i| laid.lines[i].para);
+        let idx = laid.hit(local).pos.node;
         if !space {
-            return Some((hit.off, [0.0, laid.line_top(hit.off) - shift(idx)]));
+            return Some((idx, [0.0, laid.node_top(idx) - shift(idx)]));
         }
-        if let Some(l) = laid.lines.last().filter(|l| local[1] > l.pos[1] + l.h) {
-            return Some((p.text.len(), [0.0, l.pos[1] + l.h + laid.paras[l.para].bottom - shift(n)]));
+        if let Some((bottom, gap)) = laid.end().filter(|e| local[1] > e.0) {
+            return Some((n, [0.0, bottom + gap - shift(n)]));
         }
-        let first = laid.lines.iter().find(|l| l.para == idx);
-        Some((laid.paras.get(idx).map_or(hit.off, |p| p.src.start), [0.0, first.map_or(0.0, |l| l.pos[1]) - shift(idx)]))
+        Some((idx, [0.0, laid.node_top(idx) - shift(idx)]))
     }
 
     fn attach(&self, doc: &mut Document, e: &ElementHandle, page: BlockId, at: [f32; 2], space: bool) -> Option<ElementHandle> {
-        let (offset, origin) = self.spot(doc, page, at, space, own_id(e))?;
-        doc.anchor(e, page, offset, origin, space)
+        let (node, origin) = self.spot(doc, page, at, space, own_id(e))?;
+        doc.anchor(e, page, node, origin, space)
     }
 
     // ponytail: text reflows when the drag is released, not live under the pointer.

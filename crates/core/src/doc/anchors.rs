@@ -1,4 +1,5 @@
 use super::*;
+use yrs::{Assoc, IndexedSequence};
 use crate::anchor::{BlockAnchor, Placement, Slot};
 
 impl Document {
@@ -76,20 +77,38 @@ impl Document {
         }
     }
 
+    /// A node boundary that follows the nodes through edits: `node == nodes.len()` is after the last. `after` ties it to the node at `node` rather than the one before.
+    pub fn page_anchor(&self, id: BlockId, node: usize, after: bool) -> Option<Anchor> {
+        let (layer, _) = self.find_block(id)?;
+        let arr = self.nodes_array(layer, id)?;
+        let p = page_of(&self.layers, layer, id)?;
+        (node <= p.nodes.len()).then_some(())?;
+        let y = self.skips.get(&id).map_or(node, |s| s.iter().fold(node, |y, k| y + usize::from(*k as usize <= y)));
+        let assoc = if after { Assoc::After } else { Assoc::Before };
+        arr.sticky_index(&self.doc.transact(), u32::try_from(y).ok()?, assoc).map(Anchor)
+    }
+
+    /// The node index an anchor sits at; a deleted node collapses to where it was.
+    pub fn page_resolve(&self, id: BlockId, a: &Anchor) -> Option<usize> {
+        self.find_block(id)?;
+        let at = a.0.get_offset(&self.doc.transact())?.index as usize;
+        Some(at - self.skips.get(&id).map_or(0, |s| s.iter().filter(|k| (**k as usize) < at).count()))
+    }
+
     fn resolve(&self, page: BlockId, pos: &Anchor, len: usize) -> usize {
-        // Deleted text collapses to where it was; only a position that cannot be found at all falls back to the start.
+        // Deleted nodes collapse to where they were; only a position that cannot be found at all falls back to the start.
         self.page_resolve(page, pos).map_or(0, |o| o.min(len))
     }
 
-    /// The elements anchored to `page` with their text offsets resolved, ink first then blocks by id.
+    /// The elements anchored to `page` with their node indices resolved, ink first then blocks by id.
     pub fn page_slots(&self, page: BlockId) -> Vec<Slot> {
         let Some((_, Block { kind: BlockKind::Page(p), .. })) = self.find_block(page) else { return Vec::new() };
-        let len = p.text.len();
+        let len = p.nodes.len();
         let gap = |place: &Placement, h: f32| place.makes_space.then_some(h + place.space_before);
-        let ink = p.ink.iter().map(|i| Slot { id: i.id, offset: self.resolve(page, &i.place.pos, len), gap: gap(&i.place, i.height()) });
+        let ink = p.ink.iter().map(|i| Slot { id: i.id, node: self.resolve(page, &i.place.pos, len), gap: gap(&i.place, i.height()) });
         let blocks = self.layers.iter().flat_map(|l| &l.blocks).filter_map(|b| {
             let a = b.anchor.as_ref().filter(|a| a.frame == page)?;
-            Some(Slot { id: b.id, offset: self.resolve(page, &a.place.pos, len), gap: gap(&a.place, b.rect[3]) })
+            Some(Slot { id: b.id, node: self.resolve(page, &a.place.pos, len), gap: gap(&a.place, b.rect[3]) })
         });
         ink.chain(blocks).collect()
     }
@@ -147,8 +166,8 @@ impl Document {
         self.blocks_rev += 1;
     }
 
-    /// Adds a world-space stroke to `page` at text `offset`, its points made relative to `origin` (frame-local).
-    pub fn add_anchored_stroke(&mut self, page: BlockId, world: &[[u32; 2]], offset: usize, origin: [f32; 2], makes_space: bool, space_before: f32) -> Option<ElementHandle> {
+    /// Adds a world-space stroke to `page` above node `node`, its points made relative to `origin` (frame-local).
+    pub fn add_anchored_stroke(&mut self, page: BlockId, world: &[[u32; 2]], node: usize, origin: [f32; 2], makes_space: bool, space_before: f32) -> Option<ElementHandle> {
         let (layer, Block { kind: BlockKind::Page(_), rect, .. }) = self.find_block(page)? else { return None };
         let at = [rect[0] + origin[0], rect[1] + origin[1]];
         let points: Vec<[u32; 2]> = world
@@ -158,7 +177,7 @@ impl Document {
                 stroke::pack([p[0] - at[0], p[1] - at[1], p[2]], color, cont)
             })
             .collect();
-        let place = Placement { pos: self.page_anchor(page, offset, true)?, space_before, makes_space };
+        let place = Placement { pos: self.page_anchor(page, node, true)?, space_before, makes_space };
         let map = self.block_map(layer, page)?;
         let id = self.new_id();
         let fields = place.fields().into_iter().map(|(k, v)| (k, In::from(v))).chain([("points", In::from(blob_bytes(&points)))]);
@@ -177,29 +196,29 @@ impl Document {
     }
 
     // ponytail: anchoring a stroke is two transactions (add to the page, remove from the layer); batch them if remote peers must see them atomically.
-    /// Hangs `e` in `page`'s flow at text `offset`, keeping its world position; `origin` is the frame-local point its coordinates become relative to.
+    /// Hangs `e` in `page`'s flow above node `node`, keeping its world position; `origin` is the frame-local point its coordinates become relative to.
     /// A space-making element's `space_before` is its distance below `origin`.
-    pub fn anchor(&mut self, e: &ElementHandle, page: BlockId, offset: usize, origin: [f32; 2], makes_space: bool) -> Option<ElementHandle> {
+    pub fn anchor(&mut self, e: &ElementHandle, page: BlockId, node: usize, origin: [f32; 2], makes_space: bool) -> Option<ElementHandle> {
         let frame = self.frame_rect(page)?;
         let bounds = self.bounds(e)?;
         let space_before = if makes_space { (bounds[1] - frame[1] - origin[1]).max(0.0) } else { 0.0 };
         match e {
             ElementHandle::Stroke { layer, index } => {
                 let world = self.stroke(*layer, *index)?;
-                let h = self.add_anchored_stroke(page, &world, offset, origin, makes_space, space_before)?;
+                let h = self.add_anchored_stroke(page, &world, node, origin, makes_space, space_before)?;
                 self.remove_stroke(*layer, *index);
                 Some(h)
             }
             ElementHandle::Ink { .. } => {
                 let h = self.unanchor(e)?;
-                self.anchor(&h, page, offset, origin, makes_space)
+                self.anchor(&h, page, node, origin, makes_space)
             }
             ElementHandle::Block(id) => {
                 let (layer, el) = self.find_block(*id)?;
                 if matches!(el.kind, BlockKind::Page(_)) || *id == page {
                     return None;
                 }
-                let place = Placement { pos: self.page_anchor(page, offset, true)?, space_before, makes_space };
+                let place = Placement { pos: self.page_anchor(page, node, true)?, space_before, makes_space };
                 let d = [bounds[0] - frame[0] - origin[0], bounds[1] - frame[1] - origin[1]];
                 let map = self.block_map(layer, *id)?;
                 let mut txn = self.doc.transact_mut();

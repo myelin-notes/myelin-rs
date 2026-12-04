@@ -3,17 +3,15 @@ use std::ops::Range;
 use myelin_core::{
     block::{BlockId, BlockKind, Page},
     doc::Document,
+    node::{Kind, Pos},
 };
 
-use super::{
-    layout::{CellRef, Laid},
-    markdown::{Role, parse},
-};
+use super::layout::{CellRef, Laid};
 
-/// Where a match is: a source range of a page, a range in a table cell's own text, or a whole text block.
+/// Where a match is: a range of a node's text, a range in a table cell's own text, or a whole text block.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum At {
-    Text(Range<usize>),
+    Text { node: usize, range: Range<usize> },
     Cell { cell: CellRef, range: Range<usize> },
     Block,
 }
@@ -28,7 +26,7 @@ impl At {
     /// Per-line rectangles (band, [x, y, w, h]) in frame coordinates.
     pub fn rects(&self, laid: &Laid) -> Vec<(u32, [f32; 4])> {
         match self {
-            At::Text(r) => laid.rects(r.clone()),
+            At::Text { node, range } => laid.rects(Pos { node: *node, at: range.start }, Pos { node: *node, at: range.end }),
             At::Cell { cell, range } => laid.cell_rects(*cell, range.clone()),
             At::Block => Vec::new(),
         }
@@ -57,22 +55,21 @@ pub fn find_ci(hay: &str, needle: &str) -> Vec<Range<usize>> {
     out
 }
 
-/// Matches in what a page shows (rendered text and table cells, in reading order), mapped back to source ranges; syntax characters never match, and a match spans inline marks.
+/// Matches in the text of a page's nodes and table cells, in reading order; a match spans inline marks.
 pub fn find_in(page: &Page, needle: &str) -> Vec<At> {
     let mut out = Vec::new();
-    for p in parse(&page.text) {
-        match p.role {
-            Role::Table(n) => {
-                let Some(t) = page.tables.get(n) else { continue };
+    for (node, n) in page.nodes.iter().enumerate() {
+        match &n.kind {
+            Kind::Table(t) => {
                 for row in 0..t.row_count() {
                     for col in 0..t.columns.len() {
                         let text = t.cell(row, col).unwrap_or_default();
-                        out.extend(find_ci(text, needle).into_iter().map(|range| At::Cell { cell: CellRef { table: n, row, col }, range }));
+                        out.extend(find_ci(text, needle).into_iter().map(|range| At::Cell { cell: CellRef { node, row, col }, range }));
                     }
                 }
             }
-            Role::Break | Role::Rule => {}
-            _ => out.extend(find_ci(&p.text, needle).into_iter().map(|r| At::Text(p.source_at(r.start)..p.source_at(r.end)))),
+            Kind::Figure { .. } | Kind::Rule | Kind::Break | Kind::Math | Kind::Mermaid => {}
+            _ => out.extend(find_ci(&n.text, needle).into_iter().map(|range| At::Text { node, range })),
         }
     }
     out

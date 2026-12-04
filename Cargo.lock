@@ -1390,7 +1390,6 @@ dependencies = [
  "mermaid-rs-renderer",
  "mobl-adapter",
  "myelin-core",
- "pulldown-cmark",
  "ratex-layout",
  "ratex-parser",
  "ratex-svg",
@@ -3617,6 +3616,7 @@ name = "myelin-core"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "pulldown-cmark",
  "web-time",
  "yrs",
 ]

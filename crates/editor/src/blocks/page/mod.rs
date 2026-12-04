@@ -1,8 +1,6 @@
 use std::{
-    cell::Cell,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
-    rc::Rc,
     sync::Arc,
 };
 
@@ -11,6 +9,7 @@ use myelin_core::{
     anchor::Slot,
     block::{Blobs, BlockId, BlockKind, Id, Layout, Page},
     doc::{Document, ElementHandle},
+    node::{OBJECT, Pos},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -26,19 +25,18 @@ pub mod input;
 pub mod keys;
 pub mod highlight;
 pub mod layout;
-pub mod markdown;
 pub mod paginate;
+pub mod para;
 #[cfg(not(target_family = "wasm"))]
 pub mod pdf;
 pub mod search;
 pub mod slash;
-pub mod syntax;
 pub mod ui;
 pub mod widget;
 
 use input::PageEdit;
 use layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout_gaps, number_pages};
-use markdown::{CALLOUT_TINT, OBJECT_CHAR, Style, Widget, parse, parse_live};
+use para::{CALLOUT_TINT, OBJECT_CHAR, Style, Widget, paras};
 use widget::{Sizes, Source};
 use ui::PageEditor;
 use chrome::{Chrome, Format};
@@ -48,7 +46,6 @@ const FAMILY: &str = ".SystemUIFont";
 pub(crate) const MONO: &str = "Menlo";
 const MAX_LAYOUTS: usize = 64;
 const LINK: [f32; 4] = [0.2, 0.45, 0.95, 1.0];
-const DIM: f32 = 0.4;
 
 fn font_for(s: Style) -> Font {
     let f = font(if s.mono { MONO } else { FAMILY });
@@ -70,11 +67,11 @@ struct Shown {
     size: [f32; 2],
 }
 
-/// By the source offset of a diagram's body.
-type Diagrams = HashMap<usize, Shown>;
+/// By the id of the diagram's node.
+type Diagrams = HashMap<Id, Shown>;
 
-impl Shaper for Gpui<'_> {
-    fn shape(&self, text: &str, runs: &[(usize, Style)], size: f32, line_h: f32, width: f32) -> Vec<ShapedLine> {
+impl Gpui<'_> {
+    fn shape_raw(&self, text: &str, runs: &[(usize, Style)], size: f32, line_h: f32, width: f32) -> Vec<ShapedLine> {
         let run = |len: usize, s: Style, letter_spacing: Option<gpui::Pixels>| TextRun { len, font: font_for(s), color: black(), background_color: None, underline: None, strikethrough: None, letter_spacing };
         // An inline object is one no-break space whose advance is stretched to the object's width.
         let space = runs.iter().any(|(_, s)| s.obj != 0).then(|| {
@@ -124,10 +121,32 @@ impl Shaper for Gpui<'_> {
             })
             .collect()
     }
-    fn measure(&self, w: &Widget, at: usize) -> Measure {
+}
+
+impl Shaper for Gpui<'_> {
+    fn shape(&self, text: &str, runs: &[(usize, Style)], size: f32, line_h: f32, width: f32) -> Vec<ShapedLine> {
+        let objects: Vec<usize> = text.match_indices(OBJECT).map(|(i, _)| i).collect();
+        if objects.is_empty() {
+            return self.shape_raw(text, runs, size, line_h, width);
+        }
+        // An object is one byte in the node's text and a two-byte no-break space shaped; offsets are mapped back.
+        let shaped = text.replace(OBJECT, OBJECT_CHAR);
+        let widened: Vec<_> = runs.iter().map(|&(len, s)| (if s.obj != 0 { len * OBJECT_CHAR.len() } else { len }, s)).collect();
+        let starts: Vec<usize> = objects.iter().enumerate().map(|(k, o)| o + k).collect();
+        let back = |at: usize| at - starts.partition_point(|s| s + OBJECT_CHAR.len() <= at);
+        let mut lines = self.shape_raw(&shaped, &widened, size, line_h, width);
+        for l in &mut lines {
+            l.text = back(l.text.start)..back(l.text.end);
+            l.runs.iter_mut().for_each(|r| r.text = back(r.text.start)..back(r.text.end));
+            l.stops.iter_mut().for_each(|s| s.0 = back(s.0));
+        }
+        lines
+    }
+
+    fn measure(&self, w: &Widget, id: Id) -> Measure {
         let size = |key| self.sizes.get(key).map_or(Measure::Pending, Measure::Size);
         match w {
-            Widget::Mermaid(src) => layout::diagram_size(self.sizes.get(widget::key("mermaid", src, false)), widget::valid_mermaid(src), self.diagrams.get(&at).map(|s| s.size)),
+            Widget::Mermaid(src) => layout::diagram_size(self.sizes.get(widget::key("mermaid", src, false)), widget::valid_mermaid(src), self.diagrams.get(&id).map(|s| s.size)),
             Widget::Figure { src, .. } => match widget::source(src) {
                 Some(Source::Blob(id)) if self.blobs.get(id).is_none() => Measure::Failed,
                 Some(_) => size(widget::key("image", src, false)),
@@ -173,8 +192,6 @@ pub struct PageRenderer {
     heights: Vec<(BlockId, f32)>,
     editing: Option<BlockId>,
     state: Option<Entity<PageEditor>>,
-    /// The editor's selection, which decides what syntax the next layout reveals.
-    sel: Rc<Cell<(usize, usize)>>,
     bound: bool,
     pending: bool,
     ink: [f32; 4],
@@ -213,8 +230,8 @@ fn geometry(w: f32, p: &Page) -> Geometry {
     Geometry { width: w, page_h: p.page_h, margin: p.margin, continuous: p.layout == Layout::Continuous }
 }
 
-fn lay_out(paras: Vec<markdown::Para>, page: &Page, g: &Geometry, slots: &[Slot], shaper: &Gpui, cache: &mut ShapeCache) -> Laid {
-    let mut laid = layout_gaps(paras, &page.tables, g, &anchor::gaps(slots), shaper, cache);
+fn lay_out(page: &Page, g: &Geometry, slots: &[Slot], shaper: &Gpui, cache: &mut ShapeCache) -> Laid {
+    let mut laid = layout_gaps(&page.nodes, g, &anchor::gaps(slots), shaper, cache);
     if page.page_numbers {
         number_pages(&mut laid, g, shaper);
     }
@@ -249,20 +266,18 @@ fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32
                 None => None,
             }
         }
-        // ponytail: diagrams are tracked by the source offset of their body, so a diagram that moves while its picture is pending may borrow another's last one for a frame or two.
         ObjKind::Mermaid(src) => {
-            let at = o.edit.as_ref().map_or(0, |e| e.start);
             let nat = sizes.get(widget::key("mermaid", src, false));
             let b = texture_bucket(ppu * nat.map_or(1.0, |n| rect[2] / n[0]));
             let (k, s, sz) = (widget::key("mermaid", src, dark), src.clone(), sizes.clone());
             ctx.textures.request(k, b, move || widget::render_mermaid(&s, dark, b, &sz));
             if let Some(e) = ctx.textures.best(k, b) {
                 if let Some(size) = nat {
-                    diagrams.insert(at, Shown { key: k, size });
+                    diagrams.insert(o.id, Shown { key: k, size });
                 }
                 return Some(Quad::textured(rect, e.key, 1.0));
             }
-            let shown = diagrams.get(&at).and_then(|s| ctx.textures.best(s.key, texture_bucket(ppu * rect[2] / s.size[0])));
+            let shown = diagrams.get(&o.id).and_then(|s| ctx.textures.best(s.key, texture_bucket(ppu * rect[2] / s.size[0])));
             shown.map(|e| Quad::textured(rect, e.key, 1.0)).or_else(stand_in)
         }
         // ponytail: a file that fails to decode keeps its placeholder box (the texture cache does not report failures).
@@ -296,7 +311,6 @@ impl PageRenderer {
             heights: Vec::new(),
             editing: None,
             state: None,
-            sel: Rc::new(Cell::new((0, 0))),
             bound: false,
             pending: false,
             ink: [0.0, 0.0, 0.0, 1.0],
@@ -324,19 +338,17 @@ impl PageRenderer {
             let id = it.el.id;
             let [x, y, w, h] = it.rect;
             let g = geometry(w, page);
-            let editing = self.editing == Some(id);
-            let sel = self.sel.get();
             let mut hasher = DefaultHasher::new();
-            (&page.text, &page.tables, w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, page.page_numbers, editing.then_some(sel), self.sizes.version()).hash(&mut hasher);
+            (w.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, page.page_numbers, self.sizes.version()).hash(&mut hasher);
+            page.nodes.iter().for_each(|n| (n.id, n.rev).hash(&mut hasher));
             let slots = ctx.slots.get(&id).map_or(&[][..], Vec::as_slice);
-            slots.iter().for_each(|s| (s.id, s.offset, s.gap.map(f32::to_bits)).hash(&mut hasher));
+            slots.iter().for_each(|s| (s.id, s.node, s.gap.map(f32::to_bits)).hash(&mut hasher));
             let lsig = hasher.finish();
             let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::default(), used: 0, origins: Vec::new(), unsent: false, marks: (0, Vec::new()) });
             if cached.sig != lsig {
-                // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
-                let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };
+                // ponytail: every node is turned into a para and flowed per change; only shaping is cached per node. Upgrade: reuse the paras of nodes whose rev is unchanged.
                 let shaper = Gpui { text: &self.system, sizes: &self.sizes, blobs: ctx.blobs, diagrams: self.diagrams.get(&id).unwrap_or(&none) };
-                cached.laid = Arc::new(lay_out(paras, page, &g, slots, &shaper, &mut cached.shapes));
+                cached.laid = Arc::new(lay_out(page, &g, slots, &shaper, &mut cached.shapes));
                 cached.origins = anchor::origins(slots, &cached.laid);
                 (cached.sig, cached.unsent) = (lsig, true);
             }
@@ -391,10 +403,9 @@ impl PageRenderer {
                         for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]).chain(cells).chain(numbers) {
                             for run in &l.runs {
                                 let k = bucket(run.size * ppu);
-                                let base = tint_color(run.style.tint, dark, self.srgb).unwrap_or(if run.style.link && !run.style.dim { LINK } else { ink });
-                                let color = if run.style.dim { scaled(base, DIM) } else { base };
+                                let base = tint_color(run.style.tint, dark, self.srgb).unwrap_or(if run.style.link { LINK } else { ink });
                                 for gl in &run.glyphs {
-                                    let (quad, partial) = glyphs.quad(ctx.queue, run.font, gl.id, run.size, k, [l.pos[0] + gl.pos[0], l.pos[1] + gl.pos[1]], color);
+                                    let (quad, partial) = glyphs.quad(ctx.queue, run.font, gl.id, run.size, k, [l.pos[0] + gl.pos[0], l.pos[1] + gl.pos[1]], base);
                                     q.incomplete |= partial;
                                     q.glyphs.extend(quad);
                                 }
@@ -460,18 +471,21 @@ impl PageRenderer {
             let Ok(Ok(Some(path))) = picked.await else { return };
             let bg = cx.background_executor();
             let written = if format == Format::Markdown {
-                let md = page.markdown(0..page.text.len());
+                let md = match page.nodes.last() {
+                    Some(last) => page.markdown(Pos { node: 0, at: 0 }, Pos { node: page.nodes.len() - 1, at: last.text.len() }),
+                    None => String::new(),
+                };
                 bg.spawn(async move { std::fs::write(&path, md).map_err(|e| e.to_string()) }).await
             } else {
                 // Diagrams and images are rendered first so layout knows their sizes.
-                let mut jobs = pdf::jobs(&parse(&page.text), |b| blobs.get(b));
+                let mut jobs = pdf::jobs(&paras(&page.nodes), |b| blobs.get(b));
                 jobs.extend(over.iter().filter_map(|o| if let export::Overlay::Latex { src, .. } = o { Some(pdf::Job::Math { src: src.clone(), display: true }) } else { None }));
                 let s = sizes.clone();
                 let pictures = bg.spawn(async move { pdf::prepare(jobs, &s) }).await;
                 let g = geometry(width, &page);
                 let none = Diagrams::new();
                 let shaper = Gpui { text: &system, sizes: &sizes, blobs: &blobs, diagrams: &none };
-                let laid = lay_out(parse(&page.text), &page, &g, &slots, &shaper, &mut ShapeCache::default());
+                let laid = lay_out(&page, &g, &slots, &shaper, &mut ShapeCache::default());
                 let origins = anchor::origins(&slots, &laid);
                 let ink: Vec<_> = page.ink.iter().filter_map(|i| Some(export::Anchored { ink: i, origin: origins.iter().find(|o| o.0 == i.id)?.1 })).collect();
                 let sheets = export::sheets(&laid, &g, &ink, &over, &shaper);
@@ -527,16 +541,15 @@ impl PageRenderer {
             cx.notify();
         }
         let id = editing?;
-        let (_, el) = doc.find_block(id)?;
-        let BlockKind::Page(page) = &el.kind else { return None };
-        let (rect, o, z) = (session.block_rect(el), session.camera.offset, session.camera.zoom);
+        let rect = session.block_rect(doc.find_block(id)?.1);
+        let (o, z) = (session.camera.offset, session.camera.zoom);
         let laid = self.laid.get(&id).map(|c| c.laid.clone());
         let state = match self.state.clone() {
             Some(s) => s,
             None => {
-                let at = session.take_edit_at().zip(laid.as_deref()).map(|(w, l)| l.hit([w[0] - rect[0], w[1] - rect[1]]).off);
-                let (ed, view, sel) = (PageEdit::new(doc, id, at), cx.entity().downgrade(), self.sel.clone());
-                let state = cx.new(|cx| PageEditor::new(view, ed, cx.focus_handle(), sel, page.text.clone()));
+                let at = session.take_edit_at().zip(laid.as_deref()).map(|(w, l)| l.hit([w[0] - rect[0], w[1] - rect[1]]).pos);
+                let (ed, view) = (PageEdit::new(doc, id, at), cx.entity().downgrade());
+                let state = cx.new(|cx| PageEditor::new(view, ed, cx.focus_handle()));
                 let focus = state.read(cx).focus.clone();
                 window.focus(&focus, cx);
                 self.state = Some(state.clone());
@@ -544,17 +557,18 @@ impl PageRenderer {
             }
         };
         let origin = [(rect[0] + o[0]) * z, (rect[1] + o[1]) * z];
+        let BlockKind::Page(page) = &doc.find_block(id)?.1.kind else { return None };
+        let page_h = page.page_h - 2.0 * page.margin;
         state.update(cx, |s, _| {
             s.publish(doc);
             s.ed.laid = laid;
-            s.ed.page_h = page.page_h - 2.0 * page.margin;
+            s.ed.page_h = page_h;
             (s.origin, s.zoom) = (origin, z);
         });
         if state.update(cx, |s, pcx| s.sync_popover(doc, window, pcx)) {
             cx.notify();
         }
         let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));
-        let editor = state.read(cx);
-        Some(editor.element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper))
+        Some(state.read(cx).element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper))
     }
 }

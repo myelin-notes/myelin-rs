@@ -1,3 +1,6 @@
+mod common;
+
+use common::{node, nodes};
 use editor::blocks::page::{
     layout::CellRef,
     search::{At, Find, find_all, find_ci, find_in},
@@ -5,11 +8,12 @@ use editor::blocks::page::{
 use myelin_core::{
     block::{BlockKind, Page},
     doc::Document,
-    table::{EMBED, Table},
+    node::{Kind, Marks, Node, NodeData, Pos},
+    table::Table,
 };
 
-fn page(text: &str) -> Page {
-    Page { text: text.into(), ..Page::custom() }
+fn page(items: &[(Kind, &str)]) -> Page {
+    Page { nodes: nodes(items), ..Page::custom() }
 }
 
 #[test]
@@ -25,13 +29,16 @@ fn case_folding_maps_back_to_original_bytes() {
 }
 
 #[test]
-fn matches_the_rendered_text_and_maps_to_source() {
-    let p = page("# My Title\n\na **bo**ld z, bold\n\n---\n\n`co`de");
-    assert_eq!(find_in(&p, "title"), [At::Text(5..10)]);
-    // spans the bold mark, whose syntax is part of the source range but not of what matched
-    assert_eq!(find_in(&p, "bold")[0], At::Text(16..22));
-    assert_eq!(find_in(&p, "code"), [At::Text(p.text.find("`co").unwrap()..p.text.len())]);
-    assert!(find_in(&p, "**").is_empty() && find_in(&p, "---").is_empty());
+fn matches_the_text_of_nodes_and_never_a_kind_or_marker() {
+    let marks = vec![(2, Marks::default()), (2, Marks { bold: true, ..Marks::default() }), (2, Marks::default())];
+    let bold = Node { marks, ..node(1, Kind::Para, "a bold z") };
+    let mut p = page(&[(Kind::Heading(1), "My Title"), (Kind::Rule, ""), (Kind::Code { lang: "bold".into() }, "`co`de")]);
+    p.nodes.insert(1, bold);
+    assert_eq!(find_in(&p, "title"), [At::Text { node: 0, range: 3..8 }]);
+    // a match spans the bold run
+    assert_eq!(find_in(&p, "a b"), [At::Text { node: 1, range: 0..3 }]);
+    assert_eq!(find_in(&p, "co"), [At::Text { node: 3, range: 1..3 }]);
+    assert!(find_in(&p, "---").is_empty() && find_in(&p, "heading").is_empty() && find_in(&p, "bold").len() == 1);
 }
 
 #[test]
@@ -41,11 +48,13 @@ fn finds_in_table_cells_in_reading_order() {
         align: vec![Default::default(); 2],
         header: vec!["Name".into(), "Food".into()],
         rows: vec![vec!["Ann".into(), "Pear".into()], vec!["Bob".into(), "pear tart".into()]],
+        col_style: vec![Vec::new(); 2],
     };
-    let p = Page { tables: vec![t], ..page(&format!("pear first\n\n{EMBED}\n\npear last")) };
+    let mut p = page(&[(Kind::Para, "pear first"), (Kind::Para, "x"), (Kind::Para, "pear last")]);
+    p.nodes[1] = node(1, Kind::Table(t), "");
     let hits = find_in(&p, "pear");
-    let cell = |row, col, range| At::Cell { cell: CellRef { table: 0, row, col }, range };
-    assert_eq!(hits, [At::Text(0..4), cell(1, 1, 0..4), cell(2, 1, 0..4), At::Text(15..19)]);
+    let cell = |row, col, range| At::Cell { cell: CellRef { node: 1, row, col }, range };
+    assert_eq!(hits, [At::Text { node: 0, range: 0..4 }, cell(1, 1, 0..4), cell(2, 1, 0..4), At::Text { node: 2, range: 0..4 }]);
 }
 
 #[test]
@@ -53,9 +62,11 @@ fn find_steps_wraps_and_keeps_the_current_hit_through_edits() {
     let mut d = Document::new();
     let l = d.add_layer();
     let hidden = d.add_layer();
-    let a = d.add_block(l, [0.0; 4], BlockKind::Page(page("one two one"))).unwrap();
+    let a = d.add_block(l, [0.0; 4], BlockKind::Page(Page::custom())).unwrap();
+    d.insert_node(a, 0, NodeData::plain(Kind::Para, "one two one")).unwrap();
     let t = d.add_block(l, [0.0; 4], BlockKind::Text { text: "Another ONE".into(), size: 16.0, color: 0 }).unwrap();
-    d.add_block(hidden, [0.0; 4], BlockKind::Page(page("one"))).unwrap();
+    let h = d.add_block(hidden, [0.0; 4], BlockKind::Page(Page::custom())).unwrap();
+    d.insert_node(h, 0, NodeData::plain(Kind::Para, "one")).unwrap();
     d.set_visible(hidden, false);
     let hits = find_all(&d, " One ");
     assert_eq!(hits.iter().map(|h| h.block).collect::<Vec<_>>(), [a, a, t]);
@@ -67,10 +78,10 @@ fn find_steps_wraps_and_keeps_the_current_hit_through_edits() {
     f.step(false);
     assert_eq!(f.cur, 0);
     f.step(false);
-    // text typed before the current hit shifts its source range but not its place in the list
-    d.edit_page_text(a, 0..0, "zero ");
+    // text typed before the current hit shifts its range but not its place in the list
+    d.insert(a, Pos { node: 0, at: 0 }, "zero ", &Marks::default()).unwrap();
     f.update(&d, "one");
-    assert_eq!((f.cur, f.hits[1].at.clone()), (1, At::Text(13..16)));
+    assert_eq!((f.cur, f.hits[1].at.clone()), (1, At::Text { node: 0, range: 13..16 }));
     f.update(&d, "two");
     assert_eq!((f.hits.len(), f.cur), (1, 0));
     f.close();

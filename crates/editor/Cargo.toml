@@ -14,7 +14,6 @@ mobl-adapter.workspace = true
 web-time.workspace = true
 gpui_elements.workspace = true
 etagere = "0.2"
-pulldown-cmark = { version = "0.13", default-features = false }
 unicode-segmentation = "1"
 hayro.workspace = true
 log.workspace = true

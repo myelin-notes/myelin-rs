@@ -7,7 +7,7 @@ use myelin_core::{
 
 use super::{
     layout::{Geometry, Laid, Line, ObjKind, Run, Shaper},
-    markdown::Style,
+    para::Style,
     tint_rgb,
 };
 use crate::render::COLORS;
@@ -148,8 +148,8 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], sha
                         if y + lh <= top || y >= top + height {
                             continue;
                         }
-                        let runs = l.runs.into_iter().map(|r| Run { font: r.font, size: *size, style: Style::default(), src: 0..0, text: text[r.text].to_owned(), glyphs: r.glyphs }).collect();
-                        let line = Line { band: 0, pos: [rect[0], y], h: lh, src: 0..0, runs, para: 0, rend: 0..0, stops: Vec::new() };
+                        let runs = l.runs.into_iter().map(|r| Run { font: r.font, size: *size, style: Style::default(), text: text[r.text].to_owned(), glyphs: r.glyphs }).collect();
+                        let line = Line { band: 0, pos: [rect[0], y], h: lh, span: 0..0, runs, para: 0, stops: Vec::new() };
                         text_items(&line, Some(palette(*color)), pt, &mut sheet.items);
                     }
                 }
