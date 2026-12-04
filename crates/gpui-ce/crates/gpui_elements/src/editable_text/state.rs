@@ -189,7 +189,7 @@ impl EditableTextState {
     }
 
     /// Returns the current selection as a canonical logical-order UTF-8 byte range.
-    pub(super) fn selected_byte_range(&self) -> Range<usize> {
+    pub fn selected_byte_range(&self) -> Range<usize> {
         self.selection_movement.result.byte_range()
     }
 

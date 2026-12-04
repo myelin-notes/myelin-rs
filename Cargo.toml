@@ -1,8 +1,8 @@
 [workspace]
 resolver = "3"
 members = ["crates/*"]
-# vendored gpui-ce is its own workspace
-exclude = ["crates/gpui-ce"]
+# vendored crates keep their own manifests
+exclude = ["crates/gpui-ce", "crates/yrs", "crates/hayro"]
 
 [workspace.package]
 version = "0.1.0"
@@ -19,9 +19,11 @@ mobl-adapter = { path = "crates/mobl-adapter" }
 myelin-core = { path = "crates/core" }
 ui = { path = "crates/ui" }
 editor = { path = "crates/editor" }
-yrs = "0.28"
+yrs = { path = "crates/yrs" }
+hayro = { path = "crates/hayro" }
 bytemuck = { version = "1", features = ["derive"] }
 web-time = "1.1.0"
+pulldown-cmark = { version = "0.13", default-features = false }
 anyhow = "1"
 futures = "0.3"
 log = "0.4"

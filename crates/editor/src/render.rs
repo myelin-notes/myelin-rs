@@ -1,8 +1,11 @@
 use std::{borrow::Cow, ops::Range};
 
-use gpui_wgpu::wgpu;
+use gpui_wgpu::wgpu::{self, util::DeviceExt as _};
 
-use crate::gpu;
+use crate::{
+    gpu,
+    textures::{self, TextureKey, TextureCache},
+};
 
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -18,6 +21,49 @@ struct Uniforms {
     grid_color: [f32; 4],
 }
 
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct QuadInst {
+    pub rect: [f32; 4],
+    pub uv: [f32; 4],
+    pub tint: [f32; 4],
+}
+
+pub(crate) fn quad_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+    wgpu::VertexBufferLayout { array_stride: size_of::<QuadInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS }
+}
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum QuadSrc {
+    Solid,
+    Texture(TextureKey),
+    /// Alpha mask in `Frame::glyph_atlas`, coloured by the tint.
+    Glyph,
+}
+
+/// A world-space rect: flat-coloured, a cached texture, or a glyph.
+#[derive(Clone, Copy)]
+pub struct Quad {
+    /// x, y, w, h in world units.
+    pub rect: [f32; 4],
+    /// u0, v0, u1, v1.
+    pub uv: [f32; 4],
+    /// Premultiplied, target-space; multiplies the texel.
+    pub tint: [f32; 4],
+    pub src: QuadSrc,
+}
+
+impl Quad {
+    pub fn solid(rect: [f32; 4], color: [f32; 4]) -> Self {
+        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: color, src: QuadSrc::Solid }
+    }
+
+    pub fn textured(rect: [f32; 4], tex: TextureKey, alpha: f32) -> Self {
+        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: [alpha; 4], src: QuadSrc::Texture(tex) }
+    }
+}
+
 pub struct Frame<'a> {
     pub offset: [f32; 2],
     pub zoom: f32,
@@ -29,17 +75,27 @@ pub struct Frame<'a> {
     pub grid_color: [f32; 4],
     pub layers: &'a [LayerDraw<'a>],
     pub live: &'a [[u32; 2]],
+    /// A translated copy of the stroke being dragged, drawn at the layer flagged `preview`.
+    pub preview: &'a [[u32; 2]],
+    /// Anchored strokes of every layer, drawn above that layer's blocks; each `LayerDraw::anchored` is a range of it.
+    pub anchored: &'a [[u32; 2]],
+    pub quads: &'a [Quad],
+    pub textures: &'a TextureCache,
+    pub glyph_atlas: &'a wgpu::BindGroup,
 }
 
 pub struct LayerDraw<'a> {
+    /// Indices into `Frame::quads`.
+    pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
+    pub anchored: Range<u32>,
     pub live: bool,
+    pub preview: bool,
 }
 
-struct Live {
-    buf: wgpu::Buffer,
-    cap: u64,
+struct LiveStrokeBuffer {
+    buf: gpu::GrowBuffer,
     bind_group: wgpu::BindGroup,
 }
 
@@ -50,12 +106,21 @@ pub struct Renderer {
     palette: wgpu::Buffer,
     globals: wgpu::BindGroup,
     points_layout: wgpu::BindGroupLayout,
-    live: Live,
+    quad_layout: wgpu::BindGroupLayout,
+    quad_pipeline: wgpu::RenderPipeline,
+    glyph_pipeline: wgpu::RenderPipeline,
+    white: wgpu::BindGroup,
+    quad_buf: gpu::GrowBuffer,
+    quad_scratch: Vec<QuadInst>,
+    live: LiveStrokeBuffer,
+    preview: LiveStrokeBuffer,
+    anchored: LiveStrokeBuffer,
     ink_color: [f32; 4],
+    colors: [[f32; 4]; 9],
 }
 
 /// Colours 1..=8 (sRGB); entry 0 is the theme's ink colour.
-const COLORS: [[f32; 3]; 8] = [
+pub(crate) const COLORS: [[f32; 3]; 8] = [
     [0.86, 0.20, 0.18],
     [0.96, 0.55, 0.10],
     [0.90, 0.78, 0.10],
@@ -75,17 +140,30 @@ pub fn target_color(rgba: [f32; 4], srgb: bool) -> [f32; 4] {
     [f(rgba[0]), f(rgba[1]), f(rgba[2]), rgba[3]]
 }
 
-fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) -> Live {
+fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) -> LiveStrokeBuffer {
     let buf = gpu::points_buffer(device, cap, wgpu::BufferUsages::COPY_DST);
-    let bind_group = gpu::points_bind_group(device, layout, &buf);
-    Live { buf, cap, bind_group }
+    let bind_group = gpu::points_bind_group(device, layout, &buf.buf);
+    LiveStrokeBuffer { buf, bind_group }
+}
+
+/// Uploads `records` and returns how many instances to draw (the two trailing zero records are not).
+fn fill(slot: &mut LiveStrokeBuffer, device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, records: &[[u32; 2]]) -> u32 {
+    let n = records.len().saturating_sub(2) as u32;
+    if n > 0 {
+        let bytes = bytemuck::cast_slice(records);
+        if slot.buf.reserve(device, queue, bytes.len() as u64, 0) {
+            slot.bind_group = gpu::points_bind_group(device, layout, &slot.buf.buf);
+        }
+        queue.write_buffer(&slot.buf.buf, 0, bytes);
+    }
+    n
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device, format: wgpu::TextureFormat) -> Self {
+    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ink"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(include_str!("ink.wgsl"))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(include_str!("globals.wgsl"), include_str!("ink.wgsl")))),
         });
         let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ink-uniforms"),
@@ -117,53 +195,95 @@ impl Renderer {
             ],
         });
         let points_layout = gpu::points_layout(device);
-        let premultiplied = wgpu::BlendComponent {
-            src_factor: wgpu::BlendFactor::One,
-            dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
-            operation: wgpu::BlendOperation::Add,
-        };
-        let pipeline = |label, layouts: &[Option<&wgpu::BindGroupLayout>], vs, fs, topology| {
-            let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-                label: Some(label),
-                bind_group_layouts: layouts,
-                immediate_size: 0,
-            });
-            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(label),
-                layout: Some(&layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(vs),
-                    compilation_options: Default::default(),
-                    buffers: &[],
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(fs),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format,
-                        blend: Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }),
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                primitive: wgpu::PrimitiveState { topology, ..Default::default() },
-                depth_stencil: None,
-                multisample: Default::default(),
-                multiview_mask: None,
-                cache: None,
-            })
-        };
-        let ink_pipeline = pipeline(
+        let ink_pipeline = gpu::pipeline(
+            device,
+            format,
             "ink",
+            &shader,
             &[Some(&globals_layout), Some(&points_layout)],
+            &[],
             "ink_vs",
             "ink_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
-        let grid_pipeline = pipeline("grid", &[Some(&globals_layout)], "grid_vs", "grid_fs", wgpu::PrimitiveTopology::TriangleList);
+        let grid_pipeline =
+            gpu::pipeline(device, format, "grid", &shader, &[Some(&globals_layout)], &[], "grid_vs", "grid_fs", wgpu::PrimitiveTopology::TriangleList);
+        let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+            label: Some("quad"),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(include_str!("globals.wgsl"), include_str!("quad.wgsl")))),
+        });
+        let quad_layout = textures::quad_layout(device);
+        let quad_pipeline = gpu::pipeline(
+            device,
+            format,
+            "quad",
+            &quad_shader,
+            &[Some(&globals_layout), Some(&quad_layout)],
+            &[quad_vertex_layout()],
+            "quad_vs",
+            "quad_fs",
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
+        let glyph_pipeline = gpu::pipeline(
+            device,
+            format,
+            "glyph",
+            &quad_shader,
+            &[Some(&globals_layout), Some(&quad_layout)],
+            &[quad_vertex_layout()],
+            "quad_vs",
+            "glyph_fs",
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
+        let white_tex = device.create_texture_with_data(
+            queue,
+            &wgpu::TextureDescriptor {
+                label: Some("white"),
+                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                mip_level_count: 1,
+                sample_count: 1,
+                dimension: wgpu::TextureDimension::D2,
+                format: wgpu::TextureFormat::Rgba8Unorm,
+                usage: wgpu::TextureUsages::TEXTURE_BINDING,
+                view_formats: &[],
+            },
+            wgpu::util::TextureDataOrder::LayerMajor,
+            &[255; 4],
+        );
+        let sampler = device.create_sampler(&Default::default());
+        let white = textures::texture_bind_group(device, &quad_layout, &white_tex.create_view(&Default::default()), &sampler);
+        let quad_buf = gpu::GrowBuffer::new(device, "quads", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, 256 * size_of::<QuadInst>() as u64);
         let live = live_buffer(device, &points_layout, 1024);
-        Self { ink_pipeline, grid_pipeline, uniforms, palette, globals, points_layout, live, ink_color: [f32::NAN; 4] }
+        let preview = live_buffer(device, &points_layout, 1024);
+        let anchored = live_buffer(device, &points_layout, 1024);
+        Self {
+            ink_pipeline,
+            grid_pipeline,
+            uniforms,
+            palette,
+            globals,
+            points_layout,
+            quad_layout,
+            quad_pipeline,
+            glyph_pipeline,
+            white,
+            quad_buf,
+            quad_scratch: Vec::new(),
+            live,
+            preview,
+            anchored,
+            ink_color: [f32::NAN; 4],
+            colors: [[0.0; 4]; 9],
+        }
+    }
+
+    pub fn quad_layout(&self) -> &wgpu::BindGroupLayout {
+        &self.quad_layout
+    }
+
+    /// Target-space premultiplied colours: 0 is the theme ink, 1..=8 the stroke palette.
+    pub fn colors(&self) -> &[[f32; 4]; 9] {
+        &self.colors
     }
 
     pub fn points_layout(&self) -> &wgpu::BindGroupLayout {
@@ -180,6 +300,7 @@ impl Renderer {
         for (i, c) in COLORS.iter().enumerate() {
             palette[i + 1] = target_color([c[0], c[1], c[2], 1.0], srgb);
         }
+        self.colors.copy_from_slice(&palette[..9]);
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
     }
 
@@ -202,21 +323,23 @@ impl Renderer {
                 grid_color: f.grid_color,
             }),
         );
-        let live_points = f.live.len().saturating_sub(2) as u32;
-        if live_points > 0 {
-            if f.live.len() as u64 > self.live.cap {
-                self.live = live_buffer(device, &self.points_layout, (f.live.len() as u64).next_power_of_two());
-            }
-            queue.write_buffer(&self.live.buf, 0, bytemuck::cast_slice(f.live));
-        }
+        let live_points = fill(&mut self.live, device, queue, &self.points_layout, f.live);
+        let preview_points = fill(&mut self.preview, device, queue, &self.points_layout, f.preview);
+        let anchored_points = fill(&mut self.anchored, device, queue, &self.points_layout, f.anchored);
+
+        self.quad_scratch.clear();
+        self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst { rect: q.rect, uv: q.uv, tint: q.tint }));
+        let bytes = bytemuck::cast_slice(&self.quad_scratch);
+        self.quad_buf.reserve(device, queue, bytes.len() as u64, 0);
+        queue.write_buffer(&self.quad_buf.buf, 0, bytes);
 
         let verts = 2 * (n_max + 3);
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("ink") });
-        let mut instances = live_points;
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("background") });
+        let mut instances = live_points + preview_points + anchored_points;
         {
             let [r, g, b, a] = f.background.map(f64::from);
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ink"),
+                label: Some("background"),
                 color_attachments: &[Some(wgpu::RenderPassColorAttachment {
                     view,
                     resolve_target: None,
@@ -234,12 +357,46 @@ impl Renderer {
             pass.set_pipeline(&self.ink_pipeline);
             let mut live_drawn = live_points == 0;
             for layer in f.layers {
+                if !layer.quads.is_empty() {
+                    pass.set_vertex_buffer(0, self.quad_buf.buf.slice(..));
+                    let mut glyph = None;
+                    let mut i = layer.quads.start;
+                    while i < layer.quads.end {
+                        let src = f.quads[i].src;
+                        let n = f.quads[i..layer.quads.end].iter().take_while(|q| q.src == src).count();
+                        let bg = match src {
+                            QuadSrc::Solid => Some(&self.white),
+                            QuadSrc::Texture(k) => f.textures.bind_group(k),
+                            QuadSrc::Glyph => Some(f.glyph_atlas),
+                        };
+                        if let Some(bg) = bg {
+                            let is_glyph = src == QuadSrc::Glyph;
+                            if glyph != Some(is_glyph) {
+                                glyph = Some(is_glyph);
+                                pass.set_pipeline(if is_glyph { &self.glyph_pipeline } else { &self.quad_pipeline });
+                            }
+                            pass.set_bind_group(1, bg, &[]);
+                            pass.draw(0..4, i as u32..(i + n) as u32);
+                        }
+                        i += n;
+                    }
+                }
+                pass.set_pipeline(&self.ink_pipeline);
+                pass.set_bind_group(0, &self.globals, &[]);
                 if !layer.ranges.is_empty() {
                     pass.set_bind_group(1, layer.bind_group, &[]);
                 }
                 for range in layer.ranges {
                     instances += range.len() as u32;
                     pass.draw(0..verts, range.clone());
+                }
+                if !layer.anchored.is_empty() {
+                    pass.set_bind_group(1, &self.anchored.bind_group, &[]);
+                    pass.draw(0..verts, layer.anchored.clone());
+                }
+                if layer.preview && preview_points > 0 {
+                    pass.set_bind_group(1, &self.preview.bind_group, &[]);
+                    pass.draw(0..verts, 0..preview_points);
                 }
                 if layer.live && !live_drawn {
                     live_drawn = true;

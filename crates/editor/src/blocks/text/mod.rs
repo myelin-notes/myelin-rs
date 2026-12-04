@@ -1,0 +1,327 @@
+use std::{
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    sync::Arc,
+};
+
+use gpui::{
+    AnyElement, ColorExt, rgb_to_hsla, Context, Font, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement, ParentElement, PreparedRasterStyle, Rgba, RasterizedGlyphFormat,
+    RenderGlyphParams, SharedString, Styled, Subscription, TextRun, Window, WindowTextSystem, black, div, font, px, relative,
+};
+use gpui_elements::editable_text::{
+    EditableTextState, StringStorage,
+    text_area,
+};
+use gpui_wgpu::wgpu;
+use myelin_core::{
+    doc::{Document, ElementHandle},
+    block::{BlockId, BlockKind},
+};
+
+use super::{RendererInit, PrepareCtx};
+use crate::{
+    render::{Quad, QuadSrc},
+    session::Session,
+    textures,
+    view::CanvasView,
+};
+
+pub mod atlas;
+pub mod cache;
+
+use atlas::{Atlas, GlyphKey, Slot, bucket, bucket_px, nearest};
+use cache::Cache;
+
+const ATLAS_SIZE: u32 = 2048;
+const LINE_HEIGHT: f32 = 1.25;
+const RASTER_BUDGET: u32 = 256;
+const MAX_LAYOUTS: usize = 8192;
+const FAMILY: &str = ".SystemUIFont";
+
+struct Glyph {
+    font: usize,
+    id: u32,
+    /// Baseline origin relative to the block's top-left, world units.
+    pos: [f32; 2],
+}
+
+struct Layout {
+    glyphs: Vec<Glyph>,
+    height: f32,
+}
+
+struct Built {
+    sig: u64,
+    incomplete: bool,
+    used: bool,
+    quads: Vec<Quad>,
+}
+
+/// The glyph atlas and its rasterizer, shared with the page module.
+pub struct Glyphs {
+    atlas_bg: wgpu::BindGroup,
+    texture: wgpu::Texture,
+    atlas: Atlas,
+    system: Arc<WindowTextSystem>,
+    budget: u32,
+}
+
+pub struct TextRenderer {
+    pub glyphs: Glyphs,
+    font: Font,
+    layouts: Cache<Layout>,
+    built: HashMap<BlockId, Built>,
+    heights: Vec<(BlockId, f32)>,
+    editing: Option<BlockId>,
+    edit_sub: Option<Subscription>,
+    pending: bool,
+    palette: [[f32; 4]; 9],
+    srgb: bool,
+}
+
+fn shape(system: &WindowTextSystem, font: &Font, text: &str, size: f32, w: f32) -> Layout {
+    let line_height = size * LINE_HEIGHT;
+    if text.is_empty() {
+        return Layout { glyphs: Vec::new(), height: line_height };
+    }
+    let run = TextRun { len: text.len(), font: font.clone(), color: black(), background_color: None, underline: None, strikethrough: None, letter_spacing: None };
+    let Ok(shaped) = system.shape_text(SharedString::from(text.to_owned()), px(size), &[run], Some(px(w.max(1.0))), None) else {
+        return Layout { glyphs: Vec::new(), height: line_height };
+    };
+    let (ascent, descent) = (shaped.ascent().as_f32(), shaped.descent().as_f32());
+    let top = (line_height - ascent - descent) / 2.0 + ascent;
+    let mut glyphs = Vec::new();
+    for (i, line) in shaped.visual_lines().iter().enumerate() {
+        // shortcut: left-to-right alignment only; honour right-aligned and RTL lines when text alignment is exposed.
+        let (x, base) = (line.offset.as_f32(), i as f32 * line_height + top);
+        for frag in shaped.fragments_for_line(line) {
+            glyphs.extend(frag.glyphs.iter().filter(|g| !g.is_emoji).map(|g| Glyph {
+                font: frag.font_id.0,
+                id: g.id.0,
+                pos: [x + g.position.x.as_f32(), base + g.position.y.as_f32()],
+            }));
+        }
+    }
+    Layout { glyphs, height: shaped.line_count().max(1) as f32 * line_height }
+}
+
+fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Texture, queue: &wgpu::Queue, key: GlyphKey) -> (Slot, bool) {
+    let params = RenderGlyphParams {
+        font_id: FontId(key.font),
+        glyph_id: GlyphId(key.glyph),
+        font_size: px(bucket_px(key.bucket)),
+        subpixel_variant: Default::default(),
+        scale_factor: 1.0,
+        raster_style: PreparedRasterStyle::independent(GlyphRenderMode::Grayscale),
+    };
+    let g = match system.rasterize_glyph(&params) {
+        Ok(g) if g.format == RasterizedGlyphFormat::AlphaMask => g,
+        _ => return atlas.insert(key, [0, 0], [0, 0]),
+    };
+    let (slot, reset) = atlas.insert(key, [g.bounds.origin.x.0, g.bounds.origin.y.0], [g.size.width.0 as u32, g.size.height.0 as u32]);
+    if let Some([x, y, w, h]) = slot.rect {
+        queue.write_texture(
+            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            &g.pixels,
+            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: None },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+    }
+    (slot, reset)
+}
+
+/// Target-space premultiplied colour to a gpui colour.
+pub fn to_hsla([r, g, b, a]: [f32; 4], srgb: bool) -> Hsla {
+    let un = |c: f32| {
+        let c = if a > 0.0 { c / a } else { 0.0 };
+        if srgb { if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 } } else { c }
+    };
+    rgb_to_hsla(Rgba::new(un(r), un(g), un(b), a))
+}
+
+impl Glyphs {
+    /// Bumps when the atlas is cleared; quads built earlier point at stale texels.
+    pub fn generation(&self) -> u64 {
+        self.atlas.generation
+    }
+
+    /// A quad for glyph `id` at baseline origin `pos` (world units), rasterizing it within the frame budget. The flag says it is missing or a stand-in from another bucket `k`, so the caller should build again next frame.
+    #[allow(clippy::too_many_arguments)]
+    pub fn quad(&mut self, queue: &wgpu::Queue, font: usize, id: u32, size: f32, k: i32, pos: [f32; 2], tint: [f32; 4]) -> (Option<Quad>, bool) {
+        let key = GlyphKey { font, glyph: id, bucket: k };
+        let mut incomplete = false;
+        let found = match self.atlas.get(&key) {
+            Some(slot) => Some((slot, k)),
+            None if self.budget > 0 => {
+                self.budget -= 1;
+                let (slot, reset) = rasterize(&self.system, &mut self.atlas, &self.texture, queue, key);
+                incomplete |= reset;
+                Some((slot, k))
+            }
+            None => {
+                incomplete = true;
+                nearest(k, |j| self.atlas.contains(&GlyphKey { bucket: j, ..key })).and_then(|j| self.atlas.get(&GlyphKey { bucket: j, ..key }).map(|s| (s, j)))
+            }
+        };
+        let atlas_px = self.atlas.size() as f32;
+        let quad = found.and_then(|(slot, used)| {
+            let r = slot.rect?;
+            let s = bucket_px(used) / size;
+            Some(Quad {
+                rect: [pos[0] + slot.origin[0] as f32 / s, pos[1] + slot.origin[1] as f32 / s, r[2] as f32 / s, r[3] as f32 / s],
+                uv: [r[0] as f32 / atlas_px, r[1] as f32 / atlas_px, (r[0] + r[2]) as f32 / atlas_px, (r[1] + r[3]) as f32 / atlas_px],
+                tint,
+                src: QuadSrc::Glyph,
+            })
+        });
+        (quad, incomplete)
+    }
+}
+
+impl TextRenderer {
+    pub fn new(init: &RendererInit) -> Self {
+        let device = init.device;
+        let size = ATLAS_SIZE.min(device.limits().max_texture_dimension_2d);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glyph-atlas"),
+            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::R8Unorm,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let atlas_bg = textures::texture_bind_group(device, init.quad_layout, &texture.create_view(&Default::default()), &sampler);
+        Self {
+            glyphs: Glyphs { atlas_bg, texture, atlas: Atlas::new(size), system: init.text_system.clone(), budget: RASTER_BUDGET },
+            font: font(FAMILY),
+            layouts: Cache::default(),
+            built: HashMap::new(),
+            heights: Vec::new(),
+            editing: None,
+            edit_sub: None,
+            pending: false,
+            palette: [[0.0; 4]; 9],
+            srgb: init.format.is_srgb(),
+        }
+    }
+
+    pub fn atlas_bind_group(&self) -> &wgpu::BindGroup {
+        &self.glyphs.atlas_bg
+    }
+
+    pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
+        self.palette = std::array::from_fn(|i| ctx.color(i as u32));
+        let ppu = ctx.px_per_unit();
+                for it in ctx.blocks {
+            let BlockKind::Text { text, size, color } = &it.el.kind else { continue };
+            let editing = self.editing.as_ref() == Some(&it.el.id);
+            let k = bucket(size * ppu);
+            let tint = ctx.color(*color);
+            let mut hasher = DefaultHasher::new();
+            (&it.el.id, text, size.to_bits(), it.rect.map(f32::to_bits), k, tint.map(f32::to_bits), self.glyphs.atlas.generation, editing).hash(&mut hasher);
+            let sig = hasher.finish();
+            if let Some(b) = self.built.get_mut(&it.el.id).filter(|b| b.sig == sig && !b.incomplete) {
+                b.used = true;
+                ctx.quads.extend_from_slice(&b.quads);
+                continue;
+            }
+
+            let [x, y, w, _] = it.rect;
+            let system = &self.glyphs.system;
+            let font = &self.font;
+            let (layout, _) = self.layouts.get(it.el.id, text, *size, w, || shape(system, font, text, *size, w));
+            if (layout.height - it.rect[3]).abs() > 0.01 {
+                self.heights.push((it.el.id, layout.height));
+            }
+            let mut quads = Vec::new();
+            let mut incomplete = false;
+            for g in layout.glyphs.iter().filter(|_| !editing) {
+                let (quad, partial) = self.glyphs.quad(ctx.queue, g.font, g.id, *size, k, [x + g.pos[0], y + g.pos[1]], tint);
+                incomplete |= partial;
+                quads.extend(quad);
+            }
+            ctx.quads.extend_from_slice(&quads);
+            self.pending |= incomplete;
+            self.built.insert(it.el.id, Built { sig, incomplete, used: true, quads });
+        }
+    }
+
+    pub fn end_frame(&mut self) {
+        self.glyphs.budget = RASTER_BUDGET;
+        self.built.retain(|_, b| std::mem::take(&mut b.used));
+        self.layouts.evict(MAX_LAYOUTS);
+    }
+
+    fn ink(&self, idx: u32) -> Hsla {
+        to_hsla(self.palette.get(idx as usize).copied().unwrap_or(self.palette[0]), self.srgb)
+    }
+
+    pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
+        for (id, h) in self.heights.drain(..) {
+            let Some((_, el)) = doc.find_block(id) else { continue };
+            let mut rect = el.rect;
+            if (rect[3] - h).abs() > 0.01 {
+                rect[3] = h;
+                doc.set_rect(&ElementHandle::Block(id), rect);
+                cx.notify();
+            }
+        }
+        if std::mem::take(&mut self.pending) {
+            window.request_animation_frame();
+        }
+
+        let editing = session.editing().filter(|id| matches!(doc.find_block(*id), Some((_, e)) if matches!(e.kind, BlockKind::Text { .. })));
+        if editing != self.editing {
+            self.editing = editing;
+            self.edit_sub = None;
+            cx.notify();
+        }
+        let id = editing?;
+        let (_, el) = doc.find_block(id)?;
+        let BlockKind::Text { text, size, color } = el.kind.clone() else { return None };
+        let rect = session.block_rect(el);
+
+        let key = SharedString::from(format!("text-edit-{id}"));
+        let initial = text.clone();
+        let state = EditableTextState::use_keyed_init(key.clone(), window, cx, move |_, _| StringStorage::from(initial.as_str()));
+        if self.edit_sub.is_none() {
+            self.edit_sub = Some(cx.observe(&state, |_, _, cx| cx.notify()));
+            state.update(cx, |s, cx| s.move_to(text.len(), cx));
+            window.focus(&gpui::Focusable::focus_handle(state.read(cx), cx), cx);
+        }
+        let typed = state.read(cx).as_str();
+        if typed != text {
+            // shortcut: the box text is a plain last-writer-wins string; a yrs Text type would merge concurrent edits.
+            doc.set_kind(id, BlockKind::Text { text: typed.to_owned(), size, color });
+        }
+
+        let ink = self.ink(color);
+        let (o, z) = (session.camera.offset, session.camera.zoom);
+        Some(
+            div()
+                .absolute()
+                .left(px((rect[0] + o[0]) * z))
+                .top(px((rect[1] + o[1]) * z))
+                .w(px(rect[2] * z))
+                .child(
+                    text_area(key)
+                        .state(state.downgrade())
+                        .w_full()
+                        .text_color(ink)
+                        .text_size(px(size * z))
+                        .line_height(relative(LINE_HEIGHT))
+                        .whitespace_normal()
+                        .caret_color(ink)
+                        .selection_color(ink.opacity(0.3)),
+                )
+                .into_any_element(),
+        )
+    }
+}

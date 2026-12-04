@@ -13,3 +13,6 @@ gpui_platform = { workspace = true, features = ["macos-wgpu", "windows-wgpu"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 gpui_fonts = { path = "../gpui-ce/crates/gpui_ce_fonts", package = "gpui-ce-fonts" }
+
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+mimalloc = "0.1"

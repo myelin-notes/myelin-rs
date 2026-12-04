@@ -103,6 +103,12 @@ impl Camera {
         self.velocity = (v[0].hypot(v[1]) >= STOP_SPEED).then_some(v);
     }
 
+    /// Puts `world` at the centre of a viewport of `size`, keeping the zoom.
+    pub fn center_on(&mut self, world: [f32; 2], size: [f32; 2]) {
+        self.velocity = None;
+        self.offset = [size[0] / 2.0 / self.zoom - world[0], size[1] / 2.0 / self.zoom - world[1]];
+    }
+
     pub fn visible(&self, size: [f32; 2]) -> ([f32; 2], [f32; 2]) {
         let min = self.screen_to_world([0.0; 2]);
         (min, self.screen_to_world(size))

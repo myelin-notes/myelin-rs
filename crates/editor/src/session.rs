@@ -1,0 +1,579 @@
+use std::{collections::HashMap, sync::Arc};
+
+use myelin_core::{
+    camera::Camera,
+    doc::{Document, ElementHandle, LayerId},
+    block::{Block, BlockId, BlockKind, Id, Layout, Page},
+    stroke::{self, P3},
+    synth,
+};
+use web_time::Instant;
+
+use crate::blocks::page::layout::Laid;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Phase {
+    Started,
+    Moved,
+    Ended,
+    Cancelled,
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum Tool {
+    #[default]
+    Pen,
+    Select,
+    Text,
+    Latex,
+    Page,
+}
+
+/// A preset page in vertical layout keeps its paper size.
+fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
+    let ElementHandle::Block(id) = e else { return false };
+    matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(Page { preset: Some(_), layout: Layout::Vertical, .. }), .. })))
+}
+
+/// What the selection toolbar shows for an element that can hang in a page's text.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct AnchorUi {
+    pub anchored: bool,
+    pub makes_space: bool,
+    pub can_anchor: bool,
+}
+
+fn own_id(e: &ElementHandle) -> Option<Id> {
+    match e {
+        ElementHandle::Block(id) | ElementHandle::Ink { id, .. } => Some(*id),
+        ElementHandle::Stroke { .. } => None,
+    }
+}
+
+/// The topmost page, other than `skip`, whose sheets `bounds` (x, y, w, h) touch, and the centre of the touch.
+fn page_overlap(doc: &Document, bounds: [f32; 4], skip: Option<BlockId>) -> Option<(BlockId, [f32; 2])> {
+    doc.layers().iter().rev().filter(|l| l.visible).find_map(|l| {
+        doc.blocks(l.id).iter().rev().find_map(|b| match &b.kind {
+            BlockKind::Page(p) if Some(b.id) != skip => p.overlap(b.rect, bounds).map(|at| (b.id, at)),
+            _ => None,
+        })
+    })
+}
+
+const HANDLE_PX: f32 = 12.0;
+const STROKE_HIT_PX: f32 = 6.0;
+const TAP_SLOP_PX: f32 = 8.0;
+const MIN_W: f32 = 8.0;
+
+struct Drag {
+    target: ElementHandle,
+    resize: bool,
+    start: [f32; 2],
+    base: [f32; 4],
+    scale: [f32; 2],
+    /// Uncommitted rect: pointer moves never write the document.
+    rect: [f32; 4],
+}
+
+struct Pinch {
+    mid: [f32; 2],
+    dist: f32,
+}
+
+#[derive(Default)]
+pub struct Session {
+    pub camera: Camera,
+    /// The latest layout of each page frame, supplied by the renderer; anchoring reads text positions from it.
+    pub layouts: HashMap<BlockId, Arc<Laid>>,
+    pub tool: Tool,
+    pub selected: Option<ElementHandle>,
+    editing: Option<BlockId>,
+    edit_at: Option<[f32; 2]>,
+    active: Option<LayerId>,
+    selected_epoch: u64,
+    live: Option<(u64, stroke::StrokeBuilder)>,
+    drag: Option<Drag>,
+    tap: Option<(u64, [f32; 2])>,
+    fingers: Vec<(u64, [f32; 2])>,
+    last_pinch: Option<Pinch>,
+    mouse_pan: Option<[f32; 2]>,
+    synth_next: u32,
+}
+
+impl Session {
+    pub fn active_layer(&self, doc: &Document) -> Option<LayerId> {
+        let layers = doc.layers();
+        match &self.active {
+            Some(a) if layers.iter().any(|l| l.id == *a) => Some(*a),
+            _ => layers.last().map(|l| l.id),
+        }
+    }
+
+    pub fn set_active_layer(&mut self, doc: &Document, id: LayerId) {
+        self.active = doc.layers().iter().find(|l| l.id == id).map(|l| l.id);
+    }
+
+    fn target_layer(&mut self, doc: &mut Document) -> LayerId {
+        let id = self.active_layer(doc).unwrap_or_else(|| doc.add_layer());
+        self.active = Some(id);
+        id
+    }
+
+    pub fn animating(&self) -> bool {
+        self.live.is_some() || !self.fingers.is_empty() || self.mouse_pan.is_some() || self.camera.inertia_running()
+    }
+
+    pub fn tick(&mut self, now: Instant) {
+        self.camera.tick(now);
+    }
+
+    pub fn live_points(&self) -> impl Iterator<Item = &P3> {
+        self.live.iter().flat_map(|(_, b)| b.points())
+    }
+
+    fn stroke_begin(&mut self, id: u64, pos: [f32; 2], pressure: f32) {
+        if self.live.is_some() {
+            return;
+        }
+        self.camera.cancel_inertia();
+        self.live = Some((id, stroke::StrokeBuilder::new(pressure)));
+        self.stroke_point(id, pos, pressure, false);
+    }
+
+    fn stroke_point(&mut self, id: u64, pos: [f32; 2], pressure: f32, predicted: bool) {
+        let Some((live, b)) = &mut self.live else { return };
+        if *live == id {
+            b.point(self.camera.screen_to_world(pos), pressure, self.camera.zoom, predicted);
+        }
+    }
+
+    fn stroke_end(&mut self, doc: &mut Document, id: u64, commit: bool) {
+        if self.live.as_ref().is_none_or(|(i, _)| *i != id) {
+            return;
+        }
+        let Some((_, b)) = self.live.take() else { return };
+        if commit {
+            let pts = b.finish();
+            if !pts.is_empty() {
+                let packed = stroke::pack_stroke(&pts, 0);
+                // A stroke that starts or ends on a page hangs from its text.
+                let anchored = [pts[0], pts[pts.len() - 1]].iter().find_map(|p| {
+                    let at = [p[0], p[1]];
+                    let (page, _) = page_overlap(doc, [at[0], at[1], 0.0, 0.0], None)?;
+                    let (node, origin) = self.spot(doc, page, at, false, None)?;
+                    doc.add_anchored_stroke(page, &packed, node, origin, false, 0.0)
+                });
+                if anchored.is_none() {
+                    let layer = self.target_layer(doc);
+                    doc.add_stroke(layer, &packed);
+                }
+            }
+        }
+    }
+
+    fn pen(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+        match phase {
+            Phase::Started if !predicted => self.stroke_begin(id, pos, pressure),
+            Phase::Started | Phase::Moved => self.stroke_point(id, pos, pressure, predicted),
+            Phase::Ended => {
+                if !predicted {
+                    self.stroke_point(id, pos, pressure, false);
+                }
+                self.stroke_end(doc, id, true);
+            }
+            Phase::Cancelled => self.stroke_end(doc, id, false),
+        }
+    }
+
+    fn finger_state(&self) -> Option<Pinch> {
+        let a = self.fingers.first()?.1;
+        let Some(b) = self.fingers.get(1).map(|f| f.1) else {
+            return Some(Pinch { mid: a, dist: 0.0 });
+        };
+        Some(Pinch { mid: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], dist: (a[0] - b[0]).hypot(a[1] - b[1]) })
+    }
+
+    fn reanchor(&mut self, now: Instant) {
+        self.last_pinch = self.finger_state();
+        self.camera.begin_pan(now);
+    }
+
+    pub fn touch(&mut self, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
+        let ended = matches!(phase, Phase::Ended | Phase::Cancelled);
+        let known = self.fingers.iter().position(|f| f.0 == id);
+        match (known, ended) {
+            (Some(i), true) => {
+                self.fingers.remove(i);
+            }
+            (Some(i), false) => self.fingers[i].1 = pos,
+            (None, false) => self.fingers.push((id, pos)),
+            (None, true) => return,
+        }
+        // Palm rejection: while the pen is down, fingers only keep their bookkeeping.
+        if self.live.is_some() {
+            self.last_pinch = None;
+            return;
+        }
+        match phase {
+            Phase::Started => {
+                self.camera.cancel_inertia();
+                self.reanchor(now);
+            }
+            _ if ended && self.fingers.is_empty() => {
+                if self.last_pinch.take().is_some() {
+                    self.camera.end_pan(now);
+                }
+            }
+            _ if ended => self.reanchor(now),
+            _ => {
+                let (Some(cur), Some(prev)) = (self.finger_state(), self.last_pinch.as_ref()) else {
+                    // Anchors were dropped under palm rejection: re-pinch without a jump.
+                    self.reanchor(now);
+                    return;
+                };
+                self.camera.pan_by([cur.mid[0] - prev.mid[0], cur.mid[1] - prev.mid[1]], now);
+                if cur.dist > 0.0 && prev.dist > 0.0 {
+                    self.camera.zoom_around(cur.mid, self.camera.zoom * cur.dist / prev.dist);
+                }
+                self.last_pinch = Some(cur);
+            }
+        }
+    }
+
+    pub fn pan_begin(&mut self, pos: [f32; 2], now: Instant) {
+        self.camera.begin_pan(now);
+        self.mouse_pan = Some(pos);
+    }
+
+    pub fn pan_to(&mut self, pos: [f32; 2], now: Instant) {
+        if let Some(last) = self.mouse_pan {
+            self.camera.pan_by([pos[0] - last[0], pos[1] - last[1]], now);
+            self.mouse_pan = Some(pos);
+        }
+    }
+
+    pub fn pan_end(&mut self) {
+        self.mouse_pan = None;
+        self.camera.cancel_inertia();
+    }
+
+    pub fn scroll(&mut self, delta: [f32; 2], pos: [f32; 2], zoom: bool) {
+        self.camera.cancel_inertia();
+        if zoom {
+            // gpui's +y is wheel-up (content down); myelin zooms in on wheel-up.
+            self.camera.zoom_around(pos, self.camera.zoom * (0.0025 * delta[1]).exp());
+        } else {
+            self.camera.offset[0] += delta[0] / self.camera.zoom;
+            self.camera.offset[1] += delta[1] / self.camera.zoom;
+        }
+    }
+
+    pub fn pinch(&mut self, pos: [f32; 2], delta: f32) {
+        self.camera.zoom_around(pos, self.camera.zoom * (1.0 + delta));
+    }
+
+    pub fn synth(&mut self, doc: &mut Document, n: u32) {
+        if doc.layers().iter().all(|l| l.strokes() == 0) {
+            (self.camera.zoom, self.camera.offset) = (0.1, [60.0, 60.0]);
+        }
+        let layer = self.target_layer(doc);
+        synth::fill(doc, layer, self.synth_next, n);
+        self.synth_next += n;
+    }
+
+    pub fn reset(&mut self) {
+        let camera = std::mem::take(&mut self.camera);
+        *self = Self { camera, tool: self.tool, ..Self::default() };
+    }
+
+    pub fn set_tool(&mut self, tool: Tool) {
+        self.tool = tool;
+        self.drag = None;
+        self.tap = None;
+    }
+
+    pub fn editing(&self) -> Option<BlockId> {
+        self.editing
+    }
+
+    /// Where in the world the tap that started the current edit landed, once.
+    pub fn take_edit_at(&mut self) -> Option<[f32; 2]> {
+        self.edit_at.take()
+    }
+
+    /// Ending or switching an edit removes the previous block if it was left empty.
+    pub fn set_editing(&mut self, doc: &mut Document, id: Option<BlockId>) {
+        let prev = std::mem::replace(&mut self.editing, id);
+        if let Some(old) = prev.filter(|p| Some(*p) != id)
+            && let Some((_, e)) = doc.find_block(old)
+            && match &e.kind {
+                BlockKind::Text { text, .. } => text.trim().is_empty(),
+                BlockKind::Latex { src, .. } => src.trim().is_empty(),
+                BlockKind::Pdf { .. } | BlockKind::Page(_) => false,
+            }
+        {
+            doc.remove_block(old);
+        }
+    }
+
+    pub fn delete_selected(&mut self, doc: &mut Document) {
+        if let Some((e, _)) = self.selected_rect(doc) {
+            doc.remove(&e);
+        }
+        self.selected = None;
+        self.set_editing(doc, None);
+        self.drag = None;
+    }
+
+    fn fresh(&self, doc: &Document, e: &ElementHandle) -> bool {
+        // A remote update can reorder stroke indices, so a stroke handle only holds within one epoch.
+        !matches!(e, ElementHandle::Stroke { .. }) || self.selected_epoch == doc.epoch()
+    }
+
+    /// The rect to draw: the in-progress drag overrides the document.
+    pub fn rect(&self, doc: &Document, e: &ElementHandle) -> Option<[f32; 4]> {
+        match &self.drag {
+            Some(d) if d.target == *e => Some(d.rect),
+            _ => doc.bounds(e),
+        }
+    }
+
+    /// `rect` for a block already in hand, skipping the document lookup.
+    pub fn block_rect(&self, b: &Block) -> [f32; 4] {
+        match &self.drag {
+            Some(Drag { target: ElementHandle::Block(id), rect, .. }) if *id == b.id => *rect,
+            _ => b.rect,
+        }
+    }
+
+    /// The selection and its rect; `None` once it no longer exists as selected.
+    pub fn selected_rect(&self, doc: &Document) -> Option<(ElementHandle, [f32; 4])> {
+        let e = self.selected.as_ref().filter(|e| self.fresh(doc, e))?;
+        Some((e.clone(), self.rect(doc, e)?))
+    }
+
+    /// The stroke drag in progress as (layer, index, base, rect); drawn as a preview over the hidden original.
+    pub fn stroke_drag(&self, doc: &Document) -> Option<(LayerId, u32, [f32; 4], [f32; 4])> {
+        let Some(Drag { target: target @ ElementHandle::Stroke { layer, index }, base, rect, .. }) = &self.drag else { return None };
+        self.selected_rect(doc).filter(|(e, _)| e == target)?;
+        Some((*layer, *index, *base, *rect))
+    }
+
+    /// The drag in progress on `e` as (base, rect), once it has moved.
+    pub fn drag_of(&self, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
+        self.drag.as_ref().filter(|d| d.target == *e && d.rect != d.base).map(|d| (d.base, d.rect))
+    }
+
+    /// The node index and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
+    /// node under `at` (after the last one when `at` is below the text). `own` is the element's id: its current gap is not part of
+    /// the layout it is being placed in, so a point inside the gap means the text after it, and positions below it move up by its height.
+    fn spot(&self, doc: &Document, page: BlockId, at: [f32; 2], space: bool, own: Option<Id>) -> Option<(usize, [f32; 2])> {
+        let laid = self.layouts.get(&page)?;
+        let (_, Block { kind: BlockKind::Page(_), rect, .. }) = doc.find_block(page)? else { return None };
+        let n = laid.paras.len();
+        let slots = doc.page_slots(page);
+        let own = own.and_then(|id| {
+            let k = slots.iter().filter(|s| s.gap.is_some()).position(|s| s.id == id)?;
+            let s = slots.iter().find(|s| s.id == id)?;
+            Some((s.node.min(n), s.gap?, *laid.gaps.get(k)?))
+        });
+        let mut local = [at[0] - rect[0], at[1] - rect[1]];
+        if let Some((_, h, top)) = own.filter(|o| local[1] >= o.2 && local[1] < o.2 + o.1) {
+            local[1] = top + h;
+        }
+        let shift = |idx: usize| own.filter(|o| o.0 < n && o.0 <= idx).map_or(0.0, |o| o.1);
+        let idx = laid.hit(local).pos.node;
+        if !space {
+            return Some((idx, [0.0, laid.node_top(idx) - shift(idx)]));
+        }
+        if let Some((bottom, gap)) = laid.end().filter(|e| local[1] > e.0) {
+            return Some((n, [0.0, bottom + gap - shift(n)]));
+        }
+        Some((idx, [0.0, laid.node_top(idx) - shift(idx)]))
+    }
+
+    fn attach(&self, doc: &mut Document, e: &ElementHandle, page: BlockId, at: [f32; 2], space: bool) -> Option<ElementHandle> {
+        let (node, origin) = self.spot(doc, page, at, space, own_id(e))?;
+        doc.anchor(e, page, node, origin, space)
+    }
+
+    // ponytail: text reflows when the drag is released, not live under the pointer.
+    /// After a move or resize an anchored element stays anchored where it touches its page and is released where it no longer does.
+    fn rehang(&self, doc: &mut Document, e: ElementHandle) -> ElementHandle {
+        let Some((page, space)) = doc.anchored(&e) else { return e };
+        let touch = doc.bounds(&e).and_then(|b| match doc.find_block(page)? {
+            (_, Block { kind: BlockKind::Page(p), rect, .. }) => p.overlap(*rect, b),
+            _ => None,
+        });
+        let moved = match touch {
+            Some(at) => self.attach(doc, &e, page, at, space),
+            None => doc.unanchor(&e),
+        };
+        moved.unwrap_or(e)
+    }
+
+    pub fn anchor_ui(&self, doc: &Document) -> Option<AnchorUi> {
+        let (e, rect) = self.selected_rect(doc)?;
+        if matches!(&e, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(_), .. })))) {
+            return None;
+        }
+        Some(match doc.anchored(&e) {
+            Some((_, makes_space)) => AnchorUi { anchored: true, makes_space, can_anchor: true },
+            None => AnchorUi { anchored: false, makes_space: matches!(e, ElementHandle::Block(_)), can_anchor: page_overlap(doc, rect, None).is_some_and(|(p, _)| self.layouts.contains_key(&p)) },
+        })
+    }
+
+    /// Unlinks the selected element, or hangs it in the topmost page it touches (blocks make space, strokes do not).
+    pub fn toggle_anchor(&mut self, doc: &mut Document) {
+        let Some((e, rect)) = self.selected_rect(doc) else { return };
+        let next = if doc.anchored(&e).is_some() {
+            doc.unanchor(&e)
+        } else {
+            page_overlap(doc, rect, own_id(&e)).and_then(|(page, at)| self.attach(doc, &e, page, at, matches!(e, ElementHandle::Block(_))))
+        };
+        self.selected = Some(next.unwrap_or(e));
+        self.selected_epoch = doc.epoch();
+    }
+
+    /// Switches whether the selected anchored element reserves room for itself in the text.
+    pub fn toggle_space(&mut self, doc: &mut Document) {
+        let Some((e, rect)) = self.selected_rect(doc) else { return };
+        let Some((page, space)) = doc.anchored(&e) else { return };
+        let at = [rect[0] + rect[2] / 2.0, if space { rect[1] + rect[3] / 2.0 } else { rect[1] }];
+        if let Some(next) = self.attach(doc, &e, page, at, !space) {
+            self.selected = Some(next);
+        }
+    }
+
+    pub fn pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+        if self.tool == Tool::Pen {
+            return self.pen(doc, id, phase, pos, pressure, predicted);
+        }
+        if predicted {
+            return;
+        }
+        match self.tool {
+            Tool::Select => self.select_pointer(doc, phase, pos),
+            _ => self.tap_pointer(doc, id, phase, pos),
+        }
+    }
+
+    fn select_pointer(&mut self, doc: &mut Document, phase: Phase, pos: [f32; 2]) {
+        let world = self.camera.screen_to_world(pos);
+        let zoom = self.camera.zoom;
+        match phase {
+            Phase::Started => {
+                if self.drag.is_some() {
+                    return;
+                }
+                let on_handle = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)).filter(|(_, r)| {
+                    let reach = HANDLE_PX / zoom;
+                    (world[0] - (r[0] + r[2])).abs() <= reach && (world[1] - (r[1] + r[3])).abs() <= reach
+                });
+                let (sel, resize) = match (on_handle, doc.hit(world, STROKE_HIT_PX / zoom, true, |_| true)) {
+                    (Some((e, _)), _) => (Some(e), true),
+                    (None, hit) => (hit, false),
+                };
+                let block = match &sel {
+                    Some(ElementHandle::Block(id)) => Some(*id),
+                    _ => None,
+                };
+                if self.editing != block {
+                    self.set_editing(doc, None);
+                }
+                self.selected_epoch = doc.epoch();
+                self.drag = sel.as_ref().and_then(|e| {
+                    let base = doc.bounds(e)?;
+                    let scale = match e {
+                        ElementHandle::Stroke { layer, index } => stroke::scale_range(&doc.stroke(*layer, *index)?),
+                        ElementHandle::Ink { page, id } => stroke::scale_range(&doc.ink(*page, *id)?.points),
+                        ElementHandle::Block(_) => [0.0, f32::INFINITY],
+                    };
+                    Some(Drag { target: e.clone(), resize, start: world, base, scale, rect: base })
+                });
+                self.selected = sel;
+            }
+            Phase::Moved => {
+                let Some(d) = &mut self.drag else { return };
+                let (dx, dy) = (world[0] - d.start[0], world[1] - d.start[1]);
+                // Pencil taps jitter; without slop a select would re-add the stroke on top.
+                if matches!(d.target, ElementHandle::Stroke { .. }) && d.rect == d.base && dx.hypot(dy) * zoom <= TAP_SLOP_PX {
+                    return;
+                }
+                let [x, y, w, h] = d.base;
+                let text = matches!(&d.target, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Text { .. } | BlockKind::Page(_), .. }))));
+                d.rect = if !d.resize {
+                    [x + dx, y + dy, w, h]
+                } else if text {
+                    [x, y, (w + dx).max(MIN_W), h]
+                } else {
+                    let s = ((w + dx) / w.max(1e-3)).max((h + dy) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
+                    let s = s.max(d.scale[0]).min(d.scale[1]);
+                    [x, y, w * s, h * s]
+                };
+            }
+            Phase::Ended => {
+                if let Some(d) = self.drag.take()
+                    && d.rect != d.base
+                    && self.fresh(doc, &d.target)
+                    && let Some(e) = doc.set_rect(&d.target, d.rect)
+                {
+                    let e = self.rehang(doc, e);
+                    if d.resize
+                        && let ElementHandle::Block(id) = &e
+                        && let Some((_, Block { kind: BlockKind::Page(page), .. })) = doc.find_block(*id)
+                        && page.preset.is_some()
+                    {
+                        doc.set_kind(*id, BlockKind::Page(Page { preset: None, ..page.clone() }));
+                    }
+                    self.selected = Some(e);
+                    self.selected_epoch = doc.epoch();
+                }
+            }
+            Phase::Cancelled => self.drag = None,
+        }
+    }
+
+    fn tap_pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2]) {
+        match phase {
+            Phase::Started => self.tap = Some((id, pos)),
+            Phase::Moved => {
+                if self.tap.is_some_and(|(i, p)| i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX) {
+                    self.tap = None;
+                }
+            }
+            Phase::Cancelled => self.tap = None,
+            Phase::Ended => {
+                if self.tap.take().is_none_or(|(i, _)| i != id) {
+                    return;
+                }
+                let world = self.camera.screen_to_world(pos);
+                let tool = self.tool;
+                let hit = doc.hit(world, 0.0, false, |k| match k {
+                    BlockKind::Text { .. } => tool == Tool::Text,
+                    BlockKind::Latex { .. } => tool == Tool::Latex,
+                    BlockKind::Page(_) => tool == Tool::Page,
+                    BlockKind::Pdf { .. } => false,
+                });
+                let id = match hit {
+                    Some(ElementHandle::Block(id)) => Some(id),
+                    _ => {
+                        let layer = self.target_layer(doc);
+                        let (size, kind) = match tool {
+                            Tool::Latex => ([140.0, 44.0], BlockKind::Latex { src: String::new(), color: 0 }),
+                            Tool::Page => {
+                                let page = Page::custom();
+                                ([680.0, page.page_h], BlockKind::Page(page))
+                            }
+                            _ => ([240.0, 32.0], BlockKind::Text { text: String::new(), size: 24.0, color: 0 }),
+                        };
+                        doc.add_block(layer, [world[0], world[1], size[0], size[1]], kind)
+                    }
+                };
+                self.selected = id.map(ElementHandle::Block);
+                self.edit_at = Some(world);
+                self.set_editing(doc, id);
+            }
+        }
+    }
+}

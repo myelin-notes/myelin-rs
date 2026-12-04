@@ -1,0 +1,390 @@
+use editor::session::{Phase, Session, Tool};
+use myelin_core::{
+    doc::{Document, LayerId, ElementHandle},
+    block::BlockKind,
+    stroke::{simplify, unpack},
+};
+use web_time::Instant;
+
+fn line(x: f32, y: f32, color: u8) -> Vec<[u32; 2]> {
+    let mut pts: Vec<_> = (0..20).map(|i| [x + i as f32 * 5.0, y, 2.0]).collect();
+    simplify(&mut pts, color)
+}
+
+fn text(s: &str) -> BlockKind {
+    BlockKind::Text { text: s.into(), size: 24.0, color: 2 }
+}
+
+fn latex() -> BlockKind {
+    BlockKind::Latex { src: "x^2".into(), color: 0 }
+}
+
+fn stroke_sel(layer: LayerId, index: u32) -> Option<ElementHandle> {
+    Some(ElementHandle::Stroke { layer, index })
+}
+
+fn setup(tool: Tool) -> (Document, Session) {
+    let mut s = Session::default();
+    s.set_tool(tool);
+    (Document::new(), s)
+}
+
+fn p(s: &mut Session, d: &mut Document, id: u64, phase: Phase, pos: [f32; 2]) {
+    s.pointer(d, id, phase, pos, 0.5, false);
+}
+
+fn tap(s: &mut Session, d: &mut Document, pos: [f32; 2]) {
+    p(s, d, 1, Phase::Started, pos);
+    p(s, d, 1, Phase::Ended, pos);
+}
+
+fn drag(s: &mut Session, d: &mut Document, from: [f32; 2], to: [f32; 2]) {
+    p(s, d, 1, Phase::Started, from);
+    p(s, d, 1, Phase::Moved, to);
+}
+
+#[test]
+fn pen_stroke_commits_in_world_space() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    (s.camera.zoom, s.camera.offset) = (2.0, [10.0, 20.0]);
+    p(&mut s, &mut d, 1, Phase::Started, [100.0, 50.0]);
+    for pos in [[120.0, 80.0], [160.0, 60.0], [200.0, 120.0]] {
+        p(&mut s, &mut d, 1, Phase::Moved, pos);
+    }
+    p(&mut s, &mut d, 2, Phase::Started, [900.0, 900.0]);
+    p(&mut s, &mut d, 2, Phase::Moved, [950.0, 900.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [220.0, 100.0]);
+
+    let id = s.active_layer(&d).unwrap();
+    assert_eq!(d.layers().len(), 1);
+    let strokes = d.strokes(id, 0);
+    assert_eq!(strokes.len(), 1);
+    let pts: Vec<_> = strokes[0].iter().map(|w| unpack(*w)).collect();
+    assert!(pts.len() >= 3);
+    assert_eq!(pts[0].0[..2], [100.0 / 2.0 - 10.0, 50.0 / 2.0 - 20.0]);
+    let last = pts.last().unwrap().0;
+    assert_eq!(last[..2], [220.0 / 2.0 - 10.0, 100.0 / 2.0 - 20.0]);
+    assert!(pts.iter().enumerate().all(|(i, p)| p.2 == (i > 0)));
+
+    p(&mut s, &mut d, 3, Phase::Started, [0.0, 0.0]);
+    p(&mut s, &mut d, 3, Phase::Moved, [10.0, 10.0]);
+    p(&mut s, &mut d, 3, Phase::Cancelled, [10.0, 10.0]);
+    assert_eq!(d.strokes(id, 0).len(), 1);
+}
+
+#[test]
+fn live_points_follow_the_pen_and_clear_on_end() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    p(&mut s, &mut d, 1, Phase::Started, [0.0, 0.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [10.0, 0.0]);
+    assert!(s.live_points().count() > 0);
+    p(&mut s, &mut d, 1, Phase::Ended, [20.0, 0.0]);
+    assert_eq!(s.live_points().count(), 0);
+}
+
+#[test]
+fn palm_rejection_then_pinch_zooms() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    let now = Instant::now();
+    p(&mut s, &mut d, 1, Phase::Started, [10.0, 10.0]);
+    s.touch(1, Phase::Started, [100.0, 100.0], now);
+    s.touch(2, Phase::Started, [200.0, 100.0], now);
+    s.touch(1, Phase::Moved, [50.0, 100.0], now);
+    s.touch(2, Phase::Moved, [250.0, 100.0], now);
+    assert_eq!((s.camera.zoom, s.camera.offset), (1.0, [0.0; 2]));
+    p(&mut s, &mut d, 1, Phase::Ended, [20.0, 20.0]);
+    s.touch(1, Phase::Ended, [50.0, 100.0], now);
+    s.touch(2, Phase::Ended, [250.0, 100.0], now);
+
+    s.touch(1, Phase::Started, [100.0, 100.0], now);
+    s.touch(2, Phase::Started, [200.0, 100.0], now);
+    s.touch(1, Phase::Moved, [50.0, 100.0], now);
+    s.touch(2, Phase::Moved, [250.0, 100.0], now);
+    assert!(s.camera.zoom > 1.5);
+}
+
+#[test]
+fn removing_active_layer_falls_back_to_top() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    let (a, b) = (d.add_layer(), d.add_layer());
+    s.set_active_layer(&d, a);
+    assert_eq!(s.active_layer(&d), Some(a));
+    d.remove_layer(a);
+    assert_eq!(s.active_layer(&d), Some(b));
+    p(&mut s, &mut d, 1, Phase::Started, [0.0, 0.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [30.0, 30.0]);
+    assert_eq!(d.strokes(b, 0).len(), 1);
+}
+
+#[test]
+fn tap_selects_stroke_within_screen_tolerance() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 1));
+    tap(&mut s, &mut d, [50.0, 1.0]);
+    assert_eq!(s.selected, stroke_sel(l, 0));
+    // Radius 2 plus 6 px of slop at zoom 1; at zoom 2 the world tolerance halves.
+    tap(&mut s, &mut d, [50.0, 7.9]);
+    assert_eq!(s.selected, stroke_sel(l, 0));
+    tap(&mut s, &mut d, [50.0, 8.5]);
+    assert_eq!(s.selected, None);
+    s.camera.zoom = 2.0;
+    tap(&mut s, &mut d, [100.0, 11.0]);
+    assert_eq!(s.selected, None);
+    tap(&mut s, &mut d, [100.0, 9.0]);
+    assert_eq!(s.selected, stroke_sel(l, 0));
+}
+
+#[test]
+fn stroke_drag_is_transient_then_commits_and_reselects() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    let (first, second) = (line(0.0, 0.0, 4), line(0.0, 50.0, 5));
+    d.add_stroke(l, &first);
+    d.add_stroke(l, &second);
+
+    drag(&mut s, &mut d, [50.0, 0.0], [70.0, 30.0]);
+    let before = d.encode();
+    let base = d.bounds(&ElementHandle::Stroke { layer: l, index: 0 }).unwrap();
+    assert_eq!(s.stroke_drag(&d).map(|d| (d.1, d.3)), Some((0, [base[0] + 20.0, base[1] + 30.0, base[2], base[3]])));
+    assert_eq!(d.encode(), before);
+    p(&mut s, &mut d, 1, Phase::Ended, [70.0, 30.0]);
+
+    assert!(s.stroke_drag(&d).is_none());
+    assert_eq!(d.layers()[0].removed(), [0]);
+    assert_eq!(s.selected, stroke_sel(l, 1));
+    let b = d.layers()[0].stroke_bounds()[1];
+    assert_eq!(s.selected_rect(&d).unwrap().1, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
+
+    let moved = d.stroke(l, 1);
+    drag(&mut s, &mut d, [70.0, 30.0], [900.0, 900.0]);
+    p(&mut s, &mut d, 1, Phase::Cancelled, [900.0, 900.0]);
+    assert_eq!(d.stroke(l, 1), moved);
+}
+
+#[test]
+fn jitter_within_tap_slop_does_not_move_stroke() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 1));
+    d.add_stroke(l, &line(0.0, 50.0, 1));
+    p(&mut s, &mut d, 1, Phase::Started, [50.0, 0.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [53.0, 2.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [53.0, 2.0]);
+    assert!(d.layers()[0].removed().is_empty());
+    assert_eq!(s.selected, stroke_sel(l, 0));
+}
+
+#[test]
+fn delete_selected_removes_stroke_or_block() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    for i in 0..3 {
+        d.add_stroke(l, &line(0.0, i as f32 * 100.0, 1));
+    }
+    tap(&mut s, &mut d, [50.0, 100.0]);
+    s.delete_selected(&mut d);
+    assert_eq!(s.selected, None);
+    assert_eq!((d.layers()[0].strokes(), d.layers()[0].removed()), (2, &[1][..]));
+
+    let e = d.add_block(l, [500.0, 500.0, 50.0, 50.0], text("a")).unwrap();
+    tap(&mut s, &mut d, [510.0, 510.0]);
+    assert_eq!(s.selected, Some(ElementHandle::Block(e)));
+    s.delete_selected(&mut d);
+    assert!(d.find_block(e).is_none());
+}
+
+#[test]
+fn remote_update_invalidates_stroke_selection() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 1));
+    d.add_stroke(l, &line(0.0, 100.0, 1));
+    let mut remote = Document::load(&d.encode()).unwrap();
+    tap(&mut s, &mut d, [50.0, 100.0]);
+    let update = d.encode();
+    d.apply_update(&update).unwrap();
+    assert!(s.selected_rect(&d).is_some());
+    remote.remove_stroke(l, 0);
+    d.apply_update(&remote.encode()).unwrap();
+    assert!(s.selected_rect(&d).is_none());
+}
+
+#[test]
+fn block_drag_is_transient_until_release() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    let id = d.add_block(l, [10.0, 10.0, 100.0, 50.0], text("a")).unwrap();
+    let before = d.encode();
+    drag(&mut s, &mut d, [20.0, 20.0], [70.0, 45.0]);
+    let e = d.find_block(id).unwrap().1;
+    assert_eq!(e.rect, [10.0, 10.0, 100.0, 50.0]);
+    assert_eq!(s.block_rect(e), [60.0, 35.0, 100.0, 50.0]);
+    assert_eq!(d.encode(), before);
+    p(&mut s, &mut d, 1, Phase::Ended, [70.0, 45.0]);
+    assert_eq!(d.find_block(id).unwrap().1.rect, [60.0, 35.0, 100.0, 50.0]);
+
+    drag(&mut s, &mut d, [70.0, 45.0], [500.0, 500.0]);
+    p(&mut s, &mut d, 1, Phase::Cancelled, [500.0, 500.0]);
+    assert_eq!(d.find_block(id).unwrap().1.rect, [60.0, 35.0, 100.0, 50.0]);
+}
+
+#[test]
+fn resize_handle_scales_by_kind() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    let t = d.add_block(l, [0.0, 0.0, 100.0, 40.0], text("a")).unwrap();
+    let x = d.add_block(l, [500.0, 0.0, 100.0, 40.0], latex()).unwrap();
+    for (id, corner, to) in [(&t, [100.0, 40.0], [150.0, 90.0]), (&x, [600.0, 40.0], [700.0, 50.0])] {
+        tap(&mut s, &mut d, [corner[0] - 20.0, corner[1] - 10.0]);
+        assert_eq!(s.selected, Some(ElementHandle::Block(*id)));
+        drag(&mut s, &mut d, corner, to);
+        p(&mut s, &mut d, 1, Phase::Ended, to);
+    }
+    assert_eq!(d.find_block(t).unwrap().1.rect, [0.0, 0.0, 150.0, 40.0]);
+    let r = d.find_block(x).unwrap().1.rect;
+    assert_eq!(r[2] / r[3], 100.0 / 40.0);
+    assert_eq!(r[2], 200.0);
+}
+
+#[test]
+fn stroke_handle_drag_scales_and_commits_once() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 1));
+    let h = ElementHandle::Stroke { layer: l, index: 0 };
+    let [x, y, w, bh] = d.bounds(&h).unwrap();
+    tap(&mut s, &mut d, [50.0, 0.0]);
+    let corner = [x + w, y + bh];
+    let to = [corner[0] + w, corner[1] + bh];
+    drag(&mut s, &mut d, corner, to);
+    let (_, _, base, rect) = s.stroke_drag(&d).unwrap();
+    assert_eq!((base, rect[2] / base[2]), ([x, y, w, bh], 2.0));
+    assert!(d.layers()[0].removed().is_empty());
+    p(&mut s, &mut d, 1, Phase::Ended, to);
+
+    assert_eq!(d.layers()[0].removed(), [0]);
+    assert_eq!(s.selected, stroke_sel(l, 0));
+    assert_eq!(d.bounds(&s.selected.clone().unwrap()), Some(rect));
+}
+
+#[test]
+fn stroke_resize_stops_where_radius_would_clip() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 1));
+    let h = ElementHandle::Stroke { layer: l, index: 0 };
+    let [x, y, w, bh] = d.bounds(&h).unwrap();
+    tap(&mut s, &mut d, [50.0, 0.0]);
+    let corner = [x + w, y + bh];
+    let to = [corner[0] + w * 100.0, corner[1] + bh * 100.0];
+    drag(&mut s, &mut d, corner, to);
+    p(&mut s, &mut d, 1, Phase::Ended, to);
+
+    let h = s.selected.clone().unwrap();
+    let r = d.bounds(&h).unwrap();
+    let scale = r[2] / w;
+    assert!(scale > 30.0 && scale < 32.0, "{scale}");
+    let r_max = d.stroke(l, 0).unwrap().iter().map(|p| unpack(*p).0[2]).fold(0.0, f32::max);
+    assert!((r_max - 2.0 * scale).abs() < 0.1, "radius clipped: {r_max} vs {}", 2.0 * scale);
+}
+
+#[test]
+fn text_tool_taps_create_and_reuse_but_drags_do_not() {
+    let (mut d, mut s) = setup(Tool::Text);
+    p(&mut s, &mut d, 1, Phase::Started, [100.0, 100.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [200.0, 100.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [200.0, 100.0]);
+    assert!(d.layers().iter().all(|l| d.blocks(l.id).is_empty()));
+    for _ in 0..2 {
+        tap(&mut s, &mut d, [100.0, 100.0]);
+    }
+    let l = d.layers()[0].id;
+    assert_eq!(d.blocks(l).len(), 1);
+    assert_eq!(s.editing().map(ElementHandle::Block), s.selected);
+    assert!(s.editing().is_some());
+}
+
+#[test]
+fn ending_or_switching_edit_removes_only_empty_blocks() {
+    for (tool, empty, full) in [
+        (Tool::Text, text("  "), text("hi")),
+        (Tool::Latex, BlockKind::Latex { src: " ".into(), color: 0 }, latex()),
+    ] {
+        let (mut d, mut s) = setup(tool);
+        let l = d.add_layer();
+        let a = d.add_block(l, [0.0, 0.0, 50.0, 20.0], empty).unwrap();
+        let b = d.add_block(l, [0.0, 100.0, 50.0, 20.0], full).unwrap();
+        s.set_editing(&mut d, Some(a));
+        s.set_editing(&mut d, Some(a));
+        assert_eq!(d.blocks(l).len(), 2);
+        s.set_editing(&mut d, Some(b));
+        assert_eq!(d.blocks(l).iter().map(|e| e.id).collect::<Vec<_>>(), [b]);
+        s.set_editing(&mut d, None);
+        assert_eq!(d.blocks(l).len(), 1);
+    }
+}
+
+#[test]
+fn tapping_away_from_an_empty_new_block_removes_it() {
+    let (mut d, mut s) = setup(Tool::Text);
+    tap(&mut s, &mut d, [100.0, 100.0]);
+    tap(&mut s, &mut d, [500.0, 500.0]);
+    let l = d.layers()[0].id;
+    assert_eq!(d.blocks(l).len(), 1);
+    assert_eq!(s.editing().map(ElementHandle::Block), s.selected);
+}
+
+fn page_kind(d: &Document, id: myelin_core::block::BlockId) -> myelin_core::block::Page {
+    match &d.find_block(id).unwrap().1.kind {
+        BlockKind::Page(p) => p.clone(),
+        k => panic!("{k:?}"),
+    }
+}
+
+#[test]
+fn empty_page_frames_survive_ending_the_edit() {
+    let (mut d, mut s) = setup(Tool::Page);
+    tap(&mut s, &mut d, [100.0, 100.0]);
+    s.set_editing(&mut d, None);
+    let l = d.layers()[0].id;
+    assert_eq!(d.blocks(l).len(), 1);
+    assert_eq!(d.blocks(l)[0].rect, [100.0, 100.0, 680.0, 880.0]);
+}
+
+#[test]
+fn tapping_a_page_frame_hands_the_tapped_point_to_its_editor_once() {
+    let (mut d, mut s) = setup(Tool::Page);
+    tap(&mut s, &mut d, [100.0, 100.0]);
+    s.set_editing(&mut d, None);
+    s.take_edit_at();
+    tap(&mut s, &mut d, [300.0, 220.0]);
+    assert_eq!((s.editing().is_some(), s.take_edit_at(), s.take_edit_at()), (true, Some([300.0, 220.0]), None));
+}
+
+#[test]
+fn page_frames_resize_only_when_not_a_vertical_preset() {
+    use myelin_core::block::{Layout, Page, Preset};
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    let drag = |s: &mut Session, d: &mut Document| {
+        p(s, d, 1, Phase::Started, [100.0, 100.0]);
+        p(s, d, 1, Phase::Moved, [150.0, 130.0]);
+        p(s, d, 1, Phase::Ended, [150.0, 130.0]);
+    };
+    let a4 = |layout| Page { layout, ..Page::preset(Preset::A4) };
+    let fixed = d.add_block(l, [0.0, 0.0, 100.0, 100.0], BlockKind::Page(a4(Layout::Vertical))).unwrap();
+    // Select the frame, then grab its bottom-right corner.
+    tap(&mut s, &mut d, [50.0, 50.0]);
+    drag(&mut s, &mut d);
+    // The corner drag moves the frame instead of resizing it.
+    assert_eq!(d.find_block(fixed).unwrap().1.rect, [50.0, 30.0, 100.0, 100.0]);
+
+    let strip = d.add_block(l, [200.0, 0.0, 100.0, 100.0], BlockKind::Page(a4(Layout::Continuous))).unwrap();
+    tap(&mut s, &mut d, [250.0, 50.0]);
+    p(&mut s, &mut d, 1, Phase::Started, [300.0, 100.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [350.0, 160.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [350.0, 160.0]);
+    assert_eq!(d.find_block(strip).unwrap().1.rect, [200.0, 0.0, 150.0, 100.0]);
+    assert_eq!(page_kind(&d, strip).preset, None);
+}
