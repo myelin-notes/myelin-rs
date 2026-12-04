@@ -1,8 +1,11 @@
+mod common;
+
+use common::layout;
 use std::sync::Arc;
 
 use editor::blocks::page::{
     highlight::{KEYWORD, LANGUAGES, highlight, label, options, supports},
-    layout::{Geometry, Glyph, Laid, Measure, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
+    layout::{Geometry, Glyph, Laid, Measure, ObjKind, diagram_size, ShapeCache, ShapedLine, ShapedRun, Shaper},
     markdown::{CALLOUT_TINT, Para, Role, Style, Widget, callout_marker, parse, parse_live},
     slash,
 };
@@ -50,7 +53,7 @@ impl Shaper for Mono {
         lines
     }
 
-    fn measure(&self, w: &Widget) -> Measure {
+    fn measure(&self, w: &Widget, _at: usize) -> Measure {
         match w {
             Widget::Mermaid(s) if s.contains("bad") => Measure::Failed,
             Widget::Mermaid(s) if s.contains("tall") => Measure::Size([100.0, 900.0]),
@@ -116,26 +119,16 @@ fn inline_math_is_an_object_of_measured_width_that_wraps_with_the_text() {
 }
 
 #[test]
-fn figures_show_their_source_while_the_selection_touches_them_and_formulas_and_diagrams_never_do() {
+fn formulas_diagrams_and_figures_are_never_revealed_since_a_popover_edits_their_source() {
     let src = "intro\n\n$$\nx^2\n$$\n\n![cat](blob:1-0 \"A cat\")\n\n```mermaid\ngraph TD\n```\n\nouter\n";
-    let roles = |ps: &[Para]| ps.iter().map(|p| p.role).collect::<Vec<_>>();
-    assert_eq!(roles(&parse(src)), [Role::Body, Role::Widget, Role::Widget, Role::Widget, Role::Body]);
-    // A caret in the formula's source is a popover's: the page still draws the formula.
-    let inside = src.find("x^2").unwrap() + 1;
-    let live = parse_live(src, inside, inside);
-    assert_eq!(roles(&live), [Role::Body, Role::Widget, Role::Widget, Role::Widget, Role::Body]);
-    assert_eq!(live[1].widget, Some(Widget::Math("x^2".into())));
-    // A caret just before a widget's first line, or after its last, touches it too.
-    let at_fig = src.find("![cat]").unwrap();
-    let live = parse_live(src, at_fig, at_fig);
-    assert_eq!(live[2].text, "![cat](blob:1-0 \"A cat\")");
-    // So is a diagram, with the caret in its source.
-    let at_graph = src.find("graph").unwrap();
-    let live = parse_live(src, at_graph, at_graph);
-    assert_eq!((roles(&live), live[3].widget.clone()), ([Role::Body, Role::Widget, Role::Widget, Role::Widget, Role::Body].to_vec(), Some(Widget::Mermaid("graph TD".into()))));
-    // Selecting across the whole page reveals every widget but formulas and diagrams.
-    let all = parse_live(src, 0, src.len());
-    assert_eq!(all.iter().filter_map(|p| p.widget.clone()).collect::<Vec<_>>(), [Widget::Math("x^2".into()), Widget::Mermaid("graph TD".into())]);
+    let widgets = |ps: &[Para]| ps.iter().filter_map(|p| p.widget.clone()).collect::<Vec<_>>();
+    let all = [Widget::Math("x^2".into()), Widget::Figure { src: "blob:1-0".into(), alt: "cat".into(), caption: "A cat".into() }, Widget::Mermaid("graph TD".into())];
+    assert_eq!(widgets(&parse(src)), all);
+    for at in [src.find("x^2").unwrap() + 1, src.find("![cat]").unwrap(), src.find("![cat]").unwrap() + 3, src.find("graph").unwrap()] {
+        let live = parse_live(src, at, at);
+        assert_eq!((widgets(&live), live.iter().filter(|p| p.role == Role::Widget).count()), (all.to_vec(), 3), "{at}");
+    }
+    assert_eq!(widgets(&parse_live(src, 0, src.len())), all);
     // Inline formulas stay pictures in a paragraph that shows its syntax, with the rest of its markup visible.
     let src = "a $x$ **b**\n\nc $y$ d\n";
     let live = parse_live(src, 3, 3);
@@ -143,6 +136,12 @@ fn figures_show_their_source_while_the_selection_touches_them_and_formulas_and_d
     assert_eq!((live[0].objects[0].at, live[0].objects[0].src.clone()), (2, 2..5));
     assert_eq!(&src[live[0].source_at(2)..live[0].source_at(4)], "$x$");
     assert!(live[0].runs.iter().any(|r| r.1.obj != 0) && live[0].runs.iter().any(|r| r.1.dim));
+}
+
+#[test]
+fn a_diagram_whose_source_does_not_parse_keeps_its_last_size_even_if_an_older_render_of_it_is_known() {
+    let (older, shown) = (Some([10.0, 20.0]), Some([30.0, 40.0]));
+    assert!(matches!(diagram_size(older, false, shown), Measure::Size(s) if Some(s) == shown));
 }
 
 #[test]
@@ -243,19 +242,16 @@ fn every_language_the_chip_lists_is_one_the_tokenizer_knows_and_the_menu_never_r
     values.dedup();
     assert_eq!(values.len(), LANGUAGES.len());
 
-    // Plain text first, Mermaid in its place by label, and a value the list does not have (an alias, an unknown language) last.
+    // Plain text first, and a value the list does not have (an alias, an unknown language) last.
     let rows = options("");
-    let labels: Vec<_> = rows.iter().map(|r| r.0).collect();
-    assert_eq!((labels[0], rows[0].1), ("Plain text", ""));
-    let at = labels.iter().position(|l| *l == "Mermaid").unwrap();
-    assert_eq!((labels[at - 1], labels[at + 1], rows[at].1), ("Lua", "Objective-C", "mermaid"));
-    assert_eq!(rows.len(), LANGUAGES.len() + 2);
+    assert_eq!((rows[0], rows.len()), (("Plain text", ""), LANGUAGES.len() + 1));
+    assert!(rows.iter().all(|r| r.1 != "mermaid"));
     for current in ["py", "Python", "klingon"] {
         let rows = options(current);
-        assert_eq!((rows.len(), rows.last().copied()), (LANGUAGES.len() + 3, Some((current, current))));
+        assert_eq!((rows.len(), rows.last().copied()), (LANGUAGES.len() + 2, Some((current, current))));
         assert_eq!(label(current), current);
     }
-    assert_eq!(options("rust").len(), LANGUAGES.len() + 2);
+    assert_eq!(options("rust").len(), LANGUAGES.len() + 1);
     assert_eq!((label(""), label("rust")), ("Plain text", "Rust"));
 }
 
@@ -336,4 +332,5 @@ fn slash_commands_insert_source_the_renderer_recognizes() {
     assert_eq!((code.role, code.text.as_str()), (Role::Code, "let a = 1;"));
     assert!(parse(&typed("Callout", "Title"))[0].callout.is_some());
     assert!(matches!(parse(&typed("Image", "cat"))[0].widget, Some(Widget::Figure { .. })));
+    assert_eq!(parse(&typed("Diagram", "graph TD"))[0].widget, Some(Widget::Mermaid("graph TD".into())));
 }

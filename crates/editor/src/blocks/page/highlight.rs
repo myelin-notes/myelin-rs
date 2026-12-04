@@ -98,11 +98,10 @@ pub fn label(lang: &str) -> &str {
     }
 }
 
-/// The rows of the language menu as (label, value): plain text, the languages and Mermaid by label, and the block's own `current` value last when it is none of them, so that opening the menu never rewrites a fence.
+/// The rows of the language menu as (label, value): plain text and the languages by label, and the block's own `current` value last when it is none of them, so that opening the menu never rewrites a fence.
 pub fn options(current: &str) -> Vec<(&str, &str)> {
     let mut rows = vec![("Plain text", "")];
     rows.extend(LANGUAGES);
-    rows.insert(1 + LANGUAGES.partition_point(|l| l.0.to_ascii_lowercase().as_str() < "mermaid"), ("Mermaid", "mermaid"));
     if !current.is_empty() && !rows.iter().any(|r| r.1 == current) {
         rows.push((current, current));
     }

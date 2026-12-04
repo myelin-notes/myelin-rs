@@ -11,7 +11,6 @@ use myelin_core::{doc::Document, table::Align};
 use super::{
     layout::CellRef,
     input::{Dir, page, PageEdit, TableCmd, Unit, utf8_to_utf16, utf16_to_utf8},
-    highlight,
     keys::{self, Mark},
     markdown::{NestKind, Nested},
     syntax::{Kind, row_at},
@@ -38,6 +37,18 @@ fn history(ed: &mut PageEdit, doc: &mut Document, text: &str, sel: Range<usize>,
     true
 }
 
+/// The frame of a floating menu or bar.
+fn panel(ink: Hsla, paper: Hsla, radius: f32) -> gpui::Div {
+    div().absolute().rounded(px(radius)).bg(paper).border_1().border_color(ink.opacity(0.2)).shadow_md()
+}
+
+/// Copies `text` only when it changed, as this runs every frame.
+fn set_mirror(mirror: &mut String, text: &str) {
+    if mirror != text {
+        text.clone_into(mirror);
+    }
+}
+
 /// Selects `sel` in a text field.
 fn select(s: &mut EditableTextState, sel: &Range<usize>, cx: &mut Context<EditableTextState>) {
     s.move_to(sel.start, cx);
@@ -52,7 +63,6 @@ gpui::actions!(page_edit, [SoftBreak, ExitBlock, Outdent, PageUp, PageDown, Sele
 const POPOVER_CONTEXT: &str = "PagePopover";
 const POPOVER_H: f32 = 330.0;
 const POPOVER_PAD: f32 = 8.0;
-const POPOVER_CHIP_H: f32 = 22.0;
 
 pub fn bindings() -> Vec<KeyBinding> {
     let mut keys: Vec<KeyBinding> = default_bindings()
@@ -114,17 +124,16 @@ impl PageEditor {
     fn with_doc<R>(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut PageEdit, &mut Document) -> R) -> Option<R> {
         let view = self.view.upgrade()?;
         let ed = &mut self.ed;
-        let mut mirror = String::new();
-        let mut cell_ref = None;
+        let (mirror, mut cell_ref) = (&mut self.mirror, None);
         let r = view.update(cx, |v, vcx| {
             ed.sync(&v.doc);
             let r = f(ed, &mut v.doc);
-            mirror = ed.active_text(&v.doc).to_owned();
+            set_mirror(mirror, ed.active_text(&v.doc));
             cell_ref = ed.cell_ref(&v.doc);
             vcx.notify();
             r
         });
-        (self.mirror, self.cell_ref) = (mirror, cell_ref);
+        self.cell_ref = cell_ref;
         self.shared.set((self.ed.anchor, self.ed.head));
         cx.notify();
         Some(r)
@@ -132,7 +141,7 @@ impl PageEditor {
 
     pub fn publish(&mut self, doc: &Document) {
         self.ed.sync(doc);
-        self.mirror = self.ed.active_text(doc).to_owned();
+        set_mirror(&mut self.mirror, self.ed.active_text(doc));
         self.cell_ref = self.ed.cell_ref(doc);
         self.shared.set((self.ed.anchor, self.ed.head));
     }
@@ -532,11 +541,10 @@ impl PageEditor {
         if let Some(menu) = self.slash_menu(entity, doc, ink, paper) {
             out = out.child(menu);
         }
-        // The language menu of a diagram opens over its popover.
         if let Some(pop) = self.popover(entity, window, rect_px, ink, paper) {
             out = out.child(pop);
         }
-        if let Some(menu) = self.language_menu(entity, doc, window, rect_px, ink, paper) {
+        if let Some(menu) = self.language_menu(entity, doc, ink, paper) {
             out = out.child(menu);
         }
         if let Some(bar) = self.toolbar(entity, doc, ink, paper) {
@@ -555,17 +563,11 @@ impl PageEditor {
         let at = self.to_window([c.x, c.y + c.h]);
         let pick = self.ed.slash_pick.min(items.len() - 1);
         let first = (pick + 1).saturating_sub(SHOWN);
-        let mut menu = div()
-            .absolute()
+        let mut menu = panel(ink, paper, 8.0)
             .left(at.x)
             .top(at.y + px(4.0))
             .w(px(220.0))
             .p(px(4.0))
-            .rounded(px(8.0))
-            .bg(paper)
-            .border_1()
-            .border_color(ink.opacity(0.2))
-            .shadow_md()
             .flex()
             .flex_col();
         for (i, item) in items.iter().enumerate().skip(first).take(SHOWN) {
@@ -609,41 +611,28 @@ impl PageEditor {
         Some((n, x, y, w))
     }
 
-    /// The source editor of the formula or diagram the caret is in; a diagram's has its language chip above the text.
+    /// The source editor of the formula, diagram or figure the caret is in.
     fn popover(&self, entity: &Entity<Self>, window: &mut Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
         let p = self.pop.as_ref()?;
         let (n, x, y, w) = self.popover_frame(window, rect_px)?;
         let me = entity.clone();
         let w_ = &*window;
-        let mut pop = div()
-            .absolute()
+        let pop = panel(ink, paper, 10.0)
             .left(px(x))
             .top(px(y))
             .w(px(w))
             .p(px(POPOVER_PAD))
-            .rounded(px(10.0))
-            .bg(paper)
-            .border_1()
-            .border_color(ink.opacity(0.2))
-            .shadow_md()
-            .flex()
-            .flex_col()
-            .gap(px(4.0))
             .key_context(POPOVER_CONTEXT)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             // The page's keys that the field would otherwise take.
             .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Enter, _, cx| {
-                if s.lang_pick(cx, None) || s.popover_do(cx, |ed, doc, t, sel| ed.nested_enter(doc, t, sel)) {
+                if s.popover_do(cx, |ed, doc, t, sel| ed.nested_enter(doc, t, sel)) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &Escape, _, cx| {
                 cx.stop_propagation();
-                if s.lang_open(cx) {
-                    s.command(cx, |ed, _| ed.lang_menu = None);
-                } else {
-                    s.popover_do(cx, exit);
-                }
+                s.popover_do(cx, exit);
             }))
             .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &SoftBreak, _, cx| {
                 cx.stop_propagation();
@@ -674,18 +663,12 @@ impl PageEditor {
                 }
             }))
             .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavUp, _, cx| {
-                if s.lang_open(cx) {
-                    s.command(cx, |ed, doc| ed.move_language(doc, -1));
-                    cx.stop_propagation();
-                } else if s.popover_do(cx, |ed, doc, t, sel| ed.nested_arrow(doc, t, sel, Dir::Up)) {
+                if s.popover_do(cx, |ed, doc, t, sel| ed.nested_arrow(doc, t, sel, Dir::Up)) {
                     cx.stop_propagation();
                 }
             }))
             .capture_action(w_.listener_for(&me, |s: &mut PageEditor, _: &NavDown, _, cx| {
-                if s.lang_open(cx) {
-                    s.command(cx, |ed, doc| ed.move_language(doc, 1));
-                    cx.stop_propagation();
-                } else if s.popover_do(cx, |ed, doc, t, sel| ed.nested_arrow(doc, t, sel, Dir::Down)) {
+                if s.popover_do(cx, |ed, doc, t, sel| ed.nested_arrow(doc, t, sel, Dir::Down)) {
                     cx.stop_propagation();
                 }
             }))
@@ -711,61 +694,30 @@ impl PageEditor {
                 cx.stop_propagation();
                 s.popover_do(cx, |ed, doc, t, sel| history(ed, doc, t, sel, true));
             }));
-        if n.kind == NestKind::Mermaid {
-            let e = me.clone();
-            pop = pop.child(
-                div()
-                    .id("popover-language")
-                    .h(px(POPOVER_CHIP_H))
-                    .flex()
-                    .items_center()
-                    .self_start()
-                    .px(px(6.0))
-                    .rounded(px(5.0))
-                    .bg(ink.opacity(0.08))
-                    .text_size(px(11.0))
-                    .text_color(ink.opacity(0.7))
-                    .child(format!("{} \u{25be}", highlight::label("mermaid")))
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                        cx.stop_propagation();
-                        e.update(cx, |s, cx| s.command(cx, |ed, doc| ed.toggle_nested_language(doc)));
-                    }),
-            );
-        }
-        let hint = if n.kind == NestKind::Mermaid { "Mermaid diagram" } else { "LaTeX" };
-        Some(pop.child(text_area("popover-source").state(p.state.downgrade()).placeholder(hint).caret_color(ink).text_color(ink).font_family(super::MONO).text_size(px(13.0)).w_full().max_h(px(POPOVER_H - 2.0 * POPOVER_PAD - POPOVER_CHIP_H - 4.0))))
+        let hint = match n.kind {
+            NestKind::Mermaid => "Mermaid diagram",
+            NestKind::Figure => "![alt](source \"caption\")",
+            NestKind::Display | NestKind::Inline => "LaTeX",
+        };
+        Some(pop.child(text_area("popover-source").state(p.state.downgrade()).placeholder(hint).caret_color(ink).text_color(ink).font_family(super::MONO).text_size(px(13.0)).w_full().max_h(px(POPOVER_H - 2.0 * POPOVER_PAD))))
     }
 
-    fn language_menu(&self, entity: &Entity<Self>, doc: &Document, window: &Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> Option<gpui::Stateful<gpui::Div>> {
+    fn language_menu(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Stateful<gpui::Div>> {
         const SHOWN: usize = 10;
         const WIDTH: f32 = 160.0;
         let (m, rows) = self.ed.language_menu(doc)?;
         let laid = self.ed.laid.as_ref()?;
-        // Under the code block's chip, or under the chip in the popover of a diagram, which has none in the page.
-        let (left, top) = match laid.chips.iter().find(|c| laid.paras[c.para].src.start == m.at) {
-            Some(chip) => {
-                let at = self.to_window([chip.rect[0] + chip.rect[2], chip.rect[1] + chip.rect[3]]);
-                (at.x - px(WIDTH), at.y + px(4.0))
-            }
-            None => {
-                let (_, x, y, _) = self.popover_frame(window, rect_px)?;
-                (px(x + POPOVER_PAD), px(y + POPOVER_PAD + POPOVER_CHIP_H + 4.0))
-            }
-        };
+        let chip = laid.chips.iter().find(|c| laid.paras[c.para].src.start == m.at)?;
+        let at = self.to_window([chip.rect[0] + chip.rect[2], chip.rect[1] + chip.rect[3]]);
+        let (left, top) = (at.x - px(WIDTH), at.y + px(4.0));
         let first = (m.pick + 1).saturating_sub(SHOWN);
         let wheel = entity.clone();
-        let mut menu = div()
+        let mut menu = panel(ink, paper, 8.0)
             .id("language-menu")
-            .absolute()
             .left(left)
             .top(top)
             .w(px(WIDTH))
             .p(px(4.0))
-            .rounded(px(8.0))
-            .bg(paper)
-            .border_1()
-            .border_color(ink.opacity(0.2))
-            .shadow_md()
             .flex()
             .flex_col()
             // The wheel moves the pick instead of panning the canvas under the menu.
@@ -810,18 +762,12 @@ impl PageEditor {
                 e.update(cx, |s, cx| s.command(cx, move |ed, doc| ed.table_cmd(doc, c)));
             }
         };
-        let bar = div()
-            .absolute()
+        let bar = panel(ink, paper, 8.0)
             .left(at.x)
             .top((at.y - px(40.0)).max(px(4.0)))
             .p(px(4.0))
             .gap(px(2.0))
             .flex()
-            .rounded(px(8.0))
-            .bg(paper)
-            .border_1()
-            .border_color(ink.opacity(0.2))
-            .shadow_md()
             .child(button("+Row", false, ink, cmd(TableCmd::AddRow { below: true })))
             .child(button("-Row", false, ink, cmd(TableCmd::RemoveRow)))
             .child(button("+Col", false, ink, cmd(TableCmd::AddCol { right: true })))
@@ -852,18 +798,12 @@ impl PageEditor {
                 e.update(cx, |s, cx| s.command(cx, f));
             }
         };
-        let bar = div()
-            .absolute()
+        let bar = panel(ink, paper, 8.0)
             .left(at.x)
             .top((at.y - px(40.0)).max(px(4.0)))
             .p(px(4.0))
             .gap(px(2.0))
             .flex()
-            .rounded(px(8.0))
-            .bg(paper)
-            .border_1()
-            .border_color(ink.opacity(0.2))
-            .shadow_md()
             .child(button("B", on(Mark::Bold), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Bold))))
             .child(button("I", on(Mark::Italic), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Italic))))
             .child(button("S", on(Mark::Strike), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Strike))))

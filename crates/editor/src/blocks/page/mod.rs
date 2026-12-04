@@ -8,6 +8,7 @@ use std::{
 
 use gpui::{AnyElement, AppContext, CaretAffinity, CaretPosition, Context, Entity, Font, SharedString, TextRun, Window, WindowTextSystem, black, font, px};
 use myelin_core::{
+    anchor::Slot,
     block::{Blobs, BlockId, BlockKind, Id, Layout, Page},
     doc::{Document, ElementHandle},
 };
@@ -20,7 +21,6 @@ use super::latex;
 pub mod anchor;
 pub mod caret;
 pub mod chrome;
-pub mod edit;
 pub mod export;
 pub mod input;
 pub mod keys;
@@ -60,7 +60,18 @@ struct Gpui<'a> {
     text: &'a WindowTextSystem,
     sizes: &'a Sizes,
     blobs: &'a Blobs,
+    diagrams: &'a Diagrams,
 }
+
+/// The last picture drawn of a diagram and its natural size, kept while its source is edited and has no picture yet.
+#[derive(Clone, Copy)]
+struct Shown {
+    key: u64,
+    size: [f32; 2],
+}
+
+/// By the source offset of a diagram's body.
+type Diagrams = HashMap<usize, Shown>;
 
 impl Shaper for Gpui<'_> {
     fn shape(&self, text: &str, runs: &[(usize, Style)], size: f32, line_h: f32, width: f32) -> Vec<ShapedLine> {
@@ -113,10 +124,10 @@ impl Shaper for Gpui<'_> {
             })
             .collect()
     }
-    fn measure(&self, w: &Widget) -> Measure {
+    fn measure(&self, w: &Widget, at: usize) -> Measure {
         let size = |key| self.sizes.get(key).map_or(Measure::Pending, Measure::Size);
         match w {
-            Widget::Mermaid(src) if widget::valid_mermaid(src) => size(widget::key("mermaid", src, false)),
+            Widget::Mermaid(src) => layout::diagram_size(self.sizes.get(widget::key("mermaid", src, false)), widget::valid_mermaid(src), self.diagrams.get(&at).map(|s| s.size)),
             Widget::Figure { src, .. } => match widget::source(src) {
                 Some(Source::Blob(id)) if self.blobs.get(id).is_none() => Measure::Failed,
                 Some(_) => size(widget::key("image", src, false)),
@@ -169,6 +180,7 @@ pub struct PageRenderer {
     ink: [f32; 4],
     srgb: bool,
     sizes: Sizes,
+    diagrams: HashMap<BlockId, Diagrams>,
     pub chrome: Chrome,
 }
 
@@ -201,6 +213,14 @@ fn geometry(w: f32, p: &Page) -> Geometry {
     Geometry { width: w, page_h: p.page_h, margin: p.margin, continuous: p.layout == Layout::Continuous }
 }
 
+fn lay_out(paras: Vec<markdown::Para>, page: &Page, g: &Geometry, slots: &[Slot], shaper: &Gpui, cache: &mut ShapeCache) -> Laid {
+    let mut laid = layout_gaps(paras, &page.tables, g, &anchor::gaps(slots), shaper, cache);
+    if page.page_numbers {
+        number_pages(&mut laid, g, shaper);
+    }
+    laid
+}
+
 fn scaled(c: [f32; 4], a: f32) -> [f32; 4] {
     c.map(|v| v * a)
 }
@@ -212,7 +232,7 @@ fn paper(ink: [f32; 4]) -> [f32; 4] {
 }
 
 /// The picture of an object, or a stand-in until its texture is ready; the textures render on the background executor.
-fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32; 4], dark: bool, sizes: &Sizes, side_cap: f32) -> Option<Quad> {
+fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32; 4], dark: bool, sizes: &Sizes, diagrams: &mut Diagrams, side_cap: f32) -> Option<Quad> {
     let rect = [at[0] + o.rect[0], at[1] + o.rect[1], o.rect[2], o.rect[3]];
     let ppu = ctx.px_per_unit();
     let stand_in = || Some(Quad::solid(rect, scaled(ink, 0.06)));
@@ -229,13 +249,21 @@ fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32
                 None => None,
             }
         }
-        // ponytail: each change of a diagram's source requests its picture afresh and shows the stand-in until it renders; TS debounces and keeps the last picture meanwhile.
+        // ponytail: diagrams are tracked by the source offset of their body, so a diagram that moves while its picture is pending may borrow another's last one for a frame or two.
         ObjKind::Mermaid(src) => {
+            let at = o.edit.as_ref().map_or(0, |e| e.start);
             let nat = sizes.get(widget::key("mermaid", src, false));
             let b = texture_bucket(ppu * nat.map_or(1.0, |n| rect[2] / n[0]));
             let (k, s, sz) = (widget::key("mermaid", src, dark), src.clone(), sizes.clone());
             ctx.textures.request(k, b, move || widget::render_mermaid(&s, dark, b, &sz));
-            ctx.textures.best(k, b).map(|e| Quad::textured(rect, e.key, 1.0)).or_else(stand_in)
+            if let Some(e) = ctx.textures.best(k, b) {
+                if let Some(size) = nat {
+                    diagrams.insert(at, Shown { key: k, size });
+                }
+                return Some(Quad::textured(rect, e.key, 1.0));
+            }
+            let shown = diagrams.get(&at).and_then(|s| ctx.textures.best(s.key, texture_bucket(ppu * rect[2] / s.size[0])));
+            shown.map(|e| Quad::textured(rect, e.key, 1.0)).or_else(stand_in)
         }
         // ponytail: a file that fails to decode keeps its placeholder box (the texture cache does not report failures).
         ObjKind::Image(src) => {
@@ -274,6 +302,7 @@ impl PageRenderer {
             ink: [0.0, 0.0, 0.0, 1.0],
             srgb: init.format.is_srgb(),
             sizes: Sizes::default(),
+            diagrams: HashMap::new(),
             chrome: Chrome::default(),
         }
     }
@@ -287,6 +316,7 @@ impl PageRenderer {
         let dark = ink[0] > 0.3;
         let find = self.chrome.find();
         let cur = find.cur;
+        let none = Diagrams::new();
         let side_cap = ctx.device.limits().max_texture_dimension_2d.min(4096) as f32;
         let zk = (ppu.log2() * 8.0).round() as i32;
         for it in ctx.blocks {
@@ -301,16 +331,12 @@ impl PageRenderer {
             let slots = ctx.slots.get(&id).map_or(&[][..], Vec::as_slice);
             slots.iter().for_each(|s| (s.id, s.offset, s.gap.map(f32::to_bits)).hash(&mut hasher));
             let lsig = hasher.finish();
-            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::new(Laid { paras: Vec::new(), lines: Vec::new(), cells: Vec::new(), tables: Vec::new(), decos: Vec::new(), chips: Vec::new(), objects: Vec::new(), numbers: Vec::new(), bands: Vec::new(), pages: 1, height: 0.0, gaps: Vec::new() }), used: 0, origins: Vec::new(), unsent: false, marks: (0, Vec::new()) });
+            let cached = self.laid.entry(id).or_insert_with(|| Cached { sig: !lsig, shapes: ShapeCache::default(), laid: Arc::default(), used: 0, origins: Vec::new(), unsent: false, marks: (0, Vec::new()) });
             if cached.sig != lsig {
                 // ponytail: the whole document is re-parsed per change (about 0.6 ms per 100 KB); only shaping is cached per paragraph. Upgrade: reparse the changed block range.
                 let paras = if editing { parse_live(&page.text, sel.0, sel.1) } else { parse(&page.text) };
-                let shaper = Gpui { text: &self.system, sizes: &self.sizes, blobs: ctx.blobs };
-                let mut laid = layout_gaps(paras, &page.tables, &g, &anchor::gaps(slots), &shaper, &mut cached.shapes);
-                if page.page_numbers {
-                    number_pages(&mut laid, &g, &shaper);
-                }
-                cached.laid = Arc::new(laid);
+                let shaper = Gpui { text: &self.system, sizes: &self.sizes, blobs: ctx.blobs, diagrams: self.diagrams.get(&id).unwrap_or(&none) };
+                cached.laid = Arc::new(lay_out(paras, page, &g, slots, &shaper, &mut cached.shapes));
                 cached.origins = anchor::origins(slots, &cached.laid);
                 (cached.sig, cached.unsent) = (lsig, true);
             }
@@ -387,7 +413,7 @@ impl PageRenderer {
                 }
                 text.extend(band.glyphs.iter().map(|q| Quad { rect: [q.rect[0] + x, q.rect[1] + y, q.rect[2], q.rect[3]], ..*q }));
                 for o in laid.objects.iter().filter(|o| o.band == b) {
-                    solid.extend(object_quad(ctx, o, [x, y], ink, dark, &self.sizes, side_cap));
+                    solid.extend(object_quad(ctx, o, [x, y], ink, dark, &self.sizes, self.diagrams.entry(id).or_default(), side_cap));
                 }
             }
             ctx.quads.extend(solid);
@@ -400,6 +426,7 @@ impl PageRenderer {
         for b in self.built.values_mut() {
             b.bands.retain(|_, q| std::mem::take(&mut q.used));
         }
+        self.diagrams.retain(|id, _| self.laid.contains_key(id));
         if self.laid.len() > MAX_LAYOUTS {
             let mut used: Vec<u64> = self.laid.values().map(|c| c.used).collect();
             used.sort_unstable();
@@ -442,11 +469,9 @@ impl PageRenderer {
                 let s = sizes.clone();
                 let pictures = bg.spawn(async move { pdf::prepare(jobs, &s) }).await;
                 let g = geometry(width, &page);
-                let shaper = Gpui { text: &system, sizes: &sizes, blobs: &blobs };
-                let mut laid = layout_gaps(parse(&page.text), &page.tables, &g, &anchor::gaps(&slots), &shaper, &mut ShapeCache::default());
-                if page.page_numbers {
-                    number_pages(&mut laid, &g, &shaper);
-                }
+                let none = Diagrams::new();
+                let shaper = Gpui { text: &system, sizes: &sizes, blobs: &blobs, diagrams: &none };
+                let laid = lay_out(parse(&page.text), &page, &g, &slots, &shaper, &mut ShapeCache::default());
                 let origins = anchor::origins(&slots, &laid);
                 let ink: Vec<_> = page.ink.iter().filter_map(|i| Some(export::Anchored { ink: i, origin: origins.iter().find(|o| o.0 == i.id)?.1 })).collect();
                 let sheets = export::sheets(&laid, &g, &ink, &over, &shaper);

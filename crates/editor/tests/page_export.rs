@@ -1,6 +1,9 @@
+mod common;
+
+use common::layout;
 use editor::blocks::page::{
     export::{Anchored, Item, Overlay, PT, file_stem, outline, overlays, sheets},
-    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout, number_pages},
+    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, number_pages},
     markdown::{PAGE_BREAK, Style, parse},
 };
 use myelin_core::{

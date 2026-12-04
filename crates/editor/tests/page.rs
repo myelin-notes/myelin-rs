@@ -1,6 +1,9 @@
+mod common;
+
+use common::layout;
 use editor::blocks::page::{
-    edit::diff,
-    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout, number_pages},
+    keys::diff,
+    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, number_pages},
     markdown::{INDENT, PAGE_BREAK, Para, Role, Style, Widget, parse, parse_live},
     paginate::{At, Item, paginate},
 };

@@ -117,6 +117,7 @@ impl TableBox {
     }
 }
 
+#[derive(Default)]
 pub struct Laid {
     pub paras: Vec<Para>,
     pub lines: Vec<Line>,
@@ -204,8 +205,8 @@ impl ShapeCache {
 pub trait Shaper {
     fn shape(&self, text: &str, runs: &[(usize, Style)], size: f32, line_h: f32, width: f32) -> Vec<ShapedLine>;
 
-    /// Natural size of a widget the renderer loads asynchronously (mermaid, images); math is measured by `layout`.
-    fn measure(&self, _: &Widget) -> Measure {
+    /// Natural size of a widget the renderer loads asynchronously (mermaid, images); math is measured by `layout`. `at` is the source offset of the widget's body, which identifies a diagram across edits of its source.
+    fn measure(&self, _: &Widget, _at: usize) -> Measure {
         Measure::Pending
     }
 }
@@ -216,10 +217,19 @@ pub enum Measure {
     Failed,
 }
 
-fn measure(shaper: &dyn Shaper, w: &Widget) -> Measure {
+/// A diagram's size while its source is edited: its own once known, else that of the picture last shown for it, so the page does not jump between keystrokes. A source that does not parse keeps the last picture too.
+pub fn diagram_size(exact: Option<[f32; 2]>, parses: bool, shown: Option<[f32; 2]>) -> Measure {
+    match (parses, exact.filter(|_| parses).or(shown)) {
+        (_, Some(s)) => Measure::Size(s),
+        (true, None) => Measure::Pending,
+        (false, None) => Measure::Failed,
+    }
+}
+
+fn measure(shaper: &dyn Shaper, w: &Widget, at: usize) -> Measure {
     match w {
         Widget::Math(src) => formula(src, true).map_or(Measure::Failed, |f| Measure::Size(f.size)),
-        _ => shaper.measure(w),
+        _ => shaper.measure(w, at),
     }
 }
 
@@ -253,7 +263,7 @@ fn fit(nat: [f32; 2], w: f32, h: f32) -> [f32; 2] {
 /// A widget's measured height is its own block: it never breaks across pages and is scaled to fit one.
 fn box_widget(p: &Para, w: &Widget, content_w: f32, content_h: f32, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Boxed {
     let avail = (content_w - p.indent).max(1.0);
-    let measured = measure(shaper, w);
+    let measured = measure(shaper, w, p.source_at(0));
     let kind = match w {
         Widget::Math(src) => ObjKind::Math { src: src.clone(), display: true },
         Widget::Mermaid(src) => ObjKind::Mermaid(src.clone()),
@@ -374,10 +384,6 @@ fn shape_grid(t: &Table, width: f32, cache: &mut ShapeCache, shaper: &dyn Shaper
     Grid { cols, col_w, text_w, shaped, heights }
 }
 
-pub fn layout(paras: Vec<Para>, tables: &[Table], g: &Geometry, shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
-    layout_gaps(paras, tables, g, &[], shaper, cache)
-}
-
 // ponytail: a gap goes before its paragraph, never inside it, so a paragraph is not split around the element; split lines at the offset if that matters.
 /// A gap is one unbreakable item: it moves to the next page whole when it does not fit.
 pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &[Gap], shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
@@ -487,13 +493,10 @@ pub fn layout_gaps(mut paras: Vec<Para>, tables: &[Table], g: &Geometry, gaps: &
                 }
             }
             let rect = [g.margin + bx.rect[0], y + bx.rect[1], bx.rect[2], bx.rect[3]];
-            // A formula's or diagram's lines cover its body, where the caret of its popover is.
-            let (src, edit) = match &p.widget {
-                Some(Widget::Math(_) | Widget::Mermaid(_)) => (p.source_at(0)..p.src.end - p.trail, Some(p.source_at(0)..p.src.end - p.trail)),
-                _ => (p.src.start..p.src.start, None),
-            };
-            objects.push(Object { band, rect, kind: bx.kind.clone(), edit });
-            lines.push(Line { band, pos: [g.margin + p.indent, y], h: bx.h, src, runs, para: pi, rend: 0..0, stops: vec![(0, 0.0)] });
+            // A widget's line covers its body, where the caret of its popover is.
+            let body = p.source_at(0)..p.src.end - p.trail;
+            objects.push(Object { band, rect, kind: bx.kind.clone(), edit: Some(body.clone()) });
+            lines.push(Line { band, pos: [g.margin + p.indent, y], h: bx.h, src: body, runs, para: pi, rend: 0..0, stops: vec![(0, 0.0)] });
             continue;
         }
         let marker = p.marker.as_ref().and_then(|m| {

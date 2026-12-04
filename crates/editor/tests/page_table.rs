@@ -1,8 +1,11 @@
+mod common;
+
+use common::layout;
 use std::sync::Arc;
 
 use editor::blocks::page::{
     input::{CellAt, Dir, PageEdit, TableCmd, page},
-    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
+    layout::{Geometry, Glyph, Laid, ShapeCache, ShapedLine, ShapedRun, Shaper},
     markdown::{Style, parse, parse_live},
 };
 use myelin_core::{

@@ -10,9 +10,8 @@ use myelin_core::{
 
 use super::{
     caret::Hit,
-    edit::diff,
     highlight,
-    keys::{self, Change, Mark},
+    keys::{self, Change, Mark, diff},
     layout::Laid,
     markdown::{NestKind, Nested, nested_at},
     slash,
@@ -588,7 +587,7 @@ impl PageEdit {
     /// Makes the source `text` with the selection `sel` in it, as a popover shows it. A selection or text that is already so changes nothing; a blank inline formula goes, as there is no empty one.
     pub fn nested_replace(&mut self, doc: &mut Document, text: &str, sel: Range<usize>) {
         let Some(n) = self.nested(doc) else { return };
-        let text = if n.block() { text.to_owned() } else { text.replace('\n', " ") };
+        let text = if n.multiline() { text.to_owned() } else { text.replace('\n', " ") };
         if !n.block() && text.trim().is_empty() {
             return self.nested_delete(doc);
         }
@@ -614,7 +613,12 @@ impl PageEdit {
     /// Leaves the source for the text before it: the end of the block above for a block.
     fn nested_before(&mut self, doc: &mut Document) {
         let Some(n) = self.nested(doc) else { return };
-        let at = if n.block() { keys::settle(self.text(doc), Some(self.head), n.body.start - 1, false) } else { n.body.start - 1 };
+        let t = self.text(doc);
+        let at = match n.kind {
+            NestKind::Inline => n.body.start - 1,
+            NestKind::Figure => keys::prev_grapheme(t, n.body.start),
+            NestKind::Display | NestKind::Mermaid => keys::settle(t, Some(self.head), n.body.start - 1, false),
+        };
         self.select(doc, at, at);
     }
 
@@ -661,7 +665,13 @@ impl PageEdit {
     /// Out of the source, caret after it: for a block in the paragraph after it, made when there is none.
     pub fn nested_exit(&mut self, doc: &mut Document) {
         let Some(n) = self.nested(doc) else { return };
-        match keys::exit_block(self.text(doc), self.head).filter(|_| n.block()) {
+        let c = match n.kind {
+            NestKind::Inline => None,
+            NestKind::Figure => Some(keys::exit_line(self.text(doc), n.body.end)),
+            NestKind::Display | NestKind::Mermaid => keys::exit_block(self.text(doc), self.head),
+        };
+        match c {
+            Some(c) if c.edits.is_empty() => self.select(doc, c.sel.0, c.sel.1),
             Some(c) => self.apply(doc, c, false),
             None => self.select(doc, n.body.end + 1, n.body.end + 1),
         }
@@ -684,13 +694,6 @@ impl PageEdit {
     /// The popover lost the focus to something else: the caret goes after the source.
     pub fn nested_close(&mut self, doc: &mut Document) {
         self.nested_exit(doc);
-    }
-
-    /// Opens the language menu of the diagram the caret is in, or closes it.
-    pub fn toggle_nested_language(&mut self, doc: &Document) {
-        if let Some(at) = keys::block_start(self.text(doc), self.head) {
-            self.toggle_language(doc, at);
-        }
     }
 
     /// The open language menu: its rows as (label, value) and the picked one.

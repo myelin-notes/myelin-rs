@@ -1,9 +1,12 @@
+mod common;
+
+use common::layout;
 use std::{ops::Range, sync::Arc};
 
 use editor::blocks::page::{
     input::{Dir, PageEdit, Unit, block_at},
     keys::{self, Change, Mark, enter, heading, link, tab, toggle},
-    layout::{Geometry, Glyph, Laid, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper, layout},
+    layout::{Geometry, Glyph, Laid, ObjKind, ShapeCache, ShapedLine, ShapedRun, Shaper},
     markdown::{NestKind, Role, Style, Widget, parse, parse_live},
     slash,
     syntax::{self, Kind, prefix},
@@ -619,9 +622,8 @@ fn set_language_rewrites_the_info_string_of_the_block_holding_the_offset() {
         ("```weird\nx|\n```", "weird", None),
         ("``` py  extra\nx|\n```", "py", None),
         ("```\nx|\n```", "", None),
-        // A diagram has a language like any fenced block; no code block, or display math, has none to set.
-        ("```mermaid\ngraph|\n```", "js", Some("```js\ngraph|\n```")),
-        ("```js\nx|\n```", "mermaid", Some("```mermaid\nx|\n```")),
+        // No diagram or display math has a language to set.
+        ("```mermaid\ngraph|\n```", "js", None),
         ("plain|", "js", None),
         ("$$\nx|\n$$", "js", None),
         ("$$x|$$", "js", None),
@@ -808,27 +810,11 @@ fn a_diagram_opens_its_popover_by_the_arrows_a_click_on_it_or_by_typing_its_fenc
     let mut r = rig("a\n\n```mermaid|");
     r.ed.enter(&mut r.doc, false);
     assert_eq!((r.text().as_str(), r.ed.head, nest(&r)), ("a\n\n```mermaid\n\n```", 14, Some((String::new(), NestKind::Mermaid))));
-    // Picking Mermaid on a code block's chip makes it a diagram with the caret still in its source, so the popover is open at once; picking another language gives the source back to the page.
+    // A diagram is its own block, not a language: the code block menu does not list it.
     let mut r = rig("a\n\n```js\nx|\n```");
     r.ed.toggle_language(&r.doc, 3);
     let (_, rows) = r.ed.language_menu(&r.doc).unwrap();
-    let at = rows.iter().position(|r| r.1 == "mermaid").unwrap();
-    assert!(r.ed.pick_language(&mut r.doc, Some(at)));
-    assert_eq!((r.text().as_str(), at_caret(&r).as_str(), nest(&r)), ("a\n\n```mermaid\nx\n```", "a\n\n```mermaid\nx|\n```", Some(("x".into(), NestKind::Mermaid))));
-    r.ed.toggle_nested_language(&r.doc);
-    let (m, rows) = r.ed.language_menu(&r.doc).unwrap();
-    assert_eq!(rows[m.pick].1, "mermaid", "the menu opens on the diagram's language");
-    let at = rows.iter().position(|r| r.1 == "rust").unwrap();
-    assert!(r.ed.pick_language(&mut r.doc, Some(at)));
-    assert_eq!((at_caret(&r).as_str(), nest(&r), keys::block_body(&r.text(), r.ed.head)), ("a\n\n```rust\nx|\n```", None, Some(11..12)), "an ordinary code block, the caret still in its body");
-    // The menu of the popover is the menu of a fenced block: none for display math, and a second toggle closes it.
-    let mut r = rig("$$\nx|\n$$");
-    r.ed.toggle_nested_language(&r.doc);
-    assert!(r.ed.language_menu(&r.doc).is_none());
-    let mut r = mermaid("```mermaid\nx|\n```");
-    r.ed.toggle_nested_language(&r.doc);
-    r.ed.toggle_nested_language(&r.doc);
-    assert!(r.ed.language_menu(&r.doc).is_none());
+    assert!(rows.iter().all(|r| r.1 != "mermaid"));
 }
 
 #[test]
@@ -938,6 +924,46 @@ fn a_diagrams_tab_and_arrows_and_backspace_work_on_its_source_like_a_code_block(
     let mut r = mermaid("a\n\n```mermaid\ng|\n```\n\nb");
     r.ed.nested_close(&mut r.doc);
     assert_eq!((at_caret(&r).as_str(), nest(&r)), ("a\n\n```mermaid\ng\n```\n\n|b", None));
+}
+
+#[test]
+fn a_figure_opens_its_popover_as_one_line_and_leaves_for_the_paragraphs_around_it() {
+    let fig = "![c](blob:1-0 \"t\")";
+    for (from, dir, to) in [
+        (format!("a|\n\n{fig}\n\nb"), Dir::Down, format!("a\n\n|{fig}\n\nb")),
+        (format!("a|\n\n{fig}\n\nb"), Dir::Right, format!("a\n\n|{fig}\n\nb")),
+        (format!("a\n\n{fig}\n\n|b"), Dir::Up, format!("a\n\n|{fig}\n\nb")),
+        (format!("a\n\n{fig}\n\n|b"), Dir::Left, format!("a\n\n{fig}|\n\nb")),
+    ] {
+        let mut r = rig(&from);
+        r.mv(dir, false);
+        assert_eq!((at_caret(&r), nest(&r)), (to, Some((fig.to_owned(), NestKind::Figure))), "{from:?} {dir:?}");
+    }
+    // The arrows leave from the edges, even at the very start of the page.
+    let mut r = rig(&format!("|{fig}"));
+    assert!(r.ed.nested_arrow(&mut r.doc, fig, 0..0, Dir::Left));
+    assert_eq!(r.ed.head, 0);
+    let mut r = rig(&format!("a\n\n|{fig}\n\nb"));
+    assert!(r.ed.nested_arrow(&mut r.doc, fig, 0..0, Dir::Left) && at_caret(&r) == format!("a|\n\n{fig}\n\nb"));
+    // Enter leaves for the paragraph after it, made when there is none; the source is one line.
+    for (src, to) in [(format!("a\n\n{fig}|\n\nb"), format!("a\n\n{fig}\n\n|b")), (format!("{fig}|"), format!("{fig}\n\n|")), (format!("{fig}|\nb"), format!("{fig}\n\n|b"))] {
+        let mut r = rig(&src);
+        assert!(r.ed.nested_enter(&mut r.doc, fig, fig.len()..fig.len()), "{src:?}");
+        assert_eq!((at_caret(&r), nest(&r)), (to, None), "{src:?}");
+    }
+    let mut r = rig(&format!("{fig}|"));
+    r.ed.nested_replace(&mut r.doc, "![c](x)\nz", 0..0);
+    assert_eq!(r.text(), "![c](x) z");
+    // A figure that is no longer one leaves the popover and the text stays.
+    let mut r = rig(&format!("a\n\n{fig}|"));
+    r.ed.nested_replace(&mut r.doc, "![c](blob", 9..9);
+    assert_eq!((r.text().as_str(), nest(&r)), ("a\n\n![c](blob", None));
+    // A click on its picture opens it.
+    let mut r = Rig::new(&format!("a\n\n{fig}\n\nb"), 0);
+    let l = r.relayout();
+    let o = l.objects.iter().find(|o| o.edit.is_some()).unwrap();
+    assert!(!r.ed.click(&mut r.doc, [o.rect[0] + 1.0, o.rect[1] + 1.0], 1, false));
+    assert_eq!(nest(&r), Some((fig.to_owned(), NestKind::Figure)));
 }
 
 #[test]

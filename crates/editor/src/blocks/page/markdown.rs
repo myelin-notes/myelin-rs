@@ -39,12 +39,22 @@ pub struct Style {
 pub const CALLOUT_TINT: u8 = 16;
 pub const OBJECT_CHAR: &str = "\u{a0}";
 
-/// A block that renders as a picture while the selection is outside it.
+/// A block that renders as a picture, whose source a popover edits.
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Widget {
     Math(String),
     Mermaid(String),
     Figure { src: String, alt: String, caption: String },
+}
+
+impl Widget {
+    pub fn nest(&self) -> NestKind {
+        match self {
+            Widget::Math(_) => NestKind::Display,
+            Widget::Mermaid(_) => NestKind::Mermaid,
+            Widget::Figure { .. } => NestKind::Figure,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -135,19 +145,15 @@ impl Para {
         (r + src - s).min(end)
     }
 
-    /// The paragraph with its inline markdown syntax visible: the source lines it covers become its text, and the markers are dimmed; block prefixes stay hidden and formulas stay pictures. Formulas and diagrams are never revealed.
+    /// The paragraph with its inline markdown syntax visible: the source lines it covers become its text, and the markers are dimmed; block prefixes stay hidden and formulas stay pictures. A widget is never revealed.
     pub fn reveal(&self, src: &str) -> Para {
-        if matches!(self.widget, Some(Widget::Math(_) | Widget::Mermaid(_))) {
+        if self.widget.is_some() {
             return self.clone();
         }
         let a = line_start(src, self.src.start);
         let b = self.src.end.max(a);
         let mut p = if matches!(self.role, Role::Rule | Role::Break) { Para::new(Role::Body, a) } else { self.clone() };
-        if self.role == Role::Widget {
-            let body = Para::new(Role::Body, a);
-            (p.role, p.size, p.line_h, p.top, p.bottom) = (body.role, body.size, body.line_h, body.top, body.bottom);
-        }
-        (p.widget, p.lang) = (None, None);
+        p.lang = None;
         p.objects.clear();
         let marker = Style { dim: true, ..Style::default() };
         let mut pieces: Vec<(usize, usize, Style)> = Vec::new();
@@ -184,40 +190,32 @@ impl Para {
         };
         let (mut text, mut map, mut runs) = (String::new(), Vec::new(), Vec::new());
         let mut push = |n: usize, st: Style| push_run(&mut runs, n, st);
-        match &self.widget {
-            Some(_) => {
-                push(b - a, Style::default());
-                (text, map) = (src[a..b].to_owned(), vec![(0, a)]);
-            }
-            None => {
-                for seg in &segs {
-                    // Each formula's source is cut out of the text and stands as one placeholder character.
-                    let mut cursor = seg.start;
-                    let inside = self.objects.iter().filter(|o| seg.start <= o.src.start && o.src.end <= seg.end);
-                    for hole in inside.map(Some).chain([None]) {
-                        let to = hole.map_or(seg.end, |o| o.src.start);
-                        if to > cursor {
-                            map.push((text.len(), cursor));
-                            text.push_str(&src[cursor..to]);
-                            let mut at = cursor;
-                            for &(start, n, st) in &pieces {
-                                let (start, end) = (start.max(at), (start + n).min(to));
-                                if end > start {
-                                    push(start - at, marker);
-                                    push(end - start, st);
-                                    at = end;
-                                }
-                            }
-                            push(to - at, marker);
-                        }
-                        if let Some(o) = hole {
-                            map.push((text.len(), o.src.start));
-                            p.objects.push(Inline { at: text.len(), ..o.clone() });
-                            text.push_str(OBJECT_CHAR);
-                            push(OBJECT_CHAR.len(), Style { obj: 1, ..Style::default() });
-                            cursor = o.src.end;
+        for seg in &segs {
+            // Each formula's source is cut out of the text and stands as one placeholder character.
+            let mut cursor = seg.start;
+            let inside = self.objects.iter().filter(|o| seg.start <= o.src.start && o.src.end <= seg.end);
+            for hole in inside.map(Some).chain([None]) {
+                let to = hole.map_or(seg.end, |o| o.src.start);
+                if to > cursor {
+                    map.push((text.len(), cursor));
+                    text.push_str(&src[cursor..to]);
+                    let mut at = cursor;
+                    for &(start, n, st) in &pieces {
+                        let (start, end) = (start.max(at), (start + n).min(to));
+                        if end > start {
+                            push(start - at, marker);
+                            push(end - start, st);
+                            at = end;
                         }
                     }
+                    push(to - at, marker);
+                }
+                if let Some(o) = hole {
+                    map.push((text.len(), o.src.start));
+                    p.objects.push(Inline { at: text.len(), ..o.clone() });
+                    text.push_str(OBJECT_CHAR);
+                    push(OBJECT_CHAR.len(), Style { obj: 1, ..Style::default() });
+                    cursor = o.src.end;
                 }
             }
         }
@@ -422,12 +420,13 @@ pub fn parse_live(src: &str, anchor: usize, head: usize) -> Vec<Para> {
     paras
 }
 
-/// What a popover edits the source of: a formula on lines of its own or inside text, or a diagram.
+/// What a popover edits the source of: a formula on lines of its own or inside text, a diagram, or a figure.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NestKind {
     Display,
     Inline,
     Mermaid,
+    Figure,
 }
 
 /// A formula or diagram whose source the selection is in, which a popover edits: the source between its delimiters.
@@ -438,22 +437,23 @@ pub struct Nested {
 }
 
 impl Nested {
-    /// A block of its own, whose popover is as wide as the block and which holds lines.
+    /// A block of its own, whose popover is as wide as the block.
     pub fn block(&self) -> bool {
         self.kind != NestKind::Inline
+    }
+
+    /// Its source holds more than one line.
+    pub fn multiline(&self) -> bool {
+        matches!(self.kind, NestKind::Display | NestKind::Mermaid)
     }
 }
 
 /// The formula or diagram holding all of `sel` in its body.
 pub fn nested_in(paras: &[Para], sel: Range<usize>) -> Option<Nested> {
     let contains = |b: &Range<usize>| b.start <= sel.start && sel.end <= b.end;
-    paras.iter().find_map(|p| {
-        let kind = match &p.widget {
-            Some(Widget::Math(_)) => NestKind::Display,
-            Some(Widget::Mermaid(_)) => NestKind::Mermaid,
-            _ => return p.objects.iter().map(Inline::body).find(contains).map(|body| Nested { body, kind: NestKind::Inline }),
-        };
-        Some(p.src.start + p.lead..p.src.end - p.trail).filter(contains).map(|body| Nested { body, kind })
+    paras.iter().find_map(|p| match &p.widget {
+        Some(w) => Some(p.src.start + p.lead..p.src.end - p.trail).filter(contains).map(|body| Nested { body, kind: w.nest() }),
+        None => p.objects.iter().map(Inline::body).find(contains).map(|body| Nested { body, kind: NestKind::Inline }),
     })
 }
 

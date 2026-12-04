@@ -5,7 +5,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 use super::{
     markdown::callout_marker,
-    syntax::{Block, Kind, Part, Row, block_of, body_at, fence_like, fence_open, is_rule, lang, prefix, quote_run, row_at, row_of, scan},
+    syntax::{Block, Fence, Kind, Part, Row, block_of, body_at, fence_like, is_rule, lang, prefix, quote_run, row_at, row_of, scan},
 };
 
 const UNIT: &str = "  ";
@@ -42,6 +42,20 @@ impl Change {
         self.sel = (self.map(sel.start), self.map(sel.end));
         self
     }
+}
+
+/// The smallest range of `old` that, replaced by the returned slice of `new`, turns `old` into `new`.
+pub fn diff<'a>(old: &str, new: &'a str) -> (Range<usize>, &'a str) {
+    let mut start = old.bytes().zip(new.bytes()).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let max = old.len().min(new.len()) - start;
+    let mut tail = old.bytes().rev().zip(new.bytes().rev()).take(max).take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - tail) || !new.is_char_boundary(new.len() - tail) {
+        tail -= 1;
+    }
+    (start..old.len() - tail, &new[start..new.len() - tail])
 }
 
 pub fn line_range(src: &str, at: usize) -> Range<usize> {
@@ -118,6 +132,13 @@ fn code_enter(src: &str, rows: &[Row], code: &Block, at: usize, soft: bool) -> O
     let row = &rows[row_of(rows, at)];
     let line = if row.fence.part() == Some(Part::Body) { &src[row.at.clone()] } else { "" };
     put(at..at, format!("\n{}", &line[..line.len() - line.trim_start_matches(' ').len()]))
+}
+
+/// Leaves a one-line block that ends at `end` for the paragraph after it, which is made when there is none.
+pub fn exit_line(src: &str, end: usize) -> Change {
+    let add = 2usize.saturating_sub(src[end..].bytes().take_while(|b| *b == b'\n').count());
+    let edits = if add == 0 { Vec::new() } else { vec![(end..end, "\n".repeat(add))] };
+    Change { edits, sel: (end + 2, end + 2) }
 }
 
 /// Leaves the code block holding the caret without dropping anything (Cmd/Ctrl-Enter).
@@ -295,12 +316,6 @@ pub fn block_body(src: &str, at: usize) -> Option<Range<usize>> {
     body_at(&scan(src, Some(at)), at).map(|c| c.body)
 }
 
-/// Where the block whose body holds the caret at `at` starts, which is its opening fence.
-pub fn block_start(src: &str, at: usize) -> Option<usize> {
-    let rows = scan(src, Some(at));
-    body_at(&rows, at).map(|b| rows[b.rows.start].at.start)
-}
-
 /// Whether `at` is on a fence line of a code block, where no caret may be and nothing may be deleted into.
 pub fn on_fence(src: &str, hold: usize, at: usize) -> bool {
     let rows = scan(src, Some(hold));
@@ -312,21 +327,22 @@ pub fn bare_body(src: &str, at: usize) -> bool {
     fence_like(&src[line_range(src, at)]) && body_at(&scan(src, Some(at)), at).is_some_and(|c| c.rows.len() == 2)
 }
 
-/// The opening row of the fenced block (code or a diagram, not display math) holding `at`.
-fn fenced(src: &str, rows: &[Row], at: usize) -> Option<usize> {
-    block_of(rows, row_of(rows, at)).map(|b| b.rows.start).filter(|&i| fence_open(&src[rows[i].at.clone()]).is_some())
+/// The opening row of the code block holding `at`.
+fn fenced(rows: &[Row], at: usize) -> Option<usize> {
+    let i = row_of(rows, at);
+    block_of(rows, i).filter(|_| matches!(rows[i].fence, Fence::Code(_))).map(|b| b.rows.start)
 }
 
-/// The language in the opening fence of the block holding `at`, as the page looks with the caret at `hold`.
+/// The language in the opening fence of the code block holding `at`, as the page looks with the caret at `hold`.
 pub fn code_lang(src: &str, hold: usize, at: usize) -> Option<&str> {
     let rows = scan(src, Some(hold));
-    Some(lang(&src[rows[fenced(src, &rows, at)?].at.clone()]))
+    Some(lang(&src[rows[fenced(&rows, at)?].at.clone()]))
 }
 
-/// Sets the language of the fenced block holding `at` (as the page looks with the caret at `hold`), keeping its fence and the selection `sel`; `None` for no such block, or one that already has it. An empty `value` is a bare fence.
+/// Sets the language of the code block holding `at` (as the page looks with the caret at `hold`), keeping its fence and the selection `sel`; `None` for no code block, or one that already has it. An empty `value` is a bare fence.
 pub fn set_language(src: &str, hold: usize, at: usize, value: &str, sel: Range<usize>) -> Option<Change> {
     let rows = scan(src, Some(hold));
-    let open = &rows[fenced(src, &rows, at)?];
+    let open = &rows[fenced(&rows, at)?];
     let line = &src[open.at.clone()];
     let fence = line.trim_start_matches(' ');
     let info = fence.trim_start_matches(fence.as_bytes()[0] as char).len();

@@ -51,6 +51,7 @@ pub static ITEMS: &[Item] = &[
     item("Table", "2x2", &["table", "grid", "rows", "columns"], Action::Table),
     item("Page break", "", &["page break", "new page", "break"], Action::PageBreak),
     item("Code block", "```", &["code", "code block", "fence", "```"], Action::Fenced("```\n\n```", 4)),
+    item("Diagram", "```mermaid", &["diagram", "mermaid", "flowchart", "chart", "graph"], Action::Fenced("```mermaid\n\n```", 11)),
     item("Math block", "$$", &["math", "equation", "latex", "formula", "$$"], Action::Fenced("$$\n\n$$", 3)),
     item("Bold", "**", &["bold", "strong", "**"], Action::Inline("**", "**")),
     item("Italic", "*", &["italic", "emphasis", "em", "*"], Action::Inline("*", "*")),
