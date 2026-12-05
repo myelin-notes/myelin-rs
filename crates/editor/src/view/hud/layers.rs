@@ -20,8 +20,8 @@ impl CanvasView {
             let selected = active == Some(l.id);
             let look = if selected { &row.item.selected } else { &row.item.rest };
             let hover = row.item.hover.clone();
-            let mini = |tag: &'static str, glyph| ui::mini_button((tag, i), glyph, false, th, layout);
-            th.look(div().id(("layer", i)), look)
+            let mini = |tag: &'static str, label, glyph| ui::mini_button((tag, i), label, glyph, false, th, layout);
+            th.look(ui::named(div(), gpui::Role::Button, ("layer", i), format!("Layer {}", i + 1)).aria_selected(selected), look)
                 .flex()
                 .items_center()
                 .gap_1()
@@ -32,13 +32,13 @@ impl CanvasView {
                 .when(!selected, |d| d.hover_style(move |s| Theme::state(s, &hover)))
                 .on_click(act(|d, s, id, _| s.set_active_layer(d, id)))
                 .child(div().flex_1().child(format!("Layer {}", i + 1)))
-                .child(mini("hide", if visible { icons::EYE } else { icons::EYE_OFF }).on_click(act(|d, _, id, _| {
+                .child(mini("hide", if visible { "Hide layer" } else { "Show layer" }, if visible { icons::EYE } else { icons::EYE_OFF }).on_click(act(|d, _, id, _| {
                     let v = d.layers().iter().find(|l| l.id == id).is_some_and(|l| l.visible);
                     d.set_visible(id, !v)
                 })))
-                .child(mini("up", icons::UP).on_click(act(|d, _, id, i| d.move_layer(id, i + 1))))
-                .child(mini("down", icons::DOWN).on_click(act(|d, _, id, i| d.move_layer(id, i.saturating_sub(1)))))
-                .child(mini("del", icons::CLOSE).on_click(act(|d, _, id, _| d.remove_layer(id))))
+                .child(mini("up", "Move layer up", icons::UP).on_click(act(|d, _, id, i| d.move_layer(id, i + 1))))
+                .child(mini("down", "Move layer down", icons::DOWN).on_click(act(|d, _, id, i| d.move_layer(id, i.saturating_sub(1)))))
+                .child(mini("del", "Delete layer", icons::CLOSE).on_click(act(|d, _, id, _| d.remove_layer(id))))
         });
         ui::menu(th)
             .w(px(PANEL_WIDTH))

@@ -108,7 +108,7 @@ impl CanvasView {
     }
 
     fn tool_button(&self, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {
-        ui::tool_button(("tool", tool as usize), glyph, self.session.tool == tool, th, layout)
+        ui::tool_button(("tool", tool as usize), label, glyph, self.session.tool == tool, th, layout)
             .tooltip(ui::tip(label, None))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if tool == Tool::Pen && this.session.tool == Tool::Pen {
@@ -128,10 +128,10 @@ impl CanvasView {
     /// The tool rail with its popovers: a column on the left, a row along the bottom on phones.
     pub(super) fn rail(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Div {
         let vertical = !layout.phone();
-        let insert = ui::tool_button("insert", icons::PLUS, self.popover == Some(Popover::Insert), th, layout)
+        let insert = ui::tool_button("insert", "Insert", icons::PLUS, self.popover == Some(Popover::Insert), th, layout)
             .tooltip(ui::tip("Insert", None))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Insert, cx)));
-        let layers = ui::tool_button("layers-toggle", icons::LAYERS, self.popover == Some(Popover::Layers), th, layout)
+        let layers = ui::tool_button("layers-toggle", "Layers", icons::LAYERS, self.popover == Some(Popover::Layers), th, layout)
             .tooltip(ui::tip("Layers", None))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Layers, cx)));
         let bar = ui::bar(th, vertical)
@@ -168,14 +168,14 @@ impl CanvasView {
             .gap_1()
             .pr_3()
             .child(
-                ui::mini_button("fit", icons::CROSSHAIR, false, th, layout).tooltip(ui::tip("Fit content", None)).on_click(cx.listener(|this, _, window, cx| {
+                ui::mini_button("fit", "Fit content", icons::CROSSHAIR, false, th, layout).tooltip(ui::tip("Fit content", None)).on_click(cx.listener(|this, _, window, cx| {
                     let v = window.viewport_size();
                     this.session.fit_content(&this.doc, [v.width.as_f32(), v.height.as_f32()]);
                     cx.notify();
                 })),
             )
             .child(
-                ui::mini_button("zoom-lock", if locked { icons::LOCK } else { icons::UNLOCK }, locked, th, layout)
+                ui::mini_button("zoom-lock", "Lock zoom", if locked { icons::LOCK } else { icons::UNLOCK }, locked, th, layout)
                     .tooltip(ui::tip(if locked { "Unlock zoom" } else { "Lock zoom" }, None))
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.session.zoom_locked = !this.session.zoom_locked;

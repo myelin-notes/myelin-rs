@@ -3,12 +3,20 @@ pub mod env;
 mod hud;
 mod layout;
 pub mod theme;
+#[cfg(feature = "test-support")]
+pub mod testing;
 
 pub use hud::*;
 pub use layout::{FormFactor, Layout};
 pub use theme::Theme;
 
-use gpui::{Div, ElementId, IntoElement, Stateful, colors::Colors, div, prelude::*};
+use gpui::{Div, ElementId, IntoElement, Role, SharedString, Stateful, colors::Colors, div, prelude::*};
+
+/// Gives an interactive element its id, accessibility role and label; tests and screen readers find controls through these.
+pub fn named(el: Div, role: Role, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+    let id = id.into();
+    el.id(id.clone()).role(role).accessibility_id(format!("{id}")).aria_label(label)
+}
 
 pub fn button(id: impl Into<ElementId>, label: impl IntoElement, colors: &Colors) -> Stateful<Div> {
     div()

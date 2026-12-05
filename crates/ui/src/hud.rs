@@ -1,6 +1,6 @@
 use std::borrow::Cow;
 
-use gpui::{AnyView, App, AssetRegistry, Context, Div, Hsla, IntoElement, Pixels, Render, SharedString, Stateful, Svg, Window, div, prelude::*, px, svg};
+use gpui::{AnyView, Role, App, AssetRegistry, Context, Div, Hsla, IntoElement, Pixels, Render, SharedString, Stateful, Svg, Window, div, prelude::*, px, svg};
 
 use crate::{Layout, Theme};
 
@@ -9,7 +9,7 @@ macro_rules! icons {
         pub mod icons {
             $(pub const $name: &str = concat!("icons/", $file, ".svg");)*
         }
-        const ALL: &[(&str, &str)] = &[$((icons::$name, include_str!(concat!("../assets/icons/", $file, ".svg")))),*];
+        pub(crate) const ALL: &[(&str, &str)] = &[$((icons::$name, include_str!(concat!("../assets/icons/", $file, ".svg")))),*];
     };
 }
 
@@ -65,10 +65,11 @@ fn press(base: Stateful<Div>, selected: bool, th: &Theme) -> Stateful<Div> {
     base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active))
 }
 
-fn item(id: impl Into<gpui::ElementId>, glyph: &'static str, selected: bool, segment: bool, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
+fn item(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, segment: bool, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
     let t = &th.recipes.toolbar;
     let look = if selected { &t.item.selected } else { &t.item.rest };
-    let base = Theme::surface(div().id(id), &look.surface)
+    let base = crate::named(Theme::surface(div(), &look.surface), Role::Button, id, label)
+        .aria_selected(selected)
         .relative()
         .flex()
         .items_center()
@@ -87,15 +88,15 @@ fn item(id: impl Into<gpui::ElementId>, glyph: &'static str, selected: bool, seg
 }
 
 /// A rail button; the selected one carries the myelin segment.
-pub fn tool_button(id: impl Into<gpui::ElementId>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+pub fn tool_button(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let size = if layout.comfortable() { th.tokens.comfortable.control } else { th.recipes.toolbar.item_size };
-    item(id, glyph, selected, true, th, size, th.space(layout).icon)
+    item(id, label, glyph, selected, true, th, size, th.space(layout).icon)
 }
 
 /// A small button for status pills and list rows.
-pub fn mini_button(id: impl Into<gpui::ElementId>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+pub fn mini_button(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
-    item(id, glyph, selected, false, th, s.control_xs, s.icon_sm)
+    item(id, label, glyph, selected, false, th, s.control_xs, s.icon_sm)
 }
 
 /// A text button for selection toolbars.
@@ -103,7 +104,8 @@ pub fn label_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedStrin
     let t = &th.recipes.toolbar;
     let s = th.space(layout);
     let look = if selected { &t.item.selected } else { &t.item.rest };
-    let base = th.look(div().id(id), look).flex().items_center().flex_none().h(s.control_sm.max(s.control_xs)).px(px(10.)).cursor_pointer().child(label.into());
+    let label: SharedString = label.into();
+    let base = th.look(crate::named(div(), Role::Button, id, label.clone()), look).flex().items_center().flex_none().h(s.control_sm.max(s.control_xs)).px(px(10.)).cursor_pointer().child(label);
     press(base, selected, th)
 }
 
@@ -139,7 +141,8 @@ pub fn menu_label(th: &Theme, text: impl Into<SharedString>) -> Div {
 pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: impl Into<SharedString>, th: &Theme) -> Stateful<Div> {
     let m = &th.recipes.menu;
     let (hover, active) = (m.item.hover.clone(), m.item.active.clone());
-    th.look(div().id(id), &m.item.rest)
+    let label: SharedString = label.into();
+    th.look(crate::named(div(), Role::MenuItem, id, label.clone()), &m.item.rest)
         .flex()
         .items_center()
         .gap(px(8.))
@@ -149,5 +152,5 @@ pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: imp
         .hover_style(move |s| Theme::state(s, &hover))
         .active_style(move |s| Theme::state(s, &active))
         .child(icon(glyph, th.tokens.space.icon_sm, m.item.rest.text.color))
-        .child(label.into())
+        .child(label)
 }

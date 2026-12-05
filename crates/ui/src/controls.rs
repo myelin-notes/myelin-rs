@@ -1,6 +1,6 @@
 use std::{cell::Cell, rc::Rc};
 
-use gpui::{App, Bounds, Div, ElementId, Empty, Hsla, IntoElement, MouseButton, Pixels, SharedString, Stateful, Window, canvas, div, prelude::*, px, relative};
+use gpui::{AccessibleAction, App, Role, Toggled, accesskit::ActionData, Bounds, Div, ElementId, Empty, Hsla, IntoElement, MouseButton, Pixels, SharedString, Stateful, Window, canvas, div, prelude::*, px, relative};
 
 use crate::{Layout, Theme, hud::icon, hud::icons};
 
@@ -15,10 +15,10 @@ pub fn panel_section(th: &Theme, label: impl Into<SharedString>, content: impl I
     div().flex().flex_col().gap(th.tokens.space.sm).child(th.text(div(), &th.recipes.text.muted).child(label.into())).child(content)
 }
 
-pub fn swatch(id: impl Into<ElementId>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+pub fn swatch(id: impl Into<ElementId>, label: impl Into<SharedString>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let ring = if selected { th.recipes.toolbar.marker.color } else { gpui::transparent_black() };
     let inner = div().size_full().rounded_full().bg(color).border_1().border_color(th.recipes.separator);
-    div().id(id).flex_none().size(th.space(layout).control_sm).p(px(2.)).rounded_full().border_2().border_color(ring).cursor_pointer().child(inner)
+    crate::named(div(), Role::Button, id, label).aria_selected(selected).flex_none().size(th.space(layout).control_sm).p(px(2.)).rounded_full().border_2().border_color(ring).cursor_pointer().child(inner)
 }
 
 /// Wraps `swatch` with a corner delete badge: shown on hover, always on touch since there is no hover.
@@ -27,7 +27,7 @@ pub fn removable_swatch(id: impl Into<ElementId>, swatch: Stateful<Div>, th: &Th
     let group: SharedString = format!("{id}").into();
     let (size, glyph) = if layout.comfortable() { (px(20.), px(12.)) } else { (px(14.), px(10.)) };
     let color = th.recipes.field.placeholder;
-    let badge = Theme::surface(div().id("remove"), &th.recipes.card)
+    let badge = Theme::surface(crate::named(div(), Role::Button, ElementId::from(SharedString::from(format!("{id}.remove"))), "Remove color"), &th.recipes.card)
         .absolute()
         .top(px(-4.))
         .right(px(-4.))
@@ -51,8 +51,7 @@ pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout) -> State
     let s = th.space(layout);
     let hover = th.recipes.toolbar.item.hover.clone();
     let color = th.recipes.field.placeholder;
-    div()
-        .id(id)
+    crate::named(div(), Role::Button, id, "Add color")
         .flex_none()
         .flex()
         .items_center()
@@ -74,16 +73,16 @@ pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: u
     row.children(items.iter().enumerate().map(|(i, (id, label))| {
         let look = if i == selected { &r.item.selected } else { &r.item.rest };
         let (hover, on) = (r.item.hover.clone(), on_select.clone());
-        let item = th.look(div().id(*id), look).flex_1().flex().items_center().justify_center().py(px(5.)).cursor_pointer().child(label.clone());
+        let item = th.look(crate::named(div(), Role::RadioButton, *id, label.clone()).aria_selected(i == selected), look).flex_1().flex().items_center().justify_center().py(px(5.)).cursor_pointer().child(label.clone());
         let item = if i == selected { item } else { item.hover_style(move |s| Theme::state(s, &hover)) };
         item.on_click(move |_, w, cx| on(i, w, cx))
     }))
 }
 
-pub fn switch(id: impl Into<ElementId>, on: bool, th: &Theme) -> Stateful<Div> {
+pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, th: &Theme) -> Stateful<Div> {
     let r = &th.recipes.switch;
     let (track, thumb) = if on { (&r.track_on, &r.thumb_on) } else { (&r.track_off, &r.thumb_off) };
-    let base = Theme::surface(div().id(id), track).flex().items_center().flex_none().w(r.width).h(r.height).px(r.pad).cursor_pointer();
+    let base = Theme::surface(crate::named(div(), Role::Switch, id, label).aria_toggled(if on { Toggled::True } else { Toggled::False }), track).flex().items_center().flex_none().w(r.width).h(r.height).px(r.pad).cursor_pointer();
     let base = if on { base.justify_end() } else { base.justify_start() };
     base.child(Theme::surface(div(), thumb).flex_none().w(r.thumb_w).h(r.thumb_h))
 }
@@ -109,13 +108,15 @@ pub fn slider_value(pos: f32, track_start: f32, track_len: f32, min: f32, max: f
 struct SliderDrag(ElementId);
 
 #[allow(clippy::too_many_arguments)]
-pub fn slider(id: impl Into<ElementId>, value: f32, min: f32, max: f32, step: f32, th: &Theme, layout: Layout, on_change: impl Fn(f32, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+pub fn slider(id: impl Into<ElementId>, label: impl Into<SharedString>, value: f32, min: f32, max: f32, step: f32, th: &Theme, layout: Layout, on_change: impl Fn(f32, &mut Window, &mut App) + 'static) -> Stateful<Div> {
     let id: ElementId = id.into();
     let r = &th.recipes.slider;
     let thumb = r.thumb_size;
     let hit = th.space(layout).control_xs.max(thumb);
     let frac = if max > min { ((value - min) / (max - min)).clamp(0., 1.) } else { 0. };
     let track = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let on_change = Rc::new(on_change);
+    let by_a11y = on_change.clone();
     let set = {
         let track = track.clone();
         Rc::new(move |x: Pixels, w: &mut Window, cx: &mut App| {
@@ -135,8 +136,15 @@ pub fn slider(id: impl Into<ElementId>, value: f32, min: f32, max: f32, step: f3
         .child(Theme::surface(div().absolute().top((hit - r.thickness) / 2.).left_0().w_full().h(r.thickness), &r.track))
         .child(div().absolute().top((hit - r.thickness) / 2.).left_0().w(relative(frac)).h(r.thickness).rounded_full().bg(r.fill))
         .child(Theme::surface(div().absolute().top((hit - thumb) / 2.).left(relative(frac)).ml(-(thumb / 2.)).size(thumb), &r.thumb));
-    div()
-        .id(id.clone())
+    crate::named(div(), Role::Slider, id.clone(), label)
+        .aria_numeric_value(f64::from(value))
+        .aria_min_numeric_value(f64::from(min))
+        .aria_max_numeric_value(f64::from(max))
+        .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
+            if let Some(ActionData::NumericValue(v)) = data {
+                by_a11y(((*v) as f32).clamp(min, max), w, cx);
+            }
+        })
         .relative()
         .w_full()
         .h(hit)

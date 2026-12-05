@@ -34,7 +34,7 @@ impl CanvasView {
         let custom = self.session.custom_colors().iter().filter(|c| !c.hidden);
         let row = swatches.into_iter().map(|(i, c)| (i, c, false)).chain(custom.map(|c| (c.index, srgb(c.rgb.map(|v| f32::from(v) / 255.0)), true)));
         let swatches = row.map(|(i, c, removable)| {
-            let s = ui::controls::swatch(("pen-color", i as usize), c, pen.color == i, th, layout).on_click(cx.listener(move |this, _, _, cx| {
+            let s = ui::controls::swatch(("pen-color", i as usize), format!("Color {i}"), c, pen.color == i, th, layout).on_click(cx.listener(move |this, _, _, cx| {
                 this.session.pen.color = i;
                 cx.notify();
             }));
@@ -67,7 +67,7 @@ impl CanvasView {
                     .items_center()
                     .gap(th.tokens.space.sm)
                     .child(th.text(div().w(px(14.)), &th.recipes.text.muted).child(label))
-                    .child(div().flex_1().child(ui::controls::slider(id, hsl[i], 0., max, 1., th, layout, on(set))))
+                    .child(div().flex_1().child(ui::controls::slider(id, label, hsl[i], 0., max, 1., th, layout, on(set))))
             };
             let hue = slider("pen-h", "H", 0, 360., |t, v| t.pen_ui.hsl[0] = v);
             let sat = slider("pen-s", "S", 1, 100., |t, v| t.pen_ui.hsl[1] = v);
@@ -79,7 +79,7 @@ impl CanvasView {
                 }
                 cx.notify();
             }));
-            let foot = div().flex().items_center().justify_between().child(ui::controls::swatch("pen-preview", preview, false, th, layout)).child(commit);
+            let foot = div().flex().items_center().justify_between().child(ui::controls::swatch("pen-preview", "New color preview", preview, false, th, layout)).child(commit);
             div().flex().flex_col().gap(th.tokens.space.sm).child(hue).child(sat).child(lum).child(foot)
         });
         let colors = ui::controls::panel_section(th, "Color", div().flex().flex_col().gap(th.tokens.space.md).child(colors).children(picker));
@@ -87,9 +87,9 @@ impl CanvasView {
         let with_readout = |slider: Stateful<Div>, v: f32| {
             div().flex().items_center().gap(th.tokens.space.sm).child(div().flex_1().child(slider)).child(ui::controls::value_readout(th, format!("{v:.0}")))
         };
-        let size = with_readout(ui::controls::slider("pen-size", pen.size, 1., 40., 1., th, layout, on(|t, v| t.session.pen.size = v)), pen.size);
+        let size = with_readout(ui::controls::slider("pen-size", "Size", pen.size, 1., 40., 1., th, layout, on(|t, v| t.session.pen.size = v)), pen.size);
         let stab = with_readout(
-            ui::controls::slider("pen-stab", pen.stabilization as f32, 0., 10., 1., th, layout, on(|t, v| t.session.pen.stabilization = v as u8)),
+            ui::controls::slider("pen-stab", "Stabilization", pen.stabilization as f32, 0., 10., 1., th, layout, on(|t, v| t.session.pen.stabilization = v as u8)),
             pen.stabilization as f32,
         );
         let style = ui::controls::segmented(th, &[("solid", "Solid".into()), ("dashed", "Dashed".into())], pen.dashed as usize, {
@@ -106,7 +106,7 @@ impl CanvasView {
             .items_center()
             .justify_between()
             .child(th.text(div(), &th.recipes.text.muted).child("Pressure"))
-            .child(ui::controls::switch("pen-pressure", pen.pressure, th).on_click(cx.listener(|this, _, _, cx| {
+            .child(ui::controls::switch("pen-pressure", "Pressure", pen.pressure, th).on_click(cx.listener(|this, _, _, cx| {
                 this.session.pen.pressure = !this.session.pen.pressure;
                 cx.notify();
             })));
