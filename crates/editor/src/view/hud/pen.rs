@@ -1,4 +1,4 @@
-use gpui::{App, Context, Div, Hsla, MouseButton, Stateful, Window, colors::Colors, div, prelude::*, px};
+use gpui::{App, Context, Div, Hsla, Stateful, Window, colors::Colors, div, prelude::*, px};
 use ui::{Layout, Theme};
 
 use super::super::CanvasView;
@@ -41,17 +41,16 @@ impl CanvasView {
             if !removable {
                 return s;
             }
-            s.on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, _, _, cx| {
+            let me = me.clone();
+            ui::controls::removable_swatch(("pen-color-wrap", i as usize), s, th, layout, move |_, cx| {
+                me.update(cx, |this, cx| {
                     this.session.remove_color(i);
                     if this.session.pen.color == i {
                         this.session.pen.color = 0;
                     }
-                    cx.stop_propagation();
                     cx.notify();
-                }),
-            )
+                })
+            })
         });
         let add = ui::controls::swatch_add("pen-color-add", th, layout).on_click(cx.listener(|this, _, _, cx| {
             this.pen_ui.adding = !this.pen_ui.adding;

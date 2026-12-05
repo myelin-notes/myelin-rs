@@ -18,7 +18,33 @@ pub fn panel_section(th: &Theme, label: impl Into<SharedString>, content: impl I
 pub fn swatch(id: impl Into<ElementId>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let ring = if selected { th.recipes.toolbar.marker.color } else { gpui::transparent_black() };
     let inner = div().size_full().rounded_full().bg(color).border_1().border_color(th.recipes.separator);
-    div().id(id).flex_none().size(th.space(layout).control_xs).p(px(2.)).rounded_full().border_2().border_color(ring).cursor_pointer().child(inner)
+    div().id(id).flex_none().size(th.space(layout).control_sm).p(px(2.)).rounded_full().border_2().border_color(ring).cursor_pointer().child(inner)
+}
+
+/// Wraps `swatch` with a corner delete badge: shown on hover, always on touch since there is no hover.
+pub fn removable_swatch(id: impl Into<ElementId>, swatch: Stateful<Div>, th: &Theme, layout: Layout, on_remove: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let group: SharedString = format!("{id}").into();
+    let (size, glyph) = if layout.comfortable() { (px(20.), px(12.)) } else { (px(14.), px(10.)) };
+    let color = th.recipes.field.placeholder;
+    let badge = Theme::surface(div().id("remove"), &th.recipes.card)
+        .absolute()
+        .top(px(-4.))
+        .right(px(-4.))
+        .size(size)
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            on_remove(w, cx);
+        })
+        .child(icon(icons::CLOSE, glyph, color));
+    let badge = if layout.comfortable() { badge } else { badge.invisible().group_hover_style(group.clone(), |s| s.visible()) };
+    div().id(id).group(group).relative().flex_none().child(swatch).child(badge)
 }
 
 pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout) -> Stateful<Div> {
@@ -31,7 +57,7 @@ pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout) -> State
         .flex()
         .items_center()
         .justify_center()
-        .size(s.control_xs)
+        .size(s.control_sm)
         .rounded_full()
         .border_1()
         .border_dashed()
