@@ -4,7 +4,7 @@ use crate::{
     Pixels, PrepaintStateIndex, Render, RenderOnce, ResolvedDirection, Style, StyleRefinement,
     TextStyle, UnicodeBidi, WeakEntity,
 };
-use crate::{Empty, Window};
+use crate::{Empty, PaintTransform, Window};
 use anyhow::Result;
 use collections::FxHashSet;
 use refineable::Refineable;
@@ -417,6 +417,7 @@ struct ViewElementCacheKey {
     text_style: TextStyle,
     direction: ResolvedDirection,
     unicode_bidi: UnicodeBidi,
+    paint_transform: Option<PaintTransform>,
 }
 
 impl<V: View> Element for ViewElement<V> {
@@ -542,6 +543,7 @@ impl<V: View> Element for ViewElement<V> {
                             text_style: window.text_style(),
                             direction: window.resolved_direction(),
                             unicode_bidi: window.resolved_unicode_bidi(),
+                            paint_transform: window.paint_transform,
                         };
 
                         if request_layout.element.is_none()

@@ -1,9 +1,9 @@
 use crate::{
     AbsoluteLength, App, Background, BorderStyle, Bounds, ColorExt, ContentMask, Corners,
     CornersRefinement, CursorStyle, DefiniteLength, DevicePixels, Edges, EdgesRefinement, Font,
-    FontFallbacks, FontFeatures, FontStyle, FontWeight, FontWidth, GridLocation, Length, PaintQuad,
-    Pixels, Point, PointRefinement, ScaledPixels, SharedString, Size, SizeRefinement, Styled,
-    TextRun, Window, black, phi, point, px, rems, size,
+    FontFallbacks, FontFeatures, FontStyle, FontWeight, FontWidth, GridLocation, Length, Lerp,
+    PaintQuad, Pixels, Point, PointRefinement, ScaledPixels, SharedString, Size, SizeRefinement,
+    Styled, TextRun, Window, black, phi, point, px, rems, size,
 };
 use collections::HashSet;
 use palette::{Hsla, IntoColor, rgb::Rgba};
@@ -225,6 +225,34 @@ impl RingStyle {
     }
 }
 
+/// A paint-time uniform scale about the element's center, then a translation. Layout, hitboxes and
+/// accessibility bounds keep the untransformed geometry.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct ElementTransform {
+    /// Uniform scale factor.
+    pub scale: f32,
+    /// Offset applied after scaling.
+    pub translate: Point<Pixels>,
+}
+
+impl Default for ElementTransform {
+    fn default() -> Self {
+        Self {
+            scale: 1.0,
+            translate: Point::default(),
+        }
+    }
+}
+
+impl Lerp for ElementTransform {
+    fn lerp(&self, to: &Self, delta: f32) -> Self {
+        Self {
+            scale: self.scale.lerp(&to.scale, delta),
+            translate: self.translate.lerp(&to.translate, delta),
+        }
+    }
+}
+
 /// The CSS styling that can be applied to an element via the `Styled` trait
 #[derive(Clone, Refineable, Debug)]
 #[refineable(Debug, PartialEq, Serialize, Deserialize)]
@@ -390,6 +418,9 @@ pub struct Style {
 
     /// Opacity applied to this element and its children after compositing them as a group.
     pub opacity: Option<f32>,
+
+    /// Paint-time scale and translation of this element and its children.
+    pub transform: Option<ElementTransform>,
 
     /// The grid columns of this element
     /// Roughly equivalent to the Tailwind `grid-cols-<number>`
@@ -964,17 +995,19 @@ impl Style {
         continuation: impl FnOnce(&mut Window, &mut App),
     ) {
         window.with_element_opacity(self.opacity, |window| {
-            if let Some(fragments) = window.current_inline_fragments.clone() {
-                for fragment in fragments.iter() {
-                    self.paint_box(*fragment, window, cx, |_, _| {});
+            window.with_element_transform(self.transform, bounds, |window| {
+                if let Some(fragments) = window.current_inline_fragments.clone() {
+                    for fragment in fragments.iter() {
+                        self.paint_box(*fragment, window, cx, |_, _| {});
+                    }
+
+                    continuation(window, cx);
+
+                    return;
                 }
 
-                continuation(window, cx);
-
-                return;
-            }
-
-            self.paint_box(bounds, window, cx, continuation);
+                self.paint_box(bounds, window, cx, continuation);
+            });
         });
     }
 
@@ -1151,6 +1184,7 @@ impl Default for Style {
             text: TextStyleRefinement::default(),
             mouse_cursor: None,
             opacity: None,
+            transform: None,
             grid_rows: None,
             grid_cols: None,
             grid_location: None,

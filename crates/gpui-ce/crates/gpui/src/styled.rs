@@ -2,7 +2,7 @@ use crate::{
     self as gpui, AbsoluteLength, AlignContent, AlignItems, AlignSelf, BorderStyle, CursorStyle,
     DefiniteLength, Display, Edges, Fill, Filter, FlexDirection, FlexWrap, Font, FontFeatures,
     FontStyle, FontWeight, FontWidth, GridPlacement, GridTemplate, GridTemplateMinSize,
-    JustifyContent, LayoutDirection, Length, Pixels, SharedString, StrikethroughStyle,
+    JustifyContent, LayoutDirection, Length, Pixels, Point, SharedString, StrikethroughStyle,
     StyleRefinement, TextAlign, TextOverflow, TextStyleRefinement, TextTransform, UnderlineStyle,
     UnicodeBidi, VerticalAlign, WhiteSpace, px, relative, rems,
 };
@@ -969,6 +969,18 @@ pub trait Styled: Sized {
     /// Sets the opacity of this element and its children, composited together as one group.
     fn opacity(mut self, opacity: f32) -> Self {
         self.style().opacity = Some(opacity);
+        self
+    }
+
+    /// Scales this element and its children about its center at paint time.
+    fn scale(mut self, scale: f32) -> Self {
+        self.style().transform.get_or_insert_default().scale = scale;
+        self
+    }
+
+    /// Translates this element and its children at paint time.
+    fn translate(mut self, translate: Point<Pixels>) -> Self {
+        self.style().transform.get_or_insert_default().translate = translate;
         self
     }
 

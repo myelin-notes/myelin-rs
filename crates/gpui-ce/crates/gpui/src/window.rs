@@ -2,15 +2,15 @@ use crate::{
     Action, AnyDrag, AnyElement, AnyImageCache, AnyTooltip, AnyView, App, AppContext, Arena, Asset,
     AsyncWindowContext, AtlasTile, AvailableSpace, BackdropFilter, Background, BorderStyle, Bounds,
     BoxShadow, Capslock, Context, Corners, CursorHideMode, CursorStyle, Decorations, DevicePixels,
-    DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect, Entity,
-    EntityId, EventEmitter, FileDropEvent, Filter, FilterBoundary, FontId, Global, GlobalElementId,
-    GlyphId, GlyphRenderMode, GpuSpecs, InputHandler, IntoElement, IsZero, KeyBinding, KeyContext,
-    KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId, Lerp, LineLayoutIndex, Modifiers,
-    ModifiersChangedEvent, MonochromeSprite, Motion, MouseButton, MouseEvent, MouseMoveEvent,
-    MouseUpEvent, PaintSurface, Path, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, PolychromeSprite, Priority, PromptButton,
-    PromptLevel, Quad, RasterizedGlyphFormat, Render, RenderGlyphParams, RenderImage,
-    RenderImageParams, RenderSvgParams, Replay, ResizeEdge, ResolvedDirection,
+    DispatchActionListener, DispatchNodeId, DispatchTree, DisplayId, Edges, Effect,
+    ElementTransform, Entity, EntityId, EventEmitter, FileDropEvent, Filter, FilterBoundary,
+    FontId, Global, GlobalElementId, GlyphId, GlyphRenderMode, GpuSpecs, InputHandler, IntoElement,
+    IsZero, KeyBinding, KeyContext, KeyDownEvent, KeyEvent, Keystroke, KeystrokeEvent, LayoutId,
+    Lerp, LineLayoutIndex, Modifiers, ModifiersChangedEvent, MonochromeSprite, Motion, MouseButton,
+    MouseEvent, MouseMoveEvent, MouseUpEvent, PaintSurface, Path, Pixels, PlatformAtlas,
+    PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point, PolychromeSprite,
+    Priority, PromptButton, PromptLevel, Quad, RasterizedGlyphFormat, Render, RenderGlyphParams,
+    RenderImage, RenderImageParams, RenderSvgParams, Replay, ResizeEdge, ResolvedDirection,
     SMOOTH_SVG_SCALE_FACTOR, SUBPIXEL_VARIANTS_X, SUBPIXEL_VARIANTS_Y, ScaledFilter, ScaledPixels,
     Scene, Shadow, SharedString, Size, StrikethroughStyle, Style, SubpixelSprite, SubscriberSet,
     Subscription, SystemWindowTab, SystemWindowTabController, TabStopMap, TaffyLayoutEngine, Task,
@@ -1323,6 +1323,7 @@ pub struct Window {
     /// Inset transitions use these bounds to resolve `auto` from the child's rendered position.
     style_transition_containing_bounds: Option<Bounds<Pixels>>,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
+    pub(crate) paint_transform: Option<PaintTransform>,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
@@ -2078,6 +2079,7 @@ impl Window {
             element_offset_stack: Vec::new(),
             style_transition_containing_bounds: None,
             content_mask_stack: Vec::new(),
+            paint_transform: None,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input_active: false,
@@ -2168,6 +2170,45 @@ pub struct ContentMask<P: Clone + Debug + Default + PartialEq> {
     pub bounds: Bounds<P>,
     /// Edge fade distances. A zero distance leaves that edge fully opaque.
     pub fade_out: Edges<P>,
+}
+
+/// Absolute `x' = scale * x + offset` mapping from element space to output space, plus the clip
+/// that applies to everything painted under it (ancestor masks are already in output space).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct PaintTransform {
+    pub(crate) scale: f32,
+    pub(crate) offset: Point<Pixels>,
+    pub(crate) mask: ContentMask<Pixels>,
+}
+
+impl PaintTransform {
+    fn point(&self, point: Point<Pixels>) -> Point<Pixels> {
+        point * self.scale + self.offset
+    }
+
+    fn bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        Bounds::new(
+            self.point(bounds.origin),
+            bounds.size.map(|extent| Pixels(extent.0 * self.scale)),
+        )
+    }
+
+    fn mask(&self, mask: &ContentMask<Pixels>) -> ContentMask<Pixels> {
+        ContentMask {
+            bounds: self.bounds(mask.bounds),
+            fade_out: mask.fade_out.map(|fade| *fade * self.scale),
+        }
+    }
+
+    fn matrix(&self, scale_factor: f32) -> TransformationMatrix {
+        TransformationMatrix {
+            rotation_scale: [[self.scale, 0.0], [0.0, self.scale]],
+            translation: [
+                self.offset.x.0 * scale_factor,
+                self.offset.y.0 * scale_factor,
+            ],
+        }
+    }
 }
 
 impl ContentMask<Pixels> {
@@ -3079,7 +3120,34 @@ impl Window {
     }
 
     #[inline]
+    fn map_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<Pixels> {
+        self.paint_transform
+            .map_or(bounds, |transform| transform.bounds(bounds))
+    }
+
+    #[inline]
+    fn transform_scale(&self) -> f32 {
+        self.paint_transform.map_or(1.0, |transform| transform.scale)
+    }
+
+    #[inline]
+    fn paint_scale(&self) -> f32 {
+        self.scale_factor() * self.transform_scale()
+    }
+
+    #[inline]
+    fn painted_content_mask(&self) -> ContentMask<Pixels> {
+        self.paint_transform
+            .map_or_else(|| self.content_mask(), |transform| transform.mask)
+    }
+
+    #[inline]
     fn snap_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
+        self.snap_device_bounds(self.map_bounds(bounds))
+    }
+
+    #[inline]
+    fn snap_device_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
         let left = round_to_device_pixel(bounds.left().0, scale_factor);
         let top = round_to_device_pixel(bounds.top().0, scale_factor);
@@ -3094,7 +3162,10 @@ impl Window {
     /// Rounds half-to-zero but clamps any non-zero input up to 1 dp so thin strokes do not disappear.
     #[inline]
     fn snap_stroke(&self, value: Pixels) -> ScaledPixels {
-        ScaledPixels(round_stroke_to_device_pixel(value.0, self.scale_factor()))
+        ScaledPixels(round_stroke_to_device_pixel(
+            value.0 * self.transform_scale(),
+            self.scale_factor(),
+        ))
     }
 
     #[inline]
@@ -3105,6 +3176,11 @@ impl Window {
     /// Floors the near edge and ceils the far edge, producing a strict superset of the raw region.
     #[inline]
     fn cover_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
+        self.cover_device_bounds(self.map_bounds(bounds))
+    }
+
+    #[inline]
+    fn cover_device_bounds(&self, bounds: Bounds<Pixels>) -> Bounds<ScaledPixels> {
         let scale_factor = self.scale_factor();
         let left = floor_to_device_pixel(bounds.left().0, scale_factor);
         let top = floor_to_device_pixel(bounds.top().0, scale_factor);
@@ -3118,9 +3194,9 @@ impl Window {
 
     #[inline]
     fn snapped_content_mask(&self) -> ContentMask<ScaledPixels> {
-        let mask = self.content_mask();
+        let mask = self.painted_content_mask();
         ContentMask {
-            bounds: self.cover_bounds(mask.bounds),
+            bounds: self.cover_device_bounds(mask.bounds),
             fade_out: mask.fade_out.scale(self.scale_factor()),
         }
     }
@@ -3992,9 +4068,17 @@ impl Window {
     ) -> R {
         self.invalidator.debug_assert_paint_or_prepaint();
         if let Some(mask) = mask {
-            let mask = mask.intersect(&self.content_mask());
-            self.content_mask_stack.push(mask);
+            let stacked = mask.intersect(&self.content_mask());
+            self.content_mask_stack.push(stacked);
+            let outer = self.paint_transform.as_mut().map(|transform| {
+                let outer = transform.mask;
+                transform.mask = transform.mask(&mask).intersect(&outer);
+                outer
+            });
             let result = f(self);
+            if let (Some(outer), Some(transform)) = (outer, self.paint_transform.as_mut()) {
+                transform.mask = outer;
+            }
             self.content_mask_stack.pop();
             result
         } else {
@@ -4050,6 +4134,35 @@ impl Window {
         result
     }
 
+    pub(crate) fn with_element_transform<R>(
+        &mut self,
+        transform: Option<ElementTransform>,
+        bounds: Bounds<Pixels>,
+        f: impl FnOnce(&mut Self) -> R,
+    ) -> R {
+        self.invalidator.debug_assert_paint_or_prepaint();
+        let Some(transform) =
+            transform.filter(|transform| *transform != ElementTransform::default())
+        else {
+            return f(self);
+        };
+
+        let outer = self.paint_transform;
+        let (outer_scale, outer_offset, mask) = match outer {
+            Some(outer) => (outer.scale, outer.offset, outer.mask),
+            None => (1.0, Point::default(), self.content_mask()),
+        };
+        let local_offset = bounds.center() * (1.0 - transform.scale) + transform.translate;
+        self.paint_transform = Some(PaintTransform {
+            scale: outer_scale * transform.scale,
+            offset: local_offset * outer_scale + outer_offset,
+            mask,
+        });
+        let result = f(self);
+        self.paint_transform = outer;
+        result
+    }
+
     pub(crate) fn with_element_opacity<R>(
         &mut self,
         opacity: Option<f32>,
@@ -4064,7 +4177,7 @@ impl Window {
 
         // The existing targets cover the viewport, preserving shadows and visible overflow.
         // Child paint operations already carry their clipping and edge fades.
-        let bounds = self.cover_bounds(Bounds::new(Point::default(), self.viewport_size()));
+        let bounds = self.cover_device_bounds(Bounds::new(Point::default(), self.viewport_size()));
         let boundary = FilterBoundary {
             order: 0,
             bounds,
@@ -4468,12 +4581,13 @@ impl Window {
     pub fn paint_layer<R>(&mut self, bounds: Bounds<Pixels>, f: impl FnOnce(&mut Self) -> R) -> R {
         self.invalidator.debug_assert_paint();
 
-        let content_mask = self.content_mask();
-        let clipped_bounds = bounds.intersect(&content_mask.bounds);
+        let clipped_bounds = self
+            .map_bounds(bounds)
+            .intersect(&self.painted_content_mask().bounds);
         if !clipped_bounds.is_empty() {
             self.next_frame
                 .scene
-                .push_layer(self.cover_bounds(clipped_bounds));
+                .push_layer(self.cover_device_bounds(clipped_bounds));
         }
 
         let result = f(self);
@@ -4525,7 +4639,7 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let scale_factor = self.paint_scale();
         let content_mask = self.snapped_content_mask();
         let element_bounds = self.cover_bounds(bounds);
         let element_corner_radii = corner_radii.scale(scale_factor);
@@ -4581,7 +4695,7 @@ impl Window {
     ) {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let scale_factor = self.paint_scale();
         let filters: SmallVec<[ScaledFilter; 4]> = filters
             .iter()
             .filter(|filter| !filter.is_identity())
@@ -4622,7 +4736,7 @@ impl Window {
     ) -> R {
         self.invalidator.debug_assert_paint();
 
-        let scale_factor = self.scale_factor();
+        let scale_factor = self.paint_scale();
         let filters: SmallVec<[ScaledFilter; 4]> = filters
             .iter()
             .filter(|filter| !filter.is_identity())
@@ -4707,7 +4821,7 @@ impl Window {
             content_mask: self.snapped_content_mask(),
             background: quad.background,
             border_color: quad.border_color,
-            corner_radii: quad.corner_radii.scale(self.scale_factor()),
+            corner_radii: quad.corner_radii.scale(self.paint_scale()),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
             border_dashed_length: quad.border_dashed_length,
@@ -4775,8 +4889,10 @@ impl Window {
         self.invalidator.debug_assert_paint();
 
         let scale_factor = self.scale_factor();
-        let content_mask = self.content_mask();
-        path.content_mask = content_mask;
+        if let Some(transform) = self.paint_transform {
+            path.transform(transform.scale, transform.offset);
+        }
+        path.content_mask = self.painted_content_mask();
         let color: Background = color.into();
         path.color = color;
         self.next_frame
@@ -4802,6 +4918,7 @@ impl Window {
         } else {
             thickness
         };
+        let origin = self.paint_transform.map_or(origin, |t| t.point(origin));
         let bounds = Bounds {
             origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
             size: size(self.snap_stroke(width), height),
@@ -4831,6 +4948,7 @@ impl Window {
 
         let scale_factor = self.scale_factor();
         let height = style.thickness;
+        let origin = self.paint_transform.map_or(origin, |t| t.point(origin));
         let bounds = Bounds {
             origin: origin.map(|c| ScaledPixels(round_to_device_pixel(c.0, scale_factor))),
             size: size(self.snap_stroke(width), self.snap_stroke(height)),
@@ -4909,6 +5027,11 @@ impl Window {
             size: tile.bounds.size.map(Into::into),
         };
         let content_mask = self.snapped_content_mask();
+        let transformation = self
+            .paint_transform
+            .map_or_else(TransformationMatrix::unit, |transform| {
+                transform.matrix(self.scale_factor())
+            });
 
         match entry.format {
             RasterizedGlyphFormat::AlphaMask => {
@@ -4919,7 +5042,7 @@ impl Window {
                     content_mask,
                     color: mask_color.into(),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation,
                 });
             }
             RasterizedGlyphFormat::BgraSubpixelMask => {
@@ -4930,10 +5053,20 @@ impl Window {
                     content_mask,
                     color: mask_color.into(),
                     tile,
-                    transformation: TransformationMatrix::unit(),
+                    transformation,
                 });
             }
             RasterizedGlyphFormat::BgraColor => {
+                let bounds = match self.paint_transform {
+                    Some(transform) => Bounds {
+                        origin: bounds.origin * transform.scale
+                            + transform.offset.scale(self.scale_factor()),
+                        size: bounds
+                            .size
+                            .map(|extent| ScaledPixels(extent.0 * transform.scale)),
+                    },
+                    None => bounds,
+                };
                 self.next_frame.scene.insert_primitive(PolychromeSprite {
                     order: 0,
                     grayscale: false.into(),
@@ -4950,7 +5083,7 @@ impl Window {
     }
 
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
-        if self.next_frame.scene.is_in_filter_group() {
+        if self.next_frame.scene.is_in_filter_group() || self.paint_transform.is_some() {
             return false;
         }
 
@@ -5040,7 +5173,7 @@ impl Window {
     ) -> Result<()> {
         self.invalidator.debug_assert_paint();
 
-        let bounds = self.snap_bounds(bounds);
+        let bounds = self.snap_device_bounds(bounds);
 
         let params = RenderSvgParams {
             path,
@@ -5084,7 +5217,11 @@ impl Window {
             content_mask,
             color: color.into(),
             tile,
-            transformation,
+            transformation: self.paint_transform.map_or(transformation, |transform| {
+                transform
+                    .matrix(self.scale_factor())
+                    .compose(transformation)
+            }),
         });
 
         Ok(())
@@ -5182,7 +5319,7 @@ impl Window {
         let content_mask = self.snapped_content_mask();
         let corner_radii = corner_radii
             .clamp_radii_for_quad_size(visible_bounds.size)
-            .scale(self.scale_factor());
+            .scale(self.paint_scale());
 
         self.next_frame.scene.insert_primitive(PolychromeSprite {
             order: 0,
@@ -9679,6 +9816,244 @@ mod tests {
             });
             assert_eq!(renders.get(), initial_renders);
             assert_eq!(paints.get(), initial_paints);
+        }
+    }
+    struct TransformedScene {
+        transform: Option<ElementTransform>,
+    }
+
+    impl Render for TransformedScene {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(300.)).child(
+                div()
+                    .id("subject")
+                    .absolute()
+                    .left(px(20.))
+                    .top(px(10.))
+                    .w(px(100.))
+                    .h(px(40.))
+                    .bg(crate::red())
+                    .border_2()
+                    .border_color(crate::blue())
+                    .rounded(px(8.))
+                    .shadow(vec![BoxShadow {
+                        color: crate::black().into(),
+                        offset: point(px(0.), px(4.)),
+                        blur_radius: px(10.),
+                        spread_radius: px(2.),
+                        inset: false,
+                    }])
+                    .on_click(|_, _, _| {})
+                    .when_some(self.transform, |el, transform| {
+                        el.scale(transform.scale).translate(transform.translate)
+                    })
+                    .child(
+                        canvas(
+                            |_, _, _| (),
+                            |bounds, _, window, _| {
+                                window
+                                    .paint_glyph(
+                                        bounds.origin,
+                                        FontId(7),
+                                        GlyphId(1),
+                                        px(16.),
+                                        crate::white(),
+                                    )
+                                    .unwrap();
+                            },
+                        )
+                        .size_full(),
+                    ),
+            )
+        }
+    }
+
+    struct Drawn {
+        quads: Vec<Quad>,
+        shadows: Vec<Shadow>,
+        sprites: Vec<MonochromeSprite>,
+        hitboxes: Vec<Bounds<Pixels>>,
+        scale_factor: f32,
+    }
+
+    fn draw_transformed(transform: Option<ElementTransform>) -> Drawn {
+        let mut app = TestApp::with_text_system(Arc::new(RasterFormatTextSystem::default()));
+        let mut window = app.open_window(|_, _| TransformedScene { transform });
+        window.draw();
+        window.update(|_, window, _| {
+            let frame = &window.rendered_frame;
+            Drawn {
+                quads: frame.scene.quads.clone(),
+                shadows: frame.scene.shadows.clone(),
+                sprites: frame.scene.monochrome_sprites.clone(),
+                hitboxes: frame.hitboxes.iter().map(|h| h.bounds).collect(),
+                scale_factor: window.scale_factor(),
+            }
+        })
+    }
+
+    #[test]
+    fn element_transform_maps_primitives_and_leaves_hitboxes() {
+        let plain = draw_transformed(None);
+        let identity = draw_transformed(Some(ElementTransform::default()));
+        let sf = plain.scale_factor;
+        assert!(!plain.sprites.is_empty());
+        assert_eq!(
+            format!("{:?}{:?}{:?}", plain.quads, plain.shadows, plain.sprites),
+            format!(
+                "{:?}{:?}{:?}",
+                identity.quads, identity.shadows, identity.sprites
+            ),
+        );
+
+        let moved = draw_transformed(Some(ElementTransform {
+            scale: 2.0,
+            translate: point(px(7.), px(-3.)),
+        }));
+        assert_eq!(plain.hitboxes, moved.hitboxes);
+
+        // Element center is (70, 30), so x' = 2x - center + translate.
+        let (dx, dy) = ((-70.0 + 7.0) * sf, (-30.0 - 3.0) * sf);
+        let rounded = |drawn: &Drawn| {
+            *drawn
+                .quads
+                .iter()
+                .find(|quad| quad.corner_radii.top_left.0 > 0.)
+                .unwrap()
+        };
+        let (before, after) = (rounded(&plain), rounded(&moved));
+        assert_eq!(after.bounds.origin.x.0, before.bounds.origin.x.0 * 2.0 + dx);
+        assert_eq!(after.bounds.origin.y.0, before.bounds.origin.y.0 * 2.0 + dy);
+        assert_eq!(after.bounds.size.width.0, before.bounds.size.width.0 * 2.0);
+        assert_eq!(
+            after.corner_radii.top_left.0,
+            before.corner_radii.top_left.0 * 2.0
+        );
+        assert_eq!(after.border_widths.top.0, before.border_widths.top.0 * 2.0);
+
+        let (before, after) = (plain.shadows[0], moved.shadows[0]);
+        assert_eq!(after.blur_radius.0, before.blur_radius.0 * 2.0);
+        assert_eq!(
+            after.corner_radii.top_left.0,
+            before.corner_radii.top_left.0 * 2.0
+        );
+        assert_eq!(after.bounds.size.width.0, before.bounds.size.width.0 * 2.0);
+
+        let (before, after) = (plain.sprites[0], moved.sprites[0]);
+        assert_eq!(after.bounds, before.bounds);
+        assert_eq!(after.tile, before.tile);
+        assert_eq!(
+            after.transformation.rotation_scale,
+            [[2.0, 0.0], [0.0, 2.0]]
+        );
+        assert_eq!(after.transformation.translation, [dx, dy]);
+    }
+
+    struct TransformedClip;
+
+    impl Render for TransformedClip {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(100.)).overflow_hidden().child(
+                div()
+                    .size(px(60.))
+                    .overflow_hidden()
+                    .bg(crate::red())
+                    .scale(2.0)
+                    .child(div().size(px(60.)).bg(crate::blue())),
+            )
+        }
+    }
+
+    #[test]
+    fn clips_inside_a_transform_move_and_ancestor_clips_stay() {
+        let mut app = TestApp::new();
+        let mut window = app.open_window(|_, _| TransformedClip);
+        window.draw();
+        window.update(|_, window, _| {
+            let sf = window.scale_factor();
+            let quads = &window.rendered_frame.scene.quads;
+            let outer = Bounds::new(Point::default(), size(px(100.), px(100.))).scale(sf);
+            let inner = Bounds::from_corners(
+                point(ScaledPixels(0.), ScaledPixels(0.)),
+                point(px(90.).scale(sf), px(90.).scale(sf)),
+            );
+            let red = quads
+                .iter()
+                .find(|q| q.background == crate::red().into())
+                .unwrap();
+            let blue = quads
+                .iter()
+                .find(|q| q.background == crate::blue().into())
+                .unwrap();
+            assert_eq!(red.content_mask.bounds, outer);
+            assert_eq!(blue.bounds.size.width, px(120.).scale(sf));
+            assert_eq!(blue.content_mask.bounds, inner);
+        });
+    }
+
+    struct CachedTransformParent {
+        transform: Option<ElementTransform>,
+        child: Entity<CachedOpacityChild>,
+    }
+
+    impl Render for CachedTransformParent {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            let mut child_style = div().size(px(20.0));
+            div()
+                .size(px(40.0))
+                .when_some(self.transform, |parent, transform| {
+                    parent.scale(transform.scale).translate(transform.translate)
+                })
+                .child(self.child.clone().cached(child_style.style().clone()))
+        }
+    }
+
+    #[test]
+    fn parent_transform_changes_repaint_cached_views_and_equal_ones_reuse() {
+        let paints = Rc::new(Cell::new(0));
+        let mut app = TestApp::new();
+        let mut window = app.open_window(|_, cx| CachedTransformParent {
+            transform: None,
+            child: cx.new(|_| CachedOpacityChild {
+                renders: Rc::new(Cell::new(0)),
+                paints: paints.clone(),
+            }),
+        });
+        window.draw();
+        let mut painted = paints.get();
+        for (transform, repaints) in [
+            (None, false),
+            (Some(ElementTransform::default()), false),
+            (
+                Some(ElementTransform {
+                    scale: 2.0,
+                    translate: Point::default(),
+                }),
+                true,
+            ),
+            (
+                Some(ElementTransform {
+                    scale: 2.0,
+                    translate: Point::default(),
+                }),
+                false,
+            ),
+            (
+                Some(ElementTransform {
+                    scale: 2.0,
+                    translate: point(px(5.), px(0.)),
+                }),
+                true,
+            ),
+            (None, true),
+        ] {
+            window.update(|view, _, cx| {
+                view.transform = transform;
+                cx.notify();
+            });
+            window.draw();
+            assert_eq!(paints.get() > painted, repaints, "{transform:?}");
+            painted = paints.get();
         }
     }
 }

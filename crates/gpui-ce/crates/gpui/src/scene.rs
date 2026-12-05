@@ -1161,6 +1161,17 @@ impl Path<Pixels> {
         }
     }
 
+    pub(crate) fn transform(&mut self, scale: f32, offset: Point<Pixels>) {
+        let map = |p: Point<Pixels>| p * scale + offset;
+        for vertex in &mut self.vertices {
+            vertex.xy_position = map(vertex.xy_position);
+        }
+        self.bounds = Bounds::new(
+            map(self.bounds.origin),
+            self.bounds.size.map(|extent| Pixels(extent.0 * scale)),
+        );
+    }
+
     /// Scale this path by the given factor.
     pub fn scale(&self, factor: f32) -> Path<ScaledPixels> {
         Path {
