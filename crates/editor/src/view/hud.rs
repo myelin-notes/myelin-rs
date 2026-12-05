@@ -42,7 +42,7 @@ impl Rects {
         self.0.borrow().iter().any(|b| b.contains(&at))
     }
 
-    fn track(&self, group: Div) -> Div {
+    fn track<E: ParentElement>(&self, group: E) -> E {
         let rects = self.0.clone();
         group.child(canvas(move |bounds, _, _| rects.borrow_mut().push(bounds), |_, _, _, _| {}).absolute().size_full())
     }

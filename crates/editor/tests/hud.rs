@@ -65,6 +65,22 @@ fn custom_color_can_be_added_and_removed() {
     assert_eq!(gone, before);
 }
 
+fn picked_hue_is_what_gets_added() {
+    let mut ui = open(1440., 900.);
+    open_pen_panel(&mut ui);
+    let count = |ui: &mut Harness| ui.tree().iter().filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color "))).count();
+    let before = count(&mut ui);
+    ui.click("pen-color-add");
+    ui.click("pen-color-cancel");
+    assert!(ui.find("pen-color-modal").is_none());
+    assert_eq!(count(&mut ui), before);
+    ui.click("pen-color-add");
+    ui.set_value("pen-color-picker.hue", 120.);
+    ui.click("pen-color-commit");
+    assert!(ui.find("pen-color-modal").is_none());
+    assert_eq!(count(&mut ui), before + 1);
+}
+
 fn controls_fit_the_window_and_dont_overlap() {
     for (w, h) in SIZES {
         let mut ui = open(w, h);
@@ -97,6 +113,7 @@ fn main() {
         ("pen_size_slider_writes_through", pen_size_slider_writes_through),
         ("picking_a_color_selects_one_swatch", picking_a_color_selects_one_swatch),
         ("custom_color_can_be_added_and_removed", custom_color_can_be_added_and_removed),
+        ("picked_hue_is_what_gets_added", picked_hue_is_what_gets_added),
         ("pen_panel_looks_the_same", pen_panel_looks_the_same),
         ("controls_fit_the_window_and_dont_overlap", controls_fit_the_window_and_dont_overlap),
     ]);

@@ -636,5 +636,6 @@ impl Render for CanvasView {
             .children(self.selection_bar(&th, layout, window, cx))
             .child(self.rail(&th, layout, window, cx))
             .child(self.status(&th, layout, window, cx))
+            .children(self.color_modal(&th, layout, cx))
     }
 }

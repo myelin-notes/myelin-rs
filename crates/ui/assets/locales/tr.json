@@ -63,7 +63,10 @@
   "colorPicker": {
     "customColor": "Özel renk",
     "addColor": "Renk ekle",
-    "removeColor": "Rengi kaldır"
+    "removeColor": "Rengi kaldır",
+    "hue": "Ton",
+    "saturation": "Doygunluk ve parlaklık",
+    "hex": "Hex"
   },
   "sidebar": {
     "searchPlaceholder": "Kütüphanenizde arayın...",

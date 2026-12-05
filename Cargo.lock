@@ -6362,6 +6362,7 @@ name = "ui"
 version = "0.1.0"
 dependencies = [
  "gpui-ce",
+ "gpui_ce_elements",
  "gpui_ce_platform",
  "image",
  "serde_json",

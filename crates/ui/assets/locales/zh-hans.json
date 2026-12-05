@@ -63,7 +63,10 @@
   "colorPicker": {
     "customColor": "自定义颜色",
     "addColor": "添加颜色",
-    "removeColor": "移除颜色"
+    "removeColor": "移除颜色",
+    "hue": "色相",
+    "saturation": "饱和度和亮度",
+    "hex": "十六进制"
   },
   "sidebar": {
     "searchPlaceholder": "搜索你的资料库…",

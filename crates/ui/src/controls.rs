@@ -1,8 +1,14 @@
-use std::{cell::Cell, rc::Rc};
+use std::rc::Rc;
 
-use gpui::{AccessibleAction, App, Role, Toggled, accesskit::ActionData, Bounds, Div, ElementId, Empty, Hsla, IntoElement, MouseButton, Pixels, SharedString, Stateful, Window, canvas, div, prelude::*, px, relative};
+use gpui::{div, prelude::*, px, relative, App, Div, ElementId, Hsla, IntoElement, MouseButton, Role, SharedString, Stateful, Toggled, Window};
 
-use crate::{Layout, Theme, hud::icon, hud::icons};
+use gpui_elements::editable_text::actions::{Enter, Escape};
+
+use crate::{
+    hud::{icon, icons},
+    track::{on_set_value, pointer_track, Track},
+    Layout, Theme,
+};
 
 const PANEL_WIDTH: f32 = 240.;
 
@@ -18,7 +24,16 @@ pub fn panel_section(th: &Theme, label: impl Into<SharedString>, content: impl I
 pub fn swatch(id: impl Into<ElementId>, label: impl Into<SharedString>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let ring = if selected { th.recipes.toolbar.marker.color } else { gpui::transparent_black() };
     let inner = div().size_full().rounded_full().bg(color).border_1().border_color(th.recipes.separator);
-    crate::named(div(), Role::Button, id, label).aria_selected(selected).flex_none().size(th.space(layout).control_sm).p(px(2.)).rounded_full().border_2().border_color(ring).cursor_pointer().child(inner)
+    crate::named(div(), Role::Button, id, label)
+        .aria_selected(selected)
+        .flex_none()
+        .size(th.space(layout).control_sm)
+        .p(px(2.))
+        .rounded_full()
+        .border_2()
+        .border_color(ring)
+        .cursor_pointer()
+        .child(inner)
 }
 
 /// Wraps `swatch` with a corner delete badge: shown on hover, always on touch since there is no hover.
@@ -73,7 +88,15 @@ pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: u
     row.children(items.iter().enumerate().map(|(i, (id, label))| {
         let look = if i == selected { &r.item.selected } else { &r.item.rest };
         let (hover, on) = (r.item.hover.clone(), on_select.clone());
-        let item = th.look(crate::named(div(), Role::RadioButton, *id, label.clone()).aria_selected(i == selected), look).flex_1().flex().items_center().justify_center().py(px(5.)).cursor_pointer().child(label.clone());
+        let item = th
+            .look(crate::named(div(), Role::RadioButton, *id, label.clone()).aria_selected(i == selected), look)
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .py(px(5.))
+            .cursor_pointer()
+            .child(label.clone());
         let item = if i == selected { item } else { item.hover_style(move |s| Theme::state(s, &hover)) };
         item.on_click(move |_, w, cx| on(i, w, cx))
     }))
@@ -82,7 +105,14 @@ pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: u
 pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, th: &Theme) -> Stateful<Div> {
     let r = &th.recipes.switch;
     let (track, thumb) = if on { (&r.track_on, &r.thumb_on) } else { (&r.track_off, &r.thumb_off) };
-    let base = Theme::surface(crate::named(div(), Role::Switch, id, label).aria_toggled(if on { Toggled::True } else { Toggled::False }), track).flex().items_center().flex_none().w(r.width).h(r.height).px(r.pad).cursor_pointer();
+    let base = Theme::surface(crate::named(div(), Role::Switch, id, label).aria_toggled(if on { Toggled::True } else { Toggled::False }), track)
+        .flex()
+        .items_center()
+        .flex_none()
+        .w(r.width)
+        .h(r.height)
+        .px(r.pad)
+        .cursor_pointer();
     let base = if on { base.justify_end() } else { base.justify_start() };
     base.child(Theme::surface(div(), thumb).flex_none().w(r.thumb_w).h(r.thumb_h))
 }
@@ -90,9 +120,7 @@ pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool
 pub fn value_readout(th: &Theme, text: impl Into<SharedString>) -> Div {
     let f = &th.recipes.field.surface.rest;
     let s = &th.tokens.space;
-    th.text(Theme::surface(div().flex().items_center().justify_end().flex_none().px(s.sm).py(s.xs).min_w(px(44.)), f), &th.recipes.text.mono)
-        .text_size(th.recipes.text.caption.size)
-        .child(text.into())
+    th.text(Theme::surface(div().flex().items_center().justify_end().flex_none().px(s.sm).py(s.xs).min_w(px(44.)), f), &th.recipes.text.mono).text_size(th.recipes.text.caption.size).child(text.into())
 }
 
 /// Maps a pointer coordinate on the track to a value, snapped to `step` (when positive) and clamped to `[min, max]`.
@@ -105,56 +133,71 @@ pub fn slider_value(pos: f32, track_start: f32, track_len: f32, min: f32, max: f
     snapped.clamp(min, max)
 }
 
-struct SliderDrag(ElementId);
-
 #[allow(clippy::too_many_arguments)]
-pub fn slider(id: impl Into<ElementId>, label: impl Into<SharedString>, value: f32, min: f32, max: f32, step: f32, th: &Theme, layout: Layout, on_change: impl Fn(f32, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+pub fn slider(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    th: &Theme,
+    layout: Layout,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     let id: ElementId = id.into();
     let r = &th.recipes.slider;
     let thumb = r.thumb_size;
     let hit = th.space(layout).control_xs.max(thumb);
     let frac = if max > min { ((value - min) / (max - min)).clamp(0., 1.) } else { 0. };
-    let track = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let track = Track::default();
     let on_change = Rc::new(on_change);
     let by_a11y = on_change.clone();
-    let set = {
-        let track = track.clone();
-        Rc::new(move |x: Pixels, w: &mut Window, cx: &mut App| {
-            let b = track.get();
-            on_change(slider_value(f32::from(x), f32::from(b.left()), f32::from(b.size.width), min, max, step), w, cx);
-        })
-    };
-    let (down, drag, drag_id) = (set.clone(), set, id.clone());
-    let measure = track.clone();
     let inner = div()
         .absolute()
         .left(thumb / 2.)
         .right(thumb / 2.)
         .top_0()
         .bottom_0()
-        .child(canvas(move |b, _, _| measure.set(b), |_, _, _, _| {}).absolute().size_full())
+        .child(track.measure())
         .child(Theme::surface(div().absolute().top((hit - r.thickness) / 2.).left_0().w_full().h(r.thickness), &r.track))
         .child(div().absolute().top((hit - r.thickness) / 2.).left_0().w(relative(frac)).h(r.thickness).rounded_full().bg(r.fill))
         .child(Theme::surface(div().absolute().top((hit - thumb) / 2.).left(relative(frac)).ml(-(thumb / 2.)).size(thumb), &r.thumb));
-    crate::named(div(), Role::Slider, id.clone(), label)
-        .aria_numeric_value(f64::from(value))
-        .aria_min_numeric_value(f64::from(min))
-        .aria_max_numeric_value(f64::from(max))
-        .on_a11y_action(AccessibleAction::SetValue, move |data, w, cx| {
-            if let Some(ActionData::NumericValue(v)) = data {
-                by_a11y(((*v) as f32).clamp(min, max), w, cx);
-            }
-        })
-        .relative()
-        .w_full()
-        .h(hit)
-        .cursor_pointer()
-        .on_mouse_down(MouseButton::Left, move |e, w, cx| down(e.position.x, w, cx))
-        .on_drag(SliderDrag(id), |_, _, _, cx| cx.new(|_| Empty))
-        .on_drag_move::<SliderDrag>(move |e, w, cx| {
-            if e.drag(cx).0 == drag_id {
-                drag(e.event.position.x, w, cx);
-            }
-        })
-        .child(inner)
+    let el = crate::named(div(), Role::Slider, id.clone(), label).aria_numeric_value(f64::from(value)).aria_min_numeric_value(f64::from(min)).aria_max_numeric_value(f64::from(max));
+    let el = on_set_value(el, move |v, w, cx| by_a11y((v as f32).clamp(min, max), w, cx));
+    pointer_track(el, id, &track, move |[x, _], w, cx| on_change(slider_value(x, 0., 1., min, max, step), w, cx)).relative().w_full().h(hit).cursor_pointer().child(inner)
+}
+
+/// A centred dialog over a scrim; a click on the scrim or Escape dismisses it, Enter confirms. Both keys are captured so a focused text field inside can't swallow them.
+pub fn modal(
+    th: &Theme,
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let title: SharedString = title.into();
+    let dismiss = Rc::new(on_dismiss);
+    let (by_click, by_key) = (dismiss.clone(), dismiss);
+    let panel_id = ElementId::from(SharedString::from(format!("{id}.panel")));
+    let panel =
+        Theme::surface(crate::named(div(), Role::Dialog, panel_id, title.clone()).occlude().flex().flex_col().gap(th.tokens.space.md).p(th.tokens.space.md).w(px(PANEL_WIDTH)), &th.recipes.popover)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(th.text(div(), &th.recipes.text.muted).child(title))
+            .child(content);
+    div()
+        .id(id)
+        .absolute()
+        .size_full()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(th.tokens.palette.scrim)
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| by_click(w, cx))
+        .capture_action(move |_: &Escape, w, cx| by_key(w, cx))
+        .capture_action(move |_: &Enter, w, cx| on_confirm(w, cx))
+        .child(panel)
 }

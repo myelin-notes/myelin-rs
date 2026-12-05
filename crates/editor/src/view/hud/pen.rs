@@ -1,5 +1,5 @@
-use gpui::{App, Context, Div, Hsla, Stateful, Window, div, prelude::*, px};
-use ui::{Layout, Theme};
+use gpui::{div, prelude::*, px, App, Context, Div, Entity, Hsla, Stateful, Window};
+use ui::{color_picker::ColorPicker, Layout, Theme};
 
 use super::super::CanvasView;
 use crate::{
@@ -7,20 +7,14 @@ use crate::{
     session::PenSettings,
 };
 
+#[derive(Default)]
 pub(in crate::view) struct PenUi {
-    adding: bool,
-    hsl: [f32; 3],
-}
-
-impl Default for PenUi {
-    fn default() -> Self {
-        Self { adding: false, hsl: [210.0, 70.0, 50.0] }
-    }
+    picker: Option<Entity<ColorPicker>>,
 }
 
 impl CanvasView {
     pub(super) fn pen_panel(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let (pen, ui_state) = (self.session.pen, &self.pen_ui);
+        let pen = self.session.pen;
         let me = cx.entity();
         let on = |f: fn(&mut Self, f32)| {
             let me = me.clone();
@@ -51,43 +45,28 @@ impl CanvasView {
                 })
             })
         });
-        let add = ui::controls::swatch_add("pen-color-add", th, layout, cx).on_click(cx.listener(|this, _, _, cx| {
-            this.pen_ui.adding = !this.pen_ui.adding;
-            cx.notify();
-        }));
+        let add = ui::controls::swatch_add("pen-color-add", th, layout, cx).on_click(cx.listener(|this, _, window, cx| this.open_color_modal(window, cx)));
         let colors = div().flex().flex_wrap().gap(th.tokens.space.xs).children(swatches).child(add);
-        let picker = ui_state.adding.then(|| {
-            let hsl = ui_state.hsl;
-            let rgb = hsl_rgb(hsl);
-            let preview = srgb(rgb);
-            let slider = |id: &'static str, label: &'static str, i: usize, max: f32, set: fn(&mut Self, f32)| {
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(th.tokens.space.sm)
-                    .child(th.text(div().w(px(14.)), &th.recipes.text.muted).child(label))
-                    .child(div().flex_1().child(ui::controls::slider(id, label, hsl[i], 0., max, 1., th, layout, on(set))))
-            };
-            let hue = slider("pen-h", "H", 0, 360., |t, v| t.pen_ui.hsl[0] = v);
-            let sat = slider("pen-s", "S", 1, 100., |t, v| t.pen_ui.hsl[1] = v);
-            let lum = slider("pen-l", "L", 2, 100., |t, v| t.pen_ui.hsl[2] = v);
-            let commit = ui::label_button("pen-color-commit", ui::t!(cx, canvas.toolOptions.add), false, th, layout).on_click(cx.listener(move |this, _, _, cx| {
-                if this.session.add_color(rgb).is_some() {
-                    this.pen_ui.adding = false;
-                }
-                cx.notify();
-            }));
-            let foot = div().flex().items_center().justify_between().child(ui::controls::swatch("pen-preview", ui::t!(cx, canvas.toolOptions.newColorPreview), preview, false, th, layout)).child(commit);
-            div().flex().flex_col().gap(th.tokens.space.sm).child(hue).child(sat).child(lum).child(foot)
-        });
-        let colors = ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.color), div().flex().flex_col().gap(th.tokens.space.md).child(colors).children(picker));
+        let colors = ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.color), div().flex().flex_col().gap(th.tokens.space.md).child(colors));
 
-        let with_readout = |slider: Stateful<Div>, v: f32| {
-            div().flex().items_center().gap(th.tokens.space.sm).child(div().flex_1().child(slider)).child(ui::controls::value_readout(th, format!("{v:.0}")))
-        };
-        let size = with_readout(ui::controls::slider("pen-size", ui::t!(cx, canvas.toolOptions.size), pen.size, *PenSettings::SIZE.start(), *PenSettings::SIZE.end(), 1., th, layout, on(|t, v| t.session.set_pen_size(v))), pen.size);
+        let with_readout =
+            |slider: Stateful<Div>, v: f32| div().flex().items_center().gap(th.tokens.space.sm).child(div().flex_1().child(slider)).child(ui::controls::value_readout(th, format!("{v:.0}")));
+        let size = with_readout(
+            ui::controls::slider("pen-size", ui::t!(cx, canvas.toolOptions.size), pen.size, *PenSettings::SIZE.start(), *PenSettings::SIZE.end(), 1., th, layout, on(|t, v| t.session.set_pen_size(v))),
+            pen.size,
+        );
         let stab = with_readout(
-            ui::controls::slider("pen-stab", ui::t!(cx, canvas.toolOptions.stabilization), pen.stabilization as f32, f32::from(*PenSettings::STABILIZATION.start()), f32::from(*PenSettings::STABILIZATION.end()), 1., th, layout, on(|t, v| t.session.set_stabilization(v))),
+            ui::controls::slider(
+                "pen-stab",
+                ui::t!(cx, canvas.toolOptions.stabilization),
+                pen.stabilization as f32,
+                f32::from(*PenSettings::STABILIZATION.start()),
+                f32::from(*PenSettings::STABILIZATION.end()),
+                1.,
+                th,
+                layout,
+                on(|t, v| t.session.set_stabilization(v)),
+            ),
             pen.stabilization as f32,
         );
         let style = ui::controls::segmented(th, &[("solid", ui::t!(cx, canvas.toolOptions.solid)), ("dashed", ui::t!(cx, canvas.toolOptions.dashed))], pen.dashed as usize, {
@@ -99,15 +78,12 @@ impl CanvasView {
                 })
             }
         });
-        let pressure = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .child(th.text(div(), &th.recipes.text.muted).child(ui::t!(cx, canvas.toolOptions.pressure)))
-            .child(ui::controls::switch("pen-pressure", ui::t!(cx, canvas.toolOptions.pressure), pen.pressure, th).on_click(cx.listener(|this, _, _, cx| {
+        let pressure = div().flex().items_center().justify_between().child(th.text(div(), &th.recipes.text.muted).child(ui::t!(cx, canvas.toolOptions.pressure))).child(
+            ui::controls::switch("pen-pressure", ui::t!(cx, canvas.toolOptions.pressure), pen.pressure, th).on_click(cx.listener(|this, _, _, cx| {
                 this.session.pen.pressure = !this.session.pen.pressure;
                 cx.notify();
-            })));
+            })),
+        );
 
         // ponytail: the cap assumes the rail is about 260px tall and centred; measure it if the rail grows.
         let insets = self.insets.effective();
@@ -125,11 +101,43 @@ impl CanvasView {
     }
 }
 
-fn hsl_rgb([h, s, l]: [f32; 3]) -> [u8; 3] {
-    let c = gpui::hsla_to_rgba(gpui::hsla(h / 360.0, s / 100.0, l / 100.0, 1.0));
-    [c.red, c.green, c.blue].map(|v| (v * 255.0).round() as u8)
-}
-
 fn srgb([r, g, b]: [u8; 3]) -> Hsla {
     gpui::rgb_to_hsla(gpui::Rgba::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0))
+}
+
+impl CanvasView {
+    fn open_color_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pen_ui.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], window, cx));
+        cx.notify();
+    }
+
+    fn close_color_modal(&mut self, cx: &mut Context<Self>) {
+        self.pen_ui.picker = None;
+        cx.notify();
+    }
+
+    fn commit_color_modal(&mut self, cx: &mut Context<Self>) {
+        let Some(rgb) = self.pen_ui.picker.as_ref().map(|p| p.read(cx).rgb()) else {
+            return;
+        };
+        if self.session.add_color(rgb).is_some() {
+            self.pen_ui.picker = None;
+        }
+        cx.notify();
+    }
+
+    pub(in crate::view) fn color_modal(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let picker = self.pen_ui.picker.clone()?;
+        let me = cx.entity();
+        let cancel = ui::label_button("pen-color-cancel", ui::t!(cx, common.cancel), false, th, layout).on_click(cx.listener(|this, _, _, cx| this.close_color_modal(cx)));
+        let commit = ui::label_button("pen-color-commit", ui::t!(cx, canvas.toolOptions.add), false, th, layout).on_click(cx.listener(|this, _, _, cx| this.commit_color_modal(cx)));
+        let foot = div().flex().items_center().justify_end().gap(th.tokens.space.sm).child(cancel).child(commit);
+        let body = div().flex().flex_col().gap(th.tokens.space.md).child(picker).child(foot);
+        let dismiss = {
+            let me = me.clone();
+            move |_: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.close_color_modal(cx))
+        };
+        let confirm = move |_: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.commit_color_modal(cx));
+        Some(self.hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm)))
+    }
 }

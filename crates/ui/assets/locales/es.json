@@ -63,7 +63,10 @@
   "colorPicker": {
     "customColor": "Color personalizado",
     "addColor": "Añadir color",
-    "removeColor": "Quitar color"
+    "removeColor": "Quitar color",
+    "hue": "Tono",
+    "saturation": "Saturación y brillo",
+    "hex": "Hex"
   },
   "sidebar": {
     "searchPlaceholder": "Busca en tu biblioteca...",

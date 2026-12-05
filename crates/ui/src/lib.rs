@@ -1,8 +1,10 @@
+pub mod color_picker;
 pub mod controls;
 pub mod env;
 pub mod i18n;
 mod hud;
 mod layout;
+mod track;
 pub mod theme;
 #[cfg(feature = "test-support")]
 pub mod testing;
