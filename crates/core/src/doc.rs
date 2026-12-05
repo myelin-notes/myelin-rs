@@ -435,6 +435,21 @@ impl Document {
         self.sort();
     }
 
+    /// Moves one step up (`delta > 0`) or down the stack; a no-op at either end.
+    pub fn shift_layer(&mut self, id: LayerId, delta: isize) {
+        let Some(pos) = self.layers.iter().position(|l| l.id == id) else { return };
+        let to = (pos as isize + delta).clamp(0, self.layers.len() as isize - 1) as usize;
+        if to != pos {
+            self.move_layer(id, to);
+        }
+    }
+
+    pub fn toggle_visible(&mut self, id: LayerId) {
+        if let Some(l) = self.layers.iter().find(|l| l.id == id) {
+            self.set_visible(id, !l.visible);
+        }
+    }
+
     pub fn set_visible(&mut self, id: LayerId, visible: bool) {
         let (Some(map), Some(layer)) = (self.layer_map(id), self.layers.iter_mut().find(|l| l.id == id)) else { return };
         map.insert(&mut self.doc.transact_mut(), "visible", visible);

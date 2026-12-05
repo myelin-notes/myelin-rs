@@ -146,12 +146,15 @@ struct Pinch {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PenSettings {
     pub color: u8,
-    /// Diameter in world units, 1..=40.
     pub size: f32,
     pub dashed: bool,
     pub pressure: bool,
-    /// 0..=10; 5 is the default streamline.
     pub stabilization: u8,
+}
+
+impl PenSettings {
+    pub const SIZE: std::ops::RangeInclusive<f32> = 1.0..=40.0;
+    pub const STABILIZATION: std::ops::RangeInclusive<u8> = 0..=10;
 }
 
 impl Default for PenSettings {
@@ -194,6 +197,42 @@ impl Session {
 
     pub fn set_active_layer(&mut self, doc: &Document, id: LayerId) {
         self.active = doc.layers().iter().find(|l| l.id == id).map(|l| l.id);
+    }
+
+    pub fn add_layer(&mut self, doc: &mut Document) -> LayerId {
+        let id = doc.add_layer();
+        self.active = Some(id);
+        id
+    }
+
+    pub fn select_color(&mut self, index: u8) {
+        self.pen.color = index;
+    }
+
+    /// Adds `rgb` to the palette and selects it; None when every slot is taken.
+    pub fn add_color(&mut self, rgb: [u8; 3]) -> Option<u8> {
+        let i = self.palette.add(rgb)?;
+        self.pen.color = i;
+        Some(i)
+    }
+
+    pub fn remove_color(&mut self, index: u8) {
+        self.palette.remove(index);
+        if self.pen.color == index {
+            self.pen.color = 0;
+        }
+    }
+
+    pub fn set_pen_size(&mut self, size: f32) {
+        self.pen.size = size.clamp(*PenSettings::SIZE.start(), *PenSettings::SIZE.end());
+    }
+
+    pub fn set_stabilization(&mut self, v: f32) {
+        self.pen.stabilization = (v.round() as u8).clamp(*PenSettings::STABILIZATION.start(), *PenSettings::STABILIZATION.end());
+    }
+
+    pub fn toggle_zoom_lock(&mut self) {
+        self.zoom_locked = !self.zoom_locked;
     }
 
     fn target_layer(&mut self, doc: &mut Document) -> LayerId {
@@ -396,6 +435,11 @@ impl Session {
         let layer = self.target_layer(doc);
         synth::fill(doc, layer, self.synth_next, n);
         self.synth_next += n;
+    }
+
+    pub fn clear(&mut self, doc: &mut Document) {
+        self.reset();
+        *doc = Document::new();
     }
 
     pub fn reset(&mut self) {

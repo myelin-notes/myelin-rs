@@ -178,7 +178,7 @@ impl CanvasView {
                 ui::mini_button("zoom-lock", "Lock zoom", if locked { icons::LOCK } else { icons::UNLOCK }, locked, th, layout)
                     .tooltip(ui::tip(if locked { "Unlock zoom" } else { "Lock zoom" }, None))
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.session.zoom_locked = !this.session.zoom_locked;
+                        this.session.toggle_zoom_lock();
                         cx.notify();
                     })),
             )

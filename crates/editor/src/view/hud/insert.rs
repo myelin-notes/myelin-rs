@@ -2,7 +2,6 @@ use gpui::{Context, Div, div, prelude::*};
 use ui::{Theme, icons};
 
 use super::super::{CanvasView, SYNTH_BATCH};
-use myelin_core::doc::Document;
 
 impl CanvasView {
     pub(super) fn insert_menu(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
@@ -23,8 +22,7 @@ impl CanvasView {
                     cx.notify();
                 })))
                 .child(ui::menu_item("clear", icons::CLOSE, "Clear", th).on_click(cx.listener(|this, _, _, cx| {
-                    this.session.reset();
-                    this.doc = Document::new();
+                    this.session.clear(&mut this.doc);
                     this.popover = None;
                     cx.notify();
                 })))

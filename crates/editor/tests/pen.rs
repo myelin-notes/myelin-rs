@@ -144,3 +144,50 @@ fn live_settled_prefix_is_stable_and_matches_commit() {
         assert!((a[0] - b[0]).abs() <= 1.0 / 16.0 && (a[1] - b[1]).abs() <= 1.0 / 16.0);
     }
 }
+
+#[test]
+fn removing_the_selected_custom_colour_falls_back_to_ink() {
+    let mut s = Session::default();
+    let a = s.add_color([1, 2, 3]).unwrap();
+    assert_eq!(s.pen.color, a);
+    s.remove_color(a);
+    assert_eq!(s.pen.color, 0);
+    assert!(s.palette.custom()[0].hidden);
+}
+
+#[test]
+fn removing_another_colour_keeps_the_selection() {
+    let mut s = Session::default();
+    let a = s.add_color([1, 2, 3]).unwrap();
+    let b = s.add_color([4, 5, 6]).unwrap();
+    s.select_color(2);
+    s.remove_color(a);
+    assert_eq!(s.pen.color, 2);
+    s.select_color(b);
+    s.remove_color(a);
+    assert_eq!(s.pen.color, b);
+}
+
+#[test]
+fn add_color_fails_without_changing_selection_when_full() {
+    let mut s = Session::default();
+    for i in 0..247 {
+        s.add_color([200, 0, i as u8]).unwrap();
+    }
+    let sel = s.pen.color;
+    assert_eq!(s.add_color([9, 9, 9]), None);
+    assert_eq!(s.pen.color, sel);
+}
+
+#[test]
+fn pen_size_and_stabilization_clamp_at_both_ends() {
+    let mut s = Session::default();
+    for (v, size) in [(0.0, 1.0), (400.0, 40.0), (12.0, 12.0)] {
+        s.set_pen_size(v);
+        assert_eq!(s.pen.size, size);
+    }
+    for (v, st) in [(-3.0, 0), (99.0, 10), (4.0, 4)] {
+        s.set_stabilization(v);
+        assert_eq!(s.pen.stabilization, st);
+    }
+}

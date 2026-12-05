@@ -2,7 +2,10 @@ use gpui::{App, Context, Div, Hsla, Stateful, Window, div, prelude::*, px};
 use ui::{Layout, Theme};
 
 use super::super::CanvasView;
-use crate::palette::{self, PRESETS};
+use crate::{
+    palette::{self, PRESETS},
+    session::PenSettings,
+};
 
 pub(in crate::view) struct PenUi {
     adding: bool,
@@ -34,7 +37,7 @@ impl CanvasView {
         let row = presets.chain(custom);
         let swatches = row.map(|(i, c, removable)| {
             let s = ui::controls::swatch(("pen-color", i as usize), format!("Color {i}"), c, pen.color == i, th, layout).on_click(cx.listener(move |this, _, _, cx| {
-                this.session.pen.color = i;
+                this.session.select_color(i);
                 cx.notify();
             }));
             if !removable {
@@ -43,10 +46,7 @@ impl CanvasView {
             let me = me.clone();
             ui::controls::removable_swatch(("pen-color-wrap", i as usize), s, th, layout, move |_, cx| {
                 me.update(cx, |this, cx| {
-                    this.session.palette.remove(i);
-                    if this.session.pen.color == i {
-                        this.session.pen.color = 0;
-                    }
+                    this.session.remove_color(i);
                     cx.notify();
                 })
             })
@@ -72,8 +72,7 @@ impl CanvasView {
             let sat = slider("pen-s", "S", 1, 100., |t, v| t.pen_ui.hsl[1] = v);
             let lum = slider("pen-l", "L", 2, 100., |t, v| t.pen_ui.hsl[2] = v);
             let commit = ui::label_button("pen-color-commit", "Add", false, th, layout).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(i) = this.session.palette.add(rgb) {
-                    this.session.pen.color = i;
+                if this.session.add_color(rgb).is_some() {
                     this.pen_ui.adding = false;
                 }
                 cx.notify();
@@ -86,9 +85,9 @@ impl CanvasView {
         let with_readout = |slider: Stateful<Div>, v: f32| {
             div().flex().items_center().gap(th.tokens.space.sm).child(div().flex_1().child(slider)).child(ui::controls::value_readout(th, format!("{v:.0}")))
         };
-        let size = with_readout(ui::controls::slider("pen-size", "Size", pen.size, 1., 40., 1., th, layout, on(|t, v| t.session.pen.size = v)), pen.size);
+        let size = with_readout(ui::controls::slider("pen-size", "Size", pen.size, *PenSettings::SIZE.start(), *PenSettings::SIZE.end(), 1., th, layout, on(|t, v| t.session.set_pen_size(v))), pen.size);
         let stab = with_readout(
-            ui::controls::slider("pen-stab", "Stabilization", pen.stabilization as f32, 0., 10., 1., th, layout, on(|t, v| t.session.pen.stabilization = v as u8)),
+            ui::controls::slider("pen-stab", "Stabilization", pen.stabilization as f32, f32::from(*PenSettings::STABILIZATION.start()), f32::from(*PenSettings::STABILIZATION.end()), 1., th, layout, on(|t, v| t.session.set_stabilization(v))),
             pen.stabilization as f32,
         );
         let style = ui::controls::segmented(th, &[("solid", "Solid".into()), ("dashed", "Dashed".into())], pen.dashed as usize, {

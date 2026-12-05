@@ -453,3 +453,48 @@ fn fit_content_frames_everything_and_respects_the_zoom_lock() {
     s.pinch([400.0, 300.0], 0.5);
     assert!((s.camera.zoom - z).abs() < 1e-5);
 }
+
+fn order(d: &Document) -> Vec<LayerId> {
+    d.layers().iter().map(|l| l.id).collect()
+}
+
+#[test]
+fn new_layer_becomes_active() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    let a = d.add_layer();
+    s.set_active_layer(&d, a);
+    let b = s.add_layer(&mut d);
+    assert_eq!(s.active_layer(&d), Some(b));
+}
+
+#[test]
+fn deleting_the_active_layer_leaves_a_valid_one() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    let a = d.add_layer();
+    let b = s.add_layer(&mut d);
+    d.remove_layer(b);
+    assert_eq!(s.active_layer(&d), Some(a));
+}
+
+#[test]
+fn shifting_layers_swaps_neighbours_and_stops_at_the_ends() {
+    let mut d = Document::new();
+    let (a, b, c) = (d.add_layer(), d.add_layer(), d.add_layer());
+    d.shift_layer(c, 1);
+    d.shift_layer(a, -1);
+    assert_eq!(order(&d), [a, b, c]);
+    d.shift_layer(b, 1);
+    assert_eq!(order(&d), [a, c, b]);
+    d.shift_layer(b, -1);
+    assert_eq!(order(&d), [a, b, c]);
+}
+
+#[test]
+fn toggle_visible_flips_and_restores() {
+    let mut d = Document::new();
+    let a = d.add_layer();
+    d.toggle_visible(a);
+    assert!(!d.layers()[0].visible);
+    d.toggle_visible(a);
+    assert!(d.layers()[0].visible);
+}
