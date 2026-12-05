@@ -241,6 +241,12 @@ fn scaled(c: [f32; 4], a: f32) -> [f32; 4] {
     c.map(|v| v * a)
 }
 
+/// Paper is the theme's ink inverted, kept off pure black and white.
+fn paper(ink: [f32; 4]) -> [f32; 4] {
+    let c = |v: f32| (1.0 - v) * 0.94 + 0.03;
+    [c(ink[0]), c(ink[1]), c(ink[2]), 1.0]
+}
+
 /// The picture of an object, or a stand-in until its texture is ready; the textures render on the background executor.
 fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32; 4], dark: bool, sizes: &Sizes, diagrams: &Diagrams, side_cap: f32) -> Option<Quad> {
     let rect = [at[0] + o.rect[0], at[1] + o.rect[1], o.rect[2], o.rect[3]];
@@ -322,7 +328,7 @@ impl PageRenderer {
         self.ink = ctx.color(0);
         let ppu = ctx.px_per_unit();
         let (vmin, vmax) = ([-ctx.offset[0], -ctx.offset[1]], [-ctx.offset[0] + ctx.viewport_px[0] / ppu, -ctx.offset[1] + ctx.viewport_px[1] / ppu]);
-        let ink = self.ink;
+        let (ink, paper) = (self.ink, paper(self.ink));
         let dark = ctx.dark;
         let find = self.chrome.find();
         let cur = find.cur;
@@ -332,7 +338,6 @@ impl PageRenderer {
             let BlockKind::Page(page) = &it.el.kind else { continue };
             let id = it.el.id;
             let [x, y, w, _] = it.rect;
-            ctx.card(it.el.kind.outer(it.rect));
             let g = geometry(w, page);
             let slots = ctx.slots.get(&id).map_or(&[][..], Vec::as_slice);
             let Some(laid) = ctx.flow.laid(id, page, w, slots) else { continue };
@@ -358,7 +363,7 @@ impl PageRenderer {
 
             let page_top = |b: u32| b as f32 * if g.continuous { g.page_h } else { g.page_h + Page::GAP };
             let bands = if g.continuous { (laid.height / g.page_h).ceil() as u32 } else { laid.pages };
-            let (mut solid, mut text, mut sheet_drawn) = (Vec::new(), Vec::new(), false);
+            let (mut solid, mut text, mut paper_drawn) = (Vec::new(), Vec::new(), false);
             for b in 0..bands {
                 let top = page_top(b);
                 // A continuous band's lines sit one margin below its nominal top.
@@ -366,8 +371,11 @@ impl PageRenderer {
                 if x > vmax[0] || x + w < vmin[0] || y + top > vmax[1] || y + bottom < vmin[1] {
                     continue;
                 }
-                if !g.continuous || !std::mem::replace(&mut sheet_drawn, true) {
-                    ctx.sheet(if g.continuous { [x, y, w, laid.height] } else { [x, y + top, w, g.page_h] });
+                if !g.continuous || !std::mem::replace(&mut paper_drawn, true) {
+                    let rect = if g.continuous { [x, y, w, laid.height] } else { [x, y + top, w, g.page_h] };
+                    solid.push(Quad::solid(rect, paper));
+                    let edge = scaled(ink, 0.18);
+                    solid.extend([[rect[0], rect[1], rect[2], 1.0], [rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], [rect[0], rect[1], 1.0, rect[3]], [rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]]].map(|r| Quad::solid(r, edge)));
                 }
                 let band = match built.bands.get_mut(&b).filter(|q| !q.incomplete) {
                     Some(q) => q,
@@ -518,7 +526,7 @@ impl PageRenderer {
         if state.update(cx, |s, pcx| s.sync_popover(doc, window, pcx)) {
             cx.notify();
         }
-        let (ink, paper) = (to_hsla(self.ink, self.srgb), ::ui::Theme::get(cx).tokens.palette.card);
+        let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));
         Some(state.read(cx).element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper, cx))
     }
 }

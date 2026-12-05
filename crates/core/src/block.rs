@@ -133,30 +133,7 @@ pub enum BlockKind {
     Text { text: String, size: f32, color: u32 },
     Latex { src: String, color: u32 },
     /// `pages` holds each page's [w, h] in PDF points.
-    Pdf { blob: BlobId, pages: Vec<[f32; 2]>, name: String },
-}
-
-impl BlockKind {
-    /// Frame chrome around a block's content: left/right, header above, and below.
-    pub const CHROME: [f32; 3] = [20.0, 56.0, 20.0];
-
-    fn chrome(&self) -> [f32; 3] {
-        match self {
-            Self::Page(_) | Self::Pdf { .. } => Self::CHROME,
-            _ => [0.0; 3],
-        }
-    }
-
-    /// The block's bounds (what is hit, selected and resized) around its stored content rect.
-    pub fn outer(&self, r: [f32; 4]) -> [f32; 4] {
-        let [side, head, foot] = self.chrome();
-        [r[0] - side, r[1] - head, r[2] + 2.0 * side, r[3] + head + foot]
-    }
-
-    pub fn inner(&self, r: [f32; 4]) -> [f32; 4] {
-        let [side, head, foot] = self.chrome();
-        [r[0] + side, r[1] + head, (r[2] - 2.0 * side).max(0.0), (r[3] - head - foot).max(0.0)]
-    }
+    Pdf { blob: BlobId, pages: Vec<[f32; 2]> },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -263,7 +240,7 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef, skips: &mut Has
             if pages.iter().flatten().any(|v| !v.is_finite() || *v <= 0.0) {
                 return None;
             }
-            BlockKind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages, name: string(m.get(txn, "name")).unwrap_or_default() }
+            BlockKind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
         }
         _ => return None,
     };
@@ -304,10 +281,9 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
             ("layout", Any::from(if p.layout == Layout::Continuous { "continuous" } else { "vertical" })),
             ("page_numbers", Any::from(p.page_numbers)),
         ],
-        BlockKind::Pdf { blob, pages, name } => vec![
+        BlockKind::Pdf { blob, pages } => vec![
             ("kind", Any::from("pdf")),
             ("blob", Any::from(&**blob)),
-            ("name", Any::from(name.as_str())),
             ("pages", Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(pages)))),
         ],
     }

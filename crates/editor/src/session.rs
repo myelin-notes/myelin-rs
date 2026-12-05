@@ -563,7 +563,7 @@ impl Session {
 
     pub fn block_rect(&self, b: &Block) -> [f32; 4] {
         match &self.drag {
-            Some(Drag { target: ElementHandle::Block(id), rect, .. }) if *id == b.id => b.kind.inner(*rect),
+            Some(Drag { target: ElementHandle::Block(id), rect, .. }) if *id == b.id => *rect,
             _ => b.rect,
         }
     }

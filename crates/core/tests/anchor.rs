@@ -94,7 +94,7 @@ fn anchored_elements_move_with_their_frame_and_their_origin() {
     let (b0, i0) = (d.bounds(&ElementHandle::Block(block)).unwrap(), d.bounds(&s).unwrap());
     let ink = d.anchor(&s, id, 0, [0.0, 10.0], false).unwrap();
     d.anchor(&ElementHandle::Block(block), id, 0, [0.0, 10.0], true).unwrap();
-    d.set_block_rect(id, [FRAME[0] + 50.0, FRAME[1] + 30.0, FRAME[2], FRAME[3]]);
+    d.set_rect(&ElementHandle::Block(id), [FRAME[0] + 50.0, FRAME[1] + 30.0, FRAME[2], FRAME[3]]);
     let moved = |r: [f32; 4]| [r[0] + 50.0, r[1] + 30.0, r[2], r[3]];
     near(d.bounds(&ink).unwrap(), moved(i0));
     near(d.bounds(&ElementHandle::Block(block)).unwrap(), moved(b0));

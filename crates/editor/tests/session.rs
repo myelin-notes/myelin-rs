@@ -395,10 +395,9 @@ fn page_frames_resize_only_when_not_a_vertical_preset() {
 
     let strip = d.add_block(l, [200.0, 0.0, 100.0, 100.0], BlockKind::Page(a4(Layout::Continuous))).unwrap();
     tap(&mut s, &mut d, [250.0, 50.0]);
-    // The handle sits on the bounds, which include the side chrome.
-    p(&mut s, &mut d, 1, Phase::Started, [320.0, 32.0]);
-    p(&mut s, &mut d, 1, Phase::Moved, [370.0, 92.0]);
-    p(&mut s, &mut d, 1, Phase::Ended, [370.0, 92.0]);
+    p(&mut s, &mut d, 1, Phase::Started, [300.0, 50.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [350.0, 110.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [350.0, 110.0]);
     assert_eq!(d.find_block(strip).unwrap().1.rect, [200.0, 0.0, 150.0, 100.0]);
     assert_eq!(page_kind(&d, strip).preset, None);
 }

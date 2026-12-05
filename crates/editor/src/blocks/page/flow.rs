@@ -9,7 +9,7 @@ use std::{
 use myelin_core::{
     anchor::Slot,
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
-    doc::Document,
+    doc::{Document, ElementHandle},
 };
 
 use super::layout::{Gap, Geometry, Laid, ShapeCache, Shaper, layout_gaps, number_pages};
@@ -145,7 +145,7 @@ impl Flow {
             let mut r = b.rect;
             if (r[3] - e.laid.height).abs() > 0.01 {
                 r[3] = e.laid.height;
-                doc.set_block_rect(*id, r);
+                doc.set_rect(&ElementHandle::Block(*id), r);
                 moved = true;
             }
         }

@@ -374,10 +374,6 @@ impl CanvasView {
             };
         }
         gpu.renderer.set_palette(queue, &self.session.palette, palette::ink(th), srgb);
-        let card = {
-            let c = gpui::hsla_to_rgba(th.tokens.palette.card);
-            target_color([c.red, c.green, c.blue, 1.0], srgb)
-        };
 
         ink::live_records(self.session.live_points(), self.session.pen.color, &mut self.live);
 
@@ -416,9 +412,7 @@ impl CanvasView {
             let mut blocks = Vec::new();
             for e in doc.blocks(l.id) {
                 let rect = self.session.block_rect(e);
-                let [x, y, w, h] = e.kind.outer(rect);
-                // ponytail: a framed block's shadow can reach past this by up to ~100 units; it pops in when the card edge is that close to the view.
-                if x > emax[0] || y > emax[1] || x + w < emin[0] || y + h < emin[1] {
+                if rect[0] > emax[0] || rect[1] > emax[1] || rect[0] + rect[2] < emin[0] || rect[1] + rect[3] < emin[1] {
                     continue;
                 }
                 blocks.push(VisibleBlock { el: e, rect });
@@ -440,8 +434,6 @@ impl CanvasView {
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
                 dark: th.dark,
-                srgb,
-                card,
                 editing: self.session.editing(),
             };
             let mut i = 0;
