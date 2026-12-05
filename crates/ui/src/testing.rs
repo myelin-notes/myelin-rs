@@ -68,6 +68,14 @@ impl Harness {
         start.elapsed()
     }
 
+    /// Moves the clock on, delivers pending next-frame callbacks and draws; returns how many ran, so 0 means nothing is animating.
+    pub fn advance(&mut self, d: std::time::Duration) -> usize {
+        self.cx.advance_clock(d);
+        let ran = self.cx.update_window(self.window, |_, window, cx| window.simulate_next_frame(cx)).expect("window");
+        self.frame();
+        ran
+    }
+
     pub fn tree(&mut self) -> Vec<Node> {
         self.cx
             .update_window(self.window, |_, window, _| {
