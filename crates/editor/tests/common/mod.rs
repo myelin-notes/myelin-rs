@@ -1,8 +1,9 @@
 #![allow(dead_code)]
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use editor::blocks::page::{
+    flow::Flow,
     input::PageEdit,
     layout::{Geometry, Glyph, Laid, Measure, ShapeCache, ShapedLine, ShapedRun, Shaper, layout_gaps},
     para::{Style, Widget},
@@ -90,7 +91,8 @@ pub fn layout(nodes: &[Node], g: &Geometry, shaper: &dyn Shaper) -> Laid {
 pub fn new_page(items: &[(Kind, &str)]) -> (Document, BlockId) {
     let mut d = Document::new();
     let l = d.add_layer();
-    let id = d.add_block(l, [0.0; 4], BlockKind::Page(Page::preset(Preset::A4))).unwrap();
+    let page = Page { page_h: G.page_h, margin: G.margin, ..Page::preset(Preset::A4) };
+    let id = d.add_block(l, [0.0, 0.0, G.width, 0.0], BlockKind::Page(page)).unwrap();
     for (i, (k, t)) in items.iter().enumerate() {
         d.insert_node(id, i, NodeData::plain(k.clone(), t)).unwrap();
     }
@@ -103,7 +105,7 @@ pub struct Rig {
     pub doc: Document,
     pub id: BlockId,
     pub ed: PageEdit,
-    cache: ShapeCache,
+    flow: Flow,
 }
 
 impl Rig {
@@ -114,14 +116,16 @@ impl Rig {
 
     pub fn open(mut doc: Document, id: BlockId, at: Option<Pos>) -> Self {
         let ed = PageEdit::new(&mut doc, id, at);
-        let mut r = Self { doc, id, ed, cache: ShapeCache::default() };
+        let flow = Flow::default();
+        flow.set_shaper(Rc::new(Mono));
+        let mut r = Self { doc, id, ed, flow };
         r.relayout();
         r
     }
 
     pub fn relayout(&mut self) -> Arc<Laid> {
         self.ed.sync(&self.doc);
-        let l = Arc::new(layout_gaps(self.doc.nodes(self.id), &G, &[], &Mono, &mut self.cache));
+        let l = self.flow.laid_of(&self.doc, self.id).unwrap();
         self.ed.laid = Some(l.clone());
         l
     }

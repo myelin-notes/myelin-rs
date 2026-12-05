@@ -1,5 +1,3 @@
-use std::{collections::HashMap, sync::Arc};
-
 use myelin_core::{
     camera::{Camera, MIN_ZOOM},
     doc::{Document, ElementHandle, LayerId},
@@ -10,7 +8,7 @@ use myelin_core::{
 use web_time::Instant;
 
 use crate::{
-    blocks::page::layout::Laid,
+    blocks::page::flow::Flow,
     palette::Palette,
     pen::{Pen, StrokeBuilder},
 };
@@ -168,8 +166,7 @@ pub struct Session {
     pub pen: PenSettings,
     pub palette: Palette,
     pub camera: Camera,
-    /// The latest layout of each page frame, supplied by the renderer; anchoring reads text positions from it.
-    pub layouts: HashMap<BlockId, Arc<Laid>>,
+    pub flow: Flow,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
     pub zoom_locked: bool,
@@ -510,6 +507,11 @@ impl Session {
     }
 
     /// `rect` for a block already in hand, skipping the document lookup.
+    /// Re-flows pages and writes their origins and heights into `doc`; true when it changed.
+    pub fn settle(&self, doc: &mut Document) -> bool {
+        self.flow.sync(doc, |b| self.block_rect(b))
+    }
+
     pub fn block_rect(&self, b: &Block) -> [f32; 4] {
         match &self.drag {
             Some(Drag { target: ElementHandle::Block(id), rect, .. }) if *id == b.id => *rect,
@@ -539,10 +541,10 @@ impl Session {
     /// node under `at` (after the last one when `at` is below the text). `own` is the element's id: its current gap is not part of
     /// the layout it is being placed in, so a point inside the gap means the text after it, and positions below it move up by its height.
     fn spot(&self, doc: &Document, page: BlockId, at: [f32; 2], space: bool, own: Option<Id>) -> Option<(usize, [f32; 2])> {
-        let laid = self.layouts.get(&page)?;
-        let (_, Block { kind: BlockKind::Page(_), rect, .. }) = doc.find_block(page)? else { return None };
-        let n = laid.paras.len();
+        let (_, Block { kind: BlockKind::Page(p), rect, .. }) = doc.find_block(page)? else { return None };
         let slots = doc.page_slots(page);
+        let laid = self.flow.laid(page, p, rect[2], &slots)?;
+        let n = laid.paras.len();
         let own = own.and_then(|id| {
             let k = slots.iter().filter(|s| s.gap.is_some()).position(|s| s.id == id)?;
             let s = slots.iter().find(|s| s.id == id)?;
@@ -590,7 +592,7 @@ impl Session {
         }
         Some(match doc.anchored(&e) {
             Some((_, makes_space)) => AnchorUi { anchored: true, makes_space, can_anchor: true },
-            None => AnchorUi { anchored: false, makes_space: matches!(e, ElementHandle::Block(_)), can_anchor: page_overlap(doc, rect, None).is_some_and(|(p, _)| self.layouts.contains_key(&p)) },
+            None => AnchorUi { anchored: false, makes_space: matches!(e, ElementHandle::Block(_)), can_anchor: page_overlap(doc, rect, None).is_some() },
         })
     }
 

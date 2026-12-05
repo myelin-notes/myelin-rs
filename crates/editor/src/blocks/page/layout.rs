@@ -216,6 +216,11 @@ pub trait Shaper {
     fn measure(&self, _: &Widget, _: Id) -> Measure {
         Measure::Pending
     }
+
+    /// Changes whenever `measure` may answer differently, so a layout that read an earlier answer can tell it is stale.
+    fn version(&self) -> usize {
+        0
+    }
 }
 
 pub enum Measure {

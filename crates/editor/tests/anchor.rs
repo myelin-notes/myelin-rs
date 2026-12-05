@@ -1,13 +1,10 @@
 mod common;
 
-use std::sync::Arc;
+use std::{rc::Rc, sync::Arc};
 
 use common::Mono;
 use editor::{
-    blocks::page::{
-        anchor,
-        layout::{Geometry, Laid, ShapeCache, layout_gaps},
-    },
+    blocks::page::layout::Laid,
     session::{Phase, Session, Tool},
 };
 use myelin_core::{
@@ -21,7 +18,7 @@ use myelin_core::{
 const PARA: f32 = 40.4;
 const SHEET: f32 = 240.0;
 
-fn setup(n: usize) -> (Document, Session, BlockId) {
+fn build(n: usize) -> (Document, Session, BlockId) {
     let mut d = Document::new();
     let l = d.add_layer();
     let page = Page { page_h: 200.0, margin: 20.0, ..Page::custom() };
@@ -31,23 +28,20 @@ fn setup(n: usize) -> (Document, Session, BlockId) {
     }
     let mut s = Session::default();
     (s.camera.zoom, s.camera.offset) = (1.0, [0.0, 0.0]);
+    s.flow.set_shaper(Rc::new(Mono));
+    (d, s, id)
+}
+
+fn setup(n: usize) -> (Document, Session, BlockId) {
+    let (mut d, mut s, id) = build(n);
     frame(&mut d, &mut s, id);
     (d, s, id)
 }
 
-/// What the renderer does each frame: lay the page out with its gaps and report the origins.
 fn frame(d: &mut Document, s: &mut Session, id: BlockId) -> Arc<Laid> {
-    let b = d.find_block(id).unwrap().1;
-    let (rect, BlockKind::Page(page)) = (b.rect, b.kind.clone()) else { panic!() };
-    let slots = d.page_slots(id);
-    let geo = Geometry { width: rect[2], page_h: page.page_h, margin: page.margin, continuous: false };
-    let laid = Arc::new(layout_gaps(&page.nodes, &geo, &anchor::gaps(&slots), &Mono, &mut ShapeCache::default()));
-    if (rect[3] - laid.height).abs() > 0.01 {
-        d.set_rect(&ElementHandle::Block(id), [rect[0], rect[1], rect[2], laid.height]);
-    }
-    d.set_origins(&anchor::origins(&slots, &laid));
-    s.layouts.insert(id, laid.clone());
-    laid
+    s.flow.laid_of(d, id);
+    s.settle(d);
+    s.flow.laid_of(d, id).unwrap()
 }
 
 fn text_block(d: &mut Document, rect: [f32; 4]) -> ElementHandle {
@@ -200,4 +194,27 @@ fn toolbar_actions_anchor_unlink_and_toggle_space() {
     assert!(d.page_slots(id).is_empty());
     assert_eq!(s.anchor_ui(&d).map(|u| u.anchored), Some(false));
     near(d.bounds(&block).unwrap()[1], 62.0);
+}
+
+#[test]
+fn ink_anchors_and_follows_its_text_on_a_page_that_was_never_laid_out() {
+    let (mut d, mut s, id) = build(3);
+    assert!(!s.flow.contains(id));
+    pen(&mut s, &mut d, [300.0, 70.0], [100.0, 75.0]);
+    assert_eq!(d.page_slots(id)[0].node, 1);
+    s.settle(&mut d);
+    let ink = d.page_slots(id)[0].id;
+    near(d.origin(ink)[1], 60.4);
+    d.insert_node(id, 0, NodeData::plain(Kind::Para, "new")).unwrap();
+    s.settle(&mut d);
+    near(d.origin(ink)[1], 60.4 + 40.4);
+}
+
+#[test]
+fn deleting_a_page_drops_its_layout() {
+    let (mut d, s, id) = setup(3);
+    assert!(s.flow.contains(id));
+    d.remove_block(id);
+    s.settle(&mut d);
+    assert!(!s.flow.contains(id));
 }

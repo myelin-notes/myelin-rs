@@ -20,8 +20,7 @@ use mobl_adapter::{
 };
 
 use myelin_core::{
-    anchor::Slot,
-    block::{BlockId, BlockKind},
+    block::BlockKind,
     doc::{Document, ElementHandle, LayerId},
     stroke,
 };
@@ -116,8 +115,6 @@ pub struct CanvasView {
     /// Records of every visible anchored stroke, moved to its current origin; `anchored_ranges` splits them per layer.
     anchored: Vec<[u32; 2]>,
     anchored_ranges: Vec<Range<u32>>,
-    /// `Document::all_slots` as of the block revision it was read at.
-    slots: (u64, HashMap<BlockId, Vec<Slot>>),
     quads: Vec<Quad>,
     quad_ranges: Vec<Range<usize>>,
     executor: BackgroundExecutor,
@@ -209,7 +206,6 @@ impl CanvasView {
             preview: Vec::new(),
             anchored: Vec::new(),
             anchored_ranges: Vec::new(),
-            slots: (u64::MAX, HashMap::new()),
             quads: Vec::new(),
             quad_ranges: Vec::new(),
             executor: cx.background_executor().clone(),
@@ -406,9 +402,8 @@ impl CanvasView {
             let m = (CULL_MARGIN_PX - MARGIN_PX) / camera.zoom;
             ([min[0] - m, min[1] - m], [max[0] + m, max[1] + m])
         };
-        if self.slots.0 != doc.blocks_rev() {
-            self.slots = (doc.blocks_rev(), doc.all_slots());
-        }
+        self.session.flow.set_shaper(gpu.page.shaper(&doc.blobs));
+        let slots = self.session.flow.slots(doc);
         self.quads.clear();
         self.quad_ranges.clear();
         for l in &visible {
@@ -433,7 +428,8 @@ impl CanvasView {
                 textures: &mut gpu.textures,
                 blobs: &doc.blobs,
                 blocks_rev: doc.blocks_rev(),
-                slots: &self.slots.1,
+                slots: &slots,
+                flow: &self.session.flow,
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
                 dark: th.dark,
@@ -462,7 +458,7 @@ impl CanvasView {
                 let BlockKind::Page(p) = &b.kind else { continue };
                 let rect = self.session.block_rect(b);
                 for ink in &p.ink {
-                    let o = gpu.page.origin(b.id, ink.id).unwrap_or_else(|| doc.origin(ink.id));
+                    let o = self.session.flow.origin(b.id, ink.id).unwrap_or_default();
                     let at = [rect[0] + o[0], rect[1] + o[1]];
                     if ink.bounds[0] + at[0] > emax[0] || ink.bounds[1] + at[1] > emax[1] || ink.bounds[2] + at[0] < emin[0] || ink.bounds[3] + at[1] < emin[1] {
                         continue;
@@ -483,7 +479,7 @@ impl CanvasView {
         }
         gpu.pdf.end_frame();
         gpu.text.end_frame();
-        gpu.page.end_frame();
+        gpu.page.end_frame(&self.session.flow);
         gpu.textures.end_frame();
         let draws: Vec<_> = visible
             .iter()

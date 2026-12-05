@@ -1,0 +1,155 @@
+use std::{
+    cell::RefCell,
+    collections::HashMap,
+    hash::{DefaultHasher, Hash, Hasher},
+    rc::Rc,
+    sync::Arc,
+};
+
+use myelin_core::{
+    anchor::Slot,
+    block::{Block, BlockId, BlockKind, Id, Layout, Page},
+    doc::{Document, ElementHandle},
+};
+
+use super::layout::{Gap, Geometry, Laid, ShapeCache, Shaper, layout_gaps, number_pages};
+
+type Slots = HashMap<BlockId, Vec<Slot>>;
+
+const MAX_LAYOUTS: usize = 64;
+
+pub fn geometry(w: f32, p: &Page) -> Geometry {
+    Geometry { width: w, page_h: p.page_h, margin: p.margin, continuous: p.layout == Layout::Continuous }
+}
+
+fn lay_out(page: &Page, g: &Geometry, slots: &[Slot], shaper: &dyn Shaper, cache: &mut ShapeCache) -> Laid {
+    let gaps: Vec<_> = slots.iter().filter_map(|s| Some(Gap { node: s.node, h: s.gap? })).collect();
+    let mut laid = layout_gaps(&page.nodes, g, &gaps, shaper, cache);
+    if page.page_numbers {
+        number_pages(&mut laid, g, shaper);
+    }
+    laid
+}
+
+/// Frame-local origin of each slot's coordinates: x 0, y at its gap or at the top of the node it hangs from.
+fn solve(slots: &[Slot], laid: &Laid) -> Vec<(Id, [f32; 2])> {
+    let mut gaps = laid.gaps.iter();
+    slots.iter().map(|s| (s.id, [0.0, if s.gap.is_some() { gaps.next().copied().unwrap_or(0.0) } else { laid.node_top(s.node) }])).collect()
+}
+
+struct Entry {
+    sig: u64,
+    laid: Arc<Laid>,
+    origins: Vec<(Id, [f32; 2])>,
+    shapes: ShapeCache,
+    used: u64,
+    unsent: bool,
+}
+
+#[derive(Default)]
+struct State {
+    shaper: Option<Rc<dyn Shaper>>,
+    pages: HashMap<BlockId, Entry>,
+    slots: Option<(u64, Rc<Slots>)>,
+    tick: u64,
+}
+
+/// Page flow: the layout of each page frame and the origins of its anchored elements, solved with one shaper. Clones share the cache.
+#[derive(Clone, Default)]
+pub struct Flow(Rc<RefCell<State>>);
+
+impl Flow {
+    pub fn set_shaper(&self, shaper: Rc<dyn Shaper>) {
+        self.0.borrow_mut().shaper = Some(shaper);
+    }
+
+    pub fn shaper(&self) -> Option<Rc<dyn Shaper>> {
+        self.0.borrow().shaper.clone()
+    }
+
+    /// `Document::all_slots`, re-read when the blocks change.
+    pub fn slots(&self, doc: &Document) -> Rc<Slots> {
+        let mut s = self.0.borrow_mut();
+        match &s.slots {
+            Some((rev, v)) if *rev == doc.blocks_rev() => v.clone(),
+            _ => {
+                let v = Rc::new(doc.all_slots());
+                s.slots = Some((doc.blocks_rev(), v.clone()));
+                v
+            }
+        }
+    }
+
+    /// The page laid out at `width`, reflowed only when its content or `slots` changed; `None` until a shaper is set.
+    pub fn laid(&self, id: BlockId, page: &Page, width: f32, slots: &[Slot]) -> Option<Arc<Laid>> {
+        let mut s = self.0.borrow_mut();
+        let shaper = s.shaper.clone()?;
+        let g = geometry(width, page);
+        let mut hasher = DefaultHasher::new();
+        (width.to_bits(), page.page_h.to_bits(), page.margin.to_bits(), g.continuous, page.page_numbers, shaper.version()).hash(&mut hasher);
+        page.nodes.iter().for_each(|n| (n.id, n.rev).hash(&mut hasher));
+        slots.iter().for_each(|s| (s.id, s.node, s.gap.map(f32::to_bits)).hash(&mut hasher));
+        let sig = hasher.finish();
+        let tick = s.tick;
+        let e = s.pages.entry(id).or_insert_with(|| Entry { sig: !sig, laid: Arc::default(), origins: Vec::new(), shapes: ShapeCache::default(), used: 0, unsent: false });
+        if e.sig != sig {
+            // ponytail: every node is turned into a para and flowed per change; only shaping is cached per node. Upgrade: reuse the paras of nodes whose rev is unchanged.
+            e.laid = Arc::new(lay_out(page, &g, slots, &*shaper, &mut e.shapes));
+            e.origins = solve(slots, &e.laid);
+            (e.sig, e.unsent) = (sig, true);
+        }
+        e.used = tick;
+        Some(e.laid.clone())
+    }
+
+    /// `laid` for a page read from `doc`, at its frame's width.
+    pub fn laid_of(&self, doc: &Document, id: BlockId) -> Option<Arc<Laid>> {
+        let (_, Block { kind: BlockKind::Page(p), rect, .. }) = doc.find_block(id)? else { return None };
+        self.laid(id, p, rect[2], &doc.page_slots(id))
+    }
+
+    /// An anchored element's origin in its page's latest layout.
+    pub fn origin(&self, page: BlockId, id: Id) -> Option<[f32; 2]> {
+        self.0.borrow().pages.get(&page)?.origins.iter().find(|o| o.0 == id).map(|o| o.1)
+    }
+
+    pub fn contains(&self, page: BlockId) -> bool {
+        self.0.borrow().pages.contains_key(&page)
+    }
+
+    /// Re-flows every cached page and every page with anchored elements (`rect` gives a frame's width, which mid-drag differs from the document's),
+    /// forgets deleted and least recently used pages, and is the only writer of origins and page heights into `doc`. True when `doc` changed.
+    pub fn sync(&self, doc: &mut Document, rect: impl Fn(&Block) -> [f32; 4]) -> bool {
+        let slots = self.slots(doc);
+        let mut ids: Vec<BlockId> = slots.keys().copied().collect();
+        ids.extend(self.0.borrow().pages.keys().filter(|id| !slots.contains_key(*id)));
+        for id in ids {
+            if let Some((_, b @ Block { kind: BlockKind::Page(p), .. })) = doc.find_block(id) {
+                self.laid(id, p, rect(b)[2], slots.get(&id).map_or(&[][..], Vec::as_slice));
+            }
+        }
+        let mut s = self.0.borrow_mut();
+        s.pages.retain(|id, _| matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(_), .. }))));
+        if s.pages.len() > MAX_LAYOUTS {
+            let mut used: Vec<u64> = s.pages.values().map(|e| e.used).collect();
+            used.sort_unstable();
+            let cutoff = used[used.len() / 2];
+            s.pages.retain(|_, e| e.used >= cutoff);
+        }
+        let mut moved = false;
+        for (id, e) in &mut s.pages {
+            if std::mem::take(&mut e.unsent) {
+                moved |= doc.set_origins(&e.origins);
+            }
+            let Some((_, b)) = doc.find_block(*id) else { continue };
+            let mut r = b.rect;
+            if (r[3] - e.laid.height).abs() > 0.01 {
+                r[3] = e.laid.height;
+                doc.set_rect(&ElementHandle::Block(*id), r);
+                moved = true;
+            }
+        }
+        s.tick += 1;
+        moved
+    }
+}

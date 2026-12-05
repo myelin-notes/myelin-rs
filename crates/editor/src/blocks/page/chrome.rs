@@ -246,7 +246,7 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
     let r = session.block_rect(b);
     let vp = window.viewport_size();
     let vp = [vp.width.as_f32(), vp.height.as_f32()];
-    let hit = session.layouts.get(&found.block).and_then(|l| found.at.rects(l).into_iter().next());
+    let hit = session.flow.laid_of(doc, found.block).and_then(|l| found.at.rects(&l).into_iter().next());
     let at = match (&found.at, hit) {
         (At::Block, _) => Some([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]),
         (_, Some((_, h))) => Some([r[0] + h[0] + h[2] / 2.0, r[1] + h[1] + h[3] / 2.0]),
