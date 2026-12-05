@@ -634,6 +634,13 @@ impl Session {
         moved.unwrap_or(e)
     }
 
+    /// The rect the selection toolbar sits by; a page being edited has its own chrome instead.
+    pub fn toolbar_rect(&self, doc: &Document) -> Option<[f32; 4]> {
+        let (e, rect) = self.selected_rect(doc)?;
+        let page_edit = matches!(e, ElementHandle::Block(id) if self.editing == Some(id) && matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Page(_), .. }))));
+        (!page_edit).then_some(rect)
+    }
+
     pub fn anchor_ui(&self, doc: &Document) -> Option<AnchorUi> {
         let (e, rect) = self.selected_rect(doc)?;
         if matches!(&e, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(_), .. })))) {

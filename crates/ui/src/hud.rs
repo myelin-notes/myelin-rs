@@ -30,6 +30,10 @@ icons! {
     UP = "chevron-up",
     DOWN = "chevron-down",
     CLOSE = "x",
+    ANCHOR = "anchor",
+    UNLINK = "unlink",
+    ROWS = "rows-3",
+    TRASH = "trash-2",
 }
 
 pub fn assets() -> AssetRegistry {
@@ -78,7 +82,6 @@ fn item(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str
         .flex_none()
         .cursor_pointer()
         .child(icon(glyph, glyph_px, look.text.color));
-    let base = press(base, selected, th);
     if selected && segment {
         let m = &t.marker;
         base.child(div().absolute().bottom(px(3.)).left((size - m.long) / 2.0).w(m.long).h(m.short).rounded_full().bg(m.color))
@@ -90,13 +93,32 @@ fn item(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str
 /// A rail button; the selected one carries the myelin segment.
 pub fn tool_button(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let size = if layout.comfortable() { th.tokens.comfortable.control } else { th.recipes.toolbar.item_size };
-    item(id, label, glyph, selected, true, th, size, th.space(layout).icon)
+    press(item(id, label, glyph, selected, true, th, size, th.space(layout).icon), selected, th)
 }
 
 /// A small button for status pills and list rows.
 pub fn mini_button(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
-    item(id, label, glyph, selected, false, th, s.control_xs, s.icon_sm)
+    press(item(id, label, glyph, selected, false, th, s.control_xs, s.icon_sm), selected, th)
+}
+
+/// An icon button for selection toolbars; a disabled one is dimmed and inert.
+pub fn bar_button(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, disabled: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+    let s = th.space(layout);
+    let b = item(id, label, glyph, selected, false, th, s.control, s.icon_sm);
+    if disabled { b.aria_disabled(true).opacity(0.35).cursor_default() } else { press(b, selected, th) }
+}
+
+/// Where a floating bar of `size` goes for `target` (x, y, w, h) inside `area`: centred above it, below when the top has no room,
+/// and kept `margin` inside the area.
+pub fn place_beside(target: [f32; 4], area: [f32; 4], size: [f32; 2], margin: f32, gap: f32) -> [f32; 2] {
+    let [ax, ay, aw, ah] = area;
+    let (min_x, min_y) = (ax + margin, ay + margin);
+    let max_x = (ax + aw - margin - size[0]).max(min_x);
+    let max_y = (ay + ah - margin - size[1]).max(min_y);
+    let above = target[1] - size[1] - gap;
+    let y = if above >= min_y { above } else { target[1] + target[3] + gap };
+    [(target[0] + (target[2] - size[0]) / 2.0).clamp(min_x, max_x), y.clamp(min_y, max_y)]
 }
 
 /// A text button for selection toolbars.

@@ -363,6 +363,19 @@ fn tapping_a_page_frame_hands_the_tapped_point_to_its_editor_once() {
 }
 
 #[test]
+fn selection_toolbar_steps_aside_only_while_a_page_is_edited() {
+    for tool in [Tool::Text, Tool::Page] {
+        let (mut d, mut s) = setup(tool);
+        tap(&mut s, &mut d, [100.0, 100.0]);
+        assert_eq!(s.toolbar_rect(&d).is_some(), tool == Tool::Text, "{tool:?} while editing");
+    }
+    let (mut d, mut s) = setup(Tool::Page);
+    tap(&mut s, &mut d, [100.0, 100.0]);
+    s.set_editing(&mut d, None);
+    assert!(s.toolbar_rect(&d).is_some(), "a selected page outside its edit");
+}
+
+#[test]
 fn page_frames_resize_only_when_not_a_vertical_preset() {
     use myelin_core::block::{Layout, Page, Preset};
     let (mut d, mut s) = setup(Tool::Select);

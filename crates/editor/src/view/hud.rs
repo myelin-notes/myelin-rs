@@ -18,6 +18,8 @@ const OUTLINE_PX: f32 = 1.5;
 pub(super) const PANEL_WIDTH: f32 = 208.0;
 const RAIL_EDGE_PX: f32 = 24.0;
 const STATUS_EDGE_PX: f32 = 16.0;
+const BAR_MARGIN_PX: f32 = 12.0;
+const BAR_GAP_PX: f32 = 10.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Popover {
@@ -84,27 +86,51 @@ impl CanvasView {
         Some(div().absolute().size_full().child(outline).children(handles))
     }
 
-    pub(super) fn selection_bar(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let ui = self.session.anchor_ui(&self.doc)?;
-        let (_, r) = self.session.selected_rect(&self.doc)?;
-        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
-        let (x, below, above) = ((r[0] + o[0]) * z, (r[1] + r[3] + o[1]) * z + SELECT_PAD_PX + 8.0, (r[1] + o[1]) * z - SELECT_PAD_PX - 8.0);
-        let bar_h = th.space(layout).control.as_f32() + th.recipes.toolbar.pad.as_f32() * 2.0;
-        let flip = below + bar_h > window.viewport_size().height.as_f32() && above > bar_h;
-        let anchor = ui::label_button("anchor", if ui.anchored { "Unlink" } else { "Anchor" }, ui.anchored, th, layout)
-            .when(!ui.anchored && !ui.can_anchor, |b| b.opacity(0.4))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.session.toggle_anchor(&mut this.doc);
-                cx.notify();
-            }));
-        let space = ui::label_button("anchor-space", if ui.makes_space { "Space: on" } else { "Space: off" }, ui.makes_space, th, layout).on_click(cx.listener(|this, _, _, cx| {
-            this.session.toggle_space(&mut this.doc);
+    #[allow(clippy::too_many_arguments)]
+    fn bar_button(&self, th: &Theme, layout: Layout, id: &'static str, label: &'static str, glyph: &'static str, on: bool, disabled: bool, act: fn(&mut Self), cx: &mut Context<Self>) -> Stateful<Div> {
+        let b = ui::bar_button(id, label, glyph, on, disabled, th, layout).tooltip(ui::tip(label, None));
+        if disabled {
+            return b;
+        }
+        b.on_click(cx.listener(move |this, _, _, cx| {
+            act(this);
             cx.notify();
-        }));
-        let bar = ui::bar(th, false).relative().child(anchor).when(ui.anchored, |b| b.child(space));
-        let bar = self.hud.track(bar);
-        let at = div().absolute().left(px(x));
-        Some(if flip { at.bottom(px(window.viewport_size().height.as_f32() - above)).child(bar) } else { at.top(px(below)).child(bar) })
+        }))
+    }
+
+    pub(super) fn selection_bar(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
+        let r = self.session.toolbar_rect(&self.doc)?;
+        let (o, z, pad) = (self.session.camera.offset, self.session.camera.zoom, SELECT_PAD_PX);
+        let target = [(r[0] + o[0]) * z - pad, (r[1] + o[1]) * z - pad, r[2] * z + 2.0 * pad, r[3] * z + 2.0 * pad];
+        let anchor = self.session.anchor_ui(&self.doc).map(|ui| {
+            let (label, glyph) = if ui.anchored { ("Unanchor from page", icons::UNLINK) } else { ("Anchor to page", icons::ANCHOR) };
+            [
+                self.bar_button(th, layout, "anchor", label, glyph, ui.anchored, !ui.anchored && !ui.can_anchor, |t| t.session.toggle_anchor(&mut t.doc), cx),
+                self.bar_button(th, layout, "anchor-space", "Make space in page", icons::ROWS, ui.makes_space, !ui.anchored, |t| t.session.toggle_space(&mut t.doc), cx),
+            ]
+        });
+        let delete = self.bar_button(th, layout, "delete", "Delete", icons::TRASH, false, false, |t| t.session.delete_selected(&mut t.doc), cx);
+        let measured = self.bar_size.clone();
+        // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.
+        let measure = canvas(
+            move |b, window, _| {
+                let size = [b.size.width.as_f32(), b.size.height.as_f32()];
+                if measured.replace(size) != size {
+                    window.request_animation_frame();
+                }
+            },
+            |_, _, _, _| {},
+        );
+        let bar = ui::bar(th, false)
+            .relative()
+            .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false)))
+            .child(delete)
+            .child(measure.absolute().size_full());
+        let (v, insets) = (window.viewport_size(), self.insets.effective());
+        let area = [insets.left.as_f32(), insets.top.as_f32(), (v.width - insets.left - insets.right).as_f32(), (v.height - insets.top - insets.bottom).as_f32()];
+        let size = self.bar_size.get();
+        let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
+        Some(div().absolute().left(px(x)).top(px(y)).when(size == [0.0; 2], |d| d.opacity(0.0)).child(self.hud.track(bar)))
     }
 
     fn tool_button(&self, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: &'static str, cx: &mut Context<Self>) -> Stateful<Div> {

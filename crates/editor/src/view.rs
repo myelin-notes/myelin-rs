@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::{HashMap, HashSet}, ops::Range, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ops::Range, rc::Rc};
 
 use web_time::{Duration, Instant};
 
@@ -127,6 +127,7 @@ pub struct CanvasView {
     popover: Option<hud::Popover>,
     pen_ui: hud::PenUi,
     hud: hud::Rects,
+    bar_size: Rc<Cell<[f32; 2]>>,
     hud_pointers: HashSet<(bool, u64)>,
 }
 
@@ -218,6 +219,7 @@ impl CanvasView {
             popover: None,
             pen_ui: hud::PenUi::default(),
             hud: hud::Rects::default(),
+            bar_size: Rc::default(),
             hud_pointers: HashSet::new(),
         }
     }
