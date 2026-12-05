@@ -27,7 +27,11 @@ pub fn run() -> gpui::ApplicationHandle {
             },
             |window, cx| {
                 ui::theme::Theme::set_color_mode(ui::theme::ColorMode::System, window, cx);
-                cx.new(|cx| editor::Editor::new(window, cx))
+                cx.new(|cx| {
+                    // Fires now and on every activation; a live observer is not worth it.
+                    cx.observe_window_activation(window, |_, _, cx| cx.set_reduce_motion(mobl_adapter::reduce_motion())).detach();
+                    editor::Editor::new(window, cx)
+                })
             },
         )
         .unwrap();
