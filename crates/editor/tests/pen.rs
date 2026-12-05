@@ -1,6 +1,7 @@
 use editor::{
+    palette::CustomColor,
     pen::{Pen, StrokeBuilder},
-    session::{CustomColor, Phase, Session},
+    session::{Phase, Session},
 };
 use myelin_core::{doc::Document, stroke::{pack, unpack}};
 
@@ -33,7 +34,7 @@ fn dashed_stroke_breaks_into_dashes() {
 #[test]
 fn stroke_commits_with_pen_colour() {
     let (mut d, mut s) = (Document::new(), Session::default());
-    s.pen.color = s.add_color([10, 200, 30]).unwrap();
+    s.pen.color = s.palette.add([10, 200, 30]).unwrap();
     let pts = draw(&mut s, &mut d, |_| 0.5);
     assert!(pts.iter().all(|w| unpack(*w).1 == s.pen.color));
     s.pen.dashed = true;
@@ -70,25 +71,25 @@ fn stabilization_smooths_the_path() {
 #[test]
 fn add_dedupes_visible_and_fills_up() {
     let mut s = Session::default();
-    assert_eq!(s.add_color([1, 2, 3]), Some(9));
-    assert_eq!(s.add_color([1, 2, 3]), Some(9));
-    assert_eq!(s.add_color([4, 5, 6]), Some(10));
+    assert_eq!(s.palette.add([1, 2, 3]), Some(9));
+    assert_eq!(s.palette.add([1, 2, 3]), Some(9));
+    assert_eq!(s.palette.add([4, 5, 6]), Some(10));
     for i in 0..245 {
-        assert!(s.add_color([200, 0, i as u8]).is_some());
+        assert!(s.palette.add([200, 0, i as u8]).is_some());
     }
-    assert_eq!(s.custom_colors().len(), 247);
-    assert_eq!(s.add_color([9, 9, 9]), None);
+    assert_eq!(s.palette.custom().len(), 247);
+    assert_eq!(s.palette.add([9, 9, 9]), None);
 }
 
 #[test]
 fn remove_hides_but_keeps_slot_allocated() {
     let mut s = Session::default();
-    let a = s.add_color([1, 2, 3]).unwrap();
-    s.remove_color(a);
-    assert_eq!(s.custom_colors(), [CustomColor { index: a, rgb: [1, 2, 3], hidden: true }]);
-    assert_eq!(s.add_color([1, 2, 3]), Some(a + 1));
+    let a = s.palette.add([1, 2, 3]).unwrap();
+    s.palette.remove(a);
+    assert_eq!(s.palette.custom(), [CustomColor { index: a, rgb: [1, 2, 3], hidden: true }]);
+    assert_eq!(s.palette.add([1, 2, 3]), Some(a + 1));
     s.reset();
-    assert_eq!(s.custom_colors().len(), 2);
+    assert_eq!(s.palette.custom().len(), 2);
 }
 
 #[test]

@@ -11,6 +11,7 @@ use web_time::Instant;
 
 use crate::{
     blocks::page::layout::Laid,
+    palette::Palette,
     pen::{Pen, StrokeBuilder},
 };
 
@@ -159,20 +160,10 @@ impl Default for PenSettings {
     }
 }
 
-pub const FIRST_CUSTOM: u8 = 9;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct CustomColor {
-    pub index: u8,
-    pub rgb: [u8; 3],
-    pub hidden: bool,
-}
-
 #[derive(Default)]
 pub struct Session {
     pub pen: PenSettings,
-    // ponytail: session-only until the repository sync exists; lost on restart, and strokes using these slots in a reloaded doc render with palette defaults. Upgrade: repository-backed user palette.
-    custom: Vec<CustomColor>,
+    pub palette: Palette,
     pub camera: Camera,
     /// The latest layout of each page frame, supplied by the renderer; anchoring reads text positions from it.
     pub layouts: HashMap<BlockId, Arc<Laid>>,
@@ -193,29 +184,6 @@ pub struct Session {
 }
 
 impl Session {
-    /// Every allocated custom slot in index order, hidden ones included so existing strokes keep their colour.
-    pub fn custom_colors(&self) -> &[CustomColor] {
-        &self.custom
-    }
-
-    /// Slot of `rgb`, reusing a visible entry with the same colour; None when all slots are taken.
-    pub fn add_color(&mut self, rgb: [u8; 3]) -> Option<u8> {
-        if let Some(c) = self.custom.iter().find(|c| !c.hidden && c.rgb == rgb) {
-            return Some(c.index);
-        }
-        let index = (FIRST_CUSTOM..=u8::MAX).find(|i| self.custom.iter().all(|c| c.index != *i))?;
-        let at = self.custom.partition_point(|c| c.index < index);
-        self.custom.insert(at, CustomColor { index, rgb, hidden: false });
-        Some(index)
-    }
-
-    /// Hides the entry but keeps its slot allocated.
-    pub fn remove_color(&mut self, index: u8) {
-        if let Some(c) = self.custom.iter_mut().find(|c| c.index == index) {
-            c.hidden = true;
-        }
-    }
-
     pub fn active_layer(&self, doc: &Document) -> Option<LayerId> {
         let layers = doc.layers();
         match &self.active {
@@ -432,8 +400,8 @@ impl Session {
 
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
-        let custom = std::mem::take(&mut self.custom);
-        *self = Self { camera, custom, tool: self.tool, pen: self.pen, zoom_locked: self.zoom_locked, ..Self::default() };
+        let palette = std::mem::take(&mut self.palette);
+        *self = Self { camera, palette, tool: self.tool, pen: self.pen, zoom_locked: self.zoom_locked, ..Self::default() };
     }
 
     pub fn set_tool(&mut self, tool: Tool) {

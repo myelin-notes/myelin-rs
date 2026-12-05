@@ -10,7 +10,7 @@ use super::{
     para::Style,
     tint_rgb,
 };
-use crate::render::COLORS;
+use crate::palette::Palette;
 
 /// PDF points per CSS px (the PDF is true paper size at 96 dpi).
 pub const PT: f32 = 0.75;
@@ -93,7 +93,7 @@ pub fn file_stem(name: &str) -> String {
 }
 
 /// The sheets of an exported frame: one per page in vertical layout, one tall sheet in continuous layout.
-pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], shaper: &dyn Shaper) -> Vec<Sheet> {
+pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], palette: &Palette, shaper: &dyn Shaper) -> Vec<Sheet> {
     let n = if g.continuous { 1 } else { laid.pages as usize };
     let step = if g.continuous { 0.0 } else { g.page_h + Page::GAP };
     let height = if g.continuous { laid.height } else { g.page_h };
@@ -115,7 +115,7 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], sha
     }
     let fill = |out: &mut [Sheet], points: &[[u32; 2]], origin: [f32; 2], [top, bottom]: [f32; 2]| {
         let poly: Vec<[f32; 2]> = outline(points).into_iter().map(|p| [origin[0] + p[0], origin[1] + p[1]]).collect();
-        let color = palette(u32::from(stroke::unpack(points[0]).1));
+        let color = palette.rgb(u32::from(stroke::unpack(points[0]).1), INK);
         for (i, sheet) in out.iter_mut().enumerate() {
             let y0 = i as f32 * step;
             if bottom >= y0 && top <= y0 + height {
@@ -149,7 +149,7 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], sha
                         }
                         let runs = l.runs.into_iter().map(|r| Run { font: r.font, size: *size, style: Style::default(), text: text[r.text].to_owned(), glyphs: r.glyphs }).collect();
                         let line = Line { band: 0, pos: [rect[0], y], h: lh, span: 0..0, runs, para: 0, stops: Vec::new() };
-                        text_items(&line, Some(palette(*color)), pt, &mut sheet.items);
+                        text_items(&line, Some(palette.rgb(*color, INK)), pt, &mut sheet.items);
                     }
                 }
                 Overlay::Latex { rect: [x, y, w, h], src } => {
@@ -160,11 +160,6 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], sha
         }
     }
     out
-}
-
-/// Colour index 0 is the ink; 1..=8 are the pen palette.
-fn palette(i: u32) -> [u8; 3] {
-    COLORS.get((i as usize).wrapping_sub(1)).map_or(INK, |c| c.map(|v| (v * 255.0).round() as u8))
 }
 
 /// One text item per word, each at its own glyph position, so a substitute font's advances drift by at most a word; a run whose glyphs are not one per character goes whole.

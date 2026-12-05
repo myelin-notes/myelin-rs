@@ -4,7 +4,7 @@ use gpui_wgpu::wgpu::{self, util::DeviceExt as _};
 
 use crate::{
     gpu,
-    session::CustomColor,
+    palette::Palette,
     textures::{self, TextureKey, TextureCache},
 };
 
@@ -116,22 +116,9 @@ pub struct Renderer {
     live: LiveStrokeBuffer,
     preview: LiveStrokeBuffer,
     anchored: LiveStrokeBuffer,
-    ink_color: [f32; 4],
-    custom: Vec<CustomColor>,
+    uploaded: Option<(Palette, [u8; 3])>,
     colors: [[f32; 4]; 9],
 }
-
-/// Colours 1..=8 (sRGB); entry 0 is the theme's ink colour.
-pub(crate) const COLORS: [[f32; 3]; 8] = [
-    [0.86, 0.20, 0.18],
-    [0.96, 0.55, 0.10],
-    [0.90, 0.78, 0.10],
-    [0.20, 0.65, 0.30],
-    [0.10, 0.65, 0.75],
-    [0.20, 0.40, 0.90],
-    [0.55, 0.30, 0.85],
-    [0.90, 0.35, 0.65],
-];
 
 pub fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -274,8 +261,7 @@ impl Renderer {
             live,
             preview,
             anchored,
-            ink_color: [f32::NAN; 4],
-            custom: Vec::new(),
+            uploaded: None,
             colors: [[0.0; 4]; 9],
         }
     }
@@ -293,24 +279,14 @@ impl Renderer {
         &self.points_layout
     }
 
-    /// Hidden custom colours stay uploaded so strokes drawn with them keep their colour.
-    pub fn set_palette(&mut self, queue: &wgpu::Queue, rgba: [f32; 4], srgb: bool, custom: &[CustomColor]) {
-        if rgba.iter().zip(&self.ink_color).all(|(a, b)| a == b) && self.custom == custom {
+    pub fn set_palette(&mut self, queue: &wgpu::Queue, palette: &Palette, ink: [u8; 3], srgb: bool) {
+        if self.uploaded.as_ref().is_some_and(|(p, i)| p == palette && *i == ink) {
             return;
         }
-        self.ink_color = rgba;
-        self.custom = custom.to_vec();
-        let mut palette = [[0.0f32; 4]; 256];
-        palette[0] = target_color(rgba, srgb);
-        for (i, c) in COLORS.iter().enumerate() {
-            palette[i + 1] = target_color([c[0], c[1], c[2], 1.0], srgb);
-        }
-        for c in custom {
-            let [r, g, b] = c.rgb.map(|v| f32::from(v) / 255.0);
-            palette[c.index as usize] = target_color([r, g, b, 1.0], srgb);
-        }
-        self.colors.copy_from_slice(&palette[..9]);
-        queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
+        self.uploaded = Some((palette.clone(), ink));
+        let table = palette.table(ink).map(|[r, g, b]| target_color([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0], srgb));
+        self.colors.copy_from_slice(&table[..9]);
+        queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&table));
     }
 
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, f: &Frame) -> u32 {

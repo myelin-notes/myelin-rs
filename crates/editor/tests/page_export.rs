@@ -6,6 +6,7 @@ use editor::blocks::page::{
     layout::{Geometry, Glyph, Laid, ShapedLine, ShapedRun, Shaper, number_pages},
     para::Style,
 };
+use editor::palette::Palette;
 use myelin_core::{
     block::{BlockKind, Page},
     doc::Document,
@@ -45,7 +46,7 @@ fn texts(items: &[Item]) -> Vec<(String, f32, f32)> {
 
 #[test]
 fn each_sheet_gets_its_own_words_in_points_and_a_page_number() {
-    let s = sheets(&laid(&two_sheets("Hello world", "second"), &G), &G, &[], &[], &Fake);
+    let s = sheets(&laid(&two_sheets("Hello world", "second"), &G), &G, &[], &[], &Palette::default(), &Fake);
     assert_eq!(s.len(), 2);
     assert_eq!(s[0].size, [200.0 * PT, 200.0 * PT]);
     let (base, num_y, num_x) = (30.6, 142.5, 72.75);
@@ -58,7 +59,7 @@ fn each_sheet_gets_its_own_words_in_points_and_a_page_number() {
 fn continuous_frames_export_one_tall_sheet() {
     let g = Geometry { continuous: true, ..G };
     let l = laid(&common::paras(&["word"; 30]), &g);
-    let s = sheets(&l, &g, &[], &[], &Fake);
+    let s = sheets(&l, &g, &[], &[], &Palette::default(), &Fake);
     assert_eq!(s.len(), 1);
     assert_eq!(s[0].size, [200.0 * PT, l.height * PT]);
     assert_eq!(texts(&s[0].items).len(), 30);
@@ -73,7 +74,7 @@ fn anchored_ink_lands_on_the_sheet_it_overlaps() {
     let world = stroke::pack_stroke(&[[50.0, 310.0, 2.0], [100.0, 310.0, 2.0]], 2);
     d.add_anchored_stroke(id, &world, 0, [0.0, 300.0], false, 0.0).unwrap();
     let BlockKind::Page(p) = &d.find_block(id).unwrap().1.kind else { panic!() };
-    let s = sheets(&laid(&two_sheets("a", "b"), &G), &G, &[Anchored { ink: &p.ink[0], origin: [0.0, 300.0] }], &[], &Fake);
+    let s = sheets(&laid(&two_sheets("a", "b"), &G), &G, &[Anchored { ink: &p.ink[0], origin: [0.0, 300.0] }], &[], &Palette::default(), &Fake);
     let fills = |i: usize| s[i].items.iter().filter_map(|i| if let Item::Fill { pts, color } = i { Some((pts.clone(), *color)) } else { None }).collect::<Vec<_>>();
     assert!(fills(0).is_empty());
     let (pts, color) = &fills(1)[0];
@@ -82,6 +83,26 @@ fn anchored_ink_lands_on_the_sheet_it_overlaps() {
     let near = |a: f32, b: f32| (a - b).abs() < 0.05;
     assert!(near(x0, 48.0 * PT) && near(x1, 102.0 * PT) && near(y0, (310.0 - 240.0 - 2.0) * PT) && near(y1, (310.0 - 240.0 + 2.0) * PT), "{x0} {x1} {y0} {y1}");
     assert_eq!(*color, [245, 140, 26]);
+}
+
+#[test]
+fn custom_coloured_anchored_ink_exports_and_uploads_the_same_colour() {
+    let mut pal = Palette::default();
+    let slot = pal.add([10, 200, 30]).unwrap();
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    let id = d.add_block(layer, [0.0, 0.0, 200.0, 440.0], BlockKind::Page(Page { page_h: 200.0, margin: 20.0, ..Page::custom() })).unwrap();
+    let world = stroke::pack_stroke(&[[50.0, 100.0, 2.0], [100.0, 100.0, 2.0]], slot);
+    d.add_anchored_stroke(id, &world, 0, [0.0, 0.0], false, 0.0).unwrap();
+    let BlockKind::Page(p) = &d.find_block(id).unwrap().1.kind else { panic!() };
+    let export = |pal: &Palette| {
+        let s = sheets(&laid(&two_sheets("a", "b"), &G), &G, &[Anchored { ink: &p.ink[0], origin: [0.0, 0.0] }], &[], pal, &Fake);
+        s[0].items.iter().find_map(|i| if let Item::Fill { color, .. } = i { Some(*color) } else { None }).unwrap()
+    };
+    assert_eq!(export(&pal), [10, 200, 30]);
+    pal.remove(slot);
+    assert_eq!(export(&pal), [10, 200, 30]);
+    assert_eq!(pal.table([1, 2, 3])[slot as usize], [10, 200, 30]);
 }
 
 #[test]
@@ -145,7 +166,7 @@ fn an_overlay_across_the_page_gap_lands_clipped_on_both_sheets_and_one_in_the_ga
     let text = |y: f32| Overlay::Text { rect: [10.0, y, 100.0, 15.0], text: "gap".into(), size: 12.0, color: 0 };
     let ink = Overlay::Ink { points: stroke::pack_stroke(&[[50.0, 190.0, 2.0], [50.0, 250.0, 2.0]], 0), origin: [0.0, 0.0], bounds: [48.0, 188.0, 52.0, 252.0] };
     let math = Overlay::Latex { rect: [10.0, 190.0, 40.0, 60.0], src: "x".into() };
-    let s = sheets(&l, &G, &[], &[text(195.0), text(215.0), ink, math], &Fake);
+    let s = sheets(&l, &G, &[], &[text(195.0), text(215.0), ink, math], &Palette::default(), &Fake);
     let on = |i: usize| (texts(&s[i].items).iter().filter(|t| t.0 == "gap").count(), s[i].items.iter().filter(|i| matches!(i, Item::Fill { .. })).count(), s[i].items.iter().filter(|i| matches!(i, Item::Picture { .. })).count());
     // the line at 195 ends past the first sheet's bottom (200) and the one at 215 sits in the gap
     assert_eq!((on(0), on(1)), ((1, 1, 1), (0, 1, 1)));
@@ -156,7 +177,7 @@ fn an_overlay_across_the_page_gap_lands_clipped_on_both_sheets_and_one_in_the_ga
 #[test]
 fn a_text_block_emits_its_words_at_their_point_positions() {
     let o = Overlay::Text { rect: [20.0, 30.0, 150.0, 15.0], text: "hi you".into(), size: 12.0, color: 6 };
-    let s = sheets(&laid(&common::paras(&["x"]), &G), &G, &[], &[o], &Fake);
+    let s = sheets(&laid(&common::paras(&["x"]), &G), &G, &[], &[o], &Palette::default(), &Fake);
     let Some(Item::Text { x, y, text, size, color, .. }) = s[0].items.iter().rev().find(|i| matches!(i, Item::Text { text, .. } if text == "hi")) else { panic!() };
     // baseline is 0.8 of the 15 px line below the block's top
     assert_eq!((text.as_str(), *x, *y, *size, *color), ("hi", 15.0, 31.5, 9.0, [51, 102, 230]));

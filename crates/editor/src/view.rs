@@ -10,7 +10,7 @@ use futures::{
 use gpui::{
     BackgroundExecutor, Context, DevicePixels, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
     Point, Pixels, Render, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas,
-    colors::Colors, div, prelude::*, size,
+    div, prelude::*, size,
 };
 use ui::{Layout, Theme};
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
@@ -31,6 +31,7 @@ use crate::{
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
+    palette,
     session::{Phase, Session},
     textures::TextureCache,
 };
@@ -355,7 +356,7 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn render_gpu(&mut self, window: &Window, colors: &Colors, th: &Theme) {
+    fn render_gpu(&mut self, window: &Window, th: &Theme) {
         let Some(gpu) = self.gpu.as_mut() else { return };
         let started = Instant::now();
         let (vp, scale) = (window.viewport_size(), window.scale_factor());
@@ -375,7 +376,7 @@ impl CanvasView {
                 [$c.red, $c.green, $c.blue, $c.alpha]
             };
         }
-        gpu.renderer.set_palette(queue, rgba!(colors.text), srgb, self.session.custom_colors());
+        gpu.renderer.set_palette(queue, &self.session.palette, palette::ink(th), srgb);
 
         ink::live_records(self.session.live_points(), self.session.pen.color, &mut self.live);
 
@@ -435,6 +436,7 @@ impl CanvasView {
                 slots: &self.slots.1,
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
+                dark: th.dark,
             };
             let mut i = 0;
             while i < blocks.len() {
@@ -552,7 +554,6 @@ impl Render for CanvasView {
                 self.stats.frame_ms += 0.1 * (dt - self.stats.frame_ms);
             }
         }
-        let colors = Colors::for_appearance(window);
         let th = Theme::get(cx);
         Layout::update(window, cx);
         let layout = Layout::get(cx);
@@ -563,7 +564,7 @@ impl Render for CanvasView {
         if self.session.animating() {
             window.request_animation_frame();
         }
-        self.render_gpu(window, &colors, &th);
+        self.render_gpu(window, &th);
 
         let area = div().absolute().size_full().child(
             canvas(

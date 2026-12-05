@@ -48,6 +48,7 @@ pub struct PrepareCtx<'a> {
     /// Appended in draw order, before the layer's ink.
     pub quads: &'a mut Vec<Quad>,
     pub(crate) colors: &'a [[f32; 4]; 9],
+    pub dark: bool,
 }
 
 impl PrepareCtx<'_> {

@@ -14,7 +14,7 @@ use myelin_core::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{PrepareCtx, RendererInit, text::{Glyphs, atlas::bucket, to_hsla}};
-use crate::{render::{Quad, target_color}, session::Session, textures::bucket as texture_bucket, view::CanvasView};
+use crate::{palette::Palette, render::{Quad, target_color}, session::Session, textures::bucket as texture_bucket, view::CanvasView};
 use super::latex;
 
 pub mod anchor;
@@ -327,7 +327,7 @@ impl PageRenderer {
         let ppu = ctx.px_per_unit();
         let (vmin, vmax) = ([-ctx.offset[0], -ctx.offset[1]], [-ctx.offset[0] + ctx.viewport_px[0] / ppu, -ctx.offset[1] + ctx.viewport_px[1] / ppu]);
         let (ink, paper) = (self.ink, paper(self.ink));
-        let dark = ink[0] > 0.3;
+        let dark = ctx.dark;
         let find = self.chrome.find();
         let cur = find.cur;
         let none = Diagrams::new();
@@ -449,20 +449,20 @@ impl PageRenderer {
     pub fn chrome(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
         let (el, export) = self.chrome.view(doc, session, window, cx);
         if let Some((id, format)) = export {
-            self.export(id, format, doc, cx);
+            self.export(id, format, doc, &session.palette, cx);
         }
         el
     }
 
     #[cfg(target_family = "wasm")]
-    fn export(&mut self, _: BlockId, _: Format, _: &Document, _: &mut Context<CanvasView>) {}
+    fn export(&mut self, _: BlockId, _: Format, _: &Document, _: &Palette, _: &mut Context<CanvasView>) {}
 
     // ponytail: the file dialog opens in the home folder and the result is only logged; add a toast and a remembered folder with the app's notification UI.
     #[cfg(not(target_family = "wasm"))]
-    fn export(&mut self, id: BlockId, format: Format, doc: &Document, cx: &mut Context<CanvasView>) {
+    fn export(&mut self, id: BlockId, format: Format, doc: &Document, palette: &Palette, cx: &mut Context<CanvasView>) {
         let Some((_, el)) = doc.find_block(id) else { return };
         let BlockKind::Page(page) = &el.kind else { return };
-        let (page, width) = (page.clone(), el.rect[2]);
+        let (page, width, palette) = (page.clone(), el.rect[2], palette.clone());
         let (stem, ext) = (export::file_stem(&page.name), if format == Format::Pdf { "pdf" } else { "md" });
         let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(std::path::PathBuf::from).unwrap_or_default();
         let picked = cx.prompt_for_new_path(&home, Some(&format!("{stem}.{ext}")));
@@ -488,7 +488,7 @@ impl PageRenderer {
                 let laid = lay_out(&page, &g, &slots, &shaper, &mut ShapeCache::default());
                 let origins = anchor::origins(&slots, &laid);
                 let ink: Vec<_> = page.ink.iter().filter_map(|i| Some(export::Anchored { ink: i, origin: origins.iter().find(|o| o.0 == i.id)?.1 })).collect();
-                let sheets = export::sheets(&laid, &g, &ink, &over, &shaper);
+                let sheets = export::sheets(&laid, &g, &ink, &over, &palette, &shaper);
                 bg.spawn(async move {
                     let bytes = pdf::render(&sheets, &pictures)?;
                     std::fs::write(&path, bytes).map_err(|e| e.to_string())

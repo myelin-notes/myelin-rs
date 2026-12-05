@@ -1,8 +1,8 @@
-use gpui::{App, Context, Div, Hsla, Stateful, Window, colors::Colors, div, prelude::*, px};
+use gpui::{App, Context, Div, Hsla, Stateful, Window, div, prelude::*, px};
 use ui::{Layout, Theme};
 
 use super::super::CanvasView;
-use crate::render::COLORS;
+use crate::palette::{self, PRESETS};
 
 pub(in crate::view) struct PenUi {
     adding: bool,
@@ -28,11 +28,10 @@ impl CanvasView {
                 })
             }
         };
-        let ink = gpui::rgb_to_hsla(Colors::for_appearance(window).text);
-        let mut swatches: Vec<(u8, Hsla)> = vec![(0, ink)];
-        swatches.extend(COLORS.iter().enumerate().map(|(i, c)| (i as u8 + 1, srgb(*c))));
-        let custom = self.session.custom_colors().iter().filter(|c| !c.hidden);
-        let row = swatches.into_iter().map(|(i, c)| (i, c, false)).chain(custom.map(|c| (c.index, srgb(c.rgb.map(|v| f32::from(v) / 255.0)), true)));
+        let ink = palette::ink(th);
+        let presets = std::iter::once(ink).chain(PRESETS).enumerate().map(|(i, c)| (i as u8, srgb(c), false));
+        let custom = self.session.palette.custom().iter().filter(|c| !c.hidden).map(|c| (c.index, srgb(c.rgb), true));
+        let row = presets.chain(custom);
         let swatches = row.map(|(i, c, removable)| {
             let s = ui::controls::swatch(("pen-color", i as usize), format!("Color {i}"), c, pen.color == i, th, layout).on_click(cx.listener(move |this, _, _, cx| {
                 this.session.pen.color = i;
@@ -44,7 +43,7 @@ impl CanvasView {
             let me = me.clone();
             ui::controls::removable_swatch(("pen-color-wrap", i as usize), s, th, layout, move |_, cx| {
                 me.update(cx, |this, cx| {
-                    this.session.remove_color(i);
+                    this.session.palette.remove(i);
                     if this.session.pen.color == i {
                         this.session.pen.color = 0;
                     }
@@ -60,7 +59,7 @@ impl CanvasView {
         let picker = ui_state.adding.then(|| {
             let hsl = ui_state.hsl;
             let rgb = hsl_rgb(hsl);
-            let preview = srgb(rgb.map(|v| f32::from(v) / 255.0));
+            let preview = srgb(rgb);
             let slider = |id: &'static str, label: &'static str, i: usize, max: f32, set: fn(&mut Self, f32)| {
                 div()
                     .flex()
@@ -73,7 +72,7 @@ impl CanvasView {
             let sat = slider("pen-s", "S", 1, 100., |t, v| t.pen_ui.hsl[1] = v);
             let lum = slider("pen-l", "L", 2, 100., |t, v| t.pen_ui.hsl[2] = v);
             let commit = ui::label_button("pen-color-commit", "Add", false, th, layout).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(i) = this.session.add_color(rgb) {
+                if let Some(i) = this.session.palette.add(rgb) {
                     this.session.pen.color = i;
                     this.pen_ui.adding = false;
                 }
@@ -132,6 +131,6 @@ fn hsl_rgb([h, s, l]: [f32; 3]) -> [u8; 3] {
     [c.red, c.green, c.blue].map(|v| (v * 255.0).round() as u8)
 }
 
-fn srgb([r, g, b]: [f32; 3]) -> Hsla {
-    gpui::rgb_to_hsla(gpui::Rgba::new(r, g, b, 1.0))
+fn srgb([r, g, b]: [u8; 3]) -> Hsla {
+    gpui::rgb_to_hsla(gpui::Rgba::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0))
 }
