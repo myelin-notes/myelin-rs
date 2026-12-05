@@ -128,7 +128,6 @@ pub struct CanvasView {
     focus: FocusHandle,
     ranges: Vec<Vec<Range<u32>>>,
     stats: Stats,
-    pending_synth: Option<u32>,
     insets: WindowInsets,
     popover: Option<hud::Popover>,
     pen_ui: hud::PenUi,
@@ -221,7 +220,6 @@ impl CanvasView {
             focus,
             ranges: Vec::new(),
             stats: Stats::default(),
-            pending_synth: std::env::var("INK_SYNTH").ok().and_then(|n| n.parse().ok()),
             insets: WindowInsets::default(),
             popover: None,
             pen_ui: hud::PenUi::default(),
@@ -581,11 +579,6 @@ impl Render for CanvasView {
         let layout = Layout::get(cx);
         self.hud.begin_frame();
         self.ensure_gpu(window);
-        if self.gpu.is_some()
-            && let Some(n) = self.pending_synth.take()
-        {
-            self.session.synth(&mut self.doc, n);
-        }
         self.drain_input();
         self.session.tick(now);
         if self.session.animating() {

@@ -4,9 +4,6 @@ const SMALL_DESKTOP_BELOW: f32 = 768.;
 const TABLET_MIN_EDGE: f32 = 700.;
 const MOBILE: bool = cfg!(any(target_os = "ios", target_os = "android"));
 
-// Debug builds only: `MYELIN_TOUCH=1` previews comfortable density on desktop.
-static FORCE_TOUCH: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| cfg!(debug_assertions) && std::env::var_os("MYELIN_TOUCH").is_some());
-
 /// Phone and Tablet come from the device, Desktop and SmallDesktop from the window width.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum FormFactor {
@@ -17,15 +14,8 @@ pub enum FormFactor {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Density {
-    Dense,
-    Comfortable,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct Layout {
     pub form_factor: FormFactor,
-    pub density: Density,
 }
 
 impl Global for Layout {}
@@ -46,24 +36,25 @@ impl Layout {
                 },
             );
             if edge < TABLET_MIN_EDGE { FormFactor::Phone } else { FormFactor::Tablet }
+        } else if *crate::env::FORCE_TABLET_LAYOUT {
+            FormFactor::Tablet
         } else if f32::from(window.viewport_size().width) < SMALL_DESKTOP_BELOW {
             FormFactor::SmallDesktop
         } else {
             FormFactor::Desktop
         };
-        let density = if MOBILE || *FORCE_TOUCH { Density::Comfortable } else { Density::Dense };
-        let next = Layout { form_factor, density };
+        let next = Layout { form_factor };
         if cx.try_global::<Layout>() != Some(&next) {
             cx.set_global(next);
         }
     }
 
     pub fn get(cx: &App) -> Layout {
-        cx.try_global::<Layout>().copied().unwrap_or(Layout { form_factor: FormFactor::Desktop, density: Density::Dense })
+        cx.try_global::<Layout>().copied().unwrap_or(Layout { form_factor: FormFactor::Desktop })
     }
 
     pub fn comfortable(self) -> bool {
-        self.density == Density::Comfortable
+        matches!(self.form_factor, FormFactor::Phone | FormFactor::Tablet)
     }
 
     pub fn phone(self) -> bool {
@@ -74,7 +65,6 @@ impl Layout {
         self.form_factor == FormFactor::Tablet
     }
 
-    /// Desktop window too narrow for a persistent sidebar, which becomes an overlay drawer.
     pub fn drawer(self) -> bool {
         self.form_factor == FormFactor::SmallDesktop
     }

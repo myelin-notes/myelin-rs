@@ -1,10 +1,11 @@
 pub mod controls;
+pub mod env;
 mod hud;
 mod layout;
 pub mod theme;
 
 pub use hud::*;
-pub use layout::{Density, FormFactor, Layout};
+pub use layout::{FormFactor, Layout};
 pub use theme::Theme;
 
 use gpui::{Div, ElementId, IntoElement, Stateful, colors::Colors, div, prelude::*};
