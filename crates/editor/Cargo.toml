@@ -40,3 +40,7 @@ ui = { workspace = true, features = ["test-support"] }
 [[test]]
 name = "hud"
 harness = false
+
+[[test]]
+name = "isolation"
+harness = false

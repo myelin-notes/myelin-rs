@@ -71,7 +71,7 @@ fn press(base: Stateful<Div>, selected: bool, th: &Theme) -> Stateful<Div> {
     }
     let t = &th.recipes.toolbar;
     let (hover, active) = (t.item.hover.clone(), t.item.active.clone());
-    base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active))
+    base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active)).transitions(|t| t.bg(std::time::Duration::from_millis(120)))
 }
 
 fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, segment: bool, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {

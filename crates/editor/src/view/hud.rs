@@ -1,13 +1,11 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::{Cell, RefCell}, rc::Rc};
 
-use gpui::{Bounds, ColorExt as _, Context, CursorStyle, Div, Pixels, SharedString, Stateful, Window, canvas, div, prelude::*, px};
-use ui::{Layout, Theme, icons};
+use gpui::{App, Bounds, ColorExt as _, Context, CursorStyle, Div, Entity, Pixels, SharedString, Stateful, StyleRefinement, Window, canvas, div, prelude::*, px};
+use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
 mod insert;
 mod layers;
 mod pen;
-
-pub(super) use pen::PenUi;
 
 use super::CanvasView;
 use crate::session::{Handle, SELECT_PAD_PX, Tool};
@@ -57,6 +55,53 @@ fn cursor(h: Handle) -> CursorStyle {
     }
 }
 
+/// Root view: the canvas is cached so chrome animations repaint without re-running its render.
+pub struct Editor {
+    canvas: Entity<CanvasView>,
+    chrome: Entity<Chrome>,
+}
+
+impl Editor {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let canvas = cx.new(|cx| CanvasView::new(window, cx));
+        let chrome = cx.new(|_| Chrome { canvas: canvas.clone(), popover: None, picker: None, bar_size: Rc::default() });
+        Self { canvas, chrome }
+    }
+
+    pub fn canvas_renders(&self, cx: &App) -> u64 {
+        self.canvas.read(cx).renders
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        Layout::update(window, cx);
+        div().size_full().relative().child(self.canvas.clone().cached(StyleRefinement::default().size_full())).child(div().absolute().inset_0().child(self.chrome.clone()))
+    }
+}
+
+/// Screen-fixed HUD; it reads the canvas, so it re-renders when the canvas notifies and not the other way round.
+struct Chrome {
+    canvas: Entity<CanvasView>,
+    popover: Option<Popover>,
+    picker: Option<Entity<ColorPicker>>,
+    bar_size: Rc<Cell<[f32; 2]>>,
+}
+
+impl Render for Chrome {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (th, layout) = (Theme::get(cx), Layout::get(cx));
+        let c = self.canvas.read(cx);
+        c.hud.begin_frame();
+        div()
+            .size_full()
+            .children(self.selection_bar(c, &th, layout, window, cx))
+            .child(self.rail(c, &th, layout, window, cx))
+            .child(self.status(c, &th, layout, window, cx))
+            .children(self.color_modal(&th, layout, cx))
+    }
+}
+
 impl CanvasView {
     pub(super) fn selection(&self, th: &Theme) -> Option<Div> {
         let (_, r) = self.session.selected_rect(&self.doc)?;
@@ -85,31 +130,41 @@ impl CanvasView {
         });
         Some(div().absolute().size_full().child(outline).children(handles))
     }
+}
+
+impl Chrome {
+    /// A handler that runs on the canvas and then notifies it.
+    fn act<E>(&self, f: impl Fn(&mut CanvasView, &mut Window, &mut Context<CanvasView>) + 'static) -> impl Fn(&E, &mut Window, &mut App) + 'static {
+        let canvas = self.canvas.clone();
+        move |_, window, cx| {
+            canvas.update(cx, |this, cx| {
+                f(this, window, cx);
+                cx.notify();
+            })
+        }
+    }
 
     #[allow(clippy::too_many_arguments)]
-    fn bar_button(&self, th: &Theme, layout: Layout, id: &'static str, label: SharedString, glyph: &'static str, on: bool, disabled: bool, act: fn(&mut Self), cx: &mut Context<Self>) -> Stateful<Div> {
+    fn bar_button(&self, th: &Theme, layout: Layout, id: &'static str, label: SharedString, glyph: &'static str, on: bool, disabled: bool, act: fn(&mut CanvasView)) -> Stateful<Div> {
         let b = ui::bar_button(id, label.clone(), glyph, on, disabled, th, layout).tooltip(ui::tip(label, None));
         if disabled {
             return b;
         }
-        b.on_click(cx.listener(move |this, _, _, cx| {
-            act(this);
-            cx.notify();
-        }))
+        b.on_click(self.act(move |this, _, _| act(this)))
     }
 
-    pub(super) fn selection_bar(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Option<Div> {
-        let r = self.session.toolbar_rect(&self.doc)?;
-        let (o, z, pad) = (self.session.camera.offset, self.session.camera.zoom, SELECT_PAD_PX);
+    fn selection_bar(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>) -> Option<Div> {
+        let r = c.session.toolbar_rect(&c.doc)?;
+        let (o, z, pad) = (c.session.camera.offset, c.session.camera.zoom, SELECT_PAD_PX);
         let target = [(r[0] + o[0]) * z - pad, (r[1] + o[1]) * z - pad, r[2] * z + 2.0 * pad, r[3] * z + 2.0 * pad];
-        let anchor = self.session.anchor_ui(&self.doc).map(|ui| {
+        let anchor = c.session.anchor_ui(&c.doc).map(|ui| {
             let (label, glyph) = if ui.anchored { (ui::t!(cx, canvas.selectionToolbar.unanchor), icons::UNLINK) } else { (ui::t!(cx, canvas.selectionToolbar.anchor), icons::ANCHOR) };
             [
-                self.bar_button(th, layout, "anchor", label, glyph, ui.anchored, !ui.anchored && !ui.can_anchor, |t| t.session.toggle_anchor(&mut t.doc), cx),
-                self.bar_button(th, layout, "anchor-space", ui::t!(cx, canvas.selectionToolbar.makeSpace), icons::ROWS, ui.makes_space, !ui.anchored, |t| t.session.toggle_space(&mut t.doc), cx),
+                self.bar_button(th, layout, "anchor", label, glyph, ui.anchored, !ui.anchored && !ui.can_anchor, |t| t.session.toggle_anchor(&mut t.doc)),
+                self.bar_button(th, layout, "anchor-space", ui::t!(cx, canvas.selectionToolbar.makeSpace), icons::ROWS, ui.makes_space, !ui.anchored, |t| t.session.toggle_space(&mut t.doc)),
             ]
         });
-        let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, false, |t| t.session.delete_selected(&mut t.doc), cx);
+        let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, false, |t| t.session.delete_selected(&mut t.doc));
         let measured = self.bar_size.clone();
         // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.
         let measure = canvas(
@@ -126,22 +181,25 @@ impl CanvasView {
             .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false)))
             .child(delete)
             .child(measure.absolute().size_full());
-        let (v, insets) = (window.viewport_size(), self.insets.effective());
+        let (v, insets) = (window.viewport_size(), c.insets.effective());
         let area = [insets.left.as_f32(), insets.top.as_f32(), (v.width - insets.left - insets.right).as_f32(), (v.height - insets.top - insets.bottom).as_f32()];
         let size = self.bar_size.get();
         let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
-        Some(div().absolute().left(px(x)).top(px(y)).when(size == [0.0; 2], |d| d.opacity(0.0)).child(self.hud.track(bar)))
+        Some(div().absolute().left(px(x)).top(px(y)).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)))
     }
 
-    fn tool_button(&self, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: SharedString, cx: &mut Context<Self>) -> Stateful<Div> {
-        ui::tool_button(("tool", tool as usize), label.clone(), glyph, self.session.tool == tool, th, layout)
+    fn tool_button(&self, c: &CanvasView, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: SharedString, cx: &Context<Self>) -> Stateful<Div> {
+        ui::tool_button(("tool", tool as usize), label.clone(), glyph, c.session.tool == tool, th, layout)
             .tooltip(ui::tip(label, None))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if tool == Tool::Pen && this.session.tool == Tool::Pen {
+                if tool == Tool::Pen && this.canvas.read(cx).session.tool == Tool::Pen {
                     return this.toggle_popover(Popover::Pen, cx);
                 }
                 this.popover = None;
-                this.session.set_tool(tool);
+                this.canvas.update(cx, |c, cx| {
+                    c.session.set_tool(tool);
+                    cx.notify();
+                });
                 cx.notify();
             }))
     }
@@ -152,7 +210,7 @@ impl CanvasView {
     }
 
     /// The tool rail with its popovers: a column on the left, a row along the bottom on phones.
-    pub(super) fn rail(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Div {
+    fn rail(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
         let vertical = !layout.phone();
         let insert = ui::tool_button("insert", ui::t!(cx, canvas.toolbar.insert), icons::PLUS, self.popover == Some(Popover::Insert), th, layout)
             .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.insert), None))
@@ -163,59 +221,56 @@ impl CanvasView {
         let bar = ui::bar(th, vertical)
             .child(insert)
             .child(ui::divider(th, vertical))
-            .child(self.tool_button(th, layout, Tool::Select, icons::POINTER, ui::t!(cx, canvas.tools.select), cx))
-            .child(self.tool_button(th, layout, Tool::Pen, icons::PEN, ui::t!(cx, canvas.tools.pen), cx))
-            .child(self.tool_button(th, layout, Tool::Text, icons::TEXT, ui::t!(cx, canvas.tools.text), cx))
-            .child(self.tool_button(th, layout, Tool::Latex, icons::SIGMA, ui::t!(cx, canvas.insert.latex.label), cx))
-            .child(self.tool_button(th, layout, Tool::Page, icons::PAGE, ui::t!(cx, canvas.tools.page), cx))
+            .child(self.tool_button(c, th, layout, Tool::Select, icons::POINTER, ui::t!(cx, canvas.tools.select), cx))
+            .child(self.tool_button(c, th, layout, Tool::Pen, icons::PEN, ui::t!(cx, canvas.tools.pen), cx))
+            .child(self.tool_button(c, th, layout, Tool::Text, icons::TEXT, ui::t!(cx, canvas.tools.text), cx))
+            .child(self.tool_button(c, th, layout, Tool::Latex, icons::SIGMA, ui::t!(cx, canvas.insert.latex.label), cx))
+            .child(self.tool_button(c, th, layout, Tool::Page, icons::PAGE, ui::t!(cx, canvas.tools.page), cx))
             .child(ui::divider(th, vertical))
             .child(layers);
         let panel = self.popover.map(|p| {
             let panel = match p {
                 Popover::Insert => self.insert_menu(th, cx),
-                Popover::Layers => self.layers_panel(th, layout, cx),
-                Popover::Pen => div().child(self.pen_panel(th, layout, window, cx)),
+                Popover::Layers => self.layers_panel(c, th, layout, cx),
+                Popover::Pen => div().child(self.pen_panel(c, th, layout, window, cx)),
             };
-            let anchor = div().absolute().child(self.hud.track(panel));
+            let anchor = div().absolute().child(c.hud.track(panel));
             if vertical { anchor.top_0().left_full().ml_2() } else { anchor.bottom_full().left_0().mb_2() }
         });
-        let rail = div().relative().child(self.hud.track(bar)).children(panel);
-        let insets = self.insets.effective();
+        let rail = div().relative().child(c.hud.track(bar)).children(panel);
+        let insets = c.insets.effective();
         if vertical {
             div().absolute().top(insets.top).bottom(insets.bottom).left(px(RAIL_EDGE_PX)).flex().items_center().child(rail)
         } else {
             div().absolute().left_0().right_0().bottom(insets.bottom + px(12.)).flex().justify_center().child(rail)
         }
     }
-    pub(super) fn status(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Div {
-        let locked = self.session.zoom_locked;
-        let zoom = th.text(div(), &th.recipes.text.caption).child(format!("{:.0}%", self.session.camera.zoom * 100.0));
+
+    fn status(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
+        let locked = c.session.zoom_locked;
+        let zoom = th.text(div(), &th.recipes.text.caption).child(format!("{:.0}%", c.session.camera.zoom * 100.0));
         let pill = ui::bar(th, false)
             .gap_1()
             .pr_3()
             .child(
-                ui::mini_button("fit", ui::t!(cx, canvas.statusBar.fitContent), icons::CROSSHAIR, false, th, layout).tooltip(ui::tip(ui::t!(cx, canvas.statusBar.fitContent), None)).on_click(cx.listener(|this, _, window, cx| {
+                ui::mini_button("fit", ui::t!(cx, canvas.statusBar.fitContent), icons::CROSSHAIR, false, th, layout).tooltip(ui::tip(ui::t!(cx, canvas.statusBar.fitContent), None)).on_click(self.act(|this, window, _| {
                     let v = window.viewport_size();
                     this.session.fit_content(&this.doc, [v.width.as_f32(), v.height.as_f32()]);
-                    cx.notify();
                 })),
             )
             .child(
                 ui::mini_button("zoom-lock", if locked { ui::t!(cx, canvas.statusBar.unlockZoom) } else { ui::t!(cx, canvas.statusBar.lockZoom) }, if locked { icons::LOCK } else { icons::UNLOCK }, locked, th, layout)
                     .tooltip(ui::tip(if locked { ui::t!(cx, canvas.statusBar.unlockZoom) } else { ui::t!(cx, canvas.statusBar.lockZoom) }, None))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.session.toggle_zoom_lock();
-                        cx.notify();
-                    })),
+                    .on_click(self.act(|this, _, _| this.session.toggle_zoom_lock())),
             )
             .child(zoom.when(locked, |d| d.opacity(0.6)));
         let dev = cfg!(debug_assertions).then(|| {
             let mono = th.text(div(), &th.recipes.text.mono).text_size(th.tokens.text.caption);
-            ui::float(th).px_3().py_2().max_w(px((window.viewport_size().width.as_f32() - 2.0 * STATUS_EDGE_PX).max(120.0))).child(mono.child(self.stats_text()))
+            ui::float(th).px_3().py_2().max_w(px((window.viewport_size().width.as_f32() - 2.0 * STATUS_EDGE_PX).max(120.0))).child(mono.child(c.stats_text()))
         });
         // On phones the bottom edge is the rail's, so the status moves to the top corner.
-        let col = div().flex().flex_col().items_end().gap_2().children(dev).child(self.hud.track(pill));
-        let insets = self.insets.effective();
+        let col = div().flex().flex_col().items_end().gap_2().children(dev).child(c.hud.track(pill));
+        let insets = c.insets.effective();
         let at = div().absolute().right(px(STATUS_EDGE_PX));
         if layout.phone() { at.top(insets.top + px(12.)).child(col) } else { at.bottom(insets.bottom + px(12.)).child(col) }
     }

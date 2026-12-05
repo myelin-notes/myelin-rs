@@ -1,11 +1,11 @@
-use editor::CanvasView;
+use editor::Editor;
 use gpui::AppContext as _;
 use ui::testing::{Harness, Role, run};
 
 const SIZES: [(f32, f32); 3] = [(390., 844.), (820., 1180.), (1440., 900.)];
 
 fn open(w: f32, h: f32) -> Harness {
-    Harness::open(w, h, editor::bind_text_input_keys, |window, cx| cx.new(|cx| CanvasView::new(window, cx)))
+    Harness::open(w, h, editor::bind_text_input_keys, |window, cx| cx.new(|cx| Editor::new(window, cx)))
 }
 
 fn open_pen_panel(ui: &mut Harness) {

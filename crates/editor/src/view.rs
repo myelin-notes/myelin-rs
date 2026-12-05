@@ -1,4 +1,4 @@
-use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet}, ops::Range, rc::Rc};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, ops::Range, rc::Rc};
 
 use web_time::{Duration, Instant};
 
@@ -12,7 +12,7 @@ use gpui::{
     Point, Pixels, Render, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas,
     div, prelude::*, size,
 };
-use ui::{Layout, Theme};
+use ui::Theme;
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use mobl_adapter::{
     pen::{self, PenSample},
@@ -36,6 +36,8 @@ use crate::{
 };
 
 mod hud;
+
+pub use hud::Editor;
 
 const MARGIN_PX: f32 = 2.0;
 const MOUSE_ID: u64 = u64::MAX;
@@ -124,10 +126,8 @@ pub struct CanvasView {
     ranges: Vec<Vec<Range<u32>>>,
     stats: Stats,
     insets: WindowInsets,
-    popover: Option<hud::Popover>,
-    pen_ui: hud::PenUi,
     hud: hud::Rects,
-    bar_size: Rc<Cell<[f32; 2]>>,
+    renders: u64,
     hud_pointers: HashSet<(bool, u64)>,
 }
 
@@ -216,10 +216,8 @@ impl CanvasView {
             ranges: Vec::new(),
             stats: Stats::default(),
             insets: WindowInsets::default(),
-            popover: None,
-            pen_ui: hud::PenUi::default(),
             hud: hud::Rects::default(),
-            bar_size: Rc::default(),
+            renders: 0,
             hud_pointers: HashSet::new(),
         }
     }
@@ -562,10 +560,8 @@ impl Render for CanvasView {
                 self.stats.frame_ms += 0.1 * (dt - self.stats.frame_ms);
             }
         }
+        self.renders += 1;
         let th = Theme::get(cx);
-        Layout::update(window, cx);
-        let layout = Layout::get(cx);
-        self.hud.begin_frame();
         self.ensure_gpu(window);
         self.drain_input();
         self.session.tick(now);
@@ -633,9 +629,5 @@ impl Render for CanvasView {
             .children(selection)
             .children(chrome)
             .children(overlay)
-            .children(self.selection_bar(&th, layout, window, cx))
-            .child(self.rail(&th, layout, window, cx))
-            .child(self.status(&th, layout, window, cx))
-            .children(self.color_modal(&th, layout, cx))
     }
 }

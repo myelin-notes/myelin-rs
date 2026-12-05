@@ -1,28 +1,31 @@
 use gpui::{Context, Div, div, prelude::*};
 use ui::{Theme, icons};
 
-use super::super::{CanvasView, SYNTH_BATCH};
+use super::{super::SYNTH_BATCH, Chrome};
 
-impl CanvasView {
-    pub(super) fn insert_menu(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
+impl Chrome {
+    pub(super) fn insert_menu(&self, th: &Theme, cx: &Context<Self>) -> Div {
         let menu = ui::menu(th)
             .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
             .child(ui::menu_item("import-pdf", icons::IMPORT, ui::t!(cx, canvas.insert.importPdf), th).on_click(cx.listener(|this, _, window, cx| {
                 this.popover = None;
-                if let Some(g) = this.gpu.as_mut() {
-                    g.pdf.import(window, cx);
-                }
+                this.canvas.update(cx, |c, cx| {
+                    if let Some(g) = c.gpu.as_mut() {
+                        g.pdf.import(window, cx);
+                    }
+                    cx.notify();
+                });
                 cx.notify();
             })));
         let dev = cfg!(debug_assertions).then(|| {
             ui::menu(th)
                 .child(ui::menu_label(th, "Debug"))
-                .child(ui::menu_item("synth", icons::PLUS, "+10k strokes", th).on_click(cx.listener(|this, _, _, cx| {
-                    this.session.synth(&mut this.doc, SYNTH_BATCH);
-                    cx.notify();
-                })))
+                .child(ui::menu_item("synth", icons::PLUS, "+10k strokes", th).on_click(self.act(|this, _, _| this.session.synth(&mut this.doc, SYNTH_BATCH))))
                 .child(ui::menu_item("clear", icons::CLOSE, "Clear", th).on_click(cx.listener(|this, _, _, cx| {
-                    this.session.clear(&mut this.doc);
+                    this.canvas.update(cx, |c, cx| {
+                        c.session.clear(&mut c.doc);
+                        cx.notify();
+                    });
                     this.popover = None;
                     cx.notify();
                 })))

@@ -1,22 +1,17 @@
-use gpui::{div, prelude::*, px, App, Context, Div, Entity, Hsla, Stateful, Window};
+use gpui::{div, prelude::*, px, App, Context, Div, Hsla, Stateful, Window};
 use ui::{color_picker::ColorPicker, Layout, Theme};
 
-use super::super::CanvasView;
+use super::{super::CanvasView, Chrome};
 use crate::{
     palette::{self, PRESETS},
     session::PenSettings,
 };
 
-#[derive(Default)]
-pub(in crate::view) struct PenUi {
-    picker: Option<Entity<ColorPicker>>,
-}
-
-impl CanvasView {
-    pub(super) fn pen_panel(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let pen = self.session.pen;
-        let me = cx.entity();
-        let on = |f: fn(&mut Self, f32)| {
+impl Chrome {
+    pub(super) fn pen_panel(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
+        let pen = c.session.pen;
+        let me = self.canvas.clone();
+        let on = |f: fn(&mut CanvasView, f32)| {
             let me = me.clone();
             move |v: f32, _: &mut Window, cx: &mut App| {
                 me.update(cx, |this, cx| {
@@ -27,13 +22,10 @@ impl CanvasView {
         };
         let ink = palette::ink(th);
         let presets = std::iter::once(ink).chain(PRESETS).enumerate().map(|(i, c)| (i as u8, srgb(c), false));
-        let custom = self.session.palette.custom().iter().filter(|c| !c.hidden).map(|c| (c.index, srgb(c.rgb), true));
+        let custom = c.session.palette.custom().iter().filter(|c| !c.hidden).map(|c| (c.index, srgb(c.rgb), true));
         let row = presets.chain(custom);
         let swatches = row.map(|(i, c, removable)| {
-            let s = ui::controls::swatch(("pen-color", i as usize), ui::t!(cx, canvas.toolOptions.swatch, index = i), c, pen.color == i, th, layout).on_click(cx.listener(move |this, _, _, cx| {
-                this.session.select_color(i);
-                cx.notify();
-            }));
+            let s = ui::controls::swatch(("pen-color", i as usize), ui::t!(cx, canvas.toolOptions.swatch, index = i), c, pen.color == i, th, layout).on_click(self.act(move |this, _, _| this.session.select_color(i)));
             if !removable {
                 return s;
             }
@@ -79,14 +71,11 @@ impl CanvasView {
             }
         });
         let pressure = div().flex().items_center().justify_between().child(th.text(div(), &th.recipes.text.muted).child(ui::t!(cx, canvas.toolOptions.pressure))).child(
-            ui::controls::switch("pen-pressure", ui::t!(cx, canvas.toolOptions.pressure), pen.pressure, th).on_click(cx.listener(|this, _, _, cx| {
-                this.session.pen.pressure = !this.session.pen.pressure;
-                cx.notify();
-            })),
+            ui::controls::switch("pen-pressure", ui::t!(cx, canvas.toolOptions.pressure), pen.pressure, th).on_click(self.act(|this, _, _| this.session.pen.pressure = !this.session.pen.pressure)),
         );
 
         // ponytail: the cap assumes the rail is about 260px tall and centred; measure it if the rail grows.
-        let insets = self.insets.effective();
+        let insets = c.insets.effective();
         let avail = window.viewport_size().height.as_f32() - insets.top.as_f32() - insets.bottom.as_f32();
         let max_h = if layout.phone() { avail - 90.0 } else { avail / 2.0 + 100.0 };
         ui::controls::panel(th)
@@ -105,39 +94,45 @@ fn srgb([r, g, b]: [u8; 3]) -> Hsla {
     gpui::rgb_to_hsla(gpui::Rgba::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0))
 }
 
-impl CanvasView {
+impl Chrome {
     fn open_color_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.pen_ui.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], window, cx));
+        self.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], window, cx));
         cx.notify();
     }
 
-    fn close_color_modal(&mut self, cx: &mut Context<Self>) {
-        self.pen_ui.picker = None;
+    // The hex field held focus; without handing it back the canvas would stop receiving keys.
+    fn close_color_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.picker = None;
+        let focus = self.canvas.read(cx).focus.clone();
+        window.focus(&focus, cx);
         cx.notify();
     }
 
-    fn commit_color_modal(&mut self, cx: &mut Context<Self>) {
-        let Some(rgb) = self.pen_ui.picker.as_ref().map(|p| p.read(cx).rgb()) else {
+    fn commit_color_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(rgb) = self.picker.as_ref().map(|p| p.read(cx).rgb()) else {
             return;
         };
-        if self.session.add_color(rgb).is_some() {
-            self.pen_ui.picker = None;
+        let added = self.canvas.update(cx, |c, cx| {
+            cx.notify();
+            c.session.add_color(rgb).is_some()
+        });
+        if added {
+            self.close_color_modal(window, cx);
         }
-        cx.notify();
     }
 
-    pub(in crate::view) fn color_modal(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let picker = self.pen_ui.picker.clone()?;
+    pub(super) fn color_modal(&self, th: &Theme, layout: Layout, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let picker = self.picker.clone()?;
         let me = cx.entity();
-        let cancel = ui::label_button("pen-color-cancel", ui::t!(cx, common.cancel), false, th, layout).on_click(cx.listener(|this, _, _, cx| this.close_color_modal(cx)));
-        let commit = ui::label_button("pen-color-commit", ui::t!(cx, canvas.toolOptions.add), false, th, layout).on_click(cx.listener(|this, _, _, cx| this.commit_color_modal(cx)));
+        let cancel = ui::label_button("pen-color-cancel", ui::t!(cx, common.cancel), false, th, layout).on_click(cx.listener(|this, _, window, cx| this.close_color_modal(window, cx)));
+        let commit = ui::label_button("pen-color-commit", ui::t!(cx, canvas.toolOptions.add), false, th, layout).on_click(cx.listener(|this, _, window, cx| this.commit_color_modal(window, cx)));
         let foot = div().flex().items_center().justify_end().gap(th.tokens.space.sm).child(cancel).child(commit);
         let body = div().flex().flex_col().gap(th.tokens.space.md).child(picker).child(foot);
         let dismiss = {
             let me = me.clone();
-            move |_: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.close_color_modal(cx))
+            move |window: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.close_color_modal(window, cx))
         };
-        let confirm = move |_: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.commit_color_modal(cx));
-        Some(self.hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm)))
+        let confirm = move |window: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.commit_color_modal(window, cx));
+        Some(self.canvas.read(cx).hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm)))
     }
 }

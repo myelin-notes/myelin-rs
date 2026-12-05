@@ -27,7 +27,7 @@ pub fn run() -> gpui::ApplicationHandle {
             },
             |window, cx| {
                 ui::theme::Theme::set_color_mode(ui::theme::ColorMode::System, window, cx);
-                cx.new(|cx| editor::CanvasView::new(window, cx))
+                cx.new(|cx| editor::Editor::new(window, cx))
             },
         )
         .unwrap();
