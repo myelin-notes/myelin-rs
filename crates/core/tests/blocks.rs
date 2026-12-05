@@ -16,7 +16,7 @@ fn latex() -> BlockKind {
 fn round_trip_all_kinds() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let pdf = BlockKind::Pdf { blob: "b-1".into(), pages: vec![[612.0, 792.0], [595.0, 842.0]] };
+    let pdf = BlockKind::Pdf { blob: "b-1".into(), pages: vec![[612.0, 792.0], [595.0, 842.0]], name: "a.pdf".into() };
     let ids = [
         d.add_block(l, [1.0, 2.0, 30.0, 4.0], text("hi")).unwrap(),
         d.add_block(l, [5.0, 6.0, 70.0, 8.0], latex()).unwrap(),
@@ -101,7 +101,7 @@ fn later_pdf_hit_over_earlier_text() {
     let mut d = Document::new();
     let l = d.add_layer();
     d.add_block(l, [0.0, 0.0, 50.0, 50.0], text("a")).unwrap();
-    let pdf = BlockKind::Pdf { blob: "b-1".into(), pages: vec![[10.0, 10.0]] };
+    let pdf = BlockKind::Pdf { blob: "b-1".into(), pages: vec![[10.0, 10.0]], name: String::new() };
     let top = d.add_block(l, [20.0, 20.0, 50.0, 50.0], pdf).unwrap();
     assert_eq!(d.hit([30.0, 30.0], 0.0, false, |_| true), Some(ElementHandle::Block(top)));
 }

@@ -34,6 +34,11 @@ icons! {
     UNLINK = "unlink",
     ROWS = "rows-3",
     TRASH = "trash-2",
+    MENU = "menu",
+    PENCIL = "pencil",
+    CONTINUOUS = "gallery-vertical",
+    DOWNLOAD = "download",
+    CHECK = "check",
 }
 
 pub fn assets() -> AssetRegistry {

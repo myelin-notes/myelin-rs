@@ -498,7 +498,7 @@ impl Document {
     /// [x, y, w, h] in world units; `None` for a missing or malformed element.
     pub fn bounds(&self, e: &ElementHandle) -> Option<[f32; 4]> {
         match e {
-            ElementHandle::Block(id) => self.find_block(*id).map(|(_, b)| b.rect),
+            ElementHandle::Block(id) => self.find_block(*id).map(|(_, b)| b.kind.outer(b.rect)),
             ElementHandle::Stroke { layer, index } => {
                 let [x0, y0, x1, y1] = *self.layers.iter().find(|l| l.id == *layer)?.stroke_bounds.get(*index as usize)?;
                 [x0, y0, x1, y1].iter().all(|v| v.is_finite()).then_some([x0, y0, x1 - x0, y1 - y0])
@@ -515,6 +515,7 @@ impl Document {
     pub fn set_rect(&mut self, e: &ElementHandle, rect: [f32; 4]) -> Option<ElementHandle> {
         match e {
             ElementHandle::Block(id) => {
+                let rect = self.find_block(*id)?.1.kind.inner(rect);
                 self.set_block_rect(*id, rect);
                 Some(e.clone())
             }
@@ -615,7 +616,8 @@ impl Document {
         self.blocks_rev += wrote as u64;
     }
 
-    fn set_block_rect(&mut self, id: BlockId, rect: [f32; 4]) {
+    /// Sets a block's content rect; `set_rect` takes its bounds.
+    pub fn set_block_rect(&mut self, id: BlockId, rect: [f32; 4]) {
         // An anchored block stores its displacement from the anchor's world origin.
         let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
         let stored = |r: [f32; 4]| [r[0] - at[0], r[1] - at[1], r[2], r[3]];
@@ -691,7 +693,7 @@ impl Document {
             if ink.is_some() {
                 return ink;
             }
-            if let Some(e) = l.blocks.iter().rev().find(|e| accept(&e.kind) && inside(e.rect)) {
+            if let Some(e) = l.blocks.iter().rev().find(|e| accept(&e.kind) && inside(e.kind.outer(e.rect))) {
                 return Some(ElementHandle::Block(e.id));
             }
         }

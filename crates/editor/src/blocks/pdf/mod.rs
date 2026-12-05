@@ -59,7 +59,8 @@ impl PdfRenderer {
         let min = [-ctx.offset[0] - m, -ctx.offset[1] - m];
         let max = [ctx.viewport_px[0] / ppu - ctx.offset[0] + m, ctx.viewport_px[1] / ppu - ctx.offset[1] + m];
         for item in ctx.blocks {
-            let BlockKind::Pdf { blob, pages } = &item.el.kind else { continue };
+            let BlockKind::Pdf { blob, pages, .. } = &item.el.kind else { continue };
+            ctx.card(item.el.kind.outer(item.rect));
             let Some(pdf) = self.doc(blob, ctx) else { continue };
             let s = layout::scale(pages, item.rect);
             if !(s.is_finite() && s > 0.0) {
@@ -131,10 +132,11 @@ impl PdfRenderer {
                 .spawn(async move {
                     let bytes: Arc<[u8]> = std::fs::read(&path).map_err(|e| e.to_string())?.into();
                     let pages = parse::page_sizes(&bytes)?;
-                    Ok::<_, String>((bytes, pages))
+                    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                    Ok::<_, String>((bytes, pages, name))
                 })
                 .await;
-            let (bytes, pages) = match loaded {
+            let (bytes, pages, name) = match loaded {
                 Ok(l) => l,
                 Err(e) => return log::error!("PDF import failed: {e}"),
             };
@@ -148,7 +150,7 @@ impl PdfRenderer {
                 let layer = s.active_layer(doc).unwrap_or_else(|| doc.add_layer());
                 s.set_active_layer(doc, layer);
                 let blob = doc.blobs.insert(bytes);
-                if let Some(id) = doc.add_block(layer, [x, y, w, h], BlockKind::Pdf { blob, pages }) {
+                if let Some(id) = doc.add_block(layer, [x, y, w, h], BlockKind::Pdf { blob, pages, name }) {
                     s.set_tool(Tool::Select);
                     s.selected = Some(ElementHandle::Block(id));
                 }

@@ -4,7 +4,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, BoxShadow, Context, Entity, FocusHandle, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
+    relative, svg,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
@@ -13,17 +14,19 @@ use gpui_elements::editable_text::{
 };
 use myelin_core::{
     block::{BlockId, BlockKind, Layout, Page, Preset},
-    doc::{Document, ElementHandle},
+    doc::Document,
 };
-use ui::{Theme, button};
+use ui::{Theme, button, icons};
 
 use super::search::{At, Find};
 use crate::{session::Session, view::CanvasView};
 
-const HEADER_H: f32 = 56.0;
 const MENU_BTN: f32 = 32.0;
 const MENU_W: f32 = 200.0;
-const GAP: f32 = 6.0;
+const MENU_GAP: f32 = 6.0;
+const VIEW_PAD: f32 = 12.0;
+// ponytail: below this zoom frame names are unreadable, so the header is hidden; upgrade to a screen-space fixed-size name label above the card.
+const MIN_HEADER_ZOOM: f32 = 0.35;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -53,9 +56,35 @@ struct FindInput {
     _observe: Subscription,
 }
 
+struct Menu {
+    id: BlockId,
+    cur: usize,
+    // The highlight follows `cur` only after keyboard use, like :focus-visible.
+    keyed: bool,
+    focus: FocusHandle,
+    // Focus to give back when the menu closes.
+    prev: Option<FocusHandle>,
+}
+
+#[derive(Clone, Copy)]
+enum Act {
+    Rename,
+    Layout(Layout),
+    Setup,
+    Export(Format),
+}
+
+struct Item {
+    act: Act,
+    icon: &'static str,
+    label: SharedString,
+    checked: bool,
+    sep: bool,
+}
+
 #[derive(Default)]
 struct State {
-    menu: Option<BlockId>,
+    menu: Option<Menu>,
     rename: Option<Rename>,
     setup: Option<Draft>,
     find: Find,
@@ -114,6 +143,14 @@ where
     }
 }
 
+impl State {
+    fn close_menu(&mut self, window: &mut Window, cx: &mut App) {
+        if let Some(prev) = self.menu.take().and_then(|m| m.prev) {
+            window.focus(&prev, cx);
+        }
+    }
+}
+
 impl Chrome {
     /// A text field has focus or is about to, so canvas shortcuts such as Delete must leave the keys alone.
     pub fn typing(&self) -> bool {
@@ -162,7 +199,7 @@ impl Chrome {
         if st.setup.as_ref().is_some_and(|d| page_of(doc, d.id).is_none()) {
             st.setup = None;
         }
-        if st.menu.is_some_and(|id| page_of(doc, id).is_none()) {
+        if st.menu.as_ref().is_some_and(|m| page_of(doc, m.id).is_none()) {
             st.menu = None;
         }
 
@@ -187,30 +224,41 @@ impl Chrome {
 
         let (o, z) = (session.camera.offset, session.camera.zoom);
         let vp = window.viewport_size();
-        let s = z.clamp(0.7, 1.5);
+        let (vw, vh) = (vp.width.as_f32(), vp.height.as_f32());
+        let [side, head, _] = BlockKind::CHROME;
+        let show = z >= MIN_HEADER_ZOOM;
+        if !show {
+            st.menu = None;
+        }
         let mut out = div().absolute().size_full();
         let mut any = false;
         let mut menu: Option<AnyElement> = None;
         let mut setup: Option<AnyElement> = None;
         for layer in doc.layers().iter().filter(|l| l.visible) {
             for b in doc.blocks(layer.id) {
-                let BlockKind::Page(p) = &b.kind else { continue };
-                let r = session.block_rect(b);
+                let (kind, title, page) = match &b.kind {
+                    BlockKind::Page(p) => (ui::t!(cx, canvas.frame.noteKind), SharedString::from(p.name.clone()), Some(p)),
+                    BlockKind::Pdf { name, .. } => (ui::t!(cx, canvas.frame.pdfKind), SharedString::from(name.clone()), None),
+                    _ => continue,
+                };
+                let r = b.kind.outer(session.block_rect(b));
                 let (x, y, w) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z);
-                let (hw, hh) = (w.max(160.0), HEADER_H * s);
-                if x > vp.width.as_f32() || x + hw < 0.0 || y < 0.0 || y - GAP - hh > vp.height.as_f32() {
-                    // An open menu or panel stays with its frame even when the header is off screen.
-                    if st.menu != Some(b.id) && st.setup.as_ref().is_none_or(|d| d.id != b.id) {
-                        continue;
-                    }
+                let open = st.menu.as_ref().is_some_and(|m| m.id == b.id) || st.setup.as_ref().is_some_and(|d| d.id == b.id);
+                // An open menu or panel stays with its frame even when the header is off screen.
+                if !show || !open && (x > vw || x + w < 0.0 || y > vh || y + head * z < 0.0) {
+                    continue;
                 }
                 any = true;
-                out = out.child(header(st, &st_rc, &me, &th, p, Head { id: b.id, at: [x, y - GAP - hh], size: [hw, hh], s }, cx));
-                if st.menu == Some(b.id) {
-                    menu = Some(menu_panel(&st_rc, &me, &th, b.id, p, [x + hw - MENU_W, y - GAP + 4.0], cx));
+                let items = page.map(|p| menu_items(p, cx)).unwrap_or_default();
+                out = out.child(header(st, &st_rc, &me, &th, Head { id: b.id, at: [x, y], width: w, z, kind, title, menu: !items.is_empty() }, cx));
+                // The menu button's right edge is the card's, less the side padding.
+                let anchor = [x + w - side * z - MENU_BTN * z, y + (head - MENU_BTN) / 2.0 * z, MENU_BTN * z];
+                if let Some(m) = st.menu.as_mut().filter(|m| m.id == b.id) {
+                    m.cur = m.cur.min(items.len().saturating_sub(1));
+                    menu = Some(menu_panel(&st_rc, &me, &th, &items, m, [anchor[0], anchor[1], anchor[2], vw, vh], cx));
                 }
-                if let Some(d) = st.setup.as_ref().filter(|d| d.id == b.id) {
-                    setup = Some(setup_panel(&st_rc, &me, &th, d, p, [x + hw - 260.0, y - GAP + 4.0], cx));
+                if let (Some(d), Some(p)) = (st.setup.as_ref().filter(|d| d.id == b.id), page) {
+                    setup = Some(setup_panel(&st_rc, &me, &th, d, p, [x + w - side * z - 260.0, anchor[1] + anchor[2] + MENU_GAP], cx));
                 }
             }
         }
@@ -223,7 +271,10 @@ impl Chrome {
             any = true;
         }
         if menu.is_some() || setup.is_some() {
-            let close = on(&st_rc, &me, |st: &mut State, _, _, _| (st.menu, st.setup) = (None, None));
+            let close = on(&st_rc, &me, |st: &mut State, _, window, cx| {
+                st.close_menu(window, cx);
+                st.setup = None;
+            });
             out = out.child(div().absolute().size_full().occlude().on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, c| close(e, w, c)));
         }
         out = out.children(menu).children(setup);
@@ -261,18 +312,21 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
     (st.find.jump, st.tries) = (false, 0);
 }
 
-/// Where a frame's header goes: top-left and size in window pixels, and its scale.
+/// Where a frame's header goes: the card's top-left and width in window pixels, and the zoom everything scales with.
 struct Head {
     id: BlockId,
     at: [f32; 2],
-    size: [f32; 2],
-    s: f32,
+    width: f32,
+    z: f32,
+    kind: SharedString,
+    title: SharedString,
+    menu: bool,
 }
 
-fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, p: &Page, head: Head, cx: &App) -> AnyElement {
-    let Head { id, at, size, s } = head;
+fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, head: Head, cx: &App) -> AnyElement {
+    let Head { id, at, width, z, kind, title, menu } = head;
     let n = id.counter as usize;
-    let muted = th.tokens.palette.muted;
+    let p = &th.tokens.palette;
     let title = match st.rename.as_ref().filter(|r| r.id == id) {
         Some(r) => {
             let (st2, me2, me3) = (st_rc.clone(), me.clone(), me.clone());
@@ -289,36 +343,56 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, t
                     }
                     let _ = me2.update(cx, |_, vcx| window.blur(vcx));
                 })
-                .child(text_input(("rename", n)).state(r.state.downgrade()).caret_color(th.tokens.palette.fg).w_full().border_b_1().border_color(th.tokens.palette.fg))
+                .child(text_input(("rename", n)).state(r.state.downgrade()).caret_color(p.fg).w_full().pb(px(2.0 * z)).border_b(px(2.0 * z)).border_color(p.fg))
                 .into_any_element()
         }
-        None => {
-            div().truncate().child(p.name.clone()).into_any_element()
-        }
+        None => div().truncate().child(title).into_any_element(),
     };
-    let menu_btn = button(("page-menu", n), "...", false, th).w(px(MENU_BTN * s)).h(px(MENU_BTN * s)).flex().items_center().justify_center().occlude().on_click(on(st_rc, me, move |st: &mut State, _, _, _| {
-        st.menu = if st.menu == Some(id) { None } else { Some(id) };
-    }));
+    let (fg, soft, hover) = (p.fg, p.fg_soft, p.hover);
+    let menu_btn = ui::named(div(), Role::Button, ("page-menu", n), ui::t!(cx, canvas.frame.openMenu))
+        .flex_none()
+        .size(px(MENU_BTN * z))
+        .rounded(px(10.0 * z))
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .cursor_pointer()
+        .text_color(soft)
+        .hover_style(move |s| s.bg(hover).text_color(fg))
+        .child(svg().path(icons::MENU).size(px(MENU_BTN * 0.55 * z)).flex_none())
+        .on_click(on(st_rc, me, move |st: &mut State, _, window, cx| {
+            if st.menu.as_ref().is_some_and(|m| m.id == id) {
+                return st.close_menu(window, cx);
+            }
+            let (focus, prev) = (cx.focus_handle(), window.focused(cx));
+            window.focus(&focus, cx);
+            st.menu = Some(Menu { id, cur: 0, keyed: false, focus, prev });
+        }));
     div()
         .absolute()
         .left(px(at[0]))
         .top(px(at[1]))
-        .w(px(size[0]))
-        .h(px(size[1]))
+        .w(px(width))
+        .h(px(BlockKind::CHROME[1] * z))
+        .px(px(BlockKind::CHROME[0] * z))
         .flex()
         .items_center()
-        .gap_2()
-        .text_color(th.tokens.palette.fg)
+        .gap(px(14.0 * z))
+        .font_family(th.tokens.fonts.ui.clone())
+        .text_color(p.fg)
         .child(
             div()
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().text_size(px(10.0 * s)).text_color(muted).child(ui::t!(cx, canvas.insert.frame.label).to_uppercase()))
-                .child(div().text_size(px(14.0 * s)).child(title)),
+                .justify_center()
+                .gap(px(2.0 * z))
+                .child(div().text_size(px(10.0 * z)).font_weight(gpui::FontWeight::SEMIBOLD).line_height(relative(1.0)).letter_spacing(px(1.2 * z)).text_color(p.muted).child(kind.to_uppercase()))
+                .child(div().text_size(px(14.0 * z)).font_weight(gpui::FontWeight::MEDIUM).line_height(relative(1.2)).letter_spacing(px(-0.07 * z)).child(title)),
         )
-        .child(menu_btn)
+        .when(menu, |d| d.child(menu_btn))
         .into_any_element()
 }
 
@@ -334,25 +408,109 @@ fn start_rename(st: &mut State, doc: &Document, id: BlockId, window: &mut Window
     st.rename = Some(Rename { id, state, was_focused: false, cancel: false, _observe });
 }
 
-fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, id: BlockId, p: &Page, at: [f32; 2], cx: &App) -> AnyElement {
-    let item = |n: usize, label: SharedString, checked: bool, f: fn(&mut State, &mut CanvasView, BlockId, &mut Window, &mut Context<CanvasView>)| {
-        button(("menu", n), label, checked, th)
-            .on_click(on(st_rc, me, move |st: &mut State, view, window, cx| {
-                st.menu = None;
-                f(st, view, id, window, cx);
-            }))
-    };
-    let mut m = ui::menu(th).text_color(th.tokens.palette.fg).text_size(th.tokens.text.small).absolute().left(px(at[0])).top(px(at[1])).w(px(MENU_W));
-    m = m.child(item(0, ui::t!(cx, canvas.frame.rename), false, |st, view, id, w, cx| start_rename(st, &view.doc, id, w, cx)));
-    m = m.child(item(1, ui::t!(cx, canvas.frame.pages), p.layout == Layout::Vertical, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Vertical)));
-    m = m.child(item(2, ui::t!(cx, canvas.frame.continuous), p.layout == Layout::Continuous, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous)));
+fn menu_items(p: &Page, cx: &App) -> Vec<Item> {
+    let item = |act, icon, label: SharedString, checked, sep| Item { act, icon, label, checked, sep };
+    let mut v = vec![
+        item(Act::Rename, icons::PENCIL, ui::t!(cx, canvas.frame.rename), false, false),
+        item(Act::Layout(Layout::Vertical), icons::ROWS, ui::t!(cx, canvas.frame.pages), p.layout == Layout::Vertical, false),
+        item(Act::Layout(Layout::Continuous), icons::CONTINUOUS, ui::t!(cx, canvas.frame.continuous), p.layout == Layout::Continuous, false),
+    ];
     if p.layout == Layout::Vertical {
-        m = m.child(item(3, ui::t!(cx, canvas.frame.pageSetupMenu), false, |st, view, id, _, cx| open_setup(st, &view.doc, id, cx)));
+        v.push(item(Act::Setup, icons::PAGE, ui::t!(cx, canvas.frame.pageSetupMenu), false, true));
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        m = m.child(item(4, ui::t!(cx, canvas.frame.exportPdf), false, |st, _, id, _, _| st.export = Some((id, Format::Pdf))));
-        m = m.child(item(5, ui::t!(cx, canvas.frame.exportMarkdown), false, |st, _, id, _, _| st.export = Some((id, Format::Markdown))));
+        v.push(item(Act::Export(Format::Pdf), icons::DOWNLOAD, ui::t!(cx, canvas.frame.exportPdf), false, true));
+        v.push(item(Act::Export(Format::Markdown), icons::DOWNLOAD, ui::t!(cx, canvas.frame.exportMarkdown), false, false));
+    }
+    v
+}
+
+fn run(act: Act, st: &mut State, view: &mut CanvasView, id: BlockId, window: &mut Window, cx: &mut Context<CanvasView>) {
+    match act {
+        Act::Rename => start_rename(st, &view.doc, id, window, cx),
+        Act::Layout(l) => edit_page(&mut view.doc, id, |p| p.layout = l),
+        Act::Setup => open_setup(st, &view.doc, id, cx),
+        Act::Export(f) => st.export = Some((id, f)),
+    }
+}
+
+/// The dropdown under a menu button, given as `place`: the button's x, y and size, then the window's size. Right-aligned, flipped above or kept inside the window as needed.
+fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, items: &[Item], menu: &Menu, place: [f32; 5], cx: &App) -> AnyElement {
+    let p = &th.tokens.palette;
+    let [ax, ay, size, vw, vh] = place;
+    let cur = menu.keyed.then_some(menu.cur);
+    // Row: 8 + 8 padding around a 20-high line; a separator: 1 + 2 * 6 margin.
+    let h = 12.0 + items.iter().map(|i| 36.0 + if i.sep { 13.0 } else { 0.0 }).sum::<f32>();
+    let below = ay + size + MENU_GAP;
+    let mut m = ui::named(div(), Role::Menu, "page-menu-list", ui::t!(cx, canvas.frame.menu))
+        .track_focus(&menu.focus)
+        .absolute()
+        .occlude()
+        .flex()
+        .flex_col()
+        .min_w(px(MENU_W))
+        .p(px(6.0))
+        .rounded(px(12.0))
+        .bg(gpui::ColorExt::opacity(&p.card, 0.9))
+        .shadow(vec![BoxShadow::new(px(0.), px(0.), gpui::rgba(0x191c1e0f)).blur_radius(px(32.))])
+        .font_family(th.tokens.fonts.ui.clone())
+        .text_size(px(14.0));
+    m = if below + h > vh - VIEW_PAD { m.bottom(px(vh - (ay - MENU_GAP))) } else { m.top(px(below)) };
+    m = if ax + size - MENU_W < VIEW_PAD { m.left(px(ax.max(VIEW_PAD))) } else { m.right(px((vw - ax - size).max(VIEW_PAD))) };
+    let n = items.len();
+    let acts: Vec<Act> = items.iter().map(|i| i.act).collect();
+    let (st, key_me) = (st_rc.clone(), me.clone());
+    m = m.on_key_down(move |e: &KeyDownEvent, window, cx| {
+        let key = e.keystroke.key.as_str();
+        if !matches!(key, "escape" | "down" | "up" | "home" | "end" | "tab" | "enter" | "space") {
+            return;
+        }
+        cx.stop_propagation();
+        let _ = key_me.update(cx, |view, vcx| {
+            let mut st = st.borrow_mut();
+            let Some(menu) = st.menu.as_mut() else { return };
+            let back = key == "up" || key == "tab" && e.keystroke.modifiers.shift;
+            menu.keyed = true;
+            match key {
+                "down" | "up" | "tab" => menu.cur = (menu.cur + if back { n - 1 } else { 1 }) % n,
+                "home" => menu.cur = 0,
+                "end" => menu.cur = n - 1,
+                "escape" => st.close_menu(window, vcx),
+                _ => {
+                    let (id, act) = (menu.id, acts[menu.cur]);
+                    st.close_menu(window, vcx);
+                    run(act, &mut st, view, id, window, vcx);
+                }
+            }
+            vcx.notify();
+        });
+    });
+    for (i, it) in items.iter().enumerate() {
+        if it.sep {
+            m = m.child(div().h(px(1.0)).mx(px(-6.0)).my(px(6.0)).bg(p.border));
+        }
+        let (fg, hover, act) = (p.fg, p.hover, it.act);
+        let row = ui::named(div(), Role::MenuItem, ("menu", i), it.label.clone())
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .px(px(12.0))
+            .py(px(8.0))
+            .rounded(px(6.0))
+            .cursor_pointer()
+            .text_color(p.fg_soft)
+            .when(cur == Some(i), |d| d.bg(hover).text_color(fg))
+            .hover_style(move |s| s.bg(hover).text_color(fg))
+            .child(svg().path(it.icon).size(px(16.0)).flex_none().text_color(p.muted))
+            .child(div().flex_1().truncate().child(it.label.clone()))
+            .when(it.checked, |d| d.child(svg().path(icons::CHECK).size(px(16.0)).flex_none().text_color(fg)))
+            .on_click(on(st_rc, me, move |st: &mut State, view, window, cx| {
+                let Some(id) = st.menu.as_ref().map(|m| m.id) else { return };
+                st.close_menu(window, cx);
+                run(act, st, view, id, window, cx);
+            }));
+        m = m.child(row);
     }
     m.into_any_element()
 }
@@ -419,7 +577,7 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &The
                         view.doc.set_kind(id, BlockKind::Page(page));
                         if let Some(w) = width {
                             rect[2] = w;
-                            view.doc.set_rect(&ElementHandle::Block(id), rect);
+                            view.doc.set_block_rect(id, rect);
                         }
                         st.setup = None;
                     })),
