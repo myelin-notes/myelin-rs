@@ -66,12 +66,13 @@ pub fn divider(th: &Theme, vertical: bool) -> Div {
 }
 
 fn press(base: Stateful<Div>, selected: bool, th: &Theme) -> Stateful<Div> {
+    let base = Theme::fade(base, &th.tokens.motion.snappy);
     if selected {
         return base;
     }
     let t = &th.recipes.toolbar;
     let (hover, active) = (t.item.hover.clone(), t.item.active.clone());
-    base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active)).transitions(|t| t.bg(std::time::Duration::from_millis(120)))
+    base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active))
 }
 
 fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, segment: bool, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
@@ -111,6 +112,7 @@ pub fn mini_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString
 pub fn bar_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, disabled: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
     let b = item(id, label, glyph, selected, false, th, s.control, s.icon_sm);
+    let b = Theme::fade(b, &th.tokens.motion.snappy);
     if disabled { b.aria_disabled(true).opacity(0.35).cursor_default() } else { press(b, selected, th) }
 }
 
@@ -169,7 +171,7 @@ pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: imp
     let m = &th.recipes.menu;
     let (hover, active) = (m.item.hover.clone(), m.item.active.clone());
     let label: SharedString = label.into();
-    th.look(crate::named(div(), Role::MenuItem, id, label.clone()), &m.item.rest)
+    Theme::fade(th.look(crate::named(div(), Role::MenuItem, id, label.clone()), &m.item.rest), &th.tokens.motion.snappy)
         .flex()
         .items_center()
         .gap(px(8.))

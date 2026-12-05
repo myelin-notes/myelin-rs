@@ -25,7 +25,7 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, selected
     let v = th.recipes.button.variant(ButtonVariant::Outline);
     let label: SharedString = label.into();
     let (hover, active) = (v.hover.clone(), v.active.clone());
-    th.look(named(div(), Role::Button, id, label.clone()), if selected { &v.selected } else { &v.rest })
+    Theme::fade(th.look(named(div(), Role::Button, id, label.clone()), if selected { &v.selected } else { &v.rest }), &th.tokens.motion.snappy)
         .px_2()
         .py_1()
         .cursor_pointer()

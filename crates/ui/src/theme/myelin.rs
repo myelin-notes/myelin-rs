@@ -1,5 +1,6 @@
 use super::*;
-use gpui::{ColorExt as _, Hsla, rgb, rgba};
+use gpui::{ColorExt as _, Hsla, Motion, ease_in_out, ease_out_quint, rgb, rgba};
+use std::time::Duration;
 
 fn c(hex: u32) -> Hsla {
     gpui::rgb_to_hsla(rgb(hex))
@@ -115,7 +116,11 @@ fn build(name: &'static str, dark: bool, p: Palette) -> Theme {
             ambient: vec![Shadow::drop(0., 32., 0., ink.opacity(0.06))],
             thumb: vec![Shadow::drop(1., 2., 0., ink.opacity(0.2))],
         },
-        motion: MotionTokens { fast_ms: 120, base_ms: 160, slide: px(4.) },
+        motion: MotionTokens {
+            snappy: Motion::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
+            smooth: Motion::new(Duration::from_millis(200)).with_easing(ease_in_out),
+            slide: px(4.),
+        },
         palette: p,
     };
     let recipes = recipes(&tokens, dark, elevated);

@@ -1,4 +1,4 @@
-use gpui::{BoxShadow, Hsla, Pixels, SharedString, px};
+use gpui::{BoxShadow, Hsla, Motion, Pixels, SharedString, px};
 
 pub struct Tokens {
     pub palette: Palette,
@@ -141,7 +141,9 @@ pub struct Shadows {
 }
 
 pub struct MotionTokens {
-    pub fast_ms: u64,
-    pub base_ms: u64,
+    /// Hover and press feedback.
+    pub snappy: Motion,
+    /// Appear, disappear and selection changes.
+    pub smooth: Motion,
     pub slide: Pixels,
 }

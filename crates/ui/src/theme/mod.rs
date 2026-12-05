@@ -124,6 +124,11 @@ impl Theme {
         self.text(Self::surface(s, &l.surface), &l.text)
     }
 
+    /// Fades fill, border and opacity changes; the element needs a stable id.
+    pub fn fade(el: gpui::Stateful<gpui::Div>, motion: &gpui::Motion) -> gpui::Stateful<gpui::Div> {
+        gpui::InteractiveElement::transitions(el, |t| t.bg(motion.clone()).border_color(motion.clone()).opacity(motion.clone()))
+    }
+
     pub fn state<S: Styled>(s: S, l: &Look) -> S {
         Self::paint(s, &l.surface).text_color(l.text.color)
     }

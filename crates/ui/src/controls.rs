@@ -24,7 +24,7 @@ pub fn panel_section(th: &Theme, label: impl Into<SharedString>, content: impl I
 pub fn swatch(id: impl Into<ElementId>, label: impl Into<SharedString>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let ring = if selected { th.recipes.toolbar.marker.color } else { gpui::transparent_black() };
     let inner = div().size_full().rounded_full().bg(color).border_1().border_color(th.recipes.separator);
-    crate::named(div(), Role::Button, id, label)
+    Theme::fade(crate::named(div(), Role::Button, id, label), &th.tokens.motion.smooth)
         .aria_selected(selected)
         .flex_none()
         .size(th.space(layout).control_sm)
@@ -66,7 +66,7 @@ pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout, cx: &App
     let s = th.space(layout);
     let hover = th.recipes.toolbar.item.hover.clone();
     let color = th.recipes.field.placeholder;
-    crate::named(div(), Role::Button, id, crate::t!(cx, colorPicker.addColor))
+    Theme::fade(crate::named(div(), Role::Button, id, crate::t!(cx, colorPicker.addColor)), &th.tokens.motion.snappy)
         .flex_none()
         .flex()
         .items_center()
@@ -89,7 +89,7 @@ pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: u
         let look = if i == selected { &r.item.selected } else { &r.item.rest };
         let (hover, on) = (r.item.hover.clone(), on_select.clone());
         let item = th
-            .look(crate::named(div(), Role::RadioButton, *id, label.clone()).aria_selected(i == selected), look)
+            .look(Theme::fade(crate::named(div(), Role::RadioButton, *id, label.clone()), &th.tokens.motion.snappy).aria_selected(i == selected), look)
             .flex_1()
             .flex()
             .items_center()
@@ -105,7 +105,7 @@ pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: u
 pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, th: &Theme) -> Stateful<Div> {
     let r = &th.recipes.switch;
     let (track, thumb) = if on { (&r.track_on, &r.thumb_on) } else { (&r.track_off, &r.thumb_off) };
-    let base = Theme::surface(crate::named(div(), Role::Switch, id, label).aria_toggled(if on { Toggled::True } else { Toggled::False }), track)
+    let base = Theme::surface(Theme::fade(crate::named(div(), Role::Switch, id, label), &th.tokens.motion.smooth).aria_toggled(if on { Toggled::True } else { Toggled::False }), track)
         .flex()
         .items_center()
         .flex_none()
