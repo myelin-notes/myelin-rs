@@ -1,5 +1,5 @@
 use super::*;
-use gpui::{ColorExt as _, Hsla, Motion, ease_in_out, ease_out_quint, rgb, rgba};
+use gpui::{ColorExt as _, Hsla, Motion, ease_out_quint, rgb, rgba};
 use std::time::Duration;
 
 fn c(hex: u32) -> Hsla {
@@ -117,8 +117,8 @@ fn build(name: &'static str, dark: bool, p: Palette) -> Theme {
             thumb: vec![Shadow::drop(1., 2., 0., ink.opacity(0.2))],
         },
         motion: MotionTokens {
-            snappy: Motion::new(Duration::from_millis(120)).with_easing(ease_out_quint()),
-            smooth: Motion::new(Duration::from_millis(200)).with_easing(ease_in_out),
+            snappy: Motion::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
+            smooth: Motion::new(Duration::from_millis(150)).with_easing(ease_out_quint()),
             slide: px(4.),
         },
         palette: p,
@@ -159,7 +159,7 @@ fn recipes(t: &Tokens, dark: bool, elevated: Vec<Shadow>) -> Recipes {
     };
     let mut default_states = States::all(primary(p.primary_hi, p.primary, primary_shadows.clone()));
     default_states.hover = primary(primary_hi, primary_lo, primary_shadows.clone());
-    default_states.active = primary(p.primary, p.primary, vec![Shadow::edge(1., p.edge)]);
+    default_states.active = primary(p.primary, p.primary, primary_shadows.clone());
     default_states.selected = default_states.hover.clone();
 
     let outline_rest = look(

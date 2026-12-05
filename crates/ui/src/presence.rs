@@ -32,5 +32,5 @@ pub fn presence(id: impl Into<ElementId>, open: bool, th: &Theme, window: &mut W
     }
     let slide = th.tokens.motion.slide * (1.0 - sample.value);
     // ponytail: pointer events still reach an exiting child; callers disable its actions via `Phase::live`.
-    Some(div().id(id.clone()).accessibility_id(format!("{id}")).opacity(sample.value).when(!open, |d| d.aria_hidden()).child(build(Phase { live: open, slide })))
+    Some(div().id(id.clone()).absolute().size_full().accessibility_id(format!("{id}")).opacity(sample.value).when(!open, |d| d.aria_hidden()).child(build(Phase { live: open, slide })))
 }
