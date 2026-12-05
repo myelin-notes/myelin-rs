@@ -1,7 +1,7 @@
 use myelin_core::{
     doc::{Document, ElementHandle},
     block::BlockKind,
-    stroke::{Pen, StrokeBuilder, bounds, pack_stroke, simplify, unpack},
+    stroke::{bounds, pack_stroke, simplify, unpack},
 };
 
 fn line(x: f32, y: f32, color: u8) -> Vec<[u32; 2]> {
@@ -107,56 +107,4 @@ fn remove_stroke_target_keeps_bounds_in_sync() {
     assert_eq!(layer.stroke_bounds(), [b[0], b[2]]);
     assert_eq!(d.strokes(l, 0).len(), 2);
     assert_eq!(d.stroke(l, 1).map(|s| bounds(&s)), Some(b[2]));
-}
-
-#[test]
-fn streamline_smooths_but_ends_on_input() {
-    let mut b = StrokeBuilder::new(Pen::default(), 0.5);
-    b.point([0.0, 0.0], 0.5, 1.0, false);
-    b.point([10.0, 0.0], 0.5, 1.0, false);
-    let mid = b.points().last().unwrap()[0];
-    assert!(mid > 0.0 && mid < 10.0);
-    b.point([20.0, 0.0], 0.5, 1.0, false);
-    assert_eq!(b.finish().last().unwrap()[..2], [20.0, 0.0]);
-}
-
-#[test]
-fn streamline_independent_of_event_rate() {
-    let end_after = |n: u32| {
-        let mut b = StrokeBuilder::new(Pen::default(), 0.5);
-        b.point([0.0, 0.0], 0.5, 1.0, false);
-        for i in 1..=n {
-            let f = i as f32 / n as f32;
-            b.point([20.0 * f, 5.0 * f], 0.5, 1.0, false);
-        }
-        b.points().last().unwrap()[0]
-    };
-    let (slow, fast) = (end_after(20), end_after(1000));
-    assert!(slow < 19.0 && (slow - fast).abs() < 0.6, "{slow} vs {fast}");
-}
-
-#[test]
-fn live_settled_prefix_is_stable_and_matches_commit() {
-    let mut b = StrokeBuilder::new(Pen::default(), 0.5);
-    b.point([0.0, 0.0], 0.5, 1.0, false);
-    let mut prev: Vec<[f32; 3]> = Vec::new();
-    for i in 1..400 {
-        let x = i as f32 * 2.0;
-        let y = 100.0 + 40.0 * (x / 30.0).sin() + ((i * 7919) % 13) as f32 * 0.2;
-        b.point([x, y], 0.5, 1.0, false);
-        let cur: Vec<_> = b.points().copied().collect();
-        let stable = prev.len().saturating_sub(70).min(cur.len());
-        assert_eq!(cur[..stable], prev[..stable]);
-        prev = cur;
-    }
-    assert!(prev.len() > 70, "points should have settled");
-    // A predicted point never changes the committed stroke.
-    b.point([800.0, 100.0], 0.5, 1.0, true);
-    b.point([800.0, 100.0], 0.5, 1.0, false);
-    let pts = b.finish();
-    // The endpoint can make the last live point collinear, so only the rest must match.
-    assert!(pts.len() >= prev.len());
-    for (a, b) in pts.iter().zip(&prev[..prev.len() - 1]) {
-        assert!((a[0] - b[0]).abs() <= 1.0 / 16.0 && (a[1] - b[1]).abs() <= 1.0 / 16.0);
-    }
 }

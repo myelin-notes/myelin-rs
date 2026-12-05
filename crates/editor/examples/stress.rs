@@ -18,10 +18,11 @@ use hayro::{
     kurbo::Affine,
     vello_cpu::{self, Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit, color::palette::css::WHITE},
 };
+use editor::pen::{Pen, StrokeBuilder};
 use myelin_core::{
     camera::Camera,
     doc::{Document, ElementHandle, LayerId},
-    stroke::{P3, Pen, StrokeBuilder, simplify},
+    stroke::{P3, simplify},
     synth,
 };
 use ratex_layout::{LayoutOptions, layout as layout_box, to_display_list, validate_layout};
@@ -321,8 +322,7 @@ fn live_stroke(n: usize) {
         }
     }
     let t = Instant::now();
-    let mut pts = builder.finish();
-    let l0 = simplify(&mut pts, 0);
+    let (l0, _) = builder.finish().unwrap();
     doc.add_stroke(layer, &l0);
     let commit = ms(t);
     emit("live_sample", n, median(&mut samples), "median ms/sample", "");

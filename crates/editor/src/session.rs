@@ -9,7 +9,10 @@ use myelin_core::{
 };
 use web_time::Instant;
 
-use crate::blocks::page::layout::Laid;
+use crate::{
+    blocks::page::layout::Laid,
+    pen::{Pen, StrokeBuilder},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -180,7 +183,7 @@ pub struct Session {
     edit_at: Option<[f32; 2]>,
     active: Option<LayerId>,
     selected_epoch: u64,
-    live: Option<(u64, stroke::StrokeBuilder)>,
+    live: Option<(u64, StrokeBuilder)>,
     drag: Option<Drag>,
     tap: Option<(u64, [f32; 2])>,
     fingers: Vec<(u64, [f32; 2])>,
@@ -248,10 +251,14 @@ impl Session {
             return;
         }
         self.camera.cancel_inertia();
-        self.live = Some((id, stroke::StrokeBuilder::new(
-            stroke::Pen { width: self.pen.size, pressure: self.pen.pressure, streamline_px: self.pen.stabilization as f32 * 0.6 },
-            pressure,
-        )));
+        let pen = Pen {
+            width: self.pen.size,
+            pressure: self.pen.pressure,
+            streamline_px: self.pen.stabilization as f32 * 0.6,
+            dashed: self.pen.dashed,
+            color: self.pen.color,
+        };
+        self.live = Some((id, StrokeBuilder::new(pen, pressure)));
         self.stroke_point(id, pos, pressure, false);
     }
 
@@ -268,16 +275,9 @@ impl Session {
         }
         let Some((_, b)) = self.live.take() else { return };
         if commit {
-            let pts = b.finish();
-            if !pts.is_empty() {
-                let packed = if self.pen.dashed {
-                    let (on, off) = stroke::dash_pattern(self.pen.size);
-                    stroke::pack_dashed(&stroke::dash(&pts, on, off), self.pen.color)
-                } else {
-                    stroke::pack_stroke(&pts, self.pen.color)
-                };
+            if let Some((packed, ends)) = b.finish() {
                 // A stroke that starts or ends on a page hangs from its text.
-                let anchored = [pts[0], pts[pts.len() - 1]].iter().find_map(|p| {
+                let anchored = ends.iter().find_map(|p| {
                     let at = [p[0], p[1]];
                     let (page, _) = page_overlap(doc, [at[0], at[1], 0.0, 0.0], None)?;
                     let (node, origin) = self.spot(doc, page, at, false, None)?;

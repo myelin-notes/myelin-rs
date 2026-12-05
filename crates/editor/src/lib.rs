@@ -1,6 +1,7 @@
 pub mod blocks;
 mod gpu;
 pub mod ink;
+pub mod pen;
 mod render;
 pub mod session;
 pub mod textures;
