@@ -4,7 +4,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::Context;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, ColorExt, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, Focusable, FocusHandle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Styled, UTF16Selection, WeakEntity, Window, canvas,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, SharedString, Styled, UTF16Selection, WeakEntity, Window, canvas,
     div, point, px, size,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, actions::*, text_area};
@@ -384,10 +384,10 @@ macro_rules! on {
     };
 }
 
-fn button(label: &'static str, on: bool, ink: Hsla, run: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
-    let b = div().id(label).px(px(7.0)).py(px(3.0)).rounded(px(5.0)).text_size(px(13.0)).text_color(ink).child(label);
+fn button(id: &'static str, label: impl Into<SharedString>, on: bool, ink: Hsla, run: impl Fn(&mut Window, &mut App) + 'static) -> gpui::Stateful<gpui::Div> {
+    let b = div().id(id).px(px(7.0)).py(px(3.0)).rounded(px(5.0)).text_size(px(13.0)).text_color(ink).child(label.into());
     let b = if on { b.bg(ink.opacity(0.15)) } else { b };
-    let b = match label {
+    let b = match id {
         "B" => b.font_weight(FontWeight::BOLD),
         "I" => b.italic(),
         "S" => b.line_through(),
@@ -401,7 +401,7 @@ fn button(label: &'static str, on: bool, ink: Hsla, run: impl Fn(&mut Window, &m
 
 impl PageEditor {
     /// The editing surface for the frame: selection and caret painting, pointer and input-method wiring, key actions, the slash menu and the selection toolbar.
-    pub fn element(&self, entity: &Entity<Self>, doc: &Document, window: &mut Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla) -> AnyElement {
+    pub fn element(&self, entity: &Entity<Self>, doc: &Document, window: &mut Window, rect_px: [f32; 4], ink: Hsla, paper: Hsla, cx: &App) -> AnyElement {
         let (laid, (lo, hi), end, marked) = (self.ed.laid.clone(), self.ed.sel(), self.ed.end, self.ed.marked.clone());
         // The popover has the caret, not the page.
         let in_popover = self.pop.is_some();
@@ -541,25 +541,25 @@ impl PageEditor {
             move |paths, _, cx| e.update(cx, |s, cx| s.insert_images(cx, read_images(paths.paths())))
         });
         let mut out = div().absolute().size_full().child(root);
-        if let Some(menu) = self.slash_menu(entity, doc, ink, paper) {
+        if let Some(menu) = self.slash_menu(entity, doc, ink, paper, cx) {
             out = out.child(menu);
         }
-        if let Some(pop) = self.popover(entity, doc, window, ink, paper) {
+        if let Some(pop) = self.popover(entity, doc, window, ink, paper, cx) {
             out = out.child(pop);
         }
         if let Some(menu) = self.language_menu(entity, doc, ink, paper) {
             out = out.child(menu);
         }
-        if let Some(bar) = self.toolbar(entity, doc, ink, paper) {
+        if let Some(bar) = self.toolbar(entity, doc, ink, paper, cx) {
             out = out.child(bar);
         }
-        if let Some(bar) = self.table_bar(entity, doc, ink, paper) {
+        if let Some(bar) = self.table_bar(entity, doc, ink, paper, cx) {
             out = out.child(bar);
         }
         out.into_any_element()
     }
 
-    fn slash_menu(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+    fn slash_menu(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla, cx: &App) -> Option<gpui::Div> {
         const SHOWN: usize = 8;
         let (a, items) = self.ed.slash(doc)?;
         let c = self.ed.laid.as_ref()?.caret(Pos { node: a.node, at: a.range.start }, false)?;
@@ -579,7 +579,7 @@ impl PageEditor {
                 .text_size(px(13.0))
                 .text_color(ink)
                 .when(i == pick, |d| d.bg(ink.opacity(0.12)))
-                .child(item.title)
+                .child(item.label.get(cx, &[]))
                 .child(div().text_color(ink.opacity(0.5)).child(item.detail))
                 .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                     cx.stop_propagation();
@@ -609,7 +609,7 @@ impl PageEditor {
     }
 
     /// The source editor of the formula, diagram, figure or link the selection is on.
-    fn popover(&self, entity: &Entity<Self>, doc: &Document, window: &mut Window, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+    fn popover(&self, entity: &Entity<Self>, doc: &Document, window: &mut Window, ink: Hsla, paper: Hsla, cx: &App) -> Option<gpui::Div> {
         let p = self.pop.as_ref()?;
         let n = self.ed.nested(doc)?;
         let (x, y, w) = self.popover_frame(&n, window)?;
@@ -693,10 +693,10 @@ impl PageEditor {
                 s.popover_do(cx, |ed, doc, t, _| history(ed, doc, t, true));
             }));
         let hint = match n.kind {
-            NestKind::Mermaid => "Mermaid diagram",
-            NestKind::Figure => "![alt](source \"caption\")",
-            NestKind::Link => "https://",
-            NestKind::Display | NestKind::Inline => "LaTeX",
+            NestKind::Mermaid => ui::t!(cx, canvas.popover.mermaid),
+            NestKind::Figure => "![alt](source \"caption\")".into(),
+            NestKind::Link => "https://".into(),
+            NestKind::Display | NestKind::Inline => ui::t!(cx, canvas.insert.latex.label),
         };
         Some(pop.child(text_area("popover-source").state(p.state.downgrade()).placeholder(hint).caret_color(ink).text_color(ink).font_family(super::MONO).text_size(px(13.0)).w_full().max_h(px(POPOVER_H - 2.0 * POPOVER_PAD))))
     }
@@ -748,7 +748,7 @@ impl PageEditor {
         Some(menu)
     }
 
-    fn table_bar(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+    fn table_bar(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla, cx: &App) -> Option<gpui::Div> {
         let cr = self.ed.cell_ref()?;
         let laid = self.ed.laid.as_ref()?;
         let tb = laid.table_box(cr.node)?;
@@ -768,22 +768,22 @@ impl PageEditor {
             .p(px(4.0))
             .gap(px(2.0))
             .flex()
-            .child(button("+Row", false, ink, cmd(TableCmd::AddRow { below: true })))
-            .child(button("-Row", false, ink, cmd(TableCmd::RemoveRow)))
-            .child(button("Row up", false, ink, cmd(TableCmd::MoveRow { down: false })))
-            .child(button("Row down", false, ink, cmd(TableCmd::MoveRow { down: true })))
-            .child(button("+Col", false, ink, cmd(TableCmd::AddCol { right: true })))
-            .child(button("-Col", false, ink, cmd(TableCmd::RemoveCol)))
-            .child(button("Col left", false, ink, cmd(TableCmd::MoveCol { right: false })))
-            .child(button("Col right", false, ink, cmd(TableCmd::MoveCol { right: true })))
-            .child(button("Left", align == Align::Left, ink, cmd(TableCmd::Align(Align::Left))))
-            .child(button("Center", align == Align::Center, ink, cmd(TableCmd::Align(Align::Center))))
-            .child(button("Right", align == Align::Right, ink, cmd(TableCmd::Align(Align::Right))))
-            .child(button("Delete", false, ink, cmd(TableCmd::Delete)));
+            .child(button("+Row", ui::t!(cx, canvas.tableBar.addRow), false, ink, cmd(TableCmd::AddRow { below: true })))
+            .child(button("-Row", ui::t!(cx, canvas.tableBar.removeRow), false, ink, cmd(TableCmd::RemoveRow)))
+            .child(button("Row up", ui::t!(cx, canvas.tableBar.rowUp), false, ink, cmd(TableCmd::MoveRow { down: false })))
+            .child(button("Row down", ui::t!(cx, canvas.tableBar.rowDown), false, ink, cmd(TableCmd::MoveRow { down: true })))
+            .child(button("+Col", ui::t!(cx, canvas.tableBar.addCol), false, ink, cmd(TableCmd::AddCol { right: true })))
+            .child(button("-Col", ui::t!(cx, canvas.tableBar.removeCol), false, ink, cmd(TableCmd::RemoveCol)))
+            .child(button("Col left", ui::t!(cx, canvas.tableBar.colLeft), false, ink, cmd(TableCmd::MoveCol { right: false })))
+            .child(button("Col right", ui::t!(cx, canvas.tableBar.colRight), false, ink, cmd(TableCmd::MoveCol { right: true })))
+            .child(button("Left", ui::t!(cx, canvas.tableBar.alignLeft), align == Align::Left, ink, cmd(TableCmd::Align(Align::Left))))
+            .child(button("Center", ui::t!(cx, canvas.tableBar.alignCenter), align == Align::Center, ink, cmd(TableCmd::Align(Align::Center))))
+            .child(button("Right", ui::t!(cx, canvas.tableBar.alignRight), align == Align::Right, ink, cmd(TableCmd::Align(Align::Right))))
+            .child(button("Delete", ui::t!(cx, canvas.selectionToolbar.delete), false, ink, cmd(TableCmd::Delete)));
         Some(bar)
     }
 
-    fn toolbar(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
+    fn toolbar(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla, cx: &App) -> Option<gpui::Div> {
         let (lo, hi) = self.ed.sel();
         let nodes = self.ed.nodes(doc);
         if self.ed.collapsed() || self.dragging || self.ed.marked.is_some() || self.pop.is_some() || self.ed.slash(doc).is_some() || !nodes.get(lo.node)?.kind.is_rich() {
@@ -808,14 +808,14 @@ impl PageEditor {
             .p(px(4.0))
             .gap(px(2.0))
             .flex()
-            .child(button("B", on(Mark::Bold), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Bold))))
-            .child(button("I", on(Mark::Italic), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Italic))))
-            .child(button("S", on(Mark::Strike), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Strike))))
-            .child(button("Code", on(Mark::Code), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Code))))
-            .child(button("Link", keys::all_marked(nodes, lo, hi, |m| m.link.is_some()), ink, cmd(|ed, doc| ed.link(doc))))
-            .child(button("H1", level == 1, ink, cmd(|ed, doc| ed.block(doc, Kind::Heading(1)))))
-            .child(button("H2", level == 2, ink, cmd(|ed, doc| ed.block(doc, Kind::Heading(2)))))
-            .child(button("H3", level == 3, ink, cmd(|ed, doc| ed.block(doc, Kind::Heading(3)))));
+            .child(button("B", "B", on(Mark::Bold), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Bold))))
+            .child(button("I", "I", on(Mark::Italic), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Italic))))
+            .child(button("S", "S", on(Mark::Strike), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Strike))))
+            .child(button("Code", ui::t!(cx, canvas.textToolbar.code), on(Mark::Code), ink, cmd(|ed, doc| ed.toggle(doc, Mark::Code))))
+            .child(button("Link", ui::t!(cx, canvas.slashInsert.link.title), keys::all_marked(nodes, lo, hi, |m| m.link.is_some()), ink, cmd(|ed, doc| ed.link(doc))))
+            .child(button("H1", "H1", level == 1, ink, cmd(|ed, doc| ed.block(doc, Kind::Heading(1)))))
+            .child(button("H2", "H2", level == 2, ink, cmd(|ed, doc| ed.block(doc, Kind::Heading(2)))))
+            .child(button("H3", "H3", level == 3, ink, cmd(|ed, doc| ed.block(doc, Kind::Heading(3)))));
         Some(bar)
     }
 }

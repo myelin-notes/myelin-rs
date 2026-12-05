@@ -36,7 +36,7 @@ impl CanvasView {
         let custom = self.session.palette.custom().iter().filter(|c| !c.hidden).map(|c| (c.index, srgb(c.rgb), true));
         let row = presets.chain(custom);
         let swatches = row.map(|(i, c, removable)| {
-            let s = ui::controls::swatch(("pen-color", i as usize), format!("Color {i}"), c, pen.color == i, th, layout).on_click(cx.listener(move |this, _, _, cx| {
+            let s = ui::controls::swatch(("pen-color", i as usize), ui::t!(cx, canvas.toolOptions.swatch, index = i), c, pen.color == i, th, layout).on_click(cx.listener(move |this, _, _, cx| {
                 this.session.select_color(i);
                 cx.notify();
             }));
@@ -44,14 +44,14 @@ impl CanvasView {
                 return s;
             }
             let me = me.clone();
-            ui::controls::removable_swatch(("pen-color-wrap", i as usize), s, th, layout, move |_, cx| {
+            ui::controls::removable_swatch(("pen-color-wrap", i as usize), s, th, layout, cx, move |_, cx| {
                 me.update(cx, |this, cx| {
                     this.session.remove_color(i);
                     cx.notify();
                 })
             })
         });
-        let add = ui::controls::swatch_add("pen-color-add", th, layout).on_click(cx.listener(|this, _, _, cx| {
+        let add = ui::controls::swatch_add("pen-color-add", th, layout, cx).on_click(cx.listener(|this, _, _, cx| {
             this.pen_ui.adding = !this.pen_ui.adding;
             cx.notify();
         }));
@@ -71,26 +71,26 @@ impl CanvasView {
             let hue = slider("pen-h", "H", 0, 360., |t, v| t.pen_ui.hsl[0] = v);
             let sat = slider("pen-s", "S", 1, 100., |t, v| t.pen_ui.hsl[1] = v);
             let lum = slider("pen-l", "L", 2, 100., |t, v| t.pen_ui.hsl[2] = v);
-            let commit = ui::label_button("pen-color-commit", "Add", false, th, layout).on_click(cx.listener(move |this, _, _, cx| {
+            let commit = ui::label_button("pen-color-commit", ui::t!(cx, canvas.toolOptions.add), false, th, layout).on_click(cx.listener(move |this, _, _, cx| {
                 if this.session.add_color(rgb).is_some() {
                     this.pen_ui.adding = false;
                 }
                 cx.notify();
             }));
-            let foot = div().flex().items_center().justify_between().child(ui::controls::swatch("pen-preview", "New color preview", preview, false, th, layout)).child(commit);
+            let foot = div().flex().items_center().justify_between().child(ui::controls::swatch("pen-preview", ui::t!(cx, canvas.toolOptions.newColorPreview), preview, false, th, layout)).child(commit);
             div().flex().flex_col().gap(th.tokens.space.sm).child(hue).child(sat).child(lum).child(foot)
         });
-        let colors = ui::controls::panel_section(th, "Color", div().flex().flex_col().gap(th.tokens.space.md).child(colors).children(picker));
+        let colors = ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.color), div().flex().flex_col().gap(th.tokens.space.md).child(colors).children(picker));
 
         let with_readout = |slider: Stateful<Div>, v: f32| {
             div().flex().items_center().gap(th.tokens.space.sm).child(div().flex_1().child(slider)).child(ui::controls::value_readout(th, format!("{v:.0}")))
         };
-        let size = with_readout(ui::controls::slider("pen-size", "Size", pen.size, *PenSettings::SIZE.start(), *PenSettings::SIZE.end(), 1., th, layout, on(|t, v| t.session.set_pen_size(v))), pen.size);
+        let size = with_readout(ui::controls::slider("pen-size", ui::t!(cx, canvas.toolOptions.size), pen.size, *PenSettings::SIZE.start(), *PenSettings::SIZE.end(), 1., th, layout, on(|t, v| t.session.set_pen_size(v))), pen.size);
         let stab = with_readout(
-            ui::controls::slider("pen-stab", "Stabilization", pen.stabilization as f32, f32::from(*PenSettings::STABILIZATION.start()), f32::from(*PenSettings::STABILIZATION.end()), 1., th, layout, on(|t, v| t.session.set_stabilization(v))),
+            ui::controls::slider("pen-stab", ui::t!(cx, canvas.toolOptions.stabilization), pen.stabilization as f32, f32::from(*PenSettings::STABILIZATION.start()), f32::from(*PenSettings::STABILIZATION.end()), 1., th, layout, on(|t, v| t.session.set_stabilization(v))),
             pen.stabilization as f32,
         );
-        let style = ui::controls::segmented(th, &[("solid", "Solid".into()), ("dashed", "Dashed".into())], pen.dashed as usize, {
+        let style = ui::controls::segmented(th, &[("solid", ui::t!(cx, canvas.toolOptions.solid)), ("dashed", ui::t!(cx, canvas.toolOptions.dashed))], pen.dashed as usize, {
             let me = me.clone();
             move |i, _, cx| {
                 me.update(cx, |this, cx| {
@@ -103,8 +103,8 @@ impl CanvasView {
             .flex()
             .items_center()
             .justify_between()
-            .child(th.text(div(), &th.recipes.text.muted).child("Pressure"))
-            .child(ui::controls::switch("pen-pressure", "Pressure", pen.pressure, th).on_click(cx.listener(|this, _, _, cx| {
+            .child(th.text(div(), &th.recipes.text.muted).child(ui::t!(cx, canvas.toolOptions.pressure)))
+            .child(ui::controls::switch("pen-pressure", ui::t!(cx, canvas.toolOptions.pressure), pen.pressure, th).on_click(cx.listener(|this, _, _, cx| {
                 this.session.pen.pressure = !this.session.pen.pressure;
                 cx.notify();
             })));
@@ -118,10 +118,10 @@ impl CanvasView {
             .max_h(px(max_h.max(160.0)))
             .overflow_y_scroll()
             .child(colors)
-            .child(ui::controls::panel_section(th, "Stroke", size))
-            .child(ui::controls::panel_section(th, "Line style", style))
+            .child(ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.stroke), size))
+            .child(ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.lineStyleHeading), style))
             .child(pressure)
-            .child(ui::controls::panel_section(th, "Stabilization", stab))
+            .child(ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.stabilization), stab))
     }
 }
 

@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
@@ -205,9 +205,9 @@ impl Chrome {
                     }
                 }
                 any = true;
-                out = out.child(header(st, &st_rc, &me, &th, p, Head { id: b.id, at: [x, y - GAP - hh], size: [hw, hh], s }));
+                out = out.child(header(st, &st_rc, &me, &th, p, Head { id: b.id, at: [x, y - GAP - hh], size: [hw, hh], s }, cx));
                 if st.menu == Some(b.id) {
-                    menu = Some(menu_panel(&st_rc, &me, &th, b.id, p, [x + hw - MENU_W, y - GAP + 4.0]));
+                    menu = Some(menu_panel(&st_rc, &me, &th, b.id, p, [x + hw - MENU_W, y - GAP + 4.0], cx));
                 }
                 if let Some(d) = st.setup.as_ref().filter(|d| d.id == b.id) {
                     setup = Some(setup_panel(&st_rc, &me, &th, d, p, [x + hw - 260.0, y - GAP + 4.0], cx));
@@ -227,7 +227,7 @@ impl Chrome {
             out = out.child(div().absolute().size_full().occlude().on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, c| close(e, w, c)));
         }
         out = out.children(menu).children(setup);
-        if let Some(bar) = find_bar(st, &st_rc, &me, &th) {
+        if let Some(bar) = find_bar(st, &st_rc, &me, &th, cx) {
             out = out.child(bar);
             any = true;
         }
@@ -269,7 +269,7 @@ struct Head {
     s: f32,
 }
 
-fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, p: &Page, head: Head) -> AnyElement {
+fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, p: &Page, head: Head, cx: &App) -> AnyElement {
     let Head { id, at, size, s } = head;
     let n = id.counter as usize;
     let muted = th.tokens.palette.muted;
@@ -315,7 +315,7 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, t
                 .min_w_0()
                 .flex()
                 .flex_col()
-                .child(div().text_size(px(10.0 * s)).text_color(muted).child("PAGE FRAME"))
+                .child(div().text_size(px(10.0 * s)).text_color(muted).child(ui::t!(cx, canvas.insert.frame.label).to_uppercase()))
                 .child(div().text_size(px(14.0 * s)).child(title)),
         )
         .child(menu_btn)
@@ -334,8 +334,8 @@ fn start_rename(st: &mut State, doc: &Document, id: BlockId, window: &mut Window
     st.rename = Some(Rename { id, state, was_focused: false, cancel: false, _observe });
 }
 
-fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, id: BlockId, p: &Page, at: [f32; 2]) -> AnyElement {
-    let item = |n: usize, label: String, checked: bool, f: fn(&mut State, &mut CanvasView, BlockId, &mut Window, &mut Context<CanvasView>)| {
+fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, id: BlockId, p: &Page, at: [f32; 2], cx: &App) -> AnyElement {
+    let item = |n: usize, label: SharedString, checked: bool, f: fn(&mut State, &mut CanvasView, BlockId, &mut Window, &mut Context<CanvasView>)| {
         button(("menu", n), label, checked, th)
             .on_click(on(st_rc, me, move |st: &mut State, view, window, cx| {
                 st.menu = None;
@@ -343,16 +343,16 @@ fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Them
             }))
     };
     let mut m = ui::menu(th).text_color(th.tokens.palette.fg).text_size(th.tokens.text.small).absolute().left(px(at[0])).top(px(at[1])).w(px(MENU_W));
-    m = m.child(item(0, "Rename".into(), false, |st, view, id, w, cx| start_rename(st, &view.doc, id, w, cx)));
-    m = m.child(item(1, "Pages".into(), p.layout == Layout::Vertical, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Vertical)));
-    m = m.child(item(2, "Continuous".into(), p.layout == Layout::Continuous, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous)));
+    m = m.child(item(0, ui::t!(cx, canvas.frame.rename), false, |st, view, id, w, cx| start_rename(st, &view.doc, id, w, cx)));
+    m = m.child(item(1, ui::t!(cx, canvas.frame.pages), p.layout == Layout::Vertical, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Vertical)));
+    m = m.child(item(2, ui::t!(cx, canvas.frame.continuous), p.layout == Layout::Continuous, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous)));
     if p.layout == Layout::Vertical {
-        m = m.child(item(3, "Page setup...".into(), false, |st, view, id, _, cx| open_setup(st, &view.doc, id, cx)));
+        m = m.child(item(3, ui::t!(cx, canvas.frame.pageSetupMenu), false, |st, view, id, _, cx| open_setup(st, &view.doc, id, cx)));
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        m = m.child(item(4, "Export PDF...".into(), false, |st, _, id, _, _| st.export = Some((id, Format::Pdf))));
-        m = m.child(item(5, "Export Markdown...".into(), false, |st, _, id, _, _| st.export = Some((id, Format::Markdown))));
+        m = m.child(item(4, ui::t!(cx, canvas.frame.exportPdf), false, |st, _, id, _, _| st.export = Some((id, Format::Pdf))));
+        m = m.child(item(5, ui::t!(cx, canvas.frame.exportMarkdown), false, |st, _, id, _, _| st.export = Some((id, Format::Markdown))));
     }
     m.into_any_element()
 }
@@ -367,8 +367,8 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &The
     let id = d.id;
     let margin = d.margin.read(cx).as_str().trim().parse::<f32>().ok();
     let valid = margin.and_then(|m| p.setup(d.preset, m, d.numbers)).is_some();
-    let pick = |n: usize, label: &str, preset: Option<Preset>| {
-        button(("size", n), label.to_owned(), d.preset == preset, th)
+    let pick = |n: usize, label: SharedString, preset: Option<Preset>| {
+        button(("size", n), label, d.preset == preset, th)
             .on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
                 let Some(d) = st.setup.as_mut() else { return };
                 // Leaving a custom size for paper starts from the paper margin, as in the TS app.
@@ -385,19 +385,19 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &The
         .left(px(at[0]))
         .top(px(at[1]))
         .w(px(260.0))
-        .child("Page size")
-        .child(div().flex().gap_1().child(pick(0, "Letter", Some(Preset::Letter))).child(pick(1, "A4", Some(Preset::A4))).child(pick(2, "Custom", None)))
+        .child(ui::t!(cx, canvas.frame.pageSizeHeading))
+        .child(div().flex().gap_1().child(pick(0, ui::t!(cx, canvas.frame.letterSize), Some(Preset::Letter))).child(pick(1, ui::t!(cx, canvas.frame.a4Size), Some(Preset::A4))).child(pick(2, ui::t!(cx, canvas.frame.customSize), None)))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child("Margins")
+                .child(ui::t!(cx, canvas.frame.pageMargins))
                 .child(Theme::surface(div(), &th.recipes.field.surface.rest).w(px(70.0)).px_1().child(text_input("setup-margin").state(d.margin.downgrade()).caret_color(th.tokens.palette.fg).w_full()))
-                .child("in"),
+                .child(ui::t!(cx, canvas.frame.inchesUnit)),
         )
         .child(
-            button("setup-numbers", if d.numbers { "Page numbers: on" } else { "Page numbers: off" }, false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| {
+            button("setup-numbers", if d.numbers { ui::t!(cx, canvas.frame.pageNumbersOn) } else { ui::t!(cx, canvas.frame.pageNumbersOff) }, false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| {
                 if let Some(d) = st.setup.as_mut() {
                     d.numbers = !d.numbers;
                 }
@@ -407,9 +407,9 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &The
             div()
                 .flex()
                 .gap_1()
-                .child(button("setup-cancel", "Cancel", false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.setup = None)))
+                .child(button("setup-cancel", ui::t!(cx, common.cancel), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.setup = None)))
                 .child(
-                    button("setup-done", "Done", false, th).when(!valid, |b| b.opacity(0.4)).on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
+                    button("setup-done", ui::t!(cx, common.done), false, th).when(!valid, |b| b.opacity(0.4)).on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
                         let Some(d) = st.setup.as_ref() else { return };
                         let (preset, numbers) = (d.preset, d.numbers);
                         let m = d.margin.read(cx).as_str().trim().parse::<f32>().ok();
@@ -428,13 +428,13 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &The
         .into_any_element()
 }
 
-fn find_bar(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme) -> Option<AnyElement> {
+fn find_bar(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, cx: &App) -> Option<AnyElement> {
     let input = st.input.as_ref()?;
     let f = &st.find;
     let count = if f.query.trim().is_empty() {
         String::new()
     } else if f.hits.is_empty() {
-        "No results".to_owned()
+        ui::t!(cx, canvas.search.noResults).to_string()
     } else {
         format!("{} / {}", f.cur + 1, f.hits.len())
     };
@@ -454,10 +454,10 @@ fn find_bar(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>,
             esc.0.borrow_mut().find.close();
             let _ = esc.1.update(cx, |_, vcx| vcx.notify());
         })
-        .child(Theme::surface(div(), &th.recipes.field.surface.rest).w(px(200.0)).px_1().child(text_input("find-query").state(input.state.downgrade()).placeholder("Find").caret_color(th.tokens.palette.fg).w_full()))
+        .child(Theme::surface(div(), &th.recipes.field.surface.rest).w(px(200.0)).px_1().child(text_input("find-query").state(input.state.downgrade()).placeholder(ui::t!(cx, canvas.search.find)).caret_color(th.tokens.palette.fg).w_full()))
         .child(div().min_w(px(64.0)).child(count))
-        .child(button("find-prev", "Prev", false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(true))))
-        .child(button("find-next", "Next", false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(false))))
-        .child(button("find-close", "Close", false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.close())));
+        .child(button("find-prev", ui::t!(cx, canvas.search.prevShort), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(true))))
+        .child(button("find-next", ui::t!(cx, canvas.search.nextShort), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(false))))
+        .child(button("find-close", ui::t!(cx, common.close), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.close())));
     Some(div().absolute().bottom(px(16.0)).w_full().flex().justify_center().child(bar).into_any_element())
 }

@@ -527,6 +527,6 @@ impl PageRenderer {
             cx.notify();
         }
         let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));
-        Some(state.read(cx).element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper))
+        Some(state.read(cx).element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper, cx))
     }
 }

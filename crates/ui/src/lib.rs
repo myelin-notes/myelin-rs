@@ -1,5 +1,6 @@
 pub mod controls;
 pub mod env;
+pub mod i18n;
 mod hud;
 mod layout;
 pub mod theme;

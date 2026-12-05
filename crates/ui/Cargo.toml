@@ -5,8 +5,13 @@ edition.workspace = true
 
 [dependencies]
 gpui.workspace = true
+serde_json.workspace = true
+sys-locale = "0.3"
 image = { version = "0.25", default-features = false, features = ["png"], optional = true }
 gpui_platform = { workspace = true, optional = true }
+
+[build-dependencies]
+serde_json.workspace = true
 
 [features]
 test-support = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_platform", "dep:image"]

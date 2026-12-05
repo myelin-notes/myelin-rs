@@ -6,8 +6,8 @@ use super::super::{CanvasView, SYNTH_BATCH};
 impl CanvasView {
     pub(super) fn insert_menu(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let menu = ui::menu(th)
-            .child(ui::menu_label(th, "Insert"))
-            .child(ui::menu_item("import-pdf", icons::IMPORT, "Import PDF", th).on_click(cx.listener(|this, _, window, cx| {
+            .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
+            .child(ui::menu_item("import-pdf", icons::IMPORT, ui::t!(cx, canvas.insert.importPdf), th).on_click(cx.listener(|this, _, window, cx| {
                 this.popover = None;
                 if let Some(g) = this.gpu.as_mut() {
                     g.pdf.import(window, cx);

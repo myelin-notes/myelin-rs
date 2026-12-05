@@ -25,11 +25,11 @@ struct Icons;
 
 impl gpui::AssetSource for Icons {
     fn load(&self, path: &str) -> gpui::Result<Option<std::borrow::Cow<'static, [u8]>>> {
-        Ok(crate::hud::ALL.iter().find(|(p, _)| *p == path).map(|(_, svg)| std::borrow::Cow::Borrowed(svg.as_bytes())))
+        Ok(crate::hud::ALL.iter().chain(crate::i18n::CATALOGS).find(|(p, _)| *p == path).map(|(_, svg)| std::borrow::Cow::Borrowed(svg.as_bytes())))
     }
 
     fn list(&self, _: &str) -> gpui::Result<Vec<gpui::SharedString>> {
-        Ok(crate::hud::ALL.iter().map(|(p, _)| (*p).into()).collect())
+        Ok(crate::hud::ALL.iter().chain(crate::i18n::CATALOGS).map(|(p, _)| (*p).into()).collect())
     }
 }
 
@@ -46,6 +46,7 @@ impl Harness {
         let mut cx = HeadlessAppContext::with_platform(text_system, Arc::new(Icons), gpui_platform::current_headless_renderer);
         cx.update(|cx| {
             crate::Theme::install(cx);
+            crate::i18n::set_locale(cx, "en");
             setup(cx);
         });
         let window = cx.open_window(size(px(width), px(height)), build).expect("open window").into();

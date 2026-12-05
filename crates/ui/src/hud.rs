@@ -37,7 +37,7 @@ icons! {
 }
 
 pub fn assets() -> AssetRegistry {
-    ALL.iter().map(|(path, svg)| (*path, Cow::Borrowed(svg.as_bytes()))).collect()
+    ALL.iter().chain(crate::i18n::CATALOGS).map(|(path, data)| (*path, Cow::Borrowed(data.as_bytes()))).collect()
 }
 
 pub fn icon(path: &'static str, size: Pixels, color: Hsla) -> Svg {
@@ -69,7 +69,7 @@ fn press(base: Stateful<Div>, selected: bool, th: &Theme) -> Stateful<Div> {
     base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active))
 }
 
-fn item(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, segment: bool, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
+fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, segment: bool, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
     let t = &th.recipes.toolbar;
     let look = if selected { &t.item.selected } else { &t.item.rest };
     let base = crate::named(Theme::surface(div(), &look.surface), Role::Button, id, label)
@@ -91,19 +91,19 @@ fn item(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str
 }
 
 /// A rail button; the selected one carries the myelin segment.
-pub fn tool_button(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+pub fn tool_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let size = if layout.comfortable() { th.tokens.comfortable.control } else { th.recipes.toolbar.item_size };
     press(item(id, label, glyph, selected, true, th, size, th.space(layout).icon), selected, th)
 }
 
 /// A small button for status pills and list rows.
-pub fn mini_button(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+pub fn mini_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
     press(item(id, label, glyph, selected, false, th, s.control_xs, s.icon_sm), selected, th)
 }
 
 /// An icon button for selection toolbars; a disabled one is dimmed and inert.
-pub fn bar_button(id: impl Into<gpui::ElementId>, label: &'static str, glyph: &'static str, selected: bool, disabled: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+pub fn bar_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, disabled: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
     let b = item(id, label, glyph, selected, false, th, s.control, s.icon_sm);
     if disabled { b.aria_disabled(true).opacity(0.35).cursor_default() } else { press(b, selected, th) }

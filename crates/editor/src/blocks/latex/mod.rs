@@ -180,7 +180,7 @@ impl LatexRenderer {
         }
     }
 
-    pub fn editor(&self, id: BlockId, state: &Entity<EditableTextState>, doc: &Document, session: &Session, th: &ui::Theme) -> Option<AnyElement> {
+    pub fn editor(&self, id: BlockId, state: &Entity<EditableTextState>, doc: &Document, session: &Session, th: &ui::Theme, cx: &gpui::App) -> Option<AnyElement> {
         let (_, e) = doc.find_block(id).filter(|(_, e)| matches!(e.kind, BlockKind::Latex { .. }))?;
         let r = session.block_rect(e);
         let (o, z) = (session.camera.offset, session.camera.zoom);
@@ -193,7 +193,7 @@ impl LatexRenderer {
                 .p_1()
                 .text_color(th.tokens.palette.fg)
                 .text_sm()
-                .child(text_input("latex-src").state(state.downgrade()).placeholder("LaTeX").caret_color(th.recipes.field.caret).w_full())
+                .child(text_input("latex-src").state(state.downgrade()).placeholder(ui::t!(cx, canvas.insert.latex.label)).caret_color(th.recipes.field.caret).w_full())
                 .into_any_element(),
         )
     }

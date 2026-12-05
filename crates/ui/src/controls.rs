@@ -22,12 +22,12 @@ pub fn swatch(id: impl Into<ElementId>, label: impl Into<SharedString>, color: H
 }
 
 /// Wraps `swatch` with a corner delete badge: shown on hover, always on touch since there is no hover.
-pub fn removable_swatch(id: impl Into<ElementId>, swatch: Stateful<Div>, th: &Theme, layout: Layout, on_remove: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+pub fn removable_swatch(id: impl Into<ElementId>, swatch: Stateful<Div>, th: &Theme, layout: Layout, cx: &App, on_remove: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
     let id: ElementId = id.into();
     let group: SharedString = format!("{id}").into();
     let (size, glyph) = if layout.comfortable() { (px(20.), px(12.)) } else { (px(14.), px(10.)) };
     let color = th.recipes.field.placeholder;
-    let badge = Theme::surface(crate::named(div(), Role::Button, ElementId::from(SharedString::from(format!("{id}.remove"))), "Remove color"), &th.recipes.card)
+    let badge = Theme::surface(crate::named(div(), Role::Button, ElementId::from(SharedString::from(format!("{id}.remove"))), crate::t!(cx, colorPicker.removeColor)), &th.recipes.card)
         .absolute()
         .top(px(-4.))
         .right(px(-4.))
@@ -47,11 +47,11 @@ pub fn removable_swatch(id: impl Into<ElementId>, swatch: Stateful<Div>, th: &Th
     div().id(id).group(group).relative().flex_none().child(swatch).child(badge)
 }
 
-pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout) -> Stateful<Div> {
+pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout, cx: &App) -> Stateful<Div> {
     let s = th.space(layout);
     let hover = th.recipes.toolbar.item.hover.clone();
     let color = th.recipes.field.placeholder;
-    crate::named(div(), Role::Button, id, "Add color")
+    crate::named(div(), Role::Button, id, crate::t!(cx, colorPicker.addColor))
         .flex_none()
         .flex()
         .items_center()
