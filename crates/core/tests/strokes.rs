@@ -1,7 +1,7 @@
 use myelin_core::{
     doc::{Document, ElementHandle},
     block::BlockKind,
-    stroke::{StrokeBuilder, bounds, pack_stroke, simplify, unpack},
+    stroke::{Pen, StrokeBuilder, bounds, pack_stroke, simplify, unpack},
 };
 
 fn line(x: f32, y: f32, color: u8) -> Vec<[u32; 2]> {
@@ -111,7 +111,7 @@ fn remove_stroke_target_keeps_bounds_in_sync() {
 
 #[test]
 fn streamline_smooths_but_ends_on_input() {
-    let mut b = StrokeBuilder::new(0.5);
+    let mut b = StrokeBuilder::new(Pen::default(), 0.5);
     b.point([0.0, 0.0], 0.5, 1.0, false);
     b.point([10.0, 0.0], 0.5, 1.0, false);
     let mid = b.points().last().unwrap()[0];
@@ -123,7 +123,7 @@ fn streamline_smooths_but_ends_on_input() {
 #[test]
 fn streamline_independent_of_event_rate() {
     let end_after = |n: u32| {
-        let mut b = StrokeBuilder::new(0.5);
+        let mut b = StrokeBuilder::new(Pen::default(), 0.5);
         b.point([0.0, 0.0], 0.5, 1.0, false);
         for i in 1..=n {
             let f = i as f32 / n as f32;
@@ -137,7 +137,7 @@ fn streamline_independent_of_event_rate() {
 
 #[test]
 fn live_settled_prefix_is_stable_and_matches_commit() {
-    let mut b = StrokeBuilder::new(0.5);
+    let mut b = StrokeBuilder::new(Pen::default(), 0.5);
     b.point([0.0, 0.0], 0.5, 1.0, false);
     let mut prev: Vec<[f32; 3]> = Vec::new();
     for i in 1..400 {

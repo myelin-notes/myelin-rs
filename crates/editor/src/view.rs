@@ -131,6 +131,7 @@ pub struct CanvasView {
     pending_synth: Option<u32>,
     insets: WindowInsets,
     popover: Option<hud::Popover>,
+    pen_ui: hud::PenUi,
     hud: hud::Rects,
     hud_pointers: HashSet<(bool, u64)>,
 }
@@ -223,6 +224,7 @@ impl CanvasView {
             pending_synth: std::env::var("INK_SYNTH").ok().and_then(|n| n.parse().ok()),
             insets: WindowInsets::default(),
             popover: None,
+            pen_ui: hud::PenUi::default(),
             hud: hud::Rects::default(),
             hud_pointers: HashSet::new(),
         }
@@ -396,9 +398,9 @@ impl CanvasView {
                 [$c.red, $c.green, $c.blue, $c.alpha]
             };
         }
-        gpu.renderer.set_ink_color(queue, rgba!(colors.text), srgb);
+        gpu.renderer.set_palette(queue, rgba!(colors.text), srgb, self.session.custom_colors());
 
-        ink::live_records(self.session.live_points(), &mut self.live);
+        ink::live_records(self.session.live_points(), self.session.pen.color, &mut self.live);
 
         let camera = &self.session.camera;
         let (mut min, mut max) = camera.visible([vp.width.as_f32(), vp.height.as_f32()]);
@@ -642,7 +644,7 @@ impl Render for CanvasView {
             .children(chrome)
             .children(overlay)
             .children(self.selection_bar(&th, layout, window, cx))
-            .child(self.rail(&th, layout, cx))
+            .child(self.rail(&th, layout, window, cx))
             .child(self.status(&th, layout, window, cx))
     }
 }

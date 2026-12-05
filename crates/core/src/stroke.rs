@@ -46,6 +46,9 @@ pub fn remap(from: [f32; 4], to: [f32; 4]) -> impl Fn(P3) -> P3 {
 /// Whether `p` is within `tol` of the stroke's body (polyline with linearly interpolated radius).
 pub fn hits(l0: &[[u32; 2]], p: [f32; 2], tol: f32) -> bool {
     l0.windows(2).any(|w| {
+        if !unpack(w[1]).2 {
+            return false;
+        }
         let ([ax, ay, ar], ..) = unpack(w[0]);
         let ([bx, by, br], ..) = unpack(w[1]);
         let (abx, aby) = (bx - ax, by - ay);
@@ -113,6 +116,42 @@ pub fn pack_stroke(pts: &[P3], color: u8) -> Vec<[u32; 2]> {
     pts.iter().chain(dup.as_ref()).enumerate().map(|(i, p)| pack(*p, color, i > 0)).collect()
 }
 
+/// Like `pack_stroke` with explicit connected-to-previous flags; the first flag is ignored.
+pub fn pack_dashed(pts: &[(P3, bool)], color: u8) -> Vec<[u32; 2]> {
+    let dup = (pts.len() == 1).then(|| (pts[0].0, true));
+    pts.iter().chain(dup.as_ref()).map(|(p, cont)| pack(*p, color, *cont)).collect()
+}
+
+/// Geometry on/off lengths for a pen of diameter `size`: the TS pattern (size*2+8, size*2.5+6) minus the round caps (size) that each dash gains.
+pub fn dash_pattern(size: f32) -> (f32, f32) {
+    (size + 8.0, size * 3.5 + 6.0)
+}
+
+/// Splits the polyline into dashes by arclength; each dash starts with `cont = false`.
+pub fn dash(pts: &[P3], on: f32, off: f32) -> Vec<(P3, bool)> {
+    let (on, off) = (on.max(1e-3), off.max(0.0));
+    let Some(&first) = pts.first() else { return Vec::new() };
+    let mut out = vec![(first, false)];
+    let (mut drawing, mut left) = (true, on);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let mut d = 0.0;
+        while len - d > left {
+            d += left;
+            let t = d / len;
+            out.push((std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t), drawing));
+            drawing = !drawing;
+            left = if drawing { on } else { off };
+        }
+        left -= len - d;
+        if drawing {
+            out.push((b, true));
+        }
+    }
+    out
+}
+
 pub fn simplify(raw: &mut Vec<P3>, color: u8) -> Vec<[u32; 2]> {
     dedupe(raw);
     let mut out = Vec::new();
@@ -121,12 +160,26 @@ pub fn simplify(raw: &mut Vec<P3>, color: u8) -> Vec<[u32; 2]> {
 }
 
 pub const STROKE_WIDTH: f32 = 3.0;
-// Streamline length in screen px (0 = raw); an EMA over path length, since a per-event lerp vanishes on a 1000 Hz mouse.
-const STREAMLINE_PX: f32 = 3.0;
 const SETTLE_PX: f32 = 8.0;
 const WINDOW_MAX: usize = 64;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Pen {
+    pub width: f32,
+    /// Off behaves as constant pressure 0.5.
+    pub pressure: bool,
+    // Streamline length in screen px (0 = raw); an EMA over path length, since a per-event lerp vanishes on a 1000 Hz mouse.
+    pub streamline_px: f32,
+}
+
+impl Default for Pen {
+    fn default() -> Self {
+        Self { width: STROKE_WIDTH, pressure: true, streamline_px: 3.0 }
+    }
+}
+
 pub struct StrokeBuilder {
+    pen: Pen,
     settled: Vec<P3>,
     window: Vec<P3>,
     simp: Vec<P3>,
@@ -138,14 +191,15 @@ pub struct StrokeBuilder {
 }
 
 impl StrokeBuilder {
-    pub fn new(pressure: f32) -> Self {
+    pub fn new(pen: Pen, pressure: f32) -> Self {
         Self {
+            pen,
             settled: Vec::new(),
             window: Vec::new(),
             simp: Vec::new(),
             scratch: Vec::new(),
             tail: Vec::new(),
-            ema: pressure,
+            ema: if pen.pressure { pressure } else { 0.5 },
             input: [0.0; 2],
             tail_input: [0.0; 2],
         }
@@ -157,10 +211,10 @@ impl StrokeBuilder {
             _ => (self.window.last(), self.input),
         };
         let step = (world[0] - prev_in[0]).hypot(world[1] - prev_in[1]) * zoom;
-        let t = 1.0 - (-step / STREAMLINE_PX.max(1e-6)).exp();
+        let t = 1.0 - (-step / self.pen.streamline_px.max(1e-6)).exp();
         let p = prev.map_or(world, |p| [p[0] + (world[0] - p[0]) * t, p[1] + (world[1] - p[1]) * t]);
         let mut ema = self.ema;
-        let r = radius(STROKE_WIDTH, &mut ema, pressure);
+        let r = radius(self.pen.width, &mut ema, if self.pen.pressure { pressure } else { 0.5 });
         if predicted {
             self.tail_input = world;
             self.tail.push([p[0], p[1], r]);

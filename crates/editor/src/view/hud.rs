@@ -1,16 +1,21 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gpui::{Bounds, ColorExt as _, Context, CursorStyle, Div, Pixels, Stateful, Window, canvas, div, prelude::*, px};
-use myelin_core::doc::Document;
 use ui::{Layout, Theme, icons};
 
-use super::{CanvasView, SYNTH_BATCH};
-use crate::session::{Handle, SELECT_PAD_PX, Session, Tool};
+mod insert;
+mod layers;
+mod pen;
+
+pub(super) use pen::PenUi;
+
+use super::CanvasView;
+use crate::session::{Handle, SELECT_PAD_PX, Tool};
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
 const OUTLINE_PX: f32 = 1.5;
-const PANEL_WIDTH: f32 = 208.0;
+pub(super) const PANEL_WIDTH: f32 = 208.0;
 const RAIL_EDGE_PX: f32 = 24.0;
 const STATUS_EDGE_PX: f32 = 16.0;
 
@@ -18,6 +23,7 @@ const STATUS_EDGE_PX: f32 = 16.0;
 pub(super) enum Popover {
     Insert,
     Layers,
+    Pen,
 }
 
 /// Screen rects of the HUD groups, so pen and touch samples that land on them don't draw.
@@ -105,6 +111,9 @@ impl CanvasView {
         ui::tool_button(("tool", tool as usize), glyph, self.session.tool == tool, th, layout)
             .tooltip(ui::tip(label, None))
             .on_click(cx.listener(move |this, _, _, cx| {
+                if tool == Tool::Pen && this.session.tool == Tool::Pen {
+                    return this.toggle_popover(Popover::Pen, cx);
+                }
                 this.popover = None;
                 this.session.set_tool(tool);
                 cx.notify();
@@ -117,7 +126,7 @@ impl CanvasView {
     }
 
     /// The tool rail with its popovers: a column on the left, a row along the bottom on phones.
-    pub(super) fn rail(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> Div {
+    pub(super) fn rail(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Div {
         let vertical = !layout.phone();
         let insert = ui::tool_button("insert", icons::PLUS, self.popover == Some(Popover::Insert), th, layout)
             .tooltip(ui::tip("Insert", None))
@@ -139,6 +148,7 @@ impl CanvasView {
             let panel = match p {
                 Popover::Insert => self.insert_menu(th, cx),
                 Popover::Layers => self.layers_panel(th, layout, cx),
+                Popover::Pen => div().child(self.pen_panel(th, layout, window, cx)),
             };
             let anchor = div().absolute().child(self.hud.track(panel));
             if vertical { anchor.top_0().left_full().ml_2() } else { anchor.bottom_full().left_0().mb_2() }
@@ -151,80 +161,6 @@ impl CanvasView {
             div().absolute().left_0().right_0().bottom(insets.bottom + px(12.)).flex().justify_center().child(rail)
         }
     }
-
-    fn insert_menu(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
-        let menu = ui::menu(th)
-            .child(ui::menu_label(th, "Insert"))
-            .child(ui::menu_item("import-pdf", icons::IMPORT, "Import PDF", th).on_click(cx.listener(|this, _, window, cx| {
-                this.popover = None;
-                if let Some(g) = this.gpu.as_mut() {
-                    g.pdf.import(window, cx);
-                }
-                cx.notify();
-            })));
-        let dev = cfg!(debug_assertions).then(|| {
-            ui::menu(th)
-                .child(ui::menu_label(th, "Debug"))
-                .child(ui::menu_item("synth", icons::PLUS, "+10k strokes", th).on_click(cx.listener(|this, _, _, cx| {
-                    this.session.synth(&mut this.doc, SYNTH_BATCH);
-                    cx.notify();
-                })))
-                .child(ui::menu_item("clear", icons::CLOSE, "Clear", th).on_click(cx.listener(|this, _, _, cx| {
-                    this.session.reset();
-                    this.doc = Document::new();
-                    this.popover = None;
-                    cx.notify();
-                })))
-        });
-        // Nested menus would double the border, so the debug group is a second sibling card.
-        div().flex().flex_col().gap_2().child(menu).children(dev)
-    }
-
-    fn layers_panel(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> Div {
-        let active = self.session.active_layer(&self.doc);
-        let row = &th.recipes.row;
-        let rows = self.doc.layers().iter().enumerate().rev().map(|(i, l)| {
-            let (id, visible) = (l.id, l.visible);
-            let act = |f: fn(&mut Document, &mut Session, myelin_core::doc::LayerId, usize)| {
-                cx.listener(move |this, _, _, cx| {
-                    f(&mut this.doc, &mut this.session, id, i);
-                    cx.notify();
-                })
-            };
-            let selected = active == Some(l.id);
-            let look = if selected { &row.item.selected } else { &row.item.rest };
-            let hover = row.item.hover.clone();
-            let mini = |tag: &'static str, glyph| ui::mini_button((tag, i), glyph, false, th, layout);
-            th.look(div().id(("layer", i)), look)
-                .flex()
-                .items_center()
-                .gap_1()
-                .pl_2()
-                .pr_1()
-                .h(th.space(layout).row)
-                .cursor_pointer()
-                .when(!selected, |d| d.hover_style(move |s| Theme::state(s, &hover)))
-                .on_click(act(|d, s, id, _| s.set_active_layer(d, id)))
-                .child(div().flex_1().child(format!("Layer {}", i + 1)))
-                .child(mini("hide", if visible { icons::EYE } else { icons::EYE_OFF }).on_click(act(|d, _, id, _| {
-                    let v = d.layers().iter().find(|l| l.id == id).is_some_and(|l| l.visible);
-                    d.set_visible(id, !v)
-                })))
-                .child(mini("up", icons::UP).on_click(act(|d, _, id, i| d.move_layer(id, i + 1))))
-                .child(mini("down", icons::DOWN).on_click(act(|d, _, id, i| d.move_layer(id, i.saturating_sub(1)))))
-                .child(mini("del", icons::CLOSE).on_click(act(|d, _, id, _| d.remove_layer(id))))
-        });
-        ui::menu(th)
-            .w(px(PANEL_WIDTH))
-            .child(ui::menu_label(th, "Layers"))
-            .children(rows)
-            .child(ui::menu_item("add-layer", icons::PLUS, "New layer", th).on_click(cx.listener(|this, _, _, cx| {
-                let id = this.doc.add_layer();
-                this.session.set_active_layer(&this.doc, id);
-                cx.notify();
-            })))
-    }
-
     pub(super) fn status(&self, th: &Theme, layout: Layout, window: &Window, cx: &mut Context<Self>) -> Div {
         let locked = self.session.zoom_locked;
         let zoom = th.text(div(), &th.recipes.text.caption).child(format!("{:.0}%", self.session.camera.zoom * 100.0));

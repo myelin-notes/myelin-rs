@@ -1,3 +1,4 @@
+pub mod controls;
 mod hud;
 mod layout;
 pub mod theme;

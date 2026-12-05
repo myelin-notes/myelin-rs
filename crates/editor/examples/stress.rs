@@ -21,7 +21,7 @@ use hayro::{
 use myelin_core::{
     camera::Camera,
     doc::{Document, ElementHandle, LayerId},
-    stroke::{P3, StrokeBuilder, simplify},
+    stroke::{P3, Pen, StrokeBuilder, simplify},
     synth,
 };
 use ratex_layout::{LayoutOptions, layout as layout_box, to_display_list, validate_layout};
@@ -306,7 +306,7 @@ fn live_stroke(n: usize) {
     let mut doc = Document::new();
     let layer = doc.add_layer();
     let pressure = |i: usize| 0.7 + 0.2 * (i as f32 * 0.1).sin();
-    let mut builder = StrokeBuilder::new(pressure(0));
+    let mut builder = StrokeBuilder::new(Pen::default(), pressure(0));
     let (mut samples, mut frames, mut buf) = (Vec::new(), Vec::new(), Vec::new());
     for i in 0..2000 {
         let world = [i as f32 * 1.5, 40.0 * (i as f32 * 0.03).sin()];
@@ -315,7 +315,7 @@ fn live_stroke(n: usize) {
         samples.push(ms(t));
         if i % 4 == 3 {
             let t = Instant::now();
-            live_records(builder.points(), &mut buf);
+            live_records(builder.points(), 0, &mut buf);
             frames.push(ms(t));
             black_box(&buf);
         }

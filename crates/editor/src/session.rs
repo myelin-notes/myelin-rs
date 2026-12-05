@@ -139,8 +139,37 @@ struct Pinch {
     dist: f32,
 }
 
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct PenSettings {
+    pub color: u8,
+    /// Diameter in world units, 1..=40.
+    pub size: f32,
+    pub dashed: bool,
+    pub pressure: bool,
+    /// 0..=10; 5 is the default streamline.
+    pub stabilization: u8,
+}
+
+impl Default for PenSettings {
+    fn default() -> Self {
+        Self { color: 0, size: stroke::STROKE_WIDTH, dashed: false, pressure: true, stabilization: 5 }
+    }
+}
+
+pub const FIRST_CUSTOM: u8 = 9;
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub struct CustomColor {
+    pub index: u8,
+    pub rgb: [u8; 3],
+    pub hidden: bool,
+}
+
 #[derive(Default)]
 pub struct Session {
+    pub pen: PenSettings,
+    // ponytail: session-only until the repository sync exists; lost on restart, and strokes using these slots in a reloaded doc render with palette defaults. Upgrade: repository-backed user palette.
+    custom: Vec<CustomColor>,
     pub camera: Camera,
     /// The latest layout of each page frame, supplied by the renderer; anchoring reads text positions from it.
     pub layouts: HashMap<BlockId, Arc<Laid>>,
@@ -161,6 +190,29 @@ pub struct Session {
 }
 
 impl Session {
+    /// Every allocated custom slot in index order, hidden ones included so existing strokes keep their colour.
+    pub fn custom_colors(&self) -> &[CustomColor] {
+        &self.custom
+    }
+
+    /// Slot of `rgb`, reusing a visible entry with the same colour; None when all slots are taken.
+    pub fn add_color(&mut self, rgb: [u8; 3]) -> Option<u8> {
+        if let Some(c) = self.custom.iter().find(|c| !c.hidden && c.rgb == rgb) {
+            return Some(c.index);
+        }
+        let index = (FIRST_CUSTOM..=u8::MAX).find(|i| self.custom.iter().all(|c| c.index != *i))?;
+        let at = self.custom.partition_point(|c| c.index < index);
+        self.custom.insert(at, CustomColor { index, rgb, hidden: false });
+        Some(index)
+    }
+
+    /// Hides the entry but keeps its slot allocated.
+    pub fn remove_color(&mut self, index: u8) {
+        if let Some(c) = self.custom.iter_mut().find(|c| c.index == index) {
+            c.hidden = true;
+        }
+    }
+
     pub fn active_layer(&self, doc: &Document) -> Option<LayerId> {
         let layers = doc.layers();
         match &self.active {
@@ -196,7 +248,10 @@ impl Session {
             return;
         }
         self.camera.cancel_inertia();
-        self.live = Some((id, stroke::StrokeBuilder::new(pressure)));
+        self.live = Some((id, stroke::StrokeBuilder::new(
+            stroke::Pen { width: self.pen.size, pressure: self.pen.pressure, streamline_px: self.pen.stabilization as f32 * 0.6 },
+            pressure,
+        )));
         self.stroke_point(id, pos, pressure, false);
     }
 
@@ -215,7 +270,12 @@ impl Session {
         if commit {
             let pts = b.finish();
             if !pts.is_empty() {
-                let packed = stroke::pack_stroke(&pts, 0);
+                let packed = if self.pen.dashed {
+                    let (on, off) = stroke::dash_pattern(self.pen.size);
+                    stroke::pack_dashed(&stroke::dash(&pts, on, off), self.pen.color)
+                } else {
+                    stroke::pack_stroke(&pts, self.pen.color)
+                };
                 // A stroke that starts or ends on a page hangs from its text.
                 let anchored = [pts[0], pts[pts.len() - 1]].iter().find_map(|p| {
                     let at = [p[0], p[1]];
@@ -372,7 +432,8 @@ impl Session {
 
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
-        *self = Self { camera, tool: self.tool, zoom_locked: self.zoom_locked, ..Self::default() };
+        let custom = std::mem::take(&mut self.custom);
+        *self = Self { camera, custom, tool: self.tool, pen: self.pen, zoom_locked: self.zoom_locked, ..Self::default() };
     }
 
     pub fn set_tool(&mut self, tool: Tool) {

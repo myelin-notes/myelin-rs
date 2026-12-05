@@ -1,0 +1,126 @@
+use std::{cell::Cell, rc::Rc};
+
+use gpui::{App, Bounds, Div, ElementId, Empty, Hsla, IntoElement, MouseButton, Pixels, SharedString, Stateful, Window, canvas, div, prelude::*, px, relative};
+
+use crate::{Layout, Theme, hud::icon, hud::icons};
+
+const PANEL_WIDTH: f32 = 240.;
+
+pub fn panel(th: &Theme) -> Div {
+    let s = &th.tokens.space;
+    Theme::surface(div().occlude().flex().flex_col().gap(s.md).p(s.md).w(px(PANEL_WIDTH)), &th.recipes.popover)
+}
+
+pub fn panel_section(th: &Theme, label: impl Into<SharedString>, content: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(th.tokens.space.sm).child(th.text(div(), &th.recipes.text.muted).child(label.into())).child(content)
+}
+
+pub fn swatch(id: impl Into<ElementId>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+    let ring = if selected { th.recipes.toolbar.marker.color } else { gpui::transparent_black() };
+    let inner = div().size_full().rounded_full().bg(color).border_1().border_color(th.recipes.separator);
+    div().id(id).flex_none().size(th.space(layout).control_xs).p(px(2.)).rounded_full().border_2().border_color(ring).cursor_pointer().child(inner)
+}
+
+pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout) -> Stateful<Div> {
+    let s = th.space(layout);
+    let hover = th.recipes.toolbar.item.hover.clone();
+    let color = th.recipes.field.placeholder;
+    div()
+        .id(id)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(s.control_xs)
+        .rounded_full()
+        .border_1()
+        .border_dashed()
+        .border_color(color)
+        .cursor_pointer()
+        .hover_style(move |st| Theme::state(st, &hover))
+        .child(icon(icons::PLUS, s.icon_sm, color))
+}
+
+pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: usize, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Div {
+    let r = &th.recipes.segmented;
+    let on_select = Rc::new(on_select);
+    let row = Theme::surface(div().flex().items_center().p(r.pad).gap(r.pad), &r.track);
+    row.children(items.iter().enumerate().map(|(i, (id, label))| {
+        let look = if i == selected { &r.item.selected } else { &r.item.rest };
+        let (hover, on) = (r.item.hover.clone(), on_select.clone());
+        let item = th.look(div().id(*id), look).flex_1().flex().items_center().justify_center().py(px(5.)).cursor_pointer().child(label.clone());
+        let item = if i == selected { item } else { item.hover_style(move |s| Theme::state(s, &hover)) };
+        item.on_click(move |_, w, cx| on(i, w, cx))
+    }))
+}
+
+pub fn switch(id: impl Into<ElementId>, on: bool, th: &Theme) -> Stateful<Div> {
+    let r = &th.recipes.switch;
+    let (track, thumb) = if on { (&r.track_on, &r.thumb_on) } else { (&r.track_off, &r.thumb_off) };
+    let base = Theme::surface(div().id(id), track).flex().items_center().flex_none().w(r.width).h(r.height).px(r.pad).cursor_pointer();
+    let base = if on { base.justify_end() } else { base.justify_start() };
+    base.child(Theme::surface(div(), thumb).flex_none().w(r.thumb_w).h(r.thumb_h))
+}
+
+pub fn value_readout(th: &Theme, text: impl Into<SharedString>) -> Div {
+    let f = &th.recipes.field.surface.rest;
+    let s = &th.tokens.space;
+    th.text(Theme::surface(div().flex().items_center().justify_end().flex_none().px(s.sm).py(s.xs).min_w(px(44.)), f), &th.recipes.text.mono)
+        .text_size(th.recipes.text.caption.size)
+        .child(text.into())
+}
+
+/// Maps a pointer coordinate on the track to a value, snapped to `step` (when positive) and clamped to `[min, max]`.
+pub fn slider_value(pos: f32, track_start: f32, track_len: f32, min: f32, max: f32, step: f32) -> f32 {
+    if track_len <= 0. || max <= min {
+        return min;
+    }
+    let raw = min + ((pos - track_start) / track_len).clamp(0., 1.) * (max - min);
+    let snapped = if step > 0. { min + ((raw - min) / step).round() * step } else { raw };
+    snapped.clamp(min, max)
+}
+
+struct SliderDrag(ElementId);
+
+#[allow(clippy::too_many_arguments)]
+pub fn slider(id: impl Into<ElementId>, value: f32, min: f32, max: f32, step: f32, th: &Theme, layout: Layout, on_change: impl Fn(f32, &mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let r = &th.recipes.slider;
+    let thumb = r.thumb_size;
+    let hit = th.space(layout).control_xs.max(thumb);
+    let frac = if max > min { ((value - min) / (max - min)).clamp(0., 1.) } else { 0. };
+    let track = Rc::new(Cell::new(Bounds::<Pixels>::default()));
+    let set = {
+        let track = track.clone();
+        Rc::new(move |x: Pixels, w: &mut Window, cx: &mut App| {
+            let b = track.get();
+            on_change(slider_value(f32::from(x), f32::from(b.left()), f32::from(b.size.width), min, max, step), w, cx);
+        })
+    };
+    let (down, drag, drag_id) = (set.clone(), set, id.clone());
+    let measure = track.clone();
+    let inner = div()
+        .absolute()
+        .left(thumb / 2.)
+        .right(thumb / 2.)
+        .top_0()
+        .bottom_0()
+        .child(canvas(move |b, _, _| measure.set(b), |_, _, _, _| {}).absolute().size_full())
+        .child(Theme::surface(div().absolute().top((hit - r.thickness) / 2.).left_0().w_full().h(r.thickness), &r.track))
+        .child(div().absolute().top((hit - r.thickness) / 2.).left_0().w(relative(frac)).h(r.thickness).rounded_full().bg(r.fill))
+        .child(Theme::surface(div().absolute().top((hit - thumb) / 2.).left(relative(frac)).ml(-(thumb / 2.)).size(thumb), &r.thumb));
+    div()
+        .id(id.clone())
+        .relative()
+        .w_full()
+        .h(hit)
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, move |e, w, cx| down(e.position.x, w, cx))
+        .on_drag(SliderDrag(id), |_, _, _, cx| cx.new(|_| Empty))
+        .on_drag_move::<SliderDrag>(move |e, w, cx| {
+            if e.drag(cx).0 == drag_id {
+                drag(e.event.position.x, w, cx);
+            }
+        })
+        .child(inner)
+}
