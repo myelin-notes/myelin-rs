@@ -1,5 +1,6 @@
 use std::ops::Range;
 
+use myelin_core::doc::{Document, Layer};
 use myelin_core::stroke::{P3, dedupe, pack, rdp, unpack};
 
 pub const LEVELS: usize = 4;
@@ -64,6 +65,10 @@ pub struct Ink {
     staged: [Vec<[u32; 2]>; LEVELS],
     scratch: Scratch,
     lods: Lods,
+    // Layer cursors for `sync`: doc entries added, removal log entries applied, layer epoch.
+    seen: u32,
+    removed: usize,
+    epoch: u64,
 }
 
 #[derive(Default)]
@@ -109,6 +114,29 @@ const BATCH: usize = 4096;
 const PAR_MIN: usize = 64;
 
 impl Ink {
+    pub fn epoch(&self) -> u64 {
+        self.epoch
+    }
+
+    /// Brings the ink up to date with `layer`, rebuilding when its epoch changed; GPU state built from the old ink is stale then.
+    pub fn sync(&mut self, doc: &Document, layer: &Layer) {
+        if self.epoch != layer.epoch() {
+            *self = Ink { epoch: layer.epoch(), ..Ink::default() };
+        }
+        for &i in &layer.removed()[self.removed..] {
+            self.remove(i as usize);
+            self.seen -= (i < self.seen) as u32;
+        }
+        self.removed = layer.removed().len();
+        if layer.strokes() > self.seen {
+            let strokes = doc.strokes(layer.id, self.seen as usize);
+            let mut valid = strokes.iter().map(Vec::as_slice);
+            let entries: Vec<_> = layer.stroke_bounds()[self.seen as usize..].iter().map(|b| if b[0].is_nan() { None } else { valid.next() }).collect();
+            self.extend(&entries);
+            self.seen = layer.strokes();
+        }
+    }
+
     pub fn add(&mut self, l0: &[[u32; 2]]) {
         if l0.is_empty() {
             return;

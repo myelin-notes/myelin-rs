@@ -87,13 +87,9 @@ struct Gpu {
     layers: HashMap<LayerId, LayerGpu>,
 }
 
-/// `seen` counts the doc's stroke entries already added to `ink`; `removed` the layer's removal log entries applied.
 struct LayerGpu {
     ink: Ink,
     gpu: GpuInk,
-    seen: u32,
-    removed: usize,
-    epoch: u64,
 }
 
 #[derive(Default)]
@@ -367,27 +363,10 @@ impl CanvasView {
         gpu.target.resize(&gpu.ctx, target_size(window));
         gpu.textures.begin_frame(device, queue);
         let doc = &self.doc;
-        gpu.layers.retain(|id, c| doc.layers().iter().any(|l| l.id == *id && l.epoch() == c.epoch));
+        gpu.layers.retain(|id, c| doc.layers().iter().any(|l| l.id == *id && l.epoch() == c.ink.epoch()));
         for l in doc.layers() {
-            let cache = gpu.layers.entry(l.id).or_insert_with(|| LayerGpu {
-                ink: Ink::default(),
-                gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()),
-                seen: 0,
-                removed: 0,
-                epoch: l.epoch(),
-            });
-            for &i in &l.removed()[cache.removed..] {
-                cache.ink.remove(i as usize);
-                cache.seen -= (i < cache.seen) as u32;
-            }
-            cache.removed = l.removed().len();
-            if l.strokes() > cache.seen {
-                let strokes = doc.strokes(l.id, cache.seen as usize);
-                let mut valid = strokes.iter().map(Vec::as_slice);
-                let entries: Vec<_> = l.stroke_bounds()[cache.seen as usize..].iter().map(|b| if b[0].is_nan() { None } else { valid.next() }).collect();
-                cache.ink.extend(&entries);
-                cache.seen = l.strokes();
-            }
+            let cache = gpu.layers.entry(l.id).or_insert_with(|| LayerGpu { ink: Ink::default(), gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()) });
+            cache.ink.sync(doc, l);
             cache.gpu.sync(device, queue, &mut cache.ink);
         }
         let srgb = gpu.target.format().is_srgb();

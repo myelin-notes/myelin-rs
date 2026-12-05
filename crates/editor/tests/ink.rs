@@ -1,4 +1,5 @@
 use editor::ink::*;
+use myelin_core::doc::{Document, LayerId};
 use myelin_core::stroke::{P3, simplify, unpack};
 
 #[test]
@@ -106,6 +107,57 @@ fn mapped_records_keep_color_and_continuity() {
         assert_eq!((pb[0] - pa[0], pb[1] - pa[1], cb, kb), (16.0, -8.0, ca, ka));
     }
     assert_eq!(out[l0.len()..], [[0; 2]; 2]);
+}
+
+fn check(ink: &Ink, doc: &Document, id: LayerId) {
+    let strokes = doc.strokes(id, 0);
+    for (i, s) in strokes.iter().enumerate() {
+        let r = ink.stroke_range(i, 0).unwrap();
+        assert_eq!(&ink.staged(0).1[r.start as usize..r.end as usize], &s[..], "stroke {i}");
+    }
+    assert!(ink.stroke_range(strokes.len(), 0).is_none());
+}
+
+#[test]
+fn sync_tracks_local_and_remote_edits() {
+    let mut rng = 0x2545F491u64;
+    let mut next = move |n: u64| {
+        rng ^= rng << 13;
+        rng ^= rng >> 7;
+        rng ^= rng << 17;
+        rng % n
+    };
+    let mut a = Document::new();
+    let id = a.add_layer();
+    let mut b = Document::load(&a.encode()).unwrap();
+    let mut ink = Ink::default();
+    let mut x = 0.0;
+    for _ in 0..400 {
+        let (me, other) = if next(3) == 0 { (&mut b, &mut a) } else { (&mut a, &mut b) };
+        let n = me.layers().iter().find(|l| l.id == id).map_or(0, |l| l.strokes());
+        match next(8) {
+            0 if n > 0 => me.remove_stroke(id, next(n as u64) as u32),
+            // Bursts past the parallel threshold.
+            1 => (0..70).for_each(|_| {
+                x += 7.0;
+                me.add_stroke(id, &stroke(x));
+            }),
+            _ => {
+                x += 7.0;
+                me.add_stroke(id, &stroke(x));
+            }
+        }
+        if next(2) == 0 {
+            other.apply_update(&me.encode()).unwrap();
+            me.apply_update(&other.encode()).unwrap();
+        }
+        if next(3) == 0 {
+            ink.sync(&a, a.layers().iter().find(|l| l.id == id).unwrap());
+            check(&ink, &a, id);
+        }
+    }
+    ink.sync(&a, a.layers().iter().find(|l| l.id == id).unwrap());
+    check(&ink, &a, id);
 }
 
 #[test]
