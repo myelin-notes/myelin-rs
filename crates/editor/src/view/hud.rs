@@ -195,7 +195,7 @@ impl Chrome {
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();
             let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
-            div().absolute().left(px(x)).top(px(y) + phase.slide).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)).into_any_element()
+            div().absolute().left(px(x)).top(px(y)).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)).into_any_element()
         })
     }
 
