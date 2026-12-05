@@ -418,6 +418,7 @@ struct ViewElementCacheKey {
     direction: ResolvedDirection,
     unicode_bidi: UnicodeBidi,
     paint_transform: Option<PaintTransform>,
+    paint_opacity: f32,
 }
 
 impl<V: View> Element for ViewElement<V> {
@@ -544,6 +545,7 @@ impl<V: View> Element for ViewElement<V> {
                             direction: window.resolved_direction(),
                             unicode_bidi: window.resolved_unicode_bidi(),
                             paint_transform: window.paint_transform,
+                            paint_opacity: window.paint_opacity,
                         };
 
                         if request_layout.element.is_none()

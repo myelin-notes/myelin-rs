@@ -1324,6 +1324,7 @@ pub struct Window {
     style_transition_containing_bounds: Option<Bounds<Pixels>>,
     pub(crate) content_mask_stack: Vec<ContentMask<Pixels>>,
     pub(crate) paint_transform: Option<PaintTransform>,
+    pub(crate) paint_opacity: f32,
     pub(crate) requested_autoscroll: Option<Bounds<Pixels>>,
     /// The [`TextInputConfiguration`] most recently forwarded to the platform
     /// window, so that only actual changes are forwarded (reconfiguring a live
@@ -2080,6 +2081,7 @@ impl Window {
             style_transition_containing_bounds: None,
             content_mask_stack: Vec::new(),
             paint_transform: None,
+            paint_opacity: 1.0,
             requested_autoscroll: None,
             last_text_input_configuration: None,
             focused_text_input_active: false,
@@ -3127,7 +3129,8 @@ impl Window {
 
     #[inline]
     fn transform_scale(&self) -> f32 {
-        self.paint_transform.map_or(1.0, |transform| transform.scale)
+        self.paint_transform
+            .map_or(1.0, |transform| transform.scale)
     }
 
     #[inline]
@@ -4168,31 +4171,23 @@ impl Window {
         opacity: Option<f32>,
         paint: impl FnOnce(&mut Self) -> R,
     ) -> R {
-        self.invalidator.debug_assert_paint();
+        self.invalidator.debug_assert_paint_or_prepaint();
         let opacity = opacity.unwrap_or(1.0).clamp(0.0, 1.0);
-
         if opacity == 1.0 {
             return paint(self);
         }
 
-        // The existing targets cover the viewport, preserving shadows and visible overflow.
-        // Child paint operations already carry their clipping and edge fades.
-        let bounds = self.cover_device_bounds(Bounds::new(Point::default(), self.viewport_size()));
-        let boundary = FilterBoundary {
-            order: 0,
-            bounds,
-            content_mask: ContentMask {
-                bounds,
-                fade_out: Edges::default(),
-            },
-            corner_radii: Corners::default(),
-            corner_smoothing: 0.0,
-            filters: SmallVec::new(),
-            opacity,
-            is_start: true,
-        };
+        let outer = self.paint_opacity;
+        self.paint_opacity = outer * opacity;
+        let result = paint(self);
+        self.paint_opacity = outer;
+        result
+    }
 
-        self.with_filter_boundary(boundary, paint)
+    #[inline]
+    fn fade(&self, mut color: Hsla) -> Hsla {
+        color.alpha *= self.paint_opacity;
+        color
     }
 
     fn with_filter_boundary<R>(
@@ -4667,7 +4662,7 @@ impl Window {
                 bounds: self.cover_bounds(shadow_bounds),
                 content_mask,
                 corner_radii: shadow_radii.scale(scale_factor),
-                color: shadow.color,
+                color: shadow.color.fade(self.paint_opacity),
                 element_bounds,
                 element_corner_radii,
                 inset: inset.into(),
@@ -4712,7 +4707,7 @@ impl Window {
             corner_radii: corner_radii.scale(scale_factor),
             corner_smoothing: corner_smoothing.clamp(0.0, 1.0),
             filters,
-            opacity: 1.0,
+            opacity: self.paint_opacity,
         });
     }
 
@@ -4753,7 +4748,7 @@ impl Window {
             corner_radii: corner_radii.scale(scale_factor),
             corner_smoothing: corner_smoothing.clamp(0.0, 1.0),
             filters,
-            opacity: 1.0,
+            opacity: self.paint_opacity,
             is_start: true,
         };
 
@@ -4815,12 +4810,13 @@ impl Window {
 
         let snapped_bounds = self.snap_bounds(quad.bounds);
         let snapped_border_widths = self.snap_border_widths(quad.border_widths);
+        let has_fill = !quad.background.is_transparent();
         let quad = Quad {
             order: 0,
             bounds: snapped_bounds,
             content_mask: self.snapped_content_mask(),
-            background: quad.background,
-            border_color: quad.border_color,
+            background: quad.background.fade(self.paint_opacity),
+            border_color: quad.border_color.fade(self.paint_opacity),
             corner_radii: quad.corner_radii.scale(self.paint_scale()),
             border_widths: snapped_border_widths,
             border_style: quad.border_style,
@@ -4830,7 +4826,7 @@ impl Window {
             padding: 0,
         };
 
-        if !quad.background.is_transparent() {
+        if has_fill {
             self.next_frame.scene.insert_primitive(quad);
             return;
         }
@@ -4894,7 +4890,7 @@ impl Window {
         }
         path.content_mask = self.painted_content_mask();
         let color: Background = color.into();
-        path.color = color;
+        path.color = color.fade(self.paint_opacity);
         self.next_frame
             .scene
             .insert_primitive(path.scale(scale_factor));
@@ -4929,7 +4925,7 @@ impl Window {
             padding: 0,
             bounds,
             content_mask: self.snapped_content_mask(),
-            color: style.color.unwrap_or_default().into(),
+            color: self.fade(style.color.unwrap_or_default()).into(),
             thickness,
             wavy: style.wavy.into(),
         });
@@ -4960,7 +4956,7 @@ impl Window {
             bounds,
             content_mask: self.snapped_content_mask(),
             thickness: self.snap_stroke(style.thickness),
-            color: style.color.unwrap_or_default().into(),
+            color: self.fade(style.color.unwrap_or_default()).into(),
             wavy: false.into(),
         });
     }
@@ -5033,14 +5029,22 @@ impl Window {
                 transform.matrix(self.scale_factor())
             });
 
-        match entry.format {
+        let format = match entry.format {
+            RasterizedGlyphFormat::BgraSubpixelMask
+                if self.paint_opacity < 1.0 || self.paint_transform.is_some() =>
+            {
+                RasterizedGlyphFormat::AlphaMask
+            }
+            format => format,
+        };
+        match format {
             RasterizedGlyphFormat::AlphaMask => {
                 self.next_frame.scene.insert_primitive(MonochromeSprite {
                     order: 0,
                     padding: 0,
                     bounds,
                     content_mask,
-                    color: mask_color.into(),
+                    color: self.fade(mask_color).into(),
                     tile,
                     transformation,
                 });
@@ -5051,7 +5055,7 @@ impl Window {
                     padding: 0,
                     bounds,
                     content_mask,
-                    color: mask_color.into(),
+                    color: self.fade(mask_color).into(),
                     tile,
                     transformation,
                 });
@@ -5075,7 +5079,7 @@ impl Window {
                     corner_radii: Default::default(),
                     content_mask,
                     tile,
-                    opacity: 1.0,
+                    opacity: self.paint_opacity,
                 });
             }
         }
@@ -5083,7 +5087,10 @@ impl Window {
     }
 
     fn should_use_subpixel_rendering(&self, font_id: FontId, font_size: Pixels) -> bool {
-        if self.next_frame.scene.is_in_filter_group() || self.paint_transform.is_some() {
+        if self.next_frame.scene.is_in_filter_group()
+            || self.paint_transform.is_some()
+            || self.paint_opacity < 1.0
+        {
             return false;
         }
 
@@ -5215,7 +5222,7 @@ impl Window {
             padding: 0,
             bounds: final_bounds,
             content_mask,
-            color: color.into(),
+            color: self.fade(color).into(),
             tile,
             transformation: self.paint_transform.map_or(transformation, |transform| {
                 transform
@@ -5329,7 +5336,7 @@ impl Window {
             content_mask,
             corner_radii,
             tile: sub_tile,
-            opacity: 1.0,
+            opacity: self.paint_opacity,
         });
         Ok(())
     }
@@ -8489,7 +8496,7 @@ mod tests {
         test_window.update(|_, window, _| {
             assert_eq!(window.rendered_primitive_counts(), (0, 2, 0, 4));
             let scene = &window.rendered_frame.scene;
-            let expected_color = hsla(0.6, 0.7, 0.4, 0.8).into();
+            let expected_color = hsla(0.6, 0.7, 0.4, 0.4).into();
 
             assert_eq!(scene.monochrome_sprites[0].color, expected_color);
             assert_eq!(scene.monochrome_sprites[1].color, expected_color);
@@ -8497,7 +8504,7 @@ mod tests {
                 scene
                     .polychrome_sprites
                     .iter()
-                    .all(|sprite| sprite.opacity == 1.0)
+                    .all(|sprite| sprite.opacity == 0.5)
             );
             assert_eq!(
                 scene.monochrome_sprites[0].bounds.origin,
@@ -8669,7 +8676,7 @@ mod tests {
             .unwrap();
 
         assert_eq!(shadows.len(), 3);
-        let gradient = shadow_gradient();
+        let gradient = shadow_gradient().fade(0.5);
         let drop_gradient = shadows
             .iter()
             .find(|shadow| shadow.inset == ShaderBool::Disabled && shadow.color == gradient)
@@ -8685,8 +8692,8 @@ mod tests {
 
         assert_eq!(
             solid.color.as_solid(),
-            Some(hsla(0.3, 0.7, 0.4, 0.4)),
-            "shadow alpha stays intrinsic until the group composite"
+            Some(hsla(0.3, 0.7, 0.4, 0.2)),
+            "shadow alpha is multiplied by the element opacity"
         );
         assert_eq!(drop_gradient.element_bounds, inset_gradient.element_bounds);
         assert!(drop_gradient.bounds.size.width > drop_gradient.element_bounds.size.width);
@@ -9769,29 +9776,25 @@ mod tests {
         assert!(initial_paints > 0);
 
         let scene_snapshot = |scene: &Scene| {
-            (
-                scene.render_commands().to_vec(),
-                scene
-                    .quads
-                    .iter()
-                    .map(|quad| (quad.order, quad.bounds, quad.content_mask, quad.background))
-                    .collect::<Vec<_>>(),
-                scene
-                    .filter_boundaries
-                    .iter()
-                    .map(|boundary| {
-                        (
-                            boundary.bounds,
-                            boundary.content_mask,
-                            boundary.opacity,
-                            boundary.is_start,
-                        )
-                    })
-                    .collect::<Vec<_>>(),
-            )
+            assert!(scene.filter_boundaries.is_empty());
+            scene
+                .quads
+                .iter()
+                .map(|quad| (quad.order, quad.bounds, quad.content_mask, quad.background))
+                .collect::<Vec<_>>()
         };
 
-        for opacity in [Some(0.5), Some(0.25), Some(1.0), Some(0.0), None] {
+        let mut previous = None;
+        let mut painted = initial_paints;
+        for opacity in [
+            Some(0.5),
+            Some(0.25),
+            Some(1.0),
+            None,
+            Some(0.0),
+            None,
+            None,
+        ] {
             let mut fresh_app = TestApp::new();
             let mut fresh_window = fresh_app.open_window(|_, cx| CachedOpacityParent {
                 opacity,
@@ -9814,10 +9817,53 @@ mod tests {
                 let scene = &window.rendered_frame.scene;
                 assert_eq!(scene_snapshot(scene), fresh_scene, "opacity {opacity:?}");
             });
-            assert_eq!(renders.get(), initial_renders);
-            assert_eq!(paints.get(), initial_paints);
+            let effective = opacity.unwrap_or(1.0);
+            assert_eq!(
+                paints.get() > painted,
+                previous.is_some_and(|previous| previous != effective)
+                    || (previous.is_none() && effective != 1.0),
+                "opacity {opacity:?}"
+            );
+            painted = paints.get();
+            previous = Some(effective);
         }
     }
+
+    struct NestedOpacity;
+
+    impl Render for NestedOpacity {
+        fn render(&mut self, _window: &mut Window, _cx: &mut Context<Self>) -> impl IntoElement {
+            div().size(px(100.)).opacity(0.5).child(
+                div()
+                    .size(px(50.))
+                    .opacity(0.5)
+                    .bg(crate::red())
+                    .border_1()
+                    .border_color(crate::blue())
+                    .shadow(vec![BoxShadow::new(px(1.), px(1.), crate::black())]),
+            )
+        }
+    }
+
+    #[test]
+    fn nested_opacity_multiplies_into_primitives_without_filter_groups() {
+        let mut app = TestApp::new();
+        let mut window = app.open_window(|_, _| NestedOpacity);
+        window.draw();
+        window.update(|_, window, _| {
+            let scene = &window.rendered_frame.scene;
+            assert!(scene.filter_boundaries.is_empty());
+            let red = Background::from(crate::red()).fade(0.25);
+            let blue = Background::from(crate::blue()).fade(0.25);
+            assert!(scene.quads.iter().any(|quad| quad.background == red));
+            assert!(scene.quads.iter().any(|quad| quad.border_color == blue));
+            assert_eq!(
+                scene.shadows[0].color,
+                Background::from(crate::black()).fade(0.25)
+            );
+        });
+    }
+
     struct TransformedScene {
         transform: Option<ElementTransform>,
     }

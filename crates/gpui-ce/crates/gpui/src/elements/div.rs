@@ -3087,29 +3087,31 @@ impl Interactivity {
                     }
                 }
 
-                window.with_element_transform(style.transform, bounds, |window| {
-                    window.with_text_style(style.text_style().cloned(), |window| {
-                        window.with_content_mask(
-                            style.overflow_mask(bounds, window.rem_size()),
-                            |window| {
-                                let hitbox = if self.should_insert_hitbox(&style, window, cx) {
-                                    let hitbox =
-                                        window.insert_hitbox_mut(bounds, self.hitbox_behavior);
-                                    // attach the group of the div to the hitbox's tags so it can be queried in hit-test related listeners
-                                    if let Some(group) = &self.group {
-                                        hitbox.tags.push(group.clone());
-                                    }
-                                    Some(hitbox.clone())
-                                } else {
-                                    None
-                                };
+                window.with_element_opacity(style.opacity, |window| {
+                    window.with_element_transform(style.transform, bounds, |window| {
+                        window.with_text_style(style.text_style().cloned(), |window| {
+                            window.with_content_mask(
+                                style.overflow_mask(bounds, window.rem_size()),
+                                |window| {
+                                    let hitbox = if self.should_insert_hitbox(&style, window, cx) {
+                                        let hitbox =
+                                            window.insert_hitbox_mut(bounds, self.hitbox_behavior);
+                                        // attach the group of the div to the hitbox's tags so it can be queried in hit-test related listeners
+                                        if let Some(group) = &self.group {
+                                            hitbox.tags.push(group.clone());
+                                        }
+                                        Some(hitbox.clone())
+                                    } else {
+                                        None
+                                    };
 
-                                let scroll_offset =
-                                    self.clamp_scroll_position(bounds, &style, window, cx);
-                                let result = f(&style, scroll_offset, hitbox, window, cx);
-                                (result, element_state)
-                            },
-                        )
+                                    let scroll_offset =
+                                        self.clamp_scroll_position(bounds, &style, window, cx);
+                                    let result = f(&style, scroll_offset, hitbox, window, cx);
+                                    (result, element_state)
+                                },
+                            )
+                        })
                     })
                 })
             },
