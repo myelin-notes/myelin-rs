@@ -1,7 +1,7 @@
 use std::{collections::HashMap, sync::Arc};
 
 use myelin_core::{
-    camera::Camera,
+    camera::{Camera, MIN_ZOOM},
     doc::{Document, ElementHandle, LayerId},
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
     stroke::{self, P3},
@@ -35,6 +35,11 @@ fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
     matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(Page { preset: Some(_), layout: Layout::Vertical, .. }), .. })))
 }
 
+/// Text and pages flow their own content, so they only change width.
+fn is_text_like(doc: &Document, id: BlockId) -> bool {
+    matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Text { .. } | BlockKind::Page(_), .. })))
+}
+
 /// What the selection toolbar shows for an element that can hang in a page's text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AnchorUi {
@@ -60,14 +65,68 @@ fn page_overlap(doc: &Document, bounds: [f32; 4], skip: Option<BlockId>) -> Opti
     })
 }
 
-const HANDLE_PX: f32 = 12.0;
+/// Gap between an element and its selection outline, and so its handles, in screen px.
+pub const SELECT_PAD_PX: f32 = 4.0;
+const HANDLE_HIT_PX: f32 = 10.0;
+const FIT_MARGIN_PX: f32 = 48.0;
 const STROKE_HIT_PX: f32 = 6.0;
 const TAP_SLOP_PX: f32 = 8.0;
 const MIN_W: f32 = 8.0;
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Handle {
+    TopLeft,
+    Top,
+    TopRight,
+    Left,
+    Right,
+    BottomLeft,
+    Bottom,
+    BottomRight,
+}
+
+impl Handle {
+    /// Where the handle sits on the element, as fractions of its width and height.
+    pub fn at(self) -> [f32; 2] {
+        match self {
+            Self::TopLeft => [0.0, 0.0],
+            Self::Top => [0.5, 0.0],
+            Self::TopRight => [1.0, 0.0],
+            Self::Left => [0.0, 0.5],
+            Self::Right => [1.0, 0.5],
+            Self::BottomLeft => [0.0, 1.0],
+            Self::Bottom => [0.5, 1.0],
+            Self::BottomRight => [1.0, 1.0],
+        }
+    }
+
+    /// Screen-space position on `rect` (x, y, w, h) with the selection outline `pad` outside it.
+    pub fn position(self, rect: [f32; 4], pad: f32) -> [f32; 2] {
+        let [fx, fy] = self.at();
+        [rect[0] + rect[2] * fx + (2.0 * fx - 1.0) * pad, rect[1] + rect[3] * fy + (2.0 * fy - 1.0) * pad]
+    }
+}
+
+const CORNERS: [Handle; 4] = [Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
+const SIDES: [Handle; 2] = [Handle::Left, Handle::Right];
+
+/// `base` dragged by `d` from `handle`, the opposite edge or corner staying put. Width-only elements stretch sideways; the rest keep their aspect.
+fn resized(base: [f32; 4], handle: Handle, d: [f32; 2], width_only: bool, scale: [f32; 2]) -> [f32; 4] {
+    let [x, y, w, h] = base;
+    let [sx, sy] = handle.at().map(|f| f * 2.0 - 1.0);
+    if width_only {
+        let nw = (w + sx * d[0]).max(MIN_W);
+        return [if sx < 0.0 { x + w - nw } else { x }, y, nw, h];
+    }
+    let s = ((w + sx * d[0]) / w.max(1e-3)).max((h + sy * d[1]) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
+    let s = s.max(scale[0]).min(scale[1]);
+    let (nw, nh) = (w * s, h * s);
+    [if sx < 0.0 { x + w - nw } else { x }, if sy < 0.0 { y + h - nh } else { y }, nw, nh]
+}
+
 struct Drag {
     target: ElementHandle,
-    resize: bool,
+    resize: Option<Handle>,
     start: [f32; 2],
     base: [f32; 4],
     scale: [f32; 2],
@@ -87,6 +146,7 @@ pub struct Session {
     pub layouts: HashMap<BlockId, Arc<Laid>>,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
+    pub zoom_locked: bool,
     editing: Option<BlockId>,
     edit_at: Option<[f32; 2]>,
     active: Option<LayerId>,
@@ -233,7 +293,7 @@ impl Session {
                 };
                 self.camera.pan_by([cur.mid[0] - prev.mid[0], cur.mid[1] - prev.mid[1]], now);
                 if cur.dist > 0.0 && prev.dist > 0.0 {
-                    self.camera.zoom_around(cur.mid, self.camera.zoom * cur.dist / prev.dist);
+                    self.zoom_by(cur.mid, cur.dist / prev.dist);
                 }
                 self.last_pinch = Some(cur);
             }
@@ -261,15 +321,44 @@ impl Session {
         self.camera.cancel_inertia();
         if zoom {
             // gpui's +y is wheel-up (content down); myelin zooms in on wheel-up.
-            self.camera.zoom_around(pos, self.camera.zoom * (0.0025 * delta[1]).exp());
+            self.zoom_by(pos, (0.0025 * delta[1]).exp());
         } else {
             self.camera.offset[0] += delta[0] / self.camera.zoom;
             self.camera.offset[1] += delta[1] / self.camera.zoom;
         }
     }
 
+    fn zoom_by(&mut self, around: [f32; 2], factor: f32) {
+        if !self.zoom_locked {
+            self.camera.zoom_around(around, self.camera.zoom * factor);
+        }
+    }
+
+    /// Frames everything visible in a viewport of `size` (screen px), or resets the camera when the document is empty.
+    pub fn fit_content(&mut self, doc: &Document, size: [f32; 2]) {
+        let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut add = |r: [f32; 4]| {
+            if r.iter().all(|v| v.is_finite()) {
+                b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[0] + r[2]), b[3].max(r[1] + r[3])];
+            }
+        };
+        for l in doc.layers().iter().filter(|l| l.visible) {
+            l.stroke_bounds().iter().for_each(|s| add([s[0], s[1], s[2] - s[0], s[3] - s[1]]));
+            doc.blocks(l.id).iter().for_each(|k| add(k.rect));
+        }
+        self.camera.cancel_inertia();
+        if b[0] > b[2] {
+            (self.camera.zoom, self.camera.offset) = (1.0, [0.0; 2]);
+            return;
+        }
+        let avail = [(size[0] - 2.0 * FIT_MARGIN_PX).max(1.0), (size[1] - 2.0 * FIT_MARGIN_PX).max(1.0)];
+        let zoom = (avail[0] / (b[2] - b[0]).max(1.0)).min(avail[1] / (b[3] - b[1]).max(1.0));
+        self.camera.zoom = zoom.clamp(MIN_ZOOM, 1.0);
+        self.camera.center_on([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], size);
+    }
+
     pub fn pinch(&mut self, pos: [f32; 2], delta: f32) {
-        self.camera.zoom_around(pos, self.camera.zoom * (1.0 + delta));
+        self.zoom_by(pos, 1.0 + delta);
     }
 
     pub fn synth(&mut self, doc: &mut Document, n: u32) {
@@ -283,7 +372,7 @@ impl Session {
 
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
-        *self = Self { camera, tool: self.tool, ..Self::default() };
+        *self = Self { camera, tool: self.tool, zoom_locked: self.zoom_locked, ..Self::default() };
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
@@ -313,6 +402,15 @@ impl Session {
             }
         {
             doc.remove_block(old);
+        }
+    }
+
+    /// The resize handles the selection offers: sides for width-only elements, corners for the rest, none when the size is fixed.
+    pub fn handles(&self, doc: &Document) -> &'static [Handle] {
+        let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else { return &[] };
+        match &e {
+            ElementHandle::Block(id) if is_text_like(doc, *id) => &SIDES,
+            _ => &CORNERS,
         }
     }
 
@@ -466,13 +564,18 @@ impl Session {
                 if self.drag.is_some() {
                     return;
                 }
-                let on_handle = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)).filter(|(_, r)| {
-                    let reach = HANDLE_PX / zoom;
-                    (world[0] - (r[0] + r[2])).abs() <= reach && (world[1] - (r[1] + r[3])).abs() <= reach
+                let on_handle = self.selected_rect(doc).and_then(|(e, r)| {
+                    let (pad, reach) = (SELECT_PAD_PX / zoom, HANDLE_HIT_PX / zoom);
+                    let dist = |h: &Handle| {
+                        let p = h.position(r, pad);
+                        (world[0] - p[0]).hypot(world[1] - p[1])
+                    };
+                    let nearest = self.handles(doc).iter().filter(|h| dist(h) <= reach).min_by(|a, b| dist(a).total_cmp(&dist(b)))?;
+                    Some((e, *nearest))
                 });
                 let (sel, resize) = match (on_handle, doc.hit(world, STROKE_HIT_PX / zoom, true, |_| true)) {
-                    (Some((e, _)), _) => (Some(e), true),
-                    (None, hit) => (hit, false),
+                    (Some((e, h)), _) => (Some(e), Some(h)),
+                    (None, hit) => (hit, None),
                 };
                 let block = match &sel {
                     Some(ElementHandle::Block(id)) => Some(*id),
@@ -501,15 +604,10 @@ impl Session {
                     return;
                 }
                 let [x, y, w, h] = d.base;
-                let text = matches!(&d.target, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Text { .. } | BlockKind::Page(_), .. }))));
-                d.rect = if !d.resize {
-                    [x + dx, y + dy, w, h]
-                } else if text {
-                    [x, y, (w + dx).max(MIN_W), h]
-                } else {
-                    let s = ((w + dx) / w.max(1e-3)).max((h + dy) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
-                    let s = s.max(d.scale[0]).min(d.scale[1]);
-                    [x, y, w * s, h * s]
+                let text = matches!(&d.target, ElementHandle::Block(id) if is_text_like(doc, *id));
+                d.rect = match d.resize {
+                    None => [x + dx, y + dy, w, h],
+                    Some(handle) => resized(d.base, handle, [dx, dy], text, d.scale),
                 };
             }
             Phase::Ended => {
@@ -519,7 +617,7 @@ impl Session {
                     && let Some(e) = doc.set_rect(&d.target, d.rect)
                 {
                     let e = self.rehang(doc, e);
-                    if d.resize
+                    if d.resize.is_some()
                         && let ElementHandle::Block(id) = &e
                         && let Some((_, Block { kind: BlockKind::Page(page), .. })) = doc.find_block(*id)
                         && page.preset.is_some()

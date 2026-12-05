@@ -1,6 +1,8 @@
+mod hud;
 mod layout;
 pub mod theme;
 
+pub use hud::*;
 pub use layout::{Density, FormFactor, Layout};
 pub use theme::Theme;
 

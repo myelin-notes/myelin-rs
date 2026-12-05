@@ -1,0 +1,153 @@
+use std::borrow::Cow;
+
+use gpui::{AnyView, App, AssetRegistry, Context, Div, Hsla, IntoElement, Pixels, Render, SharedString, Stateful, Svg, Window, div, prelude::*, px, svg};
+
+use crate::{Layout, Theme};
+
+macro_rules! icons {
+    ($($name:ident = $file:literal),* $(,)?) => {
+        pub mod icons {
+            $(pub const $name: &str = concat!("icons/", $file, ".svg");)*
+        }
+        const ALL: &[(&str, &str)] = &[$((icons::$name, include_str!(concat!("../assets/icons/", $file, ".svg")))),*];
+    };
+}
+
+icons! {
+    PEN = "pen-tool",
+    POINTER = "mouse-pointer-2",
+    TEXT = "type",
+    SIGMA = "sigma",
+    PAGE = "file-text",
+    PLUS = "plus",
+    CROSSHAIR = "crosshair",
+    LOCK = "lock",
+    UNLOCK = "lock-open",
+    LAYERS = "layers",
+    IMPORT = "file-up",
+    EYE = "eye",
+    EYE_OFF = "eye-off",
+    UP = "chevron-up",
+    DOWN = "chevron-down",
+    CLOSE = "x",
+}
+
+pub fn assets() -> AssetRegistry {
+    ALL.iter().map(|(path, svg)| (*path, Cow::Borrowed(svg.as_bytes()))).collect()
+}
+
+pub fn icon(path: &'static str, size: Pixels, color: Hsla) -> Svg {
+    svg().path(path).size(size).flex_none().text_color(color)
+}
+
+/// The surface every floating HUD group sits on.
+pub fn float(th: &Theme) -> Div {
+    Theme::surface(div().occlude(), &th.recipes.toolbar.surface)
+}
+
+pub fn bar(th: &Theme, vertical: bool) -> Div {
+    let t = &th.recipes.toolbar;
+    let d = float(th).flex().items_center().gap(px(2.)).p(t.pad);
+    if vertical { d.flex_col().py(t.pad + px(4.)) } else { d }
+}
+
+pub fn divider(th: &Theme, vertical: bool) -> Div {
+    let d = div().flex_none().bg(th.recipes.separator);
+    if vertical { d.w(px(16.)).h(px(1.)).my(px(3.)) } else { d.h(px(16.)).w(px(1.)).mx(px(3.)) }
+}
+
+fn press(base: Stateful<Div>, selected: bool, th: &Theme) -> Stateful<Div> {
+    if selected {
+        return base;
+    }
+    let t = &th.recipes.toolbar;
+    let (hover, active) = (t.item.hover.clone(), t.item.active.clone());
+    base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active))
+}
+
+fn item(id: impl Into<gpui::ElementId>, glyph: &'static str, selected: bool, segment: bool, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
+    let t = &th.recipes.toolbar;
+    let look = if selected { &t.item.selected } else { &t.item.rest };
+    let base = Theme::surface(div().id(id), &look.surface)
+        .relative()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(size)
+        .flex_none()
+        .cursor_pointer()
+        .child(icon(glyph, glyph_px, look.text.color));
+    let base = press(base, selected, th);
+    if selected && segment {
+        let m = &t.marker;
+        base.child(div().absolute().bottom(px(3.)).left((size - m.long) / 2.0).w(m.long).h(m.short).rounded_full().bg(m.color))
+    } else {
+        base
+    }
+}
+
+/// A rail button; the selected one carries the myelin segment.
+pub fn tool_button(id: impl Into<gpui::ElementId>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+    let size = if layout.comfortable() { th.tokens.comfortable.control } else { th.recipes.toolbar.item_size };
+    item(id, glyph, selected, true, th, size, th.space(layout).icon)
+}
+
+/// A small button for status pills and list rows.
+pub fn mini_button(id: impl Into<gpui::ElementId>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+    let s = th.space(layout);
+    item(id, glyph, selected, false, th, s.control_xs, s.icon_sm)
+}
+
+/// A text button for selection toolbars.
+pub fn label_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+    let t = &th.recipes.toolbar;
+    let s = th.space(layout);
+    let look = if selected { &t.item.selected } else { &t.item.rest };
+    let base = th.look(div().id(id), look).flex().items_center().flex_none().h(s.control_sm.max(s.control_xs)).px(px(10.)).cursor_pointer().child(label.into());
+    press(base, selected, th)
+}
+
+struct Tip {
+    label: SharedString,
+    key: Option<SharedString>,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = Theme::get(cx);
+        let t = &th.recipes.tooltip;
+        th.look(div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(6.)), &t.look)
+            .child(self.label.clone())
+            .children(self.key.clone().map(|k| th.look(div().px(px(5.)).py(px(1.)), &t.kbd).child(k)))
+    }
+}
+
+pub fn tip(label: impl Into<SharedString>, key: Option<&'static str>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let label = label.into();
+    move |_, cx| cx.new(|_| Tip { label: label.clone(), key: key.map(Into::into) }).into()
+}
+
+pub fn menu(th: &Theme) -> Div {
+    let m = &th.recipes.menu;
+    Theme::surface(div().occlude().flex().flex_col().gap(px(1.)).p(m.pad).min_w(m.min_width), &m.surface)
+}
+
+pub fn menu_label(th: &Theme, text: impl Into<SharedString>) -> Div {
+    th.text(div().px(px(10.)).pt(px(6.)).pb(px(4.)), &th.recipes.menu.label).child(text.into())
+}
+
+pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: impl Into<SharedString>, th: &Theme) -> Stateful<Div> {
+    let m = &th.recipes.menu;
+    let (hover, active) = (m.item.hover.clone(), m.item.active.clone());
+    th.look(div().id(id), &m.item.rest)
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .px(px(10.))
+        .py(px(7.))
+        .cursor_pointer()
+        .hover_style(move |s| Theme::state(s, &hover))
+        .active_style(move |s| Theme::state(s, &active))
+        .child(icon(glyph, th.tokens.space.icon_sm, m.item.rest.text.color))
+        .child(label.into())
+}

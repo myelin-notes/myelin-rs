@@ -910,6 +910,7 @@ dependencies = [
  "gpui_ce_platform",
  "mimalloc",
  "mobl-adapter",
+ "ui",
 ]
 
 [[package]]

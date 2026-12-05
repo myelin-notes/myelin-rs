@@ -10,11 +10,12 @@ pub fn run() -> gpui::ApplicationHandle {
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let app = mobl_adapter::application();
 
-    app.with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
+    app.with_assets(ui::assets()).with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
         #[cfg(target_family = "wasm")]
         cx.text_system()
             .add_fonts(vec![std::borrow::Cow::Borrowed(*gpui_fonts::IBM_PLEX)])
             .expect("load bundled font");
+        ui::Theme::install(cx);
         editor::bind_text_input_keys(cx);
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         cx.open_window(
@@ -23,7 +24,10 @@ pub fn run() -> gpui::ApplicationHandle {
                 window_min_size: Some(size(px(320.), px(240.))),
                 ..Default::default()
             },
-            |window, cx| cx.new(|cx| editor::CanvasView::new(window, cx)),
+            |window, cx| {
+                ui::theme::Theme::set_color_mode(ui::theme::ColorMode::System, window, cx);
+                cx.new(|cx| editor::CanvasView::new(window, cx))
+            },
         )
         .unwrap();
         cx.activate(true);
