@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui::{AnyElement, Entity, IntoElement, ParentElement, Styled, Window, colors::Colors, div, px};
+use gpui::{AnyElement, Entity, IntoElement, ParentElement, Styled, div, px};
 use gpui_elements::editable_text::{EditableTextState, text_input};
 use myelin_core::{
     doc::Document,
@@ -180,25 +180,20 @@ impl LatexRenderer {
         }
     }
 
-    pub fn editor(&self, id: BlockId, state: &Entity<EditableTextState>, doc: &Document, session: &Session, window: &Window) -> Option<AnyElement> {
+    pub fn editor(&self, id: BlockId, state: &Entity<EditableTextState>, doc: &Document, session: &Session, th: &ui::Theme) -> Option<AnyElement> {
         let (_, e) = doc.find_block(id).filter(|(_, e)| matches!(e.kind, BlockKind::Latex { .. }))?;
         let r = session.block_rect(e);
         let (o, z) = (session.camera.offset, session.camera.zoom);
-        let colors = Colors::for_appearance(window);
         Some(
-            div()
+            ui::Theme::surface(div(), &th.recipes.popover)
                 .absolute()
                 .left(px((r[0] + o[0]) * z))
                 .top(px((r[1] + r[3] + o[1]) * z + 6.0))
                 .w(px((r[2] * z).max(EDITOR_MIN_W)))
                 .p_1()
-                .rounded_md()
-                .border_1()
-                .border_color(colors.border)
-                .bg(colors.container)
-                .text_color(colors.text)
+                .text_color(th.tokens.palette.fg)
                 .text_sm()
-                .child(text_input("latex-src").state(state.downgrade()).placeholder("LaTeX").caret_color(gpui::rgb_to_hsla(colors.text)).w_full())
+                .child(text_input("latex-src").state(state.downgrade()).placeholder("LaTeX").caret_color(th.recipes.field.caret).w_full())
                 .into_any_element(),
         )
     }

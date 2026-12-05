@@ -592,7 +592,7 @@ impl Render for CanvasView {
                 let page = g.page.overlay(&mut self.doc, &mut self.session, window, cx);
                 chrome = g.page.chrome(&mut self.doc, &mut self.session, window, cx);
                 let text = g.edit.frame(&mut self.doc, &mut self.session, window, cx).and_then(|(id, state)| {
-                    g.text.editor(id, &state, &self.doc, &self.session).or_else(|| g.latex.editor(id, &state, &self.doc, &self.session, window))
+                    g.text.editor(id, &state, &self.doc, &self.session).or_else(|| g.latex.editor(id, &state, &self.doc, &self.session, &th))
                 });
                 text.or(page)
             }

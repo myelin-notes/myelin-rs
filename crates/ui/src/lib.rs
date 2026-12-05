@@ -8,9 +8,9 @@ pub mod testing;
 
 pub use hud::*;
 pub use layout::{FormFactor, Layout};
-pub use theme::Theme;
+pub use theme::{ButtonVariant, Theme};
 
-use gpui::{Div, ElementId, IntoElement, Role, SharedString, Stateful, colors::Colors, div, prelude::*};
+use gpui::{Div, ElementId, Role, SharedString, Stateful, div, prelude::*};
 
 /// Gives an interactive element its id, accessibility role and label; tests and screen readers find controls through these.
 pub fn named(el: Div, role: Role, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
@@ -18,18 +18,15 @@ pub fn named(el: Div, role: Role, id: impl Into<ElementId>, label: impl Into<Sha
     el.id(id.clone()).role(role).accessibility_id(format!("{id}")).aria_label(label)
 }
 
-pub fn button(id: impl Into<ElementId>, label: impl IntoElement, colors: &Colors) -> Stateful<Div> {
-    div()
-        .id(id)
+pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, th: &Theme) -> Stateful<Div> {
+    let v = th.recipes.button.variant(ButtonVariant::Outline);
+    let label: SharedString = label.into();
+    let (hover, active) = (v.hover.clone(), v.active.clone());
+    th.look(named(div(), Role::Button, id, label.clone()), if selected { &v.selected } else { &v.rest })
         .px_2()
         .py_1()
-        .rounded_md()
-        .border_1()
-        .border_color(colors.border)
         .cursor_pointer()
+        .hover_style(move |s| Theme::state(s, &hover))
+        .active_style(move |s| Theme::state(s, &active))
         .child(label)
-}
-
-pub fn panel(id: impl Into<ElementId>, colors: &Colors) -> Stateful<Div> {
-    div().id(id).occlude().flex().flex_col().gap_1().p_2().rounded_md().border_1().border_color(colors.border).bg(colors.container).text_color(colors.text).text_xs()
 }
