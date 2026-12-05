@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use crate::{render::Quad, textures::TextureCache};
 
+pub mod edit;
 pub mod latex;
 pub mod page;
 pub mod pdf;
@@ -50,6 +51,7 @@ pub struct PrepareCtx<'a> {
     pub quads: &'a mut Vec<Quad>,
     pub(crate) colors: &'a [[f32; 4]; 9],
     pub dark: bool,
+    pub editing: Option<BlockId>,
 }
 
 impl PrepareCtx<'_> {

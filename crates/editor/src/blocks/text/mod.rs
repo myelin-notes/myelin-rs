@@ -5,16 +5,16 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ColorExt, rgb_to_hsla, Context, Font, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement, ParentElement, PreparedRasterStyle, Rgba, RasterizedGlyphFormat,
-    RenderGlyphParams, SharedString, Styled, Subscription, TextRun, Window, WindowTextSystem, black, div, font, px, relative,
+    AnyElement, ColorExt, Entity, rgb_to_hsla, Font, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement, ParentElement, PreparedRasterStyle, Rgba, RasterizedGlyphFormat,
+    RenderGlyphParams, SharedString, Styled, TextRun, WindowTextSystem, black, div, font, px, relative,
 };
 use gpui_elements::editable_text::{
-    EditableTextState, StringStorage,
+    EditableTextState,
     text_area,
 };
 use gpui_wgpu::wgpu;
 use myelin_core::{
-    doc::{Document, ElementHandle},
+    doc::Document,
     block::{BlockId, BlockKind},
 };
 
@@ -23,7 +23,6 @@ use crate::{
     render::{Quad, QuadSrc},
     session::Session,
     textures,
-    view::CanvasView,
 };
 
 pub mod atlas;
@@ -72,8 +71,6 @@ pub struct TextRenderer {
     layouts: Cache<Layout>,
     built: HashMap<BlockId, Built>,
     heights: Vec<(BlockId, f32)>,
-    editing: Option<BlockId>,
-    edit_sub: Option<Subscription>,
     pending: bool,
     palette: [[f32; 4]; 9],
     srgb: bool,
@@ -204,8 +201,6 @@ impl TextRenderer {
             layouts: Cache::default(),
             built: HashMap::new(),
             heights: Vec::new(),
-            editing: None,
-            edit_sub: None,
             pending: false,
             palette: [[0.0; 4]; 9],
             srgb: init.format.is_srgb(),
@@ -221,7 +216,7 @@ impl TextRenderer {
         let ppu = ctx.px_per_unit();
                 for it in ctx.blocks {
             let BlockKind::Text { text, size, color } = &it.el.kind else { continue };
-            let editing = self.editing.as_ref() == Some(&it.el.id);
+            let editing = ctx.editing == Some(it.el.id);
             let k = bucket(size * ppu);
             let tint = ctx.color(*color);
             let mut hasher = DefaultHasher::new();
@@ -263,44 +258,19 @@ impl TextRenderer {
         to_hsla(self.palette.get(idx as usize).copied().unwrap_or(self.palette[0]), self.srgb)
     }
 
-    pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
-        for (id, h) in self.heights.drain(..) {
-            let Some((_, el)) = doc.find_block(id) else { continue };
-            let mut rect = el.rect;
-            if (rect[3] - h).abs() > 0.01 {
-                rect[3] = h;
-                doc.set_rect(&ElementHandle::Block(id), rect);
-                cx.notify();
-            }
-        }
-        if std::mem::take(&mut self.pending) {
-            window.request_animation_frame();
-        }
+    pub fn take_heights(&mut self) -> std::vec::Drain<'_, (BlockId, f32)> {
+        self.heights.drain(..)
+    }
 
-        let editing = session.editing().filter(|id| matches!(doc.find_block(*id), Some((_, e)) if matches!(e.kind, BlockKind::Text { .. })));
-        if editing != self.editing {
-            self.editing = editing;
-            self.edit_sub = None;
-            cx.notify();
-        }
-        let id = editing?;
+    pub fn take_pending(&mut self) -> bool {
+        std::mem::take(&mut self.pending)
+    }
+
+    pub fn editor(&self, id: BlockId, state: &Entity<EditableTextState>, doc: &Document, session: &Session) -> Option<AnyElement> {
         let (_, el) = doc.find_block(id)?;
-        let BlockKind::Text { text, size, color } = el.kind.clone() else { return None };
+        let BlockKind::Text { size, color, .. } = el.kind else { return None };
         let rect = session.block_rect(el);
-
         let key = SharedString::from(format!("text-edit-{id}"));
-        let initial = text.clone();
-        let state = EditableTextState::use_keyed_init(key.clone(), window, cx, move |_, _| StringStorage::from(initial.as_str()));
-        if self.edit_sub.is_none() {
-            self.edit_sub = Some(cx.observe(&state, |_, _, cx| cx.notify()));
-            state.update(cx, |s, cx| s.move_to(text.len(), cx));
-            window.focus(&gpui::Focusable::focus_handle(state.read(cx), cx), cx);
-        }
-        let typed = state.read(cx).as_str();
-        if typed != text {
-            // shortcut: the box text is a plain last-writer-wins string; a yrs Text type would merge concurrent edits.
-            doc.set_kind(id, BlockKind::Text { text: typed.to_owned(), size, color });
-        }
 
         let ink = self.ink(color);
         let (o, z) = (session.camera.offset, session.camera.zoom);

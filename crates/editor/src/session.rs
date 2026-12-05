@@ -8,7 +8,7 @@ use myelin_core::{
 use web_time::Instant;
 
 use crate::{
-    blocks::page::flow::Flow,
+    blocks::{latex, page::flow::Flow},
     palette::Palette,
     pen::{Pen, StrokeBuilder},
 };
@@ -172,6 +172,7 @@ pub struct Session {
     pub zoom_locked: bool,
     editing: Option<BlockId>,
     edit_at: Option<[f32; 2]>,
+    edit_size: Option<[f32; 2]>,
     active: Option<LayerId>,
     selected_epoch: u64,
     live: Option<(u64, StrokeBuilder)>,
@@ -463,6 +464,12 @@ impl Session {
     /// Ending or switching an edit removes the previous block if it was left empty.
     pub fn set_editing(&mut self, doc: &mut Document, id: Option<BlockId>) {
         let prev = std::mem::replace(&mut self.editing, id);
+        if prev != id {
+            self.edit_size = match id.and_then(|id| doc.find_block(id)).map(|(_, e)| &e.kind) {
+                Some(BlockKind::Latex { src, .. }) => latex::natural_size(src),
+                _ => None,
+            };
+        }
         if let Some(old) = prev.filter(|p| Some(*p) != id)
             && let Some((_, e)) = doc.find_block(old)
             && match &e.kind {
@@ -473,6 +480,48 @@ impl Session {
         {
             doc.remove_block(old);
         }
+    }
+
+    /// The text of a block kind that is edited as a string.
+    pub fn edit_text(kind: &BlockKind) -> Option<&str> {
+        match kind {
+            BlockKind::Text { text, .. } => Some(text),
+            BlockKind::Latex { src, .. } => Some(src),
+            _ => None,
+        }
+    }
+
+    /// Writes the text typed into the block being edited, resizing a formula to its new natural size.
+    pub fn commit_text(&mut self, doc: &mut Document, typed: &str) {
+        let Some((_, el)) = self.editing.and_then(|id| doc.find_block(id)) else { return };
+        if Self::edit_text(&el.kind).is_none_or(|t| t == typed) {
+            return;
+        }
+        let (id, rect, kind) = (el.id, el.rect, el.kind.clone());
+        // shortcut: the box text is a plain last-writer-wins string; a yrs Text type would merge concurrent edits.
+        let kind = match kind {
+            BlockKind::Text { size, color, .. } => BlockKind::Text { text: typed.to_owned(), size, color },
+            BlockKind::Latex { color, .. } => {
+                if let Some(r) = latex::edited_rect(rect, &mut self.edit_size, typed) {
+                    doc.set_rect(&ElementHandle::Block(id), r);
+                }
+                BlockKind::Latex { src: typed.to_owned(), color }
+            }
+            k => k,
+        };
+        doc.set_kind(id, kind);
+    }
+
+    /// Fits a text block's height to its measured layout; true when it changed.
+    pub fn fit_height(&self, doc: &mut Document, id: BlockId, h: f32) -> bool {
+        let Some((_, el)) = doc.find_block(id) else { return false };
+        let mut rect = el.rect;
+        if (rect[3] - h).abs() <= 0.01 {
+            return false;
+        }
+        rect[3] = h;
+        doc.set_rect(&ElementHandle::Block(id), rect);
+        true
     }
 
     /// The resize handles the selection offers: sides for width-only elements, corners for the rest, none when the size is fixed.

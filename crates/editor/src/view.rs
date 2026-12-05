@@ -26,7 +26,7 @@ use myelin_core::{
 };
 
 use crate::{
-    blocks::{RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, text::TextRenderer},
+    blocks::{edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, text::TextRenderer},
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
@@ -84,6 +84,7 @@ struct Gpu {
     latex: LatexRenderer,
     pdf: PdfRenderer,
     page: PageRenderer,
+    edit: Edit,
     layers: HashMap<LayerId, LayerGpu>,
 }
 
@@ -247,7 +248,7 @@ impl CanvasView {
                 text_system: window.text_system().clone(),
             };
             let (text, latex, pdf, page) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init), PageRenderer::new(&init));
-            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, page, layers: HashMap::new() });
+            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, page, edit: Edit::default(), layers: HashMap::new() });
         }
     }
 
@@ -433,6 +434,7 @@ impl CanvasView {
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
                 dark: th.dark,
+                editing: self.session.editing(),
             };
             let mut i = 0;
             while i < blocks.len() {
@@ -577,13 +579,22 @@ impl Render for CanvasView {
         let selection = self.selection(&th);
         let mut chrome = None;
         let overlay = match self.gpu.as_mut() {
-            // All run every frame: each applies its pending resizes and ends its own stale session.
+            // The page overlay runs every frame: it settles page flow and ends its own stale session.
             Some(g) => {
-                let text = g.text.overlay(&mut self.doc, &mut self.session, window, cx);
-                let latex = g.latex.overlay(&mut self.doc, &mut self.session, window, cx);
+                for (id, h) in g.text.take_heights() {
+                    if self.session.fit_height(&mut self.doc, id, h) {
+                        cx.notify();
+                    }
+                }
+                if g.text.take_pending() {
+                    window.request_animation_frame();
+                }
                 let page = g.page.overlay(&mut self.doc, &mut self.session, window, cx);
                 chrome = g.page.chrome(&mut self.doc, &mut self.session, window, cx);
-                text.or(latex).or(page)
+                let text = g.edit.frame(&mut self.doc, &mut self.session, window, cx).and_then(|(id, state)| {
+                    g.text.editor(id, &state, &self.doc, &self.session).or_else(|| g.latex.editor(id, &state, &self.doc, &self.session, window))
+                });
+                text.or(page)
             }
             None => None,
         };

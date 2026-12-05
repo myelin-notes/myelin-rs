@@ -5,10 +5,10 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui::{AnyElement, AppContext, Context, Entity, Focusable, IntoElement, ParentElement, Styled, Subscription, Window, colors::Colors, div, px};
-use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
+use gpui::{AnyElement, Entity, IntoElement, ParentElement, Styled, Window, colors::Colors, div, px};
+use gpui_elements::editable_text::{EditableTextState, text_input};
 use myelin_core::{
-    doc::{Document, ElementHandle},
+    doc::Document,
     block::{BlockId, BlockKind},
 };
 use ratex_layout::{LayoutOptions, layout as layout_box, to_display_list, validate_layout};
@@ -21,7 +21,6 @@ use crate::{
     render::Quad,
     session::Session,
     textures::{Raster, bucket},
-    view::CanvasView,
 };
 
 #[cfg(test)]
@@ -124,7 +123,7 @@ fn rescaled(rect: [f32; 4], old: Option<[f32; 2]>, new: [f32; 2]) -> [f32; 4] {
 }
 
 /// The rect after editing to `new`, rescaled from `size` (the last source that laid out); `None` if `new` doesn't lay out.
-fn edited_rect(rect: [f32; 4], size: &mut Option<[f32; 2]>, new: &str) -> Option<[f32; 4]> {
+pub(crate) fn edited_rect(rect: [f32; 4], size: &mut Option<[f32; 2]>, new: &str) -> Option<[f32; 4]> {
     let new = layout(new, true)?.size;
     Some(rescaled(rect, size.replace(new), new))
 }
@@ -134,23 +133,17 @@ struct CachedFormula {
     formula: Option<Arc<Formula>>,
 }
 
-struct EditSession {
-    id: BlockId,
-    state: Entity<EditableTextState>,
-    was_focused: bool,
-    /// Natural size of the last source that laid out, the baseline for the block's scale.
-    size: Option<[f32; 2]>,
-    _observe: Subscription,
+pub(crate) fn natural_size(src: &str) -> Option<[f32; 2]> {
+    layout(src, true).map(|f| f.size)
 }
 
 pub struct LatexRenderer {
     known: HashMap<BlockId, CachedFormula>,
-    session: Option<EditSession>,
 }
 
 impl LatexRenderer {
     pub fn new(_init: &RendererInit) -> Self {
-        Self { known: HashMap::new(), session: None }
+        Self { known: HashMap::new() }
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
@@ -187,47 +180,8 @@ impl LatexRenderer {
         }
     }
 
-    pub fn overlay(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
-        let source = |doc: &Document, id: BlockId| match doc.find_block(id) {
-            Some((_, e)) => match &e.kind {
-                BlockKind::Latex { src, color } => Some((src.clone(), *color)),
-                _ => None,
-            },
-            None => None,
-        };
-        let want = session.editing().filter(|id| source(doc, *id).is_some());
-        if self.session.as_ref().map(|s| &s.id) != want.as_ref() {
-            self.session = None;
-            if let Some(id) = want {
-                let (src, _) = source(doc, id)?;
-                let state = cx.new(|cx| EditableTextState::new(StringStorage::from(src.as_str()), cx));
-                let _observe = cx.observe(&state, |_, _, cx| cx.notify());
-                let handle = state.read(cx).focus_handle(cx);
-                window.focus(&handle, cx);
-                self.session = Some(EditSession { id, state, was_focused: false, size: layout(&src, true).map(|f| f.size), _observe });
-            }
-        }
-        let edit = self.session.as_mut()?;
-        let (src, color) = source(doc, edit.id)?;
-        let text = edit.state.read(cx).as_str();
-        if text != src {
-            if let Some((_, e)) = doc.find_block(edit.id)
-                && let Some(rect) = edited_rect(e.rect, &mut edit.size, text)
-            {
-                doc.set_rect(&ElementHandle::Block(edit.id), rect);
-            }
-            doc.set_kind(edit.id, BlockKind::Latex { src: text.to_owned(), color });
-        }
-        // Escape and clicking elsewhere blur the input; that ends the edit.
-        let focused = edit.state.read(cx).focus_handle(cx).is_focused(window);
-        if focused {
-            edit.was_focused = true;
-        } else if edit.was_focused {
-            session.set_editing(doc, None);
-            return None;
-        }
-
-        let (_, e) = doc.find_block(edit.id)?;
+    pub fn editor(&self, id: BlockId, state: &Entity<EditableTextState>, doc: &Document, session: &Session, window: &Window) -> Option<AnyElement> {
+        let (_, e) = doc.find_block(id).filter(|(_, e)| matches!(e.kind, BlockKind::Latex { .. }))?;
         let r = session.block_rect(e);
         let (o, z) = (session.camera.offset, session.camera.zoom);
         let colors = Colors::for_appearance(window);
@@ -244,7 +198,7 @@ impl LatexRenderer {
                 .bg(colors.container)
                 .text_color(colors.text)
                 .text_sm()
-                .child(text_input("latex-src").state(edit.state.downgrade()).placeholder("LaTeX").caret_color(gpui::rgb_to_hsla(colors.text)).w_full())
+                .child(text_input("latex-src").state(state.downgrade()).placeholder("LaTeX").caret_color(gpui::rgb_to_hsla(colors.text)).w_full())
                 .into_any_element(),
         )
     }
