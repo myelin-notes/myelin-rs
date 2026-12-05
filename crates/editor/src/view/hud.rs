@@ -8,7 +8,7 @@ mod layers;
 mod pen;
 
 use super::CanvasView;
-use crate::session::{Handle, SELECT_PAD_PX, Tool};
+use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, Tool};
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
@@ -64,7 +64,7 @@ pub struct Editor {
 impl Editor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let canvas = cx.new(|cx| CanvasView::new(window, cx));
-        let chrome = cx.new(|_| Chrome { canvas: canvas.clone(), popover: None, picker: None, bar_size: Rc::default() });
+        let chrome = cx.new(|_| Chrome { canvas: canvas.clone(), popover: None, picker: None, picker_open: false, last_bar: Cell::new(None), bar_size: Rc::default() });
         Self { canvas, chrome }
     }
 
@@ -85,6 +85,8 @@ struct Chrome {
     canvas: Entity<CanvasView>,
     popover: Option<Popover>,
     picker: Option<Entity<ColorPicker>>,
+    picker_open: bool,
+    last_bar: Cell<Option<([f32; 4], Option<AnchorUi>)>>,
     bar_size: Rc<Cell<[f32; 2]>>,
 }
 
@@ -98,7 +100,7 @@ impl Render for Chrome {
             .children(self.selection_bar(c, &th, layout, window, cx))
             .child(self.rail(c, &th, layout, window, cx))
             .child(self.status(c, &th, layout, window, cx))
-            .children(self.color_modal(&th, layout, cx))
+            .children(self.color_modal(&th, layout, window, cx))
     }
 }
 
@@ -153,39 +155,48 @@ impl Chrome {
         b.on_click(self.act(move |this, _, _| act(this)))
     }
 
-    fn selection_bar(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>) -> Option<Div> {
-        let r = c.session.toolbar_rect(&c.doc)?;
-        let (o, z, pad) = (c.session.camera.offset, c.session.camera.zoom, SELECT_PAD_PX);
-        let target = [(r[0] + o[0]) * z - pad, (r[1] + o[1]) * z - pad, r[2] * z + 2.0 * pad, r[3] * z + 2.0 * pad];
-        let anchor = c.session.anchor_ui(&c.doc).map(|ui| {
-            let (label, glyph) = if ui.anchored { (ui::t!(cx, canvas.selectionToolbar.unanchor), icons::UNLINK) } else { (ui::t!(cx, canvas.selectionToolbar.anchor), icons::ANCHOR) };
-            [
-                self.bar_button(th, layout, "anchor", label, glyph, ui.anchored, !ui.anchored && !ui.can_anchor, |t| t.session.toggle_anchor(&mut t.doc)),
-                self.bar_button(th, layout, "anchor-space", ui::t!(cx, canvas.selectionToolbar.makeSpace), icons::ROWS, ui.makes_space, !ui.anchored, |t| t.session.toggle_space(&mut t.doc)),
-            ]
+    fn selection_bar(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &mut Window, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        let shown = c.session.toolbar_rect(&c.doc).map(|r| {
+            let (o, z, pad) = (c.session.camera.offset, c.session.camera.zoom, SELECT_PAD_PX);
+            ([(r[0] + o[0]) * z - pad, (r[1] + o[1]) * z - pad, r[2] * z + 2.0 * pad, r[3] * z + 2.0 * pad], c.session.anchor_ui(&c.doc))
         });
-        let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, false, |t| t.session.delete_selected(&mut t.doc));
-        let measured = self.bar_size.clone();
-        // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.
-        let measure = canvas(
-            move |b, window, _| {
-                let size = [b.size.width.as_f32(), b.size.height.as_f32()];
-                if measured.replace(size) != size {
-                    window.request_animation_frame();
-                }
-            },
-            |_, _, _, _| {},
-        );
-        let bar = ui::bar(th, false)
-            .relative()
-            .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false)))
-            .child(delete)
-            .child(measure.absolute().size_full());
+        if shown.is_some() {
+            self.last_bar.set(shown);
+        }
+        // The last shown bar is kept so it has something to draw while it fades out.
+        let (target, anchor) = self.last_bar.get()?;
         let (v, insets) = (window.viewport_size(), c.insets.effective());
         let area = [insets.left.as_f32(), insets.top.as_f32(), (v.width - insets.left - insets.right).as_f32(), (v.height - insets.top - insets.bottom).as_f32()];
-        let size = self.bar_size.get();
-        let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
-        Some(div().absolute().left(px(x)).top(px(y)).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)))
+        ui::presence("selection-bar", shown.is_some(), th, window, cx, |phase| {
+            let live = phase.live;
+            let anchor = anchor.map(|ui| {
+                let (label, glyph) = if ui.anchored { (ui::t!(cx, canvas.selectionToolbar.unanchor), icons::UNLINK) } else { (ui::t!(cx, canvas.selectionToolbar.anchor), icons::ANCHOR) };
+                [
+                    self.bar_button(th, layout, "anchor", label, glyph, ui.anchored, !live || (!ui.anchored && !ui.can_anchor), |t| t.session.toggle_anchor(&mut t.doc)),
+                    self.bar_button(th, layout, "anchor-space", ui::t!(cx, canvas.selectionToolbar.makeSpace), icons::ROWS, ui.makes_space, !live || !ui.anchored, |t| t.session.toggle_space(&mut t.doc)),
+                ]
+            });
+            let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, !live, |t| t.session.delete_selected(&mut t.doc));
+            let measured = self.bar_size.clone();
+            // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.
+            let measure = canvas(
+                move |b, window, _| {
+                    let size = [b.size.width.as_f32(), b.size.height.as_f32()];
+                    if measured.replace(size) != size {
+                        window.request_animation_frame();
+                    }
+                },
+                |_, _, _, _| {},
+            );
+            let bar = ui::bar(th, false)
+                .relative()
+                .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false)))
+                .child(delete)
+                .child(measure.absolute().size_full());
+            let size = self.bar_size.get();
+            let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
+            div().absolute().left(px(x)).top(px(y) + phase.slide).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)).into_any_element()
+        })
     }
 
     fn tool_button(&self, c: &CanvasView, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: SharedString, cx: &Context<Self>) -> Stateful<Div> {

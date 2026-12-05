@@ -4,6 +4,7 @@ pub mod env;
 pub mod i18n;
 mod hud;
 mod layout;
+mod presence;
 mod track;
 pub mod theme;
 #[cfg(feature = "test-support")]
@@ -11,6 +12,7 @@ pub mod testing;
 
 pub use hud::*;
 pub use layout::{FormFactor, Layout};
+pub use presence::{Phase, presence};
 pub use theme::{ButtonVariant, Theme};
 
 use gpui::{Div, ElementId, Role, SharedString, Stateful, div, prelude::*};

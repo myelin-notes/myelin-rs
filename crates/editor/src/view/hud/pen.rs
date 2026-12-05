@@ -97,19 +97,20 @@ fn srgb([r, g, b]: [u8; 3]) -> Hsla {
 impl Chrome {
     fn open_color_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], window, cx));
+        self.picker_open = true;
         cx.notify();
     }
 
     // The hex field held focus; without handing it back the canvas would stop receiving keys.
     fn close_color_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker = None;
+        self.picker_open = false;
         let focus = self.canvas.read(cx).focus.clone();
         window.focus(&focus, cx);
         cx.notify();
     }
 
     fn commit_color_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(rgb) = self.picker.as_ref().map(|p| p.read(cx).rgb()) else {
+        let Some(rgb) = self.picker.as_ref().filter(|_| self.picker_open).map(|p| p.read(cx).rgb()) else {
             return;
         };
         let added = self.canvas.update(cx, |c, cx| {
@@ -121,7 +122,8 @@ impl Chrome {
         }
     }
 
-    pub(super) fn color_modal(&self, th: &Theme, layout: Layout, cx: &Context<Self>) -> Option<Stateful<Div>> {
+    pub(super) fn color_modal(&self, th: &Theme, layout: Layout, window: &mut Window, cx: &Context<Self>) -> Option<Stateful<Div>> {
+        // The picker outlives its close so the modal has content to fade out.
         let picker = self.picker.clone()?;
         let me = cx.entity();
         let cancel = ui::label_button("pen-color-cancel", ui::t!(cx, common.cancel), false, th, layout).on_click(cx.listener(|this, _, window, cx| this.close_color_modal(window, cx)));
@@ -133,6 +135,6 @@ impl Chrome {
             move |window: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.close_color_modal(window, cx))
         };
         let confirm = move |window: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.commit_color_modal(window, cx));
-        Some(self.canvas.read(cx).hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm)))
+        ui::presence("pen-color-presence", self.picker_open, th, window, cx, |_| self.canvas.read(cx).hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm)).into_any_element())
     }
 }
