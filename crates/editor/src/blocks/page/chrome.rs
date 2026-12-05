@@ -115,14 +115,6 @@ where
 }
 
 impl Chrome {
-    pub fn open_find(&self) {
-        let mut st = self.st.borrow_mut();
-        st.find.open = true;
-        if let Some(i) = st.input.as_mut() {
-            i.focus = true;
-        }
-    }
-
     /// A text field has focus or is about to, so canvas shortcuts such as Delete must leave the keys alone.
     pub fn typing(&self) -> bool {
         let st = self.st.borrow();

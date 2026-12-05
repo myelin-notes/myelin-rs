@@ -34,11 +34,10 @@ pub enum ColorMode {
     System,
 }
 
-struct ColorModeState {
-    mode: ColorMode,
-    _follow: Option<Subscription>,
+struct FollowAppearance {
+    _sub: Option<Subscription>,
 }
-impl Global for ColorModeState {}
+impl Global for FollowAppearance {}
 
 impl Theme {
     pub fn get(cx: &App) -> Arc<Theme> {
@@ -65,17 +64,13 @@ impl Theme {
         }
     }
 
-    pub fn color_mode(cx: &App) -> ColorMode {
-        cx.try_global::<ColorModeState>().map_or(ColorMode::Light, |m| m.mode)
-    }
-
     // ponytail: one appearance subscription per app, kept for the window that last set the color mode.
     pub fn set_color_mode(mode: ColorMode, window: &mut Window, cx: &mut App) {
         Self::set(Arc::new(Self::resolve(mode, window.appearance())), cx);
         let follow = (mode == ColorMode::System).then(|| {
             window.observe_window_appearance(move |window, cx| Self::set(Arc::new(Self::resolve(mode, window.appearance())), cx))
         });
-        cx.set_global(ColorModeState { mode, _follow: follow });
+        cx.set_global(FollowAppearance { _sub: follow });
     }
 
     pub fn space(&self, layout: Layout) -> &Space {

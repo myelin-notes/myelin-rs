@@ -99,15 +99,6 @@ impl Harness {
         })
     }
 
-    pub fn by_label(&mut self, label: &str) -> Node {
-        let tree = self.tree();
-        let hits: Vec<_> = tree.iter().filter(|n| n.label.as_deref() == Some(label) && n.id.is_some()).collect();
-        match hits.as_slice() {
-            [one] => (*one).clone(),
-            _ => panic!("expected one node labelled `{label}`, found {}: {:#?}", hits.len(), hits.iter().map(|n| n.line()).collect::<Vec<_>>()),
-        }
-    }
-
     pub fn ids(&mut self, prefix: &str) -> Vec<String> {
         self.tree().into_iter().filter_map(|n| n.id).filter(|i| i.starts_with(prefix)).collect()
     }

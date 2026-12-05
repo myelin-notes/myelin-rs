@@ -87,7 +87,6 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
     out
 }
 
-/// A file-name stem from a frame's name.
 pub fn file_stem(name: &str) -> String {
     let s: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
     Page::clean_name(&s)

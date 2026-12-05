@@ -162,7 +162,6 @@ fn tokenize(lang: &str, src: &str) -> Vec<(usize, u8)> {
         let rest = &src[i..];
         let end_of = |p: &str, from: usize| src[from..].find(p).map_or(n, |k| from + k + p.len());
         let line_end = |from: usize| src[from..].find('\n').map_or(n, |k| from + k);
-        // Comments.
         let comment_end = match fam {
             Family::C if starts(i, "//") => Some(line_end(i)),
             Family::C if starts(i, "/*") => Some(end_of("*/", i + 2)),

@@ -60,12 +60,4 @@ impl Layout {
     pub fn phone(self) -> bool {
         self.form_factor == FormFactor::Phone
     }
-
-    pub fn tablet(self) -> bool {
-        self.form_factor == FormFactor::Tablet
-    }
-
-    pub fn drawer(self) -> bool {
-        self.form_factor == FormFactor::SmallDesktop
-    }
 }

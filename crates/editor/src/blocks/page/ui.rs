@@ -54,7 +54,6 @@ fn copy_mirror(mirror: &mut (String, Range<usize>), ed: &PageEdit, doc: &Documen
     mirror.1 = ed.input_sel(doc);
 }
 
-/// Selects `sel` in a text field.
 fn select(s: &mut EditableTextState, sel: &Range<usize>, cx: &mut Context<EditableTextState>) {
     s.move_to(sel.start, cx);
     if !sel.is_empty() {
@@ -594,7 +593,7 @@ impl PageEditor {
     }
 
     /// Where the popover of the source the selection is on goes, in window pixels: left, top and width. A block's is under its picture and as wide, an inline formula's starts at the formula, a link's under its text.
-    fn popover_frame(&self, n: &Nested, doc: &Document, window: &Window) -> Option<(f32, f32, f32)> {
+    fn popover_frame(&self, n: &Nested, window: &Window) -> Option<(f32, f32, f32)> {
         const MIN_W: f32 = 240.0;
         let laid = self.ed.laid.as_ref()?;
         let rect = match n.kind {
@@ -604,7 +603,6 @@ impl PageEditor {
             }
             _ => laid.objects.iter().find(|o| o.node == n.node && o.at == n.at)?.rect,
         };
-        let _ = doc;
         let (at, w) = (self.to_window([rect[0], rect[1] + rect[3]]), (rect[2] * self.zoom).max(MIN_W));
         let vp = window.viewport_size();
         Some((at.x.as_f32().min(vp.width.as_f32() - w - 8.0).max(8.0), (at.y.as_f32() + 6.0).min(vp.height.as_f32() - POPOVER_H - 8.0).max(8.0), w))
@@ -614,7 +612,7 @@ impl PageEditor {
     fn popover(&self, entity: &Entity<Self>, doc: &Document, window: &mut Window, ink: Hsla, paper: Hsla) -> Option<gpui::Div> {
         let p = self.pop.as_ref()?;
         let n = self.ed.nested(doc)?;
-        let (x, y, w) = self.popover_frame(&n, doc, window)?;
+        let (x, y, w) = self.popover_frame(&n, window)?;
         let me = entity.clone();
         let w_ = &*window;
         let pop = panel(ink, paper, 10.0)
