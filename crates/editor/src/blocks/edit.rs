@@ -1,6 +1,6 @@
 use gpui::{AppContext, Context, Entity, Focusable, Subscription, Window};
 use gpui_elements::editable_text::{EditableTextState, StringStorage};
-use myelin_core::{block::{BlockId, BlockKind}, doc::Document};
+use myelin_core::{block::BlockId, doc::Document};
 
 use crate::{session::Session, view::CanvasView};
 
@@ -32,15 +32,13 @@ impl Edit {
         }
         let live = self.0.as_mut()?;
         session.commit_text(doc, live.state.read(cx).as_str());
-        // shortcut: only formulas end on blur; text keeps its edit open when focus moves elsewhere.
-        if matches!(doc.find_block(live.id)?.1.kind, BlockKind::Latex { .. }) {
-            let focused = live.state.read(cx).focus_handle(cx).is_focused(window);
-            if focused {
-                live.was_focused = true;
-            } else if live.was_focused {
-                session.set_editing(doc, None);
-                return None;
-            }
+        // The input's Escape binding blurs it and stops propagation, so the canvas never sees that Escape; blur is the only signal.
+        let focused = live.state.read(cx).focus_handle(cx).is_focused(window);
+        if focused {
+            live.was_focused = true;
+        } else if live.was_focused {
+            session.set_editing(doc, None);
+            return None;
         }
         Some((live.id, live.state.clone()))
     }
