@@ -35,6 +35,7 @@ icons! {
     UNLINK = "unlink",
     ROWS = "rows-3",
     TRASH = "trash-2",
+    ELLIPSIS = "ellipsis",
 }
 
 pub fn assets() -> AssetRegistry {

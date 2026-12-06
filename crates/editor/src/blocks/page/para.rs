@@ -21,6 +21,8 @@ pub struct Style {
     pub strike: bool,
     pub link: bool,
     pub underline: bool,
+    /// A level-1 heading: the serif display face, light.
+    pub display: bool,
     /// Syntax token class (`highlight`) or callout accent (`CALLOUT_TINT + kind`); 0 is the ink.
     pub tint: u8,
     /// An inline object standing in for one placeholder character: 1 from the adapter, then its advance in quarter pixels once laid out.
@@ -129,8 +131,8 @@ pub fn callout_kind(name: &str) -> u8 {
     }
 }
 
-fn rich_runs(n: &Node, bold: bool) -> Vec<(usize, Style)> {
-    let style = |m: &Marks| Style { bold: m.bold || bold, italic: m.italic, mono: m.code, strike: m.strike, link: m.link.is_some(), underline: m.underline, ..Style::default() };
+fn rich_runs(n: &Node, bold: bool, display: bool) -> Vec<(usize, Style)> {
+    let style = |m: &Marks| Style { bold: m.bold || bold, display, italic: m.italic, mono: m.code, strike: m.strike, link: m.link.is_some(), underline: m.underline, ..Style::default() };
     let covered = cover(n.text.len(), &n.marks);
     let (mut out, mut at, mut objects) = (Vec::new(), 0, n.objects.iter().map(|o| o.0).peekable());
     for (len, m) in covered {
@@ -184,7 +186,7 @@ fn para(n: &Node, number: u32) -> Para {
     if n.kind.is_rich() {
         p.text.clone_from(&n.text);
         let title = matches!(n.kind, Kind::Quote { callout: Some(_) });
-        p.runs = rich_runs(n, matches!(n.kind, Kind::Heading(_)) || title);
+        p.runs = rich_runs(n, matches!(n.kind, Kind::Heading(l) if l > 1) || title, matches!(n.kind, Kind::Heading(1)));
         if let Some(kind) = p.callout.filter(|_| title) {
             p.runs.iter_mut().for_each(|r| r.1.tint = CALLOUT_TINT + kind);
         }

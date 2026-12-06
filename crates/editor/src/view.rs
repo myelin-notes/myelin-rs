@@ -375,6 +375,11 @@ impl CanvasView {
         }
         gpu.renderer.set_palette(queue, &self.session.palette, palette::ink(th), srgb);
 
+        let [card, soft] = [th.tokens.palette.card, th.tokens.palette.fg_soft].map(|h| {
+            let c = gpui::hsla_to_rgba(h);
+            target_color([c.red, c.green, c.blue, 1.0], srgb)
+        });
+
         ink::live_records(self.session.live_points(), self.session.pen.color, &mut self.live);
 
         let camera = &self.session.camera;
@@ -434,6 +439,8 @@ impl CanvasView {
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
                 dark: th.dark,
+                card,
+                soft,
                 editing: self.session.editing(),
             };
             let mut i = 0;

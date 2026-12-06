@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use gpui::{AnyElement, AppContext, CaretAffinity, CaretPosition, Context, Entity, Font, SharedString, TextRun, Window, WindowTextSystem, black, font, px};
+use gpui::{AnyElement, AppContext, CaretAffinity, CaretPosition, Context, Entity, Font, FontWeight, SharedString, TextRun, Window, WindowTextSystem, black, font, px};
 use myelin_core::{
     block::{Blobs, BlockId, BlockKind, Id, Page},
     doc::Document,
@@ -42,12 +42,15 @@ use ui::PageEditor;
 use chrome::{Chrome, Format};
 use flow::{Flow, geometry};
 
-const FAMILY: &str = ".SystemUIFont";
-// ponytail: Menlo exists on Apple platforms only; other platforms fall back to gpui's default font until a bundled mono face exists.
-pub(crate) const MONO: &str = "Menlo";
+const FAMILY: &str = "Hanken Grotesk";
+const DISPLAY: &str = "Newsreader";
+pub(crate) const MONO: &str = "JetBrains Mono";
 const LINK: [f32; 4] = [0.2, 0.45, 0.95, 1.0];
 
 fn font_for(s: Style) -> Font {
+    if s.display {
+        return Font { weight: FontWeight::LIGHT, ..font(DISPLAY) };
+    }
     let f = font(if s.mono { MONO } else { FAMILY });
     let f = if s.bold { f.bold() } else { f };
     if s.italic { f.italic() } else { f }
@@ -206,6 +209,8 @@ pub struct PageRenderer {
     bound: bool,
     pending: bool,
     ink: [f32; 4],
+    paper: [f32; 4],
+    body: [f32; 4],
     srgb: bool,
     sizes: Sizes,
     diagrams: Diagrams,
@@ -241,10 +246,15 @@ fn scaled(c: [f32; 4], a: f32) -> [f32; 4] {
     c.map(|v| v * a)
 }
 
-/// Paper is the theme's ink inverted, kept off pure black and white.
-fn paper(ink: [f32; 4]) -> [f32; 4] {
-    let c = |v: f32| (1.0 - v) * 0.94 + 0.03;
-    [c(ink[0]), c(ink[1]), c(ink[2]), 1.0]
+const SHEET_RADIUS: f32 = 4.0;
+
+fn sheet_shadow(ctx: &mut PrepareCtx, r: [f32; 4], dark: bool, srgb: bool) {
+    let rgb = if dark { [0.0; 3] } else { [28.0, 39.0, 56.0] };
+    // Farthest layer first, as CSS stacks them; the first value is the edge hairline's spread.
+    for (y, blur, spread, a) in [(24.0, 48.0, -16.0, 0.22), (6.0, 14.0, -4.0, 0.12), (1.0, 2.0, 0.0, 0.10), (0.0, 0.0, 0.5, 0.14)] {
+        let c = target_color([rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, a], srgb);
+        ctx.quads.push(Quad::shadow(r, SHEET_RADIUS, [0.0, y], blur, spread, c));
+    }
 }
 
 /// The picture of an object, or a stand-in until its texture is ready; the textures render on the background executor.
@@ -312,6 +322,8 @@ impl PageRenderer {
             bound: false,
             pending: false,
             ink: [0.0, 0.0, 0.0, 1.0],
+            paper: [1.0; 4],
+            body: [0.0, 0.0, 0.0, 1.0],
             srgb: init.format.is_srgb(),
             sizes: Sizes::default(),
             diagrams: Diagrams::default(),
@@ -328,7 +340,8 @@ impl PageRenderer {
         self.ink = ctx.color(0);
         let ppu = ctx.px_per_unit();
         let (vmin, vmax) = ([-ctx.offset[0], -ctx.offset[1]], [-ctx.offset[0] + ctx.viewport_px[0] / ppu, -ctx.offset[1] + ctx.viewport_px[1] / ppu]);
-        let (ink, paper) = (self.ink, paper(self.ink));
+        let (ink, paper, body) = (self.ink, ctx.card, ctx.soft);
+        (self.paper, self.body) = (ctx.card, ctx.soft);
         let dark = ctx.dark;
         let find = self.chrome.find();
         let cur = find.cur;
@@ -353,7 +366,7 @@ impl PageRenderer {
             let marks = &self.marks[&id].rects;
 
             let mut hasher = DefaultHasher::new();
-            (ink.map(f32::to_bits), glyphs.generation(), zk).hash(&mut hasher);
+            (ink.map(f32::to_bits), body.map(f32::to_bits), glyphs.generation(), zk).hash(&mut hasher);
             let sig = hasher.finish();
             let built = self.built.entry(id).or_default();
             if built.sig != sig || !Arc::ptr_eq(&built.laid, laid) {
@@ -363,7 +376,7 @@ impl PageRenderer {
 
             let page_top = |b: u32| b as f32 * if g.continuous { g.page_h } else { g.page_h + Page::GAP };
             let bands = if g.continuous { (laid.height / g.page_h).ceil() as u32 } else { laid.pages };
-            let (mut solid, mut text, mut paper_drawn) = (Vec::new(), Vec::new(), false);
+            let (mut solid, mut text, mut paper_drawn, mut sheets) = (Vec::new(), Vec::new(), false, Vec::new());
             for b in 0..bands {
                 let top = page_top(b);
                 // A continuous band's lines sit one margin below its nominal top.
@@ -373,9 +386,7 @@ impl PageRenderer {
                 }
                 if !g.continuous || !std::mem::replace(&mut paper_drawn, true) {
                     let rect = if g.continuous { [x, y, w, laid.height] } else { [x, y + top, w, g.page_h] };
-                    solid.push(Quad::solid(rect, paper));
-                    let edge = scaled(ink, 0.18);
-                    solid.extend([[rect[0], rect[1], rect[2], 1.0], [rect[0], rect[1] + rect[3] - 1.0, rect[2], 1.0], [rect[0], rect[1], 1.0, rect[3]], [rect[0] + rect[2] - 1.0, rect[1], 1.0, rect[3]]].map(|r| Quad::solid(r, edge)));
+                    sheets.push(rect);
                 }
                 let band = match built.bands.get_mut(&b).filter(|q| !q.incomplete) {
                     Some(q) => q,
@@ -390,7 +401,7 @@ impl PageRenderer {
                         for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]).chain(cells).chain(numbers) {
                             for run in &l.runs {
                                 let k = bucket(run.size * ppu);
-                                let base = tint_color(run.style.tint, dark, self.srgb).unwrap_or(if run.style.link { LINK } else { ink });
+                                let base = tint_color(run.style.tint, dark, self.srgb).unwrap_or(if run.style.link { LINK } else if run.style.bold || run.style.display { ink } else { body });
                                 for gl in &run.glyphs {
                                     let (quad, partial) = glyphs.quad(ctx.queue, run.font, gl.id, run.size, k, [l.pos[0] + gl.pos[0], l.pos[1] + gl.pos[1]], base);
                                     q.incomplete |= partial;
@@ -413,6 +424,13 @@ impl PageRenderer {
                 for o in laid.objects.iter().filter(|o| o.band == b) {
                     solid.extend(object_quad(ctx, o, [x, y], ink, dark, &self.sizes, &self.diagrams, side_cap));
                 }
+            }
+            // Every shadow first, so a later sheet's shadow never darkens an earlier sheet.
+            for &r in &sheets {
+                sheet_shadow(ctx, r, dark, self.srgb);
+            }
+            for &r in &sheets {
+                ctx.quads.push(Quad::rounded(r, SHEET_RADIUS, paper));
             }
             ctx.quads.extend(solid);
             ctx.quads.extend(text);
@@ -526,7 +544,7 @@ impl PageRenderer {
         if state.update(cx, |s, pcx| s.sync_popover(doc, window, pcx)) {
             cx.notify();
         }
-        let (ink, paper) = (to_hsla(self.ink, self.srgb), to_hsla(paper(self.ink), self.srgb));
+        let (ink, paper) = (to_hsla(self.body, self.srgb), to_hsla(self.paper, self.srgb));
         Some(state.read(cx).element(&state, doc, window, [origin[0], origin[1], rect[2] * z, rect[3] * z], ink, paper, cx))
     }
 }

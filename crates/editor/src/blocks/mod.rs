@@ -51,6 +51,9 @@ pub struct PrepareCtx<'a> {
     pub quads: &'a mut Vec<Quad>,
     pub(crate) colors: &'a [[f32; 4]; 9],
     pub dark: bool,
+    /// Target-space theme card colour (page paper) and soft text colour (body text).
+    pub card: [f32; 4],
+    pub soft: [f32; 4],
     pub editing: Option<BlockId>,
 }
 

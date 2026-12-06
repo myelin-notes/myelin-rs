@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px,
+    AnyElement, App, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, svg,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
@@ -15,15 +15,15 @@ use myelin_core::{
     block::{BlockId, BlockKind, Layout, Page, Preset},
     doc::{Document, ElementHandle},
 };
-use ui::{Theme, button};
+use ui::{Theme, button, icons};
 
 use super::search::{At, Find};
 use crate::{session::Session, view::CanvasView};
 
-const HEADER_H: f32 = 56.0;
-const MENU_BTN: f32 = 32.0;
+const LABEL_H: f32 = 24.0;
+const LABEL_UP: f32 = 26.0;
+const MENU_BTN: f32 = 22.0;
 const MENU_W: f32 = 200.0;
-const GAP: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -197,20 +197,20 @@ impl Chrome {
                 let BlockKind::Page(p) = &b.kind else { continue };
                 let r = session.block_rect(b);
                 let (x, y, w) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z);
-                let (hw, hh) = (w.max(160.0), HEADER_H * s);
-                if x > vp.width.as_f32() || x + hw < 0.0 || y < 0.0 || y - GAP - hh > vp.height.as_f32() {
+                let (hw, hh) = (w.max(160.0), LABEL_H * s);
+                if x > vp.width.as_f32() || x + hw < 0.0 || y < 0.0 || y - LABEL_UP * s > vp.height.as_f32() {
                     // An open menu or panel stays with its frame even when the header is off screen.
                     if st.menu != Some(b.id) && st.setup.as_ref().is_none_or(|d| d.id != b.id) {
                         continue;
                     }
                 }
                 any = true;
-                out = out.child(header(st, &st_rc, &me, &th, p, Head { id: b.id, at: [x, y - GAP - hh], size: [hw, hh], s }, cx));
+                out = out.child(header(st, &st_rc, &me, &th, p, Head { id: b.id, at: [x, y - LABEL_UP * s], size: [hw, hh], s }, cx));
                 if st.menu == Some(b.id) {
-                    menu = Some(menu_panel(&st_rc, &me, &th, b.id, p, [x + hw - MENU_W, y - GAP + 4.0], cx));
+                    menu = Some(menu_panel(&st_rc, &me, &th, b.id, p, [x, y + 4.0], cx));
                 }
                 if let Some(d) = st.setup.as_ref().filter(|d| d.id == b.id) {
-                    setup = Some(setup_panel(&st_rc, &me, &th, d, p, [x + hw - 260.0, y - GAP + 4.0], cx));
+                    setup = Some(setup_panel(&st_rc, &me, &th, d, p, [x, y + 4.0], cx));
                 }
             }
         }
@@ -296,29 +296,36 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, t
             div().truncate().child(p.name.clone()).into_any_element()
         }
     };
-    let menu_btn = button(("page-menu", n), "...", false, th).w(px(MENU_BTN * s)).h(px(MENU_BTN * s)).flex().items_center().justify_center().occlude().on_click(on(st_rc, me, move |st: &mut State, _, _, _| {
-        st.menu = if st.menu == Some(id) { None } else { Some(id) };
-    }));
+    let (fg, hover) = (th.tokens.palette.fg, th.tokens.palette.hover);
+    let menu_btn = ui::named(div(), Role::Button, ("page-menu", n), ui::t!(cx, canvas.frame.openMenu))
+        .flex_none()
+        .size(px(MENU_BTN * s))
+        .rounded(px(6.0 * s))
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .cursor_pointer()
+        .text_color(muted)
+        .hover_style(move |h| h.bg(hover).text_color(fg))
+        .child(svg().path(icons::ELLIPSIS).size(px(14.0 * s)).flex_none().text_color(muted))
+        .on_click(on(st_rc, me, move |st: &mut State, _, _, _| {
+            st.menu = if st.menu == Some(id) { None } else { Some(id) };
+        }));
     div()
         .absolute()
         .left(px(at[0]))
         .top(px(at[1]))
-        .w(px(size[0]))
+        .max_w(px(size[0]))
         .h(px(size[1]))
         .flex()
         .items_center()
-        .gap_2()
-        .text_color(th.tokens.palette.fg)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().text_size(px(10.0 * s)).text_color(muted).child(ui::t!(cx, canvas.insert.frame.label).to_uppercase()))
-                .child(div().text_size(px(14.0 * s)).child(title)),
-        )
+        .gap(px(4.0 * s))
+        .text_color(muted)
+        .text_size(px(11.5 * s))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(menu_btn)
+        .child(div().min_w_0().child(title))
         .into_any_element()
 }
 
