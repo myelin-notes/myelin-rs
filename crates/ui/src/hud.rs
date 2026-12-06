@@ -65,14 +65,14 @@ pub fn divider(th: &Theme, vertical: bool) -> Div {
     if vertical { d.w(px(22.)).h(px(1.)).my(px(4.)) } else { d.h(px(20.)).w(px(1.)).mx(px(5.)) }
 }
 
-fn press(base: Stateful<Div>, selected: bool, th: &Theme) -> Stateful<Div> {
+fn press(base: Stateful<Div>, selected: bool, scale: f32, th: &Theme) -> Stateful<Div> {
     let base = Theme::fade(base, &th.tokens.motion.snappy);
     if selected {
-        return base;
+        return base.active_style(move |s| s.scale(scale));
     }
     let t = &th.recipes.toolbar;
     let (hover, active) = (t.item.hover.clone(), t.item.active.clone());
-    base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active))
+    base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active).scale(scale))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -100,13 +100,13 @@ fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &
 /// A rail button.
 pub fn tool_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let size = if layout.comfortable() { th.tokens.comfortable.control } else { th.recipes.toolbar.item_size };
-    press(item(id, label, glyph, selected, true, None, th, size, th.space(layout).icon + px(2.)), selected, th)
+    press(item(id, label, glyph, selected, true, None, th, size, th.space(layout).icon + px(2.)), selected, 0.92, th)
 }
 
 /// A small button for status pills and list rows.
 pub fn mini_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
-    press(item(id, label, glyph, selected, false, None, th, s.control_sm, s.icon_sm + px(1.)), selected, th)
+    press(item(id, label, glyph, selected, false, None, th, s.control_sm, s.icon_sm + px(1.)), selected, 0.92, th)
 }
 
 /// An icon button for selection toolbars; a disabled one is dimmed and inert, and `tint` recolours the glyph at rest.
@@ -115,7 +115,7 @@ pub fn bar_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>
     let s = th.space(layout);
     let b = item(id, label, glyph, selected, false, tint, th, s.control_sm, s.icon_sm + px(1.));
     let b = Theme::fade(b, &th.tokens.motion.snappy);
-    if disabled { b.aria_disabled(true).opacity(0.35).cursor_default() } else { press(b, selected, th) }
+    if disabled { b.aria_disabled(true).opacity(0.35).cursor_default() } else { press(b, selected, 0.92, th) }
 }
 
 /// Where a floating bar of `size` goes for `target` (x, y, w, h) inside `area`: centred above it, below when the top has no room,
@@ -137,7 +137,7 @@ pub fn label_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedStrin
     let look = if selected { &t.item.selected } else { &t.item.rest };
     let label: SharedString = label.into();
     let base = th.look(crate::named(div(), Role::Button, id, label.clone()), look).flex().items_center().flex_none().h(s.control_sm.max(s.control_xs)).px(px(10.)).cursor_pointer().child(label);
-    press(base, selected, th)
+    press(base, selected, 0.97, th)
 }
 
 struct Tip {
@@ -146,10 +146,11 @@ struct Tip {
 }
 
 impl Render for Tip {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = Theme::get(cx);
         let t = &th.recipes.tooltip;
-        th.look(div().flex().items_center().gap(px(8.)).pl(px(10.)).pr(px(8.)).py(px(6.)), &t.look)
+        let el = crate::enter(div(), "tooltip", crate::EnterAnimation::Slide(-4.), &th, window, cx);
+        th.look(el.flex().items_center().gap(px(8.)).pl(px(10.)).pr(px(8.)).py(px(6.)), &t.look)
             .child(self.label.clone())
             .children(self.key.clone().map(|k| th.look(div().flex().items_center().justify_center().min_w(px(18.)).h(px(18.)).px(px(5.)), &t.kbd).child(k)))
     }

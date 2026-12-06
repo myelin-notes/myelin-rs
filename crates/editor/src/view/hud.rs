@@ -196,7 +196,7 @@ impl Chrome {
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();
             let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
-            div().absolute().left(px(x)).top(px(y)).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)).into_any_element()
+            phase.pop(div().absolute().left(px(x)).top(px(y))).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)).into_any_element()
         })
     }
 
@@ -231,7 +231,7 @@ impl Chrome {
     }
 
     /// The tool rail with its popovers: a column on the left, a row along the bottom on phones.
-    fn rail(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
+    fn rail(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &mut Window, cx: &Context<Self>) -> Div {
         let vertical = !layout.phone();
         let insert = ui::tool_button("insert", ui::t!(cx, canvas.toolbar.insert), icons::PLUS, self.popover == Some(Popover::Insert), th, layout)
             .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.insert), None))
@@ -255,10 +255,15 @@ impl Chrome {
                 Popover::Layers => self.layers_panel(c, th, layout, cx),
                 Popover::Pen => div().child(self.pen_panel(c, th, layout, window, cx)),
             };
-            let anchor = div().absolute().child(c.hud.track(panel));
+            let (key, kind) = match p {
+                Popover::Insert => ("popover-insert", ui::EnterAnimation::Pop),
+                Popover::Layers => ("popover-layers", ui::EnterAnimation::Pop),
+                Popover::Pen => ("popover-pen", ui::EnterAnimation::Slide(-8.)),
+            };
+            let anchor = ui::enter(div().absolute(), key, kind, th, window, cx).child(c.hud.track(panel));
             if vertical { anchor.top_0().left_full().ml(px(12.)) } else { anchor.bottom_full().left_0().mb(px(12.)) }
         });
-        let rail = div().relative().child(c.hud.track(bar)).children(panel);
+        let rail = ui::enter(div().relative(), "rail", ui::EnterAnimation::Fade, th, window, cx).child(c.hud.track(bar)).children(panel);
         let insets = c.insets.effective();
         if vertical {
             div().absolute().top(insets.top).bottom(insets.bottom).left(px(RAIL_EDGE_PX)).flex().items_center().child(rail)

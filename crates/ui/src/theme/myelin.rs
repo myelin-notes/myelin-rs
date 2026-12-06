@@ -133,10 +133,9 @@ fn build(name: &'static str, dark: bool, p: Palette) -> Theme {
             card,
             thumb: vec![Shadow::drop(1., 2., 0., ink.opacity(0.2))],
         },
-        motion: MotionTokens {
-            snappy: Motion::new(Duration::from_millis(150)).with_easing(ease_out_expo),
-            smooth: Motion::new(Duration::from_millis(150)).with_easing(ease_out_expo),
-            slide: px(4.),
+        motion: {
+            let ms = |n: u64| Motion::new(Duration::from_millis(n)).with_easing(ease_out_expo);
+            MotionTokens { snappy: ms(150), smooth: ms(150), pop: ms(180), panel: ms(240), rise: ms(280), knob: ms(250), fade: ms(400) }
         },
         palette: p,
     };

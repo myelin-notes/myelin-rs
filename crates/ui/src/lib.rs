@@ -12,7 +12,7 @@ pub mod testing;
 
 pub use hud::*;
 pub use layout::{FormFactor, Layout};
-pub use presence::{Phase, presence};
+pub use presence::{EnterAnimation, PresenceState, enter, presence};
 pub use theme::{ButtonVariant, Theme};
 
 use gpui::{Div, ElementId, Role, SharedString, Stateful, div, prelude::*};
@@ -32,6 +32,6 @@ pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, selected
         .py_1()
         .cursor_pointer()
         .hover_style(move |s| Theme::state(s, &hover))
-        .active_style(move |s| Theme::state(s, &active))
+        .active_style(move |s| Theme::state(s, &active).scale(0.97))
         .child(label)
 }

@@ -149,5 +149,14 @@ pub struct MotionTokens {
     pub snappy: Motion,
     /// Appear, disappear and selection changes.
     pub smooth: Motion,
-    pub slide: Pixels,
+    /// Popover and floating-bar entrance.
+    pub pop: Motion,
+    /// Option panel and tooltip entrance.
+    pub panel: Motion,
+    /// Dialog entrance.
+    pub rise: Motion,
+    /// Switch knob travel.
+    pub knob: Motion,
+    /// First appearance of the tool rail.
+    pub fade: Motion,
 }
