@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, ColorExt, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Subscription, WeakEntity, Window, colors::Colors, div, prelude::*, px, rgb_to_hsla,
+    AnyElement, App, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, svg,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
@@ -15,15 +15,15 @@ use myelin_core::{
     block::{BlockId, BlockKind, Layout, Page, Preset},
     doc::{Document, ElementHandle},
 };
-use ui::{button, panel};
+use ui::{Theme, button, icons};
 
 use super::search::{At, Find};
 use crate::{session::Session, view::CanvasView};
 
-const HEADER_H: f32 = 56.0;
-const MENU_BTN: f32 = 32.0;
+const LABEL_H: f32 = 24.0;
+const LABEL_UP: f32 = 26.0;
+const MENU_BTN: f32 = 22.0;
 const MENU_W: f32 = 200.0;
-const GAP: f32 = 6.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -115,14 +115,6 @@ where
 }
 
 impl Chrome {
-    pub fn open_find(&self) {
-        let mut st = self.st.borrow_mut();
-        st.find.open = true;
-        if let Some(i) = st.input.as_mut() {
-            i.focus = true;
-        }
-    }
-
     /// A text field has focus or is about to, so canvas shortcuts such as Delete must leave the keys alone.
     pub fn typing(&self) -> bool {
         let st = self.st.borrow();
@@ -151,7 +143,7 @@ impl Chrome {
     pub fn view(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> (Option<AnyElement>, Option<(BlockId, Format)>) {
         let st_rc = self.st.clone();
         let me = cx.entity().downgrade();
-        let colors = Colors::for_appearance(window);
+        let th = Theme::get(cx);
         let mut guard = self.st.borrow_mut();
         let st = &mut *guard;
 
@@ -205,20 +197,20 @@ impl Chrome {
                 let BlockKind::Page(p) = &b.kind else { continue };
                 let r = session.block_rect(b);
                 let (x, y, w) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z);
-                let (hw, hh) = (w.max(160.0), HEADER_H * s);
-                if x > vp.width.as_f32() || x + hw < 0.0 || y < 0.0 || y - GAP - hh > vp.height.as_f32() {
+                let (hw, hh) = (w.max(160.0), LABEL_H * s);
+                if x > vp.width.as_f32() || x + hw < 0.0 || y < 0.0 || y - LABEL_UP * s > vp.height.as_f32() {
                     // An open menu or panel stays with its frame even when the header is off screen.
                     if st.menu != Some(b.id) && st.setup.as_ref().is_none_or(|d| d.id != b.id) {
                         continue;
                     }
                 }
                 any = true;
-                out = out.child(header(st, &st_rc, &me, &colors, p, Head { id: b.id, at: [x, y - GAP - hh], size: [hw, hh], s }));
+                out = out.child(header(st, &st_rc, &me, &th, p, Head { id: b.id, at: [x, y - LABEL_UP * s], size: [hw, hh], s }, cx));
                 if st.menu == Some(b.id) {
-                    menu = Some(menu_panel(&st_rc, &me, &colors, b.id, p, [x + hw - MENU_W, y - GAP + 4.0]));
+                    menu = Some(menu_panel(&st_rc, &me, &th, b.id, p, [x, y + 4.0], cx));
                 }
                 if let Some(d) = st.setup.as_ref().filter(|d| d.id == b.id) {
-                    setup = Some(setup_panel(&st_rc, &me, &colors, d, p, [x + hw - 260.0, y - GAP + 4.0], cx));
+                    setup = Some(setup_panel(&st_rc, &me, &th, d, p, [x, y + 4.0], cx));
                 }
             }
         }
@@ -227,7 +219,7 @@ impl Chrome {
             && let Some((_, b)) = doc.find_block(f.block)
         {
             let r = session.block_rect(b);
-            out = out.child(div().absolute().left(px((r[0] + o[0]) * z - 3.0)).top(px((r[1] + o[1]) * z - 3.0)).w(px(r[2] * z + 6.0)).h(px(r[3] * z + 6.0)).border_2().border_color(colors.selected).rounded_md());
+            out = out.child(div().absolute().left(px((r[0] + o[0]) * z - 3.0)).top(px((r[1] + o[1]) * z - 3.0)).w(px(r[2] * z + 6.0)).h(px(r[3] * z + 6.0)).border_2().border_color(th.tokens.palette.accent).rounded_md());
             any = true;
         }
         if menu.is_some() || setup.is_some() {
@@ -235,7 +227,7 @@ impl Chrome {
             out = out.child(div().absolute().size_full().occlude().on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, c| close(e, w, c)));
         }
         out = out.children(menu).children(setup);
-        if let Some(bar) = find_bar(st, &st_rc, &me, &colors) {
+        if let Some(bar) = find_bar(st, &st_rc, &me, &th, cx) {
             out = out.child(bar);
             any = true;
         }
@@ -254,7 +246,7 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
     let r = session.block_rect(b);
     let vp = window.viewport_size();
     let vp = [vp.width.as_f32(), vp.height.as_f32()];
-    let hit = session.layouts.get(&found.block).and_then(|l| found.at.rects(l).into_iter().next());
+    let hit = session.flow.laid_of(doc, found.block).and_then(|l| found.at.rects(&l).into_iter().next());
     let at = match (&found.at, hit) {
         (At::Block, _) => Some([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]),
         (_, Some((_, h))) => Some([r[0] + h[0] + h[2] / 2.0, r[1] + h[1] + h[3] / 2.0]),
@@ -277,10 +269,10 @@ struct Head {
     s: f32,
 }
 
-fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, colors: &Colors, p: &Page, head: Head) -> AnyElement {
+fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, p: &Page, head: Head, cx: &App) -> AnyElement {
     let Head { id, at, size, s } = head;
     let n = id.counter as usize;
-    let muted = rgb_to_hsla(colors.text).opacity(0.5);
+    let muted = th.tokens.palette.muted;
     let title = match st.rename.as_ref().filter(|r| r.id == id) {
         Some(r) => {
             let (st2, me2, me3) = (st_rc.clone(), me.clone(), me.clone());
@@ -297,37 +289,48 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, c
                     }
                     let _ = me2.update(cx, |_, vcx| window.blur(vcx));
                 })
-                .child(text_input(("rename", n)).state(r.state.downgrade()).caret_color(rgb_to_hsla(colors.text)).w_full().border_b_1().border_color(colors.text))
+                .child(text_input(("rename", n)).state(r.state.downgrade()).caret_color(th.tokens.palette.fg).w_full().border_b_1().border_color(th.tokens.palette.fg))
                 .into_any_element()
         }
         None => {
             div().truncate().child(p.name.clone()).into_any_element()
         }
     };
-    let menu_btn = button(("page-menu", n), "...", colors).w(px(MENU_BTN * s)).h(px(MENU_BTN * s)).flex().items_center().justify_center().occlude().on_click(on(st_rc, me, move |st: &mut State, _, _, _| {
-        st.menu = if st.menu == Some(id) { None } else { Some(id) };
-    }));
+    let (fg, hover) = (th.tokens.palette.fg, th.tokens.palette.hover);
+    let menu_btn = ui::named(div(), Role::Button, ("page-menu", n), ui::t!(cx, canvas.frame.openMenu))
+        .flex_none()
+        .size(px(MENU_BTN * s))
+        .rounded(px(6.0 * s))
+        .flex()
+        .items_center()
+        .justify_center()
+        .occlude()
+        .cursor_pointer()
+        .text_color(muted)
+        .hover_style(move |h| h.bg(hover).text_color(fg))
+        .child(svg().path(icons::ELLIPSIS).size(px(14.0 * s)).flex_none().text_color(muted))
+        .on_click(on(st_rc, me, move |st: &mut State, _, _, _| {
+            st.menu = if st.menu == Some(id) { None } else { Some(id) };
+        }));
     div()
         .absolute()
         .left(px(at[0]))
         .top(px(at[1]))
-        .w(px(size[0]))
+        .max_w(px(size[0]))
         .h(px(size[1]))
         .flex()
         .items_center()
-        .gap_2()
-        .text_color(colors.text)
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(div().text_size(px(10.0 * s)).text_color(muted).child("PAGE FRAME"))
-                .child(div().text_size(px(14.0 * s)).child(title)),
-        )
+        .gap(px(4.0 * s))
+        .text_color(muted)
+        .text_size(px(11.5 * s))
+        .font_weight(gpui::FontWeight::SEMIBOLD)
         .child(menu_btn)
+        .child(div().min_w_0().child(title))
         .into_any_element()
+}
+
+fn page_panel(th: &Theme) -> gpui::Div {
+    ui::controls::panel(th).gap_1().p_2().text_color(th.tokens.palette.fg).text_size(th.tokens.text.small)
 }
 
 fn start_rename(st: &mut State, doc: &Document, id: BlockId, window: &mut Window, cx: &mut Context<CanvasView>) {
@@ -338,26 +341,25 @@ fn start_rename(st: &mut State, doc: &Document, id: BlockId, window: &mut Window
     st.rename = Some(Rename { id, state, was_focused: false, cancel: false, _observe });
 }
 
-fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, colors: &Colors, id: BlockId, p: &Page, at: [f32; 2]) -> AnyElement {
-    let item = |n: usize, label: String, checked: bool, f: fn(&mut State, &mut CanvasView, BlockId, &mut Window, &mut Context<CanvasView>)| {
-        button(("menu", n), label, colors)
-            .when(checked, |b| b.bg(colors.selected).text_color(colors.selected_text))
+fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, id: BlockId, p: &Page, at: [f32; 2], cx: &App) -> AnyElement {
+    let item = |n: usize, label: SharedString, checked: bool, f: fn(&mut State, &mut CanvasView, BlockId, &mut Window, &mut Context<CanvasView>)| {
+        button(("menu", n), label, checked, th)
             .on_click(on(st_rc, me, move |st: &mut State, view, window, cx| {
                 st.menu = None;
                 f(st, view, id, window, cx);
             }))
     };
-    let mut m = panel("page-menu-panel", colors).absolute().left(px(at[0])).top(px(at[1])).w(px(MENU_W));
-    m = m.child(item(0, "Rename".into(), false, |st, view, id, w, cx| start_rename(st, &view.doc, id, w, cx)));
-    m = m.child(item(1, "Pages".into(), p.layout == Layout::Vertical, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Vertical)));
-    m = m.child(item(2, "Continuous".into(), p.layout == Layout::Continuous, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous)));
+    let mut m = ui::menu(th).text_color(th.tokens.palette.fg).text_size(th.tokens.text.small).absolute().left(px(at[0])).top(px(at[1])).w(px(MENU_W));
+    m = m.child(item(0, ui::t!(cx, canvas.frame.rename), false, |st, view, id, w, cx| start_rename(st, &view.doc, id, w, cx)));
+    m = m.child(item(1, ui::t!(cx, canvas.frame.pages), p.layout == Layout::Vertical, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Vertical)));
+    m = m.child(item(2, ui::t!(cx, canvas.frame.continuous), p.layout == Layout::Continuous, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous)));
     if p.layout == Layout::Vertical {
-        m = m.child(item(3, "Page setup...".into(), false, |st, view, id, _, cx| open_setup(st, &view.doc, id, cx)));
+        m = m.child(item(3, ui::t!(cx, canvas.frame.pageSetupMenu), false, |st, view, id, _, cx| open_setup(st, &view.doc, id, cx)));
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        m = m.child(item(4, "Export PDF...".into(), false, |st, _, id, _, _| st.export = Some((id, Format::Pdf))));
-        m = m.child(item(5, "Export Markdown...".into(), false, |st, _, id, _, _| st.export = Some((id, Format::Markdown))));
+        m = m.child(item(4, ui::t!(cx, canvas.frame.exportPdf), false, |st, _, id, _, _| st.export = Some((id, Format::Pdf))));
+        m = m.child(item(5, ui::t!(cx, canvas.frame.exportMarkdown), false, |st, _, id, _, _| st.export = Some((id, Format::Markdown))));
     }
     m.into_any_element()
 }
@@ -368,13 +370,12 @@ fn open_setup(st: &mut State, doc: &Document, id: BlockId, cx: &mut Context<Canv
     st.setup = Some(Draft { id, preset: p.preset, numbers: p.page_numbers, margin, _observe });
 }
 
-fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, colors: &Colors, d: &Draft, p: &Page, at: [f32; 2], cx: &App) -> AnyElement {
+fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, d: &Draft, p: &Page, at: [f32; 2], cx: &App) -> AnyElement {
     let id = d.id;
     let margin = d.margin.read(cx).as_str().trim().parse::<f32>().ok();
     let valid = margin.and_then(|m| p.setup(d.preset, m, d.numbers)).is_some();
-    let pick = |n: usize, label: &str, preset: Option<Preset>| {
-        button(("size", n), label.to_owned(), colors)
-            .when(d.preset == preset, |b| b.bg(colors.selected).text_color(colors.selected_text))
+    let pick = |n: usize, label: SharedString, preset: Option<Preset>| {
+        button(("size", n), label, d.preset == preset, th)
             .on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
                 let Some(d) = st.setup.as_mut() else { return };
                 // Leaving a custom size for paper starts from the paper margin, as in the TS app.
@@ -386,24 +387,24 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, colors: 
                 d.preset = preset;
             }))
     };
-    panel("page-setup-panel", colors)
+    page_panel(th)
         .absolute()
         .left(px(at[0]))
         .top(px(at[1]))
         .w(px(260.0))
-        .child("Page size")
-        .child(div().flex().gap_1().child(pick(0, "Letter", Some(Preset::Letter))).child(pick(1, "A4", Some(Preset::A4))).child(pick(2, "Custom", None)))
+        .child(ui::t!(cx, canvas.frame.pageSizeHeading))
+        .child(div().flex().gap_1().child(pick(0, ui::t!(cx, canvas.frame.letterSize), Some(Preset::Letter))).child(pick(1, ui::t!(cx, canvas.frame.a4Size), Some(Preset::A4))).child(pick(2, ui::t!(cx, canvas.frame.customSize), None)))
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
-                .child("Margins")
-                .child(div().w(px(70.0)).border_1().border_color(colors.border).px_1().child(text_input("setup-margin").state(d.margin.downgrade()).caret_color(rgb_to_hsla(colors.text)).w_full()))
-                .child("in"),
+                .child(ui::t!(cx, canvas.frame.pageMargins))
+                .child(Theme::surface(div(), &th.recipes.field.surface.rest).w(px(70.0)).px_1().child(text_input("setup-margin").state(d.margin.downgrade()).caret_color(th.tokens.palette.fg).w_full()))
+                .child(ui::t!(cx, canvas.frame.inchesUnit)),
         )
         .child(
-            button("setup-numbers", if d.numbers { "Page numbers: on" } else { "Page numbers: off" }, colors).on_click(on(st_rc, me, |st: &mut State, _, _, _| {
+            button("setup-numbers", if d.numbers { ui::t!(cx, canvas.frame.pageNumbersOn) } else { ui::t!(cx, canvas.frame.pageNumbersOff) }, false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| {
                 if let Some(d) = st.setup.as_mut() {
                     d.numbers = !d.numbers;
                 }
@@ -413,9 +414,9 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, colors: 
             div()
                 .flex()
                 .gap_1()
-                .child(button("setup-cancel", "Cancel", colors).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.setup = None)))
+                .child(button("setup-cancel", ui::t!(cx, common.cancel), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.setup = None)))
                 .child(
-                    button("setup-done", "Done", colors).when(!valid, |b| b.opacity(0.4)).on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
+                    button("setup-done", ui::t!(cx, common.done), false, th).when(!valid, |b| b.opacity(0.4)).on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
                         let Some(d) = st.setup.as_ref() else { return };
                         let (preset, numbers) = (d.preset, d.numbers);
                         let m = d.margin.read(cx).as_str().trim().parse::<f32>().ok();
@@ -434,18 +435,19 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, colors: 
         .into_any_element()
 }
 
-fn find_bar(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, colors: &Colors) -> Option<AnyElement> {
+fn find_bar(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, cx: &App) -> Option<AnyElement> {
     let input = st.input.as_ref()?;
     let f = &st.find;
     let count = if f.query.trim().is_empty() {
         String::new()
     } else if f.hits.is_empty() {
-        "No results".to_owned()
+        ui::t!(cx, canvas.search.noResults).to_string()
     } else {
         format!("{} / {}", f.cur + 1, f.hits.len())
     };
     let (enter, esc) = ((st_rc.clone(), me.clone()), (st_rc.clone(), me.clone()));
-    let bar = panel("find-bar", colors)
+    let bar = page_panel(th)
+        .w_auto()
         .flex_row()
         .items_center()
         .gap_2()
@@ -459,10 +461,10 @@ fn find_bar(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>,
             esc.0.borrow_mut().find.close();
             let _ = esc.1.update(cx, |_, vcx| vcx.notify());
         })
-        .child(div().w(px(200.0)).border_1().border_color(colors.border).px_1().child(text_input("find-query").state(input.state.downgrade()).placeholder("Find").caret_color(rgb_to_hsla(colors.text)).w_full()))
+        .child(Theme::surface(div(), &th.recipes.field.surface.rest).w(px(200.0)).px_1().child(text_input("find-query").state(input.state.downgrade()).placeholder(ui::t!(cx, canvas.search.find)).caret_color(th.tokens.palette.fg).w_full()))
         .child(div().min_w(px(64.0)).child(count))
-        .child(button("find-prev", "Prev", colors).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(true))))
-        .child(button("find-next", "Next", colors).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(false))))
-        .child(button("find-close", "Close", colors).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.close())));
+        .child(button("find-prev", ui::t!(cx, canvas.search.prevShort), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(true))))
+        .child(button("find-next", ui::t!(cx, canvas.search.nextShort), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(false))))
+        .child(button("find-close", ui::t!(cx, common.close), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.close())));
     Some(div().absolute().bottom(px(16.0)).w_full().flex().justify_center().child(bar).into_any_element())
 }

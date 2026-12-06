@@ -4,6 +4,7 @@ use gpui_wgpu::wgpu::{self, util::DeviceExt as _};
 
 use crate::{
     gpu,
+    palette::Palette,
     textures::{self, TextureKey, TextureCache},
 };
 
@@ -40,6 +41,8 @@ pub enum QuadSrc {
     Texture(TextureKey),
     /// Alpha mask in `Frame::glyph_atlas`, coloured by the tint.
     Glyph,
+    /// Rounded rect, ring or Gaussian shadow; `Quad::uv` carries its shape.
+    Round,
 }
 
 /// A world-space rect: flat-coloured, a cached texture, or a glyph.
@@ -61,6 +64,21 @@ impl Quad {
 
     pub fn textured(rect: [f32; 4], tex: TextureKey, alpha: f32) -> Self {
         Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: [alpha; 4], src: QuadSrc::Texture(tex) }
+    }
+
+    pub fn rounded(rect: [f32; 4], radius: f32, color: [f32; 4]) -> Self {
+        let r = radius.min(rect[2] / 2.0).min(rect[3] / 2.0);
+        Self { rect, uv: [rect[2] / 2.0, rect[3] / 2.0, r, 0.0], tint: color, src: QuadSrc::Round }
+    }
+
+    /// A CSS box shadow of `rect`: `blur` is the CSS blur radius, `spread` may be negative.
+    pub fn shadow(rect: [f32; 4], radius: f32, offset: [f32; 2], blur: f32, spread: f32, color: [f32; 4]) -> Self {
+        let (hw, hh) = ((rect[2] / 2.0 + spread).max(0.0), (rect[3] / 2.0 + spread).max(0.0));
+        let sigma = blur / 2.0;
+        let pad = 3.0 * sigma;
+        let (cx, cy) = (rect[0] + rect[2] / 2.0 + offset[0], rect[1] + rect[3] / 2.0 + offset[1]);
+        let r = (radius + spread).clamp(0.0, hw.min(hh));
+        Self { rect: [cx - hw - pad, cy - hh - pad, 2.0 * (hw + pad), 2.0 * (hh + pad)], uv: [hw, hh, r, sigma], tint: color, src: QuadSrc::Round }
     }
 }
 
@@ -109,27 +127,16 @@ pub struct Renderer {
     quad_layout: wgpu::BindGroupLayout,
     quad_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
+    round_pipeline: wgpu::RenderPipeline,
     white: wgpu::BindGroup,
     quad_buf: gpu::GrowBuffer,
     quad_scratch: Vec<QuadInst>,
     live: LiveStrokeBuffer,
     preview: LiveStrokeBuffer,
     anchored: LiveStrokeBuffer,
-    ink_color: [f32; 4],
+    uploaded: Option<(Palette, [u8; 3])>,
     colors: [[f32; 4]; 9],
 }
-
-/// Colours 1..=8 (sRGB); entry 0 is the theme's ink colour.
-pub(crate) const COLORS: [[f32; 3]; 8] = [
-    [0.86, 0.20, 0.18],
-    [0.96, 0.55, 0.10],
-    [0.90, 0.78, 0.10],
-    [0.20, 0.65, 0.30],
-    [0.10, 0.65, 0.75],
-    [0.20, 0.40, 0.90],
-    [0.55, 0.30, 0.85],
-    [0.90, 0.35, 0.65],
-];
 
 pub fn srgb_to_linear(c: f32) -> f32 {
     if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
@@ -235,6 +242,17 @@ impl Renderer {
             "glyph_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
+        let round_pipeline = gpu::pipeline(
+            device,
+            format,
+            "round",
+            &quad_shader,
+            &[Some(&globals_layout), Some(&quad_layout)],
+            &[quad_vertex_layout()],
+            "round_vs",
+            "round_fs",
+            wgpu::PrimitiveTopology::TriangleStrip,
+        );
         let white_tex = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
@@ -266,13 +284,14 @@ impl Renderer {
             quad_layout,
             quad_pipeline,
             glyph_pipeline,
+            round_pipeline,
             white,
             quad_buf,
             quad_scratch: Vec::new(),
             live,
             preview,
             anchored,
-            ink_color: [f32::NAN; 4],
+            uploaded: None,
             colors: [[0.0; 4]; 9],
         }
     }
@@ -290,18 +309,14 @@ impl Renderer {
         &self.points_layout
     }
 
-    pub fn set_ink_color(&mut self, queue: &wgpu::Queue, rgba: [f32; 4], srgb: bool) {
-        if rgba.iter().zip(&self.ink_color).all(|(a, b)| a == b) {
+    pub fn set_palette(&mut self, queue: &wgpu::Queue, palette: &Palette, ink: [u8; 3], srgb: bool) {
+        if self.uploaded.as_ref().is_some_and(|(p, i)| p == palette && *i == ink) {
             return;
         }
-        self.ink_color = rgba;
-        let mut palette = [[0.0f32; 4]; 256];
-        palette[0] = target_color(rgba, srgb);
-        for (i, c) in COLORS.iter().enumerate() {
-            palette[i + 1] = target_color([c[0], c[1], c[2], 1.0], srgb);
-        }
-        self.colors.copy_from_slice(&palette[..9]);
-        queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&palette));
+        self.uploaded = Some((palette.clone(), ink));
+        let table = palette.table(ink).map(|[r, g, b]| target_color([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0], srgb));
+        self.colors.copy_from_slice(&table[..9]);
+        queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&table));
     }
 
     pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, f: &Frame) -> u32 {
@@ -359,21 +374,25 @@ impl Renderer {
             for layer in f.layers {
                 if !layer.quads.is_empty() {
                     pass.set_vertex_buffer(0, self.quad_buf.buf.slice(..));
-                    let mut glyph = None;
+                    let mut bound = None;
                     let mut i = layer.quads.start;
                     while i < layer.quads.end {
                         let src = f.quads[i].src;
                         let n = f.quads[i..layer.quads.end].iter().take_while(|q| q.src == src).count();
                         let bg = match src {
-                            QuadSrc::Solid => Some(&self.white),
+                            QuadSrc::Solid | QuadSrc::Round => Some(&self.white),
                             QuadSrc::Texture(k) => f.textures.bind_group(k),
                             QuadSrc::Glyph => Some(f.glyph_atlas),
                         };
                         if let Some(bg) = bg {
-                            let is_glyph = src == QuadSrc::Glyph;
-                            if glyph != Some(is_glyph) {
-                                glyph = Some(is_glyph);
-                                pass.set_pipeline(if is_glyph { &self.glyph_pipeline } else { &self.quad_pipeline });
+                            let pipeline = match src {
+                                QuadSrc::Glyph => 1,
+                                QuadSrc::Round => 2,
+                                _ => 0,
+                            };
+                            if bound != Some(pipeline) {
+                                bound = Some(pipeline);
+                                pass.set_pipeline([&self.quad_pipeline, &self.glyph_pipeline, &self.round_pipeline][pipeline]);
                             }
                             pass.set_bind_group(1, bg, &[]);
                             pass.draw(0..4, i as u32..(i + n) as u32);

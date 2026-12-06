@@ -16,11 +16,14 @@ gpui_wgpu.workspace = true
 gpui_parley.workspace = true
 gpui_render = { workspace = true, features = ["swash"] }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2-app-kit = { version = "0.3", default-features = false, features = ["std", "NSWorkspace", "NSAccessibility"] }
+
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2 = "0.6"
 objc2-core-foundation = { version = "0.3", default-features = false, features = ["std", "CFCGTypes"] }
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSString", "NSArray"] }
-objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIApplication", "UIResponder", "UIView", "UITouch", "UIEvent", "UIPress", "UIKey", "UIKeyConstants", "UICommand"] }
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["std", "objc2-core-foundation", "UIApplication", "UIResponder", "UIView", "UITouch", "UIEvent", "UIPress", "UIKey", "UIKeyConstants", "UICommand", "UIAccessibility"] }
 dispatch2 = "0.3"
 raw-window-handle = "0.6"
 uuid = "1"

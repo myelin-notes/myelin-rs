@@ -1,4 +1,4 @@
-use editor::session::{Phase, Session, Tool};
+use editor::session::{Handle, Phase, Session, Tool};
 use myelin_core::{
     doc::{Document, LayerId, ElementHandle},
     block::BlockKind,
@@ -235,10 +235,10 @@ fn resize_handle_scales_by_kind() {
     let l = d.add_layer();
     let t = d.add_block(l, [0.0, 0.0, 100.0, 40.0], text("a")).unwrap();
     let x = d.add_block(l, [500.0, 0.0, 100.0, 40.0], latex()).unwrap();
-    for (id, corner, to) in [(&t, [100.0, 40.0], [150.0, 90.0]), (&x, [600.0, 40.0], [700.0, 50.0])] {
-        tap(&mut s, &mut d, [corner[0] - 20.0, corner[1] - 10.0]);
+    for (id, grab, to) in [(&t, [100.0, 20.0], [150.0, 90.0]), (&x, [600.0, 40.0], [700.0, 50.0])] {
+        tap(&mut s, &mut d, [grab[0] - 20.0, grab[1] - 10.0]);
         assert_eq!(s.selected, Some(ElementHandle::Block(*id)));
-        drag(&mut s, &mut d, corner, to);
+        drag(&mut s, &mut d, grab, to);
         p(&mut s, &mut d, 1, Phase::Ended, to);
     }
     assert_eq!(d.find_block(t).unwrap().1.rect, [0.0, 0.0, 150.0, 40.0]);
@@ -363,6 +363,19 @@ fn tapping_a_page_frame_hands_the_tapped_point_to_its_editor_once() {
 }
 
 #[test]
+fn selection_toolbar_steps_aside_only_while_a_page_is_edited() {
+    for tool in [Tool::Text, Tool::Page] {
+        let (mut d, mut s) = setup(tool);
+        tap(&mut s, &mut d, [100.0, 100.0]);
+        assert_eq!(s.toolbar_rect(&d).is_some(), tool == Tool::Text, "{tool:?} while editing");
+    }
+    let (mut d, mut s) = setup(Tool::Page);
+    tap(&mut s, &mut d, [100.0, 100.0]);
+    s.set_editing(&mut d, None);
+    assert!(s.toolbar_rect(&d).is_some(), "a selected page outside its edit");
+}
+
+#[test]
 fn page_frames_resize_only_when_not_a_vertical_preset() {
     use myelin_core::block::{Layout, Page, Preset};
     let (mut d, mut s) = setup(Tool::Select);
@@ -382,9 +395,119 @@ fn page_frames_resize_only_when_not_a_vertical_preset() {
 
     let strip = d.add_block(l, [200.0, 0.0, 100.0, 100.0], BlockKind::Page(a4(Layout::Continuous))).unwrap();
     tap(&mut s, &mut d, [250.0, 50.0]);
-    p(&mut s, &mut d, 1, Phase::Started, [300.0, 100.0]);
-    p(&mut s, &mut d, 1, Phase::Moved, [350.0, 160.0]);
-    p(&mut s, &mut d, 1, Phase::Ended, [350.0, 160.0]);
+    p(&mut s, &mut d, 1, Phase::Started, [300.0, 50.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [350.0, 110.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [350.0, 110.0]);
     assert_eq!(d.find_block(strip).unwrap().1.rect, [200.0, 0.0, 150.0, 100.0]);
     assert_eq!(page_kind(&d, strip).preset, None);
+}
+
+#[test]
+fn opposite_edge_stays_put_whichever_handle_is_dragged() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    let t = d.add_block(l, [100.0, 100.0, 100.0, 40.0], text("a")).unwrap();
+    let x = d.add_block(l, [500.0, 500.0, 100.0, 40.0], latex()).unwrap();
+    let rect = |d: &Document, id| d.find_block(id).unwrap().1.rect;
+
+    // Text stretches from its left side; the right edge stays at 200 and the width stops at the minimum.
+    tap(&mut s, &mut d, [150.0, 120.0]);
+    assert_eq!(s.handles(&d), [Handle::Left, Handle::Right]);
+    drag(&mut s, &mut d, [96.0, 120.0], [56.0, 120.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [56.0, 120.0]);
+    assert_eq!(rect(&d, t), [60.0, 100.0, 140.0, 40.0]);
+    tap(&mut s, &mut d, [150.0, 120.0]);
+    drag(&mut s, &mut d, [56.0, 120.0], [900.0, 120.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [900.0, 120.0]);
+    let r = rect(&d, t);
+    assert_eq!((r[0] + r[2], r[2]), (200.0, 8.0));
+
+    // A top-left corner drag keeps the bottom-right corner and the aspect ratio.
+    tap(&mut s, &mut d, [550.0, 520.0]);
+    assert_eq!(s.handles(&d).len(), 4);
+    drag(&mut s, &mut d, [496.0, 496.0], [396.0, 456.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [396.0, 456.0]);
+    assert_eq!(rect(&d, x), [400.0, 460.0, 200.0, 80.0]);
+}
+
+#[test]
+fn handles_follow_the_selection() {
+    use myelin_core::block::{Layout, Page, Preset};
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    assert!(s.handles(&d).is_empty());
+    let fixed = d.add_block(l, [0.0, 0.0, 100.0, 100.0], BlockKind::Page(Page { layout: Layout::Vertical, ..Page::preset(Preset::A4) })).unwrap();
+    tap(&mut s, &mut d, [50.0, 50.0]);
+    assert_eq!(s.selected, Some(ElementHandle::Block(fixed)));
+    assert!(s.handles(&d).is_empty());
+    d.add_stroke(l, &line(300.0, 300.0, 1));
+    tap(&mut s, &mut d, [350.0, 300.0]);
+    assert_eq!(s.handles(&d).len(), 4);
+}
+
+#[test]
+fn fit_content_frames_everything_and_respects_the_zoom_lock() {
+    let (mut d, mut s) = setup(Tool::Select);
+    s.fit_content(&d, [800.0, 600.0]);
+    assert_eq!((s.camera.zoom, s.camera.offset), (1.0, [0.0, 0.0]));
+
+    let l = d.add_layer();
+    d.add_block(l, [1000.0, 2000.0, 1000.0, 500.0], latex()).unwrap();
+    d.add_block(l, [-1000.0, 0.0, 10.0, 10.0], latex()).unwrap();
+    s.fit_content(&d, [800.0, 600.0]);
+    // 3000 x 2500 world units into 704 x 504 px.
+    let z = 504.0 / 2500.0;
+    assert!((s.camera.zoom - z).abs() < 1e-5, "{}", s.camera.zoom);
+    let centre = s.camera.screen_to_world([400.0, 300.0]);
+    assert!((centre[0] - 500.0).abs() < 1e-2 && (centre[1] - 1250.0).abs() < 1e-2, "{centre:?}");
+
+    s.zoom_locked = true;
+    s.scroll([0.0, 120.0], [400.0, 300.0], true);
+    s.pinch([400.0, 300.0], 0.5);
+    assert!((s.camera.zoom - z).abs() < 1e-5);
+}
+
+fn order(d: &Document) -> Vec<LayerId> {
+    d.layers().iter().map(|l| l.id).collect()
+}
+
+#[test]
+fn new_layer_becomes_active() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    let a = d.add_layer();
+    s.set_active_layer(&d, a);
+    let b = s.add_layer(&mut d);
+    assert_eq!(s.active_layer(&d), Some(b));
+}
+
+#[test]
+fn deleting_the_active_layer_leaves_a_valid_one() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    let a = d.add_layer();
+    let b = s.add_layer(&mut d);
+    d.remove_layer(b);
+    assert_eq!(s.active_layer(&d), Some(a));
+}
+
+#[test]
+fn shifting_layers_swaps_neighbours_and_stops_at_the_ends() {
+    let mut d = Document::new();
+    let (a, b, c) = (d.add_layer(), d.add_layer(), d.add_layer());
+    d.shift_layer(c, 1);
+    d.shift_layer(a, -1);
+    assert_eq!(order(&d), [a, b, c]);
+    d.shift_layer(b, 1);
+    assert_eq!(order(&d), [a, c, b]);
+    d.shift_layer(b, -1);
+    assert_eq!(order(&d), [a, b, c]);
+}
+
+#[test]
+fn toggle_visible_flips_and_restores() {
+    let mut d = Document::new();
+    let a = d.add_layer();
+    d.toggle_visible(a);
+    assert!(!d.layers()[0].visible);
+    d.toggle_visible(a);
+    assert!(d.layers()[0].visible);
 }

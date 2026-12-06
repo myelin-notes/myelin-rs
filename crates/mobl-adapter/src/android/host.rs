@@ -81,6 +81,28 @@ pub(super) fn sync(method: &str, arg: &str) -> Option<String> {
     .flatten()
 }
 
+/// `Settings.Global.animator_duration_scale == 0`, which is how Android's "remove animations" and battery saver apply.
+pub(crate) fn animations_disabled() -> bool {
+    with_bridge("animations_disabled", |env, _| {
+        let app = env
+            .call_static_method("android/app/ActivityThread", "currentApplication", "()Landroid/app/Application;", &[])?
+            .l()?;
+        let resolver = env
+            .call_method(&app, "getContentResolver", "()Landroid/content/ContentResolver;", &[])?
+            .l()?;
+        let key = env.new_string("animator_duration_scale")?;
+        env.call_static_method(
+            "android/provider/Settings$Global",
+            "getFloat",
+            "(Landroid/content/ContentResolver;Ljava/lang/String;F)F",
+            &[JValue::Object(&resolver), JValue::Object(&key), JValue::Float(1.0)],
+        )?
+        .f()
+        .map(|scale| scale == 0.0)
+    })
+    .unwrap_or(false)
+}
+
 /// Starts the feature call `id` (see `bridge::call`); Kotlin answers through `MoblBridge.complete`.
 pub(super) fn invoke(id: u64, method: &str, args: &str) -> bool {
     with_bridge("invoke", |env, class| {

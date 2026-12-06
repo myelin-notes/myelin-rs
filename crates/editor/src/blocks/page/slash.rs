@@ -3,6 +3,8 @@ use std::{ops::Range, sync::OnceLock};
 use myelin_core::node::{Kind, Node};
 use web_time::{SystemTime, UNIX_EPOCH};
 
+use ui::i18n::{Key, keys::canvas::slashInsert as k};
+
 use super::keys::Mark;
 
 #[derive(Clone, Debug)]
@@ -20,6 +22,7 @@ pub enum Action {
 
 pub struct Item {
     pub title: &'static str,
+    pub label: Key,
     pub detail: &'static str,
     keywords: &'static [&'static str],
     pub action: Action,
@@ -32,8 +35,8 @@ impl Item {
     }
 }
 
-fn item(title: &'static str, detail: &'static str, keywords: &'static [&'static str], action: Action) -> Item {
-    Item { title, detail, keywords, action }
+fn item(title: &'static str, label: Key, detail: &'static str, keywords: &'static [&'static str], action: Action) -> Item {
+    Item { title, label, detail, keywords, action }
 }
 
 pub fn items() -> &'static [Item] {
@@ -45,29 +48,29 @@ pub fn items() -> &'static [Item] {
 fn build() -> Vec<Item> {
     let (quote, callout) = (Kind::Quote { callout: None }, Kind::Quote { callout: Some("note".into()) });
     vec![
-        item("Heading 1", "#", &["heading", "h1", "title", "#"], Action::Kind(Kind::Heading(1))),
-        item("Heading 2", "##", &["heading", "h2", "section", "##"], Action::Kind(Kind::Heading(2))),
-        item("Heading 3", "###", &["heading", "h3", "subheading", "###"], Action::Kind(Kind::Heading(3))),
-        item("Quote", ">", &["quote", "blockquote", ">"], Action::Kind(quote)),
-        item("Callout", "> [!note]", &["callout", "note", "info", "aside", "[!note]"], Action::Kind(callout)),
-        item("Bullet list", "-", &["bullet", "list", "unordered", "-", "*"], Action::Kind(Kind::Bullet { level: 0 })),
-        item("Numbered list", "1.", &["numbered", "ordered", "list", "1."], Action::Kind(Kind::Ordered { level: 0 })),
-        item("Checklist", "- [ ]", &["todo", "task", "check", "checklist", "[]"], Action::Kind(Kind::Task { level: 0, checked: false })),
-        item("Paragraph", "", &["paragraph", "text", "body", "plain"], Action::Kind(Kind::Para)),
-        item("Table", "2x2", &["table", "grid", "rows", "columns"], Action::Table),
-        item("Page break", "", &["page break", "new page", "break"], Action::PageBreak),
-        item("Code block", "```", &["code", "code block", "fence", "```"], Action::Kind(Kind::Code { lang: String::new() })),
-        item("Diagram", "```mermaid", &["diagram", "mermaid", "flowchart", "chart", "graph"], Action::Kind(Kind::Mermaid)),
-        item("Math block", "$$", &["math", "equation", "latex", "formula", "$$"], Action::Kind(Kind::Math)),
-        item("Bold", "**", &["bold", "strong", "**"], Action::Mark(Mark::Bold)),
-        item("Italic", "*", &["italic", "emphasis", "em", "*"], Action::Mark(Mark::Italic)),
-        item("Image", "![]()", &["image", "img", "photo", "picture", "figure", "![]()"], Action::Image),
-        item("Link", "[]()", &["link", "url", "hyperlink", "[]()"], Action::Link),
-        item("Inline code", "`", &["code", "inline", "`"], Action::Mark(Mark::Code)),
-        item("Today", "", &["date", "today", "now", "current"], Action::Date(0, false)),
-        item("Tomorrow", "", &["date", "tomorrow", "next"], Action::Date(1, false)),
-        item("Yesterday", "", &["date", "yesterday", "previous", "last"], Action::Date(-1, false)),
-        item("Now", "", &["date", "time", "now", "timestamp", "current"], Action::Date(0, true)),
+        item("Heading 1", k::heading1::title, "#", &["heading", "h1", "title", "#"], Action::Kind(Kind::Heading(1))),
+        item("Heading 2", k::heading2::title, "##", &["heading", "h2", "section", "##"], Action::Kind(Kind::Heading(2))),
+        item("Heading 3", k::heading3::title, "###", &["heading", "h3", "subheading", "###"], Action::Kind(Kind::Heading(3))),
+        item("Quote", k::quote::title, ">", &["quote", "blockquote", ">"], Action::Kind(quote)),
+        item("Callout", k::callout::title, "> [!note]", &["callout", "note", "info", "aside", "[!note]"], Action::Kind(callout)),
+        item("Bullet list", k::bulletList::title, "-", &["bullet", "list", "unordered", "-", "*"], Action::Kind(Kind::Bullet { level: 0 })),
+        item("Numbered list", k::numberedList::title, "1.", &["numbered", "ordered", "list", "1."], Action::Kind(Kind::Ordered { level: 0 })),
+        item("Checklist", k::todo::title, "- [ ]", &["todo", "task", "check", "checklist", "[]"], Action::Kind(Kind::Task { level: 0, checked: false })),
+        item("Paragraph", k::paragraph::title, "", &["paragraph", "text", "body", "plain"], Action::Kind(Kind::Para)),
+        item("Table", k::table::title, "2x2", &["table", "grid", "rows", "columns"], Action::Table),
+        item("Page break", k::pageBreak::title, "", &["page break", "new page", "break"], Action::PageBreak),
+        item("Code block", k::codeBlock::title, "```", &["code", "code block", "fence", "```"], Action::Kind(Kind::Code { lang: String::new() })),
+        item("Diagram", k::diagram::title, "```mermaid", &["diagram", "mermaid", "flowchart", "chart", "graph"], Action::Kind(Kind::Mermaid)),
+        item("Math block", k::mathBlock::title, "$$", &["math", "equation", "latex", "formula", "$$"], Action::Kind(Kind::Math)),
+        item("Bold", k::bold::title, "**", &["bold", "strong", "**"], Action::Mark(Mark::Bold)),
+        item("Italic", k::italic::title, "*", &["italic", "emphasis", "em", "*"], Action::Mark(Mark::Italic)),
+        item("Image", k::image::title, "![]()", &["image", "img", "photo", "picture", "figure", "![]()"], Action::Image),
+        item("Link", k::link::title, "[]()", &["link", "url", "hyperlink", "[]()"], Action::Link),
+        item("Inline code", k::inlineCode::title, "`", &["code", "inline", "`"], Action::Mark(Mark::Code)),
+        item("Today", k::today::title, "", &["date", "today", "now", "current"], Action::Date(0, false)),
+        item("Tomorrow", k::tomorrow::title, "", &["date", "tomorrow", "next"], Action::Date(1, false)),
+        item("Yesterday", k::yesterday::title, "", &["date", "yesterday", "previous", "last"], Action::Date(-1, false)),
+        item("Now", k::now::title, "", &["date", "time", "now", "timestamp", "current"], Action::Date(0, true)),
     ]
 }
 

@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::HashMap, ops::Range, rc::Rc};
+use std::{cell::RefCell, collections::{HashMap, HashSet}, ops::Range, rc::Rc};
 
 use web_time::{Duration, Instant};
 
@@ -7,12 +7,12 @@ use futures::{
     channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded},
     future::poll_fn,
 };
-use ui::button;
 use gpui::{
     BackgroundExecutor, Context, DevicePixels, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
-    Point, Pixels, Render, ScrollDelta, Stateful, Div, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas, px,
-    colors::Colors, div, prelude::*, size,
+    Point, Pixels, Render, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas,
+    div, prelude::*, size,
 };
+use ui::Theme;
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use mobl_adapter::{
     pen::{self, PenSample},
@@ -20,27 +20,29 @@ use mobl_adapter::{
 };
 
 use myelin_core::{
-    anchor::Slot,
-    block::{BlockId, BlockKind},
+    block::BlockKind,
     doc::{Document, ElementHandle, LayerId},
     stroke,
 };
 
 use crate::{
-    blocks::{RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, text::TextRenderer},
+    blocks::{edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, text::TextRenderer},
     gpu::GpuInk,
     ink::{self, Ink},
     render::{Frame, LayerDraw, Quad, Renderer, target_color},
-    session::{Phase, Session, Tool},
+    palette,
+    session::{Phase, Session},
     textures::TextureCache,
 };
+
+mod hud;
+
+pub use hud::Editor;
 
 const MARGIN_PX: f32 = 2.0;
 const MOUSE_ID: u64 = u64::MAX;
 const SYNTH_BATCH: u32 = 10_000;
-const PANEL_WIDTH: f32 = 200.0;
 const CULL_MARGIN_PX: f32 = 64.0;
-const HANDLE_PX: f32 = 12.0;
 
 /// A platform event stream readable both by a waking task and synchronously at the top of `render`.
 struct Feed<T> {
@@ -84,16 +86,13 @@ struct Gpu {
     latex: LatexRenderer,
     pdf: PdfRenderer,
     page: PageRenderer,
+    edit: Edit,
     layers: HashMap<LayerId, LayerGpu>,
 }
 
-/// `seen` counts the doc's stroke entries already added to `ink`; `removed` the layer's removal log entries applied.
 struct LayerGpu {
     ink: Ink,
     gpu: GpuInk,
-    seen: u32,
-    removed: usize,
-    epoch: u64,
 }
 
 #[derive(Default)]
@@ -119,8 +118,6 @@ pub struct CanvasView {
     /// Records of every visible anchored stroke, moved to its current origin; `anchored_ranges` splits them per layer.
     anchored: Vec<[u32; 2]>,
     anchored_ranges: Vec<Range<u32>>,
-    /// `Document::all_slots` as of the block revision it was read at.
-    slots: (u64, HashMap<BlockId, Vec<Slot>>),
     quads: Vec<Quad>,
     quad_ranges: Vec<Range<usize>>,
     executor: BackgroundExecutor,
@@ -128,8 +125,10 @@ pub struct CanvasView {
     focus: FocusHandle,
     ranges: Vec<Vec<Range<u32>>>,
     stats: Stats,
-    pending_synth: Option<u32>,
     insets: WindowInsets,
+    hud: hud::Rects,
+    renders: u64,
+    hud_pointers: HashSet<(bool, u64)>,
 }
 
 fn xy(p: Point<Pixels>) -> [f32; 2] {
@@ -209,7 +208,6 @@ impl CanvasView {
             preview: Vec::new(),
             anchored: Vec::new(),
             anchored_ranges: Vec::new(),
-            slots: (u64::MAX, HashMap::new()),
             quads: Vec::new(),
             quad_ranges: Vec::new(),
             executor: cx.background_executor().clone(),
@@ -217,8 +215,10 @@ impl CanvasView {
             focus,
             ranges: Vec::new(),
             stats: Stats::default(),
-            pending_synth: std::env::var("INK_SYNTH").ok().and_then(|n| n.parse().ok()),
             insets: WindowInsets::default(),
+            hud: hud::Rects::default(),
+            renders: 0,
+            hud_pointers: HashSet::new(),
         }
     }
 
@@ -248,12 +248,30 @@ impl CanvasView {
                 text_system: window.text_system().clone(),
             };
             let (text, latex, pdf, page) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init), PageRenderer::new(&init));
-            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, page, layers: HashMap::new() });
+            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, page, edit: Edit::default(), layers: HashMap::new() });
         }
+    }
+
+    /// A gesture that starts on the HUD belongs to it until it ends, so it never draws or pans the canvas.
+    fn hud_owns(&mut self, touch: bool, id: u64, phase: Phase, pos: [f32; 2]) -> bool {
+        let key = (touch, id);
+        if phase == Phase::Started && self.hud.hit(pos) {
+            self.hud_pointers.insert(key);
+        }
+        if !self.hud_pointers.contains(&key) {
+            return false;
+        }
+        if matches!(phase, Phase::Ended | Phase::Cancelled) {
+            self.hud_pointers.remove(&key);
+        }
+        true
     }
 
     fn pen_sample(&mut self, s: &PenSample) {
         if s.eraser {
+            return;
+        }
+        if self.hud_owns(false, s.id.0, phase(s.phase), xy(s.position)) {
             return;
         }
         self.session.pointer(&mut self.doc, s.id.0, phase(s.phase), xy(s.position), s.pressure, s.predicted);
@@ -272,6 +290,9 @@ impl CanvasView {
         let mut buf = std::mem::take(&mut self.touch_buf);
         self.touch.drain(&mut buf);
         for (e, at) in buf.drain(..) {
+            if self.hud_owns(true, e.id.0, phase(e.phase), xy(e.position)) {
+                continue;
+            }
             self.session.touch(e.id.0, phase(e.phase), xy(e.position), at);
         }
         self.touch_buf = buf;
@@ -332,7 +353,7 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn render_gpu(&mut self, window: &Window, colors: &Colors) {
+    fn render_gpu(&mut self, window: &Window, th: &Theme) {
         let Some(gpu) = self.gpu.as_mut() else { return };
         let started = Instant::now();
         let (vp, scale) = (window.viewport_size(), window.scale_factor());
@@ -340,27 +361,10 @@ impl CanvasView {
         gpu.target.resize(&gpu.ctx, target_size(window));
         gpu.textures.begin_frame(device, queue);
         let doc = &self.doc;
-        gpu.layers.retain(|id, c| doc.layers().iter().any(|l| l.id == *id && l.epoch() == c.epoch));
+        gpu.layers.retain(|id, c| doc.layers().iter().any(|l| l.id == *id && l.epoch() == c.ink.epoch()));
         for l in doc.layers() {
-            let cache = gpu.layers.entry(l.id).or_insert_with(|| LayerGpu {
-                ink: Ink::default(),
-                gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()),
-                seen: 0,
-                removed: 0,
-                epoch: l.epoch(),
-            });
-            for &i in &l.removed()[cache.removed..] {
-                cache.ink.remove(i as usize);
-                cache.seen -= (i < cache.seen) as u32;
-            }
-            cache.removed = l.removed().len();
-            if l.strokes() > cache.seen {
-                let strokes = doc.strokes(l.id, cache.seen as usize);
-                let mut valid = strokes.iter().map(Vec::as_slice);
-                let entries: Vec<_> = l.stroke_bounds()[cache.seen as usize..].iter().map(|b| if b[0].is_nan() { None } else { valid.next() }).collect();
-                cache.ink.extend(&entries);
-                cache.seen = l.strokes();
-            }
+            let cache = gpu.layers.entry(l.id).or_insert_with(|| LayerGpu { ink: Ink::default(), gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()) });
+            cache.ink.sync(doc, l);
             cache.gpu.sync(device, queue, &mut cache.ink);
         }
         let srgb = gpu.target.format().is_srgb();
@@ -369,9 +373,14 @@ impl CanvasView {
                 [$c.red, $c.green, $c.blue, $c.alpha]
             };
         }
-        gpu.renderer.set_ink_color(queue, rgba!(colors.text), srgb);
+        gpu.renderer.set_palette(queue, &self.session.palette, palette::ink(th), srgb);
 
-        ink::live_records(self.session.live_points(), &mut self.live);
+        let [card, soft] = [th.tokens.palette.card, th.tokens.palette.fg_soft].map(|h| {
+            let c = gpui::hsla_to_rgba(h);
+            target_color([c.red, c.green, c.blue, 1.0], srgb)
+        });
+
+        ink::live_records(self.session.live_points(), self.session.pen.color, &mut self.live);
 
         let camera = &self.session.camera;
         let (mut min, mut max) = camera.visible([vp.width.as_f32(), vp.height.as_f32()]);
@@ -399,9 +408,8 @@ impl CanvasView {
             let m = (CULL_MARGIN_PX - MARGIN_PX) / camera.zoom;
             ([min[0] - m, min[1] - m], [max[0] + m, max[1] + m])
         };
-        if self.slots.0 != doc.blocks_rev() {
-            self.slots = (doc.blocks_rev(), doc.all_slots());
-        }
+        self.session.flow.set_shaper(gpu.page.shaper(&doc.blobs));
+        let slots = self.session.flow.slots(doc);
         self.quads.clear();
         self.quad_ranges.clear();
         for l in &visible {
@@ -426,9 +434,14 @@ impl CanvasView {
                 textures: &mut gpu.textures,
                 blobs: &doc.blobs,
                 blocks_rev: doc.blocks_rev(),
-                slots: &self.slots.1,
+                slots: &slots,
+                flow: &self.session.flow,
                 quads: &mut self.quads,
                 colors: gpu.renderer.colors(),
+                dark: th.dark,
+                card,
+                soft,
+                editing: self.session.editing(),
             };
             let mut i = 0;
             while i < blocks.len() {
@@ -454,7 +467,7 @@ impl CanvasView {
                 let BlockKind::Page(p) = &b.kind else { continue };
                 let rect = self.session.block_rect(b);
                 for ink in &p.ink {
-                    let o = gpu.page.origin(b.id, ink.id).unwrap_or_else(|| doc.origin(ink.id));
+                    let o = self.session.flow.origin(b.id, ink.id).unwrap_or_default();
                     let at = [rect[0] + o[0], rect[1] + o[1]];
                     if ink.bounds[0] + at[0] > emax[0] || ink.bounds[1] + at[1] > emax[1] || ink.bounds[2] + at[0] < emin[0] || ink.bounds[3] + at[1] < emin[1] {
                         continue;
@@ -475,7 +488,7 @@ impl CanvasView {
         }
         gpu.pdf.end_frame();
         gpu.text.end_frame();
-        gpu.page.end_frame();
+        gpu.page.end_frame(&self.session.flow);
         gpu.textures.end_frame();
         let draws: Vec<_> = visible
             .iter()
@@ -492,14 +505,14 @@ impl CanvasView {
             })
             .collect();
 
-        let [r, g, b, _] = target_color(rgba!(colors.background), srgb);
+        let [r, g, b, _] = target_color(rgba!(gpui::hsla_to_rgba(th.tokens.palette.page)), srgb);
         let frame = Frame {
             offset: camera.offset,
             zoom: camera.zoom,
             scale,
             viewport_px: [gpu.target.size().width.0 as f32, gpu.target.size().height.0 as f32],
             background: [r, g, b, 1.0],
-            grid_color: target_color([164.0 / 255.0, 168.0 / 255.0, 172.0 / 255.0, 0.35], srgb),
+            grid_color: target_color(rgba!(gpui::hsla_to_rgba(th.tokens.palette.canvas_grid)), srgb),
             layers: &draws,
             live: &self.live,
             preview: &self.preview,
@@ -537,98 +550,6 @@ impl CanvasView {
     }
 }
 
-impl CanvasView {
-    fn selection_outline(&self, colors: &Colors) -> Option<Div> {
-        let (_, r) = self.session.selected_rect(&self.doc)?;
-        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
-        let (x, y, w, h) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z);
-        let handle = div()
-            .absolute()
-            .left(px(w - HANDLE_PX / 2.0))
-            .top(px(h - HANDLE_PX / 2.0))
-            .size(px(HANDLE_PX))
-            .rounded_full()
-            .bg(colors.selected);
-        let outline = div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h)).border_1().border_color(colors.selected);
-        Some(outline.child(handle))
-    }
-
-    fn anchor_bar(&self, colors: &Colors, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
-        let ui = self.session.anchor_ui(&self.doc)?;
-        let (_, r) = self.session.selected_rect(&self.doc)?;
-        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
-        let anchor = button("anchor", if ui.anchored { "Unlink" } else { "Anchor" }, colors)
-            .when(!ui.anchored && !ui.can_anchor, |b| b.opacity(0.4))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.session.toggle_anchor(&mut this.doc);
-                cx.notify();
-            }));
-        let space = button("anchor-space", if ui.makes_space { "Space: on" } else { "Space: off" }, colors).on_click(cx.listener(|this, _, _, cx| {
-            this.session.toggle_space(&mut this.doc);
-            cx.notify();
-        }));
-        let bar = div().id("anchor-bar").occlude().absolute().left(px((r[0] + o[0]) * z)).top(px((r[1] + r[3] + o[1]) * z + 6.0)).flex().gap_1().child(anchor);
-        Some(bar.when(ui.anchored, |b| b.child(space)))
-    }
-
-    fn layers_panel(&self, colors: &Colors, cx: &mut Context<Self>) -> Stateful<Div> {
-        let active = self.session.active_layer(&self.doc);
-        let layers = self.doc.layers();
-        let rows = layers.iter().enumerate().rev().map(|(i, l)| {
-            let (id, visible) = (l.id, l.visible);
-            let act = |f: fn(&mut Document, &mut Session, LayerId, usize)| {
-                cx.listener(move |this, _, _, cx| {
-                    f(&mut this.doc, &mut this.session, id, i);
-                    cx.notify();
-                })
-            };
-            div()
-                .id(("layer", i))
-                .flex()
-                .flex_col()
-                .gap_1()
-                .p_1()
-                .rounded_md()
-                .border_1()
-                .border_color(colors.border)
-                .when(active == Some(l.id), |d| d.bg(colors.selected).text_color(colors.selected_text))
-                .on_click(act(|d, s, id, _| s.set_active_layer(d, id)))
-                .child(format!("Layer {}", i + 1))
-                .child(
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap_1()
-                        .child(button(("hide", i), if visible { "Hide" } else { "Show" }, colors).on_click(act(|d, _, id, _| {
-                            let v = d.layers().iter().find(|l| l.id == id).is_some_and(|l| l.visible);
-                            d.set_visible(id, !v)
-                        })))
-                        .child(button(("up", i), "Up", colors).on_click(act(|d, _, id, i| d.move_layer(id, i + 1))))
-                        .child(button(("down", i), "Down", colors).on_click(act(|d, _, id, i| d.move_layer(id, i.saturating_sub(1)))))
-                        .child(button(("del", i), "Delete", colors).on_click(act(|d, _, id, _| d.remove_layer(id)))),
-                )
-        });
-        div()
-            .id("layers")
-            .occlude()
-            .w(px(PANEL_WIDTH))
-            .flex_none()
-            .flex()
-            .flex_col()
-            .gap_1()
-            .p_2()
-            .bg(colors.container)
-            .text_color(colors.text)
-            .text_xs()
-            .child(button("add-layer", "+ Layer", colors).on_click(cx.listener(|this, _, _, cx| {
-                let id = this.doc.add_layer();
-                this.session.set_active_layer(&this.doc, id);
-                cx.notify();
-            })))
-            .children(rows)
-    }
-}
-
 impl Render for CanvasView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let now = Instant::now();
@@ -638,57 +559,17 @@ impl Render for CanvasView {
                 self.stats.frame_ms += 0.1 * (dt - self.stats.frame_ms);
             }
         }
-        let colors = Colors::for_appearance(window);
+        self.renders += 1;
+        let th = Theme::get(cx);
         self.ensure_gpu(window);
-        if self.gpu.is_some()
-            && let Some(n) = self.pending_synth.take()
-        {
-            self.session.synth(&mut self.doc, n);
-        }
         self.drain_input();
         self.session.tick(now);
         if self.session.animating() {
             window.request_animation_frame();
         }
-        self.render_gpu(window, &colors);
+        self.render_gpu(window, &th);
 
-        let bar = div()
-            .id("bar")
-            .occlude()
-            .flex()
-            .flex_wrap()
-            .items_center()
-            .gap_2()
-            .px_2()
-            .pb_1()
-            .pt(self.insets.effective().top)
-            .bg(colors.container)
-            .text_color(colors.text)
-            .text_xs()
-            .child(self.stats_text())
-            .children([(Tool::Pen, "Pen"), (Tool::Select, "Select"), (Tool::Text, "Text"), (Tool::Latex, "LaTeX"), (Tool::Page, "Page")].map(|(tool, label)| {
-                button(("tool", tool as usize), label, &colors)
-                    .when(self.session.tool == tool, |d| d.bg(colors.selected).text_color(colors.selected_text))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.session.set_tool(tool);
-                        cx.notify();
-                    }))
-            }))
-            .child(button("import-pdf", "Import PDF", &colors).on_click(cx.listener(|this, _, window, cx| {
-                if let Some(g) = this.gpu.as_mut() {
-                    g.pdf.import(window, cx);
-                }
-            })))
-            .child(button("synth", "+10k strokes", &colors).on_click(cx.listener(|this, _, _, cx| {
-                this.session.synth(&mut this.doc, SYNTH_BATCH);
-                cx.notify();
-            })))
-            .child(button("clear", "Clear", &colors).on_click(cx.listener(|this, _, _, cx| {
-                this.session.reset();
-                this.doc = Document::new();
-                cx.notify();
-            })));
-        let area = div().flex_1().relative().child(
+        let area = div().absolute().size_full().child(
             canvas(
                 |bounds, _, _| {
                     pen::set_capture_region(Some(bounds));
@@ -700,18 +581,25 @@ impl Render for CanvasView {
             .size_full(),
         );
 
-        let panel = self.layers_panel(&colors, cx);
-        let selection = self.selection_outline(&colors);
-        let anchor_bar = self.anchor_bar(&colors, cx);
+        let selection = self.selection(&th);
         let mut chrome = None;
         let overlay = match self.gpu.as_mut() {
-            // All run every frame: each applies its pending resizes and ends its own stale session.
+            // The page overlay runs every frame: it settles page flow and ends its own stale session.
             Some(g) => {
-                let text = g.text.overlay(&mut self.doc, &mut self.session, window, cx);
-                let latex = g.latex.overlay(&mut self.doc, &mut self.session, window, cx);
+                for (id, h) in g.text.take_heights() {
+                    if self.session.fit_height(&mut self.doc, id, h) {
+                        cx.notify();
+                    }
+                }
+                if g.text.take_pending() {
+                    window.request_animation_frame();
+                }
                 let page = g.page.overlay(&mut self.doc, &mut self.session, window, cx);
                 chrome = g.page.chrome(&mut self.doc, &mut self.session, window, cx);
-                text.or(latex).or(page)
+                let text = g.edit.frame(&mut self.doc, &mut self.session, window, cx).and_then(|(id, state)| {
+                    g.text.editor(id, &state, &self.doc, &self.session).or_else(|| g.latex.editor(id, &state, &self.doc, &self.session, &th, cx))
+                });
+                text.or(page)
             }
             None => None,
         };
@@ -719,7 +607,7 @@ impl Render for CanvasView {
         div()
             .size_full()
             .relative()
-            .bg(colors.background)
+            .bg(th.tokens.palette.page)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e, _, cx| this.key_down(e, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))
@@ -736,10 +624,9 @@ impl Render for CanvasView {
                     .as_ref()
                     .map(|g| g.target.surface().object_fit(ObjectFit::Fill).absolute().size_full()),
             )
+            .child(area)
             .children(selection)
-            .children(anchor_bar)
             .children(chrome)
             .children(overlay)
-            .child(div().absolute().size_full().flex().flex_col().child(bar).child(div().flex_1().flex().child(area).child(panel)))
     }
 }

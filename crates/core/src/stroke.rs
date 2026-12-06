@@ -46,6 +46,9 @@ pub fn remap(from: [f32; 4], to: [f32; 4]) -> impl Fn(P3) -> P3 {
 /// Whether `p` is within `tol` of the stroke's body (polyline with linearly interpolated radius).
 pub fn hits(l0: &[[u32; 2]], p: [f32; 2], tol: f32) -> bool {
     l0.windows(2).any(|w| {
+        if !unpack(w[1]).2 {
+            return false;
+        }
         let ([ax, ay, ar], ..) = unpack(w[0]);
         let ([bx, by, br], ..) = unpack(w[1]);
         let (abx, aby) = (bx - ax, by - ay);
@@ -113,6 +116,42 @@ pub fn pack_stroke(pts: &[P3], color: u8) -> Vec<[u32; 2]> {
     pts.iter().chain(dup.as_ref()).enumerate().map(|(i, p)| pack(*p, color, i > 0)).collect()
 }
 
+/// Like `pack_stroke` with explicit connected-to-previous flags; the first flag is ignored.
+pub fn pack_dashed(pts: &[(P3, bool)], color: u8) -> Vec<[u32; 2]> {
+    let dup = (pts.len() == 1).then(|| (pts[0].0, true));
+    pts.iter().chain(dup.as_ref()).map(|(p, cont)| pack(*p, color, *cont)).collect()
+}
+
+/// Geometry on/off lengths for a pen of diameter `size`: the TS pattern (size*2+8, size*2.5+6) minus the round caps (size) that each dash gains.
+pub fn dash_pattern(size: f32) -> (f32, f32) {
+    (size + 8.0, size * 3.5 + 6.0)
+}
+
+/// Splits the polyline into dashes by arclength; each dash starts with `cont = false`.
+pub fn dash(pts: &[P3], on: f32, off: f32) -> Vec<(P3, bool)> {
+    let (on, off) = (on.max(1e-3), off.max(0.0));
+    let Some(&first) = pts.first() else { return Vec::new() };
+    let mut out = vec![(first, false)];
+    let (mut drawing, mut left) = (true, on);
+    for w in pts.windows(2) {
+        let (a, b) = (w[0], w[1]);
+        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let mut d = 0.0;
+        while len - d > left {
+            d += left;
+            let t = d / len;
+            out.push((std::array::from_fn(|i| a[i] + (b[i] - a[i]) * t), drawing));
+            drawing = !drawing;
+            left = if drawing { on } else { off };
+        }
+        left -= len - d;
+        if drawing {
+            out.push((b, true));
+        }
+    }
+    out
+}
+
 pub fn simplify(raw: &mut Vec<P3>, color: u8) -> Vec<[u32; 2]> {
     dedupe(raw);
     let mut out = Vec::new();
@@ -121,112 +160,3 @@ pub fn simplify(raw: &mut Vec<P3>, color: u8) -> Vec<[u32; 2]> {
 }
 
 pub const STROKE_WIDTH: f32 = 3.0;
-// Streamline length in screen px (0 = raw); an EMA over path length, since a per-event lerp vanishes on a 1000 Hz mouse.
-const STREAMLINE_PX: f32 = 3.0;
-const SETTLE_PX: f32 = 8.0;
-const WINDOW_MAX: usize = 64;
-
-pub struct StrokeBuilder {
-    settled: Vec<P3>,
-    window: Vec<P3>,
-    simp: Vec<P3>,
-    scratch: Vec<(usize, usize)>,
-    tail: Vec<P3>,
-    ema: f32,
-    input: [f32; 2],
-    tail_input: [f32; 2],
-}
-
-impl StrokeBuilder {
-    pub fn new(pressure: f32) -> Self {
-        Self {
-            settled: Vec::new(),
-            window: Vec::new(),
-            simp: Vec::new(),
-            scratch: Vec::new(),
-            tail: Vec::new(),
-            ema: pressure,
-            input: [0.0; 2],
-            tail_input: [0.0; 2],
-        }
-    }
-
-    pub fn point(&mut self, world: [f32; 2], pressure: f32, zoom: f32, predicted: bool) {
-        let (prev, prev_in) = match self.tail.last() {
-            Some(t) if predicted => (Some(t), self.tail_input),
-            _ => (self.window.last(), self.input),
-        };
-        let step = (world[0] - prev_in[0]).hypot(world[1] - prev_in[1]) * zoom;
-        let t = 1.0 - (-step / STREAMLINE_PX.max(1e-6)).exp();
-        let p = prev.map_or(world, |p| [p[0] + (world[0] - p[0]) * t, p[1] + (world[1] - p[1]) * t]);
-        let mut ema = self.ema;
-        let r = radius(STROKE_WIDTH, &mut ema, pressure);
-        if predicted {
-            self.tail_input = world;
-            self.tail.push([p[0], p[1], r]);
-        } else {
-            self.ema = ema;
-            self.input = world;
-            self.tail.clear();
-            self.push([p[0], p[1], r]);
-            self.settle(zoom);
-        }
-    }
-
-    pub fn points(&self) -> impl Iterator<Item = &P3> {
-        self.settled.iter().chain(self.simp.get(1..).unwrap_or(&[])).chain(&self.tail)
-    }
-
-    pub fn finish(mut self) -> Vec<P3> {
-        // Streamline lags behind the pointer; land the stroke where the input actually ended.
-        if let Some(&[.., r]) = self.window.last() {
-            self.push([self.input[0], self.input[1], r]);
-        }
-        let mut pts = self.settled;
-        pts.extend_from_slice(self.simp.get(1..).unwrap_or(&[]));
-        pts
-    }
-
-    fn resimplify(&mut self) {
-        rdp(&self.window, COMMIT_TOL, &mut self.simp, &mut self.scratch);
-    }
-
-    // The anchor (window[0]) must stay equal to settled.last().
-    fn push(&mut self, p: P3) {
-        let n = self.window.len();
-        match self.window.last_mut() {
-            None => {
-                self.settled.push(p);
-                self.window.push(p);
-                self.simp.push(p);
-                return;
-            }
-            Some(l) if n > 1 && (p[0] - l[0]).hypot(p[1] - l[1]) < 1.0 / 16.0 => *l = p,
-            Some(_) => self.window.push(p),
-        }
-        self.resimplify();
-    }
-
-    fn settle_to(&mut self, k: usize) {
-        self.settled.extend_from_slice(&self.simp[1..=k]);
-        // rdp keeps copies of window points in order, so the first match is the kept one.
-        let at = self.window.iter().skip(1).position(|w| *w == self.simp[k]).map_or(0, |i| i + 1);
-        self.window.drain(..at);
-        self.resimplify();
-    }
-
-    fn settle(&mut self, zoom: f32) {
-        let p = *self.window.last().unwrap();
-        let far = |q: &P3| (q[0] - p[0]).hypot(q[1] - p[1]) * zoom > SETTLE_PX;
-        if let Some(k) = (1..self.simp.len() - 1).rev().find(|&k| far(&self.simp[k])) {
-            self.settle_to(k);
-        }
-        if self.window.len() > WINDOW_MAX {
-            // A straight run keeps no interior point; freeze one anyway so the window stays bounded.
-            if self.simp.len() == 2 {
-                self.simp.insert(1, self.window[self.window.len() - 2]);
-            }
-            self.settle_to(self.simp.len() - 2);
-        }
-    }
-}

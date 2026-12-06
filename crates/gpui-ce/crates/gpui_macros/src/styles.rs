@@ -442,6 +442,10 @@ fn style_transition_specs() -> Vec<StyleTransitionSpec> {
             fields: vec![StyleTransitionField::optional(quote! { opacity })],
         },
         StyleTransitionSpec {
+            name: "transform",
+            fields: vec![StyleTransitionField::optional(quote! { transform })],
+        },
+        StyleTransitionSpec {
             name: "rounded_smoothing",
             fields: vec![StyleTransitionField::optional(quote! { corner_smoothing })],
         },

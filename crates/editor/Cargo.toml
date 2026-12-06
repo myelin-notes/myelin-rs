@@ -32,3 +32,15 @@ krilla = "0.8.1"
 
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 libc = "0.2"
+
+[dev-dependencies]
+ui = { workspace = true, features = ["test-support"] }
+
+# macOS creates its platform on the main thread only, which libtest's worker threads can't do.
+[[test]]
+name = "hud"
+harness = false
+
+[[test]]
+name = "isolation"
+harness = false

@@ -150,18 +150,18 @@ pub struct Block {
 pub struct Blobs {
     prefix: u64,
     counter: u32,
-    map: HashMap<BlobId, Arc<[u8]>>,
+    map: Arc<HashMap<BlobId, Arc<[u8]>>>,
 }
 
 impl Blobs {
     pub fn new(prefix: u64) -> Self {
-        Self { prefix, counter: 0, map: HashMap::new() }
+        Self { prefix, counter: 0, map: Arc::default() }
     }
 
     pub fn insert(&mut self, bytes: Arc<[u8]>) -> BlobId {
         let id: BlobId = format!("{:x}-{}", self.prefix, self.counter).into();
         self.counter += 1;
-        self.map.insert(id.clone(), bytes);
+        Arc::make_mut(&mut self.map).insert(id.clone(), bytes);
         id
     }
 

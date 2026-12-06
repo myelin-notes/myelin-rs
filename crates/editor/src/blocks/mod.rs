@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use crate::{render::Quad, textures::TextureCache};
 
+pub mod edit;
 pub mod latex;
 pub mod page;
 pub mod pdf;
@@ -45,9 +46,15 @@ pub struct PrepareCtx<'a> {
     pub blocks_rev: u64,
     /// Anchored elements per page, with their node indices resolved.
     pub slots: &'a HashMap<BlockId, Vec<Slot>>,
+    pub flow: &'a page::flow::Flow,
     /// Appended in draw order, before the layer's ink.
     pub quads: &'a mut Vec<Quad>,
     pub(crate) colors: &'a [[f32; 4]; 9],
+    pub dark: bool,
+    /// Target-space theme card colour (page paper) and soft text colour (body text).
+    pub card: [f32; 4],
+    pub soft: [f32; 4],
+    pub editing: Option<BlockId>,
 }
 
 impl PrepareCtx<'_> {

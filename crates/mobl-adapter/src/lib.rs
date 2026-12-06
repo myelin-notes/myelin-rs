@@ -29,6 +29,18 @@ pub fn application() -> gpui::Application {
     return android::application();
 }
 
+/// The OS "reduce motion" accessibility setting; Android has no such flag, so it means animations are turned off.
+pub fn reduce_motion() -> bool {
+    #[cfg(target_os = "macos")]
+    return objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    #[cfg(target_os = "ios")]
+    return objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled();
+    #[cfg(target_os = "android")]
+    return android::host::animations_disabled();
+    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "android")))]
+    return false;
+}
+
 /// Exports `$run` as `mobl_main`, which the Swift/Kotlin shell calls once per process.
 /// `$run` must return the `gpui::ApplicationHandle` from `Application::run`.
 #[macro_export]

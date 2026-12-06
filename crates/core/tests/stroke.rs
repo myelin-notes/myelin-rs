@@ -44,3 +44,36 @@ fn dedupe_drops_close_samples_keeps_end() {
     dedupe(&mut v);
     assert_eq!(v, vec![[0.0, 0.0, 1.0], [5.01, 0.0, 2.0]]);
 }
+
+#[test]
+fn dash_splits_by_arclength_with_cont_flags() {
+    let d = dash(&[[0.0, 0.0, 1.0], [10.0, 0.0, 3.0]], 2.0, 3.0);
+    // Dashes cover [0,2] and [5,7]; the trailing gap adds nothing.
+    let xs: Vec<_> = d.iter().map(|(p, c)| (p[0], *c)).collect();
+    assert_eq!(xs, [(0.0, false), (2.0, true), (5.0, false), (7.0, true)]);
+    assert!((d[1].0[2] - 1.4).abs() < 1e-5 && (d[2].0[2] - 2.0).abs() < 1e-5);
+}
+
+#[test]
+fn dash_bends_stay_connected_and_gaps_can_span_vertices() {
+    let d = dash(&[[0.0, 0.0, 1.0], [3.0, 0.0, 1.0], [3.0, 10.0, 1.0]], 5.0, 4.0);
+    // First dash bends at the corner; the gap [5,9] runs to arclength 9, the second dash starts at y=6.
+    assert_eq!(d.iter().map(|(p, c)| (p[0], p[1], *c)).collect::<Vec<_>>(), [(0.0, 0.0, false), (3.0, 0.0, true), (3.0, 2.0, true), (3.0, 6.0, false), (3.0, 10.0, true)]);
+}
+
+#[test]
+fn dash_tiny_input_packs_to_a_valid_stroke() {
+    assert!(dash(&[], 2.0, 3.0).is_empty());
+    for pts in [vec![[1.0, 1.0, 2.0]], vec![[1.0, 1.0, 2.0]; 3]] {
+        let l0 = pack_dashed(&dash(&pts, 2.0, 3.0), 0);
+        assert!(l0.len() >= 2 && !unpack(l0[0]).2 && unpack(l0[1]).2);
+    }
+}
+
+#[test]
+fn hits_skip_dash_gaps() {
+    let l0 = pack_dashed(&dash(&[[0.0, 0.0, 1.0], [20.0, 0.0, 1.0]], 4.0, 6.0), 0);
+    assert!(hits(&l0, [2.0, 0.0], 0.0));
+    assert!(!hits(&l0, [8.0, 0.0], 0.0));
+    assert!(hits(&l0, [11.0, 0.0], 0.0));
+}

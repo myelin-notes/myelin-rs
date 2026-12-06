@@ -514,6 +514,14 @@ pub enum BackgroundKind {
 }
 
 impl Background {
+    pub(crate) fn fade(mut self, opacity: f32) -> Self {
+        self.solid.a *= opacity;
+        for stop in &mut self.colors {
+            stop.color.a *= opacity;
+        }
+        self
+    }
+
     /// Returns the solid color if this is a solid background, None otherwise.
     pub fn as_solid(&self) -> Option<Hsla> {
         if self.tag == BackgroundTag::Solid {

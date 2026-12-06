@@ -1,8 +1,8 @@
 use scheduler::Instant;
 
 use crate::{
-    AbsoluteLength, Animated, AnimatedSample, AnyMotion, Background, Bounds, DefiniteLength, Fill,
-    Hsla, Length, Lerp, Pixels, Progress, RingColor,
+    AbsoluteLength, Animated, AnimatedSample, AnyMotion, Background, Bounds, DefiniteLength,
+    ElementTransform, Fill, Hsla, Length, Lerp, Pixels, Progress, RingColor,
 };
 
 #[derive(Clone, Copy)]
@@ -199,6 +199,7 @@ pub(crate) struct StyleTransitionState {
     inset_ring: RingStyleTransitionState,
     text: TextStyleTransitionState,
     opacity: Option<StyleTransitionPropertyState<f32>>,
+    transform: Option<StyleTransitionPropertyState<ElementTransform>>,
 }
 
 fn apply_auto_size(

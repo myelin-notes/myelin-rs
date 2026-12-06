@@ -1,0 +1,242 @@
+use std::rc::Rc;
+
+use gpui::{div, prelude::*, px, relative, App, Div, ElementId, Hsla, IntoElement, MouseButton, Pixels, Role, SharedString, Stateful, Toggled, Window};
+
+use gpui_elements::editable_text::actions::{Enter, Escape};
+
+use crate::{
+    hud::{icon, icons},
+    theme::{Fill, Shadow},
+    track::{on_set_value, pointer_track, Track},
+    Layout, Theme,
+};
+
+const PANEL_WIDTH: f32 = 240.;
+
+pub fn panel(th: &Theme) -> Div {
+    let s = &th.tokens.space;
+    Theme::surface(div().occlude().flex().flex_col().gap(s.md).p(s.md).w(px(PANEL_WIDTH)), &th.recipes.popover)
+}
+
+pub fn panel_section(th: &Theme, label: impl Into<SharedString>, content: impl IntoElement) -> Div {
+    div().flex().flex_col().gap(th.tokens.space.sm).child(th.text(div(), &th.recipes.text.muted).child(label.into())).child(content)
+}
+
+pub fn option_section(th: &Theme, label: impl Into<SharedString>, content: impl IntoElement) -> Div {
+    div().flex().flex_col().px(px(10.)).pt(px(12.)).pb(px(2.)).child(th.text(div().mb(px(9.)), &th.recipes.text.eyebrow).child(label.into())).child(content)
+}
+
+fn swatch_size(th: &Theme, layout: Layout) -> Pixels {
+    if layout.comfortable() { th.space(layout).control_sm } else { px(26.) }
+}
+
+pub fn swatch(id: impl Into<ElementId>, label: impl Into<SharedString>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+    let p = &th.tokens.palette;
+    let (ring, edge) = if selected { (vec![Shadow::ring(3., p.halo).to_gpui()], p.deep) } else { (Vec::new(), p.border_strong) };
+    Theme::fade(crate::named(div(), Role::Button, id, label), &th.tokens.motion.smooth)
+        .aria_selected(selected)
+        .flex_none()
+        .size(swatch_size(th, layout))
+        .rounded(th.tokens.radius.sm)
+        .bg(color)
+        .border(px(if selected { 2. } else { 1. }))
+        .border_color(edge)
+        .shadow(ring)
+        .cursor_pointer()
+        .hover_style(|s| s.scale(1.06))
+}
+
+/// Wraps `swatch` with a corner delete badge: shown on hover, always on touch since there is no hover.
+pub fn removable_swatch(id: impl Into<ElementId>, swatch: Stateful<Div>, th: &Theme, layout: Layout, cx: &App, on_remove: impl Fn(&mut Window, &mut App) + 'static) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let group: SharedString = format!("{id}").into();
+    let (size, glyph) = if layout.comfortable() { (px(20.), px(12.)) } else { (px(14.), px(10.)) };
+    let color = th.recipes.field.placeholder;
+    let badge = Theme::surface(crate::named(div(), Role::Button, ElementId::from(SharedString::from(format!("{id}.remove"))), crate::t!(cx, colorPicker.removeColor)), &th.recipes.card)
+        .absolute()
+        .top(px(-4.))
+        .right(px(-4.))
+        .size(size)
+        .rounded_full()
+        .flex()
+        .items_center()
+        .justify_center()
+        .cursor_pointer()
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_click(move |_, w, cx| {
+            cx.stop_propagation();
+            on_remove(w, cx);
+        })
+        .child(icon(icons::CLOSE, glyph, color));
+    let badge = if layout.comfortable() { badge } else { badge.invisible().group_hover_style(group.clone(), |s| s.visible()) };
+    div().id(id).group(group).relative().flex_none().child(swatch).child(badge)
+}
+
+pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout, cx: &App) -> Stateful<Div> {
+    let s = th.space(layout);
+    let p = &th.tokens.palette;
+    let fg = p.fg;
+    Theme::fade(crate::named(div(), Role::Button, id, crate::t!(cx, colorPicker.addColor)), &th.tokens.motion.snappy)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(swatch_size(th, layout))
+        .rounded(th.tokens.radius.sm)
+        .border(px(1.5))
+        .border_color(p.control_edge)
+        .group("swatch-add")
+        .cursor_pointer()
+        .hover_style(|st| st.scale(1.06))
+        .child(icon(icons::PLUS, s.icon_sm, p.muted).group_hover_style("swatch-add", move |st| st.text_color(fg)))
+}
+
+pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: usize, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Div {
+    let r = &th.recipes.segmented;
+    let on_select = Rc::new(on_select);
+    let row = Theme::surface(div().flex().items_center().p(r.pad).gap(r.pad), &r.track);
+    row.children(items.iter().enumerate().map(|(i, (id, label))| {
+        let on_sel = i == selected;
+        let look = if on_sel { &r.item.selected } else { &r.item.rest };
+        let (hover, on) = (r.item.hover.text.color, on_select.clone());
+        let (shadow_fade, fill_fade) = (th.tokens.motion.snappy.clone(), th.tokens.motion.snappy.clone());
+        let sel = &r.item.selected.surface;
+        // Opaque fill-to-fill fade, with the shadow on a layer beneath, so nothing translucent ever shows its own shadow.
+        let rest_fill = match r.track.fill {
+            Fill::Solid(c) => c,
+            _ => gpui::transparent_black(),
+        };
+        let pill_id = |suffix: &str| ElementId::from(SharedString::from(format!("{id}.{suffix}")));
+        let layer = |d: Stateful<Div>| d.absolute().size_full().rounded(sel.radius);
+        let shadow = layer(div().id(pill_id("shadow")))
+            .shadow(sel.shadows.iter().map(Shadow::to_gpui).collect())
+            .opacity(if on_sel { 1. } else { 0. })
+            .transitions(move |t| t.opacity(shadow_fade));
+        let fill = layer(div().id(pill_id("fill")))
+            .bg(if on_sel { match sel.fill { Fill::Solid(c) => c, _ => rest_fill } } else { rest_fill })
+            .transitions(move |t| t.bg(fill_fade));
+        let item = th
+            .text(Theme::fade(crate::named(div(), Role::RadioButton, *id, label.clone()), &th.tokens.motion.snappy).aria_selected(on_sel), &look.text)
+            .relative()
+            .flex_1()
+            .flex()
+            .items_center()
+            .justify_center()
+            .py(px(5.))
+            .cursor_pointer()
+            .child(shadow)
+            .child(fill)
+            .child(label.clone());
+        let item = if on_sel { item } else { item.hover_style(move |s| s.text_color(hover)) };
+        item.on_click(move |_, w, cx| on(i, w, cx))
+    }))
+}
+
+pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool, th: &Theme) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let r = &th.recipes.switch;
+    let (track, thumb) = if on { (&r.track_on, &r.thumb_on) } else { (&r.track_off, &r.thumb_off) };
+    let base = Theme::surface(Theme::fade(crate::named(div(), Role::Switch, id.clone(), label), &th.tokens.motion.smooth).aria_toggled(if on { Toggled::True } else { Toggled::False }), track)
+        .relative()
+        .flex_none()
+        .w(r.width)
+        .h(r.height)
+        .cursor_pointer();
+    let (knob, fade) = (th.tokens.motion.knob.clone(), th.tokens.motion.smooth.clone());
+    let left = if on { r.width - r.pad - r.thumb_w } else { r.pad };
+    let thumb = Theme::surface(div().id(ElementId::from(SharedString::from(format!("{id}.knob")))), thumb)
+        .absolute()
+        .top((r.height - r.thumb_h) / 2.)
+        .left(left)
+        .w(r.thumb_w)
+        .h(r.thumb_h)
+        .transitions(move |t| t.left(knob).bg(fade));
+    base.child(thumb)
+}
+
+pub fn value_readout(th: &Theme, text: impl Into<SharedString>) -> Div {
+    let f = &th.recipes.field.surface.rest;
+    let s = &th.tokens.space;
+    th.text(Theme::surface(div().flex().items_center().justify_end().flex_none().px(s.sm).w(px(60.)).h(px(28.)), f), &th.recipes.text.mono).text_size(px(12.)).text_color(th.tokens.palette.fg).rounded(th.tokens.radius.md).child(text.into())
+}
+
+/// Maps a pointer coordinate on the track to a value, snapped to `step` (when positive) and clamped to `[min, max]`.
+pub fn slider_value(pos: f32, track_start: f32, track_len: f32, min: f32, max: f32, step: f32) -> f32 {
+    if track_len <= 0. || max <= min {
+        return min;
+    }
+    let raw = min + ((pos - track_start) / track_len).clamp(0., 1.) * (max - min);
+    let snapped = if step > 0. { min + ((raw - min) / step).round() * step } else { raw };
+    snapped.clamp(min, max)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn slider(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    value: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+    th: &Theme,
+    layout: Layout,
+    on_change: impl Fn(f32, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let r = &th.recipes.slider;
+    let thumb = r.thumb_size;
+    let hit = th.space(layout).control_xs.max(thumb);
+    let frac = if max > min { ((value - min) / (max - min)).clamp(0., 1.) } else { 0. };
+    let track = Track::default();
+    let on_change = Rc::new(on_change);
+    let by_a11y = on_change.clone();
+    let inner = div()
+        .absolute()
+        .left(thumb / 2.)
+        .right(thumb / 2.)
+        .top_0()
+        .bottom_0()
+        .child(track.measure())
+        .child(Theme::surface(div().absolute().top((hit - r.thickness) / 2.).left_0().w_full().h(r.thickness), &r.track))
+        .child(div().absolute().top((hit - r.thickness) / 2.).left_0().w(relative(frac)).h(r.thickness).rounded_full().bg(r.fill))
+        .child(Theme::surface(div().absolute().top((hit - thumb) / 2.).left(relative(frac)).ml(-(thumb / 2.)).size(thumb), &r.thumb));
+    let el = crate::named(div(), Role::Slider, id.clone(), label).aria_numeric_value(f64::from(value)).aria_min_numeric_value(f64::from(min)).aria_max_numeric_value(f64::from(max));
+    let el = on_set_value(el, move |v, w, cx| by_a11y((v as f32).clamp(min, max), w, cx));
+    pointer_track(el, id, &track, move |[x, _], w, cx| on_change(slider_value(x, 0., 1., min, max, step), w, cx)).relative().w_full().h(hit).cursor_pointer().child(inner)
+}
+
+/// A centred dialog over a scrim; a click on the scrim or Escape dismisses it, Enter confirms. Both keys are captured so a focused text field inside can't swallow them.
+pub fn modal(
+    th: &Theme,
+    id: impl Into<ElementId>,
+    title: impl Into<SharedString>,
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    phase: &crate::PresenceState,
+) -> Stateful<Div> {
+    let id: ElementId = id.into();
+    let title: SharedString = title.into();
+    let dismiss = Rc::new(on_dismiss);
+    let (by_click, by_key) = (dismiss.clone(), dismiss);
+    let panel_id = ElementId::from(SharedString::from(format!("{id}.panel")));
+    let panel =
+        Theme::surface(crate::named(div(), Role::Dialog, panel_id, title.clone()).occlude().flex().flex_col().gap(th.tokens.space.md).p(th.tokens.space.md).w(px(PANEL_WIDTH)), &th.recipes.popover)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(th.text(div(), &th.recipes.text.muted).child(title))
+            .child(content);
+    let panel = phase.rise(panel);
+    div()
+        .id(id)
+        .absolute()
+        .size_full()
+        .occlude()
+        .flex()
+        .items_center()
+        .justify_center()
+        .bg(th.tokens.palette.scrim)
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| by_click(w, cx))
+        .capture_action(move |_: &Escape, w, cx| by_key(w, cx))
+        .capture_action(move |_: &Enter, w, cx| on_confirm(w, cx))
+        .child(panel)
+}
