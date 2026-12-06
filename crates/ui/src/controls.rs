@@ -1,12 +1,13 @@
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, relative, App, Div, ElementId, Hsla, IntoElement, MouseButton, Role, SharedString, Stateful, Toggled, Window};
+use gpui::{div, prelude::*, px, relative, App, Div, ElementId, Hsla, IntoElement, MouseButton, Pixels, Role, SharedString, Stateful, Toggled, Window};
 
 use gpui_elements::editable_text::actions::{Enter, Escape};
 
 use crate::{
     hud::{icon, icons},
     track::{on_set_value, pointer_track, Track},
+    theme::Shadow,
     Layout, Theme,
 };
 
@@ -21,19 +22,27 @@ pub fn panel_section(th: &Theme, label: impl Into<SharedString>, content: impl I
     div().flex().flex_col().gap(th.tokens.space.sm).child(th.text(div(), &th.recipes.text.muted).child(label.into())).child(content)
 }
 
+pub fn option_section(th: &Theme, label: impl Into<SharedString>, content: impl IntoElement) -> Div {
+    div().flex().flex_col().px(px(10.)).pt(px(12.)).pb(px(2.)).child(th.text(div().mb(px(9.)), &th.recipes.text.eyebrow).child(label.into())).child(content)
+}
+
+fn swatch_size(th: &Theme, layout: Layout) -> Pixels {
+    if layout.comfortable() { th.space(layout).control_sm } else { px(26.) }
+}
+
 pub fn swatch(id: impl Into<ElementId>, label: impl Into<SharedString>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
-    let ring = if selected { th.recipes.toolbar.marker.color } else { gpui::transparent_black() };
-    let inner = div().size_full().rounded_full().bg(color).border_1().border_color(th.recipes.separator);
+    let p = &th.tokens.palette;
+    let (ring, edge) = if selected { (vec![Shadow::ring(3., p.halo).to_gpui()], p.deep) } else { (Vec::new(), p.border_strong) };
     Theme::fade(crate::named(div(), Role::Button, id, label), &th.tokens.motion.smooth)
         .aria_selected(selected)
         .flex_none()
-        .size(th.space(layout).control_sm)
-        .p(px(2.))
-        .rounded_full()
-        .border_2()
-        .border_color(ring)
+        .size(swatch_size(th, layout))
+        .rounded(th.tokens.radius.sm)
+        .bg(color)
+        .border(px(if selected { 2. } else { 1. }))
+        .border_color(edge)
+        .shadow(ring)
         .cursor_pointer()
-        .child(inner)
 }
 
 /// Wraps `swatch` with a corner delete badge: shown on hover, always on touch since there is no hover.
@@ -65,20 +74,18 @@ pub fn removable_swatch(id: impl Into<ElementId>, swatch: Stateful<Div>, th: &Th
 pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout, cx: &App) -> Stateful<Div> {
     let s = th.space(layout);
     let hover = th.recipes.toolbar.item.hover.clone();
-    let color = th.recipes.field.placeholder;
     Theme::fade(crate::named(div(), Role::Button, id, crate::t!(cx, colorPicker.addColor)), &th.tokens.motion.snappy)
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
-        .size(s.control_sm)
-        .rounded_full()
-        .border_1()
-        .border_dashed()
-        .border_color(color)
+        .size(swatch_size(th, layout))
+        .rounded(th.tokens.radius.sm)
+        .border(px(1.5))
+        .border_color(th.tokens.palette.control_edge)
         .cursor_pointer()
         .hover_style(move |st| Theme::state(st, &hover))
-        .child(icon(icons::PLUS, s.icon_sm, color))
+        .child(icon(icons::PLUS, s.icon_sm, th.tokens.palette.muted))
 }
 
 pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: usize, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Div {
@@ -120,7 +127,7 @@ pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool
 pub fn value_readout(th: &Theme, text: impl Into<SharedString>) -> Div {
     let f = &th.recipes.field.surface.rest;
     let s = &th.tokens.space;
-    th.text(Theme::surface(div().flex().items_center().justify_end().flex_none().px(s.sm).py(s.xs).min_w(px(44.)), f), &th.recipes.text.mono).text_size(th.recipes.text.caption.size).child(text.into())
+    th.text(Theme::surface(div().flex().items_center().justify_end().flex_none().px(s.sm).w(px(60.)).h(px(28.)), f), &th.recipes.text.mono).text_size(px(12.)).text_color(th.tokens.palette.fg).rounded(th.tokens.radius.md).child(text.into())
 }
 
 /// Maps a pointer coordinate on the track to a value, snapped to `step` (when positive) and clamped to `[min, max]`.

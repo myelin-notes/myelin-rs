@@ -75,7 +75,6 @@ pub struct ChipRecipe {
 pub struct ToolbarRecipe {
     pub surface: Surface,
     pub item: States<Look>,
-    pub marker: Marker,
     pub item_size: Pixels,
     pub pad: Pixels,
 }

@@ -20,6 +20,7 @@ icons! {
     SIGMA = "sigma",
     PAGE = "file-text",
     PLUS = "plus",
+    CORNER = "corner",
     CROSSHAIR = "crosshair",
     LOCK = "lock",
     UNLOCK = "lock-open",
@@ -40,6 +41,10 @@ pub fn assets() -> AssetRegistry {
     ALL.iter().chain(crate::i18n::CATALOGS).map(|(path, data)| (*path, Cow::Borrowed(data.as_bytes()))).collect()
 }
 
+pub fn fonts() -> Vec<Cow<'static, [u8]>> {
+    [&include_bytes!("../assets/fonts/HankenGrotesk.ttf")[..], &include_bytes!("../assets/fonts/Newsreader.ttf")[..], &include_bytes!("../assets/fonts/JetBrainsMono.ttf")[..]].map(Cow::Borrowed).into()
+}
+
 pub fn icon(path: &'static str, size: Pixels, color: Hsla) -> Svg {
     svg().path(path).size(size).flex_none().text_color(color)
 }
@@ -52,12 +57,12 @@ pub fn float(th: &Theme) -> Div {
 pub fn bar(th: &Theme, vertical: bool) -> Div {
     let t = &th.recipes.toolbar;
     let d = float(th).flex().items_center().gap(px(2.)).p(t.pad);
-    if vertical { d.flex_col().py(t.pad + px(4.)) } else { d }
+    if vertical { d.flex_col().gap(px(3.)).px(px(6.)).py(px(8.)).rounded(px(14.)) } else { d }
 }
 
 pub fn divider(th: &Theme, vertical: bool) -> Div {
-    let d = div().flex_none().bg(th.recipes.separator);
-    if vertical { d.w(px(16.)).h(px(1.)).my(px(3.)) } else { d.h(px(16.)).w(px(1.)).mx(px(3.)) }
+    let d = div().flex_none().bg(th.tokens.palette.border_strong);
+    if vertical { d.w(px(22.)).h(px(1.)).my(px(4.)) } else { d.h(px(20.)).w(px(1.)).mx(px(5.)) }
 }
 
 fn press(base: Stateful<Div>, selected: bool, th: &Theme) -> Stateful<Div> {
@@ -70,43 +75,45 @@ fn press(base: Stateful<Div>, selected: bool, th: &Theme) -> Stateful<Div> {
     base.hover_style(move |s| Theme::state(s, &hover)).active_style(move |s| Theme::state(s, &active))
 }
 
-fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, segment: bool, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
+#[allow(clippy::too_many_arguments)]
+fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, rail: bool, tint: Option<Hsla>, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
     let t = &th.recipes.toolbar;
     let look = if selected { &t.item.selected } else { &t.item.rest };
-    let base = crate::named(Theme::surface(div(), &look.surface), Role::Button, id, label)
+    let color = match (selected, rail, tint) {
+        (false, _, Some(c)) => c,
+        (false, false, None) => th.tokens.palette.muted,
+        _ => look.text.color,
+    };
+    crate::named(Theme::surface(div(), &look.surface), Role::Button, id, label)
         .aria_selected(selected)
         .relative()
         .flex()
         .items_center()
         .justify_center()
         .size(size)
+        .rounded(if rail { th.tokens.radius.lg } else { th.tokens.radius.sm })
         .flex_none()
         .cursor_pointer()
-        .child(icon(glyph, glyph_px, look.text.color));
-    if selected && segment {
-        let m = &t.marker;
-        base.child(div().absolute().bottom(px(3.)).left((size - m.long) / 2.0).w(m.long).h(m.short).rounded_full().bg(m.color))
-    } else {
-        base
-    }
+        .child(icon(glyph, glyph_px, color))
 }
 
-/// A rail button; the selected one carries the myelin segment.
+/// A rail button.
 pub fn tool_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let size = if layout.comfortable() { th.tokens.comfortable.control } else { th.recipes.toolbar.item_size };
-    press(item(id, label, glyph, selected, true, th, size, th.space(layout).icon), selected, th)
+    press(item(id, label, glyph, selected, true, None, th, size, th.space(layout).icon + px(2.)), selected, th)
 }
 
 /// A small button for status pills and list rows.
 pub fn mini_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
-    press(item(id, label, glyph, selected, false, th, s.control_xs, s.icon_sm), selected, th)
+    press(item(id, label, glyph, selected, false, None, th, s.control_sm, s.icon_sm + px(1.)), selected, th)
 }
 
-/// An icon button for selection toolbars; a disabled one is dimmed and inert.
-pub fn bar_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, disabled: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
+/// An icon button for selection toolbars; a disabled one is dimmed and inert, and `tint` recolours the glyph at rest.
+#[allow(clippy::too_many_arguments)]
+pub fn bar_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, disabled: bool, tint: Option<Hsla>, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
-    let b = item(id, label, glyph, selected, false, th, s.control, s.icon_sm);
+    let b = item(id, label, glyph, selected, false, tint, th, s.control_sm, s.icon_sm + px(1.));
     let b = Theme::fade(b, &th.tokens.motion.snappy);
     if disabled { b.aria_disabled(true).opacity(0.35).cursor_default() } else { press(b, selected, th) }
 }
@@ -142,9 +149,9 @@ impl Render for Tip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = Theme::get(cx);
         let t = &th.recipes.tooltip;
-        th.look(div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(6.)), &t.look)
+        th.look(div().flex().items_center().gap(px(8.)).pl(px(10.)).pr(px(8.)).py(px(6.)), &t.look)
             .child(self.label.clone())
-            .children(self.key.clone().map(|k| th.look(div().px(px(5.)).py(px(1.)), &t.kbd).child(k)))
+            .children(self.key.clone().map(|k| th.look(div().flex().items_center().justify_center().min_w(px(18.)).h(px(18.)).px(px(5.)), &t.kbd).child(k)))
     }
 }
 
@@ -169,9 +176,9 @@ pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: imp
     Theme::fade(th.look(crate::named(div(), Role::MenuItem, id, label.clone()), &m.item.rest), &th.tokens.motion.snappy)
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(10.))
         .px(px(10.))
-        .py(px(7.))
+        .py(px(8.))
         .cursor_pointer()
         .hover_style(move |s| Theme::state(s, &hover))
         .active_style(move |s| Theme::state(s, &active))

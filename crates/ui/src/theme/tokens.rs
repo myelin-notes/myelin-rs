@@ -42,8 +42,11 @@ pub struct Palette {
     pub scrim: Hsla,
     pub tooltip: Hsla,
     pub on_tooltip: Hsla,
-    pub edge: Hsla,
-    pub highlight: Hsla,
+    pub control_edge: Hsla,
+    pub signal_ink: Hsla,
+    pub deep: Hsla,
+    pub on_deep: Hsla,
+    pub press: Hsla,
     pub canvas_grid: Hsla,
     pub selection: Hsla,
     pub folder: [Hsla; 8],
@@ -137,6 +140,7 @@ impl Shadow {
 pub struct Shadows {
     pub elevated: Vec<Shadow>,
     pub ambient: Vec<Shadow>,
+    pub card: Vec<Shadow>,
     pub thumb: Vec<Shadow>,
 }
 

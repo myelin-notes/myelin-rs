@@ -1295,6 +1295,7 @@
       "medium": "Moyen ({value})",
       "bold": "Épais ({value})",
       "pressure": "Pression",
+      "pressureHint": "L’épaisseur suit la pression du stylet",
       "growWhenScrubbing": "Agrandir en frottant",
       "stabilization": "Stabilisation",
       "lineStyle": "Trait",

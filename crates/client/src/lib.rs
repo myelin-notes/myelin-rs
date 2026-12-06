@@ -11,10 +11,10 @@ pub fn run() -> gpui::ApplicationHandle {
     let app = mobl_adapter::application();
 
     app.with_assets(ui::assets()).with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
+        // The web platform resolves the default font to IBM Plex Sans, so it must stay registered there.
         #[cfg(target_family = "wasm")]
-        cx.text_system()
-            .add_fonts(vec![std::borrow::Cow::Borrowed(*gpui_fonts::IBM_PLEX)])
-            .expect("load bundled font");
+        cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(*gpui_fonts::IBM_PLEX)]).expect("load bundled font");
+        cx.text_system().add_fonts(ui::fonts()).expect("load bundled fonts");
         ui::Theme::install(cx);
         ui::i18n::init(cx);
         editor::bind_text_input_keys(cx);

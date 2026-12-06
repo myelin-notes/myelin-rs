@@ -1295,6 +1295,7 @@
       "medium": "Medium ({value})",
       "bold": "Bold ({value})",
       "pressure": "Pressure",
+      "pressureHint": "Stroke width follows stylus pressure",
       "growWhenScrubbing": "Grow when scrubbing",
       "stabilization": "Stabilization",
       "lineStyle": "Line",

@@ -1295,6 +1295,7 @@
       "medium": "Orta ({value})",
       "bold": "Kalın ({value})",
       "pressure": "Basınç",
+      "pressureHint": "Çizgi kalınlığı kalem basıncını izler",
       "growWhenScrubbing": "Hızlı silerken büyüt",
       "stabilization": "Sabitleme",
       "lineStyle": "Çizgi",

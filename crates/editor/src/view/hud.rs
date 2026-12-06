@@ -3,21 +3,24 @@ use std::{cell::{Cell, RefCell}, rc::Rc};
 use gpui::{App, Bounds, ColorExt as _, Context, CursorStyle, Div, Entity, Pixels, SharedString, Stateful, StyleRefinement, Window, canvas, div, prelude::*, px};
 use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
+use gpui::Hsla;
+
 mod insert;
 mod layers;
 mod pen;
 
 use super::CanvasView;
+use crate::palette;
 use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, Tool};
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
 const OUTLINE_PX: f32 = 1.5;
 pub(super) const PANEL_WIDTH: f32 = 208.0;
-const RAIL_EDGE_PX: f32 = 24.0;
-const STATUS_EDGE_PX: f32 = 16.0;
+const RAIL_EDGE_PX: f32 = 16.0;
+const STATUS_EDGE_PX: f32 = 14.0;
 const BAR_MARGIN_PX: f32 = 12.0;
-const BAR_GAP_PX: f32 = 10.0;
+const BAR_GAP_PX: f32 = 12.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Popover {
@@ -111,18 +114,16 @@ impl CanvasView {
         let rect = [(r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z];
         let p = &th.tokens.palette;
         let pad = SELECT_PAD_PX;
-        let mut outline = div()
+        let outline = div()
             .absolute()
             .left(px(rect[0] - pad))
             .top(px(rect[1] - pad))
             .w(px(rect[2] + 2.0 * pad))
             .h(px(rect[3] + 2.0 * pad))
-            .rounded(th.tokens.radius.xs)
+            .rounded(px(6.))
             .border(px(OUTLINE_PX))
+            .border_dashed()
             .border_color(p.selection);
-        if self.session.editing().is_none() {
-            outline = outline.bg(p.tag.opacity(if th.dark { 0.2 } else { 0.15 }));
-        }
         let handles = self.session.handles(&self.doc).iter().map(|&h| {
             let [x, y] = h.position(rect, pad);
             let grab = HANDLE_GRAB_PX;
@@ -147,8 +148,8 @@ impl Chrome {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn bar_button(&self, th: &Theme, layout: Layout, id: &'static str, label: SharedString, glyph: &'static str, on: bool, disabled: bool, act: fn(&mut CanvasView)) -> Stateful<Div> {
-        let b = ui::bar_button(id, label.clone(), glyph, on, disabled, th, layout).tooltip(ui::tip(label, None));
+    fn bar_button(&self, th: &Theme, layout: Layout, id: &'static str, label: SharedString, glyph: &'static str, on: bool, disabled: bool, tint: Option<Hsla>, act: fn(&mut CanvasView)) -> Stateful<Div> {
+        let b = ui::bar_button(id, label.clone(), glyph, on, disabled, tint, th, layout).tooltip(ui::tip(label, None));
         if disabled {
             return b;
         }
@@ -172,11 +173,11 @@ impl Chrome {
             let anchor = anchor.map(|ui| {
                 let (label, glyph) = if ui.anchored { (ui::t!(cx, canvas.selectionToolbar.unanchor), icons::UNLINK) } else { (ui::t!(cx, canvas.selectionToolbar.anchor), icons::ANCHOR) };
                 [
-                    self.bar_button(th, layout, "anchor", label, glyph, ui.anchored, !live || (!ui.anchored && !ui.can_anchor), |t| t.session.toggle_anchor(&mut t.doc)),
-                    self.bar_button(th, layout, "anchor-space", ui::t!(cx, canvas.selectionToolbar.makeSpace), icons::ROWS, ui.makes_space, !live || !ui.anchored, |t| t.session.toggle_space(&mut t.doc)),
+                    self.bar_button(th, layout, "anchor", label, glyph, ui.anchored, !live || (!ui.anchored && !ui.can_anchor), None, |t| t.session.toggle_anchor(&mut t.doc)),
+                    self.bar_button(th, layout, "anchor-space", ui::t!(cx, canvas.selectionToolbar.makeSpace), icons::ROWS, ui.makes_space, !live || !ui.anchored, None, |t| t.session.toggle_space(&mut t.doc)),
                 ]
             });
-            let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, !live, |t| t.session.delete_selected(&mut t.doc));
+            let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, !live, Some(th.tokens.palette.destructive_text), |t| t.session.delete_selected(&mut t.doc));
             let measured = self.bar_size.clone();
             // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.
             let measure = canvas(
@@ -190,7 +191,7 @@ impl Chrome {
             );
             let bar = ui::bar(th, false)
                 .relative()
-                .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false)))
+                .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false).mx(px(3.))))
                 .child(delete)
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();
@@ -200,7 +201,16 @@ impl Chrome {
     }
 
     fn tool_button(&self, c: &CanvasView, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: SharedString, cx: &Context<Self>) -> Stateful<Div> {
-        ui::tool_button(("tool", tool as usize), label.clone(), glyph, c.session.tool == tool, th, layout)
+        let selected = c.session.tool == tool;
+        let p = &th.tokens.palette;
+        let pen = (tool == Tool::Pen).then(|| {
+            let color = pen::srgb(c.session.palette.rgb(u32::from(c.session.pen.color), palette::ink(th)));
+            let dot = div().absolute().bottom(px(4.)).left_0().right_0().flex().justify_center().child(div().w(px(12.)).h(px(2.)).rounded_full().bg(color));
+            let more = div().absolute().right(px(5.)).bottom(px(5.)).child(ui::icon(icons::CORNER, px(6.), if selected { p.on_deep.opacity(0.85) } else { p.fg_soft.opacity(0.4) }));
+            (dot, more)
+        });
+        ui::tool_button(("tool", tool as usize), label.clone(), glyph, selected, th, layout)
+            .children(pen.map(|(d, m)| [d, m]).into_iter().flatten())
             .tooltip(ui::tip(label, None))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if tool == Tool::Pen && this.canvas.read(cx).session.tool == Tool::Pen {
@@ -246,7 +256,7 @@ impl Chrome {
                 Popover::Pen => div().child(self.pen_panel(c, th, layout, window, cx)),
             };
             let anchor = div().absolute().child(c.hud.track(panel));
-            if vertical { anchor.top_0().left_full().ml_2() } else { anchor.bottom_full().left_0().mb_2() }
+            if vertical { anchor.top_0().left_full().ml(px(12.)) } else { anchor.bottom_full().left_0().mb(px(12.)) }
         });
         let rail = div().relative().child(c.hud.track(bar)).children(panel);
         let insets = c.insets.effective();
@@ -259,10 +269,8 @@ impl Chrome {
 
     fn status(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>) -> Div {
         let locked = c.session.zoom_locked;
-        let zoom = th.text(div(), &th.recipes.text.caption).child(format!("{:.0}%", c.session.camera.zoom * 100.0));
+        let zoom = th.text(div().min_w(px(50.)).h(px(28.)).flex().items_center().justify_center().px(px(4.)), &th.recipes.text.mono).text_size(px(11.5)).text_color(th.tokens.palette.fg_soft).child(format!("{:.0}%", c.session.camera.zoom * 100.0));
         let pill = ui::bar(th, false)
-            .gap_1()
-            .pr_3()
             .child(
                 ui::mini_button("fit", ui::t!(cx, canvas.statusBar.fitContent), icons::CROSSHAIR, false, th, layout).tooltip(ui::tip(ui::t!(cx, canvas.statusBar.fitContent), None)).on_click(self.act(|this, window, _| {
                     let v = window.viewport_size();
@@ -283,6 +291,6 @@ impl Chrome {
         let col = div().flex().flex_col().items_end().gap_2().children(dev).child(c.hud.track(pill));
         let insets = c.insets.effective();
         let at = div().absolute().right(px(STATUS_EDGE_PX));
-        if layout.phone() { at.top(insets.top + px(12.)).child(col) } else { at.bottom(insets.bottom + px(12.)).child(col) }
+        if layout.phone() { at.top(insets.top + px(14.)).child(col) } else { at.bottom(insets.bottom + px(14.)).child(col) }
     }
 }

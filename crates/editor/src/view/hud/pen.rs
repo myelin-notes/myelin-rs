@@ -1,5 +1,5 @@
-use gpui::{div, prelude::*, px, App, Context, Div, Hsla, Stateful, Window};
-use ui::{color_picker::ColorPicker, Layout, Theme};
+use gpui::{canvas, div, prelude::*, px, App, Context, Div, Hsla, Stateful, Window};
+use ui::{color_picker::ColorPicker, icons, Layout, Theme};
 
 use super::{super::CanvasView, Chrome};
 use crate::{
@@ -38,11 +38,10 @@ impl Chrome {
             })
         });
         let add = ui::controls::swatch_add("pen-color-add", th, layout, cx).on_click(cx.listener(|this, _, window, cx| this.open_color_modal(window, cx)));
-        let colors = div().flex().flex_wrap().gap(th.tokens.space.xs).children(swatches).child(add);
-        let colors = ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.color), div().flex().flex_col().gap(th.tokens.space.md).child(colors));
+        let colors = div().flex().flex_wrap().gap(px(6.)).children(swatches).child(add);
+        let colors = ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.color), colors);
 
-        let with_readout =
-            |slider: Stateful<Div>, v: f32| div().flex().items_center().gap(th.tokens.space.sm).child(div().flex_1().child(slider)).child(ui::controls::value_readout(th, format!("{v:.0}")));
+        let with_readout = |slider: Stateful<Div>, v: f32| div().flex().items_center().gap(th.tokens.space.md).child(div().flex_1().child(slider)).child(ui::controls::value_readout(th, format!("{v:.0}")));
         let size = with_readout(
             ui::controls::slider("pen-size", ui::t!(cx, canvas.toolOptions.size), pen.size, *PenSettings::SIZE.start(), *PenSettings::SIZE.end(), 1., th, layout, on(|t, v| t.session.set_pen_size(v))),
             pen.size,
@@ -70,9 +69,24 @@ impl Chrome {
                 })
             }
         });
-        let pressure = div().flex().items_center().justify_between().child(th.text(div(), &th.recipes.text.muted).child(ui::t!(cx, canvas.toolOptions.pressure))).child(
+        let p = &th.tokens.palette;
+        let label = th.text(div(), &th.recipes.text.eyebrow).mb(px(5.)).child(ui::t!(cx, canvas.toolOptions.pressure));
+        let hint = th.text(div(), &th.recipes.text.muted).line_height(px(16.8)).child(ui::t!(cx, canvas.toolOptions.pressureHint));
+        let pressure = div().flex().items_center().justify_between().gap(px(16.)).px(px(10.)).pt(px(14.)).pb(px(2.)).child(div().child(label).child(hint)).child(
             ui::controls::switch("pen-pressure", ui::t!(cx, canvas.toolOptions.pressure), pen.pressure, th).on_click(self.act(|this, _, _| this.session.pen.pressure = !this.session.pen.pressure)),
         );
+
+        let header = div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pt(px(4.))
+            .pr(px(4.))
+            .pb(px(8.))
+            .pl(px(10.))
+            .child(ui::icon(icons::PEN, px(15.), p.muted))
+            .child(th.text(div(), &th.recipes.text.label).text_size(th.tokens.text.body).child(ui::t!(cx, canvas.tools.pen)));
+        let preview = div().h(px(60.)).mx(px(4.)).mb(px(4.)).rounded(px(9.)).bg(p.surface).overflow_hidden().child(stroke_preview(srgb(c.session.palette.rgb(u32::from(pen.color), palette::ink(th))), pen.size, pen.dashed));
 
         // ponytail: the cap assumes the rail is about 260px tall and centred; measure it if the rail grows.
         let insets = c.insets.effective();
@@ -80,17 +94,46 @@ impl Chrome {
         let max_h = if layout.phone() { avail - 90.0 } else { avail / 2.0 + 100.0 };
         ui::controls::panel(th)
             .id("pen-panel")
+            .w(px(PEN_PANEL_WIDTH))
+            .p(px(6.))
+            .gap(px(0.))
             .max_h(px(max_h.max(160.0)))
             .overflow_y_scroll()
+            .child(header)
+            .child(preview)
             .child(colors)
-            .child(ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.stroke), size))
-            .child(ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.lineStyleHeading), style))
+            .child(ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.stroke), size))
+            .child(ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.lineStyleHeading), style))
             .child(pressure)
-            .child(ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.stabilization), stab))
+            .child(div().pb(px(10.)).child(ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.stabilization), stab)))
     }
 }
 
-fn srgb([r, g, b]: [u8; 3]) -> Hsla {
+const PEN_PANEL_WIDTH: f32 = 284.0;
+
+// The artifact's 264x60 preview curve, scaled to the panel's inner width.
+fn stroke_preview(color: Hsla, width: f32, dashed: bool) -> impl IntoElement {
+    canvas(
+        |_, _, _| {},
+        move |b, _, window, _| {
+            let (sx, sy) = (b.size.width.as_f32() / 264.0, b.size.height.as_f32() / 60.0);
+            let at = |x: f32, y: f32| gpui::point(b.origin.x + px(x * sx), b.origin.y + px(y * sy));
+            let mut path = gpui::PathBuilder::stroke(px(width * sx.min(sy)));
+            if dashed {
+                path = path.dash_array(&[px(width * 1.2), px(width * 2.2 + 4.0)]);
+            }
+            path.move_to(at(16., 40.));
+            path.cubic_bezier_to(at(120., 30.), at(50., 6.), at(78., 54.));
+            path.cubic_bezier_to(at(248., 26.), at(162., 6.), at(190., 8.));
+            if let Ok(p) = path.build() {
+                window.paint_path(p, color);
+            }
+        },
+    )
+    .size_full()
+}
+
+pub(super) fn srgb([r, g, b]: [u8; 3]) -> Hsla {
     gpui::rgb_to_hsla(gpui::Rgba::new(f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0))
 }
 

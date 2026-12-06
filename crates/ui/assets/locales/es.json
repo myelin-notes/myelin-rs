@@ -1295,6 +1295,7 @@
       "medium": "Medio ({value})",
       "bold": "Grueso ({value})",
       "pressure": "Presión",
+      "pressureHint": "El grosor sigue la presión del lápiz",
       "growWhenScrubbing": "Agrandar al frotar",
       "stabilization": "Estabilización",
       "lineStyle": "Línea",
