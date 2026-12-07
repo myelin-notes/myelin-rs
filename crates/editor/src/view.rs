@@ -453,6 +453,7 @@ impl CanvasView {
                     BlockKind::Latex { .. } => gpu.latex.prepare(&mut ctx),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
+                    BlockKind::Shape { .. } => {} // drawn in stage 2
                 }
                 i += n;
             }

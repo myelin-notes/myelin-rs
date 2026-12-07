@@ -677,7 +677,6 @@ impl Document {
     // shortcut: linear scan, fine to ~10k blocks; add a spatial index beyond that.
     // Ink draws above blocks, so within a layer strokes are tested first.
     pub fn hit(&self, world: [f32; 2], tol: f32, strokes: bool, accept: impl Fn(&BlockKind) -> bool) -> Option<ElementHandle> {
-        let inside = |r: [f32; 4]| world[0] >= r[0] && world[0] <= r[0] + r[2] && world[1] >= r[1] && world[1] <= r[1] + r[3];
         let near = |b: &[f32; 4]| world[0] >= b[0] - tol && world[0] <= b[2] + tol && world[1] >= b[1] - tol && world[1] <= b[3] + tol;
         for l in self.layers.iter().rev().filter(|l| l.visible) {
             let stroke = strokes.then(|| {
@@ -691,7 +690,7 @@ impl Document {
             if ink.is_some() {
                 return ink;
             }
-            if let Some(e) = l.blocks.iter().rev().find(|e| accept(&e.kind) && inside(e.rect)) {
+            if let Some(e) = l.blocks.iter().rev().find(|e| accept(&e.kind) && e.contains(world, tol)) {
                 return Some(ElementHandle::Block(e.id));
             }
         }

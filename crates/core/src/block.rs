@@ -5,6 +5,7 @@ use yrs::{Any, ArrayPrelim, In, Map, MapRef, Out, ReadTxn};
 use crate::{
     anchor::{BlockAnchor, Ink, Placement},
     node::{self, Node},
+    shape::Shape,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -134,6 +135,20 @@ pub enum BlockKind {
     Latex { src: String, color: u32 },
     /// `pages` holds each page's [w, h] in PDF points.
     Pdf { blob: BlobId, pages: Vec<[f32; 2]> },
+    Shape { shape: Shape, color: u32, size: f32, dashed: bool, filled: bool },
+}
+
+impl Block {
+    /// Whether `p` is on the block; shapes hit by outline (or fill), everything else by its rect.
+    pub fn contains(&self, p: [f32; 2], tol: f32) -> bool {
+        match &self.kind {
+            BlockKind::Shape { shape, size, filled, .. } => shape.hits(self.rect, *size, *filled, p, tol),
+            _ => {
+                let r = self.rect;
+                p[0] >= r[0] && p[0] <= r[0] + r[2] && p[1] >= r[1] && p[1] <= r[1] + r[3]
+            }
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -242,6 +257,20 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef, skips: &mut Has
             }
             BlockKind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
         }
+        "shape" => {
+            let pts: Vec<f32> = match m.get(txn, "pts") {
+                Some(Out::Any(Any::Buffer(b))) if b.len() % 4 == 0 => bytemuck::pod_collect_to_vec(&b),
+                None => Vec::new(),
+                _ => return None,
+            };
+            BlockKind::Shape {
+                shape: Shape::from_parts(&string(m.get(txn, "shape"))?, &pts)?,
+                color: color(txn, m),
+                size: f("size").filter(|s| *s > 0.0)?,
+                dashed: matches!(m.get(txn, "dashed"), Some(Out::Any(Any::Bool(true)))),
+                filled: matches!(m.get(txn, "filled"), Some(Out::Any(Any::Bool(true)))),
+            }
+        }
         _ => return None,
     };
     let anchor = match (string(m.get(txn, "frame")).and_then(|f| f.parse().ok()), Placement::read(txn, m)) {
@@ -285,6 +314,15 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
             ("kind", Any::from("pdf")),
             ("blob", Any::from(&**blob)),
             ("pages", Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(pages)))),
+        ],
+        BlockKind::Shape { shape, color, size, dashed, filled } => vec![
+            ("kind", Any::from("shape")),
+            ("shape", Any::from(shape.name())),
+            ("pts", Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(&shape.unit_points())))),
+            ("color", n(f64::from(*color))),
+            ("size", n(f64::from(*size))),
+            ("dashed", Any::from(*dashed)),
+            ("filled", Any::from(*filled)),
         ],
     }
 }

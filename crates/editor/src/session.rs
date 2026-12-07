@@ -475,7 +475,7 @@ impl Session {
             && match &e.kind {
                 BlockKind::Text { text, .. } => text.trim().is_empty(),
                 BlockKind::Latex { src, .. } => src.trim().is_empty(),
-                BlockKind::Pdf { .. } | BlockKind::Page(_) => false,
+                BlockKind::Pdf { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } => false,
             }
         {
             doc.remove_block(old);
@@ -782,7 +782,7 @@ impl Session {
                     BlockKind::Text { .. } => tool == Tool::Text,
                     BlockKind::Latex { .. } => tool == Tool::Latex,
                     BlockKind::Page(_) => tool == Tool::Page,
-                    BlockKind::Pdf { .. } => false,
+                    BlockKind::Pdf { .. } | BlockKind::Shape { .. } => false,
                 });
                 let id = match hit {
                     Some(ElementHandle::Block(id)) => Some(id),
