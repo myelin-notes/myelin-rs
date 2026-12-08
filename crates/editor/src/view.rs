@@ -132,6 +132,7 @@ pub struct CanvasView {
     hud: hud::Rects,
     renders: u64,
     hud_pointers: HashSet<(bool, u64)>,
+    hover: Option<[f32; 2]>,
 }
 
 fn xy(p: Point<Pixels>) -> [f32; 2] {
@@ -225,6 +226,7 @@ impl CanvasView {
             hud: hud::Rects::default(),
             renders: 0,
             hud_pointers: HashSet::new(),
+            hover: None,
         }
     }
 
@@ -327,6 +329,7 @@ impl CanvasView {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let pos = xy(e.position);
+        self.hover = Some(pos);
         self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Moved, pos, 0.5, false);
         self.session.pan_to(pos, Instant::now());
         cx.notify();
@@ -631,6 +634,9 @@ impl Render for CanvasView {
         );
 
         let selection = self.selection(&th);
+        let ruler = self.ruler_overlay(&th);
+        let cam = &self.session.camera;
+        let ruler_cursor = self.hover.and_then(|p| self.session.ruler.hit(cam.screen_to_world(p), cam.zoom)).map(|part| hud::ruler_cursor(&self.session.ruler, part));
         let mut chrome = None;
         let overlay = match self.gpu.as_mut() {
             // The page overlay runs every frame: it settles page flow and ends its own stale session.
@@ -673,7 +679,9 @@ impl Render for CanvasView {
                     .as_ref()
                     .map(|g| g.target.surface().object_fit(ObjectFit::Fill).absolute().size_full()),
             )
+            .when_some(ruler_cursor, |d, c| d.cursor(c))
             .child(area)
+            .children(ruler)
             .children(selection)
             .children(chrome)
             .children(overlay)

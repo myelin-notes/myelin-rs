@@ -11,6 +11,7 @@ mod pen;
 
 use super::CanvasView;
 use crate::palette;
+use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, SelectMode, Tool};
 
 const HANDLE_PX: f32 = 8.0;
@@ -47,6 +48,19 @@ impl Rects {
     fn track<E: ParentElement>(&self, group: E) -> E {
         let rects = self.0.clone();
         group.child(canvas(move |bounds, _, _| rects.borrow_mut().push(bounds), |_, _, _, _| {}).absolute().size_full())
+    }
+}
+
+pub(super) fn ruler_cursor(r: &Ruler, part: Part) -> CursorStyle {
+    match part {
+        Part::Body => CursorStyle::ClosedHand,
+        Part::Rotate => CursorStyle::OpenHand,
+        Part::Start | Part::End => match ((r.angle / std::f32::consts::FRAC_PI_4).round() as i32).rem_euclid(4) {
+            0 => CursorStyle::ResizeLeftRight,
+            1 => CursorStyle::ResizeUpLeftDownRight,
+            2 => CursorStyle::ResizeUpDown,
+            _ => CursorStyle::ResizeUpRightDownLeft,
+        },
     }
 }
 
@@ -142,6 +156,83 @@ impl CanvasView {
             )
         });
         Some(div().absolute().size_full().children(sweep).child(outline).children(handles).children(points))
+    }
+
+    pub(super) fn ruler_overlay(&self, th: &Theme) -> Option<Div> {
+        const MIN_TICK_GAP_PX: f32 = 4.0;
+        const MIN_LABEL_GAP_PX: f32 = 28.0;
+        let r = self.session.ruler;
+        if !r.visible {
+            return None;
+        }
+        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
+        let screen = move |local: [f32; 2]| {
+            let w = r.to_world(local);
+            [(w[0] + o[0]) * z, (w[1] + o[1]) * z]
+        };
+        let (half, hw, w) = (r.length / 2.0, ruler::WIDTH / 2.0, ruler::WIDTH);
+        let p = &th.tokens.palette;
+        let (surface, border, muted) = (p.card, p.border_strong, p.fg_soft);
+
+        let mut lines: Vec<[[f32; 2]; 2]> = Vec::new();
+        let mm_px = ruler::PX_PER_MM * z;
+        let step = if mm_px >= MIN_TICK_GAP_PX { 1 } else if mm_px * 5.0 >= MIN_TICK_GAP_PX { 5 } else { 10 };
+        let mut mm = 0;
+        while mm as f32 * ruler::PX_PER_MM <= r.length {
+            let x = -half + mm as f32 * ruler::PX_PER_MM;
+            let tick = w * if mm % 10 == 0 { 0.25 } else if mm % 5 == 0 { 0.16 } else { 0.1 };
+            lines.push([screen([x, -hw]), screen([x, -hw + tick])]);
+            lines.push([screen([x, hw]), screen([x, hw - tick])]);
+            mm += step;
+        }
+        // End grips, in the band between the two tick rows.
+        let grip = (3.0 / z).min(r.length / 40.0);
+        for end in [-1.0, 1.0] {
+            for inset in [grip, grip * 2.0] {
+                let x = end * (half - inset);
+                lines.push([screen([x, -hw * 0.3]), screen([x, hw * 0.3])]);
+            }
+        }
+        let body = [[-half, -hw], [half, -hw], [half, hw], [-half, hw]].map(screen);
+        let (knob_c, knob_r) = (screen([r.knob_x(), 0.0]), r.knob_radius(z) * z);
+        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let at = |p: [f32; 2]| gpui::point(bounds.origin.x + px(p[0]), bounds.origin.y + px(p[1]));
+            let poly = |mut b: gpui::PathBuilder, pts: &[[f32; 2]]| {
+                b.move_to(at(pts[0]));
+                pts[1..].iter().for_each(|p| b.line_to(at(*p)));
+                b.close();
+                b.build().ok()
+            };
+            let circle = |c: [f32; 2], r: f32| (0..32).map(|i| (i as f32 / 32.0) * std::f32::consts::TAU).map(|a| [c[0] + r * a.cos(), c[1] + r * a.sin()]).collect::<Vec<_>>();
+            let paint = |window: &mut Window, path: Option<gpui::Path<Pixels>>, color: Hsla| {
+                if let Some(path) = path {
+                    window.paint_path(path, color);
+                }
+            };
+            paint(window, poly(gpui::PathBuilder::fill(), &body), surface.opacity(0.85));
+            paint(window, poly(gpui::PathBuilder::stroke(px(1.)), &body), border);
+            let mut ticks = gpui::PathBuilder::stroke(px(1.));
+            for [a, b] in &lines {
+                ticks.move_to(at(*a));
+                ticks.line_to(at(*b));
+            }
+            paint(window, ticks.build().ok(), muted);
+            let knob = circle(knob_c, knob_r);
+            paint(window, poly(gpui::PathBuilder::fill(), &knob), surface);
+            paint(window, poly(gpui::PathBuilder::stroke(px(1.)), &knob), muted);
+            paint(window, poly(gpui::PathBuilder::fill(), &circle(knob_c, knob_r * 0.3)), muted);
+        };
+
+        // ponytail: labels stay upright instead of turning with the ruler; paint rotated glyphs if that reads badly at steep angles.
+        let label = |at: [f32; 2], size: f32, text: String| {
+            div().absolute().left(px(at[0] - 24.0)).top(px(at[1] - size * 0.7)).w(px(48.)).flex().justify_center().text_size(px(size)).line_height(px(size * 1.4)).text_color(muted).child(text)
+        };
+        let cm_px = ruler::PX_PER_CM * z;
+        let step = if cm_px >= MIN_LABEL_GAP_PX { 1 } else if cm_px * 5.0 >= MIN_LABEL_GAP_PX { 5 } else { 10 };
+        let size = (11.0f32).min(w * 0.2 * z);
+        let labels = (0..).step_by(step).take_while(|cm| *cm as f32 * ruler::PX_PER_CM <= r.length).map(|cm| label(screen([-half + cm as f32 * ruler::PX_PER_CM, -hw + w * 0.28 + size * 0.5 / z]), size, cm.to_string()));
+        let degrees = label(screen([0.0, hw * 0.35]), (12.0f32).min(w * 0.22 * z), format!("{}°", r.degrees()));
+        Some(div().absolute().size_full().child(canvas(|_, _, _| (), paint).absolute().size_full()).children(labels).child(degrees))
     }
 
     /// The marquee or lasso being dragged out.
@@ -301,6 +392,12 @@ impl Chrome {
         let layers = ui::tool_button("layers-toggle", ui::t!(cx, canvas.layers.title), icons::LAYERS, self.popover == Some(Popover::Layers), th, layout)
             .tooltip(ui::tip(ui::t!(cx, canvas.layers.title), None))
             .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Layers, cx)));
+        let ruler = ui::tool_button("ruler", ui::t!(cx, canvas.toolbar.ruler), icons::RULER, c.session.ruler.visible, th, layout)
+            .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.ruler), None))
+            .on_click(self.act(|this, window, _| {
+                let v = window.viewport_size();
+                this.session.toggle_ruler([v.width.as_f32(), v.height.as_f32()]);
+            }));
         let bar = ui::bar(th, vertical)
             .child(insert)
             .child(ui::divider(th, vertical))
@@ -310,6 +407,7 @@ impl Chrome {
             .child(self.tool_button(c, th, layout, Tool::Latex, icons::SIGMA, ui::t!(cx, canvas.insert.latex.label), cx))
             .child(self.tool_button(c, th, layout, Tool::Page, icons::PAGE, ui::t!(cx, canvas.tools.page), cx))
             .child(ui::divider(th, vertical))
+            .child(ruler)
             .child(layers);
         let panel = self.popover.map(|p| {
             let panel = match p {

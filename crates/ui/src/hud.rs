@@ -39,6 +39,7 @@ icons! {
     FILL = "paint-bucket",
     LASSO = "lasso",
     MARQUEE = "square-dashed",
+    RULER = "ruler",
 }
 
 pub fn assets() -> AssetRegistry {

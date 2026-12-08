@@ -13,6 +13,7 @@ use crate::{
     blocks::{latex, page::flow::Flow},
     palette::Palette,
     pen::{Pen, StrokeBuilder},
+    ruler::{Ruler, Side},
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -293,6 +294,11 @@ pub struct Session {
     /// among handwriting doesn't grab it.
     pub tap_through_ink: bool,
     pub zoom_locked: bool,
+    pub ruler: Ruler,
+    /// The pointer dragging the ruler, keyed like the view's HUD pointers: (is touch, id).
+    ruler_owner: Option<(bool, u64)>,
+    /// The ruler edge the live stroke follows, chosen at its first point.
+    ruled: Option<Side>,
     editing: Option<BlockId>,
     edit_at: Option<[f32; 2]>,
     edit_size: Option<[f32; 2]>,
@@ -431,6 +437,7 @@ impl Session {
             return;
         }
         self.camera.cancel_inertia();
+        self.ruled = self.ruler.edge_at(self.camera.screen_to_world(pos), self.camera.zoom);
         let pen = Pen {
             width: self.pen.size,
             pressure: self.pen.pressure,
@@ -443,10 +450,16 @@ impl Session {
     }
 
     fn stroke_point(&mut self, id: u64, pos: [f32; 2], pressure: f32, predicted: bool) {
+        let mut world = self.camera.screen_to_world(pos);
+        if let Some(side) = self.ruled {
+            // Inset by half the stroke width so the ink lies against the edge, not under it.
+            world = self.ruler.project(world, side, self.pen.size / 2.0);
+        }
         let Some((live, b)) = &mut self.live else { return };
         if *live == id {
-            b.point(self.camera.screen_to_world(pos), pressure, self.camera.zoom, predicted);
-            if !predicted {
+            b.point(world, pressure, self.camera.zoom, predicted);
+            // A ruled stroke is already a line, so holding still doesn't turn it into a shape.
+            if !predicted && self.ruled.is_none() {
                 match &mut self.hold {
                     Some((at, since)) if (at[0] - pos[0]).hypot(at[1] - pos[1]) > HOLD_SLOP_PX => (*at, *since) = (pos, None),
                     None => self.hold = Some((pos, None)),
@@ -534,6 +547,10 @@ impl Session {
     }
 
     pub fn touch(&mut self, doc: &Document, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
+        let first = self.fingers.is_empty() && self.live.is_none();
+        if self.ruler_pointer((true, id), phase, pos, first) {
+            return;
+        }
         let ended = matches!(phase, Phase::Ended | Phase::Cancelled);
         let known = self.fingers.iter().position(|f| f.0 == id);
         self.finger_tap = match (phase, self.finger_tap) {
@@ -1083,6 +1100,13 @@ impl Session {
     }
 
     pub fn pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+        if predicted && self.ruler_owner == Some((false, id)) {
+            return;
+        }
+        let idle = !predicted && self.live.is_none() && self.snapped.is_none() && self.drag.is_none() && self.sweep.is_none() && self.point_drag.is_none();
+        if self.ruler_pointer((false, id), phase, pos, idle) {
+            return;
+        }
         if self.tool == Tool::Pen {
             return self.pen(doc, id, phase, pos, pressure, predicted);
         }
@@ -1092,6 +1116,37 @@ impl Session {
         match self.tool {
             Tool::Select => self.select_pointer(doc, phase, pos),
             _ => self.tap_pointer(doc, id, phase, pos),
+        }
+    }
+
+    /// Routes a pointer that starts on the ruler, or already drags it, to the ruler; true when it took the sample.
+    fn ruler_pointer(&mut self, key: (bool, u64), phase: Phase, pos: [f32; 2], can_start: bool) -> bool {
+        let world = self.camera.screen_to_world(pos);
+        if phase == Phase::Started && can_start && self.ruler_owner.is_none() && self.ruler.begin_drag(world, self.camera.zoom) {
+            self.ruler_owner = Some(key);
+            return true;
+        }
+        if self.ruler_owner != Some(key) {
+            return false;
+        }
+        match phase {
+            Phase::Started | Phase::Moved => self.ruler.drag_to(world),
+            Phase::Ended | Phase::Cancelled => {
+                self.ruler.end_drag();
+                self.ruler_owner = None;
+            }
+        }
+        true
+    }
+
+    /// Shows or hides the ruler, placing it across the middle of a viewport of `size` (screen px).
+    pub fn toggle_ruler(&mut self, size: [f32; 2]) {
+        if self.ruler.visible {
+            self.ruler.hide();
+            self.ruler_owner = None;
+        } else {
+            let (min, max) = self.camera.visible(size);
+            self.ruler.show(min, max);
         }
     }
 
