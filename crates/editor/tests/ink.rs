@@ -266,3 +266,40 @@ fn shift_matches_packing_the_moved_point() {
         assert_eq!(shift(w, [37, -91]), myelin_core::stroke::pack([x + 37.0 / 16.0, y - 91.0 / 16.0, 1.5], 7, true));
     }
 }
+
+#[test]
+fn drag_plan_hides_every_dragged_stroke_and_merges_translated_runs() {
+    let mut doc = Document::new();
+    let l = doc.add_layer();
+    for x in [0.0, 100.0, 200.0, 300.0, 400.0] {
+        doc.add_stroke(l, &stroke(x));
+    }
+    let mut ink = Ink::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    let drag = |i: u32, to: [f32; 4]| {
+        let base = doc.bounds(&myelin_core::doc::ElementHandle::Stroke { layer: l, index: i }).unwrap();
+        StrokeDrag { layer: l, index: i, base, rect: [base[0] + to[0], base[1] + to[1], base[2] + to[2], base[3] + to[3]] }
+    };
+    let total = ink.stroke_range(4, 0).unwrap().end;
+    let at = |i: usize| ink.stroke_range(i, 0).unwrap();
+    let (mut plan, mut ranges, mut moved) = (DragPlan::default(), std::iter::once(0..total).collect::<Vec<_>>(), Vec::new());
+
+    let drags = [drag(1, [5.0, 5.0, 0.0, 0.0]), drag(2, [5.0, 5.0, 0.0, 0.0]), drag(4, [5.0, 5.0, 0.0, 0.0])];
+    plan.start(&drags, 0);
+    plan.layer(&doc, l, &ink, &drags, &mut ranges, &mut moved);
+    assert_eq!(plan.by, [5.0, 5.0]);
+    assert_eq!(moved, vec![at(1).start..at(2).end, at(4)]);
+    assert_eq!(ranges, vec![at(0).start..at(1).start, at(3)]);
+    assert!(plan.preview.is_empty());
+
+    let drags = [drag(1, [5.0, 5.0, 0.0, 0.0]), drag(2, [5.0, 5.0, 20.0, 0.0])];
+    ranges = std::iter::once(0..total).collect::<Vec<_>>();
+    plan.start(&drags, 0);
+    plan.layer(&doc, l, &ink, &drags, &mut ranges, &mut moved);
+    assert_eq!(moved, vec![at(1)]);
+    assert_eq!(ranges, vec![at(0).start..at(1).start, at(3).start..total]);
+    assert!(!plan.preview.is_empty());
+    plan.finish();
+    assert_eq!(plan.preview.len() % 2, 0);
+    assert_eq!(plan.preview[plan.preview.len() - 2..], [[0; 2]; 2]);
+}

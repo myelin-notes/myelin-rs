@@ -1,4 +1,5 @@
 use super::*;
+use crate::ink::StrokeDrag;
 
 /// A marquee or lasso being dragged out, in world space; a marquee keeps only its two corners.
 pub(super) struct Sweep {
@@ -200,6 +201,12 @@ impl Selection {
             Gesture::GroupMove { d, .. } if d != [0.0; 2] => Some(d),
             _ => None,
         }
+    }
+
+    fn group_drag(&self, doc: &Document, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
+        let d = self.group_offset().filter(|_| self.fresh(doc, e))?;
+        let b = doc.bounds(e)?;
+        Some((b, [b[0] + d[0], b[1] + d[1], b[2], b[3]]))
     }
 
     pub fn group_rect(&self, doc: &Document) -> Option<[f32; 4]> {
@@ -435,15 +442,14 @@ impl Session {
         doc.find_block(id).and_then(|(_, b)| self.block_shape(b)).map_or_else(Vec::new, |(shape, rect)| shape.vertices(rect))
     }
 
-    /// The strokes being dragged as (layer, index, base, rect), once moved; drawn as previews over the hidden originals.
-    pub fn stroke_drags(&self, doc: &Document) -> Vec<(LayerId, u32, [f32; 4], [f32; 4])> {
+    /// The strokes being dragged, once moved; drawn as previews over the hidden originals.
+    pub fn stroke_drags(&self, doc: &Document) -> Vec<StrokeDrag> {
         if let Gesture::Drag(Drag { target: target @ ElementHandle::Stroke { layer, index }, base, rect, .. }) = &self.sel.gesture {
             let live = rect != base && self.selected_rect(doc).is_some_and(|(e, _)| e == *target);
-            return if live { vec![(*layer, *index, *base, *rect)] } else { Vec::new() };
+            return if live { vec![StrokeDrag { layer: *layer, index: *index, base: *base, rect: *rect }] } else { Vec::new() };
         }
-        let Some(d) = self.sel.group_offset() else { return Vec::new() };
-        let strokes = self.sel.group.iter().filter(|e| self.sel.fresh(doc, e)).filter_map(|e| match e {
-            ElementHandle::Stroke { layer, index } => doc.bounds(e).map(|b| (*layer, *index, b, [b[0] + d[0], b[1] + d[1], b[2], b[3]])),
+        let strokes = self.sel.group.iter().filter_map(|e| match e {
+            ElementHandle::Stroke { layer, index } => self.sel.group_drag(doc, e).map(|(base, rect)| StrokeDrag { layer: *layer, index: *index, base, rect }),
             _ => None,
         });
         strokes.collect()
@@ -457,9 +463,7 @@ impl Session {
         {
             return Some((d.base, d.rect));
         }
-        let d = self.sel.group_offset().filter(|_| self.sel.group.contains(e))?;
-        let b = doc.bounds(e)?;
-        Some((b, [b[0] + d[0], b[1] + d[1], b[2], b[3]]))
+        self.sel.group.contains(e).then(|| self.sel.group_drag(doc, e)).flatten()
     }
 
     /// The rect the selection toolbar sits by; a page being edited has its own chrome instead.

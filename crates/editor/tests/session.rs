@@ -146,7 +146,7 @@ fn stroke_drag_is_transient_then_commits_and_reselects() {
     drag(&mut s, &mut d, [50.0, 0.0], [70.0, 30.0]);
     let before = d.encode();
     let base = d.bounds(&ElementHandle::Stroke { layer: l, index: 0 }).unwrap();
-    assert_eq!(s.stroke_drags(&d).first().copied().map(|d| (d.1, d.3)), Some((0, [base[0] + 20.0, base[1] + 30.0, base[2], base[3]])));
+    assert_eq!(s.stroke_drags(&d).first().map(|d| (d.index, d.rect)), Some((0, [base[0] + 20.0, base[1] + 30.0, base[2], base[3]])));
     assert_eq!(d.encode(), before);
     p(&mut s, &mut d, 1, Phase::Ended, [70.0, 30.0]);
 
@@ -258,7 +258,7 @@ fn stroke_handle_drag_scales_and_commits_once() {
     let corner = [x + w, y + bh];
     let to = [corner[0] + w, corner[1] + bh];
     drag(&mut s, &mut d, corner, to);
-    let (_, _, base, rect) = s.stroke_drags(&d).first().copied().unwrap();
+    let (base, rect) = s.stroke_drags(&d).first().map(|d| (d.base, d.rect)).unwrap();
     assert_eq!((base, rect[2] / base[2]), ([x, y, w, bh], 2.0));
     assert!(d.layers()[0].removed().is_empty());
     p(&mut s, &mut d, 1, Phase::Ended, to);

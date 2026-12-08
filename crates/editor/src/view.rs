@@ -116,10 +116,9 @@ pub struct CanvasView {
     pub(crate) doc: Document,
     pub(crate) session: Session,
     live: Vec<[u32; 2]>,
-    preview: Vec<[u32; 2]>,
     /// Per visible layer, the ranges of its strokes being moved, drawn from its buffer at an offset.
     moved: Vec<Vec<Range<u32>>>,
-    holes: Vec<Range<u32>>,
+    drag: ink::DragPlan,
     /// Records of every visible anchored stroke, moved to its current origin; `anchored_ranges` splits them per layer.
     anchored: Vec<[u32; 2]>,
     anchored_ranges: Vec<Range<u32>>,
@@ -216,9 +215,8 @@ impl CanvasView {
             doc: Document::new(),
             session: Session::default(),
             live: Vec::new(),
-            preview: Vec::new(),
             moved: Vec::new(),
-            holes: Vec::new(),
+            drag: ink::DragPlan::default(),
             anchored: Vec::new(),
             anchored_ranges: Vec::new(),
             fills: Vec::new(),
@@ -426,37 +424,15 @@ impl CanvasView {
         self.ranges.resize_with(visible.len(), Vec::new);
         let drags = self.session.stroke_drags(doc);
         // Like myelin's per-element offset: a pure move redraws the strokes' uploaded records shifted, so a drag costs nothing per point.
-        let shift = |d: &(LayerId, u32, [f32; 4], [f32; 4])| [d.3[0] - d.2[0], d.3[1] - d.2[1]];
-        let moved_by = drags.first().map_or([0.0; 2], shift);
-        let translated = |d: &(LayerId, u32, [f32; 4], [f32; 4])| {
-            let t = shift(d);
-            d.3[2] == d.2[2] && d.3[3] == d.2[3] && (t[0] - moved_by[0]).abs() < 1e-3 && (t[1] - moved_by[1]).abs() < 1e-3
-        };
-        self.preview.clear();
+        self.drag.start(&drags, lod);
         self.moved.resize_with(visible.len(), Vec::new);
         for ((l, ranges), moved) in visible.iter().zip(&mut self.ranges).zip(&mut self.moved) {
             let ink = &gpu.layers[&l.id].ink;
             ink::visible_ranges(&ink.chunks, lod, min, max, ranges);
-            moved.clear();
-            self.holes.clear();
-            for d in drags.iter().filter(|d| d.0 == l.id) {
-                let Some(hole) = ink.stroke_range(d.1 as usize, lod) else { continue };
-                self.holes.push(hole.clone());
-                if translated(d) {
-                    moved.push(hole);
-                } else if let Some(l0) = doc.stroke(l.id, d.1) {
-                    ink::mapped_records(&l0, stroke::remap(d.2, d.3), &mut self.preview);
-                }
-            }
-            ink::exclude(ranges, &mut self.holes);
-            // A selection is mostly runs of neighbouring strokes; one draw per run, not per stroke.
-            moved.sort_unstable_by_key(|r| r.start);
-            moved.dedup_by(|next, prev| (prev.end == next.start).then(|| prev.end = next.end).is_some());
+            self.drag.layer(doc, l.id, ink, &drags, ranges, moved);
         }
-        if !self.preview.is_empty() {
-            self.preview.extend([[0; 2]; 2]);
-        }
-        let preview_layer = visible.iter().rev().find(|l| drags.iter().any(|d| d.0 == l.id)).map(|l| l.id);
+        self.drag.finish();
+        let preview_layer = visible.iter().rev().find(|l| drags.iter().any(|d| d.layer == l.id)).map(|l| l.id);
         let (emin, emax) = {
             let m = (CULL_MARGIN_PX - MARGIN_PX) / camera.zoom;
             ([min[0] - m, min[1] - m], [max[0] + m, max[1] + m])
@@ -584,8 +560,8 @@ impl CanvasView {
             grid_color: target_color(rgba!(gpui::hsla_to_rgba(th.tokens.palette.canvas_grid)), srgb),
             layers: &draws,
             live: &self.live,
-            preview: &self.preview,
-            moved_by,
+            preview: &self.drag.preview,
+            moved_by: self.drag.by,
             anchored: &self.anchored,
             quads: &self.quads,
             fills: &self.fills,

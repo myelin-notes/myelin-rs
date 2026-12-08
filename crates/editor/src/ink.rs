@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use std::collections::HashMap;
 
-use myelin_core::doc::{Document, Layer, MovedStroke};
+use myelin_core::doc::{Document, Layer, LayerId, MovedStroke};
 use myelin_core::stroke::{self, P3, dedupe, pack, rdp, unpack};
 
 pub const LEVELS: usize = 4;
@@ -52,6 +52,64 @@ pub fn exclude(ranges: &mut Vec<Range<u32>>, holes: &mut [Range<u32>]) {
         }
         if r.start < r.end {
             ranges.push(r);
+        }
+    }
+}
+
+/// A stroke being dragged, from its `base` bounds to `rect`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct StrokeDrag {
+    pub layer: LayerId,
+    pub index: u32,
+    pub base: [f32; 4],
+    pub rect: [f32; 4],
+}
+
+impl StrokeDrag {
+    fn shift(&self) -> [f32; 2] {
+        [self.rect[0] - self.base[0], self.rect[1] - self.base[1]]
+    }
+}
+
+/// How a drag is drawn: pure translations redraw their uploaded records shifted by `by`; any other drag (a resize) is re-packed into `preview`.
+#[derive(Default)]
+pub struct DragPlan {
+    pub by: [f32; 2],
+    lod: usize,
+    pub preview: Vec<[u32; 2]>,
+    holes: Vec<Range<u32>>,
+}
+
+impl DragPlan {
+    /// Every group member moves by the same offset, so the first drag's sets `by`; a drag that differs is previewed instead.
+    pub fn start(&mut self, drags: &[StrokeDrag], lod: usize) {
+        self.lod = lod;
+        self.by = drags.first().map_or([0.0; 2], StrokeDrag::shift);
+        self.preview.clear();
+    }
+
+    /// Hides the layer's dragged strokes from `ranges` and lists the translated ones in `moved`, merging neighbours into runs.
+    pub fn layer(&mut self, doc: &Document, layer: LayerId, ink: &Ink, drags: &[StrokeDrag], ranges: &mut Vec<Range<u32>>, moved: &mut Vec<Range<u32>>) {
+        moved.clear();
+        self.holes.clear();
+        for d in drags.iter().filter(|d| d.layer == layer) {
+            let Some(hole) = ink.stroke_range(d.index as usize, self.lod) else { continue };
+            self.holes.push(hole.clone());
+            let t = d.shift();
+            if d.rect[2] == d.base[2] && d.rect[3] == d.base[3] && (t[0] - self.by[0]).abs() < 1e-3 && (t[1] - self.by[1]).abs() < 1e-3 {
+                moved.push(hole);
+            } else if let Some(l0) = doc.stroke(layer, d.index) {
+                mapped_records(&l0, stroke::remap(d.base, d.rect), &mut self.preview);
+            }
+        }
+        exclude(ranges, &mut self.holes);
+        moved.sort_unstable_by_key(|r| r.start);
+        moved.dedup_by(|next, prev| (prev.end == next.start).then(|| prev.end = next.end).is_some());
+    }
+
+    pub fn finish(&mut self) {
+        if !self.preview.is_empty() {
+            self.preview.extend([[0; 2]; 2]);
         }
     }
 }
