@@ -104,7 +104,7 @@ struct Chrome {
     popover: Option<Popover>,
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
-    last_bar: Cell<Option<([f32; 4], Option<AnchorUi>)>>,
+    last_bar: Cell<Option<([f32; 4], Option<AnchorUi>, Option<bool>)>>,
     bar_size: Rc<Cell<[f32; 2]>>,
 }
 
@@ -292,13 +292,18 @@ impl Chrome {
     fn selection_bar(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &mut Window, cx: &Context<Self>) -> Option<Stateful<Div>> {
         let shown = c.session.toolbar_rect(&c.doc).map(|r| {
             let (o, z, pad) = (c.session.camera.offset, c.session.camera.zoom, SELECT_PAD_PX);
-            ([(r[0] + o[0]) * z - pad, (r[1] + o[1]) * z - pad, r[2] * z + 2.0 * pad, r[3] * z + 2.0 * pad], c.session.anchor_ui(&c.doc))
+            let rect = [(r[0] + o[0]) * z - pad, (r[1] + o[1]) * z - pad, r[2] * z + 2.0 * pad, r[3] * z + 2.0 * pad];
+            // The buttons can't change mid-drag, and checking them walks the whole group.
+            match self.last_bar.get().filter(|_| c.session.group_moving()) {
+                Some((_, anchor, fill)) => (rect, anchor, fill),
+                None => (rect, c.session.anchor_ui(&c.doc), c.session.fill_ui(&c.doc)),
+            }
         });
         if shown.is_some() {
             self.last_bar.set(shown);
         }
         // The last shown bar is kept so it has something to draw while it fades out.
-        let (target, anchor) = self.last_bar.get()?;
+        let (target, anchor, fill) = self.last_bar.get()?;
         let (v, insets) = (window.viewport_size(), c.insets.effective());
         let area = [insets.left.as_f32(), insets.top.as_f32(), (v.width - insets.left - insets.right).as_f32(), (v.height - insets.top - insets.bottom).as_f32()];
         ui::presence("selection-bar", shown.is_some(), th, window, cx, |phase| {
@@ -310,7 +315,7 @@ impl Chrome {
                     self.bar_button(th, layout, "anchor-space", ui::t!(cx, canvas.selectionToolbar.makeSpace), icons::ROWS, ui.makes_space, !live || !ui.anchored, None, |t| t.session.toggle_space(&mut t.doc)),
                 ]
             });
-            let fill = c.session.fill_ui(&c.doc).map(|on| self.bar_button(th, layout, "fill", ui::t!(cx, canvas.selectionToolbar.fillShape), icons::FILL, on, !live, None, |t| t.session.toggle_fill(&mut t.doc)));
+            let fill = fill.map(|on| self.bar_button(th, layout, "fill", ui::t!(cx, canvas.selectionToolbar.fillShape), icons::FILL, on, !live, None, |t| t.session.toggle_fill(&mut t.doc)));
             let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, !live, Some(th.tokens.palette.destructive_text), |t| t.session.delete_selected(&mut t.doc));
             let measured = self.bar_size.clone();
             // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.

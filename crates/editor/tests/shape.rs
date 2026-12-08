@@ -155,3 +155,29 @@ fn finger_double_tap_edits_points_only_when_quick_and_still() {
     assert!(!tap(3, ms(600), [140.0, 130.0]), "a pan there and back isn't a tap");
     assert!(tap(4, ms(700), [100.0, 130.0]));
 }
+
+#[test]
+fn a_group_fills_together_only_when_every_member_can() {
+    let (mut d, mut s, a) = setup(shape(Shape::Rect, true));
+    let l = d.layers()[0].id;
+    let b = ElementHandle::Block(d.add_block(l, [300.0, 100.0, 100.0, 60.0], shape(Shape::Ellipse, false)).unwrap());
+    let sweep = |s: &mut Session, d: &mut Document, to: [f32; 2]| {
+        pointer(s, d, Phase::Started, [50.0, 50.0]);
+        pointer(s, d, Phase::Moved, to);
+        pointer(s, d, Phase::Ended, to);
+    };
+    sweep(&mut s, &mut d, [450.0, 200.0]);
+    assert_eq!(s.group().len(), 2);
+    assert_eq!(s.fill_ui(&d), Some(false));
+    s.toggle_fill(&mut d);
+    let filled = |d: &Document, e: &ElementHandle| matches!(e, ElementHandle::Block(id) if matches!(d.find_block(*id), Some((_, myelin_core::block::Block { kind: BlockKind::Shape { filled: true, .. }, .. }))));
+    assert!(filled(&d, &a) && filled(&d, &b));
+    assert_eq!(s.fill_ui(&d), Some(true));
+
+    d.add_block(l, [500.0, 100.0, 100.0, 60.0], shape(Shape::Line([[0.0, 0.0], [1.0, 1.0]]), false)).unwrap();
+    pointer(&mut s, &mut d, Phase::Started, [800.0, 800.0]);
+    pointer(&mut s, &mut d, Phase::Ended, [800.0, 800.0]);
+    sweep(&mut s, &mut d, [650.0, 200.0]);
+    assert_eq!(s.group().len(), 3);
+    assert_eq!(s.fill_ui(&d), None);
+}

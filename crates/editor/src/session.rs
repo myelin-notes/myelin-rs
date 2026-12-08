@@ -818,6 +818,11 @@ impl Session {
         }
     }
 
+    /// Whether a group drag has moved the group; the toolbar keeps its last state meanwhile.
+    pub fn group_moving(&self) -> bool {
+        self.group_drag.is_some_and(|g| g.1 != [0.0; 2])
+    }
+
     /// The elements selected together, or caught so far by a sweep in progress.
     pub fn group(&self) -> &[ElementHandle] {
         &self.group
@@ -901,22 +906,55 @@ impl Session {
         };
     }
 
-    /// Whether the selected shape is filled, when it's one that can be (closed).
-    pub fn fill_ui(&self, doc: &Document) -> Option<bool> {
-        let Some(ElementHandle::Block(id)) = self.selected else { return None };
-        match doc.find_block(id) {
-            Some((_, Block { kind: BlockKind::Shape { shape, filled, .. }, .. })) if shape.closed() => Some(*filled),
-            _ => None,
+    /// What the toolbar acts on: the group, else the single selection; strokes come highest index first so removing one keeps the rest valid.
+    fn targets(&self, doc: &Document) -> Vec<(ElementHandle, [f32; 4])> {
+        let mut t: Vec<_> = if self.group.is_empty() {
+            self.selected_rect(doc).into_iter().collect()
+        } else {
+            self.group.iter().filter(|e| self.fresh(doc, e)).filter_map(|e| Some((e.clone(), doc.bounds(e)?))).collect()
+        };
+        t.sort_by_key(|(e, _)| std::cmp::Reverse(if let ElementHandle::Stroke { index, .. } = e { i64::from(*index) } else { -1 }));
+        t
+    }
+
+    /// Puts back the handles of the targets after an edit that may have moved them.
+    fn retarget(&mut self, doc: &Document, next: Vec<ElementHandle>) {
+        if self.group.is_empty() {
+            self.selected = next.into_iter().next().or(self.selected.take());
+        } else {
+            self.group = next;
         }
+        self.selected_epoch = doc.epoch();
+    }
+
+    /// The toolbar's targets without their rects, for the per-frame checks.
+    fn target_handles<'a>(&'a self, doc: &'a Document) -> impl Iterator<Item = &'a ElementHandle> + 'a {
+        let single = self.selected.as_ref().filter(|e| self.group.is_empty() && doc.bounds(e).is_some());
+        self.group.iter().chain(single).filter(move |e| self.fresh(doc, e))
+    }
+
+    /// Whether every target is filled, when all are shapes that can be (closed).
+    pub fn fill_ui(&self, doc: &Document) -> Option<bool> {
+        let mut on = None;
+        for e in self.target_handles(doc) {
+            let ElementHandle::Block(id) = e else { return None };
+            let Some((_, Block { kind: BlockKind::Shape { shape, filled, .. }, .. })) = doc.find_block(*id) else { return None };
+            if !shape.closed() {
+                return None;
+            }
+            on = Some(on.unwrap_or(true) && *filled);
+        }
+        on
     }
 
     pub fn toggle_fill(&mut self, doc: &mut Document) {
-        let Some(ElementHandle::Block(id)) = self.selected else { return };
-        if let Some((_, Block { kind: BlockKind::Shape { shape, color, size, dashed, filled }, .. })) = doc.find_block(id)
-            && shape.closed()
-        {
-            let kind = BlockKind::Shape { shape: *shape, color: *color, size: *size, dashed: *dashed, filled: !*filled };
-            doc.set_kind(id, kind);
+        let Some(on) = self.fill_ui(doc) else { return };
+        for (e, _) in self.targets(doc) {
+            let ElementHandle::Block(id) = e else { continue };
+            if let Some((_, Block { kind: BlockKind::Shape { shape, color, size, dashed, .. }, .. })) = doc.find_block(id) {
+                let kind = BlockKind::Shape { shape: *shape, color: *color, size: *size, dashed: *dashed, filled: !on };
+                doc.set_kind(id, kind);
+            }
         }
     }
 
@@ -1066,37 +1104,64 @@ impl Session {
         (!page_edit).then_some(rect)
     }
 
+    /// The anchor state shared by every target; none when any is a page.
     pub fn anchor_ui(&self, doc: &Document) -> Option<AnchorUi> {
-        let (e, rect) = self.selected_rect(doc)?;
-        if matches!(&e, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(_), .. })))) {
+        let mut hung = Vec::new();
+        for e in self.target_handles(doc) {
+            let (h, rect) = match e {
+                ElementHandle::Block(id) => match doc.find_block(*id) {
+                    Some((_, Block { kind: BlockKind::Page(_), .. })) => return None,
+                    b => (b.and_then(|(_, b)| b.anchor.as_ref()).map(|a| a.place.makes_space), b.map(|(_, b)| b.rect)),
+                },
+                _ => (doc.anchored(e).map(|h| h.1), doc.bounds(e)),
+            };
+            hung.push((e, h, rect));
+        }
+        if hung.is_empty() {
             return None;
         }
-        Some(match doc.anchored(&e) {
-            Some((_, makes_space)) => AnchorUi { anchored: true, makes_space, can_anchor: true },
-            None => AnchorUi { anchored: false, makes_space: matches!(e, ElementHandle::Block(_)), can_anchor: page_overlap(doc, rect, None).is_some() },
+        let anchored = hung.iter().all(|h| h.1.is_some());
+        Some(AnchorUi {
+            anchored,
+            makes_space: if anchored { hung.iter().all(|h| h.1 == Some(true)) } else { hung.iter().all(|h| matches!(h.0, ElementHandle::Block(_))) },
+            can_anchor: anchored || {
+                let pages: Vec<_> = doc.layers().iter().filter(|l| l.visible).flat_map(|l| doc.blocks(l.id)).filter_map(|b| if let BlockKind::Page(p) = &b.kind { Some((p, b.rect)) } else { None }).collect();
+                hung.iter().all(|(_, h, r)| h.is_some() || r.is_some_and(|r| pages.iter().any(|(p, rect)| p.overlap(*rect, r).is_some())))
+            },
         })
     }
 
-    /// Unlinks the selected element, or hangs it in the topmost page it touches (blocks make space, strokes do not).
+    /// Unlinks the targets when all are anchored; otherwise hangs each loose one in the topmost page it touches (blocks make space, strokes do not).
     pub fn toggle_anchor(&mut self, doc: &mut Document) {
-        let Some((e, rect)) = self.selected_rect(doc) else { return };
-        let next = if doc.anchored(&e).is_some() {
-            doc.unanchor(&e)
-        } else {
-            page_overlap(doc, rect, own_id(&e)).and_then(|(page, at)| self.attach(doc, &e, page, at, matches!(e, ElementHandle::Block(_))))
-        };
-        self.selected = Some(next.unwrap_or(e));
-        self.selected_epoch = doc.epoch();
+        let Some(ui) = self.anchor_ui(doc) else { return };
+        let next = self
+            .targets(doc)
+            .into_iter()
+            .map(|(e, rect)| {
+                let moved = match doc.anchored(&e) {
+                    Some(_) if ui.anchored => doc.unanchor(&e),
+                    Some(_) => None,
+                    None => page_overlap(doc, rect, own_id(&e)).and_then(|(page, at)| self.attach(doc, &e, page, at, matches!(e, ElementHandle::Block(_)))),
+                };
+                moved.unwrap_or(e)
+            })
+            .collect();
+        self.retarget(doc, next);
     }
 
-    /// Switches whether the selected anchored element reserves room for itself in the text.
+    /// Switches whether the anchored targets reserve room for themselves in the text.
     pub fn toggle_space(&mut self, doc: &mut Document) {
-        let Some((e, rect)) = self.selected_rect(doc) else { return };
-        let Some((page, space)) = doc.anchored(&e) else { return };
-        let at = [rect[0] + rect[2] / 2.0, if space { rect[1] + rect[3] / 2.0 } else { rect[1] }];
-        if let Some(next) = self.attach(doc, &e, page, at, !space) {
-            self.selected = Some(next);
-        }
+        let Some(ui) = self.anchor_ui(doc).filter(|ui| ui.anchored) else { return };
+        let next = self
+            .targets(doc)
+            .into_iter()
+            .map(|(e, rect)| {
+                let Some((page, space)) = doc.anchored(&e) else { return e };
+                let at = [rect[0] + rect[2] / 2.0, if space { rect[1] + rect[3] / 2.0 } else { rect[1] }];
+                self.attach(doc, &e, page, at, !ui.makes_space).unwrap_or(e)
+            })
+            .collect();
+        self.retarget(doc, next);
     }
 
     pub fn pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
