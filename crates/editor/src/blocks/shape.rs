@@ -9,12 +9,24 @@ pub fn outline(shape: &Shape, rect: [f32; 4], size: f32, dashed: bool, color: u8
     if shape.closed() {
         pts.push(pts[0]);
     }
-    if dashed {
+    let runs = if dashed {
         let (on, off) = stroke::dash_pattern(size);
-        out.extend(stroke::pack_dashed(&stroke::dash(&pts, on, off), color));
+        stroke::dash(&pts, on, off)
     } else {
-        out.extend(stroke::pack_stroke(&pts, color));
+        pts.iter().enumerate().map(|(i, &p)| (p, i > 0)).collect()
+    };
+    if matches!(shape, Shape::Ellipse) {
+        return out.extend(stroke::pack_dashed(&runs, color));
     }
+    // The ink shader splines through every point, which bows polygon edges; restart the stroke at each corner so edges stay straight.
+    let mut split = Vec::with_capacity(runs.len() * 2);
+    for (i, &(p, cont)) in runs.iter().enumerate() {
+        split.push((p, cont));
+        if cont && runs.get(i + 1).is_some_and(|n| n.1) {
+            split.push((p, false));
+        }
+    }
+    out.extend(stroke::pack_dashed(&split, color));
 }
 
 /// Triangle-list vertices covering the inside of a closed `shape` at `rect`.

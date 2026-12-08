@@ -71,7 +71,9 @@ fn closed_outline_returns_to_its_start() {
     let (last, ..) = unpack(*out.last().unwrap());
     assert_eq!((first, last), ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]));
     assert_eq!(color, 3);
-    assert_eq!(out.len(), 5);
+    // One two-point stroke per edge, so the shader can't curve them.
+    assert_eq!(out.len(), 8);
+    assert!(out.chunks(2).all(|e| !unpack(e[0]).2 && unpack(e[1]).2));
 }
 
 #[test]
