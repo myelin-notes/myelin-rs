@@ -14,6 +14,7 @@ use myelin_core::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::{PrepareCtx, RendererInit, text::{Glyphs, atlas::bucket, to_hsla}};
+use super::FRAME_RADIUS;
 use crate::{palette::Palette, render::{Quad, target_color}, session::Session, textures::bucket as texture_bucket, view::CanvasView};
 use super::latex;
 
@@ -246,17 +247,6 @@ fn scaled(c: [f32; 4], a: f32) -> [f32; 4] {
     c.map(|v| v * a)
 }
 
-const SHEET_RADIUS: f32 = 4.0;
-
-fn sheet_shadow(ctx: &mut PrepareCtx, r: [f32; 4], dark: bool, srgb: bool) {
-    let rgb = if dark { [0.0; 3] } else { [28.0, 39.0, 56.0] };
-    // Farthest layer first, as CSS stacks them; the first value is the edge hairline's spread.
-    for (y, blur, spread, a) in [(24.0, 48.0, -16.0, 0.22), (6.0, 14.0, -4.0, 0.12), (1.0, 2.0, 0.0, 0.10), (0.0, 0.0, 0.5, 0.14)] {
-        let c = target_color([rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, a], srgb);
-        ctx.quads.push(Quad::shadow(r, SHEET_RADIUS, [0.0, y], blur, spread, c));
-    }
-}
-
 /// The picture of an object, or a stand-in until its texture is ready; the textures render on the background executor.
 fn object_quad(ctx: &mut PrepareCtx, o: &layout::Object, at: [f32; 2], ink: [f32; 4], dark: bool, sizes: &Sizes, diagrams: &Diagrams, side_cap: f32) -> Option<Quad> {
     let rect = [at[0] + o.rect[0], at[1] + o.rect[1], o.rect[2], o.rect[3]];
@@ -427,10 +417,10 @@ impl PageRenderer {
             }
             // Every shadow first, so a later sheet's shadow never darkens an earlier sheet.
             for &r in &sheets {
-                sheet_shadow(ctx, r, dark, self.srgb);
+                ctx.frame_shadow(r, self.srgb);
             }
             for &r in &sheets {
-                ctx.quads.push(Quad::rounded(r, SHEET_RADIUS, paper));
+                ctx.quads.push(Quad::rounded(r, FRAME_RADIUS, paper));
             }
             ctx.quads.extend(solid);
             ctx.quads.extend(text);

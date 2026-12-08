@@ -7,7 +7,10 @@ use myelin_core::{
 
 use std::collections::HashMap;
 
-use crate::{render::Quad, textures::TextureCache};
+use crate::{render::{Quad, target_color}, textures::TextureCache};
+
+/// Corner radius of a paper-like block's frame (page sheets, audio cards).
+pub const FRAME_RADIUS: f32 = 4.0;
 
 pub mod audio;
 pub mod edit;
@@ -68,5 +71,15 @@ impl PrepareCtx<'_> {
     /// Target-space premultiplied colour for a block colour index (0 = theme ink).
     pub fn color(&self, idx: u32) -> [f32; 4] {
         self.colors.get(idx as usize).copied().unwrap_or(self.colors[0])
+    }
+
+    /// The shadow and hairline edge shared by paper-like blocks; draw the fill after it.
+    pub fn frame_shadow(&mut self, r: [f32; 4], srgb: bool) {
+        let rgb = if self.dark { [0.0; 3] } else { [28.0, 39.0, 56.0] };
+        // Farthest layer first, as CSS stacks them; the last is the edge hairline.
+        for (y, blur, spread, a) in [(24.0, 48.0, -16.0, 0.22), (6.0, 14.0, -4.0, 0.12), (1.0, 2.0, 0.0, 0.10), (0.0, 0.0, 0.5, 0.14)] {
+            let c = target_color([rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, a], srgb);
+            self.quads.push(Quad::shadow(r, FRAME_RADIUS, [0.0, y], blur, spread, c));
+        }
     }
 }

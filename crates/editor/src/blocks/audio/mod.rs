@@ -8,7 +8,7 @@ use myelin_core::{
 use ui::{Theme, icons};
 use web_time::Instant;
 
-use super::{PrepareCtx, text::TextRenderer};
+use super::{FRAME_RADIUS, PrepareCtx, text::TextRenderer};
 use crate::{
     render::{Quad, target_color},
     session::{Session, Tool},
@@ -24,7 +24,6 @@ pub use io::AudioIo;
 use io::{Bars, Button, Captions, Notice, Status};
 
 pub const NATURAL: [f32; 2] = [280.0, 64.0];
-const RADIUS: f32 = 4.0;
 const BUTTON: f32 = 32.0;
 const BUTTON_AT: [f32; 2] = [10.0, 16.0];
 const BODY_AT: [f32; 2] = [52.0, 11.0];
@@ -62,19 +61,14 @@ impl AudioRenderer {
     #[allow(clippy::too_many_arguments)]
     pub fn prepare(&mut self, ctx: &mut PrepareCtx, text: &mut TextRenderer, io: &AudioIo, client: u64, th: &Theme, srgb: bool, cx: &App) {
         let p = &th.tokens.palette;
-        let rgb = if ctx.dark { [0.0; 3] } else { [28.0 / 255.0, 39.0 / 255.0, 56.0 / 255.0] };
-        let shadow = |a: f32| target_color([rgb[0], rgb[1], rgb[2], a], srgb);
         for item in ctx.blocks {
             let BlockKind::Audio { blob, transcript } = &item.el.kind else { continue };
             let r = item.rect;
             let s = r[2] / NATURAL[0];
             let face = io.face(client, item.el.id, blob.as_deref(), transcript, ctx.blobs);
             let body_w = if face.captions.is_some() { CAPTIONS_BODY_W } else { BODY_W };
-            ctx.quads.push(Quad::shadow(r, RADIUS, [0.0, s], 3.0 * s, 0.0, shadow(0.04)));
-            ctx.quads.push(Quad::shadow(r, RADIUS, [0.0, 8.0 * s], 24.0 * s, -8.0 * s, shadow(0.1)));
-            ctx.quads.push(Quad::rounded(r, RADIUS, tint(p.border_strong, 1.0, srgb)));
-            let inner = [r[0] + s, r[1] + s, r[2] - 2.0 * s, r[3] - 2.0 * s];
-            ctx.quads.push(Quad::rounded(inner, (RADIUS - s).max(0.0), ctx.card));
+            ctx.frame_shadow(r, srgb);
+            ctx.quads.push(Quad::rounded(r, FRAME_RADIUS, ctx.card));
             if let Some(b) = face.button {
                 let fill = match b {
                     Button::Stop => p.destructive,
