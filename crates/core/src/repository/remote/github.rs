@@ -1,10 +1,11 @@
 use std::collections::{HashMap, HashSet};
 
+use base64::prelude::*;
 use serde_json::{json, Value};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use super::{
-    encode::{base64, blob_sha},
+    encode::blob_sha,
     Error, HttpClient, Method, Remote, Request, Response, Result, TokenProvider,
 };
 use crate::repository::{
@@ -19,19 +20,19 @@ const COMMIT_MESSAGE: &str = "Sync notes";
 const INIT_MESSAGE: &str = "Initialize repository";
 const INIT_FILE: &str = "README.md";
 const FILE_MODE: &str = "100644";
-const H_ACCEPT: &str = "Accept";
-const H_AUTH: &str = "Authorization";
-const H_AGENT: &str = "User-Agent";
-const H_VERSION: &str = "X-GitHub-Api-Version";
-const H_TYPE: &str = "Content-Type";
-const H_RETRY: &str = "retry-after";
-const H_REMAINING: &str = "x-ratelimit-remaining";
-const H_RESET: &str = "x-ratelimit-reset";
-const ACCEPT_JSON: &str = "application/vnd.github+json";
+pub(super) const H_ACCEPT: &str = "Accept";
+pub(super) const H_AUTH: &str = "Authorization";
+pub(super) const H_AGENT: &str = "User-Agent";
+pub(super) const H_VERSION: &str = "X-GitHub-Api-Version";
+pub(super) const H_TYPE: &str = "Content-Type";
+pub(super) const H_RETRY: &str = "retry-after";
+pub(super) const H_REMAINING: &str = "x-ratelimit-remaining";
+pub(super) const H_RESET: &str = "x-ratelimit-reset";
+pub(super) const ACCEPT_JSON: &str = "application/vnd.github+json";
 const ACCEPT_RAW: &str = "application/vnd.github.raw+json";
-const AGENT: &str = "myelin";
+pub(super) const AGENT: &str = "myelin";
 const VERSION: &str = "2022-11-28";
-const JSON: &str = "application/json";
+pub(super) const JSON: &str = "application/json";
 
 pub struct GitHub<H, T> {
     http: H,
@@ -152,7 +153,7 @@ impl<H: HttpClient, T: TokenProvider> Remote for GitHub<H, T> {
                 if !self.json(Method::Get, "branches", None).await?.as_array().is_some_and(Vec::is_empty) {
                     return Err(e);
                 }
-                let body = json!({"message": INIT_MESSAGE, "content": base64(format!("# {}\n", self.repo).as_bytes()), "branch": self.branch});
+                let body = json!({"message": INIT_MESSAGE, "content": BASE64_STANDARD.encode(format!("# {}\n", self.repo)), "branch": self.branch});
                 self.json(Method::Put, &format!("contents/{INIT_FILE}"), Some(body)).await?
             }
             Err(e) => return Err(e),
@@ -207,7 +208,7 @@ impl<H: HttpClient, T: TokenProvider> Remote for GitHub<H, T> {
         let mut tree = Vec::new();
         let mut shas = HashMap::new();
         for (path, bytes) in &plan.additions {
-            let blob = self.json(Method::Post, "git/blobs", Some(json!({"content": base64(bytes), "encoding": "base64"}))).await?;
+            let blob = self.json(Method::Post, "git/blobs", Some(json!({"content": BASE64_STANDARD.encode(bytes), "encoding": "base64"}))).await?;
             let sha = oid(&blob["sha"])?;
             tree.push(json!({"path": path, "mode": FILE_MODE, "type": "blob", "sha": sha}));
             shas.insert(path.as_str(), sha);

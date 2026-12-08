@@ -8,7 +8,7 @@ use futures::executor::block_on;
 use myelin_core::{
     block::sha256_hex,
     repository::{
-        remote::{blob_sha, sync, Error, GitHub, HttpClient, Method, Remote, Request, Response, Result, TokenProvider},
+        remote::{begin, blob_sha, exchange, finish, sync, Error, GitHub, HttpClient, Method, Remote, Request, Response, Result, TokenProvider},
         sync::{Plan, Snapshot},
         IdSource, MemStorage, Node, NodeKind, Repository, SyncState,
     },
@@ -366,4 +366,25 @@ fn a_head_that_keeps_moving_gives_up_without_losing_the_queue() {
 fn blob_sha_matches_git() {
     assert_eq!(blob_sha(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
     assert_eq!(blob_sha(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
+}
+
+#[test]
+fn an_edit_between_exchange_and_finish_stays_queued_and_uploads_next_sync() {
+    let hub = Fake::default();
+    let mut a = device("a");
+    a.note("n", 1);
+    a.sync(&hub).unwrap();
+
+    a.note("n", 1);
+    let gh = GitHub::new(hub.clone(), &a.tokens, "o", "r", "main").unwrap();
+    let x = block_on(exchange(&gh, begin(&mut a.repo).unwrap())).unwrap();
+    a.note("n", 1);
+    assert!(finish(&mut a.repo, x).unwrap().uploaded);
+    assert!(!a.repo.outbox().is_empty());
+    assert_eq!(a.strokes("n"), 3);
+    assert_ne!(hub.0.borrow().files()["files/n.myelin"], blob_sha(&a.repo.load_document("n").unwrap().encode()));
+
+    assert!(a.sync(&hub).unwrap().uploaded);
+    assert_eq!(hub.0.borrow().files()["files/n.myelin"], blob_sha(&a.repo.load_document("n").unwrap().encode()));
+    assert!(a.repo.outbox().is_empty());
 }

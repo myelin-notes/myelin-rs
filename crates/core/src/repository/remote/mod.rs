@@ -1,5 +1,6 @@
 mod encode;
 mod github;
+pub mod oauth;
 
 use std::{collections::HashSet, fmt, io};
 
@@ -9,7 +10,7 @@ pub use github::GitHub;
 use super::{
     sync::{plan, Changes, Plan, Snapshot},
     outbox::OpKind,
-    Repository, Storage, SyncState,
+    Captured, Repository, Storage, SyncState,
 };
 
 const ATTEMPTS: usize = 3;
@@ -114,34 +115,61 @@ pub struct SyncOutcome {
     pub uploaded: bool,
 }
 
-// ponytail: `&mut repo` is held across the remote awaits, so local edits wait out the network; split capture and apply_plan if that shows.
+pub struct Begun {
+    captured: Captured,
+    known: SyncState,
+    generation: String,
+}
+
+/// Network results ready for `finish`; holds no repository.
+pub struct Exchange {
+    begun: Begun,
+    plan: Option<Plan>,
+    sync: SyncState,
+}
+
+pub fn begin<S: Storage>(repo: &mut Repository<S>) -> Result<Begun> {
+    Ok(Begun { captured: repo.capture()?, known: repo.sync.clone(), generation: (repo.ids)() })
+}
+
+pub async fn exchange(remote: &impl Remote, begun: Begun) -> Result<Exchange> {
+    let head = remote.head().await?;
+    if begun.captured.outbox.is_empty() && begun.known.head_revision.as_deref() == Some(&head) {
+        return Ok(Exchange { begun, plan: None, sync: SyncState::default() });
+    }
+    let pending: HashSet<String> = begun
+        .captured
+        .outbox
+        .iter()
+        .filter(|o| matches!(o.kind, OpKind::PushNote { .. }))
+        .filter_map(|o| o.node_id.clone())
+        .collect();
+    let snapshot = remote.download_snapshot(&begun.known, &pending).await?;
+    let base = snapshot.sync.head_revision.clone().ok_or_else(|| Error::Invalid("Remote snapshot has no revision".into()))?;
+    let plan = plan(&begun.captured, snapshot, || begun.generation.clone())?;
+    let sync = if plan.additions.is_empty() && plan.deletions.is_empty() {
+        plan.snapshot.sync.clone()
+    } else {
+        remote.upload(&plan, &base).await?
+    };
+    Ok(Exchange { begun, plan: Some(plan), sync })
+}
+
+/// Edits made since `begin` stay queued for the next sync.
+pub fn finish<S: Storage>(repo: &mut Repository<S>, x: Exchange) -> Result<SyncOutcome> {
+    let Some(plan) = x.plan else { return Ok(SyncOutcome::default()) };
+    let uploaded = !plan.additions.is_empty() || !plan.deletions.is_empty();
+    let changes = repo.apply_plan(&x.begun.captured, plan, x.sync)?;
+    Ok(SyncOutcome { changes, uploaded })
+}
+
+/// Holds `&mut repo` across the network; callers that must not block edits drive `begin`/`exchange`/`finish` themselves.
 pub async fn sync<S: Storage>(repo: &mut Repository<S>, remote: &impl Remote) -> Result<SyncOutcome> {
     for _ in 0..ATTEMPTS {
-        let captured = repo.capture()?;
-        let head = remote.head().await?;
-        if captured.outbox.is_empty() && repo.sync.head_revision.as_deref() == Some(&head) {
-            return Ok(SyncOutcome::default());
+        match exchange(remote, begin(repo)?).await {
+            Err(Error::HeadMoved) => continue,
+            x => return finish(repo, x?),
         }
-        let pending: HashSet<String> = captured
-            .outbox
-            .iter()
-            .filter(|o| matches!(o.kind, OpKind::PushNote { .. }))
-            .filter_map(|o| o.node_id.clone())
-            .collect();
-        let snapshot = remote.download_snapshot(&repo.sync, &pending).await?;
-        let base = snapshot.sync.head_revision.clone().ok_or_else(|| Error::Invalid("Remote snapshot has no revision".into()))?;
-        let plan = plan(&captured, snapshot, || (repo.ids)())?;
-        let uploaded = !plan.additions.is_empty() || !plan.deletions.is_empty();
-        let sync = if uploaded {
-            match remote.upload(&plan, &base).await {
-                Err(Error::HeadMoved) => continue,
-                r => r?,
-            }
-        } else {
-            plan.snapshot.sync.clone()
-        };
-        let changes = repo.apply_plan(&captured, plan, sync)?;
-        return Ok(SyncOutcome { changes, uploaded });
     }
     Err(Error::HeadMoved)
 }
