@@ -191,3 +191,53 @@ fn pen_size_and_stabilization_clamp_at_both_ends() {
         assert_eq!(s.pen.stabilization, st);
     }
 }
+
+#[test]
+fn holding_a_closed_stroke_snaps_it_to_a_shape_that_follows_the_pen() {
+    use myelin_core::{block::BlockKind, shape::Shape};
+    use std::time::Duration;
+    use web_time::Instant;
+    let (mut d, mut s) = (Document::new(), Session::default());
+    let pts = [[100.0, 100.0], [300.0, 100.0], [300.0, 250.0], [100.0, 250.0], [100.0, 103.0]];
+    s.pointer(&mut d, 1, Phase::Started, pts[0], 0.5, false);
+    for w in pts.windows(2) {
+        for k in 1..=20 {
+            let t = k as f32 / 20.0;
+            s.pointer(&mut d, 1, Phase::Moved, [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t], 0.5, false);
+        }
+    }
+    let t0 = Instant::now();
+    s.tick(&mut d, t0);
+    s.tick(&mut d, t0 + Duration::from_millis(300));
+    assert!(s.live_points().next().is_some(), "not held long enough");
+    s.tick(&mut d, t0 + Duration::from_millis(700));
+    assert!(s.live_points().next().is_none());
+    let l = s.active_layer(&d).unwrap();
+    let id = d.blocks(l)[0].id;
+    // The pen sits at the top-left corner, so the opposite corner stays put while it drags.
+    s.pointer(&mut d, 1, Phase::Moved, [60.0, 70.0], 0.5, false);
+    s.pointer(&mut d, 1, Phase::Ended, [60.0, 70.0], 0.5, false);
+    assert!(d.strokes(l, 0).is_empty());
+    let b = &d.blocks(l)[0];
+    assert_eq!(b.id, id);
+    assert!(matches!(b.kind, BlockKind::Shape { shape: Shape::Rect, .. }));
+    assert!((b.rect[0] - 60.0).abs() < 1.0 && (b.rect[1] - 70.0).abs() < 1.0, "{:?}", b.rect);
+    assert!((b.rect[0] + b.rect[2] - 300.0).abs() < 6.0, "{:?}", b.rect);
+}
+
+#[test]
+fn a_moving_pen_never_snaps() {
+    use std::time::Duration;
+    use web_time::Instant;
+    let (mut d, mut s) = (Document::new(), Session::default());
+    let t0 = Instant::now();
+    s.pointer(&mut d, 1, Phase::Started, [0.0, 0.0], 0.5, false);
+    for i in 1..40 {
+        s.pointer(&mut d, 1, Phase::Moved, [i as f32 * 10.0, 0.0], 0.5, false);
+        s.tick(&mut d, t0 + Duration::from_millis(i * 100));
+    }
+    s.pointer(&mut d, 1, Phase::Ended, [400.0, 0.0], 0.5, false);
+    let l = s.active_layer(&d).unwrap();
+    assert_eq!(d.strokes(l, 0).len(), 1);
+    assert!(d.blocks(l).is_empty());
+}

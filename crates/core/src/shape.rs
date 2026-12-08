@@ -89,12 +89,20 @@ impl Shape {
         }
         let mut pts = self.path(rect);
         *pts.get_mut(index)? = to;
+        Self::fit(&pts)
+    }
+
+    /// The line, triangle or quad through 2, 3 or 4 world points, with the rect that bounds them.
+    pub fn fit(pts: &[[f32; 2]]) -> Option<(Self, [f32; 4])> {
+        if !(2..=4).contains(&pts.len()) {
+            return None;
+        }
         let min = pts.iter().fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
         let max = pts.iter().fold([f32::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
         let (w, h) = (max[0] - min[0], max[1] - min[1]);
         // A flat axis has no extent to divide by; its unit coordinate is 0.
-        let unit = |p: [f32; 2]| [if w > 0.0 { (p[0] - min[0]) / w } else { 0.0 }, if h > 0.0 { (p[1] - min[1]) / h } else { 0.0 }];
-        let u: Vec<_> = pts.into_iter().map(unit).collect();
+        let unit = |p: &[f32; 2]| [if w > 0.0 { (p[0] - min[0]) / w } else { 0.0 }, if h > 0.0 { (p[1] - min[1]) / h } else { 0.0 }];
+        let u: Vec<_> = pts.iter().map(unit).collect();
         let shape = match u.len() {
             2 => Self::Line([u[0], u[1]]),
             3 => Self::Triangle([u[0], u[1], u[2]]),

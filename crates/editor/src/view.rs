@@ -599,7 +599,7 @@ impl Render for CanvasView {
         let th = Theme::get(cx);
         self.ensure_gpu(window);
         self.drain_input();
-        self.session.tick(now);
+        self.session.tick(&mut self.doc, now);
         if self.session.animating() {
             window.request_animation_frame();
         }

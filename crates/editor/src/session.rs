@@ -1,4 +1,5 @@
 use myelin_core::{
+    recognize::recognize,
     camera::{Camera, MIN_ZOOM},
     doc::{Document, ElementHandle, LayerId},
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
@@ -168,7 +169,23 @@ struct PointDrag {
     index: usize,
     base: (Shape, [f32; 4]),
     to: (Shape, [f32; 4]),
+    /// Set for a snapped rect or ellipse, whose box grows from this fixed corner instead.
+    pinned: Option<[f32; 2]>,
 }
+
+impl PointDrag {
+    fn to(&mut self, world: [f32; 2]) {
+        if let Some(c) = self.pinned {
+            let (x, y) = (c[0].min(world[0]), c[1].min(world[1]));
+            self.to = (self.base.0, [x, y, (world[0] - c[0]).abs(), (world[1] - c[1]).abs()]);
+        } else if let Some(to) = self.base.0.move_vertex(self.base.1, self.index, world) {
+            self.to = to;
+        }
+    }
+}
+
+const HOLD_MS: u128 = 600;
+const HOLD_SLOP_PX: f32 = 3.0;
 
 struct Pinch {
     mid: [f32; 2],
@@ -213,6 +230,9 @@ pub struct Session {
     drag: Option<Drag>,
     point_edit: Option<BlockId>,
     point_drag: Option<PointDrag>,
+    // The stroke that held still and became a shape, steered by this pointer until it lifts.
+    snapped: Option<u64>,
+    hold: Option<([f32; 2], Option<Instant>)>,
     tap: Option<(u64, [f32; 2])>,
     fingers: Vec<(u64, [f32; 2])>,
     last_pinch: Option<Pinch>,
@@ -276,11 +296,51 @@ impl Session {
     }
 
     pub fn animating(&self) -> bool {
-        self.live.is_some() || !self.fingers.is_empty() || self.mouse_pan.is_some() || self.camera.inertia_running()
+        self.live.is_some() || self.snapped.is_some() || !self.fingers.is_empty() || self.mouse_pan.is_some() || self.camera.inertia_running()
     }
 
-    pub fn tick(&mut self, now: Instant) {
+    pub fn tick(&mut self, doc: &mut Document, now: Instant) {
         self.camera.tick(now);
+        if let Some((_, since)) = &mut self.hold {
+            let since = *since.get_or_insert(now);
+            if now.saturating_duration_since(since).as_millis() >= HOLD_MS {
+                self.hold = None;
+                self.snap_stroke(doc);
+            }
+        }
+    }
+
+    fn snap_stroke(&mut self, doc: &mut Document) {
+        let Some((id, b)) = &self.live else { return };
+        let xy: Vec<[f32; 2]> = b.points().map(|p| [p[0], p[1]]).collect();
+        let Some((shape, rect)) = recognize(&xy) else { return };
+        let pen = xy[xy.len() - 1];
+        let (id, pen_settings) = (*id, self.pen);
+        let layer = self.target_layer(doc);
+        let kind = BlockKind::Shape { shape, color: pen_settings.color.into(), size: pen_settings.size, dashed: pen_settings.dashed, filled: false };
+        let Some(block) = doc.add_block(layer, rect, kind) else { return };
+        self.live = None;
+        let near = |a: &[f32; 2], b: &[f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+        let handles = if matches!(shape, Shape::Rect | Shape::Ellipse) {
+            [[rect[0], rect[1]], [rect[0] + rect[2], rect[1]], [rect[0] + rect[2], rect[1] + rect[3]], [rect[0], rect[1] + rect[3]]].to_vec()
+        } else {
+            shape.vertices(rect)
+        };
+        let index = (0..handles.len()).min_by(|&a, &b| near(&handles[a], &pen).total_cmp(&near(&handles[b], &pen))).unwrap_or(0);
+        let pinned = matches!(shape, Shape::Rect | Shape::Ellipse).then(|| handles[(index + 2) % 4]);
+        self.point_drag = Some(PointDrag { id: block, index, base: (shape, rect), to: (shape, rect), pinned });
+        self.snapped = Some(id);
+    }
+
+    fn commit_point_drag(&mut self, doc: &mut Document) {
+        let Some(pd) = self.point_drag.take() else { return };
+        if pd.to != pd.base
+            && let Some((_, Block { kind: BlockKind::Shape { color, size, dashed, filled, .. }, .. })) = doc.find_block(pd.id)
+        {
+            let kind = BlockKind::Shape { shape: pd.to.0, color: *color, size: *size, dashed: *dashed, filled: *filled };
+            doc.set_kind(pd.id, kind);
+            doc.set_rect(&ElementHandle::Block(pd.id), pd.to.1);
+        }
     }
 
     pub fn live_points(&self) -> impl Iterator<Item = &P3> {
@@ -307,6 +367,13 @@ impl Session {
         let Some((live, b)) = &mut self.live else { return };
         if *live == id {
             b.point(self.camera.screen_to_world(pos), pressure, self.camera.zoom, predicted);
+            if !predicted {
+                match &mut self.hold {
+                    Some((at, since)) if (at[0] - pos[0]).hypot(at[1] - pos[1]) > HOLD_SLOP_PX => (*at, *since) = (pos, None),
+                    None => self.hold = Some((pos, None)),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -314,6 +381,7 @@ impl Session {
         if self.live.as_ref().is_none_or(|(i, _)| *i != id) {
             return;
         }
+        self.hold = None;
         let Some((_, b)) = self.live.take() else { return };
         if commit {
             if let Some((packed, ends)) = b.finish() {
@@ -333,6 +401,33 @@ impl Session {
     }
 
     fn pen(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+        if self.snapped == Some(id) {
+            if predicted {
+                return;
+            }
+            let world = self.camera.screen_to_world(pos);
+            match phase {
+                Phase::Moved | Phase::Started => {
+                    if let Some(pd) = &mut self.point_drag {
+                        pd.to(world);
+                    }
+                }
+                Phase::Ended => {
+                    self.snapped = None;
+                    if let Some(pd) = &mut self.point_drag {
+                        pd.to(world);
+                    }
+                    self.commit_point_drag(doc);
+                }
+                Phase::Cancelled => {
+                    self.snapped = None;
+                    if let Some(pd) = self.point_drag.take() {
+                        doc.remove_block(pd.id);
+                    }
+                }
+            }
+            return;
+        }
         match phase {
             Phase::Started if !predicted => self.stroke_begin(id, pos, pressure),
             Phase::Started | Phase::Moved => self.stroke_point(id, pos, pressure, predicted),
@@ -658,25 +753,19 @@ impl Session {
                 let dist = |p: &[f32; 2]| (world[0] - p[0]).hypot(world[1] - p[1]);
                 let points = shape.vertices(*rect);
                 let Some((index, _)) = points.iter().enumerate().filter(|(_, p)| dist(p) <= reach).min_by(|a, b| dist(a.1).total_cmp(&dist(b.1))) else { return false };
-                self.point_drag = Some(PointDrag { id, index, base: (*shape, *rect), to: (*shape, *rect) });
+                self.point_drag = Some(PointDrag { id, index, base: (*shape, *rect), to: (*shape, *rect), pinned: None });
                 true
             }
             Phase::Moved => {
                 let Some(pd) = &mut self.point_drag else { return false };
-                if let Some(to) = pd.base.0.move_vertex(pd.base.1, pd.index, world) {
-                    pd.to = to;
-                }
+                pd.to(world);
                 true
             }
             Phase::Ended => {
-                let Some(pd) = self.point_drag.take() else { return false };
-                if pd.to != pd.base
-                    && let Some((_, Block { kind: BlockKind::Shape { color, size, dashed, filled, .. }, .. })) = doc.find_block(pd.id)
-                {
-                    let kind = BlockKind::Shape { shape: pd.to.0, color: *color, size: *size, dashed: *dashed, filled: *filled };
-                    doc.set_kind(pd.id, kind);
-                    doc.set_rect(&ElementHandle::Block(pd.id), pd.to.1);
+                if self.point_drag.is_none() {
+                    return false;
                 }
+                self.commit_point_drag(doc);
                 true
             }
             Phase::Cancelled => self.point_drag.take().is_some(),
