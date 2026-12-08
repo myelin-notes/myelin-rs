@@ -65,20 +65,14 @@ fn in_polygon(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
     inside
 }
 
-/// The visible strokes and blocks a sweep catches: a marquee whatever its box touches (half of a page or PDF), a lasso whatever has
-/// its centre inside.
+/// The visible strokes and blocks a sweep catches: a marquee whatever its box touches, a lasso whatever has its centre inside.
 fn swept(doc: &Document, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHandle> {
     let min_points = if mode == SelectMode::Lasso { 3 } else { 2 };
     if path.len() < min_points {
         return Vec::new();
     }
     let bb = path.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
-    let catches = |[x, y, w, h]: [f32; 4], backdrop: bool| match mode {
-        SelectMode::Rect if backdrop => {
-            let ow = (bb[2].min(x + w) - bb[0].max(x)).max(0.0);
-            let oh = (bb[3].min(y + h) - bb[1].max(y)).max(0.0);
-            ow * oh > w * h * 0.5
-        }
+    let catches = |[x, y, w, h]: [f32; 4]| match mode {
         SelectMode::Rect => x <= bb[2] && x + w >= bb[0] && y <= bb[3] && y + h >= bb[1],
         SelectMode::Lasso => {
             let c = [x + w / 2.0, y + h / 2.0];
@@ -88,17 +82,17 @@ fn swept(doc: &Document, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHand
     let mut out = Vec::new();
     for l in doc.layers().iter().filter(|l| l.visible) {
         for (index, s) in l.stroke_bounds().iter().enumerate() {
-            if s.iter().all(|v| v.is_finite()) && catches([s[0], s[1], s[2] - s[0], s[3] - s[1]], false) {
+            if s.iter().all(|v| v.is_finite()) && catches([s[0], s[1], s[2] - s[0], s[3] - s[1]]) {
                 out.push(ElementHandle::Stroke { layer: l.id, index: index as u32 });
             }
         }
         for b in doc.blocks(l.id) {
-            if catches(b.rect, is_backdrop(doc, b.id)) {
+            if catches(b.rect) {
                 out.push(ElementHandle::Block(b.id));
             }
             if let BlockKind::Page(p) = &b.kind {
                 let ink = p.ink.iter().map(|i| ElementHandle::Ink { page: b.id, id: i.id });
-                out.extend(ink.filter(|e| doc.bounds(e).is_some_and(|r| catches(r, false))));
+                out.extend(ink.filter(|e| doc.bounds(e).is_some_and(|r| catches(r))));
             }
         }
     }
