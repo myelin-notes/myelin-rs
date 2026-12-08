@@ -76,6 +76,21 @@ impl Shape {
         }
     }
 
+    pub fn is_box(&self) -> bool {
+        matches!(self, Self::Rect | Self::Ellipse)
+    }
+
+    /// A rect's corners in path order, clockwise from the top left.
+    pub fn box_corners(r: [f32; 4]) -> [[f32; 2]; 4] {
+        [[r[0], r[1]], [r[0] + r[2], r[1]], [r[0] + r[2], r[1] + r[3]], [r[0], r[1] + r[3]]]
+    }
+
+    /// `rect` after dragging corner `index` to `to`, the opposite corner staying put.
+    pub fn drag_corner(rect: [f32; 4], index: usize, to: [f32; 2]) -> [f32; 4] {
+        let c = Self::box_corners(rect)[(index + 2) % 4];
+        [c[0].min(to[0]), c[1].min(to[1]), (to[0] - c[0]).abs(), (to[1] - c[1]).abs()]
+    }
+
     /// The shape and rect after dragging editable point `index` to `to` (world units); `None` for an unknown index.
     /// A rect becomes a quad, an ellipse becomes a circle about its centre, and the rect always re-fits the points.
     pub fn move_vertex(&self, rect: [f32; 4], index: usize, to: [f32; 2]) -> Option<(Self, [f32; 4])> {

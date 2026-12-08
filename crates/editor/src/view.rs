@@ -507,7 +507,7 @@ impl CanvasView {
                     BlockKind::Audio { .. } => gpu.audio.prepare(&mut ctx, &mut gpu.text, &self.audio, doc.client_id(), th, srgb, cx),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
-                    BlockKind::Shape { .. } => {} // drawn in stage 2
+                    BlockKind::Shape { .. } => {} // drawn with the ink so it layers and previews drags like a stroke
                 }
                 i += n;
             }
@@ -523,19 +523,8 @@ impl CanvasView {
             let start = self.anchored.len() as u32;
             let fill_start = self.fills.len() as u32;
             for b in doc.blocks(l.id) {
-                if let (BlockKind::Shape { color, size, dashed, filled, .. }, Some((shape, rect))) = (&b.kind, self.session.block_shape(b)) {
-                    let r = size / 2.0;
-                    if rect[0] - r > emax[0] || rect[1] - r > emax[1] || rect[0] + rect[2] + r < emin[0] || rect[1] + rect[3] + r < emin[1] {
-                        continue;
-                    }
-                    let idx = (*color).min(8) as u8;
-                    if *filled {
-                        self.fill_scratch.clear();
-                        shape::fill(&shape, rect, &mut self.fill_scratch);
-                        let c = colors[idx as usize];
-                        self.fills.extend(self.fill_scratch.iter().map(|&pos| FillVertex { pos, color: c }));
-                    }
-                    shape::outline(&shape, rect, *size, *dashed, idx, &mut self.anchored);
+                if let Some(geom) = self.session.block_shape(b) {
+                    shape::draw(b, geom, (emin, emax), &colors, &mut self.fill_scratch, &mut self.anchored, &mut self.fills);
                     continue;
                 }
                 let BlockKind::Page(p) = &b.kind else { continue };

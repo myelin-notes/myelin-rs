@@ -110,14 +110,6 @@ const CORNERS: [Handle; 4] = [Handle::TopLeft, Handle::TopRight, Handle::BottomL
 const SIDES: [Handle; 2] = [Handle::Left, Handle::Right];
 const ALL: [Handle; 8] = [Handle::TopLeft, Handle::Top, Handle::TopRight, Handle::Left, Handle::Right, Handle::BottomLeft, Handle::Bottom, Handle::BottomRight];
 
-fn shape_of(doc: &Document, e: &ElementHandle) -> Option<Shape> {
-    let ElementHandle::Block(id) = e else { return None };
-    match doc.find_block(*id) {
-        Some((_, Block { kind: BlockKind::Shape { shape, .. }, .. })) => Some(*shape),
-        _ => None,
-    }
-}
-
 /// `base` with the dragged edges moved by `d`, each axis on its own; a side never shrinks below 1 unit.
 fn stretched(base: [f32; 4], handle: Handle, d: [f32; 2]) -> [f32; 4] {
     let [x, y, w, h] = base;
@@ -156,27 +148,6 @@ pub(super) struct Drag {
     scale: [f32; 2],
     /// Uncommitted rect: pointer moves never write the document.
     rect: [f32; 4],
-}
-
-/// A shape point being dragged: the uncommitted result, like `Drag::rect`.
-pub(super) struct PointDrag {
-    pub id: BlockId,
-    pub index: usize,
-    pub base: (Shape, [f32; 4]),
-    pub to: (Shape, [f32; 4]),
-    /// Set for a snapped rect or ellipse, whose box grows from this fixed corner instead.
-    pub pinned: Option<[f32; 2]>,
-}
-
-impl PointDrag {
-    pub fn to(&mut self, world: [f32; 2]) {
-        if let Some(c) = self.pinned {
-            let (x, y) = (c[0].min(world[0]), c[1].min(world[1]));
-            self.to = (self.base.0, [x, y, (world[0] - c[0]).abs(), (world[1] - c[1]).abs()]);
-        } else if let Some(to) = self.base.0.move_vertex(self.base.1, self.index, world) {
-            self.to = to;
-        }
-    }
 }
 
 /// The one pointer gesture in flight; the rects it holds are uncommitted, so moves never write the document.
@@ -250,16 +221,6 @@ impl Session {
         self.sel.stamp(doc);
     }
 
-    pub(super) fn commit_point_drag(&mut self, doc: &mut Document, pd: PointDrag) {
-        if pd.to != pd.base
-            && let Some((_, Block { kind: BlockKind::Shape { color, size, dashed, filled, .. }, .. })) = doc.find_block(pd.id)
-        {
-            let kind = BlockKind::Shape { shape: pd.to.0, color: *color, size: *size, dashed: *dashed, filled: *filled };
-            doc.set_kind(pd.id, kind);
-            doc.set_rect(&ElementHandle::Block(pd.id), pd.to.1);
-        }
-    }
-
     /// The resize handles the selection offers: sides for width-only elements, corners for the rest, none when the size is fixed.
     pub fn handles(&self, doc: &Document) -> &'static [Handle] {
         if self.point_editing(doc).is_some() {
@@ -267,8 +228,8 @@ impl Session {
         }
         let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else { return &[] };
         match &e {
-            _ if matches!(shape_of(doc, &e), Some(Shape::Line(_))) => &CORNERS,
-            _ if shape_of(doc, &e).is_some() => &ALL,
+            _ if matches!(shape_block::of(doc, &e), Some(Shape::Line(_))) => &CORNERS,
+            _ if shape_block::of(doc, &e).is_some() => &ALL,
             ElementHandle::Block(id) if is_text_like(doc, *id) => &SIDES,
             _ => &CORNERS,
         }
@@ -379,7 +340,7 @@ impl Session {
     /// The shape whose points are being edited; editing ends when the selection moves off it.
     pub fn point_editing(&self, doc: &Document) -> Option<BlockId> {
         let id = self.sel.point_edit?;
-        (self.selected == Some(ElementHandle::Block(id)) && shape_of(doc, &ElementHandle::Block(id)).is_some()).then_some(id)
+        (self.selected == Some(ElementHandle::Block(id)) && shape_block::of(doc, &ElementHandle::Block(id)).is_some()).then_some(id)
     }
 
     /// Starts point editing on the selected shape, or ends it.
@@ -388,7 +349,7 @@ impl Session {
             self.sel.gesture = Gesture::Idle;
         }
         self.sel.point_edit = match (&self.selected, self.sel.point_edit) {
-            (Some(e @ ElementHandle::Block(id)), None) if shape_of(doc, e).is_some() => Some(*id),
+            (Some(e @ ElementHandle::Block(id)), None) if shape_block::of(doc, e).is_some() => Some(*id),
             _ => None,
         };
     }
@@ -438,10 +399,7 @@ impl Session {
         let Some(on) = self.fill_ui(doc) else { return };
         for (e, _) in self.targets(doc) {
             let ElementHandle::Block(id) = e else { continue };
-            if let Some((_, Block { kind: BlockKind::Shape { shape, color, size, dashed, .. }, .. })) = doc.find_block(id) {
-                let kind = BlockKind::Shape { shape: *shape, color: *color, size: *size, dashed: *dashed, filled: !on };
-                doc.set_kind(id, kind);
-            }
+            shape_block::update(doc, id, |_, filled| *filled = !on);
         }
     }
 
@@ -461,7 +419,7 @@ impl Session {
         }
         let world = self.camera.screen_to_world(pos);
         if let Some(e @ ElementHandle::Block(id)) = doc.hit(world, STROKE_HIT_PX / self.camera.zoom, true, |_| true)
-            && shape_of(doc, &e).is_some()
+            && shape_block::of(doc, &e).is_some()
         {
             self.select(doc, Some(e));
             if matches!(self.sel.gesture, Gesture::Drag(_) | Gesture::Vertex(_)) {
@@ -597,11 +555,8 @@ impl Session {
         if let Some(id) = self.point_editing(doc)
             && let Some((_, Block { kind: BlockKind::Shape { shape, .. }, rect, .. })) = doc.find_block(id)
         {
-            let reach = HANDLE_HIT_PX / zoom;
-            let dist = |p: &[f32; 2]| (world[0] - p[0]).hypot(world[1] - p[1]);
-            let points = shape.vertices(*rect);
-            if let Some((index, _)) = points.iter().enumerate().filter(|(_, p)| dist(p) <= reach).min_by(|a, b| dist(a.1).total_cmp(&dist(b.1))) {
-                self.sel.gesture = Gesture::Vertex(PointDrag { id, index, base: (*shape, *rect), to: (*shape, *rect), pinned: None });
+            if let Some(pd) = PointDrag::grab(id, *shape, *rect, world, HANDLE_HIT_PX / zoom) {
+                self.sel.gesture = Gesture::Vertex(pd);
                 return;
             }
         }
@@ -705,7 +660,7 @@ impl Session {
                 let text = matches!(&d.target, ElementHandle::Block(id) if is_text_like(doc, *id));
                 d.rect = match d.resize {
                     None => [x + dx, y + dy, w, h],
-                    Some(handle) if shape_of(doc, &d.target).is_some() => stretched(d.base, handle, [dx, dy]),
+                    Some(handle) if shape_block::of(doc, &d.target).is_some() => stretched(d.base, handle, [dx, dy]),
                     Some(handle) => resized(d.base, handle, [dx, dy], text, d.scale),
                 };
             }
@@ -715,7 +670,7 @@ impl Session {
     fn gesture_ended(&mut self, doc: &mut Document) {
         match std::mem::take(&mut self.sel.gesture) {
             Gesture::Idle => {}
-            Gesture::Vertex(pd) => self.commit_point_drag(doc, pd),
+            Gesture::Vertex(pd) => pd.commit(doc),
             Gesture::GroupMove { d, .. } => self.commit_group_drag(doc, d),
             Gesture::Sweep(s) => {
                 // Whatever hangs in a swept page moves with it.

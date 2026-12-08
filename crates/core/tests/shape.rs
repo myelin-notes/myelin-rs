@@ -127,3 +127,10 @@ fn ellipse_radius_handle_makes_a_circle_about_the_centre() {
     assert_eq!((shape, rect), (Shape::Ellipse, [-10.0, -40.0, 120.0, 120.0]));
     assert!(Shape::Ellipse.move_vertex([0.0; 4], 1, [0.0; 2]).is_none());
 }
+
+#[test]
+fn dragging_a_box_corner_keeps_the_opposite_corner_fixed() {
+    let r = [10.0, 20.0, 30.0, 40.0];
+    assert_eq!(Shape::drag_corner(r, 0, [60.0, 90.0]), [40.0, 60.0, 20.0, 30.0]);
+    assert_eq!(Shape::drag_corner(r, 2, [0.0, 0.0]), [0.0, 0.0, 10.0, 20.0]);
+}

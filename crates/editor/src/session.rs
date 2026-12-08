@@ -12,14 +12,14 @@ use web_time::Instant;
 mod selection;
 
 use crate::{
-    blocks::{latex, page::flow::Flow},
+    blocks::{latex, page::flow::Flow, shape::{self as shape_block, PointDrag}},
     palette::Palette,
     pen::{Pen, StrokeBuilder},
     ruler::{Ruler, Side},
 };
 
 pub use selection::{AnchorUi, Handle, SELECT_PAD_PX};
-use selection::{Gesture, PointDrag, Selection};
+use selection::{Gesture, Selection};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -209,15 +209,7 @@ impl Session {
         let kind = BlockKind::Shape { shape, color: pen_settings.color.into(), size: pen_settings.size, dashed: pen_settings.dashed, filled: false };
         let Some(block) = doc.add_block(layer, rect, kind) else { return };
         self.live = None;
-        let near = |a: &[f32; 2], b: &[f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
-        let handles = if matches!(shape, Shape::Rect | Shape::Ellipse) {
-            [[rect[0], rect[1]], [rect[0] + rect[2], rect[1]], [rect[0] + rect[2], rect[1] + rect[3]], [rect[0], rect[1] + rect[3]]].to_vec()
-        } else {
-            shape.vertices(rect)
-        };
-        let index = (0..handles.len()).min_by(|&a, &b| near(&handles[a], &pen).total_cmp(&near(&handles[b], &pen))).unwrap_or(0);
-        let pinned = matches!(shape, Shape::Rect | Shape::Ellipse).then(|| handles[(index + 2) % 4]);
-        self.sel.gesture = Gesture::Vertex(PointDrag { id: block, index, base: (shape, rect), to: (shape, rect), pinned });
+        self.sel.gesture = Gesture::Vertex(PointDrag::snap(block, shape, rect, pen));
         self.snapped = Some(id);
     }
 
@@ -301,7 +293,7 @@ impl Session {
                     self.snapped = None;
                     if let Some(mut pd) = self.sel.take_vertex() {
                         pd.to(world);
-                        self.commit_point_drag(doc, pd);
+                        pd.commit(doc);
                     }
                 }
                 Phase::Cancelled => {
