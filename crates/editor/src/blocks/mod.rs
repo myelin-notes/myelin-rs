@@ -13,6 +13,7 @@ pub mod edit;
 pub mod latex;
 pub mod page;
 pub mod pdf;
+pub mod shape;
 pub mod text;
 
 pub struct RendererInit<'a> {

@@ -2,6 +2,7 @@ use myelin_core::{
     camera::{Camera, MIN_ZOOM},
     doc::{Document, ElementHandle, LayerId},
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
+    shape::Shape,
     stroke::{self, P3},
     synth,
 };
@@ -111,6 +112,31 @@ impl Handle {
 
 const CORNERS: [Handle; 4] = [Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
 const SIDES: [Handle; 2] = [Handle::Left, Handle::Right];
+const ALL: [Handle; 8] = [Handle::TopLeft, Handle::Top, Handle::TopRight, Handle::Left, Handle::Right, Handle::BottomLeft, Handle::Bottom, Handle::BottomRight];
+
+fn shape_of(doc: &Document, e: &ElementHandle) -> Option<Shape> {
+    let ElementHandle::Block(id) = e else { return None };
+    match doc.find_block(*id) {
+        Some((_, Block { kind: BlockKind::Shape { shape, .. }, .. })) => Some(*shape),
+        _ => None,
+    }
+}
+
+/// `base` with the dragged edges moved by `d`, each axis on its own; a side never shrinks below 1 unit.
+fn stretched(base: [f32; 4], handle: Handle, d: [f32; 2]) -> [f32; 4] {
+    let [x, y, w, h] = base;
+    let [sx, sy] = handle.at().map(|f| f * 2.0 - 1.0);
+    let axis = |pos: f32, len: f32, s: f32, d: f32| {
+        if s == 0.0 {
+            return (pos, len);
+        }
+        let n = (len + s * d).max(1.0);
+        (if s < 0.0 { pos + len - n } else { pos }, n)
+    };
+    let (nx, nw) = axis(x, w, sx, d[0]);
+    let (ny, nh) = axis(y, h, sy, d[1]);
+    [nx, ny, nw, nh]
+}
 
 /// `base` dragged by `d` from `handle`, the opposite edge or corner staying put. Width-only elements stretch sideways; the rest keep their aspect.
 fn resized(base: [f32; 4], handle: Handle, d: [f32; 2], width_only: bool, scale: [f32; 2]) -> [f32; 4] {
@@ -528,6 +554,8 @@ impl Session {
     pub fn handles(&self, doc: &Document) -> &'static [Handle] {
         let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else { return &[] };
         match &e {
+            _ if matches!(shape_of(doc, &e), Some(Shape::Line(_))) => &CORNERS,
+            _ if shape_of(doc, &e).is_some() => &ALL,
             ElementHandle::Block(id) if is_text_like(doc, *id) => &SIDES,
             _ => &CORNERS,
         }
@@ -738,6 +766,7 @@ impl Session {
                 let text = matches!(&d.target, ElementHandle::Block(id) if is_text_like(doc, *id));
                 d.rect = match d.resize {
                     None => [x + dx, y + dy, w, h],
+                    Some(handle) if shape_of(doc, &d.target).is_some() => stretched(d.base, handle, [dx, dy]),
                     Some(handle) => resized(d.base, handle, [dx, dy], text, d.scale),
                 };
             }

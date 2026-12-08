@@ -100,3 +100,22 @@ fn round_fs(in: RoundOut) -> @location(0) vec4<f32> {
     }
     return in.tint * a;
 }
+
+struct FillOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) color: vec4<f32>,
+};
+
+@vertex
+fn fill_vs(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> FillOut {
+    let s = (pos + g.offset) * g.px_per_unit;
+    var out: FillOut;
+    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.color = color;
+    return out;
+}
+
+@fragment
+fn fill_fs(in: FillOut) -> @location(0) vec4<f32> {
+    return in.color;
+}

@@ -35,6 +35,19 @@ pub(crate) fn quad_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
     wgpu::VertexBufferLayout { array_stride: size_of::<QuadInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS }
 }
 
+/// A world-space triangle-list vertex; `color` is premultiplied, target-space.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub(crate) struct FillVertex {
+    pub pos: [f32; 2],
+    pub color: [f32; 4],
+}
+
+fn fill_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
+    const ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+    wgpu::VertexBufferLayout { array_stride: size_of::<FillVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRS }
+}
+
 #[derive(Clone, Copy, PartialEq)]
 pub enum QuadSrc {
     Solid,
@@ -98,6 +111,8 @@ pub struct Frame<'a> {
     /// Anchored strokes of every layer, drawn above that layer's blocks; each `LayerDraw::anchored` is a range of it.
     pub anchored: &'a [[u32; 2]],
     pub quads: &'a [Quad],
+    /// Shape fills of every layer, drawn above that layer's quads and below its ink; each `LayerDraw::fills` is a range of it.
+    pub fills: &'a [FillVertex],
     pub textures: &'a TextureCache,
     pub glyph_atlas: &'a wgpu::BindGroup,
 }
@@ -108,6 +123,7 @@ pub struct LayerDraw<'a> {
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
     pub anchored: Range<u32>,
+    pub fills: Range<u32>,
     pub live: bool,
     pub preview: bool,
 }
@@ -128,6 +144,8 @@ pub struct Renderer {
     quad_pipeline: wgpu::RenderPipeline,
     glyph_pipeline: wgpu::RenderPipeline,
     round_pipeline: wgpu::RenderPipeline,
+    fill_pipeline: wgpu::RenderPipeline,
+    fill_buf: gpu::GrowBuffer,
     white: wgpu::BindGroup,
     quad_buf: gpu::GrowBuffer,
     quad_scratch: Vec<QuadInst>,
@@ -253,6 +271,18 @@ impl Renderer {
             "round_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
+        let fill_pipeline = gpu::pipeline(
+            device,
+            format,
+            "fill",
+            &quad_shader,
+            &[Some(&globals_layout)],
+            &[fill_vertex_layout()],
+            "fill_vs",
+            "fill_fs",
+            wgpu::PrimitiveTopology::TriangleList,
+        );
+        let fill_buf = gpu::GrowBuffer::new(device, "fills", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, 1024 * size_of::<FillVertex>() as u64);
         let white_tex = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
@@ -285,6 +315,8 @@ impl Renderer {
             quad_pipeline,
             glyph_pipeline,
             round_pipeline,
+            fill_pipeline,
+            fill_buf,
             white,
             quad_buf,
             quad_scratch: Vec::new(),
@@ -348,6 +380,12 @@ impl Renderer {
         self.quad_buf.reserve(device, queue, bytes.len() as u64, 0);
         queue.write_buffer(&self.quad_buf.buf, 0, bytes);
 
+        if !f.fills.is_empty() {
+            let bytes = bytemuck::cast_slice(f.fills);
+            self.fill_buf.reserve(device, queue, bytes.len() as u64, 0);
+            queue.write_buffer(&self.fill_buf.buf, 0, bytes);
+        }
+
         let verts = 2 * (n_max + 3);
         let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("background") });
         let mut instances = live_points + preview_points + anchored_points;
@@ -399,6 +437,11 @@ impl Renderer {
                         }
                         i += n;
                     }
+                }
+                if !layer.fills.is_empty() {
+                    pass.set_pipeline(&self.fill_pipeline);
+                    pass.set_vertex_buffer(0, self.fill_buf.buf.slice(..));
+                    pass.draw(layer.fills.clone(), 0..1);
                 }
                 pass.set_pipeline(&self.ink_pipeline);
                 pass.set_bind_group(0, &self.globals, &[]);

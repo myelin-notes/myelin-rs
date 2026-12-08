@@ -26,10 +26,10 @@ use myelin_core::{
 };
 
 use crate::{
-    blocks::{edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, text::TextRenderer},
+    blocks::{edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, shape, text::TextRenderer},
     gpu::GpuInk,
     ink::{self, Ink},
-    render::{Frame, LayerDraw, Quad, Renderer, target_color},
+    render::{FillVertex, Frame, LayerDraw, Quad, Renderer, target_color},
     palette,
     session::{Phase, Session},
     textures::TextureCache,
@@ -118,6 +118,9 @@ pub struct CanvasView {
     /// Records of every visible anchored stroke, moved to its current origin; `anchored_ranges` splits them per layer.
     anchored: Vec<[u32; 2]>,
     anchored_ranges: Vec<Range<u32>>,
+    fills: Vec<FillVertex>,
+    fill_ranges: Vec<Range<u32>>,
+    fill_scratch: Vec<[f32; 2]>,
     quads: Vec<Quad>,
     quad_ranges: Vec<Range<usize>>,
     executor: BackgroundExecutor,
@@ -208,6 +211,9 @@ impl CanvasView {
             preview: Vec::new(),
             anchored: Vec::new(),
             anchored_ranges: Vec::new(),
+            fills: Vec::new(),
+            fill_ranges: Vec::new(),
+            fill_scratch: Vec::new(),
             quads: Vec::new(),
             quad_ranges: Vec::new(),
             executor: cx.background_executor().clone(),
@@ -462,9 +468,29 @@ impl CanvasView {
         // ponytail: anchored ink is drawn at full detail, re-packed at its origin each frame, culled per stroke; give it LOD and chunks if pages carry thousands.
         self.anchored.clear();
         self.anchored_ranges.clear();
+        self.fills.clear();
+        self.fill_ranges.clear();
+        let colors = *gpu.renderer.colors();
         for l in &visible {
             let start = self.anchored.len() as u32;
+            let fill_start = self.fills.len() as u32;
             for b in doc.blocks(l.id) {
+                if let BlockKind::Shape { shape, color, size, dashed, filled } = &b.kind {
+                    let rect = self.session.block_rect(b);
+                    let r = size / 2.0;
+                    if rect[0] - r > emax[0] || rect[1] - r > emax[1] || rect[0] + rect[2] + r < emin[0] || rect[1] + rect[3] + r < emin[1] {
+                        continue;
+                    }
+                    let idx = (*color).min(8) as u8;
+                    if *filled {
+                        self.fill_scratch.clear();
+                        shape::fill(shape, rect, &mut self.fill_scratch);
+                        let c = colors[idx as usize];
+                        self.fills.extend(self.fill_scratch.iter().map(|&pos| FillVertex { pos, color: c }));
+                    }
+                    shape::outline(shape, rect, *size, *dashed, idx, &mut self.anchored);
+                    continue;
+                }
                 let BlockKind::Page(p) = &b.kind else { continue };
                 let rect = self.session.block_rect(b);
                 for ink in &p.ink {
@@ -483,6 +509,7 @@ impl CanvasView {
                 }
             }
             self.anchored_ranges.push(start..self.anchored.len() as u32);
+            self.fill_ranges.push(fill_start..self.fills.len() as u32);
         }
         if !self.anchored.is_empty() {
             self.anchored.extend([[0; 2]; 2]);
@@ -496,9 +523,11 @@ impl CanvasView {
             .zip(&self.ranges)
             .zip(&self.quad_ranges)
             .zip(&self.anchored_ranges)
-            .map(|(((l, ranges), quads), anchored)| LayerDraw {
+            .zip(&self.fill_ranges)
+            .map(|((((l, ranges), quads), anchored), fills)| LayerDraw {
                 quads: quads.clone(),
                 anchored: anchored.clone(),
+                fills: fills.clone(),
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
                 ranges,
                 live: active == Some(l.id),
@@ -519,6 +548,7 @@ impl CanvasView {
             preview: &self.preview,
             anchored: &self.anchored,
             quads: &self.quads,
+            fills: &self.fills,
             textures: &gpu.textures,
             glyph_atlas: gpu.text.atlas_bind_group(),
         };
