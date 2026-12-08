@@ -3682,6 +3682,9 @@ version = "0.1.0"
 dependencies = [
  "bytemuck",
  "pulldown-cmark",
+ "serde",
+ "serde_json",
+ "sha2",
  "web-time",
  "yrs",
 ]

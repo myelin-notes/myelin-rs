@@ -4,6 +4,7 @@ pub mod camera;
 pub mod doc;
 pub mod markdown;
 pub mod node;
+pub mod repository;
 pub mod stroke;
 pub mod synth;
 pub mod table;

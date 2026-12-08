@@ -229,7 +229,6 @@ impl Document {
     pub fn new() -> Self {
         let doc = Doc::new();
         let root = doc.get_or_insert_map("layers");
-        let blobs = Blobs::new(doc.client_id().get());
         let pending = Arc::new(Mutex::new(Pending::default()));
         let sink = pending.clone();
         root.observe_deep("cache", move |txn, events| {
@@ -237,7 +236,7 @@ impl Document {
                 sink.lock().unwrap().record(txn, events);
             }
         });
-        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, node_rev: 0, skips: HashMap::new(), pending, undo: HashMap::new(), origins: HashMap::new(), blobs }
+        Self { doc, root, layers: Vec::new(), counter: 0, epoch: 0, blocks_rev: 0, node_rev: 0, skips: HashMap::new(), pending, undo: HashMap::new(), origins: HashMap::new(), blobs: Blobs::default() }
     }
 
     pub fn load(bytes: &[u8]) -> Result<Self, Error> {
