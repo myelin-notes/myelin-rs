@@ -64,3 +64,33 @@ fn scribbles_and_tiny_strokes_are_left_alone() {
     assert!(recognize(&trace(&[[0.0, 0.0], [10.0, 0.0]], 20, false)).is_none(), "under the minimum line span");
     assert!(recognize(&[[0.0, 0.0]; 20]).is_none());
 }
+
+#[test]
+fn sloppy_rects_and_circles_are_not_confused() {
+    // Rounded corners (radius 25) and a closing overshoot along the top edge.
+    let mut rounded = Vec::new();
+    for (k, c) in [[95.0, 45.0], [-95.0, 45.0], [-95.0, -45.0], [95.0, -45.0]].iter().enumerate() {
+        for j in 0..=10 {
+            let t = (k as f32 + j as f32 / 10.0) * TAU / 4.0;
+            rounded.push([200.0 + c[0] + 25.0 * t.cos(), 200.0 + c[1] + 25.0 * t.sin()]);
+        }
+    }
+    rounded.extend((0..6).map(|i| [200.0 + 95.0 + 25.0 - i as f32 * 8.0, 200.0 + 45.0 + 25.0]));
+    let (shape, rect) = recognize(&rounded).unwrap();
+    assert_eq!(shape, Shape::Rect);
+    assert!((rect[2] - 240.0).abs() < 5.0, "overshoot doesn't widen it: {rect:?}");
+
+    // Squarish lumps on a circle, started part way round.
+    let lumpy: Vec<_> = (0..=90)
+        .map(|i| {
+            let a = 0.7 + i as f32 / 90.0 * TAU;
+            let r = 80.0 * (1.0 + 0.05 * (4.0 * a).cos());
+            [200.0 + r * a.cos() + jitter(i, 2.0), 200.0 + r * a.sin() + jitter(i + 3, 2.0)]
+        })
+        .collect();
+    assert_eq!(recognize(&lumpy).unwrap().0, Shape::Ellipse);
+
+    let (c, s) = (0.5f32.cos(), 0.5f32.sin());
+    let tilted: Vec<_> = [[-60.0, -40.0], [60.0, -40.0], [60.0, 40.0], [-60.0, 40.0]].map(|[x, y]| [200.0 + x * c - y * s, 200.0 + x * s + y * c]).to_vec();
+    assert!(matches!(recognize(&trace(&tilted, 20, true)).unwrap().0, Shape::Quad(_)));
+}

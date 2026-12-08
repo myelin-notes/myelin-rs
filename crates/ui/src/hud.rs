@@ -36,6 +36,7 @@ icons! {
     ROWS = "rows-3",
     TRASH = "trash-2",
     ELLIPSIS = "ellipsis",
+    FILL = "paint-bucket",
 }
 
 pub fn assets() -> AssetRegistry {

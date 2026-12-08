@@ -183,6 +183,7 @@ impl Chrome {
                     self.bar_button(th, layout, "anchor-space", ui::t!(cx, canvas.selectionToolbar.makeSpace), icons::ROWS, ui.makes_space, !live || !ui.anchored, None, |t| t.session.toggle_space(&mut t.doc)),
                 ]
             });
+            let fill = c.session.fill_ui(&c.doc).map(|on| self.bar_button(th, layout, "fill", ui::t!(cx, canvas.selectionToolbar.fillShape), icons::FILL, on, !live, None, |t| t.session.toggle_fill(&mut t.doc)));
             let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, !live, Some(th.tokens.palette.destructive_text), |t| t.session.delete_selected(&mut t.doc));
             let measured = self.bar_size.clone();
             // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.
@@ -198,6 +199,7 @@ impl Chrome {
             let bar = ui::bar(th, false)
                 .relative()
                 .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false).mx(px(3.))))
+                .when_some(fill, |b, f| b.child(f).child(ui::divider(th, false).mx(px(3.))))
                 .child(delete)
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();

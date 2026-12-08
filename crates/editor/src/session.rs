@@ -752,6 +752,25 @@ impl Session {
         };
     }
 
+    /// Whether the selected shape is filled, when it's one that can be (closed).
+    pub fn fill_ui(&self, doc: &Document) -> Option<bool> {
+        let Some(ElementHandle::Block(id)) = self.selected else { return None };
+        match doc.find_block(id) {
+            Some((_, Block { kind: BlockKind::Shape { shape, filled, .. }, .. })) if shape.closed() => Some(*filled),
+            _ => None,
+        }
+    }
+
+    pub fn toggle_fill(&mut self, doc: &mut Document) {
+        let Some(ElementHandle::Block(id)) = self.selected else { return };
+        if let Some((_, Block { kind: BlockKind::Shape { shape, color, size, dashed, filled }, .. })) = doc.find_block(id)
+            && shape.closed()
+        {
+            let kind = BlockKind::Shape { shape: *shape, color: *color, size: *size, dashed: *dashed, filled: !*filled };
+            doc.set_kind(id, kind);
+        }
+    }
+
     /// A pen or finger tap; the second of two quick ones on a shape edits its points.
     pub fn double_tap(&mut self, doc: &Document, pos: [f32; 2], now: Instant) {
         let near = |(t, p): (Instant, [f32; 2])| now.duration_since(t) <= DOUBLE_TAP && (pos[0] - p[0]).hypot(pos[1] - p[1]) <= DOUBLE_TAP_SLOP_PX;
