@@ -37,6 +37,34 @@ pub type BlobId = Arc<str>;
 /// Sample rate of stored audio, whisper's input rate so transcription needs no resample.
 pub const AUDIO_RATE: u32 = 16_000;
 
+/// A transcribed span of an audio block, in seconds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Segment {
+    pub start: f32,
+    pub end: f32,
+    pub text: String,
+}
+
+impl Segment {
+    fn read(v: &Any) -> Option<Self> {
+        let Any::Map(m) = v else { return None };
+        let n = |k| match m.get(k)? {
+            Any::Number(n) => n.as_f64().map(|v| v as f32).filter(|v| v.is_finite()),
+            _ => None,
+        };
+        let Any::String(text) = m.get("text")? else { return None };
+        Some(Self { start: n("start")?, end: n("end")?, text: text.to_string() })
+    }
+
+    fn write(&self) -> Any {
+        let map: HashMap<String, Any> = [("start", Any::from(f64::from(self.start))), ("end", Any::from(f64::from(self.end))), ("text", Any::from(self.text.as_str()))]
+            .into_iter()
+            .map(|(k, v)| (k.to_owned(), v))
+            .collect();
+        Any::from(map)
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
     Letter,
@@ -140,8 +168,8 @@ pub enum BlockKind {
     Pdf { blob: BlobId, pages: Vec<[f32; 2]> },
     Shape { shape: Shape, color: u32, size: f32, dashed: bool, filled: bool },
     // ponytail: the blob is raw little-endian i16 mono PCM at `AUDIO_RATE` (32 KB/s); move to Opus when long recordings matter.
-    /// `blob` is `None` until the creator has recorded.
-    Audio { blob: Option<BlobId> },
+    /// `blob` is `None` until the creator has recorded; `transcript` is in playback order.
+    Audio { blob: Option<BlobId>, transcript: Vec<Segment> },
 }
 
 impl Block {
@@ -263,7 +291,13 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef, skips: &mut Has
             }
             BlockKind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
         }
-        "audio" => BlockKind::Audio { blob: string(m.get(txn, "blob")).filter(|b| !b.is_empty()).map(Into::into) },
+        "audio" => BlockKind::Audio {
+            blob: string(m.get(txn, "blob")).filter(|b| !b.is_empty()).map(Into::into),
+            transcript: match m.get(txn, "transcript") {
+                Some(Out::Any(Any::Array(a))) => a.iter().filter_map(Segment::read).collect(),
+                _ => Vec::new(),
+            },
+        },
         "shape" => {
             let pts: Vec<f32> = match m.get(txn, "pts") {
                 Some(Out::Any(Any::Buffer(b))) if b.len() % 4 == 0 => bytemuck::pod_collect_to_vec(&b),
@@ -322,7 +356,11 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
             ("blob", Any::from(&**blob)),
             ("pages", Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(pages)))),
         ],
-        BlockKind::Audio { blob } => vec![("kind", Any::from("audio")), ("blob", Any::from(blob.as_deref().unwrap_or("")))],
+        BlockKind::Audio { blob, transcript } => vec![
+            ("kind", Any::from("audio")),
+            ("blob", Any::from(blob.as_deref().unwrap_or(""))),
+            ("transcript", Any::from(transcript.iter().map(Segment::write).collect::<Vec<_>>())),
+        ],
         BlockKind::Shape { shape, color, size, dashed, filled } => vec![
             ("kind", Any::from("shape")),
             ("shape", Any::from(shape.name())),

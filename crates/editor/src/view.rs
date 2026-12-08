@@ -8,7 +8,7 @@ use futures::{
     future::poll_fn,
 };
 use gpui::{
-    BackgroundExecutor, Context, DevicePixels, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
+    App, BackgroundExecutor, Context, DevicePixels, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
     Point, Pixels, Render, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas,
     div, prelude::*, size,
 };
@@ -379,7 +379,7 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn render_gpu(&mut self, window: &Window, th: &Theme) {
+    fn render_gpu(&mut self, window: &Window, th: &Theme, cx: &App) {
         let Some(gpu) = self.gpu.as_mut() else { return };
         let started = Instant::now();
         let (vp, scale) = (window.viewport_size(), window.scale_factor());
@@ -483,7 +483,7 @@ impl CanvasView {
                 match blocks[i].el.kind {
                     BlockKind::Pdf { .. } => gpu.pdf.prepare(&mut ctx),
                     BlockKind::Latex { .. } => gpu.latex.prepare(&mut ctx),
-                    BlockKind::Audio { .. } => gpu.audio.prepare(&mut ctx, &self.audio, doc.client_id(), th, srgb),
+                    BlockKind::Audio { .. } => gpu.audio.prepare(&mut ctx, &mut gpu.text, &self.audio, doc.client_id(), th, srgb, cx),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
                     BlockKind::Shape { .. } => {} // drawn in stage 2
@@ -623,11 +623,11 @@ impl Render for CanvasView {
         self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
         self.drain_input();
         self.session.tick(&mut self.doc, now);
-        self.audio.sync(&self.doc);
+        self.audio.sync(&mut self.doc);
         if self.session.animating() || self.audio.animating() {
             window.request_animation_frame();
         }
-        self.render_gpu(window, &th);
+        self.render_gpu(window, &th, cx);
 
         let area = div().absolute().size_full().child(
             canvas(

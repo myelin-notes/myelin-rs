@@ -45,7 +45,7 @@ targets:
         # Rust staticlib from `cargo rustc -p client --lib --crate-type staticlib`.
         DEVELOPMENT_TEAM: P4Z946QP26
         # From `--print native-static-libs`.
-        OTHER_LDFLAGS: -lclient -framework Metal -framework QuartzCore -framework CoreText -framework UIKit -framework Foundation -framework CoreFoundation -framework AudioToolbox -framework CoreAudio -framework AVFoundation -liconv
+        OTHER_LDFLAGS: -lclient -framework Metal -framework MetalKit -framework Accelerate -framework QuartzCore -framework CoreText -framework UIKit -framework Foundation -framework CoreFoundation -framework AudioToolbox -framework CoreAudio -framework AVFoundation -liconv -lc++
         # Only aarch64-apple-ios-sim is built for the simulator.
         EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
       configs:

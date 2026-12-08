@@ -41,6 +41,8 @@ icons! {
     MARQUEE = "square-dashed",
     RULER = "ruler",
     MIC = "mic",
+    CAPTIONS = "captions",
+    LOADER = "loader-circle",
     SQUARE = "square",
     PLAY = "play",
     PAUSE = "pause",
