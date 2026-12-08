@@ -34,6 +34,9 @@ impl std::str::FromStr for Id {
 pub type BlockId = Id;
 pub type BlobId = Arc<str>;
 
+/// Sample rate of stored audio, whisper's input rate so transcription needs no resample.
+pub const AUDIO_RATE: u32 = 16_000;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Preset {
     Letter,
@@ -136,6 +139,9 @@ pub enum BlockKind {
     /// `pages` holds each page's [w, h] in PDF points.
     Pdf { blob: BlobId, pages: Vec<[f32; 2]> },
     Shape { shape: Shape, color: u32, size: f32, dashed: bool, filled: bool },
+    // ponytail: the blob is raw little-endian i16 mono PCM at `AUDIO_RATE` (32 KB/s); move to Opus when long recordings matter.
+    /// `blob` is `None` until the creator has recorded.
+    Audio { blob: Option<BlobId> },
 }
 
 impl Block {
@@ -257,6 +263,7 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef, skips: &mut Has
             }
             BlockKind::Pdf { blob: string(m.get(txn, "blob"))?.into(), pages }
         }
+        "audio" => BlockKind::Audio { blob: string(m.get(txn, "blob")).filter(|b| !b.is_empty()).map(Into::into) },
         "shape" => {
             let pts: Vec<f32> = match m.get(txn, "pts") {
                 Some(Out::Any(Any::Buffer(b))) if b.len() % 4 == 0 => bytemuck::pod_collect_to_vec(&b),
@@ -315,6 +322,7 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
             ("blob", Any::from(&**blob)),
             ("pages", Any::Buffer(Arc::from(bytemuck::cast_slice::<_, u8>(pages)))),
         ],
+        BlockKind::Audio { blob } => vec![("kind", Any::from("audio")), ("blob", Any::from(blob.as_deref().unwrap_or("")))],
         BlockKind::Shape { shape, color, size, dashed, filled } => vec![
             ("kind", Any::from("shape")),
             ("shape", Any::from(shape.name())),

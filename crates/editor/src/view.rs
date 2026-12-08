@@ -26,7 +26,7 @@ use myelin_core::{
 };
 
 use crate::{
-    blocks::{edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, shape, text::TextRenderer},
+    blocks::{audio::{self, AudioIo, AudioRenderer}, edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, shape, text::TextRenderer},
     gpu::GpuInk,
     ink::{self, Ink},
     render::{FillVertex, Frame, LayerDraw, Quad, Renderer, target_color},
@@ -85,6 +85,7 @@ struct Gpu {
     text: TextRenderer,
     latex: LatexRenderer,
     pdf: PdfRenderer,
+    audio: AudioRenderer,
     page: PageRenderer,
     edit: Edit,
     layers: HashMap<LayerId, LayerGpu>,
@@ -130,9 +131,11 @@ pub struct CanvasView {
     stats: Stats,
     insets: WindowInsets,
     hud: hud::Rects,
+    audio_rects: hud::Rects,
     renders: u64,
     hud_pointers: HashSet<(bool, u64)>,
     hover: Option<[f32; 2]>,
+    pub(crate) audio: AudioIo,
 }
 
 fn xy(p: Point<Pixels>) -> [f32; 2] {
@@ -224,9 +227,11 @@ impl CanvasView {
             stats: Stats::default(),
             insets: WindowInsets::default(),
             hud: hud::Rects::default(),
+            audio_rects: hud::Rects::default(),
             renders: 0,
             hud_pointers: HashSet::new(),
             hover: None,
+            audio: AudioIo::default(),
         }
     }
 
@@ -256,14 +261,14 @@ impl CanvasView {
                 text_system: window.text_system().clone(),
             };
             let (text, latex, pdf, page) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init), PageRenderer::new(&init));
-            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, page, edit: Edit::default(), layers: HashMap::new() });
+            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, audio: AudioRenderer::default(), page, edit: Edit::default(), layers: HashMap::new() });
         }
     }
 
     /// A gesture that starts on the HUD belongs to it until it ends, so it never draws or pans the canvas.
     fn hud_owns(&mut self, touch: bool, id: u64, phase: Phase, pos: [f32; 2]) -> bool {
         let key = (touch, id);
-        if phase == Phase::Started && self.hud.hit(pos) {
+        if phase == Phase::Started && (self.hud.hit(pos) || self.audio_rects.hit(pos)) {
             self.hud_pointers.insert(key);
         }
         if !self.hud_pointers.contains(&key) {
@@ -478,6 +483,7 @@ impl CanvasView {
                 match blocks[i].el.kind {
                     BlockKind::Pdf { .. } => gpu.pdf.prepare(&mut ctx),
                     BlockKind::Latex { .. } => gpu.latex.prepare(&mut ctx),
+                    BlockKind::Audio { .. } => gpu.audio.prepare(&mut ctx, &self.audio, doc.client_id(), th, srgb),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
                     BlockKind::Shape { .. } => {} // drawn in stage 2
@@ -535,6 +541,7 @@ impl CanvasView {
             self.anchored.extend([[0; 2]; 2]);
         }
         gpu.pdf.end_frame();
+        gpu.audio.end_frame();
         gpu.text.end_frame();
         gpu.page.end_frame(&self.session.flow);
         gpu.textures.end_frame();
@@ -616,7 +623,8 @@ impl Render for CanvasView {
         self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
         self.drain_input();
         self.session.tick(&mut self.doc, now);
-        if self.session.animating() {
+        self.audio.sync(&self.doc);
+        if self.session.animating() || self.audio.animating() {
             window.request_animation_frame();
         }
         self.render_gpu(window, &th);
@@ -633,6 +641,9 @@ impl Render for CanvasView {
             .size_full(),
         );
 
+        self.audio_rects.begin_frame();
+        let rects = self.audio_rects.clone();
+        let audio = audio::overlay(&self.audio, &self.doc, &self.session, window, &|b| rects.track(b), cx);
         let selection = self.selection(&th);
         let ruler = self.ruler_overlay(&th);
         let cam = &self.session.camera;
@@ -683,6 +694,7 @@ impl Render for CanvasView {
             .child(area)
             .children(ruler)
             .children(selection)
+            .children(audio)
             .children(chrome)
             .children(overlay)
     }

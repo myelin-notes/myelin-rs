@@ -40,6 +40,10 @@ icons! {
     LASSO = "lasso",
     MARQUEE = "square-dashed",
     RULER = "ruler",
+    MIC = "mic",
+    SQUARE = "square",
+    PLAY = "play",
+    PAUSE = "pause",
 }
 
 pub fn assets() -> AssetRegistry {

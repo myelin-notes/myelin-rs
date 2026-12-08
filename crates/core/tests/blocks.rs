@@ -17,17 +17,21 @@ fn round_trip_all_kinds() {
     let mut d = Document::new();
     let l = d.add_layer();
     let pdf = BlockKind::Pdf { blob: "b-1".into(), pages: vec![[612.0, 792.0], [595.0, 842.0]] };
+    let audio = BlockKind::Audio { blob: Some("b-2".into()) };
     let ids = [
         d.add_block(l, [1.0, 2.0, 30.0, 4.0], text("hi")).unwrap(),
         d.add_block(l, [5.0, 6.0, 70.0, 8.0], latex()).unwrap(),
         d.add_block(l, [9.0, 10.0, 110.0, 12.0], pdf.clone()).unwrap(),
+        d.add_block(l, [0.0, 0.0, 280.0, 64.0], BlockKind::Audio { blob: None }).unwrap(),
     ];
+    d.set_kind(ids[3], audio.clone());
     d.set_kind(ids[0], text("edited"));
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(loaded.blocks(l), d.blocks(l));
     assert_eq!(loaded.blocks(l).iter().map(|e| e.id).collect::<Vec<_>>(), ids);
     assert_eq!(loaded.blocks(l)[0].kind, text("edited"));
     assert_eq!(loaded.blocks(l)[2].kind, pdf);
+    assert_eq!(loaded.blocks(l)[3].kind, audio);
 }
 
 #[test]

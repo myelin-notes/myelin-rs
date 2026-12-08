@@ -9,6 +9,7 @@ use std::collections::HashMap;
 
 use crate::{render::Quad, textures::TextureCache};
 
+pub mod audio;
 pub mod edit;
 pub mod latex;
 pub mod page;
