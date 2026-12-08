@@ -1,5 +1,6 @@
 pub mod manifest;
 pub mod outbox;
+pub mod remote;
 pub mod storage;
 pub mod sync;
 

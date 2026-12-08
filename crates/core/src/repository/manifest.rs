@@ -9,6 +9,14 @@ pub const DIR: &str = "files/";
 pub const SETTINGS_KEY: &str = "repository.json";
 const META_EXT: &str = ".meta.json";
 
+pub fn is_record(key: &str) -> bool {
+    key == SETTINGS_KEY || is_meta(key)
+}
+
+fn is_meta(key: &str) -> bool {
+    key.starts_with(DIR) && key.ends_with(META_EXT)
+}
+
 pub fn meta_key(id: &str) -> String {
     format!("{DIR}{id}{META_EXT}")
 }
@@ -142,15 +150,30 @@ impl Manifest {
         let mut m = Self { settings: read_json(s, SETTINGS_KEY)?.unwrap_or_default(), ..Self::default() };
         for k in s.list(DIR)? {
             if k.ends_with(META_EXT) {
-                let e: Entry = read_json(s, &k)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "metadata vanished"))?;
-                let id = match &e {
-                    Entry::Live { node, .. } => &node.id,
-                    Entry::Deleted { id, .. } => id,
-                };
-                m.entries.insert(id.clone(), e);
+                m.insert(read_json(s, &k)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "metadata vanished"))?);
             }
         }
         Ok(m)
+    }
+
+    pub fn from_records(records: &HashMap<String, Vec<u8>>) -> io::Result<Self> {
+        let mut m = Self::default();
+        for (k, v) in records {
+            if k == SETTINGS_KEY {
+                m.settings = serde_json::from_slice(v)?;
+            } else if is_meta(k) {
+                m.insert(serde_json::from_slice(v)?);
+            }
+        }
+        Ok(m)
+    }
+
+    fn insert(&mut self, e: Entry) {
+        let id = match &e {
+            Entry::Live { node, .. } => &node.id,
+            Entry::Deleted { id, .. } => id,
+        };
+        self.entries.insert(id.clone(), e);
     }
 
     pub fn node(&self, id: &str) -> Option<&Node> {

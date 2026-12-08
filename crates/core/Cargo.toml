@@ -14,3 +14,6 @@ yrs.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
+
+[dev-dependencies]
+futures.workspace = true

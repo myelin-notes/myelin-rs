@@ -1,5 +1,7 @@
 mod apply;
 
+pub use apply::Changes;
+
 use std::{
     borrow::Cow,
     collections::{HashMap, HashSet},

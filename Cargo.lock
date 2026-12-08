@@ -3681,6 +3681,7 @@ name = "myelin-core"
 version = "0.1.0"
 dependencies = [
  "bytemuck",
+ "futures",
  "pulldown-cmark",
  "serde",
  "serde_json",
