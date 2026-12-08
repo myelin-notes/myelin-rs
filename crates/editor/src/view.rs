@@ -235,7 +235,7 @@ impl CanvasView {
             renders: 0,
             hud_pointers: HashSet::new(),
             hover: None,
-            audio: AudioIo::default(),
+            audio: AudioIo::new(Default::default()),
         }
     }
 

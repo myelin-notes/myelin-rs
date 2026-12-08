@@ -13,297 +13,29 @@ use myelin_core::{
 use gpui::ScrollHandle;
 use web_time::Instant;
 
-use super::dsp;
-#[cfg(not(target_family = "wasm"))]
-use super::transcribe::Job;
-#[cfg(target_family = "wasm")]
-use web::Job;
+use super::{
+    device::{Device, Job},
+    dsp,
+};
 
-const CAN_TRANSCRIBE: bool = cfg!(not(target_family = "wasm"));
 const NOTICE_SECS: f32 = 3.0;
-
-// The web build has no engine; `CAN_TRANSCRIBE` keeps these from ever being constructed.
-#[cfg(target_family = "wasm")]
-mod web {
-    use myelin_core::block::Segment;
-
-    pub struct Job;
-
-    impl Job {
-        pub fn start() -> Self {
-            Self
-        }
-        pub fn push(&self, _: Vec<f32>) {}
-        pub fn finish(&self) {}
-        pub fn poll(&self) -> Option<Result<Vec<Segment>, String>> {
-            None
-        }
-    }
-}
 
 /// Clips shorter than this are an accidental double click, not a recording.
 const MIN_SAMPLES: usize = AUDIO_RATE as usize / 2;
 
-#[cfg(target_family = "wasm")]
-mod device {
-    use std::{
-        cell::RefCell,
-        rc::Rc,
-        sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize, Ordering::Relaxed}},
-    };
-
-    use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-    use web_sys::{AudioContext, AudioProcessingEvent, MediaStream, MediaStreamAudioSourceNode, ScriptProcessorNode};
-
-    use super::Player;
-
-    const BUFFER: u32 = 4096;
-
-    struct Live {
-        media: Option<MediaStream>,
-        source: Option<MediaStreamAudioSourceNode>,
-        node: ScriptProcessorNode,
-        _on_audio: Closure<dyn FnMut(AudioProcessingEvent)>,
-    }
-
-    impl Live {
-        fn stop(self) {
-            if let Some(m) = &self.media {
-                m.get_tracks().iter().for_each(|t| t.unchecked_into::<web_sys::MediaStreamTrack>().stop());
-            }
-            self.node.set_onaudioprocess(None);
-            let _ = self.node.disconnect();
-            if let Some(s) = &self.source {
-                let _ = s.disconnect();
-            }
-        }
-    }
-
-    pub struct Stream {
-        ctx: AudioContext,
-        live: Rc<RefCell<Option<Live>>>,
-    }
-
-    impl Drop for Stream {
-        fn drop(&mut self) {
-            if let Some(l) = self.live.borrow_mut().take() {
-                l.stop();
-            }
-            let _ = self.ctx.close();
-        }
-    }
-
-    pub struct Input {
-        pub stream: Stream,
-        pub rate: u32,
-        pub channels: usize,
-    }
-
-    fn err(e: JsValue) -> String {
-        format!("{e:?}")
-    }
-
-    // Safari starts a context suspended unless it's made in the gesture itself, and gpui may dispatch the click later.
-    fn context() -> Result<AudioContext, String> {
-        let ctx = AudioContext::new().map_err(err)?;
-        let _ = ctx.resume();
-        Ok(ctx)
-    }
-
-    // ponytail: ScriptProcessorNode is deprecated but works everywhere without a separate module; move to an AudioWorklet.
-    fn node(ctx: &AudioContext, inputs: u32) -> Result<ScriptProcessorNode, String> {
-        ctx.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(BUFFER, inputs, 1).map_err(err)
-    }
-
-    // The context is made here, inside the click, to satisfy the user-gesture rule; the mic arrives later, and a refusal sets `failed`.
-    pub fn input(buf: Arc<Mutex<Vec<f32>>>, failed: Arc<AtomicBool>) -> Result<Input, String> {
-        let ctx = context()?;
-        let rate = ctx.sample_rate() as u32;
-        let live: Rc<RefCell<Option<Live>>> = Rc::default();
-        let weak = Rc::downgrade(&live);
-        let devices = web_sys::window().ok_or("no window")?.navigator().media_devices().map_err(err)?;
-        let constraints = web_sys::MediaStreamConstraints::new();
-        constraints.set_audio(&JsValue::TRUE);
-        let request = devices.get_user_media_with_constraints(&constraints).map_err(err)?;
-        let ctx2 = ctx.clone();
-        wasm_bindgen_futures::spawn_local(async move {
-            let opened = async {
-                let media: MediaStream = wasm_bindgen_futures::JsFuture::from(request).await.map_err(err)?.unchecked_into();
-                let source = ctx2.create_media_stream_source(&media).map_err(err)?;
-                let node = node(&ctx2, 1)?;
-                let on_audio = Closure::<dyn FnMut(AudioProcessingEvent)>::new(move |e: AudioProcessingEvent| {
-                    if let (Ok(input), Ok(mut b)) = (e.input_buffer(), buf.lock())
-                        && let Ok(ch) = input.get_channel_data(0)
-                    {
-                        b.extend(ch);
-                    }
-                });
-                node.set_onaudioprocess(Some(on_audio.as_ref().unchecked_ref()));
-                source.connect_with_audio_node(&node).map_err(err)?;
-                node.connect_with_audio_node(&ctx2.destination()).map_err(err)?;
-                Ok::<_, String>(Live { media: Some(media), source: Some(source), node, _on_audio: on_audio })
-            }
-            .await;
-            match (opened, weak.upgrade()) {
-                (Ok(l), Some(slot)) => *slot.borrow_mut() = Some(l),
-                (Ok(l), None) => l.stop(),
-                (Err(e), _) => {
-                    log::error!("microphone: {e}");
-                    failed.store(true, Relaxed);
-                }
-            }
-        });
-        Ok(Input { stream: Stream { ctx, live }, rate, channels: 1 })
-    }
-
-    pub fn output(pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Stream, String> {
-        let ctx = context()?;
-        let node = node(&ctx, 0)?;
-        let mut player = Player::new(pcm, pos, done, ctx.sample_rate().into());
-        let on_audio = Closure::<dyn FnMut(AudioProcessingEvent)>::new(move |e: AudioProcessingEvent| {
-            let Ok(out) = e.output_buffer() else { return };
-            let mut data = vec![0.0; out.length() as usize];
-            data.iter_mut().for_each(|s| *s = player.next());
-            player.store();
-            let _ = out.copy_to_channel(&data, 0);
-        });
-        node.set_onaudioprocess(Some(on_audio.as_ref().unchecked_ref()));
-        node.connect_with_audio_node(&ctx.destination()).map_err(err)?;
-        let live = Live { media: None, source: None, node, _on_audio: on_audio };
-        Ok(Stream { ctx, live: Rc::new(RefCell::new(Some(live))) })
-    }
-}
-
-#[cfg(not(target_family = "wasm"))]
-mod device {
-    use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize}};
-
-    use cpal::{
-        FromSample, Sample, SampleFormat, SizedSample, StreamConfig,
-        traits::{DeviceTrait, HostTrait, StreamTrait},
-    };
-    use super::Player;
-
-    pub use cpal::Stream;
-
-    pub struct Input {
-        pub stream: Stream,
-        pub rate: u32,
-        pub channels: usize,
-    }
-
-    fn failed(e: impl std::fmt::Display) {
-        log::error!("audio stream: {e}");
-    }
-
-    fn record<T: SizedSample>(dev: &cpal::Device, cfg: &StreamConfig, buf: Arc<Mutex<Vec<f32>>>) -> Result<Stream, cpal::BuildStreamError>
-    where
-        f32: FromSample<T>,
-    {
-        dev.build_input_stream(
-            cfg,
-            move |data: &[T], _| {
-                if let Ok(mut b) = buf.lock() {
-                    b.extend(data.iter().map(|s| f32::from_sample(*s)));
-                }
-            },
-            failed,
-            None,
-        )
-    }
-
-    pub fn input(buf: Arc<Mutex<Vec<f32>>>, _: Arc<AtomicBool>) -> Result<Input, String> {
-        let dev = cpal::default_host().default_input_device().ok_or("no input device")?;
-        let supported = dev.default_input_config().map_err(|e| e.to_string())?;
-        let cfg = supported.config();
-        let stream = match supported.sample_format() {
-            SampleFormat::F32 => record::<f32>(&dev, &cfg, buf),
-            SampleFormat::I16 => record::<i16>(&dev, &cfg, buf),
-            SampleFormat::U16 => record::<u16>(&dev, &cfg, buf),
-            f => return Err(format!("unsupported sample format {f:?}")),
-        }
-        .map_err(|e| e.to_string())?;
-        stream.play().map_err(|e| e.to_string())?;
-        Ok(Input { stream, rate: cfg.sample_rate.0, channels: usize::from(cfg.channels) })
-    }
-
-    fn play<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: &StreamConfig, pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Stream, cpal::BuildStreamError> {
-        let channels = usize::from(cfg.channels).max(1);
-        let mut player = Player::new(pcm, pos, done, f64::from(cfg.sample_rate.0));
-        dev.build_output_stream(
-            cfg,
-            move |out: &mut [T], _| {
-                for frame in out.chunks_mut(channels) {
-                    frame.fill(T::from_sample(player.next()));
-                }
-                player.store();
-            },
-            failed,
-            None,
-        )
-    }
-
-    pub fn output(pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Stream, String> {
-        let dev = cpal::default_host().default_output_device().ok_or("no output device")?;
-        let supported = dev.default_output_config().map_err(|e| e.to_string())?;
-        let cfg = supported.config();
-        let stream = match supported.sample_format() {
-            SampleFormat::F32 => play::<f32>(&dev, &cfg, pcm, pos, done),
-            SampleFormat::I16 => play::<i16>(&dev, &cfg, pcm, pos, done),
-            SampleFormat::U16 => play::<u16>(&dev, &cfg, pcm, pos, done),
-            f => return Err(format!("unsupported sample format {f:?}")),
-        }
-        .map_err(|e| e.to_string())?;
-        stream.play().map_err(|e| e.to_string())?;
-        Ok(stream)
-    }
-}
-
-/// Resamples stored 16 kHz PCM to a device rate one output frame at a time.
-struct Player {
-    pcm: Arc<[i16]>,
-    pos: Arc<AtomicUsize>,
-    done: Arc<AtomicBool>,
-    at: f64,
-    step: f64,
-}
-
-impl Player {
-    fn new(pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>, rate: f64) -> Self {
-        Self { at: pos.load(Relaxed) as f64, step: f64::from(AUDIO_RATE) / rate, pcm, pos, done }
-    }
-
-    fn next(&mut self) -> f32 {
-        let i = self.at as usize;
-        let v = match (self.pcm.get(i), self.pcm.get(i + 1)) {
-            (Some(&a), Some(&b)) => (f32::from(a) + (f32::from(b) - f32::from(a)) * (self.at - i as f64) as f32) / 32768.0,
-            _ => {
-                self.done.store(true, Relaxed);
-                0.0
-            }
-        };
-        self.at += self.step;
-        v
-    }
-
-    fn store(&self) {
-        self.pos.store((self.at as usize).min(self.pcm.len()), Relaxed);
-    }
-}
-
 // Streams are !Send on some platforms, so this stays on the main thread; callbacks touch only the Arcs.
-struct Recording {
+struct Recording<D: Device> {
     id: BlockId,
-    stream: Option<device::Stream>,
+    stream: Option<D::Stream>,
     buf: Arc<Mutex<Vec<f32>>>,
     started: Instant,
     failed: Arc<AtomicBool>,
     down: dsp::Downsampler,
     pcm: Vec<i16>,
-    job: Option<Job>,
+    job: Option<D::Job>,
 }
 
-impl Recording {
+impl<D: Device> Recording<D> {
     /// Moves what the device has captured since the last call through the downsampler and into the job.
     fn pump(&mut self) {
         let tail = self.buf.lock().map(|mut b| std::mem::take(&mut *b)).unwrap_or_default();
@@ -315,8 +47,8 @@ impl Recording {
     }
 }
 
-struct Pending {
-    job: Job,
+struct Pending<J> {
+    job: J,
     blob: BlobId,
     /// On-demand runs open the transcript when they land; live ones don't interrupt.
     show: bool,
@@ -340,10 +72,10 @@ pub enum Notice {
     Failed,
 }
 
-struct Playback {
+struct Playback<S> {
     id: BlockId,
     /// `None` while paused; the position is kept.
-    stream: Option<device::Stream>,
+    stream: Option<S>,
     pcm: Arc<[i16]>,
     pos: Arc<AtomicUsize>,
     done: Arc<AtomicBool>,
@@ -387,18 +119,22 @@ pub struct Face {
     pub captions: Option<Captions>,
 }
 
-#[derive(Default)]
-pub struct AudioIo {
-    rec: Option<Recording>,
-    play: Option<Playback>,
+pub struct AudioIo<D: Device = super::Platform> {
+    dev: D,
+    rec: Option<Recording<D>>,
+    play: Option<Playback<D::Stream>>,
     failed: HashSet<BlockId>,
-    jobs: HashMap<BlockId, Pending>,
+    jobs: HashMap<BlockId, Pending<D::Job>>,
     notices: HashMap<BlockId, (Notice, Instant)>,
     /// Blocks whose transcript is open.
     panels: HashMap<BlockId, Panel>,
 }
 
-impl AudioIo {
+impl<D: Device> AudioIo<D> {
+    pub fn new(dev: D) -> Self {
+        Self { dev, rec: None, play: None, failed: HashSet::new(), jobs: HashMap::new(), notices: HashMap::new(), panels: HashMap::new() }
+    }
+
     pub fn animating(&self) -> bool {
         self.rec.is_some() || self.play.as_ref().is_some_and(|p| p.stream.is_some()) || !self.jobs.is_empty() || !self.notices.is_empty()
     }
@@ -479,9 +215,9 @@ impl AudioIo {
         self.failed.remove(&id);
         let buf = Arc::new(Mutex::new(Vec::new()));
         let failed = Arc::new(AtomicBool::new(false));
-        match device::input(buf.clone(), failed.clone()) {
+        match self.dev.input(buf.clone(), failed.clone()) {
             Ok(i) => {
-                let job = CAN_TRANSCRIBE.then(Job::start);
+                let job = D::TRANSCRIBES.then(|| self.dev.job());
                 let down = dsp::Downsampler::new(i.channels, i.rate);
                 self.rec = Some(Recording { id, stream: Some(i.stream), buf, started: Instant::now(), failed, down, pcm: Vec::new(), job });
             }
@@ -510,13 +246,13 @@ impl AudioIo {
     fn toggle_playback(&mut self, doc: &Document, id: BlockId, blob: &str) {
         if let Some(p) = self.play.as_mut().filter(|p| p.id == id) {
             if p.stream.take().is_none() {
-                p.stream = device::output(p.pcm.clone(), p.pos.clone(), p.done.clone()).inspect_err(|e| log::error!("playback failed: {e}")).ok();
+                p.stream = self.dev.output(p.pcm.clone(), p.pos.clone(), p.done.clone()).inspect_err(|e| log::error!("playback failed: {e}")).ok();
             }
             return;
         }
         let Some(bytes) = doc.blobs.get(blob) else { return };
         let (pcm, pos, done) = (Arc::from(dsp::decode(&bytes)), Arc::new(AtomicUsize::new(0)), Arc::new(AtomicBool::new(false)));
-        let stream = device::output(Arc::clone(&pcm), pos.clone(), done.clone()).inspect_err(|e| log::error!("playback failed: {e}")).ok();
+        let stream = self.dev.output(Arc::clone(&pcm), pos.clone(), done.clone()).inspect_err(|e| log::error!("playback failed: {e}")).ok();
         self.play = Some(Playback { id, stream, pcm, pos, done });
     }
 
@@ -524,11 +260,11 @@ impl AudioIo {
     fn transcribe(&mut self, doc: &Document, id: BlockId) {
         let Some((_, e)) = doc.find_block(id) else { return };
         let BlockKind::Audio { blob: Some(blob), transcript } = &e.kind else { return };
-        if !CAN_TRANSCRIBE || !transcript.is_empty() || self.jobs.contains_key(&id) {
+        if !D::TRANSCRIBES || !transcript.is_empty() || self.jobs.contains_key(&id) {
             return;
         }
         let Some(bytes) = doc.blobs.get(blob) else { return };
-        let job = Job::start();
+        let job = self.dev.job();
         job.push(dsp::decode(&bytes).iter().map(|s| f32::from(*s) / 32768.0).collect());
         job.finish();
         self.jobs.insert(id, Pending { job, blob: blob.clone(), show: true });
@@ -577,7 +313,7 @@ impl AudioIo {
         p.stream = None;
         p.pos.store(((secs.max(0.0) * AUDIO_RATE as f32) as usize).min(p.pcm.len()), Relaxed);
         p.done.store(false, Relaxed);
-        p.stream = device::output(p.pcm.clone(), p.pos.clone(), p.done.clone()).inspect_err(|e| log::error!("playback failed: {e}")).ok();
+        p.stream = self.dev.output(p.pcm.clone(), p.pos.clone(), p.done.clone()).inspect_err(|e| log::error!("playback failed: {e}")).ok();
     }
 
     /// What block `id` looks like now: its button, caption, waveform and captions control.
@@ -603,7 +339,7 @@ impl AudioIo {
                 } else if self.jobs.contains_key(&id) {
                     Some(Captions::Busy)
                 } else {
-                    CAN_TRANSCRIBE.then_some(Captions::Transcribe)
+                    D::TRANSCRIBES.then_some(Captions::Transcribe)
                 };
                 Face { button: Some(button), status, bars: Bars::Peaks { progress }, captions }
             }

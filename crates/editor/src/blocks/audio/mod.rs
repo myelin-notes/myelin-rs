@@ -16,12 +16,23 @@ use crate::{
 };
 
 pub mod dsp;
-mod io;
+mod device;
+#[cfg(not(target_family = "wasm"))]
+mod native;
+mod state;
 #[cfg(not(target_family = "wasm"))]
 pub mod transcribe;
+#[cfg(target_family = "wasm")]
+mod web;
 
-pub use io::AudioIo;
-use io::{Bars, Button, Captions, Notice, Status};
+#[cfg(not(target_family = "wasm"))]
+pub type Platform = native::Cpal;
+#[cfg(target_family = "wasm")]
+pub type Platform = web::Web;
+
+pub use device::{Device, Input, Job};
+pub use state::{AudioIo, Button};
+use state::{Bars, Captions, Notice, Status};
 
 pub const NATURAL: [f32; 2] = [280.0, 64.0];
 const BUTTON: f32 = 32.0;
