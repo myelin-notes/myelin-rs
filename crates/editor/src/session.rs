@@ -75,6 +75,8 @@ const HANDLE_HIT_PX: f32 = 10.0;
 const FIT_MARGIN_PX: f32 = 48.0;
 const STROKE_HIT_PX: f32 = 6.0;
 const TAP_SLOP_PX: f32 = 8.0;
+const DOUBLE_TAP: std::time::Duration = std::time::Duration::from_millis(350);
+const DOUBLE_TAP_SLOP_PX: f32 = 24.0;
 const MIN_W: f32 = 8.0;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -234,6 +236,8 @@ pub struct Session {
     snapped: Option<u64>,
     hold: Option<([f32; 2], Option<Instant>)>,
     tap: Option<(u64, [f32; 2])>,
+    last_tap: Option<(Instant, [f32; 2])>,
+    finger_tap: Option<(u64, [f32; 2])>,
     fingers: Vec<(u64, [f32; 2])>,
     last_pinch: Option<Pinch>,
     mouse_pan: Option<[f32; 2]>,
@@ -454,9 +458,19 @@ impl Session {
         self.camera.begin_pan(now);
     }
 
-    pub fn touch(&mut self, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
+    pub fn touch(&mut self, doc: &Document, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
         let ended = matches!(phase, Phase::Ended | Phase::Cancelled);
         let known = self.fingers.iter().position(|f| f.0 == id);
+        self.finger_tap = match (phase, self.finger_tap) {
+            (Phase::Started, _) => (self.fingers.is_empty() && self.live.is_none()).then_some((id, pos)),
+            (Phase::Moved, Some((i, p))) if i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX => None,
+            (Phase::Ended, Some((i, _))) if i == id => {
+                self.double_tap(doc, pos, now);
+                None
+            }
+            (Phase::Cancelled, _) => None,
+            (_, t) => t,
+        };
         match (known, ended) {
             (Some(i), true) => {
                 self.fingers.remove(i);
@@ -736,6 +750,32 @@ impl Session {
             (Some(e @ ElementHandle::Block(id)), None) if shape_of(doc, e).is_some() => Some(*id),
             _ => None,
         };
+    }
+
+    /// A pen or finger tap; the second of two quick ones on a shape edits its points.
+    pub fn double_tap(&mut self, doc: &Document, pos: [f32; 2], now: Instant) {
+        let near = |(t, p): (Instant, [f32; 2])| now.duration_since(t) <= DOUBLE_TAP && (pos[0] - p[0]).hypot(pos[1] - p[1]) <= DOUBLE_TAP_SLOP_PX;
+        if self.last_tap.replace((now, pos)).is_some_and(near) {
+            self.last_tap = None;
+            self.edit_points_at(doc, pos);
+        }
+    }
+
+    /// Selects the shape under `pos` and starts editing its points, with the select tool.
+    pub fn edit_points_at(&mut self, doc: &Document, pos: [f32; 2]) {
+        if self.tool != Tool::Select || self.point_editing(doc).is_some() {
+            return;
+        }
+        let world = self.camera.screen_to_world(pos);
+        if let Some(e @ ElementHandle::Block(id)) = doc.hit(world, STROKE_HIT_PX / self.camera.zoom, true, |_| true)
+            && shape_of(doc, &e).is_some()
+        {
+            self.selected = Some(e);
+            self.selected_epoch = doc.epoch();
+            self.drag = None;
+            self.point_drag = None;
+            self.point_edit = Some(id);
+        }
     }
 
     /// World positions of the editable points of the shape being edited.

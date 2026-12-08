@@ -87,19 +87,19 @@ fn palm_rejection_then_pinch_zooms() {
     let (mut d, mut s) = setup(Tool::Pen);
     let now = Instant::now();
     p(&mut s, &mut d, 1, Phase::Started, [10.0, 10.0]);
-    s.touch(1, Phase::Started, [100.0, 100.0], now);
-    s.touch(2, Phase::Started, [200.0, 100.0], now);
-    s.touch(1, Phase::Moved, [50.0, 100.0], now);
-    s.touch(2, Phase::Moved, [250.0, 100.0], now);
+    s.touch(&d, 1, Phase::Started, [100.0, 100.0], now);
+    s.touch(&d, 2, Phase::Started, [200.0, 100.0], now);
+    s.touch(&d, 1, Phase::Moved, [50.0, 100.0], now);
+    s.touch(&d, 2, Phase::Moved, [250.0, 100.0], now);
     assert_eq!((s.camera.zoom, s.camera.offset), (1.0, [0.0; 2]));
     p(&mut s, &mut d, 1, Phase::Ended, [20.0, 20.0]);
-    s.touch(1, Phase::Ended, [50.0, 100.0], now);
-    s.touch(2, Phase::Ended, [250.0, 100.0], now);
+    s.touch(&d, 1, Phase::Ended, [50.0, 100.0], now);
+    s.touch(&d, 2, Phase::Ended, [250.0, 100.0], now);
 
-    s.touch(1, Phase::Started, [100.0, 100.0], now);
-    s.touch(2, Phase::Started, [200.0, 100.0], now);
-    s.touch(1, Phase::Moved, [50.0, 100.0], now);
-    s.touch(2, Phase::Moved, [250.0, 100.0], now);
+    s.touch(&d, 1, Phase::Started, [100.0, 100.0], now);
+    s.touch(&d, 2, Phase::Started, [200.0, 100.0], now);
+    s.touch(&d, 1, Phase::Moved, [50.0, 100.0], now);
+    s.touch(&d, 2, Phase::Moved, [250.0, 100.0], now);
     assert!(s.camera.zoom > 1.5);
 }
 

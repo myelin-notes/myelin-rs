@@ -281,6 +281,10 @@ impl CanvasView {
             return;
         }
         self.session.pointer(&mut self.doc, s.id.0, phase(s.phase), xy(s.position), s.pressure, s.predicted);
+        if !s.predicted && matches!(phase(s.phase), Phase::Started) {
+            // Samples drain once per frame, so this is within a frame of the real touch-down.
+            self.session.double_tap(&self.doc, xy(s.position), Instant::now());
+        }
         if let (false, Some(now)) = (s.predicted, uptime()) {
             self.stats.input_age_ms = Some(now.saturating_sub(s.timestamp).as_secs_f32() * 1000.0);
         }
@@ -299,7 +303,7 @@ impl CanvasView {
             if self.hud_owns(true, e.id.0, phase(e.phase), xy(e.position)) {
                 continue;
             }
-            self.session.touch(e.id.0, phase(e.phase), xy(e.position), at);
+            self.session.touch(&self.doc, e.id.0, phase(e.phase), xy(e.position), at);
         }
         self.touch_buf = buf;
     }
@@ -308,6 +312,9 @@ impl CanvasView {
         match e.button {
             MouseButton::Left => {
                 self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Started, xy(e.position), 0.5, false);
+                if e.click_count == 2 {
+                    self.session.edit_points_at(&self.doc, xy(e.position));
+                }
                 if self.session.editing().is_none() {
                     window.focus(&self.focus, cx);
                 }
@@ -343,7 +350,6 @@ impl CanvasView {
                     self.session.toggle_point_edit(&self.doc);
                 }
             }
-            "enter" if self.session.editing().is_none() && !typing && self.session.selected.is_some() => self.session.toggle_point_edit(&self.doc),
             "delete" | "backspace" if self.session.editing().is_none() && !typing => self.session.delete_selected(&mut self.doc),
             _ if self.gpu.as_ref().is_some_and(|g| g.page.chrome.key(e)) => {}
             _ => return,
