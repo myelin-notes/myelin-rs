@@ -1,6 +1,7 @@
 pub mod manifest;
 pub mod outbox;
 pub mod storage;
+pub mod sync;
 
 use std::{
     collections::{HashMap, HashSet},

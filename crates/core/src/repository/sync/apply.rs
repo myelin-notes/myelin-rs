@@ -1,0 +1,175 @@
+use std::{collections::HashSet, io};
+
+use super::{bad, file_key, kind, merge, revision, set_live, Kind, Plan, CONFLICT, RECOVERED};
+use crate::repository::{
+    manifest::{meta_key, Entry, NodeKind, DIR, SETTINGS_KEY},
+    outbox::{self, Op, OpKind},
+    refs, storage::Op as Write, Captured, Repository, Storage, SyncState, DOC_EXT, OUTBOX, SYNC,
+};
+
+#[derive(Debug, Default)]
+pub struct Changes {
+    pub changed: Vec<String>,
+    pub deleted: Vec<String>,
+}
+
+fn pushes(ops: &[Op], id: &str) -> bool {
+    ops.iter().any(|o| o.node_id.as_deref() == Some(id) && matches!(o.kind, OpKind::PushNote { .. }))
+}
+
+fn replaces(ops: &[Op], id: &str) -> bool {
+    ops.iter().any(|o| o.node_id.as_deref() == Some(id) && matches!(o.kind, OpKind::PushNote { replace_file: true, .. }))
+}
+
+impl<S: Storage> Repository<S> {
+    /// Folds an uploaded (or freshly downloaded) plan into local state in one batch; `captured` is what the plan was built from.
+    pub fn apply_plan(&mut self, captured: &Captured, mut plan: Plan, mut sync: SyncState) -> io::Result<Changes> {
+        let mut outbox: Vec<Op> = self
+            .outbox
+            .iter()
+            .filter(|o| !captured.outbox.iter().any(|c| c.queue_revision == o.queue_revision && c.node_id == o.node_id))
+            .cloned()
+            .collect();
+        let mut recovered = Vec::new();
+        for op in outbox.clone() {
+            let (OpKind::PushNote { .. }, Some(id)) = (&op.kind, &op.node_id) else { continue };
+            let Some(local) = self.manifest.node(id).filter(|n| kind(n) != Kind::Media) else { continue };
+            if plan.snapshot.manifest.deletion_id(id).is_none() {
+                continue;
+            }
+            let queued = captured.outbox.iter().find(|o| o.node_id.as_ref() == Some(id) && matches!(o.kind, OpKind::PushNote { .. })).unwrap_or(&op);
+            let rid = format!("{CONFLICT}{}", queued.queue_revision);
+            let mut node = local.clone();
+            let bytes = self.s.read(&file_key(&node))?.ok_or_else(|| bad("Queued repository file is missing"))?;
+            let base = plan.snapshot.files.get(&rid).map(|f| f.read().map(|b| b.into_owned())).transpose()?.unwrap_or_default();
+            let bytes = if kind(&node) == Kind::Doc { merge(&base, &bytes)? } else { bytes };
+            node.id = rid.clone();
+            node.name.push_str(RECOVERED);
+            if node.parent_id.as_deref().is_some_and(|p| plan.snapshot.manifest.node(p).is_none()) {
+                node.parent_id = None;
+            }
+            set_live(&mut plan.snapshot.manifest, &rid, node, None);
+            plan.snapshot.files.insert(rid.clone(), super::SnapFile::Bytes(bytes));
+            outbox.retain(|o| o.node_id.as_ref() != Some(id));
+            recovered.push((rid, revision(&base)));
+        }
+        super::replay(&mut plan.snapshot.manifest, &self.manifest, &outbox)?;
+        for op in &mut outbox {
+            let (OpKind::PushNote { base_file_revision, .. }, Some(id)) = (&mut op.kind, &op.node_id) else { continue };
+            if let (true, Some(f)) = (pushes(&captured.outbox, id), plan.snapshot.files.get(id)) {
+                *base_file_revision = revision(&f.read()?);
+            }
+        }
+        let remaining: HashSet<&str> = outbox.iter().filter(|o| matches!(o.kind, OpKind::PushNote { .. })).filter_map(|o| o.node_id.as_deref()).collect();
+        let next = &plan.snapshot.manifest;
+        let mut changes = Changes::default();
+        let mut writes = Vec::new();
+        for n in next.live().filter(|n| n.kind == NodeKind::File) {
+            let id = n.id.as_str();
+            if self.manifest.node(id).is_some()
+                && self.sync.file_revisions.get(id) == sync.file_revisions.get(id)
+                && self.sync.file_ids.get(id) == sync.file_ids.get(id)
+                && !remaining.contains(id)
+                && !pushes(&captured.outbox, id)
+            {
+                continue;
+            }
+            let current = match self.manifest.node(id) {
+                Some(old) => self.s.read(&file_key(old))?.unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let Some(downloaded) = plan.snapshot.files.get(id) else { continue };
+            let downloaded = downloaded.read()?;
+            let bytes = if kind(n) == Kind::Doc {
+                if replaces(&outbox, id) {
+                    current.clone()
+                } else if replaces(&captured.outbox, id) && !remaining.contains(id) {
+                    downloaded.into_owned()
+                } else {
+                    merge(&current, &downloaded)?
+                }
+            } else if remaining.contains(id) {
+                current.clone()
+            } else {
+                downloaded.into_owned()
+            };
+            if bytes != current {
+                writes.push(Write::Put(file_key(n), bytes));
+                changes.changed.push(id.into());
+            }
+        }
+        // Another device removed media it saw as unused; keep what a local document still cites and publish it again.
+        let mut used = None;
+        let mut keep = Vec::new();
+        for n in self.manifest.live() {
+            if next.node(&n.id).is_some() {
+                continue;
+            }
+            if kind(n) == Kind::Media {
+                let used = match &mut used {
+                    Some(u) => u,
+                    None => {
+                        let mut u = HashSet::new();
+                        for k in self.s.list(DIR)?.iter().filter(|k| k.ends_with(DOC_EXT)) {
+                            u.extend(refs(&self.s.read(k)?.unwrap_or_default()));
+                        }
+                        for w in &writes {
+                            if let Write::Put(k, b) = w {
+                                if k.ends_with(DOC_EXT) {
+                                    u.extend(refs(b));
+                                }
+                            }
+                        }
+                        used.insert(u)
+                    }
+                };
+                if used.contains(&n.id) {
+                    keep.push(n.clone());
+                    continue;
+                }
+            } else {
+                changes.deleted.push(n.id.clone());
+            }
+            if n.kind == NodeKind::File {
+                writes.push(Write::Delete(file_key(n)));
+            }
+        }
+        let push = || OpKind::PushNote { base_file_revision: None, replace_file: false };
+        for n in keep {
+            let id = n.id.clone();
+            let from = plan.snapshot.manifest.deletion_id(&id).map(str::to_owned);
+            set_live(&mut plan.snapshot.manifest, &id, n, from);
+            outbox::queue(&mut outbox, push(), Some(id.clone()), (self.ids)());
+            outbox::queue(&mut outbox, OpKind::UpsertNode, Some(id), (self.ids)());
+        }
+        for (rid, base) in recovered {
+            outbox::queue(&mut outbox, OpKind::PushNote { base_file_revision: base, replace_file: false }, Some(rid.clone()), (self.ids)());
+            outbox::queue(&mut outbox, OpKind::UpsertNode, Some(rid), (self.ids)());
+        }
+        let manifest = plan.snapshot.manifest;
+        for (id, e) in &manifest.entries {
+            if self.manifest.entries.get(id) != Some(e) {
+                writes.push(Write::Put(meta_key(id), serde_json::to_vec(e)?));
+                if matches!(e, Entry::Live { .. }) && !changes.changed.contains(id) {
+                    changes.changed.push(id.clone());
+                }
+            }
+        }
+        for id in self.manifest.entries.keys().filter(|id| !manifest.entries.contains_key(*id)) {
+            writes.push(Write::Delete(meta_key(id)));
+        }
+        if manifest.settings != self.manifest.settings {
+            writes.push(Write::Put(SETTINGS_KEY.into(), serde_json::to_vec(&manifest.settings)?));
+        }
+        if outbox != self.outbox {
+            writes.push(Write::Put(OUTBOX.into(), serde_json::to_vec(&outbox)?));
+        }
+        sync.document_generations = std::mem::take(&mut self.sync.document_generations);
+        writes.push(Write::Put(SYNC.into(), serde_json::to_vec(&sync)?));
+        self.s.apply(&writes)?;
+        self.manifest = manifest;
+        self.outbox = outbox;
+        self.sync = sync;
+        Ok(changes)
+    }
+}

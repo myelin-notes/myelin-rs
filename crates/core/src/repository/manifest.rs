@@ -110,6 +110,16 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn get(&self, kind: SettingKind) -> Value {
+        match kind {
+            SettingKind::Colors => self.colors.clone(),
+            SettingKind::TagRegistry => self.tag_registry.clone(),
+            SettingKind::PenPresets => self.pen_presets.clone(),
+            SettingKind::FlagTypes => self.flag_types.clone(),
+            SettingKind::LiveSecret => self.live_secret.clone().into(),
+        }
+    }
+
     pub fn set(&mut self, kind: SettingKind, v: Value) {
         match kind {
             SettingKind::Colors => self.colors = v,
