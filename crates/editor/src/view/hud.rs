@@ -11,7 +11,7 @@ mod pen;
 
 use super::CanvasView;
 use crate::palette;
-use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, Tool};
+use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, SelectMode, Tool};
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
@@ -27,6 +27,7 @@ pub(super) enum Popover {
     Insert,
     Layers,
     Pen,
+    Select,
 }
 
 /// Screen rects of the HUD groups, so pen and touch samples that land on them don't draw.
@@ -109,7 +110,10 @@ impl Render for Chrome {
 
 impl CanvasView {
     pub(super) fn selection(&self, th: &Theme) -> Option<Div> {
-        let (_, r) = self.session.selected_rect(&self.doc)?;
+        let sweep = self.sweep_overlay(th);
+        let Some(r) = self.session.selected_rect(&self.doc).map(|(_, r)| r).or_else(|| self.session.group_rect(&self.doc)) else {
+            return sweep.map(|s| div().absolute().size_full().child(s));
+        };
         let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
         let rect = [(r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z];
         let p = &th.tokens.palette;
@@ -137,7 +141,39 @@ impl CanvasView {
                 div().size(px(HANDLE_PX)).rounded_full().bg(p.card).border(px(OUTLINE_PX)).border_color(p.selection),
             )
         });
-        Some(div().absolute().size_full().child(outline).children(handles).children(points))
+        Some(div().absolute().size_full().children(sweep).child(outline).children(handles).children(points))
+    }
+
+    /// The marquee or lasso being dragged out.
+    fn sweep_overlay(&self, th: &Theme) -> Option<gpui::AnyElement> {
+        let (mode, path) = self.session.sweep()?;
+        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
+        let pts: Vec<[f32; 2]> = path.iter().map(|p| [(p[0] + o[0]) * z, (p[1] + o[1]) * z]).collect();
+        let sel = th.tokens.palette.selection;
+        if mode == SelectMode::Rect {
+            let [a, b] = [pts[0], *pts.last()?];
+            let rect = div().absolute().left(px(a[0].min(b[0]))).top(px(a[1].min(b[1]))).w(px((a[0] - b[0]).abs())).h(px((a[1] - b[1]).abs()));
+            return Some(rect.rounded(px(3.)).bg(sel.opacity(0.08)).border(px(1.)).border_dashed().border_color(sel).into_any_element());
+        }
+        if pts.len() < 2 {
+            return None;
+        }
+        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let at = |p: [f32; 2]| gpui::point(bounds.origin.x + px(p[0]), bounds.origin.y + px(p[1]));
+            let build = |mut b: gpui::PathBuilder| {
+                b.move_to(at(pts[0]));
+                pts[1..].iter().for_each(|p| b.line_to(at(*p)));
+                b.close();
+                b.build().ok()
+            };
+            if let Some(fill) = build(gpui::PathBuilder::fill()) {
+                window.paint_path(fill, sel.opacity(0.08));
+            }
+            if let Some(line) = build(gpui::PathBuilder::stroke(px(1.)).dash_array(&[px(6.), px(4.)])) {
+                window.paint_path(line, sel);
+            }
+        };
+        Some(canvas(|_, _, _| (), paint).absolute().size_full().into_any_element())
     }
 }
 
@@ -211,18 +247,23 @@ impl Chrome {
     fn tool_button(&self, c: &CanvasView, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: SharedString, cx: &Context<Self>) -> Stateful<Div> {
         let selected = c.session.tool == tool;
         let p = &th.tokens.palette;
-        let pen = (tool == Tool::Pen).then(|| {
+        let dot = (tool == Tool::Pen).then(|| {
             let color = pen::srgb(c.session.palette.rgb(u32::from(c.session.pen.color), palette::ink(th)));
-            let dot = div().absolute().bottom(px(4.)).left_0().right_0().flex().justify_center().child(div().w(px(12.)).h(px(2.)).rounded_full().bg(color));
-            let more = div().absolute().right(px(5.)).bottom(px(5.)).child(ui::icon(icons::CORNER, px(6.), if selected { p.on_deep.opacity(0.85) } else { p.fg_soft.opacity(0.4) }));
-            (dot, more)
+            div().absolute().bottom(px(4.)).left_0().right_0().flex().justify_center().child(div().w(px(12.)).h(px(2.)).rounded_full().bg(color))
         });
+        let options = match tool {
+            Tool::Pen => Some(Popover::Pen),
+            Tool::Select => Some(Popover::Select),
+            _ => None,
+        };
+        let more = options.map(|_| div().absolute().right(px(5.)).bottom(px(5.)).child(ui::icon(icons::CORNER, px(6.), if selected { p.on_deep.opacity(0.85) } else { p.fg_soft.opacity(0.4) })));
         ui::tool_button(("tool", tool as usize), label.clone(), glyph, selected, th, layout)
-            .children(pen.map(|(d, m)| [d, m]).into_iter().flatten())
+            .children(dot)
+            .children(more)
             .tooltip(ui::tip(label, None))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if tool == Tool::Pen && this.canvas.read(cx).session.tool == Tool::Pen {
-                    return this.toggle_popover(Popover::Pen, cx);
+                if let Some(p) = options.filter(|_| this.canvas.read(cx).session.tool == tool) {
+                    return this.toggle_popover(p, cx);
                 }
                 this.popover = None;
                 this.canvas.update(cx, |c, cx| {
@@ -231,6 +272,19 @@ impl Chrome {
                 });
                 cx.notify();
             }))
+    }
+
+    fn select_panel(&self, c: &CanvasView, th: &Theme, cx: &Context<Self>) -> Div {
+        const MODES: [SelectMode; 2] = [SelectMode::Rect, SelectMode::Lasso];
+        let items = [("select-rect", Some(icons::MARQUEE), ui::t!(cx, canvas.toolOptions.rectangle)), ("select-lasso", Some(icons::LASSO), ui::t!(cx, canvas.toolOptions.lasso))];
+        let me = self.canvas.clone();
+        let modes = ui::controls::segmented(th, &items, c.session.select_mode as usize, move |i, _, cx| {
+            me.update(cx, |this, cx| {
+                this.session.select_mode = MODES[i];
+                cx.notify();
+            })
+        });
+        ui::controls::panel(th).child(ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.mode), modes))
     }
 
     fn toggle_popover(&mut self, p: Popover, cx: &mut Context<Self>) {
@@ -262,11 +316,13 @@ impl Chrome {
                 Popover::Insert => self.insert_menu(th, cx),
                 Popover::Layers => self.layers_panel(c, th, layout, cx),
                 Popover::Pen => div().child(self.pen_panel(c, th, layout, window, cx)),
+                Popover::Select => self.select_panel(c, th, cx),
             };
             let (key, kind) = match p {
                 Popover::Insert => ("popover-insert", ui::EnterAnimation::Pop),
                 Popover::Layers => ("popover-layers", ui::EnterAnimation::Pop),
                 Popover::Pen => ("popover-pen", ui::EnterAnimation::Slide(-8.)),
+                Popover::Select => ("popover-select", ui::EnterAnimation::Pop),
             };
             let anchor = ui::enter(div().absolute(), key, kind, th, window, cx).child(c.hud.track(panel));
             if vertical { anchor.top_0().left_full().ml(px(12.)) } else { anchor.bottom_full().left_0().mb(px(12.)) }

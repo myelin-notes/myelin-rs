@@ -218,3 +218,16 @@ fn deleting_a_page_drops_its_layout() {
     s.settle(&mut d);
     assert!(!s.flow.contains(id));
 }
+
+#[test]
+fn a_sweep_in_touch_layout_picks_up_ink_hung_in_a_page() {
+    let (mut d, mut s, id) = setup(3);
+    pen(&mut s, &mut d, [30.0, 70.0], [90.0, 75.0]);
+    frame(&mut d, &mut s, id);
+    s.set_tool(Tool::Select);
+    s.tap_through_ink = true;
+    s.pointer(&mut d, 1, Phase::Started, [20.0, 60.0], 0.5, false);
+    s.pointer(&mut d, 1, Phase::Moved, [100.0, 85.0], 0.5, false);
+    s.pointer(&mut d, 1, Phase::Ended, [100.0, 85.0], 0.5, false);
+    assert_eq!(s.selected, Some(d_ink(&d, id)));
+}

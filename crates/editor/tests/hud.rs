@@ -35,6 +35,28 @@ fn second_pen_click_toggles_the_panel() {
     assert!(ui.find("pen-size").is_none(), "switching tools closes the panel");
 }
 
+fn select_panel_switches_between_rectangle_and_lasso() {
+    let mut ui = open(1440., 900.);
+    ui.click("tool-1");
+    assert!(ui.find("select-lasso").is_none(), "first click only selects the tool");
+    ui.click("tool-1");
+    assert_eq!(ui.get("select-rect").selected, Some(true));
+    ui.click("select-lasso");
+    assert_eq!((ui.get("select-rect").selected, ui.get("select-lasso").selected), (Some(false), Some(true)));
+}
+
+fn select_panel_looks_the_same() {
+    let mut ui = open(1100., 720.);
+    ui.click("tool-1");
+    ui.click("tool-1");
+    ui.click("select-lasso");
+    ui.advance(std::time::Duration::from_millis(600));
+    // Anchored on the rail's select button, so a rail that moves doesn't blank the shot.
+    let (tool, seg) = (ui.get("tool-1").bounds.expect("select tool"), ui.get("select-rect").bounds.expect("segment"));
+    let at = gpui::point(tool.origin.x - gpui::px(24.), seg.origin.y - gpui::px(56.));
+    ui.golden(env!("CARGO_MANIFEST_DIR"), "select-panel", gpui::Bounds::new(at, gpui::size(gpui::px(340.), gpui::px(150.))));
+}
+
 fn pen_size_slider_writes_through() {
     let mut ui = open(1440., 900.);
     open_pen_panel(&mut ui);
@@ -102,6 +124,7 @@ fn controls_fit_the_window_and_dont_overlap() {
 fn pen_panel_looks_the_same() {
     let mut ui = open(1100., 720.);
     open_pen_panel(&mut ui);
+    ui.advance(std::time::Duration::from_millis(600));
     // The stats strip along the bottom prints a live fps, so only the rail and panel are compared.
     ui.golden(env!("CARGO_MANIFEST_DIR"), "pen-panel", gpui::Bounds::new(gpui::point(gpui::px(0.), gpui::px(200.)), gpui::size(gpui::px(340.), gpui::px(340.))));
 }
@@ -110,6 +133,8 @@ fn main() {
     run(&[
         ("selecting_a_tool_marks_only_it", selecting_a_tool_marks_only_it),
         ("second_pen_click_toggles_the_panel", second_pen_click_toggles_the_panel),
+        ("select_panel_switches_between_rectangle_and_lasso", select_panel_switches_between_rectangle_and_lasso),
+        ("select_panel_looks_the_same", select_panel_looks_the_same),
         ("pen_size_slider_writes_through", pen_size_slider_writes_through),
         ("picking_a_color_selects_one_swatch", picking_a_color_selects_one_swatch),
         ("custom_color_can_be_added_and_removed", custom_color_can_be_added_and_removed),

@@ -60,7 +60,7 @@ impl Chrome {
             ),
             pen.stabilization as f32,
         );
-        let style = ui::controls::segmented(th, &[("solid", ui::t!(cx, canvas.toolOptions.solid)), ("dashed", ui::t!(cx, canvas.toolOptions.dashed))], pen.dashed as usize, {
+        let style = ui::controls::segmented(th, &[("solid", None, ui::t!(cx, canvas.toolOptions.solid)), ("dashed", None, ui::t!(cx, canvas.toolOptions.dashed))], pen.dashed as usize, {
             let me = me.clone();
             move |i, _, cx| {
                 me.update(cx, |this, cx| {

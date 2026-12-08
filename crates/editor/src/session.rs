@@ -33,6 +33,78 @@ pub enum Tool {
     Page,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum SelectMode {
+    #[default]
+    Rect,
+    Lasso,
+}
+
+/// A marquee or lasso being dragged out, in world space; a marquee keeps only its two corners.
+struct Sweep {
+    path: Vec<[f32; 2]>,
+    /// The unselected page or PDF it started on, which a sweep that catches nothing selects instead.
+    backdrop: Option<BlockId>,
+}
+
+fn is_backdrop(doc: &Document, id: BlockId) -> bool {
+    matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Page(_) | BlockKind::Pdf { .. }, .. })))
+}
+
+/// Even-odd test against the closed polygon `poly`.
+fn in_polygon(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
+    let mut inside = false;
+    let mut j = poly.len() - 1;
+    for (i, a) in poly.iter().enumerate() {
+        let b = poly[j];
+        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+/// The visible strokes and blocks a sweep catches: a marquee whatever its box touches (half of a page or PDF), a lasso whatever has
+/// its centre inside.
+fn swept(doc: &Document, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHandle> {
+    let min_points = if mode == SelectMode::Lasso { 3 } else { 2 };
+    if path.len() < min_points {
+        return Vec::new();
+    }
+    let bb = path.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |b, p| [b[0].min(p[0]), b[1].min(p[1]), b[2].max(p[0]), b[3].max(p[1])]);
+    let catches = |[x, y, w, h]: [f32; 4], backdrop: bool| match mode {
+        SelectMode::Rect if backdrop => {
+            let ow = (bb[2].min(x + w) - bb[0].max(x)).max(0.0);
+            let oh = (bb[3].min(y + h) - bb[1].max(y)).max(0.0);
+            ow * oh > w * h * 0.5
+        }
+        SelectMode::Rect => x <= bb[2] && x + w >= bb[0] && y <= bb[3] && y + h >= bb[1],
+        SelectMode::Lasso => {
+            let c = [x + w / 2.0, y + h / 2.0];
+            c[0] >= bb[0] && c[0] <= bb[2] && c[1] >= bb[1] && c[1] <= bb[3] && in_polygon(path, c)
+        }
+    };
+    let mut out = Vec::new();
+    for l in doc.layers().iter().filter(|l| l.visible) {
+        for (index, s) in l.stroke_bounds().iter().enumerate() {
+            if s.iter().all(|v| v.is_finite()) && catches([s[0], s[1], s[2] - s[0], s[3] - s[1]], false) {
+                out.push(ElementHandle::Stroke { layer: l.id, index: index as u32 });
+            }
+        }
+        for b in doc.blocks(l.id) {
+            if catches(b.rect, is_backdrop(doc, b.id)) {
+                out.push(ElementHandle::Block(b.id));
+            }
+            if let BlockKind::Page(p) = &b.kind {
+                let ink = p.ink.iter().map(|i| ElementHandle::Ink { page: b.id, id: i.id });
+                out.extend(ink.filter(|e| doc.bounds(e).is_some_and(|r| catches(r, false))));
+            }
+        }
+    }
+    out
+}
+
 /// A preset page in vertical layout keeps its paper size.
 fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
     let ElementHandle::Block(id) = e else { return false };
@@ -222,6 +294,10 @@ pub struct Session {
     pub flow: Flow,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
+    pub select_mode: SelectMode,
+    /// Touch-first layout: a tap passes through strokes and shapes, which only a marquee or lasso picks up, so a stray tap
+    /// among handwriting doesn't grab it.
+    pub tap_through_ink: bool,
     pub zoom_locked: bool,
     editing: Option<BlockId>,
     edit_at: Option<[f32; 2]>,
@@ -230,6 +306,11 @@ pub struct Session {
     selected_epoch: u64,
     live: Option<(u64, StrokeBuilder)>,
     drag: Option<Drag>,
+    /// Two or more elements selected together; `selected` is then empty.
+    group: Vec<ElementHandle>,
+    sweep: Option<Sweep>,
+    /// Where the group was grabbed and how far it has moved since, uncommitted like `Drag::rect`.
+    group_drag: Option<([f32; 2], [f32; 2])>,
     point_edit: Option<BlockId>,
     point_drag: Option<PointDrag>,
     // The stroke that held still and became a shape, steered by this pointer until it lifts.
@@ -588,12 +669,14 @@ impl Session {
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
         let palette = std::mem::take(&mut self.palette);
-        *self = Self { camera, palette, tool: self.tool, pen: self.pen, zoom_locked: self.zoom_locked, ..Self::default() };
+        *self = Self { camera, palette, tool: self.tool, pen: self.pen, select_mode: self.select_mode, tap_through_ink: self.tap_through_ink, zoom_locked: self.zoom_locked, ..Self::default() };
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
         self.tool = tool;
         self.drag = None;
+        self.sweep = None;
+        self.group_drag = None;
         self.tap = None;
     }
 
@@ -687,6 +770,11 @@ impl Session {
         if let Some((e, _)) = self.selected_rect(doc) {
             doc.remove(&e);
         }
+        let mut group: Vec<_> = std::mem::take(&mut self.group).into_iter().filter(|e| self.fresh(doc, e)).collect();
+        // Removing a stroke shifts the later ones in its layer down, so the highest index goes first.
+        group.sort_by_key(|e| std::cmp::Reverse(if let ElementHandle::Stroke { index, .. } = e { i64::from(*index) } else { -1 }));
+        group.iter().for_each(|e| doc.remove(e));
+        self.group_drag = None;
         self.selected = None;
         self.set_editing(doc, None);
         self.drag = None;
@@ -712,10 +800,60 @@ impl Session {
     }
 
     pub fn block_rect(&self, b: &Block) -> [f32; 4] {
-        match &self.drag {
-            Some(Drag { target: ElementHandle::Block(id), rect, .. }) if *id == b.id => *rect,
+        match (&self.drag, self.group_drag) {
+            (Some(Drag { target: ElementHandle::Block(id), rect, .. }), _) if *id == b.id => *rect,
+            (_, Some((_, d))) if d != [0.0; 2] && self.group.contains(&ElementHandle::Block(b.id)) => [b.rect[0] + d[0], b.rect[1] + d[1], b.rect[2], b.rect[3]],
             _ => b.rect,
         }
+    }
+
+    /// The elements selected together, or caught so far by a sweep in progress.
+    pub fn group(&self) -> &[ElementHandle] {
+        &self.group
+    }
+
+    /// The box around the group, moved along with a drag in progress.
+    pub fn group_rect(&self, doc: &Document) -> Option<[f32; 4]> {
+        let d = self.group_drag.map_or([0.0; 2], |g| g.1);
+        let b = self.group.iter().filter(|e| self.fresh(doc, e)).filter_map(|e| doc.bounds(e)).fold(None, |acc: Option<[f32; 4]>, r| {
+            Some(acc.map_or([r[0], r[1], r[0] + r[2], r[1] + r[3]], |a| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[0] + r[2]), a[3].max(r[1] + r[3])]))
+        })?;
+        Some([b[0] + d[0], b[1] + d[1], b[2] - b[0], b[3] - b[1]])
+    }
+
+    /// The marquee or lasso being dragged out, as world points.
+    pub fn sweep(&self) -> Option<(SelectMode, &[[f32; 2]])> {
+        self.sweep.as_ref().map(|s| (self.select_mode, &s.path[..]))
+    }
+
+    fn commit_group_drag(&mut self, doc: &mut Document, d: [f32; 2]) {
+        if d == [0.0; 2] {
+            return;
+        }
+        let mut items: Vec<_> = std::mem::take(&mut self.group).into_iter().filter(|e| self.fresh(doc, e)).collect();
+        // A moved stroke is re-added on top of its layer and the ones after it shift down, so the highest index goes first
+        // and the moved strokes end up as the last ones of their layer.
+        items.sort_by_key(|e| std::cmp::Reverse(if let ElementHandle::Stroke { index, .. } = e { i64::from(*index) } else { -1 }));
+        let mut strokes: Vec<(LayerId, u32)> = Vec::new();
+        for e in items {
+            let Some(r) = doc.bounds(&e) else { continue };
+            match doc.set_rect(&e, [r[0] + d[0], r[1] + d[1], r[2], r[3]]) {
+                Some(ElementHandle::Stroke { layer, .. }) => match strokes.iter_mut().find(|s| s.0 == layer) {
+                    Some(s) => s.1 += 1,
+                    None => strokes.push((layer, 1)),
+                },
+                Some(e) => {
+                    let e = self.rehang(doc, e);
+                    self.group.push(e);
+                }
+                None => {}
+            }
+        }
+        for (layer, k) in strokes {
+            let n = doc.layers().iter().find(|l| l.id == layer).map_or(0, |l| l.strokes());
+            self.group.extend((n.saturating_sub(k)..n).map(|index| ElementHandle::Stroke { layer, index }));
+        }
+        self.selected_epoch = doc.epoch();
     }
 
     /// The selection and its rect; `None` once it no longer exists as selected.
@@ -832,16 +970,28 @@ impl Session {
         }
     }
 
-    /// The stroke drag in progress as (layer, index, base, rect); drawn as a preview over the hidden original.
-    pub fn stroke_drag(&self, doc: &Document) -> Option<(LayerId, u32, [f32; 4], [f32; 4])> {
-        let Some(Drag { target: target @ ElementHandle::Stroke { layer, index }, base, rect, .. }) = &self.drag else { return None };
-        self.selected_rect(doc).filter(|(e, _)| e == target)?;
-        Some((*layer, *index, *base, *rect))
+    /// The strokes being dragged as (layer, index, base, rect), once moved; drawn as previews over the hidden originals.
+    pub fn stroke_drags(&self, doc: &Document) -> Vec<(LayerId, u32, [f32; 4], [f32; 4])> {
+        if let Some(Drag { target: target @ ElementHandle::Stroke { layer, index }, base, rect, .. }) = &self.drag {
+            let live = rect != base && self.selected_rect(doc).is_some_and(|(e, _)| e == *target);
+            return if live { vec![(*layer, *index, *base, *rect)] } else { Vec::new() };
+        }
+        let Some((_, d)) = self.group_drag.filter(|g| g.1 != [0.0; 2]) else { return Vec::new() };
+        let strokes = self.group.iter().filter(|e| self.fresh(doc, e)).filter_map(|e| match e {
+            ElementHandle::Stroke { layer, index } => doc.bounds(e).map(|b| (*layer, *index, b, [b[0] + d[0], b[1] + d[1], b[2], b[3]])),
+            _ => None,
+        });
+        strokes.collect()
     }
 
     /// The drag in progress on `e` as (base, rect), once it has moved.
-    pub fn drag_of(&self, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
-        self.drag.as_ref().filter(|d| d.target == *e && d.rect != d.base).map(|d| (d.base, d.rect))
+    pub fn drag_of(&self, doc: &Document, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
+        if let Some(d) = self.drag.as_ref().filter(|d| d.target == *e && d.rect != d.base) {
+            return Some((d.base, d.rect));
+        }
+        let (_, d) = self.group_drag.filter(|g| g.1 != [0.0; 2] && self.group.contains(e))?;
+        let b = doc.bounds(e)?;
+        Some((b, [b[0] + d[0], b[1] + d[1], b[2], b[3]]))
     }
 
     /// The node index and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
@@ -894,6 +1044,12 @@ impl Session {
 
     /// The rect the selection toolbar sits by; a page being edited has its own chrome instead.
     pub fn toolbar_rect(&self, doc: &Document) -> Option<[f32; 4]> {
+        if self.sweep.is_some() {
+            return None;
+        }
+        if !self.group.is_empty() {
+            return self.group_rect(doc);
+        }
         let (e, rect) = self.selected_rect(doc)?;
         let page_edit = matches!(e, ElementHandle::Block(id) if self.editing == Some(id) && matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Page(_), .. }))));
         (!page_edit).then_some(rect)
@@ -951,6 +1107,9 @@ impl Session {
         if self.point_pointer(doc, phase, world) {
             return;
         }
+        if self.sweep_pointer(doc, phase, world) {
+            return;
+        }
         match phase {
             Phase::Started => {
                 if self.drag.is_some() {
@@ -965,10 +1124,31 @@ impl Session {
                     let nearest = self.handles(doc).iter().filter(|h| dist(h) <= reach).min_by(|a, b| dist(a).total_cmp(&dist(b)))?;
                     Some((e, *nearest))
                 });
-                let (sel, resize) = match (on_handle, doc.hit(world, STROKE_HIT_PX / zoom, true, |_| true)) {
-                    (Some((e, h)), _) => (Some(e), Some(h)),
-                    (None, hit) => (hit, None),
+                let through = self.tap_through_ink;
+                let hit = doc.hit(world, STROKE_HIT_PX / zoom, !through, |k| !(through && matches!(k, BlockKind::Shape { .. })));
+                // What taps pass through can still be dragged once a sweep has selected it.
+                let grabbable = matches!(&hit, Some(e @ ElementHandle::Block(id)) if !is_backdrop(doc, *id) || self.selected.as_ref() == Some(e));
+                let pad = SELECT_PAD_PX / zoom;
+                let hit = match self.selected_rect(doc) {
+                    Some((e, r)) if through && !grabbable && world[0] >= r[0] - pad && world[0] <= r[0] + r[2] + pad && world[1] >= r[1] - pad && world[1] <= r[1] + r[3] + pad => Some(e),
+                    _ => hit,
                 };
+                let (sel, resize) = match on_handle {
+                    Some((e, h)) => (Some(e), Some(h)),
+                    None => (hit, None),
+                };
+                // Empty space, or the body of an unselected page or PDF, starts a marquee or lasso over what sits on it.
+                let backdrop = match &sel {
+                    Some(e @ ElementHandle::Block(id)) if resize.is_none() && self.selected.as_ref() != Some(e) && is_backdrop(doc, *id) => Some(*id),
+                    _ => None,
+                };
+                if sel.is_none() || backdrop.is_some() {
+                    self.set_editing(doc, None);
+                    (self.selected, self.point_edit) = (None, None);
+                    self.selected_epoch = doc.epoch();
+                    self.sweep = Some(Sweep { path: vec![world], backdrop });
+                    return;
+                }
                 let block = match &sel {
                     Some(ElementHandle::Block(id)) => Some(*id),
                     _ => None,
@@ -1025,6 +1205,71 @@ impl Session {
                 }
             }
             Phase::Cancelled => self.drag = None,
+        }
+    }
+
+    /// Sweeping out a selection, and moving the group it made; true when the pointer was theirs.
+    fn sweep_pointer(&mut self, doc: &mut Document, phase: Phase, world: [f32; 2]) -> bool {
+        let zoom = self.camera.zoom;
+        match phase {
+            Phase::Started if self.drag.is_none() && self.sweep.is_none() && self.group_drag.is_none() && !self.group.is_empty() => {
+                let pad = SELECT_PAD_PX / zoom;
+                let on = self.group_rect(doc).is_some_and(|r| world[0] >= r[0] - pad && world[0] <= r[0] + r[2] + pad && world[1] >= r[1] - pad && world[1] <= r[1] + r[3] + pad);
+                if on {
+                    self.group_drag = Some((world, [0.0; 2]));
+                } else {
+                    self.group.clear();
+                }
+                on
+            }
+            Phase::Moved => {
+                if let Some((start, d)) = &mut self.group_drag {
+                    *d = [world[0] - start[0], world[1] - start[1]];
+                    return true;
+                }
+                let Some(s) = &mut self.sweep else { return false };
+                let last = s.path[s.path.len() - 1];
+                let far = |a: [f32; 2], px: f32| (world[0] - a[0]).hypot(world[1] - a[1]) * zoom > px;
+                // A tap's jitter never sweeps; past that a lasso keeps a point every couple of pixels.
+                if s.path.len() == 1 && !far(last, TAP_SLOP_PX) {
+                    return true;
+                }
+                match self.select_mode {
+                    SelectMode::Rect => {
+                        s.path.truncate(1);
+                        s.path.push(world);
+                    }
+                    SelectMode::Lasso if far(last, 2.0) => s.path.push(world),
+                    SelectMode::Lasso => return true,
+                }
+                self.group = swept(doc, self.select_mode, &s.path);
+                self.selected_epoch = doc.epoch();
+                true
+            }
+            Phase::Ended => {
+                if let Some((_, d)) = self.group_drag.take() {
+                    self.commit_group_drag(doc, d);
+                    return true;
+                }
+                let Some(s) = self.sweep.take() else { return false };
+                // Whatever hangs in a swept page moves with it.
+                let pages: Vec<BlockId> = self.group.iter().filter_map(|e| if let ElementHandle::Block(id) = e { Some(*id) } else { None }).collect();
+                self.group.retain(|e| !doc.anchored(e).is_some_and(|(p, _)| pages.contains(&p)));
+                match self.group.len() {
+                    0 => self.selected = s.backdrop.map(ElementHandle::Block),
+                    1 => self.selected = self.group.pop(),
+                    _ => {}
+                }
+                true
+            }
+            Phase::Cancelled => {
+                if self.sweep.take().is_some() {
+                    self.group.clear();
+                    return true;
+                }
+                self.group_drag.take().is_some()
+            }
+            Phase::Started => false,
         }
     }
 

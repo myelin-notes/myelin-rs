@@ -101,12 +101,11 @@ fn mapped_records_keep_color_and_continuity() {
     let l0 = stroke(0.0);
     let mut out = Vec::new();
     mapped_records(&l0, |[x, y, r]| [x + 16.0, y - 8.0, r], &mut out);
-    assert_eq!(out.len(), l0.len() + 2);
+    assert_eq!(out.len(), l0.len());
     for (a, b) in l0.iter().zip(&out) {
         let ((pa, ca, ka), (pb, cb, kb)) = (unpack(*a), unpack(*b));
         assert_eq!((pb[0] - pa[0], pb[1] - pa[1], cb, kb), (16.0, -8.0, ca, ka));
     }
-    assert_eq!(out[l0.len()..], [[0; 2]; 2]);
 }
 
 fn check(ink: &Ink, doc: &Document, id: LayerId) {

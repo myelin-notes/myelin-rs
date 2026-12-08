@@ -409,12 +409,12 @@ impl CanvasView {
         let active = self.session.active_layer(doc);
         let visible: Vec<_> = doc.layers().iter().filter(|l| l.visible).collect();
         self.ranges.resize_with(visible.len(), Vec::new);
-        let drag = self.session.stroke_drag(doc).filter(|d| d.2 != d.3);
+        let drags = self.session.stroke_drags(doc);
         self.preview.clear();
         for (l, ranges) in visible.iter().zip(&mut self.ranges) {
             let ink = &gpu.layers[&l.id].ink;
             ink::visible_ranges(&ink.chunks, lod, min, max, ranges);
-            if let Some((_, i, base, rect)) = drag.as_ref().filter(|d| d.0 == l.id) {
+            for (_, i, base, rect) in drags.iter().filter(|d| d.0 == l.id) {
                 if let Some(hole) = ink.stroke_range(*i as usize, lod) {
                     ink::exclude(ranges, hole);
                 }
@@ -423,6 +423,11 @@ impl CanvasView {
                 }
             }
         }
+        if !self.preview.is_empty() {
+            self.preview.extend([[0; 2]; 2]);
+        }
+        // ponytail: a group spanning layers previews all its strokes in the topmost of them until it lands.
+        let preview_layer = visible.iter().rev().find(|l| drags.iter().any(|d| d.0 == l.id)).map(|l| l.id);
         let (emin, emax) = {
             let m = (CULL_MARGIN_PX - MARGIN_PX) / camera.zoom;
             ([min[0] - m, min[1] - m], [max[0] + m, max[1] + m])
@@ -511,7 +516,7 @@ impl CanvasView {
                     if ink.bounds[0] + at[0] > emax[0] || ink.bounds[1] + at[1] > emax[1] || ink.bounds[2] + at[0] < emin[0] || ink.bounds[3] + at[1] < emin[1] {
                         continue;
                     }
-                    let drag = self.session.drag_of(&ElementHandle::Ink { page: b.id, id: ink.id });
+                    let drag = self.session.drag_of(doc, &ElementHandle::Ink { page: b.id, id: ink.id });
                     let world = drag.map(|(base, to)| stroke::remap(base, to));
                     self.anchored.extend(ink.points.iter().map(|w| {
                         let (p, color, cont) = stroke::unpack(*w);
@@ -543,7 +548,7 @@ impl CanvasView {
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
                 ranges,
                 live: active == Some(l.id),
-                preview: drag.as_ref().is_some_and(|d| d.0 == l.id),
+                preview: preview_layer == Some(l.id),
             })
             .collect();
 
@@ -605,6 +610,7 @@ impl Render for CanvasView {
         self.renders += 1;
         let th = Theme::get(cx);
         self.ensure_gpu(window);
+        self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
         self.drain_input();
         self.session.tick(&mut self.doc, now);
         if self.session.animating() {

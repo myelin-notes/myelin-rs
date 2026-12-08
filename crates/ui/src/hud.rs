@@ -37,6 +37,8 @@ icons! {
     TRASH = "trash-2",
     ELLIPSIS = "ellipsis",
     FILL = "paint-bucket",
+    LASSO = "lasso",
+    MARQUEE = "square-dashed",
 }
 
 pub fn assets() -> AssetRegistry {
