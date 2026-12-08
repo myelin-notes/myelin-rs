@@ -5,6 +5,8 @@ pub enum Shape {
     Rect,
     Ellipse,
     Triangle([[f32; 2]; 3]),
+    /// A rect whose corners were edited apart; may be concave.
+    Quad([[f32; 2]; 4]),
 }
 
 const ELLIPSE_SEGMENTS: usize = 64;
@@ -16,6 +18,7 @@ impl Shape {
             Self::Rect => "rect",
             Self::Ellipse => "ellipse",
             Self::Triangle(_) => "triangle",
+            Self::Quad(_) => "quad",
         }
     }
 
@@ -23,6 +26,7 @@ impl Shape {
         match self {
             Self::Line(p) => p.as_flattened().to_vec(),
             Self::Triangle(p) => p.as_flattened().to_vec(),
+            Self::Quad(p) => p.as_flattened().to_vec(),
             Self::Rect | Self::Ellipse => Vec::new(),
         }
     }
@@ -36,6 +40,7 @@ impl Shape {
         match (name, pts.len()) {
             ("line", 4) => Some(Self::Line([pair(0), pair(2)])),
             ("triangle", 6) => Some(Self::Triangle([pair(0), pair(2), pair(4)])),
+            ("quad", 8) => Some(Self::Quad([pair(0), pair(2), pair(4), pair(6)])),
             ("rect", 0) => Some(Self::Rect),
             ("ellipse", 0) => Some(Self::Ellipse),
             _ => None,
@@ -52,6 +57,7 @@ impl Shape {
         match self {
             Self::Line(p) => p.map(at).to_vec(),
             Self::Triangle(p) => p.map(at).to_vec(),
+            Self::Quad(p) => p.map(at).to_vec(),
             Self::Rect => [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]].map(at).to_vec(),
             Self::Ellipse => (0..ELLIPSE_SEGMENTS)
                 .map(|i| {
@@ -60,6 +66,41 @@ impl Shape {
                 })
                 .collect(),
         }
+    }
+
+    /// Editable points in world units: the vertices, or for an ellipse the right-hand radius handle.
+    pub fn vertices(&self, rect: [f32; 4]) -> Vec<[f32; 2]> {
+        match self {
+            Self::Ellipse => vec![[rect[0] + rect[2], rect[1] + rect[3] / 2.0]],
+            _ => self.path(rect),
+        }
+    }
+
+    /// The shape and rect after dragging editable point `index` to `to` (world units); `None` for an unknown index.
+    /// A rect becomes a quad, an ellipse becomes a circle about its centre, and the rect always re-fits the points.
+    pub fn move_vertex(&self, rect: [f32; 4], index: usize, to: [f32; 2]) -> Option<(Self, [f32; 4])> {
+        if matches!(self, Self::Ellipse) {
+            if index != 0 {
+                return None;
+            }
+            let c = [rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0];
+            let r = (to[0] - c[0]).hypot(to[1] - c[1]).max(1.0);
+            return Some((Self::Ellipse, [c[0] - r, c[1] - r, 2.0 * r, 2.0 * r]));
+        }
+        let mut pts = self.path(rect);
+        *pts.get_mut(index)? = to;
+        let min = pts.iter().fold([f32::MAX; 2], |m, p| [m[0].min(p[0]), m[1].min(p[1])]);
+        let max = pts.iter().fold([f32::MIN; 2], |m, p| [m[0].max(p[0]), m[1].max(p[1])]);
+        let (w, h) = (max[0] - min[0], max[1] - min[1]);
+        // A flat axis has no extent to divide by; its unit coordinate is 0.
+        let unit = |p: [f32; 2]| [if w > 0.0 { (p[0] - min[0]) / w } else { 0.0 }, if h > 0.0 { (p[1] - min[1]) / h } else { 0.0 }];
+        let u: Vec<_> = pts.into_iter().map(unit).collect();
+        let shape = match u.len() {
+            2 => Self::Line([u[0], u[1]]),
+            3 => Self::Triangle([u[0], u[1], u[2]]),
+            _ => Self::Quad([u[0], u[1], u[2], u[3]]),
+        };
+        Some((shape, [min[0], min[1], w, h]))
     }
 
     /// Whether `p` touches the stroke (`size` wide, widened by `tol`), or the interior when `filled`.

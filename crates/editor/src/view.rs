@@ -337,7 +337,13 @@ impl CanvasView {
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let typing = self.gpu.as_ref().is_some_and(|g| g.page.chrome.typing());
         match e.keystroke.key.as_str() {
-            "escape" => self.session.set_editing(&mut self.doc, None),
+            "escape" => {
+                self.session.set_editing(&mut self.doc, None);
+                if self.session.point_editing(&self.doc).is_some() {
+                    self.session.toggle_point_edit(&self.doc);
+                }
+            }
+            "enter" if self.session.editing().is_none() && !typing && self.session.selected.is_some() => self.session.toggle_point_edit(&self.doc),
             "delete" | "backspace" if self.session.editing().is_none() && !typing => self.session.delete_selected(&mut self.doc),
             _ if self.gpu.as_ref().is_some_and(|g| g.page.chrome.key(e)) => {}
             _ => return,
@@ -475,8 +481,7 @@ impl CanvasView {
             let start = self.anchored.len() as u32;
             let fill_start = self.fills.len() as u32;
             for b in doc.blocks(l.id) {
-                if let BlockKind::Shape { shape, color, size, dashed, filled } = &b.kind {
-                    let rect = self.session.block_rect(b);
+                if let (BlockKind::Shape { color, size, dashed, filled, .. }, Some((shape, rect))) = (&b.kind, self.session.block_shape(b)) {
                     let r = size / 2.0;
                     if rect[0] - r > emax[0] || rect[1] - r > emax[1] || rect[0] + rect[2] + r < emin[0] || rect[1] + rect[3] + r < emin[1] {
                         continue;
@@ -484,11 +489,11 @@ impl CanvasView {
                     let idx = (*color).min(8) as u8;
                     if *filled {
                         self.fill_scratch.clear();
-                        shape::fill(shape, rect, &mut self.fill_scratch);
+                        shape::fill(&shape, rect, &mut self.fill_scratch);
                         let c = colors[idx as usize];
                         self.fills.extend(self.fill_scratch.iter().map(|&pos| FillVertex { pos, color: c }));
                     }
-                    shape::outline(shape, rect, *size, *dashed, idx, &mut self.anchored);
+                    shape::outline(&shape, rect, *size, *dashed, idx, &mut self.anchored);
                     continue;
                 }
                 let BlockKind::Page(p) = &b.kind else { continue };

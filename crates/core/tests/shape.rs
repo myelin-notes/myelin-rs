@@ -13,13 +13,13 @@ fn shape(shape: Shape, filled: bool) -> BlockKind {
 fn round_trip_every_shape() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let shapes = [Shape::Line([[0.0, 1.0], [1.0, 0.25]]), Shape::Rect, Shape::Ellipse, Shape::Triangle([[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]])];
+    let shapes = [Shape::Line([[0.0, 1.0], [1.0, 0.25]]), Shape::Rect, Shape::Ellipse, Shape::Triangle([[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]]), Shape::Quad([[0.0, 0.0], [1.0, 0.25], [0.5, 1.0], [0.0, 0.75]])];
     for s in shapes {
         d.add_block(l, [1.0, 2.0, 30.0, 40.0], shape(s, true)).unwrap();
     }
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(loaded.blocks(l), d.blocks(l));
-    assert_eq!(loaded.blocks(l).len(), 4);
+    assert_eq!(loaded.blocks(l).len(), 5);
 }
 
 #[test]
@@ -90,4 +90,40 @@ fn horizontal_line_is_hittable_despite_zero_height() {
 fn resizing_the_rect_rescales_geometry() {
     let s = Shape::Triangle([[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]]);
     assert_eq!(s.path([10.0, 20.0, 100.0, 50.0]), [[60.0, 20.0], [110.0, 70.0], [10.0, 70.0]]);
+}
+
+#[test]
+fn dragging_a_rect_corner_makes_a_quad_that_refits_its_rect() {
+    let (shape, rect) = Shape::Rect.move_vertex([10.0, 10.0, 100.0, 50.0], 2, [150.0, 90.0]).unwrap();
+    assert_eq!(rect, [10.0, 10.0, 140.0, 80.0]);
+    assert_eq!(shape.path(rect), [[10.0, 10.0], [110.0, 10.0], [150.0, 90.0], [10.0, 60.0]]);
+    assert!(matches!(shape, Shape::Quad(_)));
+}
+
+#[test]
+fn moving_a_vertex_outside_the_box_keeps_the_other_vertices_in_place() {
+    let tri = Shape::Triangle([[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]]);
+    let rect = [0.0, 0.0, 100.0, 100.0];
+    let before = tri.path(rect);
+    let (moved, new_rect) = tri.move_vertex(rect, 0, [-50.0, -20.0]).unwrap();
+    assert_eq!(new_rect, [-50.0, -20.0, 150.0, 120.0]);
+    assert_eq!(&moved.path(new_rect)[1..], &before[1..]);
+    assert_eq!(moved.path(new_rect)[0], [-50.0, -20.0]);
+}
+
+#[test]
+fn a_line_dragged_flat_stays_editable() {
+    let line = Shape::Line([[0.0, 0.0], [1.0, 1.0]]);
+    let (flat, rect) = line.move_vertex([0.0, 0.0, 100.0, 100.0], 1, [100.0, 0.0]).unwrap();
+    assert_eq!(rect, [0.0, 0.0, 100.0, 0.0]);
+    assert_eq!(flat.path(rect), [[0.0, 0.0], [100.0, 0.0]]);
+    let (back, rect) = flat.move_vertex(rect, 1, [100.0, 40.0]).unwrap();
+    assert_eq!(back.path(rect), [[0.0, 0.0], [100.0, 40.0]]);
+}
+
+#[test]
+fn ellipse_radius_handle_makes_a_circle_about_the_centre() {
+    let (shape, rect) = Shape::Ellipse.move_vertex([0.0, 0.0, 100.0, 40.0], 0, [50.0, 80.0]).unwrap();
+    assert_eq!((shape, rect), (Shape::Ellipse, [-10.0, -40.0, 120.0, 120.0]));
+    assert!(Shape::Ellipse.move_vertex([0.0; 4], 1, [0.0; 2]).is_none());
 }

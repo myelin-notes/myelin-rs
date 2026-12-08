@@ -162,6 +162,14 @@ struct Drag {
     rect: [f32; 4],
 }
 
+/// A shape point being dragged: the uncommitted result, like `Drag::rect`.
+struct PointDrag {
+    id: BlockId,
+    index: usize,
+    base: (Shape, [f32; 4]),
+    to: (Shape, [f32; 4]),
+}
+
 struct Pinch {
     mid: [f32; 2],
     dist: f32,
@@ -203,6 +211,8 @@ pub struct Session {
     selected_epoch: u64,
     live: Option<(u64, StrokeBuilder)>,
     drag: Option<Drag>,
+    point_edit: Option<BlockId>,
+    point_drag: Option<PointDrag>,
     tap: Option<(u64, [f32; 2])>,
     fingers: Vec<(u64, [f32; 2])>,
     last_pinch: Option<Pinch>,
@@ -552,6 +562,9 @@ impl Session {
 
     /// The resize handles the selection offers: sides for width-only elements, corners for the rest, none when the size is fixed.
     pub fn handles(&self, doc: &Document) -> &'static [Handle] {
+        if self.point_editing(doc).is_some() {
+            return &[];
+        }
         let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else { return &[] };
         match &e {
             _ if matches!(shape_of(doc, &e), Some(Shape::Line(_))) => &CORNERS,
@@ -599,7 +612,76 @@ impl Session {
     /// The selection and its rect; `None` once it no longer exists as selected.
     pub fn selected_rect(&self, doc: &Document) -> Option<(ElementHandle, [f32; 4])> {
         let e = self.selected.as_ref().filter(|e| self.fresh(doc, e))?;
-        Some((e.clone(), self.rect(doc, e)?))
+        let rect = match (&self.point_drag, e) {
+            (Some(pd), ElementHandle::Block(id)) if pd.id == *id => pd.to.1,
+            _ => self.rect(doc, e)?,
+        };
+        Some((e.clone(), rect))
+    }
+
+    /// A shape block's geometry to draw, with any drag in progress applied.
+    pub fn block_shape(&self, b: &Block) -> Option<(Shape, [f32; 4])> {
+        let BlockKind::Shape { shape, .. } = &b.kind else { return None };
+        match &self.point_drag {
+            Some(pd) if pd.id == b.id => Some(pd.to),
+            _ => Some((*shape, self.block_rect(b))),
+        }
+    }
+
+    /// The shape whose points are being edited; editing ends when the selection moves off it.
+    pub fn point_editing(&self, doc: &Document) -> Option<BlockId> {
+        let id = self.point_edit?;
+        (self.selected == Some(ElementHandle::Block(id)) && shape_of(doc, &ElementHandle::Block(id)).is_some()).then_some(id)
+    }
+
+    /// Starts point editing on the selected shape, or ends it.
+    pub fn toggle_point_edit(&mut self, doc: &Document) {
+        self.point_drag = None;
+        self.point_edit = match (&self.selected, self.point_edit) {
+            (Some(e @ ElementHandle::Block(id)), None) if shape_of(doc, e).is_some() => Some(*id),
+            _ => None,
+        };
+    }
+
+    /// World positions of the editable points of the shape being edited.
+    pub fn point_handles(&self, doc: &Document) -> Vec<[f32; 2]> {
+        let Some(id) = self.point_editing(doc) else { return Vec::new() };
+        doc.find_block(id).and_then(|(_, b)| self.block_shape(b)).map_or_else(Vec::new, |(shape, rect)| shape.vertices(rect))
+    }
+
+    fn point_pointer(&mut self, doc: &mut Document, phase: Phase, world: [f32; 2]) -> bool {
+        match phase {
+            Phase::Started if self.drag.is_none() => {
+                let Some(id) = self.point_editing(doc) else { return false };
+                let Some((_, Block { kind: BlockKind::Shape { shape, .. }, rect, .. })) = doc.find_block(id) else { return false };
+                let reach = HANDLE_HIT_PX / self.camera.zoom;
+                let dist = |p: &[f32; 2]| (world[0] - p[0]).hypot(world[1] - p[1]);
+                let points = shape.vertices(*rect);
+                let Some((index, _)) = points.iter().enumerate().filter(|(_, p)| dist(p) <= reach).min_by(|a, b| dist(a.1).total_cmp(&dist(b.1))) else { return false };
+                self.point_drag = Some(PointDrag { id, index, base: (*shape, *rect), to: (*shape, *rect) });
+                true
+            }
+            Phase::Moved => {
+                let Some(pd) = &mut self.point_drag else { return false };
+                if let Some(to) = pd.base.0.move_vertex(pd.base.1, pd.index, world) {
+                    pd.to = to;
+                }
+                true
+            }
+            Phase::Ended => {
+                let Some(pd) = self.point_drag.take() else { return false };
+                if pd.to != pd.base
+                    && let Some((_, Block { kind: BlockKind::Shape { color, size, dashed, filled, .. }, .. })) = doc.find_block(pd.id)
+                {
+                    let kind = BlockKind::Shape { shape: pd.to.0, color: *color, size: *size, dashed: *dashed, filled: *filled };
+                    doc.set_kind(pd.id, kind);
+                    doc.set_rect(&ElementHandle::Block(pd.id), pd.to.1);
+                }
+                true
+            }
+            Phase::Cancelled => self.point_drag.take().is_some(),
+            Phase::Started => false,
+        }
     }
 
     /// The stroke drag in progress as (layer, index, base, rect); drawn as a preview over the hidden original.
@@ -718,6 +800,9 @@ impl Session {
     fn select_pointer(&mut self, doc: &mut Document, phase: Phase, pos: [f32; 2]) {
         let world = self.camera.screen_to_world(pos);
         let zoom = self.camera.zoom;
+        if self.point_pointer(doc, phase, world) {
+            return;
+        }
         match phase {
             Phase::Started => {
                 if self.drag.is_some() {
@@ -754,6 +839,9 @@ impl Session {
                     Some(Drag { target: e.clone(), resize, start: world, base, scale, rect: base })
                 });
                 self.selected = sel;
+                if self.point_edit != block {
+                    self.point_edit = None;
+                }
             }
             Phase::Moved => {
                 let Some(d) = &mut self.drag else { return };

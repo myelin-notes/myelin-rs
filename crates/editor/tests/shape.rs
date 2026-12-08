@@ -103,3 +103,36 @@ fn fill_covers_exactly_the_closed_area() {
     let circle = std::f32::consts::PI * 25.0;
     assert!((area(&out) - circle).abs() < 0.5);
 }
+
+#[test]
+fn concave_quad_fill_excludes_the_notch() {
+    let mut out = Vec::new();
+    let arrow = Shape::Quad([[0.0, 0.0], [1.0, 0.5], [0.0, 1.0], [0.4, 0.5]]);
+    fill(&arrow, [0.0, 0.0, 10.0, 10.0], &mut out);
+    let area: f32 = out.chunks(3).map(|t| ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs() / 2.0).sum();
+    // Shoelace area of the arrowhead (0,0) (10,5) (0,10) (4,5).
+    assert!((area - 30.0).abs() < 1e-3, "{area}");
+}
+
+#[test]
+fn dragging_a_vertex_commits_once_and_follows_the_selection() {
+    let (mut d, mut s, e) = setup(shape(Shape::Rect, false));
+    pointer(&mut s, &mut d, Phase::Started, [100.0, 130.0]);
+    pointer(&mut s, &mut d, Phase::Ended, [100.0, 130.0]);
+    s.toggle_point_edit(&d);
+    assert!(s.handles(&d).is_empty());
+    assert_eq!(s.point_handles(&d).len(), 4);
+
+    pointer(&mut s, &mut d, Phase::Started, [200.0, 160.0]);
+    pointer(&mut s, &mut d, Phase::Moved, [230.0, 190.0]);
+    assert_eq!(d.bounds(&e), Some([100.0, 100.0, 100.0, 60.0]), "uncommitted while dragging");
+    assert_eq!(s.selected_rect(&d).unwrap().1, [100.0, 100.0, 130.0, 90.0]);
+    pointer(&mut s, &mut d, Phase::Ended, [230.0, 190.0]);
+    assert_eq!(d.bounds(&e), Some([100.0, 100.0, 130.0, 90.0]));
+    let ElementHandle::Block(id) = e else { unreachable!() };
+    assert!(matches!(d.find_block(id).unwrap().1.kind, BlockKind::Shape { shape: Shape::Quad(_), .. }));
+
+    pointer(&mut s, &mut d, Phase::Started, [900.0, 900.0]);
+    pointer(&mut s, &mut d, Phase::Ended, [900.0, 900.0]);
+    assert!(s.point_editing(&d).is_none());
+}

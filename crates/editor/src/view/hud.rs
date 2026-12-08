@@ -131,7 +131,13 @@ impl CanvasView {
                 div().size(px(HANDLE_PX)).rounded(px(2.)).bg(p.card).border(px(OUTLINE_PX)).border_color(p.selection),
             )
         });
-        Some(div().absolute().size_full().child(outline).children(handles))
+        let points = self.session.point_handles(&self.doc).into_iter().map(|[x, y]| {
+            let (x, y, grab) = ((x + o[0]) * z, (y + o[1]) * z, HANDLE_GRAB_PX);
+            div().absolute().left(px(x - grab / 2.0)).top(px(y - grab / 2.0)).size(px(grab)).flex().items_center().justify_center().cursor(CursorStyle::PointingHand).child(
+                div().size(px(HANDLE_PX)).rounded_full().bg(p.card).border(px(OUTLINE_PX)).border_color(p.selection),
+            )
+        });
+        Some(div().absolute().size_full().child(outline).children(handles).children(points))
     }
 }
 
