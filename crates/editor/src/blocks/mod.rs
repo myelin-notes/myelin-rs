@@ -2,7 +2,7 @@ use gpui_wgpu::wgpu;
 use myelin_core::{
     anchor::Slot,
     doc::LayerId,
-    block::{Blobs, Block, BlockId},
+    block::{Blobs, Block, BlockId, BlockKind},
 };
 
 use std::collections::HashMap;
@@ -19,6 +19,31 @@ pub mod page;
 pub mod pdf;
 pub mod shape;
 pub mod text;
+
+#[derive(Clone, Copy)]
+pub struct Caps {
+    /// Sits behind other content, so a tap or sweep on it is not a grab.
+    pub backdrop: bool,
+    /// Flows its own content, so it only changes width.
+    pub text_like: bool,
+    /// Selected through a tap-through-ink gesture like a stroke.
+    pub ink_like: bool,
+    /// The tool whose tap edits an existing block of this kind.
+    pub tool: Option<crate::session::Tool>,
+}
+
+pub fn caps(kind: &BlockKind) -> Caps {
+    use crate::session::Tool;
+    let (backdrop, text_like, ink_like, tool) = match kind {
+        BlockKind::Text { .. } => (false, true, false, Some(Tool::Text)),
+        BlockKind::Latex { .. } => (false, false, false, Some(Tool::Latex)),
+        BlockKind::Page(_) => (true, true, false, Some(Tool::Page)),
+        BlockKind::Pdf { .. } => (true, false, false, None),
+        BlockKind::Audio { .. } => (false, false, false, None),
+        BlockKind::Shape { .. } => (false, false, true, None),
+    };
+    Caps { backdrop, text_like, ink_like, tool }
+}
 
 pub struct RendererInit<'a> {
     pub device: &'a wgpu::Device,

@@ -12,7 +12,7 @@ use web_time::Instant;
 mod selection;
 
 use crate::{
-    blocks::{latex, page::flow::Flow, shape::{self as shape_block, PointDrag}},
+    blocks::{caps, latex, page::flow::Flow, shape::{self as shape_block, PointDrag}},
     palette::Palette,
     pen::{Pen, StrokeBuilder},
     ruler::{Ruler, Side},
@@ -496,11 +496,7 @@ impl Session {
         }
         if let Some(old) = prev.filter(|p| Some(*p) != id)
             && let Some((_, e)) = doc.find_block(old)
-            && match &e.kind {
-                BlockKind::Text { text, .. } => text.trim().is_empty(),
-                BlockKind::Latex { src, .. } => src.trim().is_empty(),
-                BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } => false,
-            }
+            && Self::edit_text(&e.kind).is_some_and(|t| t.trim().is_empty())
         {
             doc.remove_block(old);
         }
@@ -511,7 +507,7 @@ impl Session {
         match kind {
             BlockKind::Text { text, .. } => Some(text),
             BlockKind::Latex { src, .. } => Some(src),
-            _ => None,
+            BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } => None,
         }
     }
 
@@ -667,12 +663,7 @@ impl Session {
                 }
                 let world = self.camera.screen_to_world(pos);
                 let tool = self.tool;
-                let hit = doc.hit(world, 0.0, false, |k| match k {
-                    BlockKind::Text { .. } => tool == Tool::Text,
-                    BlockKind::Latex { .. } => tool == Tool::Latex,
-                    BlockKind::Page(_) => tool == Tool::Page,
-                    BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Shape { .. } => false,
-                });
+                let hit = doc.hit(world, 0.0, false, |k| caps(k).tool == Some(tool));
                 let id = match hit {
                     Some(ElementHandle::Block(id)) => Some(id),
                     _ => {

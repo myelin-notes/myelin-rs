@@ -8,7 +8,7 @@ pub(super) struct Sweep {
 }
 
 fn is_backdrop(doc: &Document, id: BlockId) -> bool {
-    matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Page(_) | BlockKind::Pdf { .. }, .. })))
+    doc.find_block(id).is_some_and(|(_, b)| caps(&b.kind).backdrop)
 }
 
 /// The visible strokes and blocks a sweep catches: a marquee whatever its box touches, a lasso whatever has its centre inside.
@@ -53,7 +53,7 @@ fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
 
 /// Text and pages flow their own content, so they only change width.
 fn is_text_like(doc: &Document, id: BlockId) -> bool {
-    matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Text { .. } | BlockKind::Page(_), .. })))
+    doc.find_block(id).is_some_and(|(_, b)| caps(&b.kind).text_like)
 }
 
 /// What the selection toolbar shows for an element that can hang in a page's text.
@@ -577,7 +577,7 @@ impl Session {
             Some((e, *nearest))
         });
         let through = self.tap_through_ink;
-        let hit = doc.hit(world, STROKE_HIT_PX / zoom, !through, |k| !(through && matches!(k, BlockKind::Shape { .. })));
+        let hit = doc.hit(world, STROKE_HIT_PX / zoom, !through, |k| !(through && caps(k).ink_like));
         // What taps pass through can still be dragged once a sweep has selected it.
         let grabbable = matches!(&hit, Some(e @ ElementHandle::Block(id)) if !is_backdrop(doc, *id) || self.selected.as_ref() == Some(e));
         let hit = match self.selected_rect(doc) {
