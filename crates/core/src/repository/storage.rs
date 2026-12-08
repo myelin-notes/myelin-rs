@@ -5,12 +5,94 @@ use std::{
     sync::Mutex,
 };
 
+pub const JOURNAL: &str = "journal.bin";
+
+pub enum Op {
+    Put(String, Vec<u8>),
+    Delete(String),
+}
+
+fn encode(batch: &[Op]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for op in batch {
+        let (tag, key, val) = match op {
+            Op::Put(k, v) => (1u8, k, Some(v)),
+            Op::Delete(k) => (0, k, None),
+        };
+        out.push(tag);
+        out.extend((key.len() as u32).to_le_bytes());
+        out.extend(key.as_bytes());
+        if let Some(v) = val {
+            out.extend((v.len() as u64).to_le_bytes());
+            out.extend(v);
+        }
+    }
+    out
+}
+
+fn decode(mut b: &[u8]) -> io::Result<Vec<Op>> {
+    fn take<'a>(b: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
+        if b.len() < n {
+            return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated journal"));
+        }
+        let (h, t) = b.split_at(n);
+        *b = t;
+        Ok(h)
+    }
+    let mut out = Vec::new();
+    while !b.is_empty() {
+        let tag = take(&mut b, 1)?[0];
+        let n = u32::from_le_bytes(take(&mut b, 4)?.try_into().unwrap()) as usize;
+        let key = String::from_utf8(take(&mut b, n)?.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        out.push(if tag == 1 {
+            let n = u64::from_le_bytes(take(&mut b, 8)?.try_into().unwrap()) as usize;
+            Op::Put(key, take(&mut b, n)?.to_vec())
+        } else {
+            Op::Delete(key)
+        });
+    }
+    Ok(out)
+}
+
+fn replay<S: Storage + ?Sized>(s: &S, batch: &[Op]) -> io::Result<()> {
+    for op in batch {
+        match op {
+            Op::Put(k, v) => s.write(k, v)?,
+            Op::Delete(k) => s.delete(k)?,
+        }
+    }
+    Ok(())
+}
+
+pub fn read_json<T: serde::de::DeserializeOwned, S: Storage + ?Sized>(s: &S, key: &str) -> io::Result<Option<T>> {
+    s.read(key)?.map(|b| Ok(serde_json::from_slice(&b)?)).transpose()
+}
+
 /// Keys are `/`-separated relative paths; `write` is atomic and `delete` of a missing key succeeds.
 pub trait Storage {
     fn read(&self, key: &str) -> io::Result<Option<Vec<u8>>>;
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()>;
     fn delete(&self, key: &str) -> io::Result<()>;
     fn list(&self, prefix: &str) -> io::Result<Vec<String>>;
+
+    // ponytail: the batch is written twice (journal, then keys) and never fsynced; upgrade if large media makes that costly.
+    /// All-or-nothing across keys: the journal is durable before any key changes, and `recover` finishes it.
+    fn apply(&self, batch: &[Op]) -> io::Result<()> {
+        if batch.is_empty() {
+            return Ok(());
+        }
+        self.write(JOURNAL, &encode(batch))?;
+        replay(self, batch)?;
+        self.delete(JOURNAL)
+    }
+
+    fn recover(&self) -> io::Result<()> {
+        if let Some(b) = self.read(JOURNAL)? {
+            replay(self, &decode(&b)?)?;
+            self.delete(JOURNAL)?;
+        }
+        Ok(())
+    }
 }
 
 pub struct FsStorage(pub PathBuf);

@@ -1,0 +1,188 @@
+use std::{collections::HashMap, io};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Map, Value};
+
+use super::{outbox::SettingKind, storage::{read_json, Storage}};
+
+pub const DIR: &str = "files/";
+pub const SETTINGS_KEY: &str = "repository.json";
+const META_EXT: &str = ".meta.json";
+
+pub fn meta_key(id: &str) -> String {
+    format!("{DIR}{id}{META_EXT}")
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum NodeKind {
+    File,
+    Folder,
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Node {
+    pub id: String,
+    pub name: String,
+    #[serde(rename = "type")]
+    pub kind: NodeKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_type: Option<String>,
+    #[serde(default)]
+    pub parent_id: Option<String>,
+    pub tags: Vec<String>,
+    pub created_at: u64,
+    pub modified_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub system: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub color: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+impl Node {
+    pub fn new(id: &str, name: &str, kind: NodeKind, now: u64) -> Self {
+        Self { id: id.into(), name: name.into(), kind, file_type: None, parent_id: None, tags: Vec::new(), created_at: now, modified_at: now, system: None, color: None, extra: Map::new() }
+    }
+
+    pub fn system(&self, key: &str) -> Option<&Value> {
+        self.system.as_ref()?.get(key)
+    }
+}
+
+/// One `files/<id>.meta.json` record.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum Entry {
+    #[serde(rename_all = "camelCase")]
+    Deleted { version: u32, id: String, deleted: bool, deletion_id: String },
+    #[serde(rename_all = "camelCase")]
+    Live {
+        version: u32,
+        node: Node,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        restored_from: Option<String>,
+    },
+}
+
+impl Entry {
+    pub fn live(node: Node, restored_from: Option<String>) -> Self {
+        Self::Live { version: 1, node, restored_from }
+    }
+
+    pub fn deleted(id: &str, deletion_id: &str) -> Self {
+        Self::Deleted { version: 1, id: id.into(), deleted: true, deletion_id: deletion_id.into() }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Settings {
+    pub version: u32,
+    #[serde(default = "default_colors")]
+    pub colors: Value,
+    #[serde(default = "empty_list")]
+    pub tag_registry: Value,
+    #[serde(default = "empty_list")]
+    pub pen_presets: Value,
+    #[serde(default = "empty_list")]
+    pub flag_types: Value,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_secret: Option<String>,
+    #[serde(flatten)]
+    pub extra: Map<String, Value>,
+}
+
+fn default_colors() -> Value {
+    json!({ "pen": [], "highlighter": [], "text": [], "folder": [] })
+}
+
+fn empty_list() -> Value {
+    json!([])
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        serde_json::from_value(json!({ "version": 1 })).unwrap()
+    }
+}
+
+impl Settings {
+    pub fn set(&mut self, kind: SettingKind, v: Value) {
+        match kind {
+            SettingKind::Colors => self.colors = v,
+            SettingKind::TagRegistry => self.tag_registry = v,
+            SettingKind::PenPresets => self.pen_presets = v,
+            SettingKind::FlagTypes => self.flag_types = v,
+            SettingKind::LiveSecret => self.live_secret = v.as_str().map(Into::into),
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct Manifest {
+    pub entries: HashMap<String, Entry>,
+    pub settings: Settings,
+}
+
+impl Manifest {
+    pub fn load<S: Storage>(s: &S) -> io::Result<Self> {
+        let mut m = Self { settings: read_json(s, SETTINGS_KEY)?.unwrap_or_default(), ..Self::default() };
+        for k in s.list(DIR)? {
+            if k.ends_with(META_EXT) {
+                let e: Entry = read_json(s, &k)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "metadata vanished"))?;
+                let id = match &e {
+                    Entry::Live { node, .. } => &node.id,
+                    Entry::Deleted { id, .. } => id,
+                };
+                m.entries.insert(id.clone(), e);
+            }
+        }
+        Ok(m)
+    }
+
+    pub fn node(&self, id: &str) -> Option<&Node> {
+        match self.entries.get(id)? {
+            Entry::Live { node, .. } => Some(node),
+            Entry::Deleted { .. } => None,
+        }
+    }
+
+    pub fn deletion_id(&self, id: &str) -> Option<&str> {
+        match self.entries.get(id)? {
+            Entry::Deleted { deletion_id, .. } => Some(deletion_id),
+            Entry::Live { .. } => None,
+        }
+    }
+
+    pub fn live(&self) -> impl Iterator<Item = &Node> {
+        self.entries.values().filter_map(|e| match e {
+            Entry::Live { node, .. } => Some(node),
+            Entry::Deleted { .. } => None,
+        })
+    }
+
+    /// `id` and every live descendant.
+    pub fn subtree(&self, id: &str) -> Vec<String> {
+        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+        for n in self.live() {
+            if let Some(p) = &n.parent_id {
+                children.entry(p).or_default().push(&n.id);
+            }
+        }
+        let mut out = vec![id.to_string()];
+        let mut seen = std::collections::HashSet::from([id.to_string()]);
+        let mut i = 0;
+        while i < out.len() {
+            for c in children.get(out[i].as_str()).into_iter().flatten() {
+                if seen.insert(c.to_string()) {
+                    out.push(c.to_string());
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+}
