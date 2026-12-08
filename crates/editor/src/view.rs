@@ -8,7 +8,7 @@ use futures::{
     future::poll_fn,
 };
 use gpui::{
-    App, BackgroundExecutor, Context, DevicePixels, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
+    App, BackgroundExecutor, Context, DevicePixels, DispatchPhase, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
     Point, Pixels, Render, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas,
     div, prelude::*, size,
 };
@@ -678,7 +678,16 @@ impl Render for CanvasView {
             .on_key_down(cx.listener(|this, e, _, cx| this.key_down(e, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))
-            .on_mouse_move(cx.listener(|this, e, _, cx| this.mouse_move(e, cx)))
+            // A held button keeps feeding the canvas over occluding chrome, so a drag never stalls under a button.
+            .on_mouse_move_all({
+                let view = cx.entity().downgrade();
+                move |e: &MouseMoveEvent, phase, hitbox, window, cx| {
+                    let routed = if e.pressed_button.is_some() { phase == DispatchPhase::Capture } else { phase == DispatchPhase::Bubble && hitbox.is_hovered(window) };
+                    if routed {
+                        view.update(cx, |this, cx| this.mouse_move(e, cx)).ok();
+                    }
+                }
+            })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
