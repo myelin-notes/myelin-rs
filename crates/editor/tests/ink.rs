@@ -43,12 +43,12 @@ fn far_strokes_get_separate_chunks_and_cull() {
 #[test]
 fn live_records_pad_and_duplicate_lone_point() {
     let mut out = vec![[9; 2]];
-    live_records([[1.0, 2.0, 1.0]].iter(), 0, &mut out);
+    live_records([[1.0, 2.0, 1.0]].iter(), 0, None, &mut out);
     assert_eq!(out.len(), 4);
     assert!(unpack(out[1]).2);
     assert_eq!(unpack(out[1]).0, unpack(out[0]).0);
     assert_eq!(out[2..], [[0; 2]; 2]);
-    live_records([].iter(), 0, &mut out);
+    live_records([].iter(), 0, None, &mut out);
     assert!(out.is_empty());
 }
 

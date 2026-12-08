@@ -1,7 +1,7 @@
 use std::ops::Range;
 
 use myelin_core::doc::{Document, Layer};
-use myelin_core::stroke::{P3, dedupe, pack, rdp, unpack};
+use myelin_core::stroke::{self, P3, dedupe, pack, rdp, unpack};
 
 pub const LEVELS: usize = 4;
 const TOL: [f32; LEVELS - 1] = [0.5, 10.0, 20.0];
@@ -264,15 +264,17 @@ impl Ink {
     }
 }
 
-/// Ends with two zero records: the shader reads i+1 and i+2.
-// shortcut: the live preview is solid; dashes appear on commit.
-pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, color: u8, out: &mut Vec<[u32; 2]>) {
+/// Ends with two zero records: the shader reads i+1 and i+2. `dashed` is the pen size when dashing.
+pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, color: u8, dashed: Option<f32>, out: &mut Vec<[u32; 2]>) {
     out.clear();
     let mut pts: Vec<P3> = points.copied().collect();
     dedupe(&mut pts);
-    out.extend(pts.iter().enumerate().map(|(i, p)| pack(*p, color, i > 0)));
-    if out.len() == 1 {
-        out.push([out[0][0], out[0][1] | 1 << 30]);
+    match dashed {
+        Some(size) => {
+            let (on, off) = stroke::dash_pattern(size);
+            out.extend(stroke::pack_dashed(&stroke::dash(&pts, on, off), color));
+        }
+        None => out.extend(stroke::pack_stroke(&pts, color)),
     }
     if !out.is_empty() {
         out.extend([[0; 2]; 2]);
