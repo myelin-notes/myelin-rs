@@ -3,7 +3,7 @@ use myelin_core::{
     camera::{Camera, MIN_ZOOM},
     doc::{Document, ElementHandle, LayerId},
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
-    shape::Shape,
+    shape::{self, Shape},
     stroke::{self, P3},
     synth,
 };
@@ -52,20 +52,6 @@ fn is_backdrop(doc: &Document, id: BlockId) -> bool {
     matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Page(_) | BlockKind::Pdf { .. }, .. })))
 }
 
-/// Even-odd test against the closed polygon `poly`.
-fn in_polygon(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
-    let mut inside = false;
-    let mut j = poly.len() - 1;
-    for (i, a) in poly.iter().enumerate() {
-        let b = poly[j];
-        if (a[1] > p[1]) != (b[1] > p[1]) && p[0] < (b[0] - a[0]) * (p[1] - a[1]) / (b[1] - a[1]) + a[0] {
-            inside = !inside;
-        }
-        j = i;
-    }
-    inside
-}
-
 /// The visible strokes and blocks a sweep catches: a marquee whatever its box touches, a lasso whatever has its centre inside.
 fn swept(doc: &Document, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHandle> {
     let min_points = if mode == SelectMode::Lasso { 3 } else { 2 };
@@ -77,7 +63,7 @@ fn swept(doc: &Document, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHand
         SelectMode::Rect => x <= bb[2] && x + w >= bb[0] && y <= bb[3] && y + h >= bb[1],
         SelectMode::Lasso => {
             let c = [x + w / 2.0, y + h / 2.0];
-            c[0] >= bb[0] && c[0] <= bb[2] && c[1] >= bb[1] && c[1] <= bb[3] && in_polygon(path, c)
+            c[0] >= bb[0] && c[0] <= bb[2] && c[1] >= bb[1] && c[1] <= bb[3] && shape::inside(path, c)
         }
     };
     let mut out = Vec::new();
@@ -778,13 +764,10 @@ impl Session {
     }
 
     pub fn delete_selected(&mut self, doc: &mut Document) {
-        if let Some((e, _)) = self.selected_rect(doc) {
+        for (e, _) in self.targets(doc) {
             doc.remove(&e);
         }
-        let mut group: Vec<_> = std::mem::take(&mut self.group).into_iter().filter(|e| self.fresh(doc, e)).collect();
-        // Removing a stroke shifts the later ones in its layer down, so the highest index goes first.
-        group.sort_by_key(|e| std::cmp::Reverse(if let ElementHandle::Stroke { index, .. } = e { i64::from(*index) } else { -1 }));
-        group.iter().for_each(|e| doc.remove(e));
+        self.group.clear();
         self.group_drag = None;
         self.selected = None;
         self.set_editing(doc, None);

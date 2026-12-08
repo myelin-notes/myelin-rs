@@ -390,8 +390,7 @@ pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, color: u8, dashed:
     }
 }
 
-/// Copy of a stroke's records mapped by `map` (see `stroke::remap`) for the drag preview; ends with two zero records like `live_records`.
-/// Appends `l0` mapped through `map`; the caller ends the records with two zero words.
+/// Appends `l0` mapped through `map` (see `stroke::remap`) for the drag preview; the caller ends the records with two zero words.
 pub fn mapped_records(l0: &[[u32; 2]], map: impl Fn(P3) -> P3, out: &mut Vec<[u32; 2]>) {
     out.extend(l0.iter().map(|w| {
         let (p, color, cont) = unpack(*w);

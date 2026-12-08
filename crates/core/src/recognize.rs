@@ -192,7 +192,7 @@ pub fn recognize(points: &[P]) -> Option<(Shape, [f32; 4])> {
     let (dev, a, b) = line_fit(&p);
     if dist(p[0], p[p.len() - 1]) / len >= CLOSED_RATIO && dev / long < LINE_DEVIATION_RATIO && dist(a, b) >= MIN_LINE_SPAN {
         let tilt = (b[1] - a[1]).atan2(b[0] - a[0]).to_degrees().abs();
-        let (ay, by) = if tilt.min(180.0 - tilt) <= LINE_HORIZONTAL_SNAP_DEG { ([a[1], b[1]].iter().sum::<f32>() / 2.0, [a[1], b[1]].iter().sum::<f32>() / 2.0) } else { (a[1], b[1]) };
+        let (ay, by) = if tilt.min(180.0 - tilt) <= LINE_HORIZONTAL_SNAP_DEG { ((a[1] + b[1]) / 2.0, (a[1] + b[1]) / 2.0) } else { (a[1], b[1]) };
         return Shape::fit(&[[a[0], ay], [b[0], by]]);
     }
     let lp = close_loop(&p, len)?;

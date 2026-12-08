@@ -131,7 +131,8 @@ fn dist_to_segment(p: [f32; 2], a: [f32; 2], b: [f32; 2]) -> f32 {
     (p[0] - (a[0] + t * abx)).hypot(p[1] - (a[1] + t * aby))
 }
 
-fn inside(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
+/// Even-odd test against the closed polygon `poly`.
+pub fn inside(poly: &[[f32; 2]], p: [f32; 2]) -> bool {
     let mut in_poly = false;
     let mut j = poly.len() - 1;
     for i in 0..poly.len() {
