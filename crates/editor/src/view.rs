@@ -27,7 +27,7 @@ use myelin_core::{
 
 use crate::{
     blocks::{audio::{self, AudioIo, AudioRenderer}, edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, shape, text::TextRenderer},
-    gpu::GpuInk,
+    gpu::{GpuInk, LevelMover},
     ink::{self, Ink},
     render::{FillVertex, Frame, LayerDraw, Quad, Renderer, target_color},
     palette,
@@ -89,6 +89,7 @@ struct Gpu {
     page: PageRenderer,
     edit: Edit,
     layers: HashMap<LayerId, LayerGpu>,
+    mover: LevelMover,
 }
 
 struct LayerGpu {
@@ -116,6 +117,9 @@ pub struct CanvasView {
     pub(crate) session: Session,
     live: Vec<[u32; 2]>,
     preview: Vec<[u32; 2]>,
+    /// Per visible layer, the ranges of its strokes being moved, drawn from its buffer at an offset.
+    moved: Vec<Vec<Range<u32>>>,
+    holes: Vec<Range<u32>>,
     /// Records of every visible anchored stroke, moved to its current origin; `anchored_ranges` splits them per layer.
     anchored: Vec<[u32; 2]>,
     anchored_ranges: Vec<Range<u32>>,
@@ -213,6 +217,8 @@ impl CanvasView {
             session: Session::default(),
             live: Vec::new(),
             preview: Vec::new(),
+            moved: Vec::new(),
+            holes: Vec::new(),
             anchored: Vec::new(),
             anchored_ranges: Vec::new(),
             fills: Vec::new(),
@@ -261,7 +267,8 @@ impl CanvasView {
                 text_system: window.text_system().clone(),
             };
             let (text, latex, pdf, page) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init), PageRenderer::new(&init));
-            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, audio: AudioRenderer::default(), page, edit: Edit::default(), layers: HashMap::new() });
+            let mover = LevelMover::new(ctx.device());
+            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, audio: AudioRenderer::default(), page, edit: Edit::default(), layers: HashMap::new(), mover });
         }
     }
 
@@ -391,7 +398,7 @@ impl CanvasView {
         for l in doc.layers() {
             let cache = gpu.layers.entry(l.id).or_insert_with(|| LayerGpu { ink: Ink::default(), gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()) });
             cache.ink.sync(doc, l);
-            cache.gpu.sync(device, queue, &mut cache.ink);
+            cache.gpu.sync(device, queue, &gpu.mover, &mut cache.ink);
         }
         let srgb = gpu.target.format().is_srgb();
         macro_rules! rgba {
@@ -418,23 +425,37 @@ impl CanvasView {
         let visible: Vec<_> = doc.layers().iter().filter(|l| l.visible).collect();
         self.ranges.resize_with(visible.len(), Vec::new);
         let drags = self.session.stroke_drags(doc);
+        // Like myelin's per-element offset: a pure move redraws the strokes' uploaded records shifted, so a drag costs nothing per point.
+        let shift = |d: &(LayerId, u32, [f32; 4], [f32; 4])| [d.3[0] - d.2[0], d.3[1] - d.2[1]];
+        let moved_by = drags.first().map_or([0.0; 2], shift);
+        let translated = |d: &(LayerId, u32, [f32; 4], [f32; 4])| {
+            let t = shift(d);
+            d.3[2] == d.2[2] && d.3[3] == d.2[3] && (t[0] - moved_by[0]).abs() < 1e-3 && (t[1] - moved_by[1]).abs() < 1e-3
+        };
         self.preview.clear();
-        for (l, ranges) in visible.iter().zip(&mut self.ranges) {
+        self.moved.resize_with(visible.len(), Vec::new);
+        for ((l, ranges), moved) in visible.iter().zip(&mut self.ranges).zip(&mut self.moved) {
             let ink = &gpu.layers[&l.id].ink;
             ink::visible_ranges(&ink.chunks, lod, min, max, ranges);
-            for (_, i, base, rect) in drags.iter().filter(|d| d.0 == l.id) {
-                if let Some(hole) = ink.stroke_range(*i as usize, lod) {
-                    ink::exclude(ranges, hole);
-                }
-                if let Some(l0) = doc.stroke(l.id, *i) {
-                    ink::mapped_records(&l0, stroke::remap(*base, *rect), &mut self.preview);
+            moved.clear();
+            self.holes.clear();
+            for d in drags.iter().filter(|d| d.0 == l.id) {
+                let Some(hole) = ink.stroke_range(d.1 as usize, lod) else { continue };
+                self.holes.push(hole.clone());
+                if translated(d) {
+                    moved.push(hole);
+                } else if let Some(l0) = doc.stroke(l.id, d.1) {
+                    ink::mapped_records(&l0, stroke::remap(d.2, d.3), &mut self.preview);
                 }
             }
+            ink::exclude(ranges, &mut self.holes);
+            // A selection is mostly runs of neighbouring strokes; one draw per run, not per stroke.
+            moved.sort_unstable_by_key(|r| r.start);
+            moved.dedup_by(|next, prev| (prev.end == next.start).then(|| prev.end = next.end).is_some());
         }
         if !self.preview.is_empty() {
             self.preview.extend([[0; 2]; 2]);
         }
-        // ponytail: a group spanning layers previews all its strokes in the topmost of them until it lands.
         let preview_layer = visible.iter().rev().find(|l| drags.iter().any(|d| d.0 == l.id)).map(|l| l.id);
         let (emin, emax) = {
             let m = (CULL_MARGIN_PX - MARGIN_PX) / camera.zoom;
@@ -548,15 +569,17 @@ impl CanvasView {
         let draws: Vec<_> = visible
             .iter()
             .zip(&self.ranges)
+            .zip(&self.moved)
             .zip(&self.quad_ranges)
             .zip(&self.anchored_ranges)
             .zip(&self.fill_ranges)
-            .map(|((((l, ranges), quads), anchored), fills)| LayerDraw {
+            .map(|(((((l, ranges), moved), quads), anchored), fills)| LayerDraw {
                 quads: quads.clone(),
                 anchored: anchored.clone(),
                 fills: fills.clone(),
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
                 ranges,
+                moved,
                 live: active == Some(l.id),
                 preview: preview_layer == Some(l.id),
             })
@@ -573,6 +596,7 @@ impl CanvasView {
             layers: &draws,
             live: &self.live,
             preview: &self.preview,
+            moved_by,
             anchored: &self.anchored,
             quads: &self.quads,
             fills: &self.fills,

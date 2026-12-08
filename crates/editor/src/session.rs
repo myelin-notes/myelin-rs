@@ -846,26 +846,27 @@ impl Session {
         if d == [0.0; 2] {
             return;
         }
-        let mut items: Vec<_> = std::mem::take(&mut self.group).into_iter().filter(|e| self.fresh(doc, e)).collect();
-        // A moved stroke is re-added on top of its layer and the ones after it shift down, so the highest index goes first
-        // and the moved strokes end up as the last ones of their layer.
-        items.sort_by_key(|e| std::cmp::Reverse(if let ElementHandle::Stroke { index, .. } = e { i64::from(*index) } else { -1 }));
-        let mut strokes: Vec<(LayerId, u32)> = Vec::new();
+        let items: Vec<_> = std::mem::take(&mut self.group).into_iter().filter(|e| self.fresh(doc, e)).collect();
+        // Moved strokes are re-added on top of their layer, in their old order, so they end up as its last strokes.
+        let mut strokes: Vec<(LayerId, Vec<u32>)> = Vec::new();
         for e in items {
-            let Some(r) = doc.bounds(&e) else { continue };
-            match doc.set_rect(&e, [r[0] + d[0], r[1] + d[1], r[2], r[3]]) {
-                Some(ElementHandle::Stroke { layer, .. }) => match strokes.iter_mut().find(|s| s.0 == layer) {
-                    Some(s) => s.1 += 1,
-                    None => strokes.push((layer, 1)),
-                },
-                Some(e) => {
-                    let e = self.rehang(doc, e);
-                    self.group.push(e);
+            if let ElementHandle::Stroke { layer, index } = e {
+                match strokes.iter_mut().find(|s| s.0 == layer) {
+                    Some(s) => s.1.push(index),
+                    None => strokes.push((layer, vec![index])),
                 }
-                None => {}
+                continue;
+            }
+            let Some(r) = doc.bounds(&e) else { continue };
+            if let Some(e) = doc.set_rect(&e, [r[0] + d[0], r[1] + d[1], r[2], r[3]]) {
+                let e = self.rehang(doc, e);
+                self.group.push(e);
             }
         }
-        for (layer, k) in strokes {
+        for (layer, mut indices) in strokes {
+            indices.sort_unstable();
+            indices.dedup();
+            let k = doc.translate_strokes(layer, &indices, d);
             let n = doc.layers().iter().find(|l| l.id == layer).map_or(0, |l| l.strokes());
             self.group.extend((n.saturating_sub(k)..n).map(|index| ElementHandle::Stroke { layer, index }));
         }

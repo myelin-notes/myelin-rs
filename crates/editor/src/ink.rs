@@ -1,6 +1,8 @@
 use std::ops::Range;
 
-use myelin_core::doc::{Document, Layer};
+use std::collections::HashMap;
+
+use myelin_core::doc::{Document, Layer, MovedStroke};
 use myelin_core::stroke::{self, P3, dedupe, pack, rdp, unpack};
 
 pub const LEVELS: usize = 4;
@@ -34,23 +36,51 @@ pub fn visible_ranges(chunks: &[Chunk], k: usize, min: [f32; 2], max: [f32; 2], 
     }
 }
 
-/// Removes `hole` from every range, keeping the rest in order.
-pub fn exclude(ranges: &mut Vec<Range<u32>>, hole: Range<u32>) {
-    for r in std::mem::take(ranges) {
-        if r.end <= hole.start || r.start >= hole.end {
+/// Removes the disjoint `holes` from ascending `ranges` in one pass, keeping the rest in order.
+pub fn exclude(ranges: &mut Vec<Range<u32>>, holes: &mut [Range<u32>]) {
+    holes.sort_unstable_by_key(|h| h.start);
+    let mut h = 0;
+    for mut r in std::mem::take(ranges) {
+        while h < holes.len() && holes[h].end <= r.start {
+            h += 1;
+        }
+        for hole in holes[h..].iter().take_while(|hole| hole.start < r.end) {
+            if hole.start > r.start {
+                ranges.push(r.start..hole.start);
+            }
+            r.start = r.start.max(hole.end);
+        }
+        if r.start < r.end {
             ranges.push(r);
-            continue;
-        }
-        if r.start < hole.start {
-            ranges.push(r.start..hole.start);
-        }
-        if r.end > hole.end {
-            ranges.push(hole.end..r.end);
         }
     }
 }
 
 const NO_STROKE: u32 = u32::MAX;
+
+/// Copies `len` records of one level from `src` to `dst`, shifting positions by `by` (1/16 units); see `stroke::pack`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LevelMove {
+    pub k: usize,
+    pub src: u32,
+    pub dst: u32,
+    pub len: u32,
+    pub by: [i32; 2],
+}
+
+/// A packed record moved by `by`, as `pack` would give for the moved point.
+pub fn shift(w: [u32; 2], by: [i32; 2]) -> [u32; 2] {
+    const LIM: i32 = 1 << 21;
+    let f = |v: u32, d: i32| (v & !0x3f_ffff) | ((((v << 10) as i32 >> 10) + d).clamp(-LIM, LIM - 1) as u32 & 0x3f_ffff);
+    [f(w[0], by[0]), f(w[1], by[1])]
+}
+
+// A moved stroke's old records: per level, staged ones copied out before zeroing, or `None` when already on the GPU.
+struct MoveSource {
+    by: [i32; 2],
+    ranges: [Range<u32>; LEVELS],
+    staged: [Option<Vec<[u32; 2]>>; LEVELS],
+}
 
 #[derive(Default)]
 pub struct Ink {
@@ -61,13 +91,15 @@ pub struct Ink {
     // Doc array index -> ink stroke; the doc array shrinks on removal while `starts` keeps tombstones.
     index: Vec<u32>,
     clears: Vec<(usize, Range<u32>)>,
+    moves: Vec<LevelMove>,
     base: [u32; LEVELS],
     staged: [Vec<[u32; 2]>; LEVELS],
     scratch: Scratch,
     lods: Lods,
-    // Layer cursors for `sync`: doc entries added, removal log entries applied, layer epoch.
+    // Layer cursors for `sync`: doc entries added, removal and move log entries applied, layer epoch.
     seen: u32,
     removed: usize,
+    moved: usize,
     epoch: u64,
 }
 
@@ -86,6 +118,16 @@ struct Lods {
 }
 
 impl Lods {
+    fn bounds(&mut self, pts: impl Iterator<Item = P3>) {
+        (self.min, self.max) = ([f32::MAX; 2], [f32::MIN; 2]);
+        for p in pts {
+            for a in 0..2 {
+                self.min[a] = self.min[a].min(p[a] - p[2]);
+                self.max[a] = self.max[a].max(p[a] + p[2]);
+            }
+        }
+    }
+
     fn build(&mut self, l0: &[[u32; 2]], s: &mut Scratch) {
         let color = unpack(l0[0]).1;
         s.pts[0].clear();
@@ -95,13 +137,7 @@ impl Lods {
             rdp(&s.pts[k - 1], TOL[k - 1], &mut out, &mut s.stack);
             s.pts[k] = out;
         }
-        (self.min, self.max) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for p in &s.pts[0] {
-            for a in 0..2 {
-                self.min[a] = self.min[a].min(p[a] - p[2]);
-                self.max[a] = self.max[a].max(p[a] + p[2]);
-            }
-        }
+        self.bounds(s.pts[0].iter().copied());
         for k in 1..LEVELS {
             self.levels[k - 1].clear();
             self.levels[k - 1].extend(s.pts[k].iter().enumerate().map(|(i, p)| pack(*p, color, i > 0)));
@@ -123,18 +159,82 @@ impl Ink {
         if self.epoch != layer.epoch() {
             *self = Ink { epoch: layer.epoch(), ..Ink::default() };
         }
-        for &i in &layer.removed()[self.removed..] {
+        let mut moved = layer.moved()[self.moved.min(layer.moved().len())..].iter().peekable();
+        let mut sources: HashMap<u32, MoveSource> = HashMap::new();
+        for (p, &i) in layer.removed().iter().enumerate().skip(self.removed) {
+            while moved.next_if(|m| m.removal < p).is_some() {}
+            if let Some(m) = moved.next_if(|m| m.removal == p)
+                && let Some(src) = self.source(i as usize, m)
+            {
+                sources.insert(m.to, src);
+            }
             self.remove(i as usize);
             self.seen -= (i < self.seen) as u32;
         }
-        self.removed = layer.removed().len();
+        (self.removed, self.moved) = (layer.removed().len(), layer.moved().len());
         if layer.strokes() > self.seen {
             let strokes = doc.strokes(layer.id, self.seen as usize);
             let mut valid = strokes.iter().map(Vec::as_slice);
             let entries: Vec<_> = layer.stroke_bounds()[self.seen as usize..].iter().map(|b| if b[0].is_nan() { None } else { valid.next() }).collect();
-            self.extend(&entries);
+            // ponytail: a move is matched to its new entry by index and L0 length; another edit landing in the same frame could shift
+            // the index onto a same-length stroke and show it with the moved one's coarser levels until the next rebuild.
+            let mut run = 0;
+            for (j, e) in entries.iter().enumerate() {
+                let src = e.and_then(|l0| sources.get(&(self.seen + j as u32)).filter(|s| s.ranges[0].len() == l0.len()).map(|s| (l0, s)));
+                if let Some((l0, src)) = src {
+                    self.extend(&entries[run..j]);
+                    self.push_moved(l0, src);
+                    run = j + 1;
+                }
+            }
+            self.extend(&entries[run..]);
             self.seen = layer.strokes();
         }
+    }
+
+    fn source(&self, doc_index: usize, m: &MovedStroke) -> Option<MoveSource> {
+        self.stroke_range(doc_index, 0)?;
+        let ranges: [Range<u32>; LEVELS] = std::array::from_fn(|k| self.stroke_range(doc_index, k).unwrap_or(0..0));
+        let staged = std::array::from_fn(|k| {
+            if k == 0 {
+                return None;
+            }
+            let at = ranges[k].start.checked_sub(self.base[k])? as usize;
+            Some(self.staged[k][at..at + ranges[k].len()].iter().map(|w| shift(*w, m.by)).collect())
+        });
+        Some(MoveSource { by: m.by, ranges, staged })
+    }
+
+    /// Re-adds a moved stroke without rebuilding its levels: staged ones are shifted copies, uploaded ones are queued as `LevelMove`s.
+    fn push_moved(&mut self, l0: &[[u32; 2]], src: &MoveSource) {
+        let mut lods = std::mem::take(&mut self.lods);
+        lods.bounds(l0.iter().map(|w| unpack(*w).0));
+        for k in 1..LEVELS {
+            let out = &mut lods.levels[k - 1];
+            out.clear();
+            match &src.staged[k] {
+                Some(copy) => out.extend_from_slice(copy),
+                None => {
+                    let (r, dst) = (&src.ranges[k], self.total(k));
+                    out.resize(r.len(), [0; 2]);
+                    self.queue_move(LevelMove { k, src: r.start, dst, len: r.len() as u32, by: src.by });
+                }
+            }
+        }
+        self.push(l0, &lods);
+        self.lods = lods;
+    }
+
+    // Neighbouring strokes moved together continue the run before them at their level.
+    fn queue_move(&mut self, m: LevelMove) {
+        match self.moves.iter_mut().rev().take(LEVELS).find(|c| c.k == m.k) {
+            Some(c) if c.by == m.by && c.src + c.len == m.src && c.dst + c.len == m.dst => c.len += m.len,
+            _ => self.moves.push(m),
+        }
+    }
+
+    pub fn take_moves(&mut self) -> Vec<LevelMove> {
+        std::mem::take(&mut self.moves)
     }
 
     pub fn add(&mut self, l0: &[[u32; 2]]) {
@@ -236,8 +336,17 @@ impl Ink {
         for (k, r) in ranges {
             match r.start.checked_sub(self.base[k]) {
                 Some(s) => self.staged[k][s as usize..(s + r.len() as u32) as usize].fill([0; 2]),
-                None => self.clears.push((k, r)),
+                None => self.clear(k, r),
             }
+        }
+    }
+
+    // A selection is removed highest first, so its ranges join the one just before them at their level; one GPU fill per run.
+    fn clear(&mut self, k: usize, r: Range<u32>) {
+        match self.clears.iter_mut().rev().take(LEVELS).find(|c| c.0 == k) {
+            Some(c) if c.1.start == r.end => c.1.start = r.start,
+            Some(c) if c.1.end == r.start => c.1.end = r.end,
+            _ => self.clears.push((k, r)),
         }
     }
 

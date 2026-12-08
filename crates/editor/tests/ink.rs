@@ -55,14 +55,14 @@ fn live_records_pad_and_duplicate_lone_point() {
 #[test]
 fn exclude_splits_trims_and_drops() {
     let mut r = vec![0..10, 20..30, 40..50];
-    exclude(&mut r, 5..45);
+    exclude(&mut r, &mut [5..45]);
     assert_eq!(r, vec![0..5, 45..50]);
     let mut r = vec![0..10, 12..13];
-    exclude(&mut r, 3..6);
-    assert_eq!(r, vec![0..3, 6..10, 12..13]);
-    exclude(&mut r, 100..200);
-    exclude(&mut r, 0..3);
+    exclude(&mut r, &mut [100..200, 3..6, 0..3]);
     assert_eq!(r, vec![6..10, 12..13]);
+    let mut r = vec![0..100];
+    exclude(&mut r, &mut [80..90, 10..20, 40..50]);
+    assert_eq!(r, vec![0..10, 20..40, 50..80, 90..100]);
 }
 
 #[test]
@@ -175,5 +175,94 @@ fn parallel_extend_matches_sequential_add() {
         assert_eq!(a.staged(k), b.staged(k));
         assert_eq!(a.chunks.iter().map(|c| c.ranges[k].clone()).collect::<Vec<_>>(), b.chunks.iter().map(|c| c.ranges[k].clone()).collect::<Vec<_>>());
         assert!((0..300).all(|i| a.stroke_range(i, k) == b.stroke_range(i, k)));
+    }
+}
+
+#[test]
+fn removing_a_run_of_uploaded_strokes_clears_it_once_per_level() {
+    let mut ink = Ink::default();
+    for x in [0.0, 100.0, 200.0, 300.0] {
+        ink.add(&stroke(x));
+    }
+    let run = |k| ink.stroke_range(1, k).unwrap().start..ink.stroke_range(2, k).unwrap().end;
+    let want: Vec<_> = (0..LEVELS).map(|k| (k, run(k))).collect();
+    ink.clear_staged();
+    ink.remove(2);
+    ink.remove(1);
+    let mut clears = ink.take_clears();
+    clears.sort_by_key(|c| c.0);
+    assert_eq!(clears, want);
+}
+
+type Levels = [Vec<[u32; 2]>; LEVELS];
+
+// What GpuInk::sync does to the level buffers, in its order: upload staged, run moves, then clears.
+fn flush(ink: &mut Ink, gpu: &mut Levels) -> Vec<LevelMove> {
+    for (k, lv) in gpu.iter_mut().enumerate() {
+        let (base, staged) = ink.staged(k);
+        assert_eq!(base as usize, lv.len());
+        lv.extend_from_slice(staged);
+    }
+    let moves = ink.take_moves();
+    for m in &moves {
+        for i in 0..m.len as usize {
+            gpu[m.k][m.dst as usize + i] = shift(gpu[m.k][m.src as usize + i], m.by);
+        }
+    }
+    for (k, r) in ink.take_clears() {
+        gpu[k][r.start as usize..r.end as usize].fill([0; 2]);
+    }
+    ink.clear_staged();
+    moves
+}
+
+fn records(ink: &Ink, gpu: &Levels, doc_index: usize) -> Levels {
+    std::array::from_fn(|k| {
+        let r = ink.stroke_range(doc_index, k).unwrap();
+        let (base, staged) = ink.staged(k);
+        (r.start..r.end).map(|i| if i < base { gpu[k][i as usize] } else { staged[(i - base) as usize] }).collect()
+    })
+}
+
+#[test]
+fn a_moved_selection_keeps_its_levels_shifted_instead_of_rebuilding_them() {
+    for uploaded in [true, false] {
+        let mut doc = Document::new();
+        let l = doc.add_layer();
+        for x in [0.0, 100.0, 200.0, 300.0] {
+            doc.add_stroke(l, &stroke(x));
+        }
+        let (mut ink, mut gpu) = (Ink::default(), Levels::default());
+        ink.sync(&doc, &doc.layers()[0]);
+        if uploaded {
+            flush(&mut ink, &mut gpu);
+        }
+        let old = [records(&ink, &gpu, 1), records(&ink, &gpu, 2)];
+        let was: Vec<_> = (0..LEVELS).map(|k| ink.stroke_range(1, k).unwrap().start..ink.stroke_range(2, k).unwrap().end).collect();
+
+        assert_eq!(doc.translate_strokes(l, &[1, 2], [10.0, -5.0]), 2);
+        ink.sync(&doc, &doc.layers()[0]);
+        let moves = flush(&mut ink, &mut gpu);
+        assert_eq!(moves.len(), if uploaded { LEVELS - 1 } else { 0 }, "neighbours share one move per level");
+
+        let by = [160, -80];
+        for (j, old) in [(2, &old[0]), (3, &old[1])] {
+            let now = records(&ink, &gpu, j);
+            assert_eq!(now[0], doc.stroke(l, j as u32).unwrap());
+            for k in 1..LEVELS {
+                assert_eq!(now[k], old[k].iter().map(|w| shift(*w, by)).collect::<Vec<_>>(), "level {k}");
+            }
+        }
+        for (k, r) in was.into_iter().enumerate() {
+            assert!(gpu[k].get(r.start as usize..r.end as usize).is_none_or(|s| s.iter().all(|w| *w == [0; 2])));
+        }
+    }
+}
+
+#[test]
+fn shift_matches_packing_the_moved_point() {
+    for (x, y) in [(0.0, 0.0), (-3.5, 12.25), (1000.0625, -2000.5)] {
+        let w = myelin_core::stroke::pack([x, y, 1.5], 7, true);
+        assert_eq!(shift(w, [37, -91]), myelin_core::stroke::pack([x + 37.0 / 16.0, y - 91.0 / 16.0, 1.5], 7, true));
     }
 }

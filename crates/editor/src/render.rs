@@ -106,8 +106,10 @@ pub struct Frame<'a> {
     pub grid_color: [f32; 4],
     pub layers: &'a [LayerDraw<'a>],
     pub live: &'a [[u32; 2]],
-    /// A translated copy of the stroke being dragged, drawn at the layer flagged `preview`.
+    /// A remapped copy of the stroke being resized, drawn at the layer flagged `preview`.
     pub preview: &'a [[u32; 2]],
+    /// World offset that each layer's `moved` ranges are drawn at.
+    pub moved_by: [f32; 2],
     /// Anchored strokes of every layer, drawn above that layer's blocks; each `LayerDraw::anchored` is a range of it.
     pub anchored: &'a [[u32; 2]],
     pub quads: &'a [Quad],
@@ -122,6 +124,8 @@ pub struct LayerDraw<'a> {
     pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
+    /// Strokes being moved, drawn from this layer's own buffer at `Frame::moved_by`.
+    pub moved: &'a [Range<u32>],
     pub anchored: Range<u32>,
     pub fills: Range<u32>,
     pub live: bool,
@@ -139,6 +143,8 @@ pub struct Renderer {
     uniforms: wgpu::Buffer,
     palette: wgpu::Buffer,
     globals: wgpu::BindGroup,
+    moved_uniforms: wgpu::Buffer,
+    moved_globals: wgpu::BindGroup,
     points_layout: wgpu::BindGroupLayout,
     quad_layout: wgpu::BindGroupLayout,
     quad_pipeline: wgpu::RenderPipeline,
@@ -190,12 +196,15 @@ impl Renderer {
             label: Some("ink"),
             source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(include_str!("globals.wgsl"), include_str!("ink.wgsl")))),
         });
-        let uniforms = device.create_buffer(&wgpu::BufferDescriptor {
-            label: Some("ink-uniforms"),
-            size: size_of::<Uniforms>() as u64,
-            usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
-            mapped_at_creation: false,
-        });
+        let uniform_buf = |label| {
+            device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some(label),
+                size: size_of::<Uniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            })
+        };
+        let (uniforms, moved_uniforms) = (uniform_buf("ink-uniforms"), uniform_buf("ink-moved-uniforms"));
         let palette = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ink-palette"),
             size: 256 * 16,
@@ -211,14 +220,14 @@ impl Renderer {
                 entry(1, wgpu::ShaderStages::VERTEX, buffer(wgpu::BufferBindingType::Storage { read_only: true })),
             ],
         });
-        let globals = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ink-globals"),
-            layout: &globals_layout,
-            entries: &[
-                wgpu::BindGroupEntry { binding: 0, resource: uniforms.as_entire_binding() },
-                wgpu::BindGroupEntry { binding: 1, resource: palette.as_entire_binding() },
-            ],
-        });
+        let globals_for = |u: &wgpu::Buffer| {
+            device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("ink-globals"),
+                layout: &globals_layout,
+                entries: &[wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: palette.as_entire_binding() }],
+            })
+        };
+        let (globals, moved_globals) = (globals_for(&uniforms), globals_for(&moved_uniforms));
         let points_layout = gpu::points_layout(device);
         let ink_pipeline = gpu::pipeline(
             device,
@@ -310,6 +319,8 @@ impl Renderer {
             uniforms,
             palette,
             globals,
+            moved_uniforms,
+            moved_globals,
             points_layout,
             quad_layout,
             quad_pipeline,
@@ -355,21 +366,22 @@ impl Renderer {
         let px_per_unit = f.zoom * f.scale;
         let n_max = ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16);
         let (grid_step, grid_minor_alpha) = grid_level(f.zoom);
-        queue.write_buffer(
-            &self.uniforms,
-            0,
-            bytemuck::bytes_of(&Uniforms {
-                offset: f.offset,
-                px_per_unit,
-                n_max,
-                viewport: f.viewport_px,
-                grid_step,
-                grid_minor_alpha,
-                grid_line_px: 0.5 * f.zoom.max(1.0) * f.scale,
-                _pad: [0.0; 3],
-                grid_color: f.grid_color,
-            }),
-        );
+        let mut u = Uniforms {
+            offset: f.offset,
+            px_per_unit,
+            n_max,
+            viewport: f.viewport_px,
+            grid_step,
+            grid_minor_alpha,
+            grid_line_px: 0.5 * f.zoom.max(1.0) * f.scale,
+            _pad: [0.0; 3],
+            grid_color: f.grid_color,
+        };
+        queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        if f.layers.iter().any(|l| !l.moved.is_empty()) {
+            u.offset = [f.offset[0] + f.moved_by[0], f.offset[1] + f.moved_by[1]];
+            queue.write_buffer(&self.moved_uniforms, 0, bytemuck::bytes_of(&u));
+        }
         let live_points = fill(&mut self.live, device, queue, &self.points_layout, f.live);
         let preview_points = fill(&mut self.preview, device, queue, &self.points_layout, f.preview);
         let anchored_points = fill(&mut self.anchored, device, queue, &self.points_layout, f.anchored);
@@ -451,6 +463,15 @@ impl Renderer {
                 for range in layer.ranges {
                     instances += range.len() as u32;
                     pass.draw(0..verts, range.clone());
+                }
+                if !layer.moved.is_empty() {
+                    pass.set_bind_group(0, &self.moved_globals, &[]);
+                    pass.set_bind_group(1, layer.bind_group, &[]);
+                    for range in layer.moved {
+                        instances += range.len() as u32;
+                        pass.draw(0..verts, range.clone());
+                    }
+                    pass.set_bind_group(0, &self.globals, &[]);
                 }
                 if !layer.anchored.is_empty() {
                     pass.set_bind_group(1, &self.anchored.bind_group, &[]);

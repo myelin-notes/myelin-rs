@@ -43,7 +43,18 @@ pub struct Layer {
     epoch: u64,
     stroke_bounds: Vec<[f32; 4]>,
     removed: Vec<u32>,
+    moved: Vec<MovedStroke>,
     blocks: Vec<Block>,
+}
+
+/// A local stroke removal that was a pure move: the stroke came back as entry `to`, shifted by `by` (whole 1/16 units, so its
+/// packed records shift exactly), and caches of its old records can be shifted rather than rebuilt.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MovedStroke {
+    /// Position in `Layer::removed`.
+    pub removal: usize,
+    pub to: u32,
+    pub by: [i32; 2],
 }
 
 impl Layer {
@@ -60,6 +71,11 @@ impl Layer {
     /// Array indices of removals, local and remote, in order; reset when the layer is rebuilt from yrs.
     pub fn removed(&self) -> &[u32] {
         &self.removed
+    }
+
+    /// Ordered by `removal`; reset with `removed`.
+    pub fn moved(&self) -> &[MovedStroke] {
+        &self.moved
     }
 
     /// Changes when the layer is rebuilt from yrs; per-stroke caches of it are stale then.
@@ -207,7 +223,7 @@ fn parse_layer(txn: &impl ReadTxn, key: Arc<str>, id: LayerId, m: &MapRef, epoch
         blocks.sort_by_key(|e| e.id);
     }
     let (order, visible) = layer_meta(txn, m);
-    Layer { id, order, visible, key, epoch, stroke_bounds, removed: Vec::new(), blocks }
+    Layer { id, order, visible, key, epoch, stroke_bounds, removed: Vec::new(), moved: Vec::new(), blocks }
 }
 
 fn read_strokes(txn: &impl ReadTxn, layer: &MapRef, from: usize) -> Vec<Vec<[u32; 2]>> {
@@ -407,7 +423,7 @@ impl Document {
         ]);
         let key: Arc<str> = id.to_string().into();
         self.root.insert(&mut self.doc.transact_mut(), key.clone(), layer);
-        self.layers.push(Layer { id, order, visible: true, key, epoch: self.epoch, stroke_bounds: Vec::new(), removed: Vec::new(), blocks: Vec::new() });
+        self.layers.push(Layer { id, order, visible: true, key, epoch: self.epoch, stroke_bounds: Vec::new(), removed: Vec::new(), moved: Vec::new(), blocks: Vec::new() });
         id
     }
 
@@ -465,6 +481,62 @@ impl Document {
         };
         strokes.push_back(&mut txn, blob_bytes(l0));
         layer.stroke_bounds.push(stroke::bounds(l0));
+    }
+
+    /// Moves the strokes at ascending `indices` by `d` and re-adds them on top of the layer in their order, in one transaction;
+    /// returns how many moved (malformed ones stay put). `set_rect` per stroke walks the array several times each.
+    pub fn translate_strokes(&mut self, id: LayerId, indices: &[u32], d: [f32; 2]) -> u32 {
+        let (Some(map), Some(layer)) = (self.layer_map(id), self.layers.iter_mut().find(|l| l.id == id)) else { return 0 };
+        let mut txn = self.doc.transact_mut();
+        let Some(a) = stroke_array(&txn, &map) else { return 0 };
+        let mut want = indices.iter().copied().peekable();
+        let mut found: Vec<(u32, Vec<[u32; 2]>)> = Vec::new();
+        for (i, v) in a.iter(&txn).enumerate() {
+            if want.next_if(|&k| k as usize == i).is_some()
+                && let Some(l0) = parse_stroke(v)
+            {
+                found.push((i as u32, l0));
+            }
+            if want.peek().is_none() {
+                break;
+            }
+        }
+        // Highest first, in runs, so each removal leaves the indices below it valid; `removed` logs them one by one in that order.
+        let mut removal = vec![0; found.len()];
+        let mut hi = found.len();
+        while hi > 0 {
+            let mut lo = hi - 1;
+            while lo > 0 && found[lo - 1].0 + 1 == found[lo].0 {
+                lo -= 1;
+            }
+            let (start, end) = (found[lo].0, found[hi - 1].0 + 1);
+            a.remove_range(&mut txn, start, end - start);
+            layer.stroke_bounds.drain(start as usize..end as usize);
+            for f in (lo..hi).rev() {
+                removal[f] = layer.removed.len();
+                layer.removed.push(found[f].0);
+            }
+            hi = lo;
+        }
+        let by = d.map(|v| (v * 16.0).round() as i32);
+        let d = by.map(|v| v as f32 / 16.0);
+        let first = layer.stroke_bounds.len() as u32;
+        layer.moved.extend(removal.iter().enumerate().rev().map(|(f, &removal)| MovedStroke { removal, to: first + f as u32, by }));
+        let moved: Vec<Vec<[u32; 2]>> = found
+            .into_iter()
+            .map(|(_, l0)| {
+                l0.iter()
+                    .map(|w| {
+                        let (p, color, cont) = stroke::unpack(*w);
+                        stroke::pack([p[0] + d[0], p[1] + d[1], p[2]], color, cont)
+                    })
+                    .collect()
+            })
+            .collect();
+        layer.stroke_bounds.extend(moved.iter().map(|l0| stroke::bounds(l0)));
+        let len = a.len(&txn);
+        a.insert_range(&mut txn, len, moved.iter().map(|l0| blob_bytes(l0)));
+        moved.len() as u32
     }
 
     /// Does nothing for an out-of-range index.
