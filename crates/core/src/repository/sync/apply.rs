@@ -98,11 +98,15 @@ impl<S: Storage> Repository<S> {
                 changes.changed.push(id.into());
             }
         }
-        // Another device removed media it saw as unused; keep what a local document still cites and publish it again.
+        // Media another device removed as unused stays if a document cites it; a node the remote has no record of at all is republished.
         let mut used = None;
         let mut keep = Vec::new();
         for n in self.manifest.live() {
             if next.node(&n.id).is_some() {
+                continue;
+            }
+            if !next.entries.contains_key(&n.id) {
+                keep.push(n.clone());
                 continue;
             }
             if kind(n) == Kind::Media {
@@ -135,11 +139,18 @@ impl<S: Storage> Repository<S> {
             }
         }
         let push = || OpKind::PushNote { base_file_revision: None, replace_file: false };
-        for n in keep {
+        let kept: HashSet<String> = keep.iter().map(|n| n.id.clone()).collect();
+        for mut n in keep {
             let id = n.id.clone();
+            if n.parent_id.as_deref().is_some_and(|p| plan.snapshot.manifest.node(p).is_none() && !kept.contains(p)) {
+                n.parent_id = None;
+            }
             let from = plan.snapshot.manifest.deletion_id(&id).map(str::to_owned);
+            let file = n.kind == NodeKind::File;
             set_live(&mut plan.snapshot.manifest, &id, n, from);
-            outbox::queue(&mut outbox, push(), Some(id.clone()), (self.ids)());
+            if file {
+                outbox::queue(&mut outbox, push(), Some(id.clone()), (self.ids)());
+            }
             outbox::queue(&mut outbox, OpKind::UpsertNode, Some(id), (self.ids)());
         }
         for (rid, base) in recovered {

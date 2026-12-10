@@ -27,6 +27,8 @@ struct Fake {
 }
 
 impl HttpClient for Fake {
+    async fn sleep(&self, _: std::time::Duration) {}
+
     async fn send(&self, r: Request) -> Result<Response> {
         let body = if r.url == TOKEN_URL {
             if let Some(f) = &*self.during_refresh.borrow() {

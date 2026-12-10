@@ -2,7 +2,10 @@ mod encode;
 mod github;
 pub mod oauth;
 
-use std::{collections::HashSet, fmt, io};
+use std::{
+    collections::{HashMap, HashSet},
+    fmt, io,
+};
 
 pub use encode::blob_sha;
 pub use github::GitHub;
@@ -89,6 +92,8 @@ impl Response {
 #[allow(async_fn_in_trait)]
 pub trait HttpClient {
     async fn send(&self, request: Request) -> Result<Response>;
+    /// Implemented by `client` with its runtime's timer, since core has none.
+    async fn sleep(&self, d: std::time::Duration);
 }
 
 #[allow(async_fn_in_trait)]
@@ -104,8 +109,8 @@ pub trait TokenProvider {
 pub trait Remote {
     async fn head(&self) -> Result<String>;
 
-    /// `known` revisions are not fetched again unless the id is in `pending`.
-    async fn download_snapshot(&self, known: &SyncState, pending: &HashSet<String>) -> Result<Snapshot>;
+    /// `known` revisions are not fetched again unless the id is in `pending`; `held` maps blob revisions to bytes already local.
+    async fn download_snapshot(&self, known: &SyncState, pending: &HashSet<String>, held: &HashMap<String, Vec<u8>>) -> Result<Snapshot>;
 
     /// `expected_head` is the revision the plan was built on; `HeadMoved` if the remote has since changed.
     async fn upload(&self, plan: &Plan, expected_head: &str) -> Result<SyncState>;
@@ -146,7 +151,15 @@ pub async fn exchange(remote: &impl Remote, begun: Begun) -> Result<Exchange> {
         .filter(|o| matches!(o.kind, OpKind::PushNote { .. }))
         .filter_map(|o| o.node_id.clone())
         .collect();
-    let snapshot = remote.download_snapshot(&begun.known, &pending).await?;
+    let manifest = &begun.captured.manifest;
+    let mut held = HashMap::new();
+    for e in manifest.entries.values() {
+        let bytes = serde_json::to_vec(e)?;
+        held.insert(blob_sha(&bytes), bytes);
+    }
+    let bytes = serde_json::to_vec(&manifest.settings)?;
+    held.insert(blob_sha(&bytes), bytes);
+    let snapshot = remote.download_snapshot(&begun.known, &pending, &held).await?;
     let base = snapshot.sync.head_revision.clone().ok_or_else(|| Error::Invalid("Remote snapshot has no revision".into()))?;
     let plan = plan(&begun.captured, snapshot, || begun.generation.clone())?;
     let sync = if plan.additions.is_empty() && plan.deletions.is_empty() {

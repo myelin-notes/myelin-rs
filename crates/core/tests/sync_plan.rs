@@ -43,6 +43,7 @@ fn remote(entries: Vec<Entry>, files: &[(&str, Vec<u8>)]) -> Snapshot {
         marker: true,
         files: files.iter().map(|(k, v)| (k.to_string(), SnapFile::Bytes(v.clone()))).collect(),
         sync: SyncState::default(),
+        corrupt: Vec::new(),
     }
 }
 
@@ -216,19 +217,18 @@ fn apply_merges_remote_state_and_keeps_edits_made_during_the_sync() {
     r.ack(&synced).unwrap();
     let c = r.capture().unwrap();
     let rem = remote(
-        vec![live(node("a", None, NodeKind::File)), live(node("new", None, NodeKind::File))],
+        vec![live(node("a", None, NodeKind::File)), live(node("new", None, NodeKind::File)), Entry::deleted("gone", "d")],
         &[("a", doc_with_stroke(&base, 10).encode()), ("new", base.encode())],
     );
     let p = run(&c, rem);
     r.save_document("a", &doc_with_stroke(&Document::load(&c.files["a"]).unwrap(), 90), 3).unwrap();
-    let mut sync = SyncState::default();
-    sync.head_revision = Some("h".into());
+    let sync = SyncState { head_revision: Some("h".into()), ..SyncState::default() };
     let ch = r.apply_plan(&c, p, sync).unwrap();
     assert!(ch.changed.contains(&"new".to_string()));
     assert_eq!(r.sync_state().head_revision.as_deref(), Some("h"));
     assert_eq!(stroke_count(&r.load_document("a").unwrap().encode()), 3);
     assert!(r.load_document("new").is_ok());
-    // "gone" is synced but absent from the remote, so another device removed it.
+    // "gone" is tombstoned remotely, so another device removed it.
     assert!(r.get("gone").is_none() && ch.deleted.contains(&"gone".to_string()));
     let kept: Vec<_> = r.outbox().iter().map(|o| (o.node_id.clone().unwrap(), o.kind.clone())).collect();
     assert!(kept.iter().any(|(id, k)| id == "a" && matches!(k, OpKind::PushNote { base_file_revision: Some(_), .. })));

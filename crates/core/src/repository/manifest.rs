@@ -63,6 +63,7 @@ impl Node {
 /// One `files/<id>.meta.json` record.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
+#[allow(clippy::large_enum_variant)]
 pub enum Entry {
     #[serde(rename_all = "camelCase")]
     Deleted { version: u32, id: String, deleted: bool, deletion_id: String },
@@ -72,16 +73,25 @@ pub enum Entry {
         node: Node,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         restored_from: Option<String>,
+        #[serde(flatten)]
+        extra: Map<String, Value>,
     },
 }
 
 impl Entry {
     pub fn live(node: Node, restored_from: Option<String>) -> Self {
-        Self::Live { version: 1, node, restored_from }
+        Self::Live { version: 1, node, restored_from, extra: Map::new() }
     }
 
     pub fn deleted(id: &str, deletion_id: &str) -> Self {
         Self::Deleted { version: 1, id: id.into(), deleted: true, deletion_id: deletion_id.into() }
+    }
+
+    fn id(&self) -> &str {
+        match self {
+            Self::Live { node, .. } => &node.id,
+            Self::Deleted { id, .. } => id,
+        }
     }
 }
 
@@ -156,24 +166,29 @@ impl Manifest {
         Ok(m)
     }
 
-    pub fn from_records(records: &HashMap<String, Vec<u8>>) -> io::Result<Self> {
+    /// Records that fail to parse, or name an id other than their path's, are skipped and returned sorted.
+    pub fn from_records(records: &HashMap<String, Vec<u8>>) -> (Self, Vec<String>) {
         let mut m = Self::default();
+        let mut corrupt = Vec::new();
         for (k, v) in records {
             if k == SETTINGS_KEY {
-                m.settings = serde_json::from_slice(v)?;
+                match serde_json::from_slice(v) {
+                    Ok(s) => m.settings = s,
+                    Err(_) => corrupt.push(k.clone()),
+                }
             } else if is_meta(k) {
-                m.insert(serde_json::from_slice(v)?);
+                match serde_json::from_slice::<Entry>(v) {
+                    Ok(e) if e.id() == &k[DIR.len()..k.len() - META_EXT.len()] => m.insert(e),
+                    _ => corrupt.push(k.clone()),
+                }
             }
         }
-        Ok(m)
+        corrupt.sort();
+        (m, corrupt)
     }
 
     fn insert(&mut self, e: Entry) {
-        let id = match &e {
-            Entry::Live { node, .. } => &node.id,
-            Entry::Deleted { id, .. } => id,
-        };
-        self.entries.insert(id.clone(), e);
+        self.entries.insert(e.id().to_owned(), e);
     }
 
     pub fn node(&self, id: &str) -> Option<&Node> {

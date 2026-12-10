@@ -1,7 +1,8 @@
 use std::{
     cell::{Cell, RefCell},
-    collections::{BTreeMap, HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet, VecDeque},
     rc::Rc,
+    time::Duration,
 };
 
 use futures::executor::block_on;
@@ -10,7 +11,7 @@ use myelin_core::{
     repository::{
         remote::{begin, blob_sha, exchange, finish, sync, Error, GitHub, HttpClient, Method, Remote, Request, Response, Result, TokenProvider},
         sync::{Plan, Snapshot},
-        IdSource, MemStorage, Node, NodeKind, Repository, SyncState,
+        IdSource, MemStorage, Node, NodeKind, Repository, SettingKind, SyncState,
     },
 };
 
@@ -26,6 +27,10 @@ struct Hub {
     n: u64,
     log: Vec<String>,
     before_ref: Option<Box<dyn FnOnce(&mut Hub)>>,
+    limits: VecDeque<(u16, Vec<(String, String)>)>,
+    sleeps: Vec<Duration>,
+    truncated: bool,
+    codeload_auth: Vec<bool>,
 }
 
 impl Hub {
@@ -57,6 +62,28 @@ impl Hub {
         let sha = self.blob(bytes.to_vec());
         t.insert(path.into(), sha);
         self.commit_tree(t)
+    }
+
+    fn remove(&mut self, path: &str) {
+        let mut t = self.files();
+        t.remove(path);
+        self.commit_tree(t);
+    }
+
+    fn json(&self, path: &str) -> serde_json::Value {
+        serde_json::from_slice(&self.blobs[&self.files()[path]]).unwrap()
+    }
+
+    fn tarball(&self, head: &str) -> Vec<u8> {
+        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        for (path, sha) in self.files() {
+            let bytes = &self.blobs[&sha];
+            let mut h = tar::Header::new_gnu();
+            h.set_size(bytes.len() as u64);
+            h.set_mode(0o644);
+            b.append_data(&mut h, format!("o-r-{head}/{path}"), bytes.as_slice()).unwrap();
+        }
+        b.into_inner().unwrap().finish().unwrap()
     }
 
     fn descends(&self, from: &str, to: &str) -> bool {
@@ -94,11 +121,23 @@ fn reply(status: u16, body: serde_json::Value) -> Result<Response> {
 }
 
 impl HttpClient for Fake {
+    async fn sleep(&self, d: Duration) {
+        self.0.borrow_mut().sleeps.push(d);
+    }
+
     async fn send(&self, r: Request) -> Result<Response> {
         let mut h = self.0.borrow_mut();
+        if r.url.starts_with("https://codeload.github.com/") {
+            h.codeload_auth.push(r.headers.iter().any(|(k, _)| k == "Authorization"));
+            let head = h.head.clone().unwrap();
+            return Ok(Response { status: 200, headers: vec![], body: h.tarball(&head) });
+        }
         let auth = r.headers.iter().find(|(k, _)| k == "Authorization").map(|(_, v)| v.as_str());
         if auth != Some(&format!("Bearer {GOOD}")) {
             return reply(401, serde_json::json!({"message": "Bad credentials"}));
+        }
+        if let Some((status, headers)) = h.limits.pop_front() {
+            return Ok(Response { status, headers, body: b"{}".to_vec() });
         }
         let rest = r.url.strip_prefix(PREFIX).unwrap();
         h.log.push(format!("{:?} {rest}", r.method));
@@ -117,7 +156,11 @@ impl HttpClient for Fake {
             (Method::Get, p) if p.starts_with("git/commits/") => reply(200, serde_json::json!({"tree": {"sha": h.commits[&p[12..]].0}})),
             (Method::Get, p) if p.starts_with("git/trees/") => {
                 let t: Vec<_> = h.trees[&p[10..]].iter().map(|(k, v)| serde_json::json!({"path": k, "type": "blob", "mode": "100644", "sha": v})).collect();
-                reply(200, serde_json::json!({"truncated": false, "tree": t}))
+                reply(200, serde_json::json!({"truncated": h.truncated, "tree": t}))
+            }
+            (Method::Get, p) if p.starts_with("tarball/") => {
+                let location = format!("https://codeload.github.com/o/r/legacy.tar.gz/{}", &p[8..]);
+                Ok(Response { status: 302, headers: vec![("Location".into(), location)], body: vec![] })
             }
             (Method::Get, p) if p.starts_with("git/blobs/") => Ok(Response { status: 200, headers: vec![], body: h.blobs[&p[10..]].clone() }),
             (Method::Post, "git/blobs") => {
@@ -128,9 +171,10 @@ impl HttpClient for Fake {
                 let mut t = h.trees[body["base_tree"].as_str().unwrap()].clone();
                 for e in body["tree"].as_array().unwrap() {
                     let path = e["path"].as_str().unwrap().to_owned();
-                    match e["sha"].as_str() {
-                        Some(s) => t.insert(path, s.into()),
-                        None => t.remove(&path),
+                    match (e["sha"].as_str(), e["content"].as_str()) {
+                        (Some(s), _) => t.insert(path, s.into()),
+                        (None, Some(c)) => t.insert(path, h.blob(c.as_bytes().to_vec())),
+                        (None, None) => t.remove(&path),
                     };
                 }
                 let id = h.id();
@@ -338,13 +382,14 @@ impl Remote for Stuck {
         Ok("0".repeat(40))
     }
 
-    async fn download_snapshot(&self, _: &SyncState, _: &HashSet<String>) -> Result<Snapshot> {
+    async fn download_snapshot(&self, _: &SyncState, _: &HashSet<String>, _: &HashMap<String, Vec<u8>>) -> Result<Snapshot> {
         Ok(Snapshot {
             manifest: Default::default(),
             records: HashMap::new(),
             marker: true,
             files: HashMap::new(),
             sync: SyncState { head_revision: Some("0".repeat(40)), ..SyncState::default() },
+            corrupt: Vec::new(),
         })
     }
 
@@ -389,4 +434,130 @@ fn an_edit_between_exchange_and_finish_stays_queued_and_uploads_next_sync() {
     assert!(a.sync(&hub).unwrap().uploaded);
     assert_eq!(hub.0.borrow().files()["files/n.myelin"], blob_sha(&a.repo.load_document("n").unwrap().encode()));
     assert!(a.repo.outbox().is_empty());
+}
+
+#[test]
+fn a_note_whose_sidecar_vanished_remotely_survives_and_is_republished() {
+    let hub = Fake::default();
+    let mut a = device("a");
+    a.note("n", 1);
+    a.sync(&hub).unwrap();
+    hub.0.borrow_mut().remove("files/n.meta.json");
+    a.sync(&hub).unwrap();
+    assert_eq!(a.strokes("n"), 1);
+    assert!(a.sync(&hub).unwrap().uploaded);
+    assert_eq!(hub.0.borrow().json("files/n.meta.json")["node"]["id"], "n");
+}
+
+#[test]
+fn a_corrupt_record_is_repaired_from_the_local_copy() {
+    let hub = Fake::default();
+    let mut a = device("a");
+    a.note("n", 1);
+    a.sync(&hub).unwrap();
+    hub.0.borrow_mut().put("files/n.meta.json", b"{nope");
+    a.sync(&hub).unwrap();
+    a.sync(&hub).unwrap();
+    assert_eq!(hub.0.borrow().json("files/n.meta.json")["node"]["id"], "n");
+    assert_eq!(a.strokes("n"), 1);
+}
+
+#[test]
+fn corrupt_remote_settings_never_overwrite_local_ones() {
+    let hub = Fake::default();
+    let mut a = device("a");
+    a.repo.set_setting(SettingKind::TagRegistry, serde_json::json!(["x"])).unwrap();
+    a.note("n", 1);
+    a.sync(&hub).unwrap();
+    hub.0.borrow_mut().put("repository.json", b"garbage");
+    a.sync(&hub).unwrap();
+    assert_eq!(hub.0.borrow().json("repository.json")["tagRegistry"], serde_json::json!(["x"]));
+    assert_eq!(a.repo.settings().tag_registry, serde_json::json!(["x"]));
+}
+
+#[test]
+fn unknown_sidecar_fields_survive_a_rename() {
+    let hub = Fake::default();
+    let mut a = device("a");
+    a.note("n", 1);
+    a.sync(&hub).unwrap();
+    let mut rec = hub.0.borrow().json("files/n.meta.json");
+    rec["links"] = serde_json::json!(["l"]);
+    rec["legacy"] = serde_json::json!(1);
+    hub.0.borrow_mut().put("files/n.meta.json", &serde_json::to_vec(&rec).unwrap());
+    a.sync(&hub).unwrap();
+    let mut node = a.repo.get("n").unwrap().clone();
+    node.name = "renamed".into();
+    a.repo.put_node(&node).unwrap();
+    a.sync(&hub).unwrap();
+    let rec = hub.0.borrow().json("files/n.meta.json");
+    assert_eq!((&rec["node"]["name"], &rec["links"], &rec["legacy"]), (&"renamed".into(), &serde_json::json!(["l"]), &1.into()));
+}
+
+#[test]
+fn a_later_sync_fetches_only_the_record_that_changed() {
+    let hub = Fake::default();
+    let (mut a, mut b) = (device("a"), device("b"));
+    for id in ["n", "m", "k"] {
+        a.note(id, 1);
+    }
+    a.sync(&hub).unwrap();
+    b.sync(&hub).unwrap();
+    let mut rec = hub.0.borrow().json("files/m.meta.json");
+    rec["node"]["name"] = "moved".into();
+    hub.0.borrow_mut().put("files/m.meta.json", &serde_json::to_vec(&rec).unwrap());
+    let new = hub.0.borrow().files()["files/m.meta.json"].clone();
+    let marker = hub.0.borrow().files()["manifest.json"].clone();
+    hub.0.borrow_mut().log.clear();
+    b.sync(&hub).unwrap();
+    let blobs: Vec<_> = hub.0.borrow().log.iter().filter(|l| l.contains("git/blobs/")).cloned().collect();
+    assert_eq!(blobs, [format!("Get git/blobs/{marker}"), format!("Get git/blobs/{new}")]);
+}
+
+fn limit(status: u16, headers: &[(&str, String)]) -> (u16, Vec<(String, String)>) {
+    (status, headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+}
+
+#[test]
+fn a_rate_limit_waits_the_advertised_time_once_and_retries() {
+    let hub = Fake::default();
+    let tokens = Tokens::new(GOOD, GOOD);
+    let gh = GitHub::new(hub.clone(), &tokens, "o", "r", "main").unwrap();
+    hub.0.borrow_mut().put("a", b"x");
+    hub.0.borrow_mut().limits.push_back(limit(429, &[("retry-after", "1".into())]));
+    block_on(gh.head()).unwrap();
+    assert_eq!(hub.0.borrow().sleeps, [Duration::from_secs(1)]);
+
+    let reset = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs() + 3600;
+    hub.0.borrow_mut().limits.push_back(limit(403, &[("x-ratelimit-remaining", "0".into()), ("x-ratelimit-reset", reset.to_string())]));
+    assert!(matches!(block_on(gh.head()), Err(Error::RateLimited(Some(s))) if s > 60));
+    assert_eq!(hub.0.borrow().sleeps.len(), 1);
+}
+
+#[test]
+fn records_and_the_marker_ride_inline_in_the_tree_request() {
+    let hub = Fake::default();
+    let mut a = device("a");
+    a.note("n", 1);
+    a.sync(&hub).unwrap();
+    let h = hub.0.borrow();
+    let posts = h.log.iter().filter(|l| *l == "Post git/blobs").count();
+    assert_eq!(posts, 1, "only the content file needs a blob");
+    assert_eq!(h.blobs[&h.files()["manifest.json"]], br#"{"version":4}"#);
+    assert_eq!(h.json("files/n.meta.json")["node"]["id"], "n");
+}
+
+#[test]
+fn a_truncated_tree_falls_back_to_an_unauthenticated_tarball() {
+    let hub = Fake::default();
+    let (mut a, mut b) = (device("a"), device("b"));
+    a.note("n", 2);
+    a.sync(&hub).unwrap();
+    hub.0.borrow_mut().truncated = true;
+    hub.0.borrow_mut().log.clear();
+    b.sync(&hub).unwrap();
+    assert_eq!(b.strokes("n"), 2);
+    let h = hub.0.borrow();
+    assert_eq!(h.codeload_auth, [false]);
+    assert!(h.log.iter().any(|l| l.starts_with("Get tarball/")) && !h.log.iter().any(|l| l.contains("git/blobs/")));
 }

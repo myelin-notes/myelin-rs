@@ -49,6 +49,8 @@ pub struct Snapshot {
     pub marker: bool,
     pub files: HashMap<String, SnapFile>,
     pub sync: SyncState,
+    /// Record keys the remote holds but could not be read.
+    pub corrupt: Vec<String>,
 }
 
 pub struct Plan {
@@ -99,11 +101,15 @@ fn merge(remote: &[u8], local: &[u8]) -> io::Result<Vec<u8>> {
 }
 
 fn set_live(m: &mut Manifest, id: &str, node: Node, restored: Option<String>) {
-    let kept = match m.entries.get(id) {
-        Some(Entry::Live { restored_from, .. }) => restored_from.clone(),
-        _ => None,
+    let (kept, extra) = match m.entries.get(id) {
+        Some(Entry::Live { restored_from, extra, .. }) => (restored_from.clone(), extra.clone()),
+        _ => (None, Default::default()),
     };
-    m.entries.insert(id.into(), Entry::live(node, restored.or(kept)));
+    let mut e = Entry::live(node, restored.or(kept));
+    if let Entry::Live { extra: x, .. } = &mut e {
+        *x = extra;
+    }
+    m.entries.insert(id.into(), e);
 }
 
 // Citing the tombstone lets every other device accept the restore.
@@ -179,6 +185,9 @@ pub fn replay(m: &mut Manifest, local: &Manifest, ops: &[Op]) -> io::Result<()> 
 
 /// What to upload so `remote` absorbs the captured ops; `generation` supplies a fresh id when anything changed.
 pub fn plan(captured: &Captured, mut remote: Snapshot, generation: impl FnOnce() -> String) -> io::Result<Plan> {
+    if remote.corrupt.iter().any(|k| k == SETTINGS_KEY) {
+        remote.manifest.settings = captured.manifest.settings.clone();
+    }
     let previous = remote.manifest.clone();
     let previous_records = std::mem::take(&mut remote.records);
     replay(&mut remote.manifest, &captured.manifest, &captured.outbox)?;

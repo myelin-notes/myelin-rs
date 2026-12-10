@@ -245,13 +245,21 @@ impl<S: Storage> Repository<S> {
         if node.id.is_empty() || !node.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
             return Err(err(io::ErrorKind::InvalidInput, "bad node id"));
         }
+        let mut extra = Default::default();
         let restored_from = match self.manifest.entries.get(&node.id) {
             Some(Entry::Deleted { deletion_id, .. }) if restore == Some(deletion_id) => Some(deletion_id.clone()),
             Some(Entry::Deleted { .. }) => return Err(err(io::ErrorKind::AlreadyExists, "node was deleted")),
-            Some(Entry::Live { restored_from, .. }) => restored_from.clone(),
+            Some(Entry::Live { restored_from, extra: x, .. }) => {
+                extra = x.clone();
+                restored_from.clone()
+            }
             None => None,
         };
-        Ok(Entry::live(node.clone(), restored_from))
+        let mut e = Entry::live(node.clone(), restored_from);
+        if let Entry::Live { extra: x, .. } = &mut e {
+            *x = extra;
+        }
+        Ok(e)
     }
 
     pub fn put_node(&mut self, node: &Node) -> io::Result<()> {
