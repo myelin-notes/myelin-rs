@@ -79,7 +79,7 @@ pub struct PrepareCtx<'a> {
     pub flow: &'a page::flow::Flow,
     /// Appended in draw order, before the layer's ink.
     pub quads: &'a mut Vec<Quad>,
-    pub(crate) colors: &'a [[f32; 4]; 9],
+    pub(crate) colors: &'a [[f32; 4]; 256],
     pub dark: bool,
     /// Target-space theme card colour (page paper) and soft text colour (body text).
     pub card: [f32; 4],

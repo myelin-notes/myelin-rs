@@ -159,7 +159,7 @@ pub struct Renderer {
     preview: LiveStrokeBuffer,
     anchored: LiveStrokeBuffer,
     uploaded: Option<(Palette, [u8; 3])>,
-    colors: [[f32; 4]; 9],
+    colors: [[f32; 4]; 256],
 }
 
 pub fn srgb_to_linear(c: f32) -> f32 {
@@ -335,7 +335,7 @@ impl Renderer {
             preview,
             anchored,
             uploaded: None,
-            colors: [[0.0; 4]; 9],
+            colors: [[0.0; 4]; 256],
         }
     }
 
@@ -343,8 +343,8 @@ impl Renderer {
         &self.quad_layout
     }
 
-    /// Target-space premultiplied colours: 0 is the theme ink, 1..=8 the stroke palette.
-    pub fn colors(&self) -> &[[f32; 4]; 9] {
+    /// Target-space premultiplied colours, one per palette index: 0 is the theme ink.
+    pub fn colors(&self) -> &[[f32; 4]; 256] {
         &self.colors
     }
 
@@ -358,7 +358,7 @@ impl Renderer {
         }
         self.uploaded = Some((palette.clone(), ink));
         let table = palette.table(ink).map(|[r, g, b]| target_color([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0], srgb));
-        self.colors.copy_from_slice(&table[..9]);
+        self.colors = table;
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&table));
     }
 

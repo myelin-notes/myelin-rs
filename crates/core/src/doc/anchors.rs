@@ -153,6 +153,19 @@ impl Document {
         }
     }
 
+    pub fn recolor_ink(&mut self, page: BlockId, id: Id, color: u8) {
+        let Some(ink) = self.ink(page, id) else { return };
+        let points = ink
+            .points
+            .iter()
+            .map(|w| {
+                let (p, _, cont) = stroke::unpack(*w);
+                stroke::pack(p, color, cont)
+            })
+            .collect();
+        self.set_ink_points(page, id, points);
+    }
+
     pub(super) fn remove_ink(&mut self, page: BlockId, id: Id) {
         if let Some(m) = self.ink_map(page) {
             m.remove(&mut self.doc.transact_mut(), &id.to_string());

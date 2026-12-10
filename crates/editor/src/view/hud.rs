@@ -22,6 +22,8 @@ const RAIL_EDGE_PX: f32 = 16.0;
 const STATUS_EDGE_PX: f32 = 14.0;
 const BAR_MARGIN_PX: f32 = 12.0;
 const BAR_GAP_PX: f32 = 12.0;
+// Height the ink colour menu needs to open above the bar.
+const INK_MENU_ROOM_PX: f32 = 160.0;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Popover {
@@ -82,7 +84,7 @@ pub struct Editor {
 impl Editor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let canvas = cx.new(|cx| CanvasView::new(window, cx));
-        let chrome = cx.new(|_| Chrome { canvas: canvas.clone(), popover: None, picker: None, picker_open: false, last_bar: Cell::new(None), bar_size: Rc::default() });
+        let chrome = cx.new(|_| Chrome { canvas: canvas.clone(), popover: None, picker: None, picker_open: false, picker_recolors: false, ink_menu: Cell::new(false), last_bar: Cell::new(None), bar_size: Rc::default() });
         Self { canvas, chrome }
     }
 
@@ -98,13 +100,18 @@ impl Render for Editor {
     }
 }
 
+/// The selection rect, then the anchor, fill and ink colour controls it shows.
+type BarState = ([f32; 4], Option<AnchorUi>, Option<bool>, Option<u8>);
+
 /// Screen-fixed HUD; it reads the canvas, so it re-renders when the canvas notifies and not the other way round.
 struct Chrome {
     canvas: Entity<CanvasView>,
     popover: Option<Popover>,
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
-    last_bar: Cell<Option<([f32; 4], Option<AnchorUi>, Option<bool>)>>,
+    picker_recolors: bool,
+    ink_menu: Cell<bool>,
+    last_bar: Cell<Option<BarState>>,
     bar_size: Rc<Cell<[f32; 2]>>,
 }
 
@@ -295,15 +302,18 @@ impl Chrome {
             let rect = [(r[0] + o[0]) * z - pad, (r[1] + o[1]) * z - pad, r[2] * z + 2.0 * pad, r[3] * z + 2.0 * pad];
             // The buttons can't change mid-drag, and checking them walks the whole group.
             match self.last_bar.get().filter(|_| c.session.group_moving()) {
-                Some((_, anchor, fill)) => (rect, anchor, fill),
-                None => (rect, c.session.anchor_ui(&c.doc), c.session.fill_ui(&c.doc)),
+                Some((_, anchor, fill, ink)) => (rect, anchor, fill, ink),
+                None => (rect, c.session.anchor_ui(&c.doc), c.session.fill_ui(&c.doc), c.session.ink_color(&c.doc)),
             }
         });
         if shown.is_some() {
             self.last_bar.set(shown);
         }
+        if shown.is_none_or(|s| s.3.is_none()) {
+            self.ink_menu.set(false);
+        }
         // The last shown bar is kept so it has something to draw while it fades out.
-        let (target, anchor, fill) = self.last_bar.get()?;
+        let (target, anchor, fill, ink) = self.last_bar.get()?;
         let (v, insets) = (window.viewport_size(), c.insets.effective());
         let area = [insets.left.as_f32(), insets.top.as_f32(), (v.width - insets.left - insets.right).as_f32(), (v.height - insets.top - insets.bottom).as_f32()];
         ui::presence("selection-bar", shown.is_some(), th, window, cx, |phase| {
@@ -316,6 +326,20 @@ impl Chrome {
                 ]
             });
             let fill = fill.map(|on| self.bar_button(th, layout, "fill", ui::t!(cx, canvas.selectionToolbar.fillShape), icons::FILL, on, !live, None, |t| t.session.toggle_fill(&mut t.doc)));
+            let ink_color = ink.map(|i| pen::srgb(c.session.palette.rgb(u32::from(i), palette::ink(th))));
+            let ink_button = ink_color.map(|color| {
+                let open = self.ink_menu.get();
+                let label = ui::t!(cx, canvas.toolOptions.color);
+                let underline = div().absolute().bottom(px(3.)).left_0().right_0().flex().justify_center().child(div().w(px(12.)).h(px(2.)).rounded_full().bg(color));
+                let b = ui::bar_button("ink-color", label.clone(), icons::PEN, open, !live, None, th, layout).child(underline).tooltip(ui::tip(label, None));
+                if !live {
+                    return b;
+                }
+                b.on_click(cx.listener(|this, _, _, cx| {
+                    this.ink_menu.set(!this.ink_menu.get());
+                    cx.notify();
+                }))
+            });
             let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, !live, Some(th.tokens.palette.destructive_text), |t| t.session.delete_selected(&mut t.doc));
             let measured = self.bar_size.clone();
             // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.
@@ -332,11 +356,19 @@ impl Chrome {
                 .relative()
                 .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false).mx(px(3.))))
                 .when_some(fill, |b, f| b.child(f).child(ui::divider(th, false).mx(px(3.))))
+                .when_some(ink_button, |b, i| b.child(i).child(ui::divider(th, false).mx(px(3.))))
                 .child(delete)
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();
             let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
-            phase.pop(div().absolute().left(px(x)).top(px(y))).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)).into_any_element()
+            // Opens away from the selection when it fits, so the ink being recoloured stays in view.
+            let menu = ink.filter(|_| live && self.ink_menu.get()).map(|i| {
+                let row = self.color_row(c, th, layout, cx, "ink-color", i, true, |t, i| t.session.set_ink_color(&mut t.doc, i));
+                let panel = c.hud.track(ui::controls::panel(th).child(row));
+                let at = div().absolute().left_0();
+                if y < target[1] && y - area[1] >= INK_MENU_ROOM_PX { at.bottom_full().mb(px(6.)) } else { at.top_full().mt(px(6.)) }.child(panel)
+            });
+            phase.pop(div().absolute().left(px(x)).top(px(y))).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)).children(menu).into_any_element()
         })
     }
 

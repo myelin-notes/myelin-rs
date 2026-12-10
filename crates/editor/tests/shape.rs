@@ -181,3 +181,26 @@ fn a_group_fills_together_only_when_every_member_can() {
     assert_eq!(s.group().len(), 3);
     assert_eq!(s.fill_ui(&d), None);
 }
+
+#[test]
+fn recolouring_a_group_reaches_its_strokes_and_shapes_but_not_its_text() {
+    let (mut d, mut s, a) = setup(shape(Shape::Rect, false));
+    let l = d.layers()[0].id;
+    let mut pts: Vec<_> = (0..20).map(|i| [300.0 + i as f32 * 5.0, 130.0, 2.0]).collect();
+    d.add_stroke(l, &myelin_core::stroke::simplify(&mut pts, 2));
+    d.add_stroke(l, &myelin_core::stroke::simplify(&mut pts.clone(), 3));
+    let text = d.add_block(l, [100.0, 300.0, 100.0, 30.0], BlockKind::Text { text: "hi".into(), size: 24.0, color: 4 }).unwrap();
+    pointer(&mut s, &mut d, Phase::Started, [50.0, 50.0]);
+    pointer(&mut s, &mut d, Phase::Moved, [450.0, 350.0]);
+    pointer(&mut s, &mut d, Phase::Ended, [450.0, 350.0]);
+    assert_eq!(s.group().len(), 4);
+
+    s.set_ink_color(&mut d, 12);
+    assert_eq!(s.ink_color(&d), Some(12));
+    assert_eq!(s.group().len(), 4, "the recoloured strokes stay selected");
+    assert!(matches!(&a, ElementHandle::Block(id) if matches!(d.find_block(*id).unwrap().1.kind, BlockKind::Shape { color: 12, .. })));
+    for i in 0..2 {
+        assert!(d.stroke(l, i).unwrap().iter().all(|w| unpack(*w).1 == 12));
+    }
+    assert!(matches!(d.find_block(text).unwrap().1.kind, BlockKind::Text { color: 4, .. }));
+}

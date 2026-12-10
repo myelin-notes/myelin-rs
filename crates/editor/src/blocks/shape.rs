@@ -69,13 +69,13 @@ pub fn update(doc: &mut Document, id: BlockId, f: impl FnOnce(&mut Shape, &mut b
 }
 
 /// Draws a shape block into the ink stage, so it layers with the ink and follows the live geometry of any drag.
-pub(crate) fn draw(b: &Block, (shape, rect): (Shape, [f32; 4]), (emin, emax): ([f32; 2], [f32; 2]), colors: &[[f32; 4]; 9], scratch: &mut Vec<[f32; 2]>, anchored: &mut Vec<[u32; 2]>, fills: &mut Vec<FillVertex>) {
+pub(crate) fn draw(b: &Block, (shape, rect): (Shape, [f32; 4]), (emin, emax): ([f32; 2], [f32; 2]), colors: &[[f32; 4]; 256], scratch: &mut Vec<[f32; 2]>, anchored: &mut Vec<[u32; 2]>, fills: &mut Vec<FillVertex>) {
     let BlockKind::Shape { color, size, dashed, filled, .. } = &b.kind else { return };
     let r = size / 2.0;
     if rect[0] - r > emax[0] || rect[1] - r > emax[1] || rect[0] + rect[2] + r < emin[0] || rect[1] + rect[3] + r < emin[1] {
         return;
     }
-    let idx = (*color).min(8) as u8;
+    let idx = u8::try_from(*color).unwrap_or(0);
     if *filled {
         scratch.clear();
         fill(&shape, rect, scratch);

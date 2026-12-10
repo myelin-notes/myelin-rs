@@ -8,6 +8,18 @@ pub(super) struct Sweep {
     backdrop: Option<BlockId>,
 }
 
+fn ink_color_of(doc: &Document, e: &ElementHandle) -> Option<u8> {
+    let first = |points: &[[u32; 2]]| points.first().map(|w| myelin_core::stroke::unpack(*w).1);
+    match e {
+        ElementHandle::Stroke { layer, index } => first(&doc.stroke(*layer, *index)?),
+        ElementHandle::Ink { page, id } => first(&doc.ink(*page, *id)?.points),
+        ElementHandle::Block(id) => match doc.find_block(*id)? {
+            (_, Block { kind: BlockKind::Shape { color, .. }, .. }) => u8::try_from(*color).ok(),
+            _ => None,
+        },
+    }
+}
+
 fn is_backdrop(doc: &Document, id: BlockId) -> bool {
     doc.find_block(id).is_some_and(|(_, b)| caps(&b.kind).backdrop)
 }
@@ -408,6 +420,43 @@ impl Session {
             let ElementHandle::Block(id) = e else { continue };
             shape_block::update(doc, id, |_, filled| *filled = !on);
         }
+    }
+
+    /// The palette index of the first stroke or shape among the targets.
+    pub fn ink_color(&self, doc: &Document) -> Option<u8> {
+        self.target_handles(doc).find_map(|e| ink_color_of(doc, e))
+    }
+
+    /// Recolours the strokes and shapes among the targets, leaving the rest.
+    pub fn set_ink_color(&mut self, doc: &mut Document, color: u8) {
+        let mut strokes: Vec<(LayerId, Vec<u32>)> = Vec::new();
+        let mut next = Vec::new();
+        for (e, _) in self.targets(doc) {
+            match &e {
+                ElementHandle::Stroke { layer, index } => {
+                    match strokes.iter_mut().find(|s| s.0 == *layer) {
+                        Some(s) => s.1.push(*index),
+                        None => strokes.push((*layer, vec![*index])),
+                    }
+                    continue;
+                }
+                ElementHandle::Ink { page, id } => doc.recolor_ink(*page, *id, color),
+                ElementHandle::Block(id) => {
+                    if let Some((_, Block { kind: BlockKind::Shape { shape, size, dashed, filled, .. }, .. })) = doc.find_block(*id) {
+                        let kind = BlockKind::Shape { shape: *shape, color: color.into(), size: *size, dashed: *dashed, filled: *filled };
+                        doc.set_kind(*id, kind);
+                    }
+                }
+            }
+            next.push(e);
+        }
+        for (layer, mut indices) in strokes {
+            indices.sort_unstable();
+            let k = doc.recolor_strokes(layer, &indices, color);
+            let n = doc.layers().iter().find(|l| l.id == layer).map_or(0, |l| l.strokes());
+            next.extend((n.saturating_sub(k)..n).map(|index| ElementHandle::Stroke { layer, index }));
+        }
+        self.retarget(doc, next);
     }
 
     /// A pen or finger tap; the second of two quick ones on a shape edits its points.

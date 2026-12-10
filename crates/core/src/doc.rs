@@ -486,6 +486,19 @@ impl Document {
     /// Moves the strokes at ascending `indices` by `d` and re-adds them on top of the layer in their order, in one transaction;
     /// returns how many moved (malformed ones stay put). `set_rect` per stroke walks the array several times each.
     pub fn translate_strokes(&mut self, id: LayerId, indices: &[u32], d: [f32; 2]) -> u32 {
+        let by = d.map(|v| (v * 16.0).round() as i32);
+        let d = by.map(|v| v as f32 / 16.0);
+        self.readd_strokes(id, indices, Some(by), |p, color| ([p[0] + d[0], p[1] + d[1], p[2]], color))
+    }
+
+    /// Recolours the strokes at ascending `indices`, re-adding them on top like `translate_strokes`.
+    // ponytail: recolouring raises the strokes above their neighbours; replace in place once the stroke caches track inserts.
+    pub fn recolor_strokes(&mut self, id: LayerId, indices: &[u32], color: u8) -> u32 {
+        self.readd_strokes(id, indices, None, |p, _| (p, color))
+    }
+
+    /// `by` marks a pure move, so caches can shift the strokes' records instead of rebuilding them.
+    fn readd_strokes(&mut self, id: LayerId, indices: &[u32], by: Option<[i32; 2]>, map_point: impl Fn(stroke::P3, u8) -> (stroke::P3, u8)) -> u32 {
         let (Some(map), Some(layer)) = (self.layer_map(id), self.layers.iter_mut().find(|l| l.id == id)) else { return 0 };
         let mut txn = self.doc.transact_mut();
         let Some(a) = stroke_array(&txn, &map) else { return 0 };
@@ -518,17 +531,18 @@ impl Document {
             }
             hi = lo;
         }
-        let by = d.map(|v| (v * 16.0).round() as i32);
-        let d = by.map(|v| v as f32 / 16.0);
         let first = layer.stroke_bounds.len() as u32;
-        layer.moved.extend(removal.iter().enumerate().rev().map(|(f, &removal)| MovedStroke { removal, to: first + f as u32, by }));
+        if let Some(by) = by {
+            layer.moved.extend(removal.iter().enumerate().rev().map(|(f, &removal)| MovedStroke { removal, to: first + f as u32, by }));
+        }
         let moved: Vec<Vec<[u32; 2]>> = found
             .into_iter()
             .map(|(_, l0)| {
                 l0.iter()
                     .map(|w| {
                         let (p, color, cont) = stroke::unpack(*w);
-                        stroke::pack([p[0] + d[0], p[1] + d[1], p[2]], color, cont)
+                        let (p, color) = map_point(p, color);
+                        stroke::pack(p, color, cont)
                     })
                     .collect()
             })
