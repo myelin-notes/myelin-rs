@@ -93,9 +93,11 @@ pub trait HttpClient {
 
 #[allow(async_fn_in_trait)]
 pub trait TokenProvider {
-    fn token(&self) -> String;
-    /// Called once after a 401; the returned token replaces the current one.
-    async fn refresh(&self) -> Result<String>;
+    async fn token(&self) -> Result<String>;
+    /// Called after a 401 for `rejected`; returns a different token if another caller already refreshed.
+    async fn refresh(&self, rejected: &str) -> Result<String>;
+    /// The credentials are dead (401 after a refresh, or refresh refused); forget them.
+    fn revoked(&self);
 }
 
 #[allow(async_fn_in_trait)]

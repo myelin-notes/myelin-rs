@@ -177,11 +177,13 @@ impl Tokens {
 }
 
 impl TokenProvider for &Tokens {
-    fn token(&self) -> String {
-        self.current.borrow().clone()
+    async fn token(&self) -> Result<String> {
+        Ok(self.current.borrow().clone())
     }
 
-    async fn refresh(&self) -> Result<String> {
+    fn revoked(&self) {}
+
+    async fn refresh(&self, _rejected: &str) -> Result<String> {
         self.refreshes.set(self.refreshes.get() + 1);
         *self.current.borrow_mut() = self.next.into();
         Ok(self.next.into())

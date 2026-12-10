@@ -71,7 +71,7 @@ impl<H: HttpClient, T: TokenProvider> GitHub<H, T> {
     }
 
     async fn send(&self, method: Method, rest: &str, body: Option<Value>, accept: &str) -> Result<Response> {
-        let mut token = self.tokens.token();
+        let mut token = self.tokens.token().await?;
         let mut refreshed = false;
         loop {
             let mut headers: Vec<(String, String)> = [
@@ -88,9 +88,18 @@ impl<H: HttpClient, T: TokenProvider> GitHub<H, T> {
             let body = body.as_ref().map(serde_json::to_vec).transpose()?.unwrap_or_default();
             let r = self.http.send(Request { method, url: self.url(rest), headers, body }).await?;
             if r.status == 401 && !refreshed {
-                token = self.tokens.refresh().await?;
+                token = match self.tokens.refresh(&token).await {
+                    Err(Error::Auth) => {
+                        self.tokens.revoked();
+                        return Err(Error::Auth);
+                    }
+                    t => t?,
+                };
                 refreshed = true;
                 continue;
+            }
+            if r.status == 401 {
+                self.tokens.revoked();
             }
             return check(r);
         }

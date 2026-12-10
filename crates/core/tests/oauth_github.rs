@@ -10,22 +10,28 @@ use myelin_core::repository::remote::{
         authorize, exchange_code, parse_redirect, pkce_challenge, refresh_credentials, sign_in, AuthBrowser, ClientConfig, CredentialStore,
         GitHubCredentials, OAuthTokens, TOKEN_URL,
     },
-    Error, GitHub, HttpClient, Remote, Request, Response, Result,
+    Error, GitHub, HttpClient, Remote, Request, Response, Result, TokenProvider,
 };
 use serde_json::json;
 
 const REDIRECT: &str = "http://127.0.0.1:5000/oauth/callback";
 const NOW: u64 = 1_000_000;
 
+type Hook = Rc<RefCell<Option<Box<dyn Fn()>>>>;
+
 #[derive(Clone, Default)]
 struct Fake {
     token_replies: Rc<RefCell<VecDeque<serde_json::Value>>>,
     requests: Rc<RefCell<Vec<Request>>>,
+    during_refresh: Hook,
 }
 
 impl HttpClient for Fake {
     async fn send(&self, r: Request) -> Result<Response> {
         let body = if r.url == TOKEN_URL {
+            if let Some(f) = &*self.during_refresh.borrow() {
+                f();
+            }
             self.token_replies.borrow_mut().pop_front().unwrap()
         } else if r.headers.iter().any(|(k, v)| k == "Authorization" && v == "Bearer fresh") {
             json!({"commit": {"sha": "a".repeat(40)}})
@@ -142,24 +148,98 @@ fn refresh_rotates_the_pair_and_a_revoked_token_is_an_auth_error() {
 }
 
 #[derive(Clone, Default)]
-struct Store(Rc<RefCell<Vec<GitHubCredentials>>>);
+struct Store(Rc<RefCell<Option<GitHubCredentials>>>);
 
 impl CredentialStore for Store {
     fn save(&self, c: &GitHubCredentials) -> Result<()> {
-        self.0.borrow_mut().push(c.clone());
+        *self.0.borrow_mut() = Some(c.clone());
         Ok(())
     }
+
+    fn load(&self) -> Result<Option<GitHubCredentials>> {
+        Ok(self.0.borrow().clone())
+    }
+
+    fn clear(&self) -> Result<()> {
+        *self.0.borrow_mut() = None;
+        Ok(())
+    }
+}
+
+fn vault(c: GitHubCredentials) -> Store {
+    Store(Rc::new(RefCell::new(Some(c))))
+}
+
+fn live() -> GitHubCredentials {
+    GitHubCredentials { expires_at: Some(NOW + 3_600_000), ..stale() }
+}
+
+fn refreshed() -> serde_json::Value {
+    json!({"access_token": "fresh", "refresh_token": "r2", "expires_in": 3600})
 }
 
 #[test]
 fn a_401_refreshes_through_the_store_and_the_retry_uses_the_new_token() {
     let http = Fake::default();
     http.token_replies.borrow_mut().push_back(json!({"access_token": "fresh", "refresh_token": "r2", "expires_in": 60}));
-    let store = Store::default();
-    let tokens = OAuthTokens::new(http.clone(), store.clone(), config(), || NOW, stale());
+    let store = vault(live());
+    let tokens = OAuthTokens::new(http.clone(), store.clone(), config(), || NOW, live());
     let gh = GitHub::new(http, tokens, "o", "r", "main").unwrap();
     assert_eq!(block_on(gh.head()).unwrap(), "a".repeat(40));
-    let saved = store.0.borrow();
-    assert_eq!(saved.len(), 1);
-    assert_eq!((saved[0].access_token.as_str(), saved[0].refresh_token.as_deref(), saved[0].expires_at), ("fresh", Some("r2"), Some(NOW + 60_000)));
+    let saved = store.0.borrow().clone().unwrap();
+    assert_eq!((saved.access_token.as_str(), saved.refresh_token.as_deref(), saved.expires_at), ("fresh", Some("r2"), Some(NOW + 60_000)));
+}
+
+#[test]
+fn a_token_near_expiry_is_refreshed_before_use() {
+    let http = Fake::default();
+    http.token_replies.borrow_mut().push_back(refreshed());
+    let soon = GitHubCredentials { expires_at: Some(NOW + 30_000), ..stale() };
+    let tokens = OAuthTokens::new(http.clone(), vault(soon.clone()), config(), || NOW, soon);
+    assert_eq!(block_on(tokens.token()).unwrap(), "fresh");
+    assert_eq!(http.requests.borrow().len(), 1);
+}
+
+#[test]
+fn concurrent_callers_share_one_refresh() {
+    let http = Fake::default();
+    http.token_replies.borrow_mut().push_back(refreshed());
+    let tokens = OAuthTokens::new(http.clone(), vault(stale()), config(), || NOW, stale());
+    let (a, b) = block_on(async { futures::join!(tokens.token(), tokens.token()) });
+    assert_eq!((a.unwrap().as_str(), b.unwrap().as_str()), ("fresh", "fresh"));
+    assert_eq!(http.requests.borrow().len(), 1);
+}
+
+#[test]
+fn credentials_stored_during_a_refresh_win_over_ours() {
+    let http = Fake::default();
+    http.token_replies.borrow_mut().push_back(refreshed());
+    let store = vault(stale());
+    let other = GitHubCredentials { access_token: "other".into(), refresh_token: Some("r9".into()), expires_at: Some(NOW + 3_600_000), refresh_expires_at: None };
+    let (s, o) = (store.clone(), other.clone());
+    *http.during_refresh.borrow_mut() = Some(Box::new(move || *s.0.borrow_mut() = Some(o.clone())));
+    let tokens = OAuthTokens::new(http, store.clone(), config(), || NOW, stale());
+    assert_eq!(block_on(tokens.token()).unwrap(), "other");
+    assert_eq!(*store.0.borrow(), Some(other));
+}
+
+#[test]
+fn a_revoked_refresh_token_clears_the_store() {
+    let http = Fake::default();
+    http.token_replies.borrow_mut().push_back(json!({"error": "bad_refresh_token"}));
+    let store = vault(stale());
+    let tokens = OAuthTokens::new(http, store.clone(), config(), || NOW, stale());
+    assert!(matches!(block_on(tokens.token()), Err(Error::Auth)));
+    assert!(store.0.borrow().is_none());
+}
+
+#[test]
+fn a_401_that_survives_a_refresh_clears_the_store() {
+    let http = Fake::default();
+    http.token_replies.borrow_mut().push_back(json!({"access_token": "still-bad", "refresh_token": "r2", "expires_in": 3600}));
+    let store = vault(live());
+    let tokens = OAuthTokens::new(http.clone(), store.clone(), config(), || NOW, live());
+    let gh = GitHub::new(http, tokens, "o", "r", "main").unwrap();
+    assert!(matches!(block_on(gh.head()), Err(Error::Auth)));
+    assert!(store.0.borrow().is_none());
 }

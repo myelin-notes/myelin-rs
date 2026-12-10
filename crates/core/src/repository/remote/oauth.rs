@@ -1,6 +1,5 @@
-use std::sync::Mutex;
-
 use base64::prelude::*;
+use futures::lock::Mutex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use web_time::{SystemTime, UNIX_EPOCH};
@@ -28,6 +27,7 @@ const GRANT: &str = "grant_type";
 const REFRESH_GRANT: &str = "refresh_token";
 const ERROR: &str = "error";
 const ERROR_DESCRIPTION: &str = "error_description";
+const EARLY_MS: u64 = 60_000;
 const REVOKED: [&str; 3] = ["bad_refresh_token", "invalid_grant", "expired_token"];
 
 /// GitHub wants the secret even on the PKCE flow, so the app ships both.
@@ -50,6 +50,8 @@ pub struct GitHubCredentials {
 /// Implemented by `client` over the keychain.
 pub trait CredentialStore {
     fn save(&self, credentials: &GitHubCredentials) -> Result<()>;
+    fn load(&self) -> Result<Option<GitHubCredentials>>;
+    fn clear(&self) -> Result<()>;
 }
 
 /// `client` implements this over the system browser and its loopback or custom-scheme listener.
@@ -225,18 +227,57 @@ impl<H, S> OAuthTokens<H, S> {
     }
 }
 
-// ponytail: a token past `expires_at` is only refreshed after GitHub answers 401; concurrent refreshes aren't deduplicated, so callers run one sync at a time.
+fn expiring(c: &GitHubCredentials, now: u64) -> bool {
+    c.expires_at.is_some_and(|t| t <= now + EARLY_MS)
+}
+
+impl<H: HttpClient, S: CredentialStore> OAuthTokens<H, S> {
+    // Runs under the lock so concurrent callers wait here and then find the fresh token.
+    async fn renew(&self, current: &mut GitHubCredentials, rejected: Option<&str>) -> Result<String> {
+        let now = (self.now)();
+        // Another window may have signed in or refreshed since we last looked.
+        if let Some(stored) = self.store.load()?.filter(|s| s != current) {
+            *current = stored;
+            if !expiring(current, now) && Some(current.access_token.as_str()) != rejected {
+                return Ok(current.access_token.clone());
+            }
+        }
+        let next = match refresh_credentials(&self.http, &self.config, current, now).await {
+            Err(Error::Auth) => {
+                let _ = self.store.clear();
+                return Err(Error::Auth);
+            }
+            next => next?,
+        };
+        // Refresh tokens rotate, so if the vault moved meanwhile ours is the stale pair.
+        if let Some(stored) = self.store.load()?.filter(|s| s != current) {
+            *current = stored;
+        } else {
+            self.store.save(&next)?;
+            *current = next;
+        }
+        Ok(current.access_token.clone())
+    }
+}
+
 impl<H: HttpClient, S: CredentialStore> TokenProvider for OAuthTokens<H, S> {
-    fn token(&self) -> String {
-        self.current.lock().unwrap().access_token.clone()
+    async fn token(&self) -> Result<String> {
+        let mut current = self.current.lock().await;
+        if expiring(&current, (self.now)()) {
+            return self.renew(&mut current, None).await;
+        }
+        Ok(current.access_token.clone())
     }
 
-    async fn refresh(&self) -> Result<String> {
-        let current = self.current.lock().unwrap().clone();
-        let next = refresh_credentials(&self.http, &self.config, &current, (self.now)()).await?;
-        self.store.save(&next)?;
-        let token = next.access_token.clone();
-        *self.current.lock().unwrap() = next;
-        Ok(token)
+    async fn refresh(&self, rejected: &str) -> Result<String> {
+        let mut current = self.current.lock().await;
+        if current.access_token != rejected {
+            return Ok(current.access_token.clone());
+        }
+        self.renew(&mut current, Some(rejected)).await
+    }
+
+    fn revoked(&self) {
+        let _ = self.store.clear();
     }
 }
