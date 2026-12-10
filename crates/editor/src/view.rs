@@ -411,8 +411,8 @@ impl CanvasView {
             target_color([c.red, c.green, c.blue, 1.0], srgb)
         });
 
-        let pen = &self.session.pen;
-        ink::live_records(self.session.live_points(), pen.color, pen.dashed.then_some(pen.size), &mut self.live);
+        let pen = self.session.live_pen().unwrap_or_default();
+        ink::live_records(self.session.live_points(), pen.color, pen.dashed.then_some(pen.width), &mut self.live);
 
         let camera = &self.session.camera;
         let (mut min, mut max) = camera.visible([vp.width.as_f32(), vp.height.as_f32()]);
@@ -543,6 +543,7 @@ impl CanvasView {
                 anchored: anchored.clone(),
                 fills: fills.clone(),
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
+                highlights: gpu.layers[&l.id].ink.highlights(lod),
                 ranges,
                 moved,
                 live: active == Some(l.id),

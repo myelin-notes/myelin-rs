@@ -159,8 +159,8 @@ impl Document {
             .points
             .iter()
             .map(|w| {
-                let (p, _, cont) = stroke::unpack(*w);
-                stroke::pack(p, color, cont)
+                let (p, old, cont) = stroke::unpack(*w);
+                stroke::pack(p, stroke::recolor(old, color), cont)
             })
             .collect();
         self.set_ink_points(page, id, points);

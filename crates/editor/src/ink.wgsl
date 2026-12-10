@@ -110,11 +110,79 @@ fn ink_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     return out;
 }
 
+fn coverage(in: VsOut) -> f32 {
+    return clamp(in.half_px + 0.5 - length(vec2<f32>(in.across, in.along)), 0.0, 1.0) * in.fade;
+}
+
 @fragment
 fn ink_fs(in: VsOut) -> @location(0) vec4<f32> {
     // No discard: keeps tile-based GPUs on the fast path; zero coverage blends to nothing.
-    let coverage = clamp(in.half_px + 0.5 - length(vec2<f32>(in.across, in.along)), 0.0, 1.0) * in.fade;
-    return in.color * coverage;
+    return in.color * coverage(in);
+}
+
+// Highlighter batches (see `Renderer::draw_strokes`) never blend over themselves: the cover pass keeps each pixel's
+// strongest coverage as 1 - a*q in the target's alpha (Min blend), then the box pass paints with it and resets alpha to 1.
+// Relies on the target being opaque before each batch, which the opaque clear and premultiplied-over pipelines keep.
+@fragment
+fn hl_cover_fs(in: VsOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(0.0, 0.0, 0.0, 1.0 - in.color.a * coverage(in));
+}
+
+const BOX_SEGMENTS: u32 = 8u;
+
+struct BoxOut {
+    @builtin(position) clip: vec4<f32>,
+    @location(0) @interpolate(flat) color: vec4<f32>,
+};
+
+// One box per run of segments, starting at each stroke start and every BOX_SEGMENTS-th record. It holds the run's whole
+// strip: each segment's curve stays in its Bezier hull, and its radius under the largest Bezier control value.
+@vertex
+fn hl_box_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> BoxOut {
+    var out: BoxOut;
+    out.clip = vec4<f32>(2.0, 2.0, 0.0, 1.0);
+    out.color = vec4<f32>(0.0);
+    let a = load(ii);
+    if ((a.cont && ii % BOX_SEGMENTS != 0u) || !load(ii + 1u).cont) { return out; }
+    let next = (ii / BOX_SEGMENTS + 1u) * BOX_SEGMENTS;
+    var last = ii + 1u;
+    while (last < next && load(last + 1u).cont) { last += 1u; }
+
+    // Bounds along x/y and along/across the run's chord; the smaller box is drawn.
+    let axis = dir(load(last).pos - a.pos, vec2<f32>(1.0, 0.0));
+    let nrm = vec2<f32>(-axis.y, axis.x);
+    var lo = vec4<f32>(1e30);
+    var hi = vec4<f32>(-1e30);
+    var r = 0.0;
+    for (var j = ii; j < last; j += 1u) {
+        let p = load(j); let q = load(j + 1u);
+        var p0 = 2.0 * p.pos - q.pos; var r0 = p.r;
+        if (p.cont) { let z = load(j - 1u); p0 = z.pos; r0 = z.r; }
+        let c = load(j + 2u);
+        var p3 = 2.0 * q.pos - p.pos; var r3 = q.r;
+        if (c.cont) { p3 = c.pos; r3 = c.r; }
+        let d1 = sqrt(distance(p.pos, q.pos));
+        let hull = array<vec2<f32>, 4>(p.pos, p.pos + cr_tangent(p0, p.pos, q.pos) * d1 / 3.0, q.pos - cr_tangent(p.pos, q.pos, p3) * d1 / 3.0, q.pos);
+        for (var k = 0; k < 4; k += 1) {
+            let v = vec4<f32>(hull[k], dot(hull[k], axis), dot(hull[k], nrm));
+            lo = min(lo, v); hi = max(hi, v);
+        }
+        r = max(r, max(max(p.r, q.r), max(p.r + (q.r - r0) / 6.0, q.r - (r3 - p.r) / 6.0)));
+    }
+    let pad = max(r, 0.5) + AA + 0.5;
+    let size = hi - lo + 2.0 * pad;
+    var u = vec2<f32>(1.0, 0.0); var w = vec2<f32>(0.0, 1.0); var bmin = lo.xy; var bmax = hi.xy;
+    if (size.z * size.w < size.x * size.y) { u = axis; w = nrm; bmin = lo.zw; bmax = hi.zw; }
+    let t = select(bmin - pad, bmax + pad, vec2<bool>((vi & 1u) == 1u, (vi & 2u) == 2u));
+    let s = u * t.x + w * t.y;
+    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.color = palette[a.color];
+    return out;
+}
+
+@fragment
+fn hl_box_fs(in: BoxOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(in.color.rgb / in.color.a, 1.0);
 }
 
 @vertex

@@ -30,6 +30,7 @@ pub(super) enum Popover {
     Insert,
     Layers,
     Pen,
+    Highlighter,
     Select,
 }
 
@@ -326,7 +327,7 @@ impl Chrome {
                 ]
             });
             let fill = fill.map(|on| self.bar_button(th, layout, "fill", ui::t!(cx, canvas.selectionToolbar.fillShape), icons::FILL, on, !live, None, |t| t.session.toggle_fill(&mut t.doc)));
-            let ink_color = ink.map(|i| pen::srgb(c.session.palette.rgb(u32::from(i), palette::ink(th))));
+            let ink_color = ink.map(|i| pen::srgb(c.session.palette.rgb(i, palette::ink(th))));
             let ink_button = ink_color.map(|color| {
                 let open = self.ink_menu.get();
                 let label = ui::t!(cx, canvas.toolOptions.color);
@@ -363,7 +364,7 @@ impl Chrome {
             let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
             // Opens away from the selection when it fits, so the ink being recoloured stays in view.
             let menu = ink.filter(|_| live && self.ink_menu.get()).map(|i| {
-                let row = self.color_row(c, th, layout, cx, "ink-color", i, true, |t, i| t.session.set_ink_color(&mut t.doc, i));
+                let row = self.color_row(c, th, layout, cx, "ink-color", i, true, true, |t, i| t.session.set_ink_color(&mut t.doc, i));
                 let panel = c.hud.track(ui::controls::panel(th).child(row));
                 let at = div().absolute().left_0();
                 if y < target[1] && y - area[1] >= INK_MENU_ROOM_PX { at.bottom_full().mb(px(6.)) } else { at.top_full().mt(px(6.)) }.child(panel)
@@ -375,12 +376,13 @@ impl Chrome {
     fn tool_button(&self, c: &CanvasView, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: SharedString, cx: &Context<Self>) -> Stateful<Div> {
         let selected = c.session.tool == tool;
         let p = &th.tokens.palette;
-        let dot = (tool == Tool::Pen).then(|| {
-            let color = pen::srgb(c.session.palette.rgb(u32::from(c.session.pen.color), palette::ink(th)));
+        let dot = tool.ink_profile().is_some().then(|| {
+            let color = pen::srgb(c.session.palette.rgb(c.session.ink(tool).color, palette::ink(th)));
             div().absolute().bottom(px(4.)).left_0().right_0().flex().justify_center().child(div().w(px(12.)).h(px(2.)).rounded_full().bg(color))
         });
         let options = match tool {
             Tool::Pen => Some(Popover::Pen),
+            Tool::Highlighter => Some(Popover::Highlighter),
             Tool::Select => Some(Popover::Select),
             _ => None,
         };
@@ -440,6 +442,7 @@ impl Chrome {
             .child(ui::divider(th, vertical))
             .child(self.tool_button(c, th, layout, Tool::Select, icons::POINTER, ui::t!(cx, canvas.tools.select), cx))
             .child(self.tool_button(c, th, layout, Tool::Pen, icons::PEN, ui::t!(cx, canvas.tools.pen), cx))
+            .child(self.tool_button(c, th, layout, Tool::Highlighter, icons::HIGHLIGHTER, ui::t!(cx, canvas.tools.highlighter), cx))
             .child(self.tool_button(c, th, layout, Tool::Text, icons::TEXT, ui::t!(cx, canvas.tools.text), cx))
             .child(self.tool_button(c, th, layout, Tool::Latex, icons::SIGMA, ui::t!(cx, canvas.insert.latex.label), cx))
             .child(self.tool_button(c, th, layout, Tool::Page, icons::PAGE, ui::t!(cx, canvas.tools.page), cx))
@@ -450,13 +453,15 @@ impl Chrome {
             let panel = match p {
                 Popover::Insert => self.insert_menu(th, cx),
                 Popover::Layers => self.layers_panel(c, th, layout, cx),
-                Popover::Pen => div().child(self.pen_panel(c, th, layout, window, cx)),
+                Popover::Pen => div().child(self.pen_panel(c, th, layout, window, cx, Tool::Pen)),
+                Popover::Highlighter => div().child(self.pen_panel(c, th, layout, window, cx, Tool::Highlighter)),
                 Popover::Select => self.select_panel(c, th, cx),
             };
             let (key, kind) = match p {
                 Popover::Insert => ("popover-insert", ui::EnterAnimation::Pop),
                 Popover::Layers => ("popover-layers", ui::EnterAnimation::Pop),
                 Popover::Pen => ("popover-pen", ui::EnterAnimation::Slide(-8.)),
+                Popover::Highlighter => ("popover-highlighter", ui::EnterAnimation::Slide(-8.)),
                 Popover::Select => ("popover-select", ui::EnterAnimation::Pop),
             };
             let anchor = ui::enter(div().absolute(), key, kind, th, window, cx).child(c.hud.track(panel));

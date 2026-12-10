@@ -204,3 +204,15 @@ fn recolouring_a_group_reaches_its_strokes_and_shapes_but_not_its_text() {
     }
     assert!(matches!(d.find_block(text).unwrap().1.kind, BlockKind::Text { color: 4, .. }));
 }
+
+#[test]
+fn recolouring_a_shape_keeps_the_highlighter_flag() {
+    let flagged = 3 | u32::from(myelin_core::stroke::HIGHLIGHT);
+    let BlockKind::Shape { shape, size, dashed, filled, .. } = shape(Shape::Rect, false) else { unreachable!() };
+    let (mut d, mut s, a) = setup(BlockKind::Shape { shape, color: flagged, size, dashed, filled });
+    drag(&mut s, &mut d, [150.0, 100.0], [155.0, 100.0]);
+    assert_eq!(s.selected, Some(a.clone()));
+    s.set_ink_color(&mut d, 5);
+    let ElementHandle::Block(id) = a else { unreachable!() };
+    assert!(matches!(d.find_block(id).unwrap().1.kind, BlockKind::Shape { color, .. } if color == 5 | u32::from(myelin_core::stroke::HIGHLIGHT)));
+}

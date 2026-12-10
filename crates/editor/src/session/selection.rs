@@ -9,12 +9,13 @@ pub(super) struct Sweep {
 }
 
 fn ink_color_of(doc: &Document, e: &ElementHandle) -> Option<u8> {
-    let first = |points: &[[u32; 2]]| points.first().map(|w| myelin_core::stroke::unpack(*w).1);
+    use myelin_core::stroke::{palette_index, unpack};
+    let first = |points: &[[u32; 2]]| points.first().map(|w| palette_index(unpack(*w).1));
     match e {
         ElementHandle::Stroke { layer, index } => first(&doc.stroke(*layer, *index)?),
         ElementHandle::Ink { page, id } => first(&doc.ink(*page, *id)?.points),
         ElementHandle::Block(id) => match doc.find_block(*id)? {
-            (_, Block { kind: BlockKind::Shape { color, .. }, .. }) => u8::try_from(*color).ok(),
+            (_, Block { kind: BlockKind::Shape { color, .. }, .. }) => u8::try_from(*color).ok().map(palette_index),
             _ => None,
         },
     }
@@ -442,8 +443,9 @@ impl Session {
                 }
                 ElementHandle::Ink { page, id } => doc.recolor_ink(*page, *id, color),
                 ElementHandle::Block(id) => {
-                    if let Some((_, Block { kind: BlockKind::Shape { shape, size, dashed, filled, .. }, .. })) = doc.find_block(*id) {
-                        let kind = BlockKind::Shape { shape: *shape, color: color.into(), size: *size, dashed: *dashed, filled: *filled };
+                    if let Some((_, Block { kind: BlockKind::Shape { shape, color: old, size, dashed, filled }, .. })) = doc.find_block(*id) {
+                        let color = u32::from(myelin_core::stroke::recolor(*old as u8, color));
+                        let kind = BlockKind::Shape { shape: *shape, color, size: *size, dashed: *dashed, filled: *filled };
                         doc.set_kind(*id, kind);
                     }
                 }

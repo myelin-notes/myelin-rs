@@ -1,15 +1,18 @@
-use gpui::{canvas, div, prelude::*, px, App, Context, Div, Hsla, SharedString, Stateful, Window};
+use gpui::{ColorExt as _, canvas, div, prelude::*, px, App, Context, Div, Hsla, SharedString, Stateful, Window};
 use ui::{color_picker::ColorPicker, icons, Layout, Theme};
 
 use super::{super::CanvasView, Chrome};
 use crate::{
     palette::{self, PRESETS},
-    session::PenSettings,
+    session::{PenSettings, Tool},
 };
 
 impl Chrome {
-    pub(super) fn pen_panel(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>) -> Stateful<Div> {
-        let pen = c.session.pen;
+    pub(super) fn pen_panel(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &Window, cx: &Context<Self>, tool: Tool) -> Stateful<Div> {
+        let hl = tool == Tool::Highlighter;
+        let pen = c.session.ink(tool);
+        let profile = tool.ink_profile().expect("pen panel is for ink tools");
+        let (id, glyph, name) = if hl { ("highlighter", icons::HIGHLIGHTER, ui::t!(cx, canvas.tools.highlighter)) } else { ("pen", icons::PEN, ui::t!(cx, canvas.tools.pen)) };
         let me = self.canvas.clone();
         let on = |f: fn(&mut CanvasView, f32)| {
             let me = me.clone();
@@ -20,17 +23,17 @@ impl Chrome {
                 })
             }
         };
-        let colors = self.color_row(c, th, layout, cx, "pen-color", pen.color, false, |this, i| this.session.select_color(i));
+        let colors = self.color_row(c, th, layout, cx, if hl { "highlighter-color" } else { "pen-color" }, pen.color, false, profile.theme_ink, |this, i| this.session.select_color(i));
         let colors = ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.color), colors);
 
         let with_readout = |slider: Stateful<Div>, v: f32| div().flex().items_center().gap(th.tokens.space.md).child(div().flex_1().child(slider)).child(ui::controls::value_readout(th, format!("{v:.0}")));
         let size = with_readout(
-            ui::controls::slider("pen-size", ui::t!(cx, canvas.toolOptions.size), pen.size, *PenSettings::SIZE.start(), *PenSettings::SIZE.end(), 1., th, layout, on(|t, v| t.session.set_pen_size(v))),
+            ui::controls::slider(format!("{id}-size"), ui::t!(cx, canvas.toolOptions.size), pen.size, *profile.size.start(), *profile.size.end(), profile.size_step, th, layout, on(|t, v| t.session.set_pen_size(v))),
             pen.size,
         );
         let stab = with_readout(
             ui::controls::slider(
-                "pen-stab",
+                format!("{id}-stab"),
                 ui::t!(cx, canvas.toolOptions.stabilization),
                 pen.stabilization as f32,
                 f32::from(*PenSettings::STABILIZATION.start()),
@@ -66,16 +69,17 @@ impl Chrome {
             .pr(px(4.))
             .pb(px(8.))
             .pl(px(10.))
-            .child(ui::icon(icons::PEN, px(15.), p.muted))
-            .child(th.text(div(), &th.recipes.text.label).text_size(th.tokens.text.body).child(ui::t!(cx, canvas.tools.pen)));
-        let preview = div().h(px(60.)).mx(px(4.)).mb(px(4.)).rounded(px(9.)).bg(p.surface).overflow_hidden().child(stroke_preview(srgb(c.session.palette.rgb(u32::from(pen.color), palette::ink(th))), pen.size, pen.dashed));
+            .child(ui::icon(glyph, px(15.), p.muted))
+            .child(th.text(div(), &th.recipes.text.label).text_size(th.tokens.text.body).child(name));
+        let (rgb, alpha) = c.session.palette.resolve(pen.color | profile.flag, palette::ink(th));
+        let preview = div().h(px(60.)).mx(px(4.)).mb(px(4.)).rounded(px(9.)).bg(p.surface).overflow_hidden().child(stroke_preview(srgb(rgb).opacity(alpha), pen.size, pen.dashed));
 
         // ponytail: the cap assumes the rail is about 260px tall and centred; measure it if the rail grows.
         let insets = c.insets.effective();
         let avail = window.viewport_size().height.as_f32() - insets.top.as_f32() - insets.bottom.as_f32();
         let max_h = if layout.phone() { avail - 90.0 } else { avail / 2.0 + 100.0 };
         ui::controls::panel(th)
-            .id("pen-panel")
+            .id(format!("{id}-panel"))
             .w(px(PEN_PANEL_WIDTH))
             .p(px(6.))
             .gap(px(0.))
@@ -85,8 +89,8 @@ impl Chrome {
             .child(preview)
             .child(colors)
             .child(ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.stroke), size))
-            .child(ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.lineStyleHeading), style))
-            .child(pressure)
+            .children(profile.style_options.then(|| ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.lineStyleHeading), style)))
+            .children(profile.style_options.then_some(pressure))
             .child(div().pb(px(10.)).child(ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.stabilization), stab)))
     }
 }
@@ -96,9 +100,9 @@ const PEN_PANEL_WIDTH: f32 = 284.0;
 impl Chrome {
     /// The palette's swatches and an add button; `recolor` makes a colour added here go to the selection instead of the pen.
     #[allow(clippy::too_many_arguments)]
-    pub(super) fn color_row(&self, c: &CanvasView, th: &Theme, layout: Layout, cx: &Context<Self>, id: &'static str, selected: u8, recolor: bool, pick: fn(&mut CanvasView, u8)) -> Div {
+    pub(super) fn color_row(&self, c: &CanvasView, th: &Theme, layout: Layout, cx: &Context<Self>, id: &'static str, selected: u8, recolor: bool, with_ink: bool, pick: fn(&mut CanvasView, u8)) -> Div {
         let me = self.canvas.clone();
-        let presets = std::iter::once(palette::ink(th)).chain(PRESETS).enumerate().map(|(i, c)| (i as u8, srgb(c), false));
+        let presets = std::iter::once(palette::ink(th)).chain(PRESETS).enumerate().skip(usize::from(!with_ink)).map(|(i, c)| (i as u8, srgb(c), false));
         let custom = c.session.palette.custom().iter().filter(|c| !c.hidden).map(|c| (c.index, srgb(c.rgb), true));
         let swatches = presets.chain(custom).map(|(i, c, removable)| {
             let s = ui::controls::swatch((id, i as usize), ui::t!(cx, canvas.toolOptions.swatch, index = i), c, selected == i, th, layout).on_click(self.act(move |this, _, _| pick(this, i)));

@@ -303,3 +303,83 @@ fn drag_plan_hides_every_dragged_stroke_and_merges_translated_runs() {
     assert_eq!(plan.preview.len() % 2, 0);
     assert_eq!(plan.preview[plan.preview.len() - 2..], [[0; 2]; 2]);
 }
+
+#[test]
+fn highlights_batch_only_while_adjacent_and_apart() {
+    use myelin_core::stroke::{HIGHLIGHT, pack_stroke};
+    // Back and forth along a row, so each stroke covers itself and needs the highlight passes.
+    let row = |x: f32, y: f32, color: u8| pack_stroke(&[[x, y, 4.0], [x + 50.0, y, 4.0], [x, y + 1.0, 4.0]], color);
+    // A, B on separate rows batch; C crosses A; pen D breaks the run; E starts afresh.
+    let strokes = [row(0.0, 0.0, HIGHLIGHT), row(0.0, 20.0, HIGHLIGHT), row(25.0, 0.0, HIGHLIGHT), row(0.0, 40.0, 1), row(0.0, 60.0, HIGHLIGHT)];
+    let mut records: Vec<[u32; 2]> = strokes.concat();
+    records.extend([[0; 2]; 2]);
+    let mut built = Highlights::default();
+    built.rebuild(&records);
+    assert_eq!(batches(&built, 0..15), [0..6, 6..9, 12..15]);
+    let mut ink = Ink::default();
+    for s in &strokes {
+        ink.add(s);
+    }
+    assert_eq!(batches(ink.highlights(0), 0..15), batches(&built, 0..15));
+}
+
+fn batches(h: &Highlights, r: std::ops::Range<u32>) -> Vec<std::ops::Range<u32>> {
+    h.split(r).filter(|p| p.1).map(|p| p.0).collect()
+}
+
+#[test]
+fn split_clips_batches_to_the_range_and_keeps_adjacent_ones_apart() {
+    let mut h = Highlights::default();
+    // Batches 2..6, 6..9 (adjacent but overlapping bounds) and 12..15.
+    h.push(2..6, [0.0, 0.0, 10.0, 10.0]);
+    h.push(6..9, [5.0, 5.0, 15.0, 15.0]);
+    h.push(12..15, [0.0, 0.0, 1.0, 1.0]);
+    let parts = |r| h.split(r).collect::<Vec<_>>();
+    assert_eq!(parts(4..13), [(4..6, true), (6..9, true), (9..12, false), (12..13, true)]);
+    assert_eq!(parts(0..20), [(0..2, false), (2..6, true), (6..9, true), (9..12, false), (12..15, true), (15..20, false)]);
+    assert_eq!(parts(7..7), []);
+    assert_eq!(parts(16..18), [(16..18, false)]);
+}
+
+#[test]
+fn only_strokes_that_cover_themselves_need_highlight_passes() {
+    use myelin_core::stroke::pack_stroke;
+    use std::f32::consts::PI;
+    let r = 18.0;
+    let stroke = |pts: Vec<[f32; 2]>| pack_stroke(&pts.iter().map(|p| [p[0], p[1], r]).collect::<Vec<_>>(), 0);
+    let arc = |radius: f32, turn: f32| (0..=40).map(|i| i as f32 / 40.0 * turn).map(|a| [radius * a.cos(), radius * a.sin()]).collect::<Vec<_>>();
+    let line = (0..100).map(|i| [i as f32 * 3.0, 0.0]).collect::<Vec<_>>();
+    let jittery = (0..100).map(|i| [i as f32 * 1.5, if i % 2 == 0 { 0.3 } else { -0.3 }]).collect::<Vec<_>>();
+    let wavy = (0..200).map(|i| [i as f32 * 2.0, 4.0 * (i as f32 * 0.02).sin()]).collect::<Vec<_>>();
+    assert!(!self_overlaps(&stroke(line)));
+    assert!(!self_overlaps(&stroke(wavy)));
+    assert!(self_overlaps(&stroke(jittery)), "a fine zigzag folds at the band's edges");
+    assert!(!self_overlaps(&stroke(arc(10.0 * r, 1.0))));
+    assert!(!self_overlaps(&stroke(arc(2.0 * r, PI))), "a U-turn wider than the band");
+    assert!(self_overlaps(&stroke(arc(0.8 * r, PI))), "a U-turn tighter than the band folds");
+    assert!(self_overlaps(&stroke(arc(4.0 * r, 2.2 * PI))), "a loop crosses itself");
+    assert!(self_overlaps(&stroke(vec![[0.0, 0.0], [200.0, 0.0], [0.0, 5.0]])), "back and forth");
+    assert!(self_overlaps(&stroke(vec![[0.0, 0.0], [200.0, 0.0], [0.0, 3.0 * r], [200.0, 3.0 * r]])), "a sharp corner folds");
+}
+
+#[test]
+fn a_moved_highlight_keeps_needing_the_passes_at_every_level() {
+    use myelin_core::stroke::{HIGHLIGHT, pack_stroke};
+    for uploaded in [true, false] {
+        let mut doc = Document::new();
+        let l = doc.add_layer();
+        let scribble: Vec<P3> = (0..30).map(|j| [if j % 2 == 0 { 0.0 } else { 300.0 }, j as f32 * 4.0, 18.0]).collect();
+        doc.add_stroke(l, &pack_stroke(&scribble, HIGHLIGHT));
+        let (mut ink, mut gpu) = (Ink::default(), Levels::default());
+        ink.sync(&doc, &doc.layers()[0]);
+        if uploaded {
+            flush(&mut ink, &mut gpu);
+        }
+        assert!((0..LEVELS).all(|k| batches(ink.highlights(k), 0..u32::MAX).len() == 1));
+        doc.translate_strokes(l, &[0], [10.0, -5.0]);
+        ink.sync(&doc, &doc.layers()[0]);
+        for k in 0..LEVELS {
+            assert_eq!(batches(ink.highlights(k), 0..u32::MAX).last(), ink.stroke_range(0, k).as_ref(), "level {k}");
+        }
+    }
+}

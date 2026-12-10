@@ -75,7 +75,7 @@ fn anchored_ink_lands_on_the_sheet_it_overlaps() {
     d.add_anchored_stroke(id, &world, 0, [0.0, 300.0], false, 0.0).unwrap();
     let BlockKind::Page(p) = &d.find_block(id).unwrap().1.kind else { panic!() };
     let s = sheets(&laid(&two_sheets("a", "b"), &G), &G, &[Anchored { ink: &p.ink[0], origin: [0.0, 300.0] }], &[], &Palette::default(), &Fake);
-    let fills = |i: usize| s[i].items.iter().filter_map(|i| if let Item::Fill { pts, color } = i { Some((pts.clone(), *color)) } else { None }).collect::<Vec<_>>();
+    let fills = |i: usize| s[i].items.iter().filter_map(|i| if let Item::Fill { pts, color, .. } = i { Some((pts.clone(), *color)) } else { None }).collect::<Vec<_>>();
     assert!(fills(0).is_empty());
     let (pts, color) = &fills(1)[0];
     let (x0, x1) = pts.iter().fold((f32::MAX, f32::MIN), |(a, b), p| (a.min(p[0]), b.max(p[0])));
@@ -102,7 +102,7 @@ fn custom_coloured_anchored_ink_exports_and_uploads_the_same_colour() {
     assert_eq!(export(&pal), [10, 200, 30]);
     pal.remove(slot);
     assert_eq!(export(&pal), [10, 200, 30]);
-    assert_eq!(pal.table([1, 2, 3])[slot as usize], [10, 200, 30]);
+    assert_eq!(pal.table([1, 2, 3])[slot as usize].0, [10, 200, 30]);
 }
 
 #[test]

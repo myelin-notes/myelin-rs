@@ -138,12 +138,15 @@ struct MoveSource {
     by: [i32; 2],
     ranges: [Range<u32>; LEVELS],
     staged: [Option<Vec<[u32; 2]>>; LEVELS],
+    overlaps: [bool; LEVELS],
 }
 
 #[derive(Default)]
 pub struct Ink {
     pub chunks: Vec<Chunk>,
     pub strokes: u32,
+    // Tombstones stay in the batches, drawing nothing.
+    highlights: [Highlights; LEVELS],
     // Per ink stroke (tombstones included): where it starts at each level; it ends where the next one starts.
     starts: Vec<[u32; LEVELS]>,
     // Doc array index -> ink stroke; the doc array shrinks on removal while `starts` keeps tombstones.
@@ -173,6 +176,8 @@ struct Lods {
     levels: [Vec<[u32; 2]>; LEVELS - 1],
     min: [f32; 2],
     max: [f32; 2],
+    // Per level, whether this highlighter stroke covers itself and needs the highlight passes; see `self_overlaps`.
+    overlaps: [bool; LEVELS],
 }
 
 impl Lods {
@@ -200,6 +205,9 @@ impl Lods {
             self.levels[k - 1].clear();
             self.levels[k - 1].extend(s.pts[k].iter().enumerate().map(|(i, p)| pack(*p, color, i > 0)));
         }
+        // Each level is checked, as simplifying can fold a stroke that wasn't.
+        let highlight = is_highlight(l0[0]);
+        self.overlaps = std::array::from_fn(|k| highlight && self_overlaps(if k == 0 { l0 } else { &self.levels[k - 1] }));
     }
 }
 
@@ -250,6 +258,10 @@ impl Ink {
         }
     }
 
+    pub fn highlights(&self, k: usize) -> &Highlights {
+        &self.highlights[k]
+    }
+
     fn source(&self, doc_index: usize, m: &MovedStroke) -> Option<MoveSource> {
         self.stroke_range(doc_index, 0)?;
         let ranges: [Range<u32>; LEVELS] = std::array::from_fn(|k| self.stroke_range(doc_index, k).unwrap_or(0..0));
@@ -260,13 +272,16 @@ impl Ink {
             let at = ranges[k].start.checked_sub(self.base[k])? as usize;
             Some(self.staged[k][at..at + ranges[k].len()].iter().map(|w| shift(*w, m.by)).collect())
         });
-        Some(MoveSource { by: m.by, ranges, staged })
+        // A translation can't change whether a stroke covers itself.
+        let overlaps = std::array::from_fn(|k| self.highlights[k].covers(&ranges[k]));
+        Some(MoveSource { by: m.by, ranges, staged, overlaps })
     }
 
     /// Re-adds a moved stroke without rebuilding its levels: staged ones are shifted copies, uploaded ones are queued as `LevelMove`s.
     fn push_moved(&mut self, l0: &[[u32; 2]], src: &MoveSource) {
         let mut lods = std::mem::take(&mut self.lods);
         lods.bounds(l0.iter().map(|w| unpack(*w).0));
+        lods.overlaps = src.overlaps;
         for k in 1..LEVELS {
             let out = &mut lods.levels[k - 1];
             out.clear();
@@ -370,6 +385,11 @@ impl Ink {
         for k in 0..LEVELS {
             chunk.ranges[k].end = self.base[k] + self.staged[k].len() as u32;
         }
+        // A highlight that can't cover a pixel twice draws like any ink.
+        for k in (0..LEVELS).filter(|&k| lods.overlaps[k]) {
+            let r = at[k]..self.total(k);
+            self.highlights[k].push(r, [min[0], min[1], max[0], max[1]]);
+        }
         self.strokes += 1;
     }
 
@@ -445,6 +465,172 @@ pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, color: u8, dashed:
     }
     if !out.is_empty() {
         out.extend([[0; 2]; 2]);
+    }
+}
+
+/// Whether drawing one stroke's `records` segment by segment would visibly cover pixels twice. The band, out to its AA
+/// fringe L = r + 1, folds where ink.wgsl's spline turns at a radius R < L, doubling ½(L - R)² per radian turned; one
+/// unbroken fold past 3 square units shows (measured: clean renders stay under 1.5, visible folds start near 6, also at
+/// zoom 4). Otherwise the band only meets itself where parts at least πr apart along it (a U-turn at radius r) come within 2r.
+// ponytail: the fringe is 1 unit at zoom 1; zoomed out it is wider, so near-limit turns may double-blend a faint fringe. Radius is the stroke's widest, exact for the fixed-width highlighter.
+pub fn self_overlaps(records: &[[u32; 2]]) -> bool {
+    let pts: Vec<[f32; 2]> = records.iter().map(|w| unpack(*w).0).map(|p| [p[0], p[1]]).collect();
+    let r = records.iter().fold(0.0f32, |m, w| m.max(unpack(*w).0[2]));
+    if pts.len() < 3 || r <= 0.0 {
+        return false;
+    }
+    let cont = |i: usize| unpack(records[i]).2;
+    let (add, sub, mul) = (|a: [f32; 2], b: [f32; 2]| [a[0] + b[0], a[1] + b[1]], |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]], |a: [f32; 2], k: f32| [a[0] * k, a[1] * k]);
+    let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
+    // Same tangent as ink.wgsl's `cr_tangent`.
+    let tangent = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+        let (da, dc) = (dist(a, b).sqrt().max(1e-3), dist(b, c).sqrt().max(1e-3));
+        add(sub(mul(sub(b, a), 1.0 / da), mul(sub(c, a), 1.0 / (da + dc))), mul(sub(c, b), 1.0 / dc))
+    };
+    let limit = r + 1.0;
+    let mut folded = 0.0f32;
+    for i in 0..pts.len() - 1 {
+        if !cont(i + 1) {
+            continue;
+        }
+        let (p1, p2) = (pts[i], pts[i + 1]);
+        let p0 = if i > 0 && cont(i) { pts[i - 1] } else { sub(mul(p1, 2.0), p2) };
+        let p3 = if i + 2 < pts.len() && cont(i + 2) { pts[i + 2] } else { sub(mul(p2, 2.0), p1) };
+        let d1 = dist(p1, p2).sqrt();
+        let (m1, m2) = (mul(tangent(p0, p1, p2), d1), mul(tangent(p1, p2, p3), d1));
+        // Turn between tangents at k/16, so a reversal concentrated at a point isn't stepped over; radius = chord / turn.
+        const SAMPLES: usize = 16;
+        let weigh = |w: [f32; 4]| add(add(mul(p1, w[0]), mul(m1, w[1])), add(mul(p2, w[2]), mul(m2, w[3])));
+        let at = |t: f32| {
+            let (t2, t3) = (t * t, t * t * t);
+            let pos = weigh([2.0 * t3 - 3.0 * t2 + 1.0, t3 - 2.0 * t2 + t, 3.0 * t2 - 2.0 * t3, t3 - t2]);
+            (pos, weigh([6.0 * t2 - 6.0 * t, 3.0 * t2 - 4.0 * t + 1.0, 6.0 * t - 6.0 * t2, 3.0 * t2 - 2.0 * t]))
+        };
+        let (mut pos, mut tan) = at(0.0);
+        for k in 1..=SAMPLES {
+            let (p, d) = at(k as f32 / SAMPLES as f32);
+            if d == [0.0; 2] {
+                continue;
+            }
+            let turn = (tan[0] * d[1] - tan[1] * d[0]).atan2(tan[0] * d[0] + tan[1] * d[1]).abs();
+            let radius = dist(pos, p) / turn;
+            if radius < limit {
+                folded += 0.5 * (limit - radius).powi(2) * turn;
+                if folded > 3.0 {
+                    return true;
+                }
+            } else {
+                folded = 0.0;
+            }
+            (pos, tan) = (p, d);
+        }
+    }
+    let mut arc = vec![0.0f32; pts.len()];
+    for i in 1..pts.len() {
+        arc[i] = arc[i - 1] + dist(pts[i - 1], pts[i]);
+    }
+    let reach = 2.1 * r;
+    let mut segs: Vec<(f32, usize)> = (0..pts.len() - 1).filter(|&i| cont(i + 1)).map(|i| (pts[i][0].min(pts[i + 1][0]), i)).collect();
+    segs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    for (n, &(_, i)) in segs.iter().enumerate() {
+        let max_x = pts[i][0].max(pts[i + 1][0]) + reach;
+        for &(_, j) in segs[n + 1..].iter().take_while(|s| s.0 <= max_x) {
+            let (lo, hi) = (i.min(j), i.max(j));
+            if arc[hi] - arc[lo + 1] >= std::f32::consts::PI * r && segment_distance([pts[lo], pts[lo + 1]], [pts[hi], pts[hi + 1]]) < reach {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+fn segment_distance(p: [[f32; 2]; 2], q: [[f32; 2]; 2]) -> f32 {
+    let orient = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+    let crosses = |p: [[f32; 2]; 2], q: [[f32; 2]; 2]| orient(p[0], p[1], q[0]) * orient(p[0], p[1], q[1]) < 0.0;
+    if crosses(p, q) && crosses(q, p) {
+        return 0.0;
+    }
+    let to_segment = |x: [f32; 2], [a, b]: [[f32; 2]; 2]| {
+        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+        let len2 = dx * dx + dy * dy;
+        let t = if len2 > 0.0 { (((x[0] - a[0]) * dx + (x[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        (x[0] - a[0] - t * dx).hypot(x[1] - a[1] - t * dy)
+    };
+    to_segment(p[0], q).min(to_segment(p[1], q)).min(to_segment(q[0], p)).min(to_segment(q[1], p))
+}
+
+fn is_highlight(w: [u32; 2]) -> bool {
+    stroke::is_highlight(unpack(w).1)
+}
+
+/// Ascending record ranges of highlighter batches: consecutive strokes whose bounds miss each other, so one set of draws never blends them over themselves.
+#[derive(Default)]
+pub struct Highlights {
+    runs: Vec<Range<u32>>,
+    union: [f32; 4],
+}
+
+impl Highlights {
+    pub fn push(&mut self, r: Range<u32>, b: [f32; 4]) {
+        let u = self.union;
+        let apart = b[2] < u[0] || b[0] > u[2] || b[3] < u[1] || b[1] > u[3];
+        match self.runs.last_mut() {
+            Some(last) if last.end == r.start && apart => {
+                last.end = r.end;
+                self.union = [u[0].min(b[0]), u[1].min(b[1]), u[2].max(b[2]), u[3].max(b[3])];
+            }
+            _ => {
+                self.runs.push(r);
+                self.union = b;
+            }
+        }
+    }
+
+    pub fn rebuild(&mut self, records: &[[u32; 2]]) {
+        self.runs.clear();
+        let mut i = 0;
+        while i < records.len() {
+            let n = 1 + records[i + 1..].iter().take_while(|w| unpack(**w).2).count();
+            if is_highlight(records[i]) {
+                self.push(i as u32..(i + n) as u32, stroke::bounds(&records[i..i + n]));
+            }
+            i += n;
+        }
+    }
+
+    pub fn covers(&self, r: &Range<u32>) -> bool {
+        self.runs.get(self.runs.partition_point(|b| b.end <= r.start)).is_some_and(|b| b.start <= r.start && r.end <= b.end)
+    }
+
+    /// The consecutive pieces of `range` in order, each flagged true when it is a batch clipped to `range`.
+    pub fn split(&self, range: Range<u32>) -> impl Iterator<Item = (Range<u32>, bool)> + '_ {
+        let runs = if range.is_empty() { &[][..] } else { &self.runs[self.runs.partition_point(|h| h.end <= range.start)..] };
+        let mut batches = runs.iter().take_while(move |h| h.start < range.end);
+        let (mut at, end) = (range.start, range.end);
+        let mut queued = None;
+        std::iter::from_fn(move || {
+            if let Some(b) = queued.take() {
+                return Some((b, true));
+            }
+            match batches.next() {
+                Some(h) => {
+                    let b = h.start.max(range.start)..h.end.min(end);
+                    let gap = at..b.start;
+                    at = b.end;
+                    if gap.is_empty() {
+                        Some((b, true))
+                    } else {
+                        queued = Some(b);
+                        Some((gap, false))
+                    }
+                }
+                None => {
+                    let gap = at..end;
+                    at = end;
+                    (!gap.is_empty()).then_some((gap, false))
+                }
+            }
+        })
     }
 }
 

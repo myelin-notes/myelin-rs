@@ -54,6 +54,24 @@ pub fn pipeline(
         dst_factor: wgpu::BlendFactor::OneMinusSrcAlpha,
         operation: wgpu::BlendOperation::Add,
     };
+    let blend = wgpu::BlendState { color: premultiplied, alpha: premultiplied };
+    blend_pipeline(device, format, label, shader, layouts, buffers, vs, fs, topology, blend, wgpu::ColorWrites::ALL)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn blend_pipeline(
+    device: &wgpu::Device,
+    format: wgpu::TextureFormat,
+    label: &str,
+    shader: &wgpu::ShaderModule,
+    layouts: &[Option<&wgpu::BindGroupLayout>],
+    buffers: &[wgpu::VertexBufferLayout],
+    vs: &str,
+    fs: &str,
+    topology: wgpu::PrimitiveTopology,
+    blend: wgpu::BlendState,
+    write_mask: wgpu::ColorWrites,
+) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor { label: Some(label), bind_group_layouts: layouts, immediate_size: 0 });
     device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
         label: Some(label),
@@ -63,11 +81,7 @@ pub fn pipeline(
             module: shader,
             entry_point: Some(fs),
             compilation_options: Default::default(),
-            targets: &[Some(wgpu::ColorTargetState {
-                format,
-                blend: Some(wgpu::BlendState { color: premultiplied, alpha: premultiplied }),
-                write_mask: wgpu::ColorWrites::ALL,
-            })],
+            targets: &[Some(wgpu::ColorTargetState { format, blend: Some(blend), write_mask })],
         }),
         primitive: wgpu::PrimitiveState { topology, ..Default::default() },
         depth_stencil: None,

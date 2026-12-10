@@ -69,6 +69,10 @@ impl StrokeBuilder {
         }
     }
 
+    pub fn pen(&self) -> Pen {
+        self.pen
+    }
+
     pub fn points(&self) -> impl Iterator<Item = &P3> {
         self.settled.iter().chain(self.simp.get(1..).unwrap_or(&[])).chain(&self.tail)
     }

@@ -37,6 +37,17 @@ pub enum Tool {
     Text,
     Latex,
     Page,
+    Highlighter,
+}
+
+impl Tool {
+    pub fn ink_profile(self) -> Option<&'static InkProfile> {
+        match self {
+            Self::Pen => Some(&PEN),
+            Self::Highlighter => Some(&HIGHLIGHTER),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -83,19 +94,56 @@ pub struct PenSettings {
 }
 
 impl PenSettings {
-    pub const SIZE: std::ops::RangeInclusive<f32> = 1.0..=40.0;
     pub const STABILIZATION: std::ops::RangeInclusive<u8> = 0..=10;
 }
 
 impl Default for PenSettings {
     fn default() -> Self {
-        Self { color: 0, size: stroke::STROKE_WIDTH, dashed: false, pressure: true, stabilization: 5 }
+        PEN.defaults
+    }
+}
+
+pub struct InkProfile {
+    pub size: std::ops::RangeInclusive<f32>,
+    pub size_step: f32,
+    /// Added to the colour byte when a stroke starts.
+    pub flag: u8,
+    pub theme_ink: bool,
+    pub style_options: bool,
+    pub defaults: PenSettings,
+}
+
+static PEN: InkProfile = InkProfile {
+    size: 1.0..=40.0,
+    size_step: 1.0,
+    flag: 0,
+    theme_ink: true,
+    style_options: true,
+    defaults: PenSettings { color: 0, size: stroke::STROKE_WIDTH, dashed: false, pressure: true, stabilization: 5 },
+};
+
+static HIGHLIGHTER: InkProfile = InkProfile {
+    size: 12.0..=60.0,
+    size_step: 2.0,
+    flag: stroke::HIGHLIGHT,
+    theme_ink: false,
+    style_options: false,
+    defaults: PenSettings { color: 3, size: 36.0, dashed: false, pressure: false, stabilization: 5 },
+};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Highlighter(pub PenSettings);
+
+impl Default for Highlighter {
+    fn default() -> Self {
+        Self(HIGHLIGHTER.defaults)
     }
 }
 
 #[derive(Default)]
 pub struct Session {
     pub pen: PenSettings,
+    pub highlighter: Highlighter,
     pub palette: Palette,
     pub camera: Camera,
     pub flow: Flow,
@@ -148,30 +196,41 @@ impl Session {
         id
     }
 
+    pub fn ink(&self, tool: Tool) -> &PenSettings {
+        if tool == Tool::Highlighter { &self.highlighter.0 } else { &self.pen }
+    }
+
+    fn ink_mut(&mut self) -> &mut PenSettings {
+        if self.tool == Tool::Highlighter { &mut self.highlighter.0 } else { &mut self.pen }
+    }
+
     pub fn select_color(&mut self, index: u8) {
-        self.pen.color = index;
+        self.ink_mut().color = index;
     }
 
     /// Adds `rgb` to the palette and selects it; None when every slot is taken.
     pub fn add_color(&mut self, rgb: [u8; 3]) -> Option<u8> {
         let i = self.palette.add(rgb)?;
-        self.pen.color = i;
+        self.ink_mut().color = i;
         Some(i)
     }
 
     pub fn remove_color(&mut self, index: u8) {
         self.palette.remove(index);
-        if self.pen.color == index {
-            self.pen.color = 0;
+        for (s, profile) in [(&mut self.pen, &PEN), (&mut self.highlighter.0, &HIGHLIGHTER)] {
+            if s.color == index {
+                s.color = profile.defaults.color;
+            }
         }
     }
 
     pub fn set_pen_size(&mut self, size: f32) {
-        self.pen.size = size.clamp(*PenSettings::SIZE.start(), *PenSettings::SIZE.end());
+        let range = &self.tool.ink_profile().unwrap_or(&PEN).size;
+        self.ink_mut().size = size.clamp(*range.start(), *range.end());
     }
 
     pub fn set_stabilization(&mut self, v: f32) {
-        self.pen.stabilization = (v.round() as u8).clamp(*PenSettings::STABILIZATION.start(), *PenSettings::STABILIZATION.end());
+        self.ink_mut().stabilization = (v.round() as u8).clamp(*PenSettings::STABILIZATION.start(), *PenSettings::STABILIZATION.end());
     }
 
     pub fn toggle_zoom_lock(&mut self) {
@@ -204,13 +263,17 @@ impl Session {
         let xy: Vec<[f32; 2]> = b.points().map(|p| [p[0], p[1]]).collect();
         let Some((shape, rect)) = recognize(&xy) else { return };
         let pen = xy[xy.len() - 1];
-        let (id, pen_settings) = (*id, self.pen);
+        let (id, live) = (*id, b.pen());
         let layer = self.target_layer(doc);
-        let kind = BlockKind::Shape { shape, color: pen_settings.color.into(), size: pen_settings.size, dashed: pen_settings.dashed, filled: false };
+        let kind = BlockKind::Shape { shape, color: live.color.into(), size: live.width, dashed: live.dashed, filled: false };
         let Some(block) = doc.add_block(layer, rect, kind) else { return };
         self.live = None;
         self.sel.gesture = Gesture::Vertex(PointDrag::snap(block, shape, rect, pen));
         self.snapped = Some(id);
+    }
+
+    pub fn live_pen(&self) -> Option<Pen> {
+        self.live.as_ref().map(|(_, b)| b.pen())
     }
 
     pub fn live_points(&self) -> impl Iterator<Item = &P3> {
@@ -223,13 +286,9 @@ impl Session {
         }
         self.camera.cancel_inertia();
         self.ruled = self.ruler.edge_at(self.camera.screen_to_world(pos), self.camera.zoom);
-        let pen = Pen {
-            width: self.pen.size,
-            pressure: self.pen.pressure,
-            streamline_px: self.pen.stabilization as f32 * 0.6,
-            dashed: self.pen.dashed,
-            color: self.pen.color,
-        };
+        let s = self.ink(self.tool);
+        let flag = self.tool.ink_profile().map_or(0, |p| p.flag);
+        let pen = Pen { width: s.size, pressure: s.pressure, streamline_px: s.stabilization as f32 * 0.6, dashed: s.dashed, color: s.color | flag };
         self.live = Some((id, StrokeBuilder::new(pen, pressure)));
         self.stroke_point(id, pos, pressure, false);
     }
@@ -238,7 +297,8 @@ impl Session {
         let mut world = self.camera.screen_to_world(pos);
         if let Some(side) = self.ruled {
             // Inset by half the stroke width so the ink lies against the edge, not under it.
-            world = self.ruler.project(world, side, self.pen.size / 2.0);
+            let width = self.live.as_ref().map_or(0.0, |(_, b)| b.pen().width);
+            world = self.ruler.project(world, side, width / 2.0);
         }
         let Some((live, b)) = &mut self.live else { return };
         if *live == id {
@@ -465,7 +525,7 @@ impl Session {
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
         let palette = std::mem::take(&mut self.palette);
-        *self = Self { camera, palette, tool: self.tool, pen: self.pen, select_mode: self.select_mode, tap_through_ink: self.tap_through_ink, zoom_locked: self.zoom_locked, ..Self::default() };
+        *self = Self { camera, palette, tool: self.tool, pen: self.pen, highlighter: self.highlighter, select_mode: self.select_mode, tap_through_ink: self.tap_through_ink, zoom_locked: self.zoom_locked, ..Self::default() };
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
@@ -605,7 +665,7 @@ impl Session {
         if self.ruler_pointer((false, id), phase, pos, idle) {
             return;
         }
-        if self.tool == Tool::Pen {
+        if self.tool.ink_profile().is_some() {
             return self.pen(doc, id, phase, pos, pressure, predicted);
         }
         if predicted {

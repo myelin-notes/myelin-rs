@@ -15,6 +15,7 @@ macro_rules! icons {
 
 icons! {
     PEN = "pen",
+    HIGHLIGHTER = "highlighter",
     POINTER = "mouse-pointer-2",
     TEXT = "type",
     SIGMA = "sigma",

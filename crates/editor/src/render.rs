@@ -4,6 +4,7 @@ use gpui_wgpu::wgpu::{self, util::DeviceExt as _};
 
 use crate::{
     gpu,
+    ink::Highlights,
     palette::Palette,
     textures::{self, TextureKey, TextureCache},
 };
@@ -124,6 +125,7 @@ pub struct LayerDraw<'a> {
     pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
+    pub highlights: &'a Highlights,
     /// Strokes being moved, drawn from this layer's own buffer at `Frame::moved_by`.
     pub moved: &'a [Range<u32>],
     pub anchored: Range<u32>,
@@ -139,6 +141,10 @@ struct LiveStrokeBuffer {
 
 pub struct Renderer {
     ink_pipeline: wgpu::RenderPipeline,
+    // The cover and box passes of a highlighter batch; see `hl_cover_fs` in ink.wgsl.
+    highlight_pipelines: [wgpu::RenderPipeline; 2],
+    // Highlighter strokes in the per-frame live, preview and anchored records.
+    highlight_runs: [Highlights; 3],
     grid_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     palette: wgpu::Buffer,
@@ -240,6 +246,30 @@ impl Renderer {
             "ink_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
+        let blend = |(src_factor, dst_factor, operation)| wgpu::BlendComponent { src_factor, dst_factor, operation };
+        let (cover, paint) = {
+            use wgpu::{BlendFactor as F, BlendOperation as O};
+            (
+                wgpu::BlendState { color: blend((F::Zero, F::One, O::Add)), alpha: blend((F::One, F::One, O::Min)) },
+                wgpu::BlendState { color: blend((F::OneMinusDstAlpha, F::DstAlpha, O::Add)), alpha: blend((F::One, F::Zero, O::Add)) },
+            )
+        };
+        let highlight_pipelines = [("hl_cover", "ink_vs", "hl_cover_fs", cover, wgpu::ColorWrites::ALPHA), ("hl_box", "hl_box_vs", "hl_box_fs", paint, wgpu::ColorWrites::ALL)]
+            .map(|(label, vs, fs, blend, mask)| {
+                gpu::blend_pipeline(
+                    device,
+                    format,
+                    label,
+                    &shader,
+                    &[Some(&globals_layout), Some(&points_layout)],
+                    &[],
+                    vs,
+                    fs,
+                    wgpu::PrimitiveTopology::TriangleStrip,
+                    blend,
+                    mask,
+                )
+            });
         let grid_pipeline =
             gpu::pipeline(device, format, "grid", &shader, &[Some(&globals_layout)], &[], "grid_vs", "grid_fs", wgpu::PrimitiveTopology::TriangleList);
         let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
@@ -315,6 +345,8 @@ impl Renderer {
         let anchored = live_buffer(device, &points_layout, 1024);
         Self {
             ink_pipeline,
+            highlight_pipelines,
+            highlight_runs: Default::default(),
             grid_pipeline,
             uniforms,
             palette,
@@ -357,7 +389,11 @@ impl Renderer {
             return;
         }
         self.uploaded = Some((palette.clone(), ink));
-        let table = palette.table(ink).map(|[r, g, b]| target_color([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, 1.0], srgb));
+        let resolved = palette.table(ink);
+        let table: [[f32; 4]; 256] = std::array::from_fn(|i| {
+            let ([r, g, b], a) = resolved[i];
+            target_color([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, a], srgb)
+        });
         self.colors = table;
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&table));
     }
@@ -385,6 +421,9 @@ impl Renderer {
         let live_points = fill(&mut self.live, device, queue, &self.points_layout, f.live);
         let preview_points = fill(&mut self.preview, device, queue, &self.points_layout, f.preview);
         let anchored_points = fill(&mut self.anchored, device, queue, &self.points_layout, f.anchored);
+        for (records, out) in [f.live, f.preview, f.anchored].into_iter().zip(&mut self.highlight_runs) {
+            out.rebuild(records);
+        }
 
         self.quad_scratch.clear();
         self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst { rect: q.rect, uv: q.uv, tint: q.tint }));
@@ -416,6 +455,7 @@ impl Renderer {
                 })],
                 ..Default::default()
             });
+            let [live_hl, preview_hl, anchored_hl] = &self.highlight_runs;
             pass.set_bind_group(0, &self.globals, &[]);
             pass.set_pipeline(&self.grid_pipeline);
             pass.draw(0..3, 0..1);
@@ -462,38 +502,54 @@ impl Renderer {
                 }
                 for range in layer.ranges {
                     instances += range.len() as u32;
-                    pass.draw(0..verts, range.clone());
+                    self.draw_strokes(&mut pass, verts, range.clone(), layer.highlights);
                 }
                 if !layer.moved.is_empty() {
                     pass.set_bind_group(0, &self.moved_globals, &[]);
                     pass.set_bind_group(1, layer.bind_group, &[]);
                     for range in layer.moved {
                         instances += range.len() as u32;
-                        pass.draw(0..verts, range.clone());
+                        self.draw_strokes(&mut pass, verts, range.clone(), layer.highlights);
                     }
                     pass.set_bind_group(0, &self.globals, &[]);
                 }
                 if !layer.anchored.is_empty() {
                     pass.set_bind_group(1, &self.anchored.bind_group, &[]);
-                    pass.draw(0..verts, layer.anchored.clone());
+                    self.draw_strokes(&mut pass, verts, layer.anchored.clone(), anchored_hl);
                 }
                 if layer.preview && preview_points > 0 {
                     pass.set_bind_group(1, &self.preview.bind_group, &[]);
-                    pass.draw(0..verts, 0..preview_points);
+                    self.draw_strokes(&mut pass, verts, 0..preview_points, preview_hl);
                 }
                 if layer.live && !live_drawn {
                     live_drawn = true;
                     pass.set_bind_group(1, &self.live.bind_group, &[]);
-                    pass.draw(0..verts, 0..live_points);
+                    self.draw_strokes(&mut pass, verts, 0..live_points, live_hl);
                 }
             }
             if !live_drawn {
                 pass.set_bind_group(1, &self.live.bind_group, &[]);
-                pass.draw(0..verts, 0..live_points);
+                self.draw_strokes(&mut pass, verts, 0..live_points, live_hl);
             }
         }
         queue.submit([enc.finish()]);
         instances
+    }
+
+    /// Draws `range` with the ink pipeline bound, giving each highlighter batch in it the cover and box passes so it never blends over itself.
+    fn draw_strokes(&self, pass: &mut wgpu::RenderPass, verts: u32, range: Range<u32>, highlights: &Highlights) {
+        let [cover, paint] = &self.highlight_pipelines;
+        for (r, batch) in highlights.split(range) {
+            if !batch {
+                pass.draw(0..verts, r);
+                continue;
+            }
+            pass.set_pipeline(cover);
+            pass.draw(0..verts, r.clone());
+            pass.set_pipeline(paint);
+            pass.draw(0..4, r);
+            pass.set_pipeline(&self.ink_pipeline);
+        }
     }
 }
 
@@ -509,4 +565,147 @@ pub fn grid_level(zoom: f32) -> (f32, f32) {
         step *= 2.0;
     }
     (step, ((step * zoom - MIN_PX) / MIN_PX).min(1.0))
+}
+
+#[cfg(all(test, not(target_family = "wasm")))]
+mod tests {
+    use super::*;
+    use myelin_core::stroke::{HIGHLIGHT, P3, pack_stroke};
+
+    fn device() -> Option<(wgpu::Device, wgpu::Queue)> {
+        gpui::block_on(async {
+            let instance = wgpu::Instance::new(wgpu::InstanceDescriptor {
+                backends: wgpu::Backends::all(),
+                flags: wgpu::InstanceFlags::default(),
+                backend_options: wgpu::BackendOptions::default(),
+                memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
+                display: None,
+            });
+            let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.ok()?;
+            adapter.request_device(&wgpu::DeviceDescriptor::default()).await.ok()
+        })
+    }
+
+    /// Green channel of `strokes` drawn as highlights on white: as live ink, which always takes the highlight passes, or as
+    /// a layer with no highlight batches, which draws them like pen ink. Asserts the target is left opaque, as the passes must leave it.
+    fn render(device: &wgpu::Device, queue: &wgpu::Queue, [w, h]: [u32; 2], strokes: &[Vec<P3>], passes: bool, zoom: f32) -> Vec<u8> {
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut r = Renderer::new(device, queue, format);
+        r.set_palette(queue, &Palette::default(), [0; 3], false);
+        let mut records: Vec<[u32; 2]> = strokes.iter().flat_map(|s| pack_stroke(s, 1 | HIGHLIGHT)).collect();
+        let n = records.len() as u32;
+        records.extend([[0; 2]; 2]);
+        let points = gpu::points_buffer(device, records.len() as u64, wgpu::BufferUsages::COPY_DST);
+        queue.write_buffer(&points.buf, 0, bytemuck::cast_slice(&records));
+        let bind_group = gpu::points_bind_group(device, r.points_layout(), &points.buf);
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            view_formats: &[],
+        });
+        let view = target.create_view(&Default::default());
+        let (wake, _rx) = futures::channel::mpsc::unbounded();
+        let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(gpui::TestDispatcher::new(0)));
+        let cache = TextureCache::new(device, textures::quad_layout(device), false, executor, wake);
+        let atlas = textures::texture_bind_group(device, r.quad_layout(), &view, &device.create_sampler(&Default::default()));
+        let range = 0..n;
+        let layer = LayerDraw { quads: 0..0, bind_group: &bind_group, ranges: std::slice::from_ref(&range), highlights: &Highlights::default(), moved: &[], anchored: 0..0, fills: 0..0, live: false, preview: false };
+        let frame = Frame {
+            offset: [0.0; 2],
+            zoom,
+            scale: 1.0,
+            viewport_px: [w as f32, h as f32],
+            background: [1.0; 4],
+            grid_color: [0.0; 4],
+            layers: if passes { &[] } else { std::slice::from_ref(&layer) },
+            live: if passes { &records } else { &[] },
+            preview: &[],
+            moved_by: [0.0; 2],
+            anchored: &[],
+            quads: &[],
+            fills: &[],
+            textures: &cache,
+            glyph_atlas: &atlas,
+        };
+        r.draw(device, queue, &view, &frame);
+        let row = (w * 4).next_multiple_of(256);
+        let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * h), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let mut enc = device.create_command_encoder(&Default::default());
+        enc.copy_texture_to_buffer(
+            target.as_image_copy(),
+            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
+            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+        );
+        queue.submit([enc.finish()]);
+        buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
+        device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+        let px = buf.slice(..).get_mapped_range();
+        let at = |y: u32, x: u32, c: u32| px[(y * row + x * 4 + c) as usize];
+        let clear = (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).find(|&(y, x)| at(y, x, 3) != 255);
+        assert_eq!(clear, None, "pixel left translucent");
+        (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).map(|(y, x)| at(y, x, 1)).collect()
+    }
+
+    fn pts(xy: &[[f32; 2]], r: f32) -> Vec<P3> {
+        xy.iter().map(|p| [p[0], p[1], r]).collect()
+    }
+
+    #[test]
+    fn a_highlight_stroke_never_darkens_where_it_overlaps_itself_but_separate_strokes_stack() {
+        let Some((device, queue)) = device() else { return };
+        let size = [64, 16];
+        let row = |img: Vec<u8>| img[8 * 64..9 * 64].to_vec();
+        let once = row(render(&device, &queue, size, &[pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0)], true, 1.0));
+        let back_and_forth = row(render(&device, &queue, size, &[pts(&[[8.0, 8.0], [56.0, 8.0], [20.0, 8.5], [44.0, 7.5]], 4.0)], true, 1.0));
+        let twice = row(render(&device, &queue, size, &[pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0), pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0)], true, 1.0));
+        assert!(once[32] < 220, "stroke drawn: {once:?}");
+        assert_eq!(back_and_forth[8..56], once[8..56], "{back_and_forth:?} vs {once:?}");
+        assert!(twice[32] < once[32] - 20, "{twice:?}");
+        // Loops past one box, and its radius swells past 30 between each pair of 30-wide points, one pair straddling the
+        // top; `render` checks the boxes cover it all.
+        let swell: Vec<P3> = (0..20)
+            .map(|i| (15.0 + 30.0 * i as f32).to_radians())
+            .enumerate()
+            .map(|(i, a)| [80.0 + 20.0 * a.cos(), 80.0 + 20.0 * a.sin(), if i % 4 < 2 { 1.0 } else { 30.0 }])
+            .collect();
+        render(&device, &queue, [160, 160], &[swell], true, 1.0);
+    }
+
+    // Guards `ink::self_overlaps` against the shader: it flags a stroke exactly when skipping the passes would show.
+    #[test]
+    fn strokes_skip_the_highlight_passes_exactly_when_that_draws_the_same() {
+        let Some((device, queue)) = device() else { return };
+        let r = 18.0;
+        let arc = |radius: f32, turn: f32, n: usize| (0..=n).map(|i| i as f32 / n as f32 * turn).map(|a| [120.0 + radius * a.cos(), 120.0 + radius * a.sin()]).collect::<Vec<_>>();
+        let zigzag = |amp: f32, step: f32| (0..60).map(|i| [30.0 + i as f32 * step, 120.0 + if i % 2 == 0 { amp } else { -amp }]).collect::<Vec<_>>();
+        let pi = std::f32::consts::PI;
+        let cases = [
+            ("wide U-turn", arc(1.5 * r, pi, 40), false),
+            ("U-turn near the limit", arc(1.3 * r, pi, 40), false),
+            ("long-legged corner", vec![[40.0, 60.0], [160.0, 60.0], [160.0, 200.0]], false),
+            ("U-turn at r", arc(r, pi, 40), true),
+            ("tight U-turn", arc(0.5 * r, pi, 40), true),
+            ("dense samples whose rounding wiggles", arc(1.5 * r, pi, 200), true),
+            ("fine zigzag", zigzag(0.3, 1.5), true),
+            ("back and forth", vec![[20.0, 120.0], [220.0, 120.0], [20.0, 125.0]], true),
+            ("loop crossing itself", arc(2.5 * r, 2.2 * pi, 80), true),
+            ("parallel legs just apart", vec![[20.0, 60.0], [200.0, 60.0], [200.0, 60.0 + 2.3 * r], [20.0, 60.0 + 2.3 * r]], false),
+        ];
+        for (name, xy, folds) in cases {
+            let s = pts(&xy, r);
+            assert_eq!(crate::ink::self_overlaps(&pack_stroke(&s, HIGHLIGHT)), folds, "{name}");
+            let shows = [1.0, 4.0].into_iter().any(|zoom| {
+                let size = [(240.0 * zoom) as u32; 2];
+                let with = render(&device, &queue, size, std::slice::from_ref(&s), true, zoom);
+                let without = render(&device, &queue, size, std::slice::from_ref(&s), false, zoom);
+                with.iter().zip(&without).any(|(a, b)| a.abs_diff(*b) > 2)
+            });
+            assert_eq!(shows, folds, "{name}");
+        }
+    }
 }

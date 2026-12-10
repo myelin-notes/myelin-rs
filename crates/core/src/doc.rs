@@ -494,7 +494,7 @@ impl Document {
     /// Recolours the strokes at ascending `indices`, re-adding them on top like `translate_strokes`.
     // ponytail: recolouring raises the strokes above their neighbours; replace in place once the stroke caches track inserts.
     pub fn recolor_strokes(&mut self, id: LayerId, indices: &[u32], color: u8) -> u32 {
-        self.readd_strokes(id, indices, None, |p, _| (p, color))
+        self.readd_strokes(id, indices, None, |p, old| (p, stroke::recolor(old, color)))
     }
 
     /// `by` marks a pure move, so caches can shift the strokes' records instead of rebuilding them.

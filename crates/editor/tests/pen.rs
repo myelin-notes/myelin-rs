@@ -1,9 +1,9 @@
 use editor::{
     palette::CustomColor,
     pen::{Pen, StrokeBuilder},
-    session::{Phase, Session},
+    session::{Phase, Session, Tool},
 };
-use myelin_core::{doc::Document, stroke::{pack, unpack}};
+use myelin_core::{doc::Document, stroke::{pack, unpack, HIGHLIGHT}};
 
 fn last_xy(b: StrokeBuilder) -> [f32; 2] {
     let p = unpack(*b.finish().unwrap().0.last().unwrap()).0;
@@ -74,10 +74,10 @@ fn add_dedupes_visible_and_fills_up() {
     assert_eq!(s.palette.add([1, 2, 3]), Some(9));
     assert_eq!(s.palette.add([1, 2, 3]), Some(9));
     assert_eq!(s.palette.add([4, 5, 6]), Some(10));
-    for i in 0..245 {
+    for i in 0..117 {
         assert!(s.palette.add([200, 0, i as u8]).is_some());
     }
-    assert_eq!(s.palette.custom().len(), 247);
+    assert_eq!(s.palette.custom().len(), 119);
     assert_eq!(s.palette.add([9, 9, 9]), None);
 }
 
@@ -171,7 +171,7 @@ fn removing_another_colour_keeps_the_selection() {
 #[test]
 fn add_color_fails_without_changing_selection_when_full() {
     let mut s = Session::default();
-    for i in 0..247 {
+    for i in 0..119 {
         s.add_color([200, 0, i as u8]).unwrap();
     }
     let sel = s.pen.color;
@@ -240,4 +240,24 @@ fn a_moving_pen_never_snaps() {
     let l = s.active_layer(&d).unwrap();
     assert_eq!(d.strokes(l, 0).len(), 1);
     assert!(d.blocks(l).is_empty());
+}
+
+#[test]
+fn highlighter_strokes_are_flagged_fixed_width_and_keep_the_flag_when_recoloured() {
+    let (mut d, mut s) = (Document::new(), Session::default());
+    s.set_tool(Tool::Highlighter);
+    let pts = draw(&mut s, &mut d, |i| 0.1 + 0.8 * (i % 7) as f32 / 7.0);
+    assert!(pts.iter().all(|w| unpack(*w).1 & HIGHLIGHT != 0 && (unpack(*w).0[2] - 18.0).abs() < 0.1));
+    s.set_tool(Tool::Pen);
+    draw(&mut s, &mut d, |_| 0.5);
+    s.set_tool(Tool::Select);
+    s.pointer(&mut d, 2, Phase::Started, [0.0, 0.0], 0.5, false);
+    s.pointer(&mut d, 2, Phase::Moved, [300.0, 120.0], 0.5, false);
+    s.pointer(&mut d, 2, Phase::Ended, [300.0, 120.0], 0.5, false);
+    assert_eq!(s.group().len(), 2);
+    s.set_ink_color(&mut d, 5);
+    let l = s.active_layer(&d).unwrap();
+    let mut flags: Vec<_> = (0..2).map(|i| d.stroke(l, i).unwrap().iter().map(|w| unpack(*w).1).collect::<Vec<_>>()).collect();
+    flags.sort();
+    assert!(flags[0].iter().all(|c| *c == 5) && flags[1].iter().all(|c| *c == 5 | HIGHLIGHT));
 }

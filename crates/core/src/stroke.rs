@@ -7,6 +7,21 @@ pub type P3 = [f32; 3];
 const RADIUS_STEP: f32 = 1.0 / 16.0;
 const MAX_RADIUS: f32 = 1023.0 * RADIUS_STEP;
 
+// Top bit of the colour index marks a translucent highlighter stroke.
+pub const HIGHLIGHT: u8 = 0x80;
+
+pub fn is_highlight(color: u8) -> bool {
+    color & HIGHLIGHT != 0
+}
+
+pub fn palette_index(color: u8) -> u8 {
+    color & !HIGHLIGHT
+}
+
+pub fn recolor(old: u8, index: u8) -> u8 {
+    index | (old & HIGHLIGHT)
+}
+
 pub fn pack(p: P3, color: u8, cont: bool) -> [u32; 2] {
     const LIM: f32 = (1 << 21) as f32;
     let q = |v: f32| ((v * 16.0).round().clamp(-LIM, LIM - 1.0) as i32 as u32) & 0x3f_ffff;
