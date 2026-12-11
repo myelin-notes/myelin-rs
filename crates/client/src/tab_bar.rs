@@ -3,7 +3,6 @@ use ui::{Theme, icon, icons};
 
 // Short enough on macOS that the overlaid traffic lights centre in it.
 const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 40. };
-// Clears the macOS traffic lights.
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
 
 /// The window's top bar, overlaid on `content` so the canvas keeps its window-space coordinates.
