@@ -218,3 +218,37 @@ fn deleting_a_page_drops_its_layout() {
     s.settle(&mut d);
     assert!(!s.flow.contains(id));
 }
+
+#[test]
+fn a_sweep_in_touch_layout_picks_up_ink_hung_in_a_page() {
+    let (mut d, mut s, id) = setup(3);
+    pen(&mut s, &mut d, [30.0, 70.0], [90.0, 75.0]);
+    frame(&mut d, &mut s, id);
+    s.set_tool(Tool::Select);
+    s.tap_through_ink = true;
+    s.pointer(&mut d, 1, Phase::Started, [20.0, 60.0], 0.5, false);
+    s.pointer(&mut d, 1, Phase::Moved, [100.0, 85.0], 0.5, false);
+    s.pointer(&mut d, 1, Phase::Ended, [100.0, 85.0], 0.5, false);
+    assert_eq!(s.selected, Some(d_ink(&d, id)));
+}
+
+#[test]
+fn the_eraser_removes_and_cuts_ink_hung_in_a_page() {
+    use editor::session::EraserMode;
+    let (mut d, mut s, id) = setup(3);
+    let dense = |y: f32| myelin_core::stroke::pack_stroke(&(0..=10).map(|i| [30.0 + i as f32 * 6.0, y, 1.0]).collect::<Vec<_>>(), 0);
+    d.add_anchored_stroke(id, &dense(70.0), 0, [0.0, 0.0], false, 0.0).unwrap();
+    s.set_tool(Tool::Eraser);
+    s.eraser.grow = false;
+    s.eraser.radius = 10.0;
+    s.eraser.mode = EraserMode::Precise;
+    s.pointer(&mut d, 1, Phase::Started, [60.0, 70.0], 0.5, false);
+    s.pointer(&mut d, 1, Phase::Ended, [60.0, 70.0], 0.5, false);
+    s.tick(&mut d, web_time::Instant::now());
+    assert_eq!(d.page_slots(id).len(), 2);
+    s.eraser.mode = EraserMode::Stroke;
+    s.pointer(&mut d, 1, Phase::Started, [40.0, 70.0], 0.5, false);
+    s.pointer(&mut d, 1, Phase::Ended, [40.0, 70.0], 0.5, false);
+    s.tick(&mut d, web_time::Instant::now());
+    assert_eq!(d.page_slots(id).len(), 1);
+}

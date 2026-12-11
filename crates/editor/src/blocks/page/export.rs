@@ -23,7 +23,7 @@ pub enum Item {
     /// `y` is the baseline and `size` the font size, both in points.
     Text { x: f32, y: f32, text: String, size: f32, mono: bool, bold: bool, italic: bool, color: [u8; 3] },
     Rect { rect: [f32; 4], color: [u8; 3], alpha: f32 },
-    Fill { pts: Vec<[f32; 2]>, color: [u8; 3] },
+    Fill { pts: Vec<[f32; 2]>, color: [u8; 3], alpha: f32 },
     Picture { rect: [f32; 4], kind: ObjKind },
 }
 
@@ -115,11 +115,12 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], pal
     }
     let fill = |out: &mut [Sheet], points: &[[u32; 2]], origin: [f32; 2], [top, bottom]: [f32; 2]| {
         let poly: Vec<[f32; 2]> = outline(points).into_iter().map(|p| [origin[0] + p[0], origin[1] + p[1]]).collect();
-        let color = palette.rgb(u32::from(stroke::unpack(points[0]).1), INK);
+        let index = stroke::unpack(points[0]).1;
+        let (color, alpha) = palette.resolve(index, INK);
         for (i, sheet) in out.iter_mut().enumerate() {
             let y0 = i as f32 * step;
             if bottom >= y0 && top <= y0 + height {
-                sheet.items.push(Item::Fill { pts: poly.iter().map(|p| [p[0] * PT, (p[1] - y0) * PT]).collect(), color });
+                sheet.items.push(Item::Fill { pts: poly.iter().map(|p| [p[0] * PT, (p[1] - y0) * PT]).collect(), color, alpha });
             }
         }
     };
@@ -149,7 +150,7 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], pal
                         }
                         let runs = l.runs.into_iter().map(|r| Run { font: r.font, size: *size, style: Style::default(), text: text[r.text].to_owned(), glyphs: r.glyphs }).collect();
                         let line = Line { band: 0, pos: [rect[0], y], h: lh, span: 0..0, runs, para: 0, stops: Vec::new() };
-                        text_items(&line, Some(palette.rgb(*color, INK)), pt, &mut sheet.items);
+                        text_items(&line, Some(palette.rgb(*color as u8, INK)), pt, &mut sheet.items);
                     }
                 }
                 Overlay::Latex { rect: [x, y, w, h], src } => {

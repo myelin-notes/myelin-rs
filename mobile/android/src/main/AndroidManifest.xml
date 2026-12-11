@@ -6,6 +6,7 @@
         android:name="android.hardware.vulkan.version"
         android:version="0x401000"
         android:required="true" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <application
         android:label="Myelin"
         android:theme="@android:style/Theme.Material.Light.NoActionBar">

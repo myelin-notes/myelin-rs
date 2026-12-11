@@ -248,6 +248,20 @@ impl TextRenderer {
         }
     }
 
+    /// Glyph quads for a single-line label in another block, in a `size`-tall line at `at`; glyphs past `w` are dropped.
+    #[allow(clippy::too_many_arguments)]
+    pub fn label(&mut self, ctx: &mut PrepareCtx, id: BlockId, text: &str, size: f32, w: f32, at: [f32; 2], tint: [f32; 4]) {
+        let k = bucket(size * ctx.px_per_unit());
+        let top = at[1] - (LINE_HEIGHT - 1.0) / 2.0 * size;
+        let (system, font) = (&self.glyphs.system, &self.font);
+        let (layout, _) = self.layouts.get(id, text, size, f32::MAX, || shape(system, font, text, size, f32::MAX));
+        for g in layout.glyphs.iter().filter(|g| g.pos[0] < w) {
+            let (quad, partial) = self.glyphs.quad(ctx.queue, g.font, g.id, size, k, [at[0] + g.pos[0], top + g.pos[1]], tint);
+            self.pending |= partial;
+            ctx.quads.extend(quad);
+        }
+    }
+
     pub fn end_frame(&mut self) {
         self.glyphs.budget = RASTER_BUDGET;
         self.built.retain(|_, b| std::mem::take(&mut b.used));

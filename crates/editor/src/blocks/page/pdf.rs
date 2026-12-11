@@ -164,7 +164,7 @@ fn draw(surface: &mut Surface, fonts: &mut Fonts, pictures: &HashMap<ObjKind, Im
                 surface.draw_path(&path);
             }
         }
-        Item::Fill { pts, color } => {
+        Item::Fill { pts, color, alpha } => {
             let mut pb = PathBuilder::new();
             for (i, p) in pts.iter().enumerate() {
                 if i == 0 { pb.move_to(p[0], p[1]) } else { pb.line_to(p[0], p[1]) }
@@ -172,7 +172,7 @@ fn draw(surface: &mut Surface, fonts: &mut Fonts, pictures: &HashMap<ObjKind, Im
             pb.close();
             if let Some(path) = pb.finish() {
                 surface.set_stroke(None);
-                surface.set_fill(Some(fill(*color, 1.0)));
+                surface.set_fill(Some(fill(*color, *alpha)));
                 surface.draw_path(&path);
             }
         }

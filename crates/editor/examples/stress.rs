@@ -316,7 +316,7 @@ fn live_stroke(n: usize) {
         samples.push(ms(t));
         if i % 4 == 3 {
             let t = Instant::now();
-            live_records(builder.points(), 0, &mut buf);
+            live_records(builder.points(), 0, None, &mut buf);
             frames.push(ms(t));
             black_box(&buf);
         }

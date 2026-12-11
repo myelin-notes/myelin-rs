@@ -1,0 +1,191 @@
+use std::{
+    ffi::c_void,
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::{
+        Arc, Mutex, PoisonError, Weak,
+        atomic::{AtomicBool, Ordering::Relaxed},
+        mpsc::{Receiver, Sender, channel},
+    },
+};
+
+use myelin_core::block::{AUDIO_RATE, Segment};
+use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
+
+const RATE: usize = AUDIO_RATE as usize;
+// Each pass re-encodes the whole window, so a longer minimum trades first-segment latency for fewer redundant passes.
+const MIN_WINDOW: usize = 5 * RATE;
+const MAX_WINDOW: usize = 30 * RATE;
+const MAX_BACKOFF_SHIFT: u32 = 4;
+
+static MODEL: &[u8] = include_bytes!("../../../assets/whisper/ggml-base-q5_1.bin");
+static ENGINE: Mutex<Weak<WhisperContext>> = Mutex::new(Weak::new());
+
+/// Streaming windowing over a growing 16 kHz buffer: infers once enough audio has arrived, keeps every segment but the last (it may be cut off), and restarts after the last one kept.
+pub struct Windower<F> {
+    infer: F,
+    buf: Vec<f32>,
+    advanced: usize,
+    next_at: usize,
+    stalls: u32,
+    out: Vec<Segment>,
+}
+
+impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
+    /// `infer` returns raw segments with times relative to the window start.
+    pub fn new(infer: F) -> Self {
+        Self { infer, buf: Vec::new(), advanced: 0, next_at: MIN_WINDOW, stalls: 0, out: Vec::new() }
+    }
+
+    pub fn push(&mut self, samples: &[f32]) -> Result<(), String> {
+        self.buf.extend_from_slice(samples);
+        self.run(false)
+    }
+
+    pub fn finish(mut self) -> Result<Vec<Segment>, String> {
+        self.run(true)?;
+        Ok(self.out)
+    }
+
+    fn run(&mut self, end: bool) -> Result<(), String> {
+        let len = self.buf.len();
+        let force = end || len >= MAX_WINDOW;
+        if len == 0 || (!force && len < self.next_at) {
+            return Ok(());
+        }
+        let segs = (self.infer)(&self.buf)?;
+        let emit = if force { segs.len() } else { segs.len().saturating_sub(1) };
+        if emit == 0 {
+            if !force {
+                self.stalls += 1;
+                let step = MIN_WINDOW << self.stalls.saturating_sub(1).min(MAX_BACKOFF_SHIFT);
+                self.next_at = (len + step).min(MAX_WINDOW);
+            }
+            return Ok(());
+        }
+        let offset = self.advanced as f32 / RATE as f32;
+        for s in &segs[..emit] {
+            let text = s.text.trim();
+            if !text.is_empty() {
+                self.out.push(Segment { start: s.start + offset, end: s.end + offset, text: text.into() });
+            }
+        }
+        let used = if end { len } else { ((segs[emit - 1].end.max(0.0) * RATE as f32) as usize).clamp(1, len) };
+        self.buf.drain(..used);
+        self.advanced += used;
+        self.stalls = 0;
+        self.next_at = if force { MIN_WINDOW } else { self.buf.len() + MIN_WINDOW };
+        Ok(())
+    }
+}
+
+fn engine() -> Result<Arc<WhisperContext>, String> {
+    let mut slot = ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
+    if let Some(c) = slot.upgrade() {
+        return Ok(c);
+    }
+    whisper_rs::install_logging_hooks();
+    let c = Arc::new(WhisperContext::new_from_buffer_with_params(MODEL, WhisperContextParameters::default()).map_err(|e| e.to_string())?);
+    *slot = Arc::downgrade(&c);
+    Ok(c)
+}
+
+fn whisper(ctx: &WhisperContext, cancel: &AtomicBool, samples: &[f32]) -> Result<Vec<Segment>, String> {
+    // Greedy: this runs on a growing window many times per utterance, and beam search costs ~5x per pass.
+    let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 2 });
+    params.set_n_threads(std::thread::available_parallelism().map_or(1, |n| n.get()) as i32);
+    params.set_no_context(true);
+    params.set_token_timestamps(true);
+    params.set_print_progress(false);
+    params.set_print_special(false);
+    params.set_print_realtime(false);
+    params.set_print_timestamps(false);
+    // The raw setters, not `set_abort_callback_safe`: its trampoline is typed for the closure but handed a `Box<dyn FnMut>`, and it leaks the box per run.
+    unsafe extern "C" fn aborted(flag: *mut c_void) -> bool {
+        unsafe { &*(flag as *const AtomicBool) }.load(Relaxed)
+    }
+    // Safety: `cancel` outlives `full`, the only time whisper calls back.
+    unsafe {
+        params.set_abort_callback(Some(aborted));
+        params.set_abort_callback_user_data(cancel as *const AtomicBool as *mut c_void);
+    }
+    let mut state = ctx.create_state().map_err(|e| e.to_string())?;
+    state.full(params, samples).map_err(|e| e.to_string())?;
+    Ok(state
+        .as_iter()
+        .map(|seg| {
+            let cs = |t: i64| t.max(0) as f32 / 100.0;
+            // Token times skip the silence that segment times include; segment times are the fallback.
+            let spans = (0..seg.n_tokens()).filter_map(|i| seg.get_token(i)).filter_map(|t| {
+                let d = t.token_data();
+                let special = t.to_str().is_ok_and(|s| s.starts_with("[_") && s.ends_with("_]"));
+                (!special && (d.t0 > 0 || d.t1 > 0)).then_some((cs(d.t0), cs(d.t1)))
+            });
+            let (start, end) = spans.fold(None, |a: Option<(f32, f32)>, (s, e)| Some(a.map_or((s, e), |(a, b)| (a.min(s), b.max(e)))))
+                .filter(|(s, e)| e >= s)
+                .unwrap_or((cs(seg.start_timestamp()), cs(seg.end_timestamp())));
+            Segment { start, end, text: seg.to_str_lossy().map(|t| t.into_owned()).unwrap_or_default() }
+        })
+        .collect())
+}
+
+enum Msg {
+    Samples(Vec<f32>),
+    Finish,
+}
+
+pub type Outcome = Result<Vec<Segment>, String>;
+
+/// A background transcription fed 16 kHz mono samples; dropping it cancels.
+pub struct Job {
+    tx: Sender<Msg>,
+    cancel: Arc<AtomicBool>,
+    done: Receiver<Outcome>,
+}
+
+impl Job {
+    pub fn start() -> Self {
+        let (tx, rx) = channel();
+        let (done_tx, done) = channel();
+        let cancel = Arc::new(AtomicBool::new(false));
+        let flag = cancel.clone();
+        std::thread::spawn(move || {
+            let outcome = catch_unwind(AssertUnwindSafe(|| work(&rx, &flag))).unwrap_or_else(|p| {
+                Err(p.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "worker panicked".into()))
+            });
+            if !flag.load(Relaxed) {
+                let _ = done_tx.send(outcome);
+            }
+        });
+        Self { tx, cancel, done }
+    }
+
+    pub fn push(&self, samples: Vec<f32>) {
+        let _ = self.tx.send(Msg::Samples(samples));
+    }
+
+    pub fn finish(&self) {
+        let _ = self.tx.send(Msg::Finish);
+    }
+
+    pub fn poll(&self) -> Option<Outcome> {
+        self.done.try_recv().ok()
+    }
+}
+
+impl Drop for Job {
+    fn drop(&mut self) {
+        self.cancel.store(true, Relaxed);
+    }
+}
+
+fn work(rx: &Receiver<Msg>, cancel: &AtomicBool) -> Outcome {
+    let ctx = engine()?;
+    let mut windower = Windower::new(|s| whisper(&ctx, cancel, s));
+    loop {
+        match rx.recv() {
+            Ok(Msg::Samples(s)) if !cancel.load(Relaxed) => windower.push(&s)?,
+            Ok(Msg::Finish) => return windower.finish(),
+            _ => return Ok(Vec::new()),
+        }
+    }
+}

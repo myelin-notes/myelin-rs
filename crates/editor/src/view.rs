@@ -8,15 +8,16 @@ use futures::{
     future::poll_fn,
 };
 use gpui::{
-    BackgroundExecutor, Context, DevicePixels, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
+    App, BackgroundExecutor, Context, DevicePixels, DispatchPhase, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
     Point, Pixels, Render, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas,
     div, prelude::*, size,
 };
 use ui::Theme;
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
-use mobl_adapter::{
+use platform_adapter::{
     pen::{self, PenSample},
-    touch,
+    pencil::{self, PencilAction, PencilGesture},
+    tablet, touch,
 };
 
 use myelin_core::{
@@ -26,10 +27,10 @@ use myelin_core::{
 };
 
 use crate::{
-    blocks::{edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, text::TextRenderer},
-    gpu::GpuInk,
+    blocks::{audio::{self, AudioIo, AudioRenderer}, edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, shape, text::TextRenderer},
+    gpu::{GpuInk, LevelMover},
     ink::{self, Ink},
-    render::{Frame, LayerDraw, Quad, Renderer, target_color},
+    render::{FillVertex, Frame, LayerDraw, Quad, Renderer, target_color},
     palette,
     session::{Phase, Session},
     textures::TextureCache,
@@ -85,9 +86,11 @@ struct Gpu {
     text: TextRenderer,
     latex: LatexRenderer,
     pdf: PdfRenderer,
+    audio: AudioRenderer,
     page: PageRenderer,
     edit: Edit,
     layers: HashMap<LayerId, LayerGpu>,
+    mover: LevelMover,
 }
 
 struct LayerGpu {
@@ -108,16 +111,22 @@ struct Stats {
 pub struct CanvasView {
     pen: Rc<Feed<PenSample>>,
     touch: Rc<Feed<TouchEvent>>,
+    pencil: Rc<Feed<PencilGesture>>,
     pen_buf: Vec<(PenSample, Instant)>,
     touch_buf: Vec<(TouchEvent, Instant)>,
     gpu: Option<Gpu>,
     pub(crate) doc: Document,
     pub(crate) session: Session,
     live: Vec<[u32; 2]>,
-    preview: Vec<[u32; 2]>,
+    /// Per visible layer, the ranges of its strokes being moved, drawn from its buffer at an offset.
+    moved: Vec<Vec<Range<u32>>>,
+    drag: ink::DragPlan,
     /// Records of every visible anchored stroke, moved to its current origin; `anchored_ranges` splits them per layer.
     anchored: Vec<[u32; 2]>,
     anchored_ranges: Vec<Range<u32>>,
+    fills: Vec<FillVertex>,
+    fill_ranges: Vec<Range<u32>>,
+    fill_scratch: Vec<[f32; 2]>,
     quads: Vec<Quad>,
     quad_ranges: Vec<Range<usize>>,
     executor: BackgroundExecutor,
@@ -127,8 +136,11 @@ pub struct CanvasView {
     stats: Stats,
     insets: WindowInsets,
     hud: hud::Rects,
+    audio_rects: hud::Rects,
     renders: u64,
     hud_pointers: HashSet<(bool, u64)>,
+    hover: Option<[f32; 2]>,
+    pub(crate) audio: AudioIo,
 }
 
 fn xy(p: Point<Pixels>) -> [f32; 2] {
@@ -181,9 +193,12 @@ impl CanvasView {
         window.focus(&focus, cx);
         let pen = Feed::new(pen::subscribe());
         let touch = Feed::new(touch::subscribe());
+        let pencil = Feed::new(pencil::subscribe());
         pen.pump(cx);
         touch.pump(cx);
-        let mut insets = mobl_adapter::insets::subscribe();
+        pencil.pump(cx);
+        tablet::install(window);
+        let mut insets = platform_adapter::insets::subscribe();
         cx.spawn(async move |this, cx| {
             while let Some(insets) = insets.next().await {
                 let updated = this.update(cx, |this, cx| {
@@ -199,15 +214,20 @@ impl CanvasView {
         Self {
             pen,
             touch,
+            pencil,
             pen_buf: Vec::new(),
             touch_buf: Vec::new(),
             gpu: None,
             doc: Document::new(),
             session: Session::default(),
             live: Vec::new(),
-            preview: Vec::new(),
+            moved: Vec::new(),
+            drag: ink::DragPlan::default(),
             anchored: Vec::new(),
             anchored_ranges: Vec::new(),
+            fills: Vec::new(),
+            fill_ranges: Vec::new(),
+            fill_scratch: Vec::new(),
             quads: Vec::new(),
             quad_ranges: Vec::new(),
             executor: cx.background_executor().clone(),
@@ -217,8 +237,11 @@ impl CanvasView {
             stats: Stats::default(),
             insets: WindowInsets::default(),
             hud: hud::Rects::default(),
+            audio_rects: hud::Rects::default(),
             renders: 0,
             hud_pointers: HashSet::new(),
+            hover: None,
+            audio: AudioIo::new(Default::default()),
         }
     }
 
@@ -248,14 +271,15 @@ impl CanvasView {
                 text_system: window.text_system().clone(),
             };
             let (text, latex, pdf, page) = (TextRenderer::new(&init), LatexRenderer::new(&init), PdfRenderer::new(&init), PageRenderer::new(&init));
-            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, page, edit: Edit::default(), layers: HashMap::new() });
+            let mover = LevelMover::new(ctx.device());
+            self.gpu = Some(Gpu { ctx, target, renderer, textures, text, latex, pdf, audio: AudioRenderer::default(), page, edit: Edit::default(), layers: HashMap::new(), mover });
         }
     }
 
     /// A gesture that starts on the HUD belongs to it until it ends, so it never draws or pans the canvas.
     fn hud_owns(&mut self, touch: bool, id: u64, phase: Phase, pos: [f32; 2]) -> bool {
         let key = (touch, id);
-        if phase == Phase::Started && self.hud.hit(pos) {
+        if phase == Phase::Started && (self.hud.hit(pos) || self.audio_rects.hit(pos)) {
             self.hud_pointers.insert(key);
         }
         if !self.hud_pointers.contains(&key) {
@@ -267,14 +291,15 @@ impl CanvasView {
         true
     }
 
-    fn pen_sample(&mut self, s: &PenSample) {
-        if s.eraser {
-            return;
-        }
+    fn pen_sample(&mut self, s: &PenSample, at: Instant) {
         if self.hud_owns(false, s.id.0, phase(s.phase), xy(s.position)) {
             return;
         }
-        self.session.pointer(&mut self.doc, s.id.0, phase(s.phase), xy(s.position), s.pressure, s.predicted);
+        self.session.pen_input(&mut self.doc, s.id.0, phase(s.phase), s.eraser, xy(s.position), s.pressure, s.predicted, at);
+        if !s.predicted && matches!(phase(s.phase), Phase::Started) {
+            // Samples drain once per frame, so this is within a frame of the real touch-down.
+            self.session.double_tap(&self.doc, xy(s.position), Instant::now());
+        }
         if let (false, Some(now)) = (s.predicted, uptime()) {
             self.stats.input_age_ms = Some(now.saturating_sub(s.timestamp).as_secs_f32() * 1000.0);
         }
@@ -283,8 +308,11 @@ impl CanvasView {
     fn drain_input(&mut self) {
         let mut buf = std::mem::take(&mut self.pen_buf);
         self.pen.drain(&mut buf);
-        for (s, _) in buf.drain(..) {
-            self.pen_sample(&s);
+        let (now, up) = (Instant::now(), uptime());
+        for (s, drained) in buf.drain(..) {
+            // The sample's hardware time on the drain clock; samples drained together keep their real spacing.
+            let at = up.and_then(|up| now.checked_sub(up.checked_sub(s.timestamp)?)).unwrap_or(drained);
+            self.pen_sample(&s, at);
         }
         self.pen_buf = buf;
         let mut buf = std::mem::take(&mut self.touch_buf);
@@ -293,15 +321,27 @@ impl CanvasView {
             if self.hud_owns(true, e.id.0, phase(e.phase), xy(e.position)) {
                 continue;
             }
-            self.session.touch(e.id.0, phase(e.phase), xy(e.position), at);
+            self.session.touch(&self.doc, e.id.0, phase(e.phase), xy(e.position), at);
         }
         self.touch_buf = buf;
+        let mut gestures = Vec::new();
+        self.pencil.drain(&mut gestures);
+        for (g, _) in gestures {
+            match g.action {
+                PencilAction::SwitchEraser => self.session.switch_eraser(),
+                PencilAction::SwitchPrevious => self.session.switch_previous(),
+                _ => {}
+            }
+        }
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e.button {
             MouseButton::Left => {
-                self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Started, xy(e.position), 0.5, false);
+                self.session.mouse_input(&mut self.doc, MOUSE_ID, Phase::Started, tablet::eraser(), xy(e.position), Instant::now());
+                if e.click_count == 2 {
+                    self.session.edit_points_at(&self.doc, xy(e.position));
+                }
                 if self.session.editing().is_none() {
                     window.focus(&self.focus, cx);
                 }
@@ -314,14 +354,15 @@ impl CanvasView {
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let pos = xy(e.position);
-        self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Moved, pos, 0.5, false);
+        self.hover = Some(pos);
+        self.session.mouse_input(&mut self.doc, MOUSE_ID, Phase::Moved, tablet::eraser(), pos, Instant::now());
         self.session.pan_to(pos, Instant::now());
         cx.notify();
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
         match e.button {
-            MouseButton::Left => self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Ended, xy(e.position), 0.5, false),
+            MouseButton::Left => self.session.mouse_input(&mut self.doc, MOUSE_ID, Phase::Ended, tablet::eraser(), xy(e.position), Instant::now()),
             MouseButton::Middle => self.session.pan_end(),
             _ => {}
         }
@@ -331,7 +372,12 @@ impl CanvasView {
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
         let typing = self.gpu.as_ref().is_some_and(|g| g.page.chrome.typing());
         match e.keystroke.key.as_str() {
-            "escape" => self.session.set_editing(&mut self.doc, None),
+            "escape" => {
+                self.session.set_editing(&mut self.doc, None);
+                if self.session.point_editing(&self.doc).is_some() {
+                    self.session.toggle_point_edit(&self.doc);
+                }
+            }
             "delete" | "backspace" if self.session.editing().is_none() && !typing => self.session.delete_selected(&mut self.doc),
             _ if self.gpu.as_ref().is_some_and(|g| g.page.chrome.key(e)) => {}
             _ => return,
@@ -353,7 +399,7 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn render_gpu(&mut self, window: &Window, th: &Theme) {
+    fn render_gpu(&mut self, window: &Window, th: &Theme, cx: &App) {
         let Some(gpu) = self.gpu.as_mut() else { return };
         let started = Instant::now();
         let (vp, scale) = (window.viewport_size(), window.scale_factor());
@@ -365,7 +411,7 @@ impl CanvasView {
         for l in doc.layers() {
             let cache = gpu.layers.entry(l.id).or_insert_with(|| LayerGpu { ink: Ink::default(), gpu: GpuInk::new(device, gpu.renderer.points_layout().clone()) });
             cache.ink.sync(doc, l);
-            cache.gpu.sync(device, queue, &mut cache.ink);
+            cache.gpu.sync(device, queue, &gpu.mover, &mut cache.ink);
         }
         let srgb = gpu.target.format().is_srgb();
         macro_rules! rgba {
@@ -380,7 +426,8 @@ impl CanvasView {
             target_color([c.red, c.green, c.blue, 1.0], srgb)
         });
 
-        ink::live_records(self.session.live_points(), self.session.pen.color, &mut self.live);
+        let pen = self.session.live_pen().unwrap_or_default();
+        ink::live_records(self.session.live_points(), pen.color, pen.dashed.then_some(pen.width), &mut self.live);
 
         let camera = &self.session.camera;
         let (mut min, mut max) = camera.visible([vp.width.as_f32(), vp.height.as_f32()]);
@@ -390,20 +437,17 @@ impl CanvasView {
         let active = self.session.active_layer(doc);
         let visible: Vec<_> = doc.layers().iter().filter(|l| l.visible).collect();
         self.ranges.resize_with(visible.len(), Vec::new);
-        let drag = self.session.stroke_drag(doc).filter(|d| d.2 != d.3);
-        self.preview.clear();
-        for (l, ranges) in visible.iter().zip(&mut self.ranges) {
+        let drags = self.session.stroke_drags(doc);
+        // Like myelin's per-element offset: a pure move redraws the strokes' uploaded records shifted, so a drag costs nothing per point.
+        self.drag.start(&drags, lod);
+        self.moved.resize_with(visible.len(), Vec::new);
+        for ((l, ranges), moved) in visible.iter().zip(&mut self.ranges).zip(&mut self.moved) {
             let ink = &gpu.layers[&l.id].ink;
             ink::visible_ranges(&ink.chunks, lod, min, max, ranges);
-            if let Some((_, i, base, rect)) = drag.as_ref().filter(|d| d.0 == l.id) {
-                if let Some(hole) = ink.stroke_range(*i as usize, lod) {
-                    ink::exclude(ranges, hole);
-                }
-                if let Some(l0) = doc.stroke(l.id, *i) {
-                    ink::mapped_records(&l0, stroke::remap(*base, *rect), &mut self.preview);
-                }
-            }
+            self.drag.layer(doc, l.id, ink, &drags, ranges, moved);
         }
+        self.drag.finish();
+        let preview_layer = visible.iter().rev().find(|l| drags.iter().any(|d| d.layer == l.id)).map(|l| l.id);
         let (emin, emax) = {
             let m = (CULL_MARGIN_PX - MARGIN_PX) / camera.zoom;
             ([min[0] - m, min[1] - m], [max[0] + m, max[1] + m])
@@ -451,8 +495,10 @@ impl CanvasView {
                 match blocks[i].el.kind {
                     BlockKind::Pdf { .. } => gpu.pdf.prepare(&mut ctx),
                     BlockKind::Latex { .. } => gpu.latex.prepare(&mut ctx),
+                    BlockKind::Audio { .. } => gpu.audio.prepare(&mut ctx, &mut gpu.text, &self.audio, doc.client_id(), th, srgb, cx),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
+                    BlockKind::Shape { .. } => {} // drawn with the ink so it layers and previews drags like a stroke
                 }
                 i += n;
             }
@@ -461,9 +507,17 @@ impl CanvasView {
         // ponytail: anchored ink is drawn at full detail, re-packed at its origin each frame, culled per stroke; give it LOD and chunks if pages carry thousands.
         self.anchored.clear();
         self.anchored_ranges.clear();
+        self.fills.clear();
+        self.fill_ranges.clear();
+        let colors = *gpu.renderer.colors();
         for l in &visible {
             let start = self.anchored.len() as u32;
+            let fill_start = self.fills.len() as u32;
             for b in doc.blocks(l.id) {
+                if let Some(geom) = self.session.block_shape(b) {
+                    shape::draw(b, geom, (emin, emax), &colors, &mut self.fill_scratch, &mut self.anchored, &mut self.fills);
+                    continue;
+                }
                 let BlockKind::Page(p) = &b.kind else { continue };
                 let rect = self.session.block_rect(b);
                 for ink in &p.ink {
@@ -472,7 +526,7 @@ impl CanvasView {
                     if ink.bounds[0] + at[0] > emax[0] || ink.bounds[1] + at[1] > emax[1] || ink.bounds[2] + at[0] < emin[0] || ink.bounds[3] + at[1] < emin[1] {
                         continue;
                     }
-                    let drag = self.session.drag_of(&ElementHandle::Ink { page: b.id, id: ink.id });
+                    let drag = self.session.drag_of(doc, &ElementHandle::Ink { page: b.id, id: ink.id });
                     let world = drag.map(|(base, to)| stroke::remap(base, to));
                     self.anchored.extend(ink.points.iter().map(|w| {
                         let (p, color, cont) = stroke::unpack(*w);
@@ -482,26 +536,33 @@ impl CanvasView {
                 }
             }
             self.anchored_ranges.push(start..self.anchored.len() as u32);
+            self.fill_ranges.push(fill_start..self.fills.len() as u32);
         }
         if !self.anchored.is_empty() {
             self.anchored.extend([[0; 2]; 2]);
         }
         gpu.pdf.end_frame();
+        gpu.audio.end_frame();
         gpu.text.end_frame();
         gpu.page.end_frame(&self.session.flow);
         gpu.textures.end_frame();
         let draws: Vec<_> = visible
             .iter()
             .zip(&self.ranges)
+            .zip(&self.moved)
             .zip(&self.quad_ranges)
             .zip(&self.anchored_ranges)
-            .map(|(((l, ranges), quads), anchored)| LayerDraw {
+            .zip(&self.fill_ranges)
+            .map(|(((((l, ranges), moved), quads), anchored), fills)| LayerDraw {
                 quads: quads.clone(),
                 anchored: anchored.clone(),
+                fills: fills.clone(),
                 bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
+                highlights: gpu.layers[&l.id].ink.highlights(lod),
                 ranges,
+                moved,
                 live: active == Some(l.id),
-                preview: drag.as_ref().is_some_and(|d| d.0 == l.id),
+                preview: preview_layer == Some(l.id),
             })
             .collect();
 
@@ -515,9 +576,11 @@ impl CanvasView {
             grid_color: target_color(rgba!(gpui::hsla_to_rgba(th.tokens.palette.canvas_grid)), srgb),
             layers: &draws,
             live: &self.live,
-            preview: &self.preview,
+            preview: &self.drag.preview,
+            moved_by: self.drag.by,
             anchored: &self.anchored,
             quads: &self.quads,
+            fills: &self.fills,
             textures: &gpu.textures,
             glyph_atlas: gpu.text.atlas_bind_group(),
         };
@@ -562,12 +625,14 @@ impl Render for CanvasView {
         self.renders += 1;
         let th = Theme::get(cx);
         self.ensure_gpu(window);
+        self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
         self.drain_input();
-        self.session.tick(now);
-        if self.session.animating() {
+        self.session.tick(&mut self.doc, now);
+        self.audio.sync(&mut self.doc);
+        if self.session.animating() || self.audio.animating() {
             window.request_animation_frame();
         }
-        self.render_gpu(window, &th);
+        self.render_gpu(window, &th, cx);
 
         let area = div().absolute().size_full().child(
             canvas(
@@ -581,7 +646,14 @@ impl Render for CanvasView {
             .size_full(),
         );
 
+        self.audio_rects.begin_frame();
+        let rects = self.audio_rects.clone();
+        let audio = audio::overlay(&self.audio, &self.doc, &self.session, window, &|b| rects.track(b), cx);
         let selection = self.selection(&th);
+        let eraser = self.eraser_overlay(&th);
+        let ruler = self.ruler_overlay(&th);
+        let cam = &self.session.camera;
+        let ruler_cursor = self.hover.and_then(|p| self.session.ruler.hit(cam.screen_to_world(p), cam.zoom)).map(|part| hud::ruler_cursor(&self.session.ruler, part));
         let mut chrome = None;
         let overlay = match self.gpu.as_mut() {
             // The page overlay runs every frame: it settles page flow and ends its own stale session.
@@ -612,7 +684,16 @@ impl Render for CanvasView {
             .on_key_down(cx.listener(|this, e, _, cx| this.key_down(e, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))
             .on_mouse_down(MouseButton::Middle, cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)))
-            .on_mouse_move(cx.listener(|this, e, _, cx| this.mouse_move(e, cx)))
+            // A held button keeps feeding the canvas over occluding chrome, so a drag never stalls under a button.
+            .on_mouse_move_all({
+                let view = cx.entity().downgrade();
+                move |e: &MouseMoveEvent, phase, hitbox, window, cx| {
+                    let routed = if e.pressed_button.is_some() { phase == DispatchPhase::Capture } else { phase == DispatchPhase::Bubble && hitbox.is_hovered(window) };
+                    if routed {
+                        view.update(cx, |this, cx| this.mouse_move(e, cx)).ok();
+                    }
+                }
+            })
             .on_mouse_up(MouseButton::Left, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
             .on_mouse_up(MouseButton::Middle, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
             .on_mouse_up_out(MouseButton::Left, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
@@ -624,8 +705,12 @@ impl Render for CanvasView {
                     .as_ref()
                     .map(|g| g.target.surface().object_fit(ObjectFit::Fill).absolute().size_full()),
             )
+            .when_some(ruler_cursor, |d, c| d.cursor(c))
             .child(area)
+            .children(ruler)
             .children(selection)
+            .children(eraser)
+            .children(audio)
             .children(chrome)
             .children(overlay)
     }

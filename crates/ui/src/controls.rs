@@ -91,11 +91,12 @@ pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout, cx: &App
         .child(icon(icons::PLUS, s.icon_sm, p.muted).group_hover_style("swatch-add", move |st| st.text_color(fg)))
 }
 
-pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: usize, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Div {
+/// Items are (id, glyph, label); a glyph sits before its label.
+pub fn segmented(th: &Theme, items: &[(&'static str, Option<&'static str>, SharedString)], selected: usize, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Div {
     let r = &th.recipes.segmented;
     let on_select = Rc::new(on_select);
     let row = Theme::surface(div().flex().items_center().p(r.pad).gap(r.pad), &r.track);
-    row.children(items.iter().enumerate().map(|(i, (id, label))| {
+    row.children(items.iter().enumerate().map(|(i, (id, glyph, label))| {
         let on_sel = i == selected;
         let look = if on_sel { &r.item.selected } else { &r.item.rest };
         let (hover, on) = (r.item.hover.text.color, on_select.clone());
@@ -122,11 +123,13 @@ pub fn segmented(th: &Theme, items: &[(&'static str, SharedString)], selected: u
             .flex()
             .items_center()
             .justify_center()
+            .gap(px(6.))
             .py(px(5.))
             .cursor_pointer()
             .child(shadow)
             .child(fill)
-            .child(label.clone());
+            .children(glyph.map(|g| icon(g, px(14.), look.text.color).relative()))
+            .child(div().relative().child(label.clone()));
         let item = if on_sel { item } else { item.hover_style(move |s| s.text_color(hover)) };
         item.on_click(move |_, w, cx| on(i, w, cx))
     }))

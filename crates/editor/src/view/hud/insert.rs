@@ -2,6 +2,7 @@ use gpui::{Context, Div, div, prelude::*};
 use ui::{Theme, icons};
 
 use super::{super::SYNTH_BATCH, Chrome};
+use crate::blocks::audio;
 
 impl Chrome {
     pub(super) fn insert_menu(&self, th: &Theme, cx: &Context<Self>) -> Div {
@@ -13,6 +14,15 @@ impl Chrome {
                     if let Some(g) = c.gpu.as_mut() {
                         g.pdf.import(window, cx);
                     }
+                    cx.notify();
+                });
+                cx.notify();
+            })))
+            .child(ui::menu_item("insert-audio", icons::MIC, ui::t!(cx, canvas.insert.audio.label), th).on_click(cx.listener(|this, _, window, cx| {
+                this.popover = None;
+                this.canvas.update(cx, |c, cx| {
+                    let vp = window.viewport_size();
+                    audio::insert(c, [vp.width.as_f32(), vp.height.as_f32()]);
                     cx.notify();
                 });
                 cx.notify();
