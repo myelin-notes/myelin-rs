@@ -14,16 +14,7 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = Theme::get(cx);
         let p = &th.tokens.palette;
-        let settings = ui::named(div(), Role::Button, "tab-bar-settings", ui::t!(cx, tabBar.settings))
-            .occlude()
-            .flex()
-            .items_center()
-            .justify_center()
-            .size(px(28.))
-            .rounded(th.tokens.radius.md)
-            .cursor_pointer()
-            .hover_style(|s| s.bg(p.hover))
-            .child(icon(icons::SETTINGS, px(16.), p.muted));
+        let settings = ui::mini_button("tab-bar-settings", ui::t!(cx, tabBar.settings), icons::SETTINGS, false, &th, ui::Layout::get(cx)).occlude();
         let bar = div()
             .id("tab-bar")
             .occlude()
