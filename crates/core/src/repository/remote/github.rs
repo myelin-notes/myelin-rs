@@ -101,9 +101,9 @@ impl<H: HttpClient, T: TokenProvider> GitHub<H, T> {
     }
 
     // Bounded concurrency: a full download is hundreds of small GETs, but unbounded would trip secondary rate limits.
-    async fn blobs<K>(&self, items: Vec<(K, &str)>) -> Result<Vec<(K, Vec<u8>)>> {
+    async fn blobs<K>(&self, items: Vec<(K, String)>) -> Result<Vec<(K, Vec<u8>)>> {
         stream::iter(items)
-            .map(|(k, sha)| async move { Ok::<_, Error>((k, self.blob(sha).await?)) })
+            .map(|(k, sha)| async move { Ok::<_, Error>((k, self.blob(&sha).await?)) })
             .buffer_unordered(CONCURRENCY)
             .try_collect()
             .await
@@ -325,7 +325,7 @@ impl<H: HttpClient, T: TokenProvider> Remote for GitHub<H, T> {
             match held.get(sha) {
                 Some(b) => records.insert(path.clone(), b.clone()),
                 None => {
-                    todo.push((path.clone(), sha.as_str()));
+                    todo.push((path.clone(), sha.clone()));
                     None
                 }
             };
@@ -333,7 +333,7 @@ impl<H: HttpClient, T: TokenProvider> Remote for GitHub<H, T> {
         records.extend(self.blobs(todo).await?);
         let (mut snap, wanted) = assemble(head, marker, records, &odd, known, pending, |k| entries.get(k).cloned())?;
         let wanted = wanted.into_iter().map(|(id, _, sha)| (id, sha)).collect::<Vec<_>>();
-        let fetched = self.blobs(wanted.iter().map(|(id, sha)| (id.clone(), sha.as_str())).collect()).await?;
+        let fetched = self.blobs(wanted.clone()).await?;
         snap.files.extend(fetched.into_iter().map(|(id, b)| (id, SnapFile::Bytes(b))));
         Ok(snap)
     }
