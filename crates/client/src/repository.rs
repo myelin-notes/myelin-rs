@@ -103,6 +103,16 @@ enum Field {
     Branch,
 }
 
+impl Field {
+    fn id(self) -> &'static str {
+        match self {
+            Field::Owner => "settings-sync-owner",
+            Field::Repo => "settings-sync-repo",
+            Field::Branch => "settings-sync-branch",
+        }
+    }
+}
+
 #[derive(Clone)]
 struct Remote {
     owner: String,
@@ -215,8 +225,38 @@ impl RepositoryView {
         self.apply(config, cx);
     }
 
-    fn pick(&mut self, field: Field, value: &str, cx: &mut Context<Self>) {
-        self.open = None;
+    fn open_menu(&mut self, field: Field, window: &mut Window, cx: &mut Context<Self>) {
+        self.open = Some(field);
+        // Keys go to the menu: the current choice when the list has one, else the menu itself.
+        let current = self.remote(cx).map(|r| match field {
+            Field::Owner => r.owner,
+            Field::Repo => r.repo,
+            Field::Branch => r.branch,
+        });
+        let target = self.menu_entries(field).into_iter().find(|(_, name)| Some(name) == current.as_ref()).map(|(id, _)| id).unwrap_or_else(|| format!("{}-menu", field.id()));
+        ui::focus(&SharedString::from(target).into(), window, cx);
+        cx.notify();
+    }
+
+    fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(field) = self.open.take() {
+            ui::focus(&field.id().into(), window, cx);
+        }
+        cx.notify();
+    }
+
+    // The ids and labels of the open list's choices, in order.
+    fn menu_entries(&self, field: Field) -> Vec<(String, String)> {
+        let names: Vec<&str> = match field {
+            Field::Owner => self.user.iter().chain(&self.orgs).map(|a| a.login.as_str()).collect(),
+            Field::Repo => self.repos.iter().map(|p| p.name.as_str()).collect(),
+            Field::Branch => self.branches.iter().map(|b| b.name.as_str()).collect(),
+        };
+        names.into_iter().map(|n| (format!("{}-{n}", field.id()), n.to_owned())).collect()
+    }
+
+    fn pick(&mut self, field: Field, value: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_menu(window, cx);
         let Some(r) = self.remote(cx) else { return };
         let config = |owner: &str, repo: &str, branch: &str| RepositoryConfig::GitHub { owner: owner.into(), repo: repo.into(), branch: branch.into(), credential_id: r.credential_id.clone() };
         let next = match field {
@@ -424,7 +464,7 @@ fn note(th: &Theme, text: SharedString) -> Div {
 
 fn action(th: &Theme, id: &'static str, label: SharedString, glyph: &'static str, disabled: bool) -> gpui::Stateful<Div> {
     let b = ui::button_with_icon(id, label, Some(glyph), false, th);
-    if disabled { b.aria_disabled(true).opacity(0.4).cursor_default() } else { b }
+    if disabled { b.aria_disabled(true).tab_stop(false).opacity(0.4).cursor_default() } else { b }
 }
 
 impl RepositoryView {
@@ -433,8 +473,11 @@ impl RepositoryView {
         let p = &th.tokens.palette;
         let hover = p.hover;
         let node = selected.then(|| div().size(px(6.)).rounded_full().bg(p.accent).border_1().border_color(p.signal_ink));
+        let ids: std::rc::Rc<[gpui::ElementId]> = ["settings-sync-kind-local", "settings-sync-kind-github"].map(gpui::ElementId::from).into();
+        let (this, i) = (cx.entity(), usize::from(github));
+        let on_select: ui::OnSelect = std::rc::Rc::new(move |i, _, cx| this.update(cx, |t, cx| t.pick_kind(i == 1, cx)));
         // The border is always there so selecting never shifts the layout.
-        Theme::surface(ui::named(div(), Role::RadioButton, id, label.clone()), &th.recipes.card)
+        Theme::surface(ui::radio(ui::named(div(), Role::RadioButton, id, label.clone()), &ids, i, if selected { i } else { 1 - i }, th, cx, on_select), &th.recipes.card)
             .aria_selected(selected)
             .border_2()
             .border_color(if selected { p.deep } else { gpui::transparent_black() })
@@ -490,7 +533,8 @@ impl RepositoryView {
         let open = self.open == Some(field);
         let label: SharedString = if value.is_empty() { placeholder.clone() } else { value.to_owned().into() };
         let hover = p.hover;
-        let el = ui::named(div(), Role::Button, id, label.clone())
+        let handle = ui::focus_handle(&id.into(), cx);
+        let el = ui::focusable(ui::named(div(), Role::Button, id, label.clone()).track_focus(&handle), th)
             .aria_expanded(open)
             .flex()
             .items_center()
@@ -504,12 +548,19 @@ impl RepositoryView {
             .child(icon(icons::DOWN, px(14.), p.muted).ml_auto())
             .when(open, |d| d.bg(hover));
         if disabled {
-            el.aria_disabled(true).opacity(0.6).cursor_default()
+            el.aria_disabled(true).tab_stop(false).opacity(0.6).cursor_default()
         } else {
-            el.cursor_pointer().hover_style(move |s| s.bg(hover)).on_click(cx.listener(move |this, _, _, cx| {
-                this.open = if this.open == Some(field) { None } else { Some(field) };
-                cx.notify();
-            }))
+            el.cursor_pointer()
+                .hover_style(move |s| s.bg(hover))
+                .on_key_down(cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
+                    if matches!(e.keystroke.key.as_str(), "down" | "up") && this.open != Some(field) {
+                        cx.stop_propagation();
+                        this.open_menu(field, window, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    if this.open == Some(field) { this.close_menu(window, cx) } else { this.open_menu(field, window, cx) }
+                }))
         }
     }
 
@@ -517,12 +568,18 @@ impl RepositoryView {
     fn menu_item(&self, th: &Theme, id: String, glyph: &'static str, label: &str, trailing: Option<SharedString>, lock: bool, selected: bool, field: Field, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &th.tokens.palette;
         let value = label.to_owned();
-        ui::menu_item(id, glyph, label.to_owned(), th)
+        let hover_id: gpui::ElementId = SharedString::from(id.clone()).into();
+        ui::menu_item(id, glyph, label.to_owned(), th, cx)
+            .on_hover(move |hovered, window, cx| {
+                if *hovered {
+                    ui::focus(&hover_id, window, cx);
+                }
+            })
             .aria_selected(selected)
             .when(selected, |d| d.bg(p.hover))
             .children(trailing.map(|t| th.text(div().ml_auto(), &th.recipes.text.caption).text_color(p.muted).child(t)))
             .children(lock.then(|| icon(icons::LOCK, px(12.), p.muted).ml_auto()))
-            .on_click(cx.listener(move |this, _, _, cx| this.pick(field, &value, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.pick(field, &value, window, cx)))
     }
 
     fn menu_note(th: &Theme, text: SharedString, spin: bool, reduce: bool) -> Div {
@@ -533,11 +590,11 @@ impl RepositoryView {
 
     fn popup(&self, th: &Theme, id: &'static str, items: Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = window.viewport_size();
-        let backdrop = div().w(size.width).h(size.height).occlude().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| {
-            this.open = None;
-            cx.notify();
-        }));
-        let menu = ui::menu(th).id(format!("{id}-menu")).min_w(px(208.)).max_h(px(320.)).overflow_y_scroll().children(items);
+        let backdrop = div().w(size.width).h(size.height).occlude().on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.close_menu(window, cx)));
+        let entries = self.open.map(|f| self.menu_entries(f)).unwrap_or_default().into_iter().map(|(id, name)| (SharedString::from(id).into(), name.into())).collect();
+        let me = cx.entity();
+        let menu_id: gpui::ElementId = SharedString::from(format!("{id}-menu")).into();
+        let menu = ui::menu_nav(ui::menu(th).id(menu_id.clone()).min_w(px(208.)).max_h(px(320.)).overflow_y_scroll().children(items), menu_id, entries, cx, move |window, cx| me.update(cx, |this, cx| this.close_menu(window, cx)));
         div()
             .child(deferred(anchored().position(point(px(0.), px(0.))).child(backdrop)))
             .child(deferred(anchored().offset(point(px(0.), px(40.))).snap_to_window_with_margin(px(8.)).child(menu)).priority(1))

@@ -111,7 +111,7 @@ impl Settings {
             let current = s == active;
             let title = s.title(cx);
             let (muted, fg) = (p.muted, p.fg);
-            let item = ui::named(div(), Role::Link, format!("settings-rail-{}", s.id()), title.clone())
+            let item = ui::focusable(ui::named(div(), Role::Link, format!("settings-rail-{}", s.id()), title.clone()), th)
                 .aria_selected(current)
                 .flex()
                 .items_center()
@@ -181,7 +181,7 @@ impl Settings {
         let ids = ["settings-theme-light", "settings-theme-dark", "settings-theme-system"];
         let items: Vec<_> = THEMES.iter().zip(labels).zip(ids).map(|(((_, _, glyph), label), id)| (id, Some(*glyph), label)).collect();
         let selected = THEMES.iter().position(|t| t.1 == current).unwrap_or(2);
-        let seg = ui::controls::segmented(th, &items, selected, move |i, window, cx| {
+        let seg = ui::controls::segmented(th, &items, selected, cx, move |i, window, cx| {
             let (name, mode, _) = THEMES[i];
             cx.global_mut::<Prefs>().set(THEME, name);
             Theme::set_color_mode(mode, window, cx);
@@ -192,21 +192,27 @@ impl Settings {
     fn language_rows(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
         let p = &th.tokens.palette;
         let current = ui::i18n::locale(cx);
+        let ids: std::rc::Rc<[gpui::ElementId]> = ui::i18n::LOCALES.iter().map(|code| SharedString::from(format!("settings-language-{code}")).into()).collect();
+        let selected = ui::i18n::LOCALES.iter().position(|&code| code == current).unwrap_or(0);
+        let on_select: ui::OnSelect = std::rc::Rc::new(|i, _, cx| {
+            let code = ui::i18n::LOCALES[i];
+            cx.global_mut::<Prefs>().set(LANGUAGE, code);
+            ui::i18n::set_locale(cx, code);
+        });
         ui::i18n::LOCALES
             .iter()
-            .map(|&code| {
+            .enumerate()
+            .map(|(i, &code)| {
                 let name = language_name(code);
-                let selected = code == current;
-                let node = selected.then(|| div().size(px(6.)).rounded_full().bg(p.accent).border_1().border_color(p.signal_ink));
+                let node = (i == selected).then(|| div().size(px(6.)).rounded_full().bg(p.accent).border_1().border_color(p.signal_ink));
                 let hover = p.hover;
-                ui::named(ui::controls::setting_row(th, layout, name, None, div().children(node)), Role::RadioButton, format!("settings-language-{code}"), name)
-                    .aria_selected(selected)
+                let on = on_select.clone();
+                let row = ui::named(ui::controls::setting_row(th, layout, name, None, div().children(node)), Role::RadioButton, format!("settings-language-{code}"), name);
+                ui::radio(row, &ids, i, selected, th, cx, on_select.clone())
+                    .aria_selected(i == selected)
                     .cursor_pointer()
                     .hover_style(move |s| s.bg(hover))
-                    .on_click(move |_, _, cx| {
-                        cx.global_mut::<Prefs>().set(LANGUAGE, code);
-                        ui::i18n::set_locale(cx, code);
-                    })
+                    .on_click(move |_, window, cx| on(i, window, cx))
                     .into_any_element()
             })
             .collect()
