@@ -157,6 +157,32 @@ pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool
     base.child(thumb)
 }
 
+/// A titled row for `setting_group`: text on the left, `control` on the right.
+pub fn setting_row(th: &Theme, layout: Layout, title: impl Into<SharedString>, description: Option<SharedString>, control: impl IntoElement) -> Div {
+    let r = &th.recipes.text;
+    let text = div()
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .min_w_0()
+        .child(th.text(div(), &r.label).font_weight(gpui::FontWeight::SEMIBOLD).child(title.into()))
+        .children(description.map(|d| th.text(div().max_w(px(440.)).line_height(relative(1.5)), &r.muted).child(d)));
+    div().flex().items_center().justify_between().gap(px(20.)).px(th.space(layout).pad + px(2.)).py(px(14.)).w_full().child(text).child(div().flex_none().child(control))
+}
+
+/// A card of `setting_row`s (or row-shaped items) separated by dividers.
+pub fn setting_group(th: &Theme, rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
+    let line = th.tokens.palette.divider;
+    let mut group = Theme::surface(div().flex().flex_col().overflow_hidden(), &th.recipes.card);
+    for (i, row) in rows.into_iter().enumerate() {
+        if i > 0 {
+            group = group.child(div().h(px(1.)).w_full().bg(line));
+        }
+        group = group.child(row);
+    }
+    group
+}
+
 pub fn value_readout(th: &Theme, text: impl Into<SharedString>) -> Div {
     let f = &th.recipes.field.surface.rest;
     let s = &th.tokens.space;

@@ -53,6 +53,13 @@ icons! {
     MINIMIZE = "minus",
     MAXIMIZE = "window-maximize",
     RESTORE = "window-restore",
+    SUN = "sun",
+    MOON = "moon",
+    MONITOR = "monitor",
+    BRUSH = "brush",
+    LANGUAGES = "languages",
+    HAND = "pointer",
+    INFO = "info",
 }
 
 pub fn assets() -> AssetRegistry {

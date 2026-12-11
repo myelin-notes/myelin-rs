@@ -1,20 +1,38 @@
-use gpui::{AnyView, Context, IntoElement, Render, Role, Window, WindowControlArea, div, prelude::*, px};
-use ui::{Theme, icon, icons};
+use gpui::{Context, Entity, IntoElement, Render, Role, Window, WindowControlArea, div, prelude::*, px};
+use ui::{Layout, Theme, icon, icons};
+
+use crate::settings::Settings;
 
 // Short enough on macOS that the overlaid traffic lights centre in it.
-const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 40. };
+pub const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 40. };
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
 
-/// The window's top bar, overlaid on `content` so the canvas keeps its window-space coordinates.
+/// The window's top bar, overlaid on the editor, or on the settings page that replaces it while open, so the canvas keeps its window-space coordinates.
 pub struct Shell {
-    pub content: AnyView,
+    editor: Entity<editor::Editor>,
+    settings: Entity<Settings>,
+    settings_open: bool,
+}
+
+impl Shell {
+    pub fn new(editor: Entity<editor::Editor>, cx: &mut Context<Self>) -> Self {
+        let settings = cx.new(|_| Settings::new(editor.clone()));
+        Self { editor, settings, settings_open: false }
+    }
 }
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The editor normally does this, but it isn't rendered while settings is open.
+        Layout::update(window, cx);
         let th = Theme::get(cx);
         let p = &th.tokens.palette;
-        let settings = ui::mini_button("tab-bar-settings", ui::t!(cx, tabBar.settings), icons::SETTINGS, false, &th, ui::Layout::get(cx)).occlude();
+        let settings = ui::mini_button("tab-bar-settings", ui::t!(cx, tabBar.settings), icons::SETTINGS, self.settings_open, &th, Layout::get(cx))
+            .occlude()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.settings_open = !this.settings_open;
+                cx.notify();
+            }));
         let bar = div()
             .id("tab-bar")
             .occlude()
@@ -33,7 +51,8 @@ impl Render for Shell {
             .child(div().flex_1())
             .child(div().flex().items_center().px_2().child(settings))
             .when(cfg!(target_os = "windows"), |bar| bar.child(window_controls(window, cx)));
-        div().size_full().relative().child(self.content.clone()).child(bar)
+        let content = if self.settings_open { self.settings.clone().into_any_element() } else { self.editor.clone().into_any_element() };
+        div().size_full().relative().child(content).child(bar)
     }
 }
 

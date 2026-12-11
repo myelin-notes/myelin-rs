@@ -980,9 +980,13 @@ dependencies = [
  "gpui-ce",
  "gpui-ce-fonts",
  "gpui_ce_platform",
+ "log",
  "mimalloc",
  "platform-adapter",
+ "serde",
+ "serde_json",
  "ui",
+ "web-sys",
 ]
 
 [[package]]

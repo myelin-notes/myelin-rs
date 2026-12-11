@@ -91,6 +91,14 @@ impl Editor {
         Self { canvas, chrome }
     }
 
+    pub fn set_pen_barrel_immediate(&self, on: bool, cx: &mut App) {
+        self.canvas.update(cx, |c, _| c.session.pen_barrel_immediate = on);
+    }
+
+    pub fn pen_barrel_immediate(&self, cx: &App) -> bool {
+        self.canvas.read(cx).session.pen_barrel_immediate
+    }
+
     pub fn canvas_renders(&self, cx: &App) -> u64 {
         self.canvas.read(cx).renders
     }
