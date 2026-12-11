@@ -1,4 +1,6 @@
-use gpui::{App, AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, px, size};
+mod tab_bar;
+
+use gpui::{App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 
 #[cfg(not(target_family = "wasm"))]
 #[global_allocator]
@@ -23,15 +25,18 @@ pub fn run() -> gpui::ApplicationHandle {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(size(px(320.), px(240.))),
+                // The tab bar is the title bar: macOS overlays its traffic lights on it, Windows goes frameless.
+                titlebar: Some(TitlebarOptions { title: None, appears_transparent: true, traffic_light_position: Some(point(px(12.), px(9.))) }),
                 ..Default::default()
             },
             |window, cx| {
                 ui::theme::Theme::set_color_mode(ui::theme::ColorMode::System, window, cx);
-                cx.new(|cx| {
+                let editor = cx.new(|cx| {
                     // Fires now and on every activation; a live observer is not worth it.
                     cx.observe_window_activation(window, |_, _, cx| cx.set_reduce_motion(platform_adapter::reduce_motion())).detach();
                     editor::Editor::new(window, cx)
-                })
+                });
+                cx.new(|_| tab_bar::Shell { content: editor.into() })
             },
         )
         .unwrap();

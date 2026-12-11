@@ -49,6 +49,10 @@ icons! {
     SQUARE = "square",
     PLAY = "play",
     PAUSE = "pause",
+    SETTINGS = "settings",
+    MINIMIZE = "minus",
+    MAXIMIZE = "window-maximize",
+    RESTORE = "window-restore",
 }
 
 pub fn assets() -> AssetRegistry {
