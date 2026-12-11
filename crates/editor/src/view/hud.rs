@@ -5,6 +5,7 @@ use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
 use gpui::Hsla;
 
+mod eraser;
 mod insert;
 mod layers;
 mod pen;
@@ -31,6 +32,7 @@ pub(super) enum Popover {
     Layers,
     Pen,
     Highlighter,
+    Eraser,
     Select,
 }
 
@@ -164,6 +166,24 @@ impl CanvasView {
             )
         });
         Some(div().absolute().size_full().children(sweep).child(outline).children(handles).children(points))
+    }
+
+    pub(super) fn eraser_overlay(&self, th: &Theme) -> Option<Div> {
+        let (at, radius) = self.session.eraser_cursor()?;
+        let sel = th.tokens.palette.selection;
+        let paint = move |bounds: Bounds<Pixels>, _: (), window: &mut Window, _: &mut App| {
+            let ring = || (0..48).map(|i| i as f32 / 48.0 * std::f32::consts::TAU).map(|a| gpui::point(bounds.origin.x + px(at[0] + radius * a.cos()), bounds.origin.y + px(at[1] + radius * a.sin())));
+            for (mut b, color) in [(gpui::PathBuilder::fill(), sel.opacity(0.15)), (gpui::PathBuilder::stroke(px(1.)), sel.opacity(0.5))] {
+                for (i, p) in ring().enumerate() {
+                    if i == 0 { b.move_to(p) } else { b.line_to(p) }
+                }
+                b.close();
+                if let Ok(path) = b.build() {
+                    window.paint_path(path, color);
+                }
+            }
+        };
+        Some(div().absolute().size_full().child(canvas(|_, _, _| (), paint).absolute().size_full()))
     }
 
     pub(super) fn ruler_overlay(&self, th: &Theme) -> Option<Div> {
@@ -374,7 +394,7 @@ impl Chrome {
     }
 
     fn tool_button(&self, c: &CanvasView, th: &Theme, layout: Layout, tool: Tool, glyph: &'static str, label: SharedString, cx: &Context<Self>) -> Stateful<Div> {
-        let selected = c.session.tool == tool;
+        let selected = c.session.selected_tool() == tool;
         let p = &th.tokens.palette;
         let dot = tool.ink_profile().is_some().then(|| {
             let color = pen::srgb(c.session.palette.rgb(c.session.ink(tool).color, palette::ink(th)));
@@ -383,6 +403,7 @@ impl Chrome {
         let options = match tool {
             Tool::Pen => Some(Popover::Pen),
             Tool::Highlighter => Some(Popover::Highlighter),
+            Tool::Eraser => Some(Popover::Eraser),
             Tool::Select => Some(Popover::Select),
             _ => None,
         };
@@ -392,7 +413,7 @@ impl Chrome {
             .children(more)
             .tooltip(ui::tip(label, None))
             .on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(p) = options.filter(|_| this.canvas.read(cx).session.tool == tool) {
+                if let Some(p) = options.filter(|_| this.canvas.read(cx).session.selected_tool() == tool) {
                     return this.toggle_popover(p, cx);
                 }
                 this.popover = None;
@@ -443,6 +464,7 @@ impl Chrome {
             .child(self.tool_button(c, th, layout, Tool::Select, icons::POINTER, ui::t!(cx, canvas.tools.select), cx))
             .child(self.tool_button(c, th, layout, Tool::Pen, icons::PEN, ui::t!(cx, canvas.tools.pen), cx))
             .child(self.tool_button(c, th, layout, Tool::Highlighter, icons::HIGHLIGHTER, ui::t!(cx, canvas.tools.highlighter), cx))
+            .child(self.tool_button(c, th, layout, Tool::Eraser, icons::ERASER, ui::t!(cx, canvas.tools.eraser), cx))
             .child(self.tool_button(c, th, layout, Tool::Text, icons::TEXT, ui::t!(cx, canvas.tools.text), cx))
             .child(self.tool_button(c, th, layout, Tool::Latex, icons::SIGMA, ui::t!(cx, canvas.insert.latex.label), cx))
             .child(self.tool_button(c, th, layout, Tool::Page, icons::PAGE, ui::t!(cx, canvas.tools.page), cx))
@@ -455,6 +477,7 @@ impl Chrome {
                 Popover::Layers => self.layers_panel(c, th, layout, cx),
                 Popover::Pen => div().child(self.pen_panel(c, th, layout, window, cx, Tool::Pen)),
                 Popover::Highlighter => div().child(self.pen_panel(c, th, layout, window, cx, Tool::Highlighter)),
+                Popover::Eraser => div().child(self.eraser_panel(c, th, layout, cx)),
                 Popover::Select => self.select_panel(c, th, cx),
             };
             let (key, kind) = match p {
@@ -462,6 +485,7 @@ impl Chrome {
                 Popover::Layers => ("popover-layers", ui::EnterAnimation::Pop),
                 Popover::Pen => ("popover-pen", ui::EnterAnimation::Slide(-8.)),
                 Popover::Highlighter => ("popover-highlighter", ui::EnterAnimation::Slide(-8.)),
+                Popover::Eraser => ("popover-eraser", ui::EnterAnimation::Slide(-8.)),
                 Popover::Select => ("popover-select", ui::EnterAnimation::Pop),
             };
             let anchor = ui::enter(div().absolute(), key, kind, th, window, cx).child(c.hud.track(panel));

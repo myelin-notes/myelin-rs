@@ -95,7 +95,7 @@ impl Chrome {
     }
 }
 
-const PEN_PANEL_WIDTH: f32 = 284.0;
+pub(super) const PEN_PANEL_WIDTH: f32 = 284.0;
 
 impl Chrome {
     /// The palette's swatches and an add button; `recolor` makes a colour added here go to the selection instead of the pen.

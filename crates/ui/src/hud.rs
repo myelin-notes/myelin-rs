@@ -16,6 +16,8 @@ macro_rules! icons {
 icons! {
     PEN = "pen",
     HIGHLIGHTER = "highlighter",
+    ERASER = "eraser",
+    SPLINE_POINTER = "spline-pointer",
     POINTER = "mouse-pointer-2",
     TEXT = "type",
     SIGMA = "sigma",

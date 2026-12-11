@@ -553,6 +553,27 @@ impl Document {
         moved.len() as u32
     }
 
+    /// Removes the strokes at ascending `indices` and adds `added` on top of the layer, in one transaction.
+    // ponytail: fragments land on top of the layer instead of where the stroke was; insert in place once the stroke caches track inserts.
+    pub fn replace_strokes(&mut self, id: LayerId, indices: &[u32], added: &[Vec<[u32; 2]>]) {
+        let (Some(map), Some(layer)) = (self.layer_map(id), self.layers.iter_mut().find(|l| l.id == id)) else { return };
+        let mut txn = self.doc.transact_mut();
+        let strokes = match map.get(&txn, "strokes") {
+            Some(Out::YArray(a)) => a,
+            _ if added.is_empty() => return,
+            _ => map.insert(&mut txn, "strokes", ArrayPrelim::default()),
+        };
+        let n = layer.stroke_bounds.len();
+        for &i in indices.iter().rev().filter(|&&i| (i as usize) < n) {
+            strokes.remove(&mut txn, i);
+            layer.stroke_bounds.remove(i as usize);
+            layer.removed.push(i);
+        }
+        layer.stroke_bounds.extend(added.iter().map(|l0| stroke::bounds(l0)));
+        let len = strokes.len(&txn);
+        strokes.insert_range(&mut txn, len, added.iter().map(|l0| blob_bytes(l0)));
+    }
+
     /// Does nothing for an out-of-range index.
     pub fn remove_stroke(&mut self, id: LayerId, index: u32) {
         let (Some(map), Some(layer)) = (self.layer_map(id), self.layers.iter_mut().find(|l| l.id == id)) else { return };

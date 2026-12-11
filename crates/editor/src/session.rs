@@ -9,6 +9,7 @@ use myelin_core::{
 };
 use web_time::Instant;
 
+mod eraser;
 mod selection;
 
 use crate::{
@@ -18,6 +19,7 @@ use crate::{
     ruler::{Ruler, Side},
 };
 
+pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
 pub use selection::{AnchorUi, Handle, SELECT_PAD_PX};
 use selection::{Gesture, Selection};
 
@@ -38,6 +40,7 @@ pub enum Tool {
     Latex,
     Page,
     Highlighter,
+    Eraser,
 }
 
 impl Tool {
@@ -144,6 +147,9 @@ impl Default for Highlighter {
 pub struct Session {
     pub pen: PenSettings,
     pub highlighter: Highlighter,
+    pub eraser: EraserSettings,
+    /// Apply a hardware eraser switch the moment it happens, even mid-stroke, instead of when the pen lifts.
+    pub pen_barrel_immediate: bool,
     pub palette: Palette,
     pub camera: Camera,
     pub flow: Flow,
@@ -175,6 +181,9 @@ pub struct Session {
     last_pinch: Option<Pinch>,
     mouse_pan: Option<[f32; 2]>,
     synth_next: u32,
+    erasing: eraser::Erasing,
+    hardware: eraser::Hardware,
+    previous: Option<Tool>,
 }
 
 impl Session {
@@ -249,6 +258,7 @@ impl Session {
 
     pub fn tick(&mut self, doc: &mut Document, now: Instant) {
         self.camera.tick(now);
+        self.flush_erase(doc);
         if let Some((_, since)) = &mut self.hold {
             let since = *since.get_or_insert(now);
             if now.saturating_duration_since(since).as_millis() >= HOLD_MS {
@@ -525,10 +535,25 @@ impl Session {
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
         let palette = std::mem::take(&mut self.palette);
-        *self = Self { camera, palette, tool: self.tool, pen: self.pen, highlighter: self.highlighter, select_mode: self.select_mode, tap_through_ink: self.tap_through_ink, zoom_locked: self.zoom_locked, ..Self::default() };
+        *self = Self { camera, palette, tool: self.tool, pen: self.pen, highlighter: self.highlighter, eraser: self.eraser, pen_barrel_immediate: self.pen_barrel_immediate, select_mode: self.select_mode, tap_through_ink: self.tap_through_ink, zoom_locked: self.zoom_locked, ..Self::default() };
+    }
+
+    /// The tool the user picked: a hardware eraser override doesn't count.
+    pub fn selected_tool(&self) -> Tool {
+        self.hardware.saved.unwrap_or(self.tool)
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
+        let selected = self.selected_tool();
+        if tool != selected {
+            self.previous = Some(selected);
+        }
+        self.hardware = Default::default();
+        self.erasing.reset();
+        self.activate(tool);
+    }
+
+    fn activate(&mut self, tool: Tool) {
         self.tool = tool;
         if !matches!(self.sel.gesture, Gesture::Vertex(_)) {
             self.sel.gesture = Gesture::Idle;
@@ -658,6 +683,12 @@ impl Session {
     }
 
     pub fn pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+        self.pointer_at(doc, id, phase, pos, pressure, predicted, Instant::now());
+    }
+
+    /// `pointer` for a sample received at `at`, which the eraser's scrub speed is measured against.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pointer_at(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool, at: Instant) {
         if predicted && self.ruler_owner == Some((false, id)) {
             return;
         }
@@ -667,6 +698,12 @@ impl Session {
         }
         if self.tool.ink_profile().is_some() {
             return self.pen(doc, id, phase, pos, pressure, predicted);
+        }
+        if self.tool == Tool::Eraser {
+            if !predicted {
+                self.eraser_pointer(id, phase, pos, at);
+            }
+            return;
         }
         if predicted {
             return;

@@ -77,3 +77,31 @@ fn hits_skip_dash_gaps() {
     assert!(!hits(&l0, [8.0, 0.0], 0.0));
     assert!(hits(&l0, [11.0, 0.0], 0.0));
 }
+
+fn row(xs: &[(f32, bool)]) -> Vec<[u32; 2]> {
+    xs.iter().map(|&(x, cont)| pack([x, 0.0, 1.0], 2, cont)).collect()
+}
+
+fn xs(l0: &[[u32; 2]]) -> Vec<(f32, bool)> {
+    l0.iter().map(|w| (unpack(*w).0[0], unpack(*w).2)).collect()
+}
+
+#[test]
+fn erase_runs_cuts_at_the_circle_and_keeps_breaks() {
+    let line = row(&[(0.0, false), (100.0, true)]);
+    assert_eq!(erase_runs(&line, [50.0, 40.0], 5.0), None);
+    assert_eq!(erase_runs(&line, [50.0, 0.0], 500.0), Some(vec![]));
+
+    let runs = erase_runs(&line, [50.0, 0.0], 10.0).unwrap();
+    assert_eq!(runs.len(), 2);
+    let (a, b) = (xs(&runs[0]), xs(&runs[1]));
+    assert_eq!((a[0], a.len(), b.len()), ((0.0, false), 2, 2));
+    assert!((a[1].0 - 38.9).abs() < 0.2 && (b[0].0 - 61.1).abs() < 0.2 && !b[0].1 && b[1] == (100.0, true));
+
+    // A dash gap (cont = false) is not bridged, and the circle sitting in it touches nothing.
+    let dashed = row(&[(0.0, false), (10.0, true), (50.0, false), (60.0, true)]);
+    assert_eq!(erase_runs(&dashed, [30.0, 0.0], 5.0), None);
+    let runs = erase_runs(&dashed, [5.0, 0.0], 1.0).unwrap();
+    assert_eq!(runs.len(), 2);
+    assert_eq!(xs(&runs[1]).iter().map(|p| p.1).collect::<Vec<_>>(), [false, true, false, true]);
+}

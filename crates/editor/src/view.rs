@@ -16,7 +16,8 @@ use ui::Theme;
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use mobl_adapter::{
     pen::{self, PenSample},
-    touch,
+    pencil::{self, PencilAction, PencilGesture},
+    tablet, touch,
 };
 
 use myelin_core::{
@@ -110,6 +111,7 @@ struct Stats {
 pub struct CanvasView {
     pen: Rc<Feed<PenSample>>,
     touch: Rc<Feed<TouchEvent>>,
+    pencil: Rc<Feed<PencilGesture>>,
     pen_buf: Vec<(PenSample, Instant)>,
     touch_buf: Vec<(TouchEvent, Instant)>,
     gpu: Option<Gpu>,
@@ -191,8 +193,11 @@ impl CanvasView {
         window.focus(&focus, cx);
         let pen = Feed::new(pen::subscribe());
         let touch = Feed::new(touch::subscribe());
+        let pencil = Feed::new(pencil::subscribe());
         pen.pump(cx);
         touch.pump(cx);
+        pencil.pump(cx);
+        tablet::install(window);
         let mut insets = mobl_adapter::insets::subscribe();
         cx.spawn(async move |this, cx| {
             while let Some(insets) = insets.next().await {
@@ -209,6 +214,7 @@ impl CanvasView {
         Self {
             pen,
             touch,
+            pencil,
             pen_buf: Vec::new(),
             touch_buf: Vec::new(),
             gpu: None,
@@ -285,14 +291,11 @@ impl CanvasView {
         true
     }
 
-    fn pen_sample(&mut self, s: &PenSample) {
-        if s.eraser {
-            return;
-        }
+    fn pen_sample(&mut self, s: &PenSample, at: Instant) {
         if self.hud_owns(false, s.id.0, phase(s.phase), xy(s.position)) {
             return;
         }
-        self.session.pointer(&mut self.doc, s.id.0, phase(s.phase), xy(s.position), s.pressure, s.predicted);
+        self.session.pen_input(&mut self.doc, s.id.0, phase(s.phase), s.eraser, xy(s.position), s.pressure, s.predicted, at);
         if !s.predicted && matches!(phase(s.phase), Phase::Started) {
             // Samples drain once per frame, so this is within a frame of the real touch-down.
             self.session.double_tap(&self.doc, xy(s.position), Instant::now());
@@ -305,8 +308,8 @@ impl CanvasView {
     fn drain_input(&mut self) {
         let mut buf = std::mem::take(&mut self.pen_buf);
         self.pen.drain(&mut buf);
-        for (s, _) in buf.drain(..) {
-            self.pen_sample(&s);
+        for (s, at) in buf.drain(..) {
+            self.pen_sample(&s, at);
         }
         self.pen_buf = buf;
         let mut buf = std::mem::take(&mut self.touch_buf);
@@ -318,12 +321,21 @@ impl CanvasView {
             self.session.touch(&self.doc, e.id.0, phase(e.phase), xy(e.position), at);
         }
         self.touch_buf = buf;
+        let mut gestures = Vec::new();
+        self.pencil.drain(&mut gestures);
+        for (g, _) in gestures {
+            match g.action {
+                PencilAction::SwitchEraser => self.session.switch_eraser(),
+                PencilAction::SwitchPrevious => self.session.switch_previous(),
+                _ => {}
+            }
+        }
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         match e.button {
             MouseButton::Left => {
-                self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Started, xy(e.position), 0.5, false);
+                self.session.mouse_input(&mut self.doc, MOUSE_ID, Phase::Started, tablet::eraser(), xy(e.position), Instant::now());
                 if e.click_count == 2 {
                     self.session.edit_points_at(&self.doc, xy(e.position));
                 }
@@ -340,14 +352,14 @@ impl CanvasView {
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let pos = xy(e.position);
         self.hover = Some(pos);
-        self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Moved, pos, 0.5, false);
+        self.session.mouse_input(&mut self.doc, MOUSE_ID, Phase::Moved, tablet::eraser(), pos, Instant::now());
         self.session.pan_to(pos, Instant::now());
         cx.notify();
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
         match e.button {
-            MouseButton::Left => self.session.pointer(&mut self.doc, MOUSE_ID, Phase::Ended, xy(e.position), 0.5, false),
+            MouseButton::Left => self.session.mouse_input(&mut self.doc, MOUSE_ID, Phase::Ended, tablet::eraser(), xy(e.position), Instant::now()),
             MouseButton::Middle => self.session.pan_end(),
             _ => {}
         }
@@ -635,6 +647,7 @@ impl Render for CanvasView {
         let rects = self.audio_rects.clone();
         let audio = audio::overlay(&self.audio, &self.doc, &self.session, window, &|b| rects.track(b), cx);
         let selection = self.selection(&th);
+        let eraser = self.eraser_overlay(&th);
         let ruler = self.ruler_overlay(&th);
         let cam = &self.session.camera;
         let ruler_cursor = self.hover.and_then(|p| self.session.ruler.hit(cam.screen_to_world(p), cam.zoom)).map(|part| hud::ruler_cursor(&self.session.ruler, part));
@@ -693,6 +706,7 @@ impl Render for CanvasView {
             .child(area)
             .children(ruler)
             .children(selection)
+            .children(eraser)
             .children(audio)
             .children(chrome)
             .children(overlay)
