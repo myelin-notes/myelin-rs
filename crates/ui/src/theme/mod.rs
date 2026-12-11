@@ -46,6 +46,7 @@ impl Theme {
 
     pub fn install(cx: &mut App) {
         cx.set_global(CurrentTheme(Arc::new(light())));
+        crate::focus::install(cx);
     }
 
     pub fn set(theme: Arc<Theme>, cx: &mut App) {

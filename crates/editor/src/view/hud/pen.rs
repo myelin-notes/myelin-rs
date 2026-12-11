@@ -45,7 +45,7 @@ impl Chrome {
             ),
             pen.stabilization as f32,
         );
-        let style = ui::controls::segmented(th, &[("solid", None, ui::t!(cx, canvas.toolOptions.solid)), ("dashed", None, ui::t!(cx, canvas.toolOptions.dashed))], pen.dashed as usize, {
+        let style = ui::controls::segmented(th, &[("solid", None, ui::t!(cx, canvas.toolOptions.solid)), ("dashed", None, ui::t!(cx, canvas.toolOptions.dashed))], pen.dashed as usize, cx, {
             let me = me.clone();
             move |i, _, cx| {
                 me.update(cx, |this, cx| {
@@ -194,6 +194,6 @@ impl Chrome {
             move |window: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.close_color_modal(window, cx))
         };
         let confirm = move |window: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.commit_color_modal(window, cx));
-        ui::presence("pen-color-presence", self.picker_open, th, window, cx, |phase| self.canvas.read(cx).hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm, &phase)).into_any_element())
+        ui::presence("pen-color-presence", self.picker_open, th, window, cx, |phase| self.canvas.read(cx).hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm, &phase, cx)).into_any_element())
     }
 }

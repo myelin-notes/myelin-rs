@@ -129,9 +129,37 @@ fn pen_panel_looks_the_same() {
     ui.golden(env!("CARGO_MANIFEST_DIR"), "pen-panel", gpui::Bounds::new(gpui::point(gpui::px(0.), gpui::px(200.)), gpui::size(gpui::px(340.), gpui::px(340.))));
 }
 
+fn focused(ui: &mut Harness) -> Option<gpui::FocusHandle> {
+    ui.cx.update_window(ui.window, |_, window, cx| window.focused(cx)).expect("window")
+}
+
+fn clicking_a_tool_keeps_the_canvas_focused() {
+    let mut ui = open(1440., 900.);
+    let canvas = focused(&mut ui);
+    assert!(canvas.is_some());
+    ui.click("tool-2");
+    ui.click("tool-0");
+    assert!(focused(&mut ui) == canvas, "a pointer press on the rail must not take the canvas's keys");
+}
+
+fn keyboard_reaches_and_activates_the_rail() {
+    let mut ui = open(1440., 900.);
+    ui.press("tab");
+    assert_eq!(ui.focused().as_deref(), Some("insert"), "Tab from the canvas enters the HUD");
+    ui.focus("tool-2");
+    ui.press("enter");
+    assert_eq!(ui.get("tool-2").selected, Some(true));
+    ui.focus("tool-1");
+    ui.press("space");
+    assert_eq!(ui.get("tool-1").selected, Some(true));
+    assert_eq!(ui.get("tool-2").selected, Some(false));
+}
+
 fn main() {
     run(&[
         ("selecting_a_tool_marks_only_it", selecting_a_tool_marks_only_it),
+        ("clicking_a_tool_keeps_the_canvas_focused", clicking_a_tool_keeps_the_canvas_focused),
+        ("keyboard_reaches_and_activates_the_rail", keyboard_reaches_and_activates_the_rail),
         ("second_pen_click_toggles_the_panel", second_pen_click_toggles_the_panel),
         ("select_panel_switches_between_rectangle_and_lasso", select_panel_switches_between_rectangle_and_lasso),
         ("select_panel_looks_the_same", select_panel_looks_the_same),

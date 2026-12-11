@@ -120,7 +120,7 @@ fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: O
         (false, false, None) => th.tokens.palette.muted,
         _ => look.text.color,
     };
-    crate::named(Theme::surface(div(), &look.surface), Role::Button, id, label)
+    crate::focusable(crate::named(Theme::surface(div(), &look.surface), Role::Button, id, label), th)
         .aria_selected(selected)
         .relative()
         .flex()
@@ -151,7 +151,7 @@ pub fn bar_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>
     let s = th.space(layout);
     let b = item(id, label, glyph, selected, false, tint, th, s.control_sm, s.icon_sm + px(1.));
     let b = Theme::fade(b, &th.tokens.motion.snappy);
-    if disabled { b.aria_disabled(true).opacity(0.35).cursor_default() } else { press(b, selected, 0.92, th) }
+    if disabled { b.aria_disabled(true).tab_stop(false).opacity(0.35).cursor_default() } else { press(b, selected, 0.92, th) }
 }
 
 /// Where a floating bar of `size` goes for `target` (x, y, w, h) inside `area`: centred above it, below when the top has no room,
@@ -172,7 +172,7 @@ pub fn label_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedStrin
     let s = th.space(layout);
     let look = if selected { &t.item.selected } else { &t.item.rest };
     let label: SharedString = label.into();
-    let base = th.look(crate::named(div(), Role::Button, id, label.clone()), look).flex().items_center().flex_none().h(s.control_sm.max(s.control_xs)).px(px(10.)).cursor_pointer().child(label);
+    let base = crate::focusable(th.look(crate::named(div(), Role::Button, id, label.clone()), look), th).flex().items_center().flex_none().h(s.control_sm.max(s.control_xs)).px(px(10.)).cursor_pointer().child(label);
     press(base, selected, 0.97, th)
 }
 
@@ -206,15 +206,16 @@ pub fn menu_label(th: &Theme, text: impl Into<SharedString>) -> Div {
     th.text(div().px(px(10.)).pt(px(6.)).pb(px(4.)), &th.recipes.menu.label).child(text.into())
 }
 
-pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: impl Into<SharedString>, th: &Theme) -> Stateful<Div> {
-    menu_item_with(id, icon(glyph, th.tokens.space.icon_sm, th.recipes.menu.item.rest.text.color), label, th)
+pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: impl Into<SharedString>, th: &Theme, cx: &App) -> Stateful<Div> {
+    menu_item_with(id, icon(glyph, th.tokens.space.icon_sm, th.recipes.menu.item.rest.text.color), label, th, cx)
 }
 
-pub fn menu_item_with(id: impl Into<gpui::ElementId>, leading: impl IntoElement, label: impl Into<SharedString>, th: &Theme) -> Stateful<Div> {
+pub fn menu_item_with(id: impl Into<gpui::ElementId>, leading: impl IntoElement, label: impl Into<SharedString>, th: &Theme, cx: &App) -> Stateful<Div> {
     let m = &th.recipes.menu;
-    let (hover, active) = (m.item.hover.clone(), m.item.active.clone());
+    let (hover, active, focus) = (m.item.hover.clone(), m.item.active.clone(), m.item.hover.clone());
     let label: SharedString = label.into();
-    Theme::fade(th.look(crate::named(div(), Role::MenuItem, id, label.clone()), &m.item.rest), &th.tokens.motion.snappy)
+    let id: gpui::ElementId = id.into();
+    let item = Theme::fade(th.look(crate::named(div(), Role::MenuItem, id.clone(), label.clone()), &m.item.rest), &th.tokens.motion.snappy)
         .flex()
         .items_center()
         .gap(px(10.))
@@ -224,5 +225,6 @@ pub fn menu_item_with(id: impl Into<gpui::ElementId>, leading: impl IntoElement,
         .hover_style(move |s| Theme::state(s, &hover))
         .active_style(move |s| Theme::state(s, &active))
         .child(leading)
-        .child(label)
+        .child(label);
+    crate::focus::menu_choice(item, &id, move |s| Theme::state(s, &focus), cx)
 }

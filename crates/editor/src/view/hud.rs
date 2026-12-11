@@ -446,7 +446,7 @@ impl Chrome {
         const MODES: [SelectMode; 2] = [SelectMode::Rect, SelectMode::Lasso];
         let items = [("select-rect", Some(icons::MARQUEE), ui::t!(cx, canvas.toolOptions.rectangle)), ("select-lasso", Some(icons::LASSO), ui::t!(cx, canvas.toolOptions.lasso))];
         let me = self.canvas.clone();
-        let modes = ui::controls::segmented(th, &items, c.session.select_mode as usize, move |i, _, cx| {
+        let modes = ui::controls::segmented(th, &items, c.session.select_mode as usize, cx, move |i, _, cx| {
             me.update(cx, |this, cx| {
                 this.session.select_mode = MODES[i];
                 cx.notify();

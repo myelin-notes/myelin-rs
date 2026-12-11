@@ -1,6 +1,7 @@
 pub mod color_picker;
 pub mod controls;
 pub mod env;
+mod focus;
 pub mod i18n;
 mod hud;
 mod layout;
@@ -11,6 +12,7 @@ pub mod theme;
 #[cfg(feature = "test-support")]
 pub mod testing;
 
+pub use focus::{OnSelect, focus, focus_handle, focusable, menu_nav, menu_step, radio, radio_step};
 pub use hud::*;
 pub use layout::{FormFactor, Layout};
 pub use presence::{EnterAnimation, PresenceState, enter, presence};
@@ -32,7 +34,7 @@ pub fn button_with_icon(id: impl Into<ElementId>, label: impl Into<SharedString>
     let v = th.recipes.button.variant(ButtonVariant::Outline);
     let label: SharedString = label.into();
     let (hover, active, tint) = (v.hover.clone(), v.active.clone(), v.rest.text.color);
-    Theme::fade(th.look(named(div(), Role::Button, id, label.clone()), if selected { &v.selected } else { &v.rest }), &th.tokens.motion.snappy)
+    focusable(Theme::fade(th.look(named(div(), Role::Button, id, label.clone()), if selected { &v.selected } else { &v.rest }), &th.tokens.motion.snappy), th)
         .px_2()
         .py_1()
         .cursor_pointer()
