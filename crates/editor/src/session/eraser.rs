@@ -125,9 +125,8 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
                 }
                 gone.push(b.id);
                 if mode == EraserMode::Precise {
-                    let mut outline = Vec::new();
-                    shape_block::outline(shape, b.rect, *size, *dashed, u8::try_from(*color).unwrap_or(0), &mut outline);
-                    let records = densify(&outline);
+                    let mut records = Vec::new();
+                    shape_block::outline(shape, b.rect, *size, *dashed, u8::try_from(*color).unwrap_or(0), &mut records);
                     match stroke::erase_runs(&records, c, r) {
                         Some(runs) => added.extend(runs),
                         None => added.push(records),
@@ -142,26 +141,6 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
         }
         erase_ink(doc, layer, circles, mode);
     }
-}
-
-/// Shape outlines are sampled every `SHAPE_SPACING` world units like myelin's, since precise erasing only drops sampled points.
-const SHAPE_SPACING: f32 = 2.0;
-
-fn densify(records: &[[u32; 2]]) -> Vec<[u32; 2]> {
-    let mut out = Vec::with_capacity(records.len());
-    for (i, w) in records.iter().enumerate() {
-        let (p, color, cont) = stroke::unpack(*w);
-        if i > 0 && cont {
-            let a = stroke::unpack(records[i - 1]).0;
-            let steps = ((p[0] - a[0]).hypot(p[1] - a[1]) / SHAPE_SPACING).ceil().max(1.0) as u32;
-            for k in 1..steps {
-                let t = k as f32 / steps as f32;
-                out.push(stroke::pack(std::array::from_fn(|j| a[j] + (p[j] - a[j]) * t), color, true));
-            }
-        }
-        out.push(*w);
-    }
-    out
 }
 
 /// Ink hung in the layer's pages: points are relative to the page and the ink's origin, so circles are moved into that space.

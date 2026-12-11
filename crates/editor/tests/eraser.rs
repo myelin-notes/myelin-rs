@@ -41,19 +41,19 @@ fn erases_across_visible_layers_and_skips_hidden() {
 }
 
 #[test]
-fn precise_drops_the_sampled_points_under_the_circle() {
+fn precise_cuts_a_sparse_stroke_at_the_circle() {
     let (mut d, mut s) = (Document::new(), Session::default());
     let layer = d.add_layer();
-    d.add_stroke(layer, &pack_stroke(&(0..=10).map(|i| [i as f32 * 10.0, 50.0, 1.0]).collect::<Vec<_>>(), 0));
+    d.add_stroke(layer, &line(50.0));
     s.set_tool(Tool::Eraser);
     s.eraser.mode = EraserMode::Precise;
     s.eraser.radius = 12.0;
     s.eraser.grow = false;
     drag(&mut s, &mut d, [50.0, 50.0], [50.0, 50.0]);
     let xs: Vec<Vec<f32>> = d.strokes(layer, 0).iter().map(|l0| l0.iter().map(|w| unpack(*w).0[0]).collect()).collect();
-    assert_eq!(xs, [vec![0.0, 10.0, 20.0, 30.0], vec![70.0, 80.0, 90.0, 100.0]]);
-    // The circle between samples touches none of them.
-    drag(&mut s, &mut d, [35.0, 62.0], [35.0, 62.0]);
+    assert_eq!(xs, [vec![0.0, 36.0], vec![64.0, 100.0]]);
+    // Just clear of the stroke's edge.
+    drag(&mut s, &mut d, [20.0, 64.0], [20.0, 64.0]);
     assert_eq!(d.layers()[0].strokes(), 2);
 }
 

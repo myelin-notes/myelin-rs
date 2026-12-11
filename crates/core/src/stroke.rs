@@ -73,33 +73,49 @@ pub fn hits(l0: &[[u32; 2]], p: [f32; 2], tol: f32) -> bool {
     })
 }
 
-/// The runs of a stroke's points that lie outside the circle at `c` of radius `r`, widened by each point's own radius.
-/// `None` when no point is inside; no runs when all are. A `cont = false` record starts a new run.
+// Myelin erases raw pointer samples a few units apart; stored strokes are RDP-simplified, so they're resampled to that spacing first.
+const ERASE_SPACING: f32 = 2.0;
+
+/// The runs of a stroke, resampled every `ERASE_SPACING`, whose points lie outside the circle at `c` of radius `r`, widened by each point's own radius.
+/// `None` when no point is inside; no runs when all are. A `cont = false` record starts a new run. Runs come back simplified.
 pub fn erase_runs(l0: &[[u32; 2]], c: [f32; 2], r: f32) -> Option<Vec<Vec<[u32; 2]>>> {
-    let mut runs: Vec<Vec<[u32; 2]>> = Vec::new();
+    let mut runs: Vec<(Vec<P3>, u8)> = Vec::new();
     let (mut open, mut erased) = (false, false);
-    for w in l0 {
-        let (p, color, cont) = unpack(*w);
+    let mut visit = |p: P3, color: u8, cont: bool| {
         if (p[0] - c[0]).hypot(p[1] - c[1]) <= r + p[2] {
             (open, erased) = (false, true);
-            continue;
+            return;
         }
-        if !cont {
-            open = false;
-        }
-        if !open {
-            runs.push(Vec::new());
+        if !cont || !open {
+            runs.push((Vec::new(), color));
             open = true;
         }
-        let run = runs.last_mut().unwrap();
-        run.push(pack(p, color, cont && !run.is_empty()));
+        runs.last_mut().unwrap().0.push(p);
+    };
+    for (i, w) in l0.iter().enumerate() {
+        let (p, color, cont) = unpack(*w);
+        if i > 0 && cont {
+            let a = unpack(l0[i - 1]).0;
+            let steps = ((p[0] - a[0]).hypot(p[1] - a[1]) / ERASE_SPACING).ceil().max(1.0) as u32;
+            for k in 1..steps {
+                let t = k as f32 / steps as f32;
+                visit(std::array::from_fn(|j| a[j] + (p[j] - a[j]) * t), color, true);
+            }
+        }
+        visit(p, color, cont);
     }
-    // The shader needs at least two points.
-    for run in runs.iter_mut().filter(|r| r.len() == 1) {
-        let (p, color, _) = unpack(run[0]);
-        run.push(pack(p, color, true));
+    if !erased {
+        return None;
     }
-    erased.then_some(runs)
+    let (mut out, mut scratch) = (Vec::new(), Vec::new());
+    Some(
+        runs.into_iter()
+            .map(|(pts, color)| {
+                rdp(&pts, COMMIT_TOL, &mut out, &mut scratch);
+                pack_stroke(&out, color)
+            })
+            .collect(),
+    )
 }
 
 pub fn radius(width: f32, ema: &mut f32, raw: f32) -> f32 {
