@@ -53,8 +53,7 @@ impl Popover {
 }
 
 fn is_plain(e: &KeyDownEvent, key: &str) -> bool {
-    let m = &e.keystroke.modifiers;
-    e.keystroke.key == key && !(m.control || m.alt || m.platform || m.function || m.shift)
+    e.keystroke.key == key && !e.keystroke.modifiers.modified()
 }
 
 /// Moves focus into a panel that has no first choice of its own: onto the panel, then on to its first tab stop once it has drawn.

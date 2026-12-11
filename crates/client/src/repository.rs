@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, Render, Role, SharedString, Subscription, Task, Transformation, Window, StyledImage as _, anchored, deferred, div, point, prelude::*, px, radians, relative};
+use gpui::{Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, Pixels, Render, Role, SharedString, Subscription, Task, Transformation, Window, StyledImage as _, anchored, deferred, div, point, prelude::*, px, radians, relative};
 use myelin_core::repository::{RepositoryConfig, remote::oauth::now_ms};
 use ui::{Layout, Theme, icon, icons, theme::Look};
 
@@ -475,20 +475,27 @@ fn avatar(th: &Theme, url: Option<&str>, fallback: &'static str) -> AnyElement {
         .into_any_element()
 }
 
+fn spinner(id: &'static str, size: Pixels, color: Hsla, reduce_motion: bool) -> AnyElement {
+    let glyph = icon(icons::LOADER, size, color);
+    if reduce_motion {
+        return glyph.into_any_element();
+    }
+    glyph.with_animation(id, Animation::new(Duration::from_secs(1)).repeat(), |g, t| g.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))).into_any_element()
+}
+
 fn badge(th: &Theme, look: &Look, mark: Mark, text: impl Into<SharedString>, reduce_motion: bool) -> Div {
     let color = look.text.color;
     let mark = match mark {
         Mark::Icon(g) => icon(g, px(12.), color).into_any_element(),
         Mark::Dot => div().size(px(6.)).rounded_full().bg(color).into_any_element(),
-        Mark::Spin if reduce_motion => icon(icons::LOADER, px(12.), color).into_any_element(),
-        Mark::Spin => icon(icons::LOADER, px(12.), color).with_animation("settings-sync-spin", Animation::new(Duration::from_secs(1)).repeat(), |g, t| g.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))).into_any_element(),
+        Mark::Spin => spinner("settings-sync-spin", px(12.), color, reduce_motion),
     };
     th.look(div().flex().flex_none().items_center().gap(px(6.)).h(px(22.)).px(px(8.)).rounded(px(6.)), look).child(mark).child(text.into())
 }
 
 fn note(th: &Theme, text: SharedString) -> Div {
     let p = &th.tokens.palette;
-    th.text(div().px(px(14.)).py(px(10.)).rounded(px(8.)).bg(p.destructive_soft).text_color(p.destructive_text).line_height(relative(1.5)), &th.recipes.text.muted).text_color(p.destructive_text).child(text)
+    th.text(div().px(px(14.)).py(px(10.)).rounded(px(8.)).bg(p.destructive_soft).line_height(relative(1.5)), &th.recipes.text.muted).text_color(p.destructive_text).child(text)
 }
 
 fn action(th: &Theme, id: &'static str, label: SharedString, glyph: &'static str, disabled: bool) -> gpui::Stateful<Div> {
@@ -614,7 +621,7 @@ impl RepositoryView {
     fn menu_note(th: &Theme, text: SharedString, spin: bool, reduce: bool) -> Div {
         let p = &th.tokens.palette;
         let row = th.text(div().flex().items_center().gap(px(8.)).px(px(10.)).py(px(8.)), &th.recipes.text.label).text_color(p.muted);
-        if spin { row.child(badge_mark(th, reduce)).child(text) } else { row.child(text) }
+        row.children(spin.then(|| spinner("settings-sync-menu-spin", px(14.), p.muted, reduce))).child(text)
     }
 
     fn popup(&self, th: &Theme, id: &'static str, items: Vec<AnyElement>, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -637,7 +644,7 @@ impl RepositoryView {
         let current = selected.or(self.user.as_ref().filter(|_| r.owner.is_empty()).map(|u| (u, icons::USER))).map_or_else(|| avatar(th, None, icons::USER), |(a, g)| avatar(th, a.avatar_url.as_deref(), g));
         let placeholder = ui::t!(cx, settings.repository.fields.owner.select);
         // With orgs, or while loading, it opens; a loaded account with none has nothing to choose.
-        if !(!self.orgs.is_empty() || self.owners_loading || self.user.is_none()) {
+        if self.orgs.is_empty() && !self.owners_loading && self.user.is_some() {
             return self.trigger(th, "settings-sync-owner", Field::Owner, current, &r.owner, placeholder, true, true, cx).into_any_element();
         }
         let mut field = div().relative().flex_1().min_w_0().child(self.trigger(th, "settings-sync-owner", Field::Owner, current, &r.owner, placeholder, false, disabled, cx));
@@ -732,15 +739,6 @@ impl RepositoryView {
             rows.push(note(th, e.into()).rounded(px(0.)).into_any_element());
         }
         ui::controls::setting_group(th, rows)
-    }
-}
-
-fn badge_mark(th: &Theme, reduce: bool) -> AnyElement {
-    let color = th.tokens.palette.muted;
-    if reduce {
-        icon(icons::LOADER, px(14.), color).into_any_element()
-    } else {
-        icon(icons::LOADER, px(14.), color).with_animation("settings-sync-menu-spin", Animation::new(Duration::from_secs(1)).repeat(), |g, t| g.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))).into_any_element()
     }
 }
 

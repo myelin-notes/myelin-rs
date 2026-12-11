@@ -72,17 +72,15 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
         }
     };
 
-    let (down, drag, hover, set) = (st.clone(), st.clone(), st.clone(), on_scroll.clone());
+    let (down, drag, hover) = (st.clone(), st.clone(), st.clone());
+    let (by_a11y, set) = (on_scroll.clone(), on_scroll.clone());
     let el = crate::named(div(), Role::ScrollBar, id.clone(), label).aria_numeric_value(f64::from(scroll / max)).aria_min_numeric_value(0.).aria_max_numeric_value(1.);
-    let handle2 = handle.clone();
     let el = el.on_a11y_action(AccessibleAction::SetValue, move |data, w, _| {
         if let Some(ActionData::NumericValue(v)) = data {
-            handle2.set_offset(point(handle2.offset().x, px(-(*v as f32).clamp(0., 1.) * max)));
-            w.refresh();
+            by_a11y((*v as f32).clamp(0., 1.) * max, w);
         }
     });
     let drag_id = id.clone();
-    let drag_set = on_scroll.clone();
     Some(
         el.absolute()
             .top_0()
@@ -90,7 +88,7 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
             .bottom_0()
             .w(px(WIDTH))
             .opacity(alpha)
-            .child(canvas({ let s = st.clone(); move |b, _, _| s.bounds.set(b) }, |_, _, _, _| {}).absolute().size_full())
+            .child(canvas(move |b, _, _| st.bounds.set(b), |_, _, _, _| {}).absolute().size_full())
             .child(div().absolute().top(px(top)).left(px(INSET)).w(px(WIDTH - 2. * INSET)).h(px(len)).rounded_full().bg(th.tokens.palette.border_strong))
             .on_hover(move |h, w, cx| {
                 hover.hover.set(*h);
@@ -117,7 +115,7 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
                 let b = drag.bounds.get();
                 let track = b.size.height.as_f32();
                 if let Some((_, len)) = thumb(track, viewport, max, 0.) {
-                    drag_set(scroll_for((e.event.position.y - b.top()).as_f32() - grab, track, len, max), w);
+                    on_scroll(scroll_for((e.event.position.y - b.top()).as_f32() - grab, track, len, max), w);
                 }
             }),
     )

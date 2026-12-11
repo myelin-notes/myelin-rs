@@ -1,4 +1,3 @@
-//! GitHub sync for the local repository: the scheduler, sign-in, and the listing calls behind the settings pickers.
 //! Ported from the legacy app's `RepositoryEngine::schedule`/`synchronize`, `NativeRepository` and `github/credentials.ts`.
 //! Network and credential work runs on background threads; the UI only ever reads `RepositoryStatus`.
 
@@ -25,7 +24,7 @@ use myelin_core::repository::{
     remote::{
         begin, branches, exchange, finish,
         oauth::{self, now_ms, ClientConfig, CredentialStore, OAuthTokens},
-        org_repos, orgs, user, user_repos, Error, GitHub, Remote, SyncOutcome,
+        org_repos, orgs, user, user_repos, Error, GitHub, HttpClient, Remote, SyncOutcome,
     },
     FsStorage, Repository, RepositoryConfig,
 };
@@ -35,7 +34,8 @@ pub use http::images;
 use http::Http;
 use keychain::Keychain;
 
-pub const SIGN_IN_REQUIRED: &str = "GitHub access expired or was revoked. Sign in again from Settings to resume sync.";
+const SIGN_IN_REQUIRED: &str = "GitHub access expired or was revoked. Sign in again from Settings to resume sync.";
+const NOT_CONFIGURED: &str = "GitHub sign-in is not configured in this build.";
 const ATTEMPTS: usize = 3;
 const INTERVAL: Duration = Duration::from_secs(30);
 const DEBOUNCE: Duration = Duration::from_secs(1);
@@ -55,7 +55,6 @@ const CLIENT_SECRET: &str = match option_env!("VITE_GITHUB_CLIENT_SECRET") {
 
 pub type SharedRepository = Arc<Mutex<Repository<FsStorage>>>;
 
-/// What the UI observes; read with `RepositorySync::status`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct RepositoryStatus {
     pub config: RepositoryConfig,
@@ -196,7 +195,6 @@ async fn sync_once(repo: &Mutex<Repository<FsStorage>>, remote: &impl Remote) ->
 
 /// Whether the sign-in was lost, which ends the session.
 async fn cycle(env: &Env, report: &mut Reporter, repo: &Mutex<Repository<FsStorage>>, remote: &impl Remote) -> bool {
-    use myelin_core::repository::remote::HttpClient;
     let mut run = Box::pin(sync_once(repo, remote).fuse());
     let mut slow = Box::pin(env.http.sleep(SLOW).fuse());
     let result = select_biased! {
@@ -231,7 +229,6 @@ async fn cycle(env: &Env, report: &mut Reporter, repo: &Mutex<Repository<FsStora
 }
 
 async fn session(env: &Env, report: &mut Reporter, repo: &Mutex<Repository<FsStorage>>, remote: &impl Remote, wake: &mut mpsc::Receiver<Wake>) -> bool {
-    use myelin_core::repository::remote::HttpClient;
     let has_local = {
         let r = repo.lock().unwrap();
         !r.nodes().is_empty() || r.is_dirty() || r.sync_state().head_revision.is_some()
@@ -272,7 +269,6 @@ async fn session(env: &Env, report: &mut Reporter, repo: &Mutex<Repository<FsSto
 }
 
 async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>) {
-    use myelin_core::repository::remote::HttpClient;
     let mut report = Reporter { main: env.main.clone(), epoch: env.epoch, status: RepositoryStatus::new(config.clone()) };
     report.send();
     let Some(dir) = env.root.as_ref().map(|r| r.join(config.storage_dir())) else {
@@ -296,7 +292,7 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
     };
     loop {
         let Some(client) = client_config() else {
-            return report.stop(Some("GitHub sign-in is not configured in this build.".into()));
+            return report.stop(Some(NOT_CONFIGURED.into()));
         };
         let store = Keychain { main: env.main.clone(), credential_id: credential_id.clone() };
         // Errors here read as not signed in, like the legacy readiness check.
@@ -320,10 +316,6 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
     }
 }
 
-struct SignIn {
-    abort: AbortHandle,
-}
-
 pub struct RepositorySync {
     status: RepositoryStatus,
     root: Option<PathBuf>,
@@ -332,7 +324,7 @@ pub struct RepositorySync {
     http: Http,
     epoch: u64,
     worker: Option<Worker>,
-    sign_in: Option<SignIn>,
+    sign_in: Option<AbortHandle>,
     last_manual: Option<Instant>,
     _pump: Task<()>,
 }
@@ -484,7 +476,7 @@ impl RepositorySync {
     pub fn sign_in(&mut self, cx: &mut Context<Self>) -> Task<SignInResult> {
         self.cancel_sign_in(cx);
         let Some(client) = client_config() else {
-            return Task::ready(SignInResult::Failed("GitHub sign-in is not configured in this build.".into()));
+            return Task::ready(SignInResult::Failed(NOT_CONFIGURED.into()));
         };
         let title = ui::t!(cx, settings.repository.auth.browserCallback.title, provider = "GitHub").to_string();
         let page_message = ui::t!(cx, settings.repository.auth.browserCallback.message).to_string();
@@ -496,7 +488,7 @@ impl RepositorySync {
             let credentials = oauth::sign_in(&http, &browser, &client, &mut random, now_ms()).await?;
             store.save(&credentials)
         });
-        self.sign_in = Some(SignIn { abort });
+        self.sign_in = Some(abort);
         let flow = cx.background_executor().spawn(flow);
         cx.spawn(async move |this, cx| {
             let result = match flow.await {
@@ -516,8 +508,8 @@ impl RepositorySync {
     }
 
     pub fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
-        if let Some(s) = self.sign_in.take() {
-            s.abort.abort();
+        if let Some(abort) = self.sign_in.take() {
+            abort.abort();
             #[cfg(target_os = "ios")]
             cx.background_executor().spawn(auth::cancel()).detach();
         }
@@ -546,7 +538,7 @@ impl RepositorySync {
         cx.background_executor().spawn(async move {
             let run = async {
                 let credentials = store.load()?.ok_or(Error::Auth)?;
-                let client = client.ok_or_else(|| Error::Invalid("GitHub sign-in is not configured in this build.".into()))?;
+                let client = client.ok_or_else(|| Error::Invalid(NOT_CONFIGURED.into()))?;
                 call(http.clone(), OAuthTokens::new(http, store, client, now_ms, credentials)).await
             };
             run.await.map_err(|e| message(&e))

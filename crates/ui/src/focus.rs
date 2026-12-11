@@ -50,11 +50,6 @@ pub fn focusable(el: Stateful<Div>, th: &Theme) -> Stateful<Div> {
     el.tab_index(0).focus_visible_style(move |s| s.shadow(vec![ring])).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
 }
 
-pub(crate) fn is_modified(e: &gpui::KeyDownEvent) -> bool {
-    let m = &e.keystroke.modifiers;
-    m.control || m.alt || m.platform || m.function || m.shift
-}
-
 /// The index a radio group moves to for `key` from item `i` of `n`, wrapping at both ends.
 pub fn radio_step(key: &str, i: usize, n: usize) -> Option<usize> {
     match key {
@@ -71,7 +66,7 @@ pub fn radio(el: Stateful<Div>, ids: &std::rc::Rc<[ElementId]>, i: usize, select
     let handle = focus_handle(&ids[i], cx).tab_stop(i == selected);
     let ids = ids.clone();
     focusable(el.track_focus(&handle), th).on_key_down(move |e, window, cx| {
-        if is_modified(e) {
+        if e.keystroke.modifiers.modified() {
             return;
         }
         if let Some(j) = radio_step(&e.keystroke.key, i, ids.len()) {

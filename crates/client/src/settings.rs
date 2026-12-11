@@ -167,10 +167,7 @@ impl Settings {
         }
         let (view, offset) = (self.scroll.bounds(), self.scroll.offset().y);
         let (top, bottom) = (view.top() + view.size.height * SPY_BAND.0, view.top() + view.size.height * SPY_BAND.1);
-        let crossing = SECTIONS.iter().enumerate().find(|(i, _)| {
-            // Child bounds are laid out without the scroll offset.
-            self.scroll.bounds_for_item(i + 1).is_some_and(|b| b.top() + offset < bottom && b.bottom() + offset > top)
-        });
+        let crossing = SECTIONS.iter().enumerate().find(|(i, _)| self.scroll.bounds_for_item(i + 1).is_some_and(|b| b.top() + offset < bottom && b.bottom() + offset > top));
         if let Some((_, &s)) = crossing {
             self.spied = s;
         }
@@ -195,7 +192,6 @@ impl Settings {
                 .text_color(if current { fg } else { muted })
                 .child(icon(s.icon(), px(14.), if current { fg } else { muted }))
                 .child(th.text(div(), &th.recipes.text.caption).font_weight(gpui::FontWeight::MEDIUM).text_size(px(13.)).text_color(if current { fg } else { muted }).child(title))
-                // Mint node on the current item.
                 .children(current.then(|| div().ml_auto().size(px(6.)).rounded_full().bg(p.accent).border_1().border_color(p.signal_ink)));
             let item = if current { Theme::paint(item, &th.recipes.card) } else { item.hover_style(|s| s.bg(p.hover)) };
             item.on_click(cx.listener(move |this, _, _, cx| this.jump(i, cx)))
@@ -212,16 +208,12 @@ impl Settings {
     }
 
     fn section(&self, s: Section, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
-        #[cfg(not(target_family = "wasm"))]
-        if s == Section::Sync {
-            return self.titled(s, th, self.repository.clone().into_any_element(), cx);
-        }
         let rows = match s {
             Section::Appearance => vec![self.theme_row(th, layout, cx)],
             Section::Language => self.language_rows(th, layout, cx),
             Section::Input => vec![self.pen_row(th, layout, cx)],
             #[cfg(not(target_family = "wasm"))]
-            Section::Sync => unreachable!(),
+            Section::Sync => return self.titled(s, th, self.repository.clone().into_any_element(), cx),
             Section::About => vec![ui::controls::setting_row(
                 th,
                 layout,
@@ -315,7 +307,7 @@ impl Render for Settings {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let p = &th.tokens.palette;
         let wide = f32::from(window.viewport_size().width) >= RAIL_MIN_WIDTH;
-        self.follow(&Theme::get(cx), window);
+        self.follow(&th, window);
         let active = self.active();
         let gutter = if layout.phone() { px(16.) } else { px(32.) };
         let heading = if layout.phone() { &th.recipes.text.display_compact } else { &th.recipes.text.display };
