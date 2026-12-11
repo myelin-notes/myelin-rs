@@ -16,6 +16,7 @@ fn open(path: std::path::PathBuf) -> (Harness, Rc<RefCell<Option<Entity<Editor>>
             let prefs = Prefs::open(path);
             sync::init(repository::load_config(&prefs), cx);
             cx.set_global(prefs);
+            cx.set_reduce_motion(true);
         },
         move |window, cx| {
             let e = cx.new(|cx| Editor::new(window, cx));
@@ -90,6 +91,65 @@ fn kind_choice_persists_and_reaches_sync() {
     assert_eq!(Prefs::open(path).get::<RepositoryConfig>(repository::REPOSITORY_CONFIG), Some(RepositoryConfig::Local));
 }
 
+fn shell(ui: &mut Harness) -> Entity<Shell> {
+    ui.cx.update_window(ui.window, |root, _, _| root.downcast::<Shell>().unwrap()).unwrap()
+}
+
+fn scroll(ui: &mut Harness) -> gpui::ScrollHandle {
+    let shell = shell(ui);
+    ui.cx.update(|cx| shell.read(cx).settings().read(cx).scroll().clone())
+}
+
+fn wheel(ui: &mut Harness, dy: f32) {
+    let event = gpui::ScrollWheelEvent { position: gpui::point(gpui::px(700.), gpui::px(400.)), delta: gpui::ScrollDelta::Pixels(gpui::point(gpui::px(0.), gpui::px(dy))), ..Default::default() };
+    ui.cx.update_window(ui.window, |_, window, cx| window.dispatch_event(gpui::PlatformInput::ScrollWheel(event), cx)).unwrap();
+    ui.frame();
+    ui.frame();
+}
+
+fn closing_settings_returns_focus_to_the_canvas() {
+    let (mut ui, editor) = open(tmp("focus"));
+    let editor = editor.borrow().clone().unwrap();
+    let focused = |ui: &mut Harness| ui.cx.update_window(ui.window, |_, window, cx| editor.read(cx).is_focused(window, cx)).unwrap();
+    assert!(focused(&mut ui));
+    ui.click("tab-bar-settings");
+    ui.cx.update_window(ui.window, |_, window, cx| window.blur(cx)).unwrap();
+    ui.click("tab-bar-settings");
+    assert!(focused(&mut ui));
+}
+
+fn rail_click_scrolls_and_highlights_the_target() {
+    let (mut ui, _) = open(tmp("rail"));
+    ui.click("tab-bar-settings");
+    let scroll = scroll(&mut ui);
+    assert_eq!(ui.get("settings-rail-appearance").selected, Some(true));
+
+    ui.click("settings-rail-language");
+    let b = scroll.bounds_for_item(2).unwrap();
+    assert_eq!(scroll.offset().y, -(b.origin.y - scroll.bounds().origin.y));
+    assert_eq!(ui.get("settings-rail-language").selected, Some(true));
+
+    // The last section can't reach the top, but the click still marks it, until the user scrolls away.
+    ui.click("settings-rail-about");
+    assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    assert_eq!(ui.get("settings-rail-about").selected, Some(true));
+    wheel(&mut ui, 600.);
+    assert_eq!(ui.get("settings-rail-about").selected, Some(false));
+}
+
+fn scroll_without_a_wheel_event_moves_the_highlight() {
+    let (mut ui, _) = open(tmp("spy"));
+    ui.click("tab-bar-settings");
+    let scroll = scroll(&mut ui);
+    // gpui applies this during prepaint, after render has read the offset.
+    scroll.scroll_to_top_of_item(2);
+    let settings = shell(&mut ui).read_with(&ui.cx, |s, _| s.settings().clone());
+    ui.cx.update(|cx| settings.update(cx, |_, cx| cx.notify()));
+    ui.frame();
+    assert_eq!(ui.get("settings-rail-language").selected, Some(true));
+    assert_eq!(ui.get("settings-rail-appearance").selected, Some(false));
+}
+
 fn main() {
     // The sync worker opens its repository under the app data dir, which follows HOME.
     // SAFETY: nothing else is running yet.
@@ -98,5 +158,8 @@ fn main() {
         ("settings_button_toggles_the_page", settings_button_toggles_the_page),
         ("choices_apply_and_persist", choices_apply_and_persist),
         ("kind_choice_persists_and_reaches_sync", kind_choice_persists_and_reaches_sync),
+        ("closing_settings_returns_focus_to_the_canvas", closing_settings_returns_focus_to_the_canvas),
+        ("rail_click_scrolls_and_highlights_the_target", rail_click_scrolls_and_highlights_the_target),
+        ("scroll_without_a_wheel_event_moves_the_highlight", scroll_without_a_wheel_event_moves_the_highlight),
     ]);
 }

@@ -22,7 +22,10 @@ pub fn run() -> gpui::ApplicationHandle {
     #[cfg(target_os = "android")]
     app.on_open_urls(sync::deep_link);
 
-    app.with_assets(ui::assets()).with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
+    let app = app.with_assets(ui::assets()).with_quit_mode(QuitMode::LastWindowClosed);
+    #[cfg(not(target_family = "wasm"))]
+    let app = app.with_http_client(sync::images());
+    app.run(|cx: &mut App| {
         // The web platform resolves the default font to IBM Plex Sans, so it must stay registered there.
         #[cfg(target_family = "wasm")]
         cx.text_system().add_fonts(vec![std::borrow::Cow::Borrowed(*gpui_fonts::IBM_PLEX)]).expect("load bundled font");
@@ -55,6 +58,7 @@ pub fn run() -> gpui::ApplicationHandle {
                 });
                 let pen_barrel = cx.global::<prefs::Prefs>().get::<bool>(settings::PEN_BARREL_IMMEDIATE).unwrap_or(false);
                 editor.update(cx, |e, cx| e.set_pen_barrel_immediate(pen_barrel, cx));
+                editor.update(cx, |e, cx| e.focus(window, cx));
                 cx.new(|cx| tab_bar::Shell::new(editor, cx))
             },
         )

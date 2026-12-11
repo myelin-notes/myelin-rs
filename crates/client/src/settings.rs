@@ -1,4 +1,6 @@
-use gpui::{App, Context, Entity, IntoElement, Render, Role, ScrollHandle, SharedString, Window, div, prelude::*, px};
+use std::time::Instant;
+
+use gpui::{App, Context, Entity, IntoElement, Pixels, Render, Role, ScrollHandle, SharedString, Window, div, point, prelude::*, px};
 use ui::{Layout, Theme, icon, icons, theme::ColorMode};
 
 use crate::prefs::Prefs;
@@ -76,9 +78,20 @@ pub fn color_mode(prefs: &Prefs) -> ColorMode {
     THEMES.iter().find(|t| t.0 == name).map_or(ColorMode::System, |t| t.1)
 }
 
+// A rail jump in flight; `last` is what it wrote to the offset, so any other change is the user scrolling.
+struct Fly {
+    from: Pixels,
+    to: Pixels,
+    start: Instant,
+    last: Pixels,
+}
+
 pub struct Settings {
     editor: Entity<editor::Editor>,
     scroll: ScrollHandle,
+    fly: Option<Fly>,
+    // A clicked section stays highlighted at its offset, even when the page ends before it reaches the spy line.
+    pinned: Option<(Section, Pixels)>,
     #[cfg(not(target_family = "wasm"))]
     repository: Entity<crate::repository::RepositoryView>,
 }
@@ -88,17 +101,70 @@ impl Settings {
         Self {
             editor,
             scroll: ScrollHandle::new(),
+            fly: None,
+            pinned: None,
             #[cfg(not(target_family = "wasm"))]
             repository: cx.new(crate::repository::RepositoryView::new),
         }
     }
 
-    // Bounds are last frame's, so the section nearest the top line is read against the same snapshot as the scroll offset.
+    pub fn closed(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        self.repository.update(cx, |r, cx| r.sign_in_abandoned(cx));
+        #[cfg(target_family = "wasm")]
+        let _ = cx;
+        (self.fly, self.pinned) = (None, None);
+    }
+
+    pub fn scroll(&self) -> &ScrollHandle {
+        &self.scroll
+    }
+
+    fn jump(&mut self, i: usize, cx: &mut Context<Self>) {
+        let Some(b) = self.scroll.bounds_for_item(i + 1) else { return };
+        let offset = self.scroll.offset();
+        let to = -(b.origin.y - self.scroll.bounds().origin.y).clamp(px(0.), self.scroll.max_offset().y);
+        self.pinned = Some((SECTIONS[i], to));
+        if cx.reduce_motion() {
+            self.fly = None;
+            self.scroll.set_offset(point(offset.x, to));
+        } else {
+            self.fly = Some(Fly { from: offset.y, to, start: Instant::now(), last: offset.y });
+        }
+        cx.notify();
+    }
+
+    // Runs in render, which every scroll and animation frame triggers, so it sees the offset of the frame about to paint.
+    fn follow(&mut self, th: &Theme, window: &mut Window) {
+        let offset = self.scroll.offset();
+        if let Some(f) = &mut self.fly {
+            if offset.y != f.last {
+                (self.fly, self.pinned) = (None, None);
+            } else {
+                let s = th.tokens.motion.rise.sample(f.start.elapsed());
+                let y = if s.is_complete() { f.to } else { f.from + (f.to - f.from) * s.progress.get() };
+                f.last = y;
+                self.scroll.set_offset(point(offset.x, y));
+                if s.is_complete() {
+                    self.fly = None;
+                } else {
+                    window.request_animation_frame();
+                }
+            }
+        } else if self.pinned.is_some_and(|(_, y)| y != offset.y) {
+            self.pinned = None;
+        }
+    }
+
+    // Bounds are laid out without the scroll offset, so a section's place on screen is its bounds plus the current offset.
     fn active(&self) -> Section {
-        let top = self.scroll.bounds().origin.y;
+        if let Some((s, _)) = self.pinned {
+            return s;
+        }
+        let (top, offset) = (self.scroll.bounds().origin.y, self.scroll.offset().y);
         let mut active = SECTIONS[0];
         for (i, s) in SECTIONS.iter().enumerate() {
-            if self.scroll.bounds_for_item(i + 1).is_some_and(|b| f32::from(b.origin.y - top) < SPY_LINE) {
+            if self.scroll.bounds_for_item(i + 1).is_some_and(|b| f32::from(b.origin.y + offset - top) < SPY_LINE) {
                 active = *s;
             }
         }
@@ -126,11 +192,7 @@ impl Settings {
                 // Mint node on the current item.
                 .children(current.then(|| div().ml_auto().size(px(6.)).rounded_full().bg(p.accent).border_1().border_color(p.signal_ink)));
             let item = if current { Theme::paint(item, &th.recipes.card) } else { item.hover_style(|s| s.bg(p.hover)) };
-            // ponytail: jumps instantly (what reduce motion asks for); gpui has no animated scroll to upgrade to.
-            item.on_click(cx.listener(move |this, _, _, cx| {
-                this.scroll.scroll_to_top_of_item(i + 1);
-                cx.notify();
-            }))
+            item.on_click(cx.listener(move |this, _, _, cx| this.jump(i, cx)))
         });
         div()
             .flex()
@@ -241,21 +303,15 @@ impl Render for Settings {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let p = &th.tokens.palette;
         let wide = f32::from(window.viewport_size().width) >= RAIL_MIN_WIDTH;
+        self.follow(&Theme::get(cx), window);
         let active = self.active();
         let gutter = if layout.phone() { px(16.) } else { px(32.) };
         let heading = if layout.phone() { &th.recipes.text.display_compact } else { &th.recipes.text.display };
         let sections: Vec<_> = SECTIONS.iter().map(|&s| self.section(s, &th, layout, cx).into_any_element()).collect();
-        let entity = cx.entity();
         let column = div()
             .id("settings-scroll")
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
-            .on_scroll_wheel(move |_, window, cx| {
-                // The bounds the spy reads are painted a frame late, so repaint once more.
-                entity.update(cx, |_, cx| cx.notify());
-                let entity = entity.clone();
-                window.on_next_frame(move |_, cx| entity.update(cx, |_, cx| cx.notify()));
-            })
             .flex_1()
             .min_w_0()
             .max_w(px(740.))

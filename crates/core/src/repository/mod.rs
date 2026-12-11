@@ -83,6 +83,7 @@ fn default_ids() -> IdSource {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct SyncState {
+    pub last_remote_sync_at: Option<u64>,
     pub head_revision: Option<String>,
     pub file_revisions: HashMap<String, Option<String>>,
     pub file_ids: HashMap<String, String>,

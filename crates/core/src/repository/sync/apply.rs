@@ -176,6 +176,7 @@ impl<S: Storage> Repository<S> {
             writes.push(Write::Put(OUTBOX.into(), serde_json::to_vec(&outbox)?));
         }
         sync.document_generations = std::mem::take(&mut self.sync.document_generations);
+        sync.last_remote_sync_at = Some(crate::repository::remote::oauth::now_ms());
         writes.push(Write::Put(SYNC.into(), serde_json::to_vec(&sync)?));
         self.s.apply(&writes)?;
         self.manifest = manifest;

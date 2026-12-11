@@ -1,6 +1,6 @@
 use std::time::Duration;
 
-use gpui::{Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, FontWeight, IntoElement, Render, Role, SharedString, Subscription, Task, Transformation, Window, anchored, deferred, div, point, prelude::*, px, radians, relative};
+use gpui::{Animation, AnimationExt as _, AnyElement, App, Context, Div, Entity, FontWeight, Hsla, IntoElement, Render, Role, SharedString, Subscription, Task, Transformation, Window, StyledImage as _, anchored, deferred, div, point, prelude::*, px, radians, relative};
 use myelin_core::repository::{RepositoryConfig, remote::oauth::now_ms};
 use ui::{Layout, Theme, icon, icons, theme::Look};
 
@@ -382,6 +382,12 @@ impl RepositoryView {
         cx.notify();
     }
 
+    pub(crate) fn sign_in_abandoned(&mut self, cx: &mut Context<Self>) {
+        if self.awaiting {
+            self.cancel_sign_in(cx);
+        }
+    }
+
     fn cancel_sign_in(&mut self, cx: &mut Context<Self>) {
         self.awaiting = false;
         self.sign_in_task = None;
@@ -404,6 +410,29 @@ impl RepositoryView {
             .ok();
         }));
     }
+}
+
+fn glyph(th: &Theme, g: &'static str) -> AnyElement {
+    icon(g, px(16.), th.tokens.palette.muted).into_any_element()
+}
+
+fn placeholder_avatar(bg: Hsla, fg: Hsla, g: &'static str) -> AnyElement {
+    div().flex().flex_none().items_center().justify_center().size(px(20.)).rounded_full().bg(bg).child(icon(g, px(12.), fg)).into_any_element()
+}
+
+// Asks GitHub for 2x the shown size so retina stays sharp while the decoded image stays small.
+fn avatar(th: &Theme, url: Option<&str>, fallback: &'static str) -> AnyElement {
+    let (bg, fg) = (th.tokens.palette.hover, th.tokens.palette.muted);
+    let Some(url) = url else { return placeholder_avatar(bg, fg, fallback) };
+    let url = format!("{url}{}s=40", if url.contains('?') { '&' } else { '?' });
+    gpui::img(url)
+        .size(px(20.))
+        .flex_none()
+        .rounded_full()
+        .object_fit(gpui::ObjectFit::Cover)
+        .with_loading(move || placeholder_avatar(bg, fg, fallback))
+        .with_fallback(move || placeholder_avatar(bg, fg, fallback))
+        .into_any_element()
 }
 
 fn badge(th: &Theme, look: &Look, mark: Mark, text: impl Into<SharedString>, reduce_motion: bool) -> Div {
@@ -485,7 +514,7 @@ impl RepositoryView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn trigger(&self, th: &Theme, id: &'static str, field: Field, glyph: &'static str, value: &str, placeholder: SharedString, lock: bool, disabled: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
+    fn trigger(&self, th: &Theme, id: &'static str, field: Field, leading: AnyElement, value: &str, placeholder: SharedString, lock: bool, disabled: bool, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let p = &th.tokens.palette;
         let open = self.open == Some(field);
         let label: SharedString = if value.is_empty() { placeholder.clone() } else { value.to_owned().into() };
@@ -498,7 +527,7 @@ impl RepositoryView {
             .h(px(36.))
             .px(px(10.))
             .rounded(px(8.))
-            .child(icon(glyph, px(16.), p.muted))
+            .child(leading)
             .child(th.text(div().min_w_0().truncate(), &th.recipes.field.text).when(value.is_empty(), |d| d.text_color(p.muted)).child(label))
             .children(lock.then(|| icon(icons::LOCK, px(12.), p.muted)))
             .child(icon(icons::DOWN, px(14.), p.muted).ml_auto())
@@ -514,10 +543,10 @@ impl RepositoryView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn menu_item(&self, th: &Theme, id: String, glyph: &'static str, label: &str, trailing: Option<SharedString>, lock: bool, selected: bool, field: Field, cx: &mut Context<Self>) -> impl IntoElement {
+    fn menu_item(&self, th: &Theme, id: String, leading: AnyElement, label: &str, trailing: Option<SharedString>, lock: bool, selected: bool, field: Field, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &th.tokens.palette;
         let value = label.to_owned();
-        ui::menu_item(id, glyph, label.to_owned(), th)
+        ui::menu_item_with(id, leading, label.to_owned(), th)
             .aria_selected(selected)
             .when(selected, |d| d.bg(p.hover))
             .children(trailing.map(|t| th.text(div().ml_auto(), &th.recipes.text.caption).text_color(p.muted).child(t)))
@@ -545,14 +574,16 @@ impl RepositoryView {
 
     fn owner_field(&self, th: &Theme, r: &Remote, window: &Window, cx: &mut Context<Self>) -> AnyElement {
         let disabled = !self.token_present;
-        let user_selected = self.user.as_ref().is_some_and(|u| u.login == r.owner);
-        let glyph = if !user_selected && self.orgs.iter().any(|o| o.login == r.owner) { icons::BUILDING } else { icons::USER };
+        let selected = self.user.iter().chain(&self.orgs).find(|a| a.login == r.owner);
+        let selected = selected.map(|a| (a, if self.user.as_ref().is_some_and(|u| u.login == a.login) { icons::USER } else { icons::BUILDING }));
+        // An unset owner shows the user's own avatar once loaded.
+        let current = selected.or(self.user.as_ref().filter(|_| r.owner.is_empty()).map(|u| (u, icons::USER))).map_or_else(|| avatar(th, None, icons::USER), |(a, g)| avatar(th, a.avatar_url.as_deref(), g));
         let placeholder = ui::t!(cx, settings.repository.fields.owner.select);
         // With orgs, or while loading, it opens; a loaded account with none has nothing to choose.
         if !(!self.orgs.is_empty() || self.owners_loading || self.user.is_none()) {
-            return self.trigger(th, "settings-sync-owner", Field::Owner, glyph, &r.owner, placeholder, true, true, cx).into_any_element();
+            return self.trigger(th, "settings-sync-owner", Field::Owner, current, &r.owner, placeholder, true, true, cx).into_any_element();
         }
-        let mut field = div().relative().flex_1().min_w_0().child(self.trigger(th, "settings-sync-owner", Field::Owner, glyph, &r.owner, placeholder, false, disabled, cx));
+        let mut field = div().relative().flex_1().min_w_0().child(self.trigger(th, "settings-sync-owner", Field::Owner, current, &r.owner, placeholder, false, disabled, cx));
         if self.open == Some(Field::Owner) && !disabled {
             let items: Vec<AnyElement> = if self.owners_loading && self.user.is_none() {
                 vec![Self::menu_note(th, ui::t!(cx, settings.repository.fields.owner.loading), true, cx.reduce_motion()).into_any_element()]
@@ -561,7 +592,7 @@ impl RepositoryView {
                 let org = ui::t!(cx, settings.repository.fields.owner.org);
                 let user = self.user.iter().map(|u| (u, icons::USER, you.clone()));
                 user.chain(self.orgs.iter().map(|o| (o, icons::BUILDING, org.clone())))
-                    .map(|(a, g, tag)| self.menu_item(th, format!("settings-sync-owner-{}", a.login), g, &a.login, Some(tag), false, a.login == r.owner, Field::Owner, cx).into_any_element())
+                    .map(|(a, g, tag)| self.menu_item(th, format!("settings-sync-owner-{}", a.login), avatar(th, a.avatar_url.as_deref(), g), &a.login, Some(tag), false, a.login == r.owner, Field::Owner, cx).into_any_element())
                     .collect()
             };
             field = field.child(self.popup(th, "settings-sync-owner", items, window, cx));
@@ -573,14 +604,14 @@ impl RepositoryView {
         let disabled = !self.token_present || r.owner.trim().is_empty();
         let placeholder = if disabled { ui::t!(cx, settings.repository.fields.repo.pickOwner) } else { ui::t!(cx, settings.repository.fields.repo.select) };
         let private = self.repos.iter().find(|p| p.name == r.repo).is_some_and(|p| p.private);
-        let mut field = div().relative().flex_1().min_w_0().child(self.trigger(th, "settings-sync-repo", Field::Repo, icons::BOOK, &r.repo, placeholder, private, disabled, cx));
+        let mut field = div().relative().flex_1().min_w_0().child(self.trigger(th, "settings-sync-repo", Field::Repo, glyph(th, icons::BOOK), &r.repo, placeholder, private, disabled, cx));
         if self.open == Some(Field::Repo) && !disabled {
             let items: Vec<AnyElement> = if self.repos.is_empty() {
                 let loading = self.repos_loading;
                 let text = if loading { ui::t!(cx, settings.repository.fields.repo.loading) } else { ui::t!(cx, settings.repository.fields.repo.empty) };
                 vec![Self::menu_note(th, text, loading, cx.reduce_motion()).into_any_element()]
             } else {
-                self.repos.iter().map(|p| self.menu_item(th, format!("settings-sync-repo-{}", p.name), icons::BOOK, &p.name, None, p.private, p.name == r.repo, Field::Repo, cx).into_any_element()).collect()
+                self.repos.iter().map(|p| self.menu_item(th, format!("settings-sync-repo-{}", p.name), icon(icons::BOOK, th.tokens.space.icon_sm, th.recipes.menu.item.rest.text.color).into_any_element(), &p.name, None, p.private, p.name == r.repo, Field::Repo, cx).into_any_element()).collect()
             };
             field = field.child(self.popup(th, "settings-sync-repo", items, window, cx));
         }
@@ -591,14 +622,14 @@ impl RepositoryView {
         let disabled = !self.token_present || r.repo.trim().is_empty();
         let placeholder = if disabled { ui::t!(cx, settings.repository.fields.branch.pickRepo) } else { ui::t!(cx, settings.repository.fields.branch.select) };
         let protected = self.branches.iter().find(|b| b.name == r.branch).is_some_and(|b| b.protected);
-        let mut field = div().relative().flex_1().min_w_0().child(self.trigger(th, "settings-sync-branch", Field::Branch, icons::GIT_BRANCH, &r.branch, placeholder, protected, disabled, cx));
+        let mut field = div().relative().flex_1().min_w_0().child(self.trigger(th, "settings-sync-branch", Field::Branch, glyph(th, icons::GIT_BRANCH), &r.branch, placeholder, protected, disabled, cx));
         if self.open == Some(Field::Branch) && !disabled {
             let items: Vec<AnyElement> = if self.branches.is_empty() {
                 let loading = self.branches_loading;
                 let text = if loading { ui::t!(cx, settings.repository.fields.branch.loading) } else { ui::t!(cx, settings.repository.fields.branch.empty) };
                 vec![Self::menu_note(th, text, loading, cx.reduce_motion()).into_any_element()]
             } else {
-                self.branches.iter().map(|b| self.menu_item(th, format!("settings-sync-branch-{}", b.name), icons::GIT_BRANCH, &b.name, None, b.protected, b.name == r.branch, Field::Branch, cx).into_any_element()).collect()
+                self.branches.iter().map(|b| self.menu_item(th, format!("settings-sync-branch-{}", b.name), icon(icons::GIT_BRANCH, th.tokens.space.icon_sm, th.recipes.menu.item.rest.text.color).into_any_element(), &b.name, None, b.protected, b.name == r.branch, Field::Branch, cx).into_any_element()).collect()
             };
             field = field.child(self.popup(th, "settings-sync-branch", items, window, cx));
         }

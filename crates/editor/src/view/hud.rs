@@ -95,6 +95,15 @@ impl Editor {
         self.canvas.update(cx, |c, _| c.session.pen_barrel_immediate = on);
     }
 
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.canvas.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.canvas.read(cx).focus.is_focused(window)
+    }
+
     pub fn pen_barrel_immediate(&self, cx: &App) -> bool {
         self.canvas.read(cx).session.pen_barrel_immediate
     }

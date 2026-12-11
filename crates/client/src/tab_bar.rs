@@ -15,6 +15,10 @@ pub struct Shell {
 }
 
 impl Shell {
+    pub fn settings(&self) -> &Entity<Settings> {
+        &self.settings
+    }
+
     pub fn new(editor: Entity<editor::Editor>, cx: &mut Context<Self>) -> Self {
         let settings = cx.new(|cx| Settings::new(editor.clone(), cx));
         Self { editor, settings, settings_open: false }
@@ -29,8 +33,12 @@ impl Render for Shell {
         let p = &th.tokens.palette;
         let settings = ui::mini_button("tab-bar-settings", ui::t!(cx, tabBar.settings), icons::SETTINGS, self.settings_open, &th, Layout::get(cx))
             .occlude()
-            .on_click(cx.listener(|this, _, _, cx| {
+            .on_click(cx.listener(|this, _, window, cx| {
                 this.settings_open = !this.settings_open;
+                if !this.settings_open {
+                    this.settings.update(cx, |s, cx| s.closed(cx));
+                    this.editor.update(cx, |e, cx| e.focus(window, cx));
+                }
                 cx.notify();
             }));
         let bar = div()

@@ -207,6 +207,10 @@ pub fn menu_label(th: &Theme, text: impl Into<SharedString>) -> Div {
 }
 
 pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: impl Into<SharedString>, th: &Theme) -> Stateful<Div> {
+    menu_item_with(id, icon(glyph, th.tokens.space.icon_sm, th.recipes.menu.item.rest.text.color), label, th)
+}
+
+pub fn menu_item_with(id: impl Into<gpui::ElementId>, leading: impl IntoElement, label: impl Into<SharedString>, th: &Theme) -> Stateful<Div> {
     let m = &th.recipes.menu;
     let (hover, active) = (m.item.hover.clone(), m.item.active.clone());
     let label: SharedString = label.into();
@@ -219,6 +223,6 @@ pub fn menu_item(id: impl Into<gpui::ElementId>, glyph: &'static str, label: imp
         .cursor_pointer()
         .hover_style(move |s| Theme::state(s, &hover))
         .active_style(move |s| Theme::state(s, &active))
-        .child(icon(glyph, th.tokens.space.icon_sm, m.item.rest.text.color))
+        .child(leading)
         .child(label)
 }

@@ -226,6 +226,7 @@ fn apply_merges_remote_state_and_keeps_edits_made_during_the_sync() {
     let ch = r.apply_plan(&c, p, sync).unwrap();
     assert!(ch.changed.contains(&"new".to_string()));
     assert_eq!(r.sync_state().head_revision.as_deref(), Some("h"));
+    assert!(r.sync_state().last_remote_sync_at.is_some());
     assert_eq!(stroke_count(&r.load_document("a").unwrap().encode()), 3);
     assert!(r.load_document("new").is_ok());
     // "gone" is tombstoned remotely, so another device removed it.

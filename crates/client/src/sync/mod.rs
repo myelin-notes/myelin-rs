@@ -31,6 +31,7 @@ use myelin_core::repository::{
 };
 
 use auth::Browser;
+pub use http::images;
 use http::Http;
 use keychain::Keychain;
 
@@ -284,7 +285,11 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
         Err(e) => return report.stop(Some(format!("Could not open the repository: {e}"))),
     };
     let _ = env.main.0.unbounded_send(Msg::Update(env.epoch, Update::Repository(repo.clone())));
-    report.status.pending_remote_writes = repo.lock().unwrap().outbox().len();
+    {
+        let r = repo.lock().unwrap();
+        report.status.pending_remote_writes = r.outbox().len();
+        report.status.last_remote_sync_at = r.sync_state().last_remote_sync_at;
+    }
     let RepositoryConfig::GitHub { owner, repo: name, branch, credential_id } = config.normalized() else {
         report.status.initializing = false;
         return report.send();

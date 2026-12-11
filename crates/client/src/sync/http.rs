@@ -13,12 +13,16 @@ pub struct Http {
     executor: BackgroundExecutor,
 }
 
+fn install_provider() {
+    static PROVIDER: Once = Once::new();
+    // The deprecation is only about missing post-quantum suites, which GitHub does not need.
+    #[allow(deprecated)]
+    PROVIDER.call_once(|| drop(rustls::crypto::ring::default_provider().install_default()));
+}
+
 impl Http {
     pub fn new(executor: BackgroundExecutor) -> Self {
-        static PROVIDER: Once = Once::new();
-        // The deprecation is only about missing post-quantum suites, which GitHub does not need.
-        #[allow(deprecated)]
-        PROVIDER.call_once(|| drop(rustls::crypto::ring::default_provider().install_default()));
+        install_provider();
         // Redirects come back to core, which must not forward the token to the archive host.
         let agent = ureq::Agent::config_builder().max_redirects(0).http_status_as_error(false).timeout_global(Some(TIMEOUT)).build().into();
         Self { agent, executor }
@@ -56,5 +60,34 @@ impl HttpClient for Http {
 
     async fn sleep(&self, d: Duration) {
         self.executor.timer(d).await;
+    }
+}
+
+const MAX_IMAGE: u64 = 8 * 1024 * 1024;
+
+struct Images(ureq::Agent);
+
+/// The client behind gpui's `img()`; gpui caches each decoded URL, so a reopened menu never refetches.
+pub fn images() -> std::sync::Arc<dyn gpui::http_client::HttpClient> {
+    install_provider();
+    let agent = ureq::Agent::config_builder().http_status_as_error(false).timeout_global(Some(Duration::from_secs(30))).build().into();
+    std::sync::Arc::new(Images(agent))
+}
+
+impl gpui::http_client::HttpClient for Images {
+    fn get(&self, url: &str, _follow_redirects: bool) -> futures::future::BoxFuture<'static, anyhow::Result<gpui::http_client::HttpResponse>> {
+        let (agent, url) = (self.0.clone(), url.to_owned());
+        let (tx, rx) = futures::channel::oneshot::channel();
+        // ureq blocks, and avatar fetches are rare enough that a short-lived thread beats a pool.
+        std::thread::spawn(move || {
+            let fetch = || -> anyhow::Result<_> {
+                let mut response = agent.get(&url).call()?;
+                let status = response.status();
+                let body = response.body_mut().with_config().limit(MAX_IMAGE).read_to_vec()?;
+                Ok(gpui::http_client::HttpResponse { status, body })
+            };
+            drop(tx.send(fetch()));
+        });
+        Box::pin(async move { rx.await? })
     }
 }
