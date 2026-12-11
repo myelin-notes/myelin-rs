@@ -150,6 +150,30 @@ fn scroll_without_a_wheel_event_moves_the_highlight() {
     assert_eq!(ui.get("settings-rail-appearance").selected, Some(false));
 }
 
+fn dragging_the_scrollbar_thumb_scrolls_and_moves_the_highlight() {
+    let (mut ui, _) = open(tmp("drag"));
+    ui.click("tab-bar-settings");
+    let scroll = scroll(&mut ui);
+    let bar = ui.get("settings-scrollbar").bounds.expect("scrollbar has bounds");
+    let at = |y| gpui::point(bar.center().x, bar.top() + gpui::px(y));
+    let send = |ui: &mut Harness, e: gpui::PlatformInput| {
+        ui.cx.update_window(ui.window, |_, window, cx| window.dispatch_event(e, cx)).unwrap();
+        ui.frame();
+        ui.frame();
+    };
+    let mods = gpui::Modifiers::default();
+    let btn = gpui::MouseButton::Left;
+    send(&mut ui, gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: btn, position: at(4.), modifiers: mods, click_count: 1, first_mouse: false }));
+    for y in [20., 200., 5000.] {
+        send(&mut ui, gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent { position: at(y), pressed_button: Some(btn), modifiers: mods }));
+    }
+    send(&mut ui, gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: btn, position: at(5000.), modifiers: mods, click_count: 1 }));
+    assert_eq!(scroll.offset().y, -scroll.max_offset().y);
+    assert_eq!(ui.get("settings-rail-appearance").selected, Some(false));
+    assert_eq!(ui.ids("settings-rail-").into_iter().filter(|id| ui.get(id).selected == Some(true)).count(), 1);
+    assert_eq!(ui.get("settings-scrollbar").value, Some(1.));
+}
+
 fn main() {
     // The sync worker opens its repository under the app data dir, which follows HOME.
     // SAFETY: nothing else is running yet.
@@ -159,6 +183,7 @@ fn main() {
         ("choices_apply_and_persist", choices_apply_and_persist),
         ("kind_choice_persists_and_reaches_sync", kind_choice_persists_and_reaches_sync),
         ("closing_settings_returns_focus_to_the_canvas", closing_settings_returns_focus_to_the_canvas),
+        ("dragging_the_scrollbar_thumb_scrolls_and_moves_the_highlight", dragging_the_scrollbar_thumb_scrolls_and_moves_the_highlight),
         ("rail_click_scrolls_and_highlights_the_target", rail_click_scrolls_and_highlights_the_target),
         ("scroll_without_a_wheel_event_moves_the_highlight", scroll_without_a_wheel_event_moves_the_highlight),
     ]);

@@ -6,7 +6,8 @@ use ui::{Layout, Theme, icon, icons, theme::ColorMode};
 use crate::prefs::Prefs;
 
 const RAIL_MIN_WIDTH: f32 = 1100.;
-const SPY_LINE: f32 = 160.;
+// Tauri's IntersectionObserver band: rootMargin -20% top, -70% bottom.
+const SPY_BAND: (f32, f32) = (0.2, 0.3);
 
 pub const THEME: &str = "theme";
 pub const LANGUAGE: &str = "language";
@@ -92,6 +93,8 @@ pub struct Settings {
     fly: Option<Fly>,
     // A clicked section stays highlighted at its offset, even when the page ends before it reaches the spy line.
     pinned: Option<(Section, Pixels)>,
+    // Kept while no section crosses the band, like Tauri's spy.
+    spied: Section,
     #[cfg(not(target_family = "wasm"))]
     repository: Entity<crate::repository::RepositoryView>,
 }
@@ -103,6 +106,7 @@ impl Settings {
             scroll: ScrollHandle::new(),
             fly: None,
             pinned: None,
+            spied: SECTIONS[0],
             #[cfg(not(target_family = "wasm"))]
             repository: cx.new(crate::repository::RepositoryView::new),
         }
@@ -157,18 +161,20 @@ impl Settings {
     }
 
     // Bounds are laid out without the scroll offset, so a section's place on screen is its bounds plus the current offset.
-    fn active(&self) -> Section {
+    fn active(&mut self) -> Section {
         if let Some((s, _)) = self.pinned {
             return s;
         }
-        let (top, offset) = (self.scroll.bounds().origin.y, self.scroll.offset().y);
-        let mut active = SECTIONS[0];
-        for (i, s) in SECTIONS.iter().enumerate() {
-            if self.scroll.bounds_for_item(i + 1).is_some_and(|b| f32::from(b.origin.y + offset - top) < SPY_LINE) {
-                active = *s;
-            }
+        let (view, offset) = (self.scroll.bounds(), self.scroll.offset().y);
+        let (top, bottom) = (view.top() + view.size.height * SPY_BAND.0, view.top() + view.size.height * SPY_BAND.1);
+        let crossing = SECTIONS.iter().enumerate().find(|(i, _)| {
+            // Child bounds are laid out without the scroll offset.
+            self.scroll.bounds_for_item(i + 1).is_some_and(|b| b.top() + offset < bottom && b.bottom() + offset > top)
+        });
+        if let Some((_, &s)) = crossing {
+            self.spied = s;
         }
-        active
+        self.spied
     }
 
     fn rail(&self, active: Section, th: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
@@ -312,10 +318,7 @@ impl Render for Settings {
             .id("settings-scroll")
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
-            .flex_1()
-            .min_w_0()
-            .max_w(px(740.))
-            .h_full()
+            .size_full()
             .flex()
             .flex_col()
             .gap(px(56.))
@@ -323,6 +326,8 @@ impl Render for Settings {
             .pb(px(48.))
             .child(th.text(div(), heading).child(ui::t!(cx, tabBar.settings)))
             .children(sections);
+        let bar = ui::scrollbar::scrollbar("settings-scrollbar", ui::t!(cx, tabBar.settings), &self.scroll, &th, window, cx);
+        let column = div().relative().flex_1().min_w_0().max_w(px(740.)).h_full().child(column).children(bar);
         div()
             .id("settings")
             .size_full()

@@ -5,6 +5,7 @@ pub mod i18n;
 mod hud;
 mod layout;
 mod presence;
+pub mod scrollbar;
 mod track;
 pub mod theme;
 #[cfg(feature = "test-support")]
