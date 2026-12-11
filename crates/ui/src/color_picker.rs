@@ -113,12 +113,13 @@ pub struct ColorPicker {
     text: Entity<EditableTextState>,
     /// The field's text as the picker last agreed on it, so only the user's edits are parsed back.
     seen: String,
+    focus_pending: bool,
     _observe: Subscription,
 }
 
 impl ColorPicker {
-    /// Controls get ids `{id}.area`, `{id}.hue`, `{id}.hex` and `{id}.preview`; the hex field takes focus.
-    pub fn new(id: impl Into<ElementId>, hsv: [f32; 3], window: &mut Window, cx: &mut App) -> Entity<Self> {
+    /// Controls get ids `{id}.area`, `{id}.hue`, `{id}.hex` and `{id}.preview`; the hex field takes focus on the first frame.
+    pub fn new(id: impl Into<ElementId>, hsv: [f32; 3], cx: &mut App) -> Entity<Self> {
         let id = id.into();
         cx.new(|cx| {
             let seen = to_hex(hsv_to_rgb(hsv));
@@ -134,8 +135,7 @@ impl ColorPicker {
                 }
                 cx.notify();
             });
-            window.focus(&text.read(cx).focus_handle(cx), cx);
-            Self { id, hsv, text, seen, _observe: observe }
+            Self { id, hsv, text, seen, focus_pending: true, _observe: observe }
         })
     }
 
@@ -153,10 +153,21 @@ impl ColorPicker {
     }
 }
 
+impl gpui::Focusable for ColorPicker {
+    fn focus_handle(&self, cx: &App) -> gpui::FocusHandle {
+        self.text.read(cx).focus_handle(cx)
+    }
+}
+
 impl Render for ColorPicker {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let me = cx.entity();
+        // Focus waits for the first frame so whatever hosts the picker can note what had focus before it.
+        if std::mem::take(&mut self.focus_pending) {
+            let handle = self.text.read(cx).focus_handle(cx);
+            window.on_next_frame(move |window, cx| window.focus(&handle, cx));
+        }
         let picker = sv_and_hue(&self.id, self.hsv, &th, cx, move |hsv, w, cx| me.update(cx, |this, cx| this.set(hsv, w, cx)));
         let preview = crate::controls::swatch(sub_id(&self.id, "preview"), crate::t!(cx, canvas.toolOptions.newColorPreview), solid(self.hsv), false, &th, layout);
         let field =

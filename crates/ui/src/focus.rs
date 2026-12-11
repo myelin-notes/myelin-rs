@@ -1,6 +1,6 @@
 use std::{cell::RefCell, collections::{HashMap, HashSet}, time::{Duration, Instant}};
 
-use gpui::{App, Div, ElementId, FocusHandle, Global, MouseButton, SharedString, Stateful, Window, prelude::*};
+use gpui::{App, Div, ElementId, FocusHandle, Global, MouseButton, SharedString, Stateful, WeakFocusHandle, Window, prelude::*};
 
 use crate::{theme::Shadow, Theme};
 
@@ -14,6 +14,8 @@ struct Registry {
     // Menu choices are reached by arrow keys, so they aren't tab stops.
     roving: RefCell<HashSet<ElementId>>,
     typed: RefCell<Option<(String, Instant)>>,
+    // What had focus when each modal opened; `None` when nothing did.
+    openers: RefCell<HashMap<ElementId, Option<WeakFocusHandle>>>,
 }
 
 impl Global for Registry {}
@@ -141,5 +143,28 @@ pub fn menu_nav(menu: Stateful<Div>, id: ElementId, items: Vec<(ElementId, Share
 
 /// Marks `el` as a menu choice: reachable by arrow keys through `menu_nav`, highlighted like a hovered item while it has keyboard focus.
 pub(crate) fn menu_choice(el: Stateful<Div>, id: &ElementId, highlight: impl Fn(gpui::StyleRefinement) -> gpui::StyleRefinement + 'static, cx: &App) -> Stateful<Div> {
-    el.track_focus(&focus_handle(id, cx)).focus_visible_style(highlight).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+    // Pointer hover only joins the keyboard highlight once a choice of the menu has focus, so hovering a menu opened by pointer leaves the canvas its keys.
+    let id = id.clone();
+    el.track_focus(&focus_handle(&id, cx)).focus_visible_style(highlight).on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default()).on_hover(move |hovered, window, cx| {
+        if *hovered && menu_has_focus(window, cx) {
+            focus(&id, window, cx);
+        }
+    })
+}
+
+/// Notes what has focus for the modal `id`; called while it opens, before its content takes focus.
+pub(crate) fn remember_opener(id: &ElementId, window: &Window, cx: &App) {
+    if let Some(r) = cx.try_global::<Registry>() {
+        r.openers.borrow_mut().insert(id.clone(), window.focused(cx).map(|h| h.downgrade()));
+    }
+}
+
+/// Gives focus back to what `remember_opener` noted for `id`, once; a handle that no longer exists leaves focus where the caller put it.
+pub(crate) fn restore_opener(id: &ElementId, window: &mut Window, cx: &mut App) {
+    let Some(handle) = cx.try_global::<Registry>().and_then(|r| r.openers.borrow_mut().remove(id)).flatten().and_then(|h| h.upgrade()) else { return };
+    window.focus(&handle, cx);
+}
+
+fn menu_has_focus(window: &Window, cx: &App) -> bool {
+    cx.try_global::<Registry>().is_some_and(|r| r.roving.borrow().iter().any(|id| r.handles.borrow().get(id).is_some_and(|h| h.is_focused(window))))
 }

@@ -584,6 +584,7 @@ impl EditableTextElement {
         let document_origin = prepaint.interactivity.document_origin();
 
         let ime_handler = ElementInputHandler::new(inner_bounds, entity.clone());
+        window.insert_tab_stop(&prepaint.focus_handle);
         window.handle_input(&prepaint.focus_handle, ime_handler, cx);
 
         window.on_mouse_event({

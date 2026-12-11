@@ -139,6 +139,10 @@ impl Harness {
             .expect("window")
     }
 
+    pub fn has_focus(&mut self, handle: &gpui::FocusHandle) -> bool {
+        self.cx.update_window(self.window, |_, window, _| handle.is_focused(window)).expect("window")
+    }
+
     pub fn focus(&mut self, id: &str) {
         self.act(id, accesskit::Action::Focus, None);
     }

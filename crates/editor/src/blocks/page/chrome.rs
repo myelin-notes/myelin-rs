@@ -4,7 +4,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, svg,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
@@ -24,6 +24,7 @@ const LABEL_H: f32 = 24.0;
 const LABEL_UP: f32 = 26.0;
 const MENU_BTN: f32 = 22.0;
 const MENU_W: f32 = 200.0;
+const MENU_ID: &str = "page-frame-menu";
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Format {
@@ -297,7 +298,18 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, t
         }
     };
     let (fg, hover) = (th.tokens.palette.fg, th.tokens.palette.hover);
-    let menu_btn = ui::named(div(), Role::Button, ("page-menu", n), ui::t!(cx, canvas.frame.openMenu))
+    // Enter, Space, Down and Up open the menu from its button; only then does focus move into it.
+    let toggle = |keyboard: bool| {
+        on::<(), _>(st_rc, me, move |st: &mut State, _, window, cx| {
+            st.menu = if st.menu == Some(id) { None } else { Some(id) };
+            if keyboard && st.menu.is_some() {
+                ui::focus(&ElementId::from(("menu", 0usize)), window, cx);
+            }
+        })
+    };
+    let (by_key, by_pointer, by_arrow) = (toggle(true), toggle(false), toggle(true));
+    let menu_id = ElementId::from(("page-menu", n));
+    let menu_btn = ui::focusable(ui::named(div(), Role::Button, menu_id.clone(), ui::t!(cx, canvas.frame.openMenu)).track_focus(&ui::focus_handle(&menu_id, cx)), th)
         .flex_none()
         .size(px(MENU_BTN * s))
         .rounded(px(6.0 * s))
@@ -309,9 +321,17 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, t
         .text_color(muted)
         .hover_style(move |h| h.bg(hover).text_color(fg))
         .child(svg().path(icons::ELLIPSIS).size(px(14.0 * s)).flex_none().text_color(muted))
-        .on_click(on(st_rc, me, move |st: &mut State, _, _, _| {
-            st.menu = if st.menu == Some(id) { None } else { Some(id) };
-        }));
+        .on_key_down({
+            let st = st_rc.clone();
+            move |e: &KeyDownEvent, window, cx| {
+                let plain = !e.keystroke.modifiers.modified();
+                if plain && matches!(e.keystroke.key.as_str(), "down" | "up") && st.borrow().menu != Some(id) {
+                    cx.stop_propagation();
+                    by_arrow(&(), window, cx);
+                }
+            }
+        })
+        .on_click(move |e: &ClickEvent, window, cx| if e.is_keyboard() { by_key(&(), window, cx) } else { by_pointer(&(), window, cx) });
     div()
         .absolute()
         .left(px(at[0]))
@@ -342,14 +362,24 @@ fn start_rename(st: &mut State, doc: &Document, id: BlockId, window: &mut Window
 }
 
 fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, id: BlockId, p: &Page, at: [f32; 2], cx: &App) -> AnyElement {
-    let item = |n: usize, label: SharedString, checked: bool, f: fn(&mut State, &mut CanvasView, BlockId, &mut Window, &mut Context<CanvasView>)| {
-        button(("menu", n), label, checked, th)
+    let trigger = ElementId::from(("page-menu", id.counter as usize));
+    let mut entries: Vec<(ElementId, SharedString)> = Vec::new();
+    let mut item = |n: usize, label: SharedString, checked: bool, f: fn(&mut State, &mut CanvasView, BlockId, &mut Window, &mut Context<CanvasView>)| {
+        let item_id = ElementId::from(("menu", n));
+        entries.push((item_id.clone(), label.clone()));
+        let trigger = trigger.clone();
+        button(item_id.clone(), label, checked, th)
+            .track_focus(&ui::focus_handle(&item_id, cx))
             .on_click(on(st_rc, me, move |st: &mut State, view, window, cx| {
                 st.menu = None;
+                // An item that takes focus itself, like rename, does so after this.
+                if ui::focus_handle(&MENU_ID.into(), cx).contains_focused(window, cx) {
+                    ui::focus(&trigger, window, cx);
+                }
                 f(st, view, id, window, cx);
             }))
     };
-    let mut m = ui::menu(th).text_color(th.tokens.palette.fg).text_size(th.tokens.text.small).absolute().left(px(at[0])).top(px(at[1])).w(px(MENU_W));
+    let mut m = ui::menu(th).id(MENU_ID).text_color(th.tokens.palette.fg).text_size(th.tokens.text.small).absolute().left(px(at[0])).top(px(at[1])).w(px(MENU_W));
     m = m.child(item(0, ui::t!(cx, canvas.frame.rename), false, |st, view, id, w, cx| start_rename(st, &view.doc, id, w, cx)));
     m = m.child(item(1, ui::t!(cx, canvas.frame.pages), p.layout == Layout::Vertical, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Vertical)));
     m = m.child(item(2, ui::t!(cx, canvas.frame.continuous), p.layout == Layout::Continuous, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous)));
@@ -361,7 +391,11 @@ fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Them
         m = m.child(item(4, ui::t!(cx, canvas.frame.exportPdf), false, |st, _, id, _, _| st.export = Some((id, Format::Pdf))));
         m = m.child(item(5, ui::t!(cx, canvas.frame.exportMarkdown), false, |st, _, id, _, _| st.export = Some((id, Format::Markdown))));
     }
-    m.into_any_element()
+    let close = on(st_rc, me, move |st: &mut State, _, window, cx| {
+        st.menu = None;
+        ui::focus(&trigger, window, cx);
+    });
+    ui::menu_nav(m, MENU_ID.into(), entries, cx, move |window, cx| close(&(), window, cx)).into_any_element()
 }
 
 fn open_setup(st: &mut State, doc: &Document, id: BlockId, cx: &mut Context<CanvasView>) {
@@ -387,11 +421,18 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &The
                 d.preset = preset;
             }))
     };
+    let close = on::<(), _>(st_rc, me, |st: &mut State, _, _, _| st.setup = None);
     page_panel(th)
         .absolute()
         .left(px(at[0]))
         .top(px(at[1]))
         .w(px(260.0))
+        .on_key_down(move |e: &KeyDownEvent, window, cx| {
+            if e.keystroke.key == "escape" {
+                cx.stop_propagation();
+                close(&(), window, cx);
+            }
+        })
         .child(ui::t!(cx, canvas.frame.pageSizeHeading))
         .child(div().flex().gap_1().child(pick(0, ui::t!(cx, canvas.frame.letterSize), Some(Preset::Letter))).child(pick(1, ui::t!(cx, canvas.frame.a4Size), Some(Preset::A4))).child(pick(2, ui::t!(cx, canvas.frame.customSize), None)))
         .child(

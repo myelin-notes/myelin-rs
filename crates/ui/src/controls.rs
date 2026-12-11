@@ -257,8 +257,10 @@ pub fn slider(
     pointer_track(el, id, &track, move |[x, _], w, cx| on_change(slider_value(x, 0., 1., min, max, step), w, cx)).relative().w_full().h(hit).cursor_pointer().child(inner)
 }
 
+type Handler = Rc<dyn Fn(&mut Window, &mut App)>;
+
 /// A centred dialog over a scrim; a click on the scrim or Escape dismisses it, Enter confirms. Both keys are captured so a focused text field inside can't swallow them.
-/// Focus moves into the panel unless something inside already has it, and Tab cycles within it. Putting focus back where it was is the caller's job, as it knows the opener.
+/// Focus moves into the panel unless something inside already has it, and Tab cycles within it. When it closes, focus goes back to what had it on opening, if that still exists, after whatever hand-back the caller did.
 #[allow(clippy::too_many_arguments)]
 pub fn modal(
     th: &Theme,
@@ -272,7 +274,14 @@ pub fn modal(
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
     let title: SharedString = title.into();
-    let dismiss = Rc::new(on_dismiss);
+    let opener = id.clone();
+    let dismiss: Handler = {
+        let opener = opener.clone();
+        Rc::new(move |window, cx| {
+            on_dismiss(window, cx);
+            crate::focus::restore_opener(&opener, window, cx);
+        })
+    };
     let (by_click, by_key, by_action) = (dismiss.clone(), dismiss.clone(), dismiss);
     let panel_id = ElementId::from(SharedString::from(format!("{id}.panel")));
     let handle = crate::focus_handle(&panel_id, cx).tab_stop(false);
@@ -288,7 +297,11 @@ pub fn modal(
     let live = phase.live;
     let enter_focus = canvas(
         move |_, window, cx| {
-            if live && !enter.contains_focused(window, cx) {
+            if !live {
+                let opener = opener.clone();
+                window.on_next_frame(move |window, cx| crate::focus::restore_opener(&opener, window, cx));
+            } else if !enter.contains_focused(window, cx) {
+                crate::focus::remember_opener(&opener, window, cx);
                 let enter = enter.clone();
                 window.on_next_frame(move |window, cx| {
                     if !enter.contains_focused(window, cx) {

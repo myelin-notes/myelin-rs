@@ -117,7 +117,7 @@ impl Chrome {
                 })
             })
         });
-        let add = ui::controls::swatch_add(SharedString::from(format!("{id}-add")), th, layout, cx).on_click(cx.listener(move |this, _, window, cx| this.open_color_modal(recolor, window, cx)));
+        let add = ui::controls::swatch_add(SharedString::from(format!("{id}-add")), th, layout, cx).on_click(cx.listener(move |this, _, _, cx| this.open_color_modal(recolor, cx)));
         div().flex().flex_wrap().gap(px(6.)).children(swatches).child(add)
     }
 }
@@ -149,9 +149,9 @@ pub(super) fn srgb([r, g, b]: [u8; 3]) -> Hsla {
 }
 
 impl Chrome {
-    fn open_color_modal(&mut self, recolor: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_color_modal(&mut self, recolor: bool, cx: &mut Context<Self>) {
         self.picker_recolors = recolor;
-        self.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], window, cx));
+        self.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], cx));
         self.picker_open = true;
         cx.notify();
     }

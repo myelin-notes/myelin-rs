@@ -56,6 +56,8 @@ fn open_modal_and_close_it_without_touching_the_canvas() {
     settle(&mut ui);
     ui.click("pen-color-add");
     assert!(ui.find("pen-color-modal.panel").is_some());
+    // Focus moves into the dialog a frame after it opens, which is the canvas losing it.
+    ui.advance(Duration::ZERO);
     let before = canvas_renders(&mut ui);
     let mut frames = 0;
     for _ in 0..8 {

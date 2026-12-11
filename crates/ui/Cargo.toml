@@ -21,3 +21,8 @@ test-support = ["gpui/test-support", "gpui_platform/test-support", "dep:gpui_pla
 name = "menu"
 harness = false
 required-features = ["test-support"]
+
+[[test]]
+name = "modal"
+harness = false
+required-features = ["test-support"]
