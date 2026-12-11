@@ -1,3 +1,4 @@
+mod api;
 mod encode;
 mod github;
 pub mod oauth;
@@ -8,6 +9,7 @@ use std::{
 };
 
 pub use encode::blob_sha;
+pub use api::{branches, org_repos, orgs, user, user_repos, Account, Branch, Repo};
 pub use github::GitHub;
 
 use super::{

@@ -25,6 +25,13 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="myelinrs" />
             </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <!-- GitHub OAuth redirect; the GitHub app registers this exact URL. -->
+                <data android:scheme="com.github.wintersteve25.myelin" android:host="oauth" />
+            </intent-filter>
         </activity>
     </application>
 </manifest>
