@@ -290,7 +290,7 @@ impl Chrome {
 
     #[allow(clippy::too_many_arguments)]
     fn bar_button(&self, th: &Theme, layout: Layout, id: &'static str, label: SharedString, glyph: &'static str, on: bool, disabled: bool, tint: Option<Hsla>, act: fn(&mut CanvasView)) -> Stateful<Div> {
-        let b = ui::bar_button(id, label.clone(), glyph, on, disabled, tint, th, layout).tooltip(ui::tip(label, None));
+        let b = ui::bar_button(id, label.clone(), Some(glyph), on, disabled, tint, th, layout).tooltip(ui::tip(label, None));
         if disabled {
             return b;
         }
@@ -331,8 +331,8 @@ impl Chrome {
             let ink_button = ink_color.map(|color| {
                 let open = self.ink_menu.get();
                 let label = ui::t!(cx, canvas.toolOptions.color);
-                let underline = div().absolute().bottom(px(3.)).left_0().right_0().flex().justify_center().child(div().w(px(12.)).h(px(2.)).rounded_full().bg(color));
-                let b = ui::bar_button("ink-color", label.clone(), icons::PEN, open, !live, None, th, layout).child(underline).tooltip(ui::tip(label, None));
+                let dot = div().size(th.space(layout).icon).rounded_full().bg(color).border_1().border_color(th.tokens.palette.border);
+                let b = ui::bar_button("ink-color", label.clone(), None, open, !live, None, th, layout).child(dot).tooltip(ui::tip(label, None));
                 if !live {
                     return b;
                 }

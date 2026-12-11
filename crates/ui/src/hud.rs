@@ -88,7 +88,7 @@ fn press(base: Stateful<Div>, selected: bool, scale: f32, th: &Theme) -> Statefu
 }
 
 #[allow(clippy::too_many_arguments)]
-fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, rail: bool, tint: Option<Hsla>, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
+fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: Option<&'static str>, selected: bool, rail: bool, tint: Option<Hsla>, th: &Theme, size: Pixels, glyph_px: Pixels) -> Stateful<Div> {
     let t = &th.recipes.toolbar;
     let look = if selected { &t.item.selected } else { &t.item.rest };
     let color = match (selected, rail, tint) {
@@ -106,24 +106,24 @@ fn item(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &
         .rounded(if rail { th.tokens.radius.lg } else { th.tokens.radius.sm })
         .flex_none()
         .cursor_pointer()
-        .child(icon(glyph, glyph_px, color))
+        .children(glyph.map(|g| icon(g, glyph_px, color)))
 }
 
 /// A rail button.
 pub fn tool_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let size = if layout.comfortable() { th.tokens.comfortable.control } else { th.recipes.toolbar.item_size };
-    press(item(id, label, glyph, selected, true, None, th, size, th.space(layout).icon + px(2.)), selected, 0.92, th)
+    press(item(id, label, Some(glyph), selected, true, None, th, size, th.space(layout).icon + px(2.)), selected, 0.92, th)
 }
 
 /// A small button for status pills and list rows.
 pub fn mini_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
-    press(item(id, label, glyph, selected, false, None, th, s.control_sm, s.icon_sm + px(1.)), selected, 0.92, th)
+    press(item(id, label, Some(glyph), selected, false, None, th, s.control_sm, s.icon_sm + px(1.)), selected, 0.92, th)
 }
 
-/// An icon button for selection toolbars; a disabled one is dimmed and inert, and `tint` recolours the glyph at rest.
+/// An icon button for selection toolbars, or an empty one to put a child in; a disabled one is dimmed and inert, and `tint` recolours the glyph at rest.
 #[allow(clippy::too_many_arguments)]
-pub fn bar_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: &'static str, selected: bool, disabled: bool, tint: Option<Hsla>, th: &Theme, layout: Layout) -> Stateful<Div> {
+pub fn bar_button(id: impl Into<gpui::ElementId>, label: impl Into<SharedString>, glyph: Option<&'static str>, selected: bool, disabled: bool, tint: Option<Hsla>, th: &Theme, layout: Layout) -> Stateful<Div> {
     let s = th.space(layout);
     let b = item(id, label, glyph, selected, false, tint, th, s.control_sm, s.icon_sm + px(1.));
     let b = Theme::fade(b, &th.tokens.motion.snappy);
