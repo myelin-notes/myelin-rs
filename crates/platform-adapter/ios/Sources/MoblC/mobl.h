@@ -1,5 +1,5 @@
-// Rust functions exported by the app's staticlib (crates/mobl-adapter/src/ios/ffi.rs and the
-// `mobl_adapter::main!` macro). Call them on the main thread only.
+// Rust functions exported by the app's staticlib (crates/platform-adapter/src/ios/ffi.rs and the
+// `platform_adapter::main!` macro). Call them on the main thread only.
 #pragma once
 
 #include <stdbool.h>

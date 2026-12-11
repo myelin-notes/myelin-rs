@@ -2,7 +2,7 @@ import AuthenticationServices
 import StoreKit
 import UIKit
 
-// myelin's native features (M5): pencil, store, web_auth, folders. Contract: crates/mobl-adapter/src/*.rs.
+// myelin's native features (M5): pencil, store, web_auth, folders. Contract: crates/platform-adapter/src/*.rs.
 // Dispatched from `mobl_invoke` (Services.swift). The iOS port of myelin's tauri plugins.
 
 func moblFeature(_ id: UInt64, _ method: String, _ args: [String: Any]) {

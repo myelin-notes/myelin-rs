@@ -14,7 +14,7 @@ use gpui::{
 };
 use ui::Theme;
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
-use mobl_adapter::{
+use platform_adapter::{
     pen::{self, PenSample},
     pencil::{self, PencilAction, PencilGesture},
     tablet, touch,
@@ -198,7 +198,7 @@ impl CanvasView {
         touch.pump(cx);
         pencil.pump(cx);
         tablet::install(window);
-        let mut insets = mobl_adapter::insets::subscribe();
+        let mut insets = platform_adapter::insets::subscribe();
         cx.spawn(async move |this, cx| {
             while let Some(insets) = insets.next().await {
                 let updated = this.update(cx, |this, cx| {

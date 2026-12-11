@@ -191,7 +191,7 @@ impl Platform for IosPlatform {
         let (tx, rx) = oneshot::channel();
         if options.directories {
             tx.send(Err(anyhow!(
-                "directories are picked with mobl_adapter::folders"
+                "directories are picked with platform_adapter::folders"
             )))
             .ok();
         } else {

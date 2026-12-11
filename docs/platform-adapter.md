@@ -1,6 +1,6 @@
-# mobl-adapter — design
+# platform-adapter — design
 
-`crates/mobl-adapter` runs this repo's gpui-ce app (`crates/client`, the future Rust port of
+`crates/platform-adapter` runs this repo's gpui-ce app (`crates/client`, the future Rust port of
 myelin) on **iOS 15+** and **Android 7.0+ (API 24)**. It implements gpui-ce's existing
 `gpui::Platform` / `PlatformWindow` traits; gpui-ce itself is not modified or forked.
 
@@ -11,23 +11,23 @@ features (Pencil, handwriting, purchases, web auth, folder access) are built str
 
 | Topic | Decision | Why |
 |---|---|---|
-| Shape | One crate `mobl-adapter` (lib `mobl_adapter`), `src/ios`, `src/android` modules | One app, one adapter |
+| Shape | One crate `platform-adapter` (lib `platform_adapter`), `src/ios`, `src/android` modules | One app, one adapter |
 | Host shell | Thin Kotlin (`android/`) and Swift (`ios/`) shells forward events to Rust | Best IME, insets, back handling; myelin's native features are Kotlin/Swift anyway |
 | Rust ↔ native | Private bridge: one Kotlin `MoblBridge` (JNI) and one Swift file of `@_cdecl` functions + a C header | Nothing needs to be generic |
 | Renderer | `gpui_wgpu` on both. iOS: Metal. Android: **Vulkan only**; devices without working Vulkan are unsupported and get a plain native message | `gpui_apple`'s Metal renderer is `cfg(macos)` only. gpui-ce's GL path renders black on Android (ANGLE alignment bug + blank GL draws), and we don't patch gpui-ce |
 | Text | `gpui_parley::ParleyTextSystem::new(SwashGlyphRasterizer::default())` (as `gpui_linux` does) | Portable |
-| Stylus | Pen samples go to a `mobl_adapter::pen` stream; fingers use gpui's normal touch path | gpui `TouchEvent` has only `force`; no gpui-ce changes |
+| Stylus | Pen samples go to a `platform_adapter::pen` stream; fingers use gpui's normal touch path | gpui `TouchEvent` has only `force`; no gpui-ce changes |
 | Android ABIs | `arm64-v8a`, `armeabi-v7a`, `x86_64` | 32-bit Android 7 phones + emulator |
 | Window model | One fullscreen window | Phone/tablet; no multi-window in v1 |
 
 Verified on gpui-ce `1fe3d94`: core `gpui` already compiles for `aarch64-apple-ios` and
 `aarch64-linux-android`. `gpui_platform::current_platform` has no mobile branch, so on mobile
-targets the client depends on `mobl-adapter` instead of `gpui_platform`.
+targets the client depends on `platform-adapter` instead of `gpui_platform`.
 
 ## Layout
 
 ```
-crates/mobl-adapter/
+crates/platform-adapter/
   src/lib.rs            application(), main! macro, feature modules (shared signatures)
   src/pen.rs …          shared feature types + API
   src/ios/              IosPlatform, IosWindow, dispatcher, ffi.rs, features
@@ -36,14 +36,14 @@ crates/mobl-adapter/
   android/              Gradle Android library module "mobl" (Kotlin): MoblActivity, MoblSurfaceView, MoblInputConnection, MoblBridge, features
 crates/client/          the app: lib target exporting the mobile entry; main.rs stays the desktop entry
 mobile/ios/             XcodeGen project.yml for the app (links libclient.a + Mobl package)
-mobile/android/         Gradle app project (includes :mobl from crates/mobl-adapter/android)
+mobile/android/         Gradle app project (includes :mobl from crates/platform-adapter/android)
 scripts/                build-ios.sh, build-android.sh
 ```
 
 ## Run model
 
 - **Entry.** `crates/client/src/lib.rs` has `run() -> ApplicationHandle`, which desktop `main.rs`
-  also uses, plus `mobl_adapter::main!(run)`. The macro exports `extern "C" fn mobl_main()`, which
+  also uses, plus `platform_adapter::main!(run)`. The macro exports `extern "C" fn mobl_main()`, which
   keeps the handle alive forever. Build the client with
   `cargo rustc -p client --lib --crate-type staticlib|cdylib --target …` so desktop builds stay rlib-only.
 - **iOS.** The app's Swift `main` calls `mobl_main()`. `IosPlatform::run` stores the callback
@@ -73,7 +73,7 @@ scripts/                build-ios.sh, build-android.sh
 | Pointer/trackpad → mouse + scroll events | UIPointerInteraction, indirect touches | `SOURCE_MOUSE` |
 | Soft keyboard, IME composition (CJK), `TextInputConfiguration` | UITextInput on MoblView | InputConnection on MoblSurfaceView |
 | `insets` / `on_insets_changed` (safe area + keyboard, animated) | `safeAreaInsets`, keyboard notifications | WindowInsetsCompat + WindowInsetsAnimationCompat |
-| `on_app_lifecycle`, `on_memory_warning`, **and** emit to `mobl_adapter::lifecycle` (gpui never registers the trait callbacks, so apps subscribe there) | scene/app notifications | Activity callbacks, `onTrimMemory` |
+| `on_app_lifecycle`, `on_memory_warning`, **and** emit to `platform_adapter::lifecycle` (gpui never registers the trait callbacks, so apps subscribe there) | scene/app notifications | Activity callbacks, `onTrimMemory` |
 | `window_appearance` + change | `traitCollection` | `Configuration.uiMode` |
 | `set_back_handler` / `set_back_enabled` | — | OnBackPressedDispatcher |
 | Clipboard text + image | UIPasteboard | ClipboardManager |
@@ -115,7 +115,7 @@ JSON shapes in those files **are the native contract**. Platform work per featur
 Kotlin/Swift handler for those method names. Pen and lifecycle are the exceptions: platform Rust code calls `pen::captures`,
 `pen::SAMPLES.emit`, `lifecycle::PHASES.emit`, `lifecycle::MEMORY_WARNINGS.emit`, `insets::INSETS.emit` and
 `back::PRESSES.emit` directly. gpui-ce never reads `PlatformWindow::insets` or calls `set_back_handler`/`set_back_enabled`,
-so apps use `mobl_adapter::insets` and `mobl_adapter::back` instead.
+so apps use `platform_adapter::insets` and `platform_adapter::back` instead.
 
 **Pen routing.** `PenSample { id, phase, position, pressure (0..=1), altitude (rad, π/2 =
 perpendicular), azimuth (rad, 0 = +x), eraser, predicted, timestamp }`. Pen contacts that
@@ -161,8 +161,8 @@ M0–M5 in separate worktrees, one milestone per assignment.
 
 | Owner | Files |
 |---|---|
-| iOS agent | `crates/mobl-adapter/src/ios/**`, `crates/mobl-adapter/ios/**`, `mobile/ios/**`, `scripts/*ios*`, the `cfg(target_os = "ios")` section of `crates/mobl-adapter/Cargo.toml` |
-| Android agent | `crates/mobl-adapter/src/android/**`, `crates/mobl-adapter/android/**`, `mobile/android/**`, `scripts/*android*`, the `cfg(target_os = "android")` section of `crates/mobl-adapter/Cargo.toml` |
+| iOS agent | `crates/platform-adapter/src/ios/**`, `crates/platform-adapter/ios/**`, `mobile/ios/**`, `scripts/*ios*`, the `cfg(target_os = "ios")` section of `crates/platform-adapter/Cargo.toml` |
+| Android agent | `crates/platform-adapter/src/android/**`, `crates/platform-adapter/android/**`, `mobile/android/**`, `scripts/*android*`, the `cfg(target_os = "android")` section of `crates/platform-adapter/Cargo.toml` |
 | PM only | everything else (shared modules, workspace `Cargo.toml`, client, this doc). Ask for changes in your report |
 
 Dev app identifier: `com.github.wintersteve25.myelinrs` (bundle ID and applicationId) until release.
@@ -188,7 +188,7 @@ an Android stylus tablet for hardware-only checks.
 
 ## Status (2026-11-25)
 
-M0–M6 are done on both platforms and merged on `mobl-adapter`. Verified on the iPhone 17 / iPad Pro simulators (iOS 26.5) and the API 36 emulator; API 24 only checks the unsupported-device message.
+M0–M6 are done on both platforms and merged on `platform-adapter`. Verified on the iPhone 17 / iPad Pro simulators (iOS 26.5) and the API 36 emulator; API 24 only checks the unsupported-device message.
 
 **Hardware-only checks still open**
 - iPad + Apple Pencil: ink pressure/tilt in the lab pen pad, strokes leaving the pad keep inking, Pencil outside the pad taps/scrolls, double-tap and squeeze show `pencil <kind> <action>`.

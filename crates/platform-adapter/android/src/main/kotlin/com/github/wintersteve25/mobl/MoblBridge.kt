@@ -4,7 +4,7 @@ import android.view.KeyEvent
 import android.view.Surface
 import androidx.activity.OnBackPressedCallback
 
-/** JNI entry points into `libclient.so` (crates/mobl-adapter/src/android/jni.rs). UI thread only. */
+/** JNI entry points into `libclient.so` (crates/platform-adapter/src/android/jni.rs). UI thread only. */
 object MoblBridge {
     // `lifecycle` phases; jni.rs maps them to gpui's AppLifecyclePhase.
     const val PHASE_ACTIVE = 0

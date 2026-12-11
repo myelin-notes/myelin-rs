@@ -5,7 +5,7 @@ options:
     iOS: "15.0"
 packages:
   Mobl:
-    path: ../../crates/mobl-adapter/ios
+    path: ../../crates/platform-adapter/ios
 targets:
   Myelin:
     type: application

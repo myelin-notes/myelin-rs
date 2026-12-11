@@ -1,6 +1,6 @@
 # Myelin on iOS
 
-gpui-ce runs `crates/client` through `crates/mobl-adapter`; this directory is the Xcode shell (iOS 15+).
+gpui-ce runs `crates/client` through `crates/platform-adapter`; this directory is the Xcode shell (iOS 15+).
 
 ## Prerequisites
 

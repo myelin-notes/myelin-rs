@@ -16,7 +16,7 @@ use super::{
 };
 
 unsafe extern "C" {
-    /// Exported by the app through `mobl_adapter::main!`.
+    /// Exported by the app through `platform_adapter::main!`.
     fn mobl_main();
 }
 

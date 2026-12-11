@@ -4,6 +4,6 @@
     "**/.metadata/**",
     "**/archetype-resources/**",
     "**/META-INF/maven/**",
-    "**/crates/mobl-adapter/android/**"
+    "**/crates/platform-adapter/android/**"
   ]
 }

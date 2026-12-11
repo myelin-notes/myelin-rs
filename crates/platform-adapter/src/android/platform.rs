@@ -223,7 +223,7 @@ impl Platform for AndroidPlatform {
     ) -> oneshot::Receiver<Result<Option<Vec<PathBuf>>>> {
         if options.directories {
             return unsupported(
-                "selecting folders with prompt_for_paths (use mobl_adapter::folders)",
+                "selecting folders with prompt_for_paths (use platform_adapter::folders)",
             );
         }
         let (tx, rx) = oneshot::channel();
