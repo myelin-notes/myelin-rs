@@ -60,6 +60,17 @@ icons! {
     LANGUAGES = "languages",
     HAND = "pointer",
     INFO = "info",
+    CLOUD = "cloud",
+    HARD_DRIVE = "hard-drive",
+    GITHUB = "github",
+    EXTERNAL_LINK = "external-link",
+    LOG_OUT = "log-out",
+    CHECK = "check",
+    CIRCLE_ALERT = "circle-alert",
+    BOOK = "book",
+    GIT_BRANCH = "git-branch",
+    USER = "user",
+    BUILDING = "building-2",
 }
 
 pub fn assets() -> AssetRegistry {

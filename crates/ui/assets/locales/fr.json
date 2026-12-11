@@ -9,7 +9,35 @@
     "you": "Vous",
     "none": "Aucun",
     "never": "Jamais",
-    "or": "ou"
+    "or": "ou",
+    "relativeTime": {
+      "now": "maintenant",
+      "minute": {
+        "one": "il y a {count} minute",
+        "other": "il y a {count} minutes"
+      },
+      "hour": {
+        "one": "il y a {count} heure",
+        "other": "il y a {count} heures"
+      },
+      "yesterday": "hier",
+      "twoDaysAgo": "avant-hier",
+      "day": {
+        "other": "il y a {count} jours"
+      },
+      "lastWeek": "la semaine dernière",
+      "week": {
+        "other": "il y a {count} semaines"
+      },
+      "lastMonth": "le mois dernier",
+      "month": {
+        "other": "il y a {count} mois"
+      },
+      "lastYear": "l’année dernière",
+      "year": {
+        "other": "il y a {count} ans"
+      }
+    }
   },
   "plan": {
     "title": "Passez à Myelin Notes Pro",

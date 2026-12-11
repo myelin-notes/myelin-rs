@@ -16,7 +16,7 @@ pub struct Shell {
 
 impl Shell {
     pub fn new(editor: Entity<editor::Editor>, cx: &mut Context<Self>) -> Self {
-        let settings = cx.new(|_| Settings::new(editor.clone()));
+        let settings = cx.new(|cx| Settings::new(editor.clone(), cx));
         Self { editor, settings, settings_open: false }
     }
 }

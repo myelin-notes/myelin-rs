@@ -9,7 +9,35 @@
     "you": "你",
     "none": "无",
     "never": "从不",
-    "or": "或"
+    "or": "或",
+    "relativeTime": {
+      "now": "现在",
+      "minute": {
+        "one": "{count}分钟前",
+        "other": "{count}分钟前"
+      },
+      "hour": {
+        "one": "{count}小时前",
+        "other": "{count}小时前"
+      },
+      "yesterday": "昨天",
+      "twoDaysAgo": "前天",
+      "day": {
+        "other": "{count}天前"
+      },
+      "lastWeek": "上周",
+      "week": {
+        "other": "{count}周前"
+      },
+      "lastMonth": "上个月",
+      "month": {
+        "other": "{count}个月前"
+      },
+      "lastYear": "去年",
+      "year": {
+        "other": "{count}年前"
+      }
+    }
   },
   "plan": {
     "title": "升级到 Myelin Notes Pro",

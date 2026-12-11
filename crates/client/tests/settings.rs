@@ -1,6 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
-use client::{prefs::Prefs, settings, tab_bar::Shell};
+use client::{prefs::Prefs, repository, settings, sync, tab_bar::Shell};
+use myelin_core::repository::RepositoryConfig;
 use editor::Editor;
 use gpui::{AppContext as _, Entity};
 use ui::{Theme, testing::{Harness, run}};
@@ -11,7 +12,11 @@ fn open(path: std::path::PathBuf) -> (Harness, Rc<RefCell<Option<Entity<Editor>>
     let ui = Harness::open(
         1440.,
         900.,
-        move |cx| cx.set_global(Prefs::open(path)),
+        move |cx| {
+            let prefs = Prefs::open(path);
+            sync::init(repository::load_config(&prefs), cx);
+            cx.set_global(prefs);
+        },
         move |window, cx| {
             let e = cx.new(|cx| Editor::new(window, cx));
             *slot.borrow_mut() = Some(e.clone());
@@ -60,6 +65,38 @@ fn choices_apply_and_persist() {
     assert_eq!(saved.get::<bool>(settings::PEN_BARREL_IMMEDIATE), Some(true));
 }
 
+fn kind_choice_persists_and_reaches_sync() {
+    let path = tmp("kind");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    std::fs::write(&path, r#"{"repository-config": {"kind": "google-drive", "folderName": "Myelin", "folderId": "x", "credentialId": "default"}}"#).unwrap();
+    let (mut ui, _) = open(path.clone());
+    let config = |ui: &mut Harness| ui.cx.update(|cx| sync::global(cx).read(cx).status().config.clone());
+    assert_eq!(config(&mut ui), RepositoryConfig::Local);
+
+    ui.click("tab-bar-settings");
+    ui.click("settings-rail-sync");
+    assert_eq!(ui.get("settings-sync-kind-local").selected, Some(true));
+    assert!(ui.find("settings-sync-sign-in").is_none());
+
+    ui.click("settings-sync-kind-github");
+    let github = RepositoryConfig::GitHub { owner: String::new(), repo: String::new(), branch: "main".into(), credential_id: "default".into() };
+    assert_eq!(config(&mut ui), github);
+    assert_eq!(ui.get("settings-sync-kind-github").selected, Some(true));
+    assert!(ui.find("settings-sync-sign-in").is_some());
+    assert_eq!(Prefs::open(path.clone()).get::<RepositoryConfig>(repository::REPOSITORY_CONFIG), Some(github));
+
+    ui.click("settings-sync-kind-local");
+    assert_eq!(config(&mut ui), RepositoryConfig::Local);
+    assert_eq!(Prefs::open(path).get::<RepositoryConfig>(repository::REPOSITORY_CONFIG), Some(RepositoryConfig::Local));
+}
+
 fn main() {
-    run(&[("settings_button_toggles_the_page", settings_button_toggles_the_page), ("choices_apply_and_persist", choices_apply_and_persist)]);
+    // The sync worker opens its repository under the app data dir, which follows HOME.
+    // SAFETY: nothing else is running yet.
+    unsafe { std::env::set_var("HOME", std::env::temp_dir().join(format!("myelin-settings-home-{}", std::process::id()))) };
+    run(&[
+        ("settings_button_toggles_the_page", settings_button_toggles_the_page),
+        ("choices_apply_and_persist", choices_apply_and_persist),
+        ("kind_choice_persists_and_reaches_sync", kind_choice_persists_and_reaches_sync),
+    ]);
 }

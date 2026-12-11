@@ -1,4 +1,6 @@
 pub mod prefs;
+#[cfg(not(target_family = "wasm"))]
+pub mod repository;
 pub mod settings;
 pub mod tab_bar;
 
@@ -31,6 +33,8 @@ pub fn run() -> gpui::ApplicationHandle {
         if let Some(language) = prefs.get::<String>(settings::LANGUAGE).filter(|l| !l.is_empty()) {
             ui::i18n::set_locale(cx, &language);
         }
+        #[cfg(not(target_family = "wasm"))]
+        sync::init(repository::load_config(&prefs), cx);
         cx.set_global(prefs);
         editor::bind_text_input_keys(cx);
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);

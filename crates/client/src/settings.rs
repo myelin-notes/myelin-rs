@@ -12,16 +12,18 @@ pub const PEN_BARREL_IMMEDIATE: &str = "pen-barrel-button-immediate";
 
 const THEMES: [(&str, ColorMode, &str); 3] = [("light", ColorMode::Light, icons::SUN), ("dark", ColorMode::Dark, icons::MOON), ("system", ColorMode::System, icons::MONITOR)];
 
-// Stage 3 adds Sync between Input and About.
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
     Appearance,
     Language,
     Input,
+    #[cfg(not(target_family = "wasm"))]
+    Sync,
     About,
 }
 
-const SECTIONS: [Section; 4] = [Section::Appearance, Section::Language, Section::Input, Section::About];
+// The legacy web app had no GitHub sync, so the wasm build has no Sync section either.
+const SECTIONS: &[Section] = &[Section::Appearance, Section::Language, Section::Input, #[cfg(not(target_family = "wasm"))] Section::Sync, Section::About];
 
 impl Section {
     fn id(self) -> &'static str {
@@ -29,6 +31,8 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Language => "language",
             Section::Input => "input",
+            #[cfg(not(target_family = "wasm"))]
+            Section::Sync => "sync",
             Section::About => "about",
         }
     }
@@ -38,6 +42,8 @@ impl Section {
             Section::Appearance => icons::BRUSH,
             Section::Language => icons::LANGUAGES,
             Section::Input => icons::HAND,
+            #[cfg(not(target_family = "wasm"))]
+            Section::Sync => icons::CLOUD,
             Section::About => icons::INFO,
         }
     }
@@ -47,6 +53,8 @@ impl Section {
             Section::Appearance => ui::t!(cx, settings.theme.eyebrow),
             Section::Language => ui::t!(cx, settings.language.title),
             Section::Input => ui::t!(cx, settings.input.title),
+            #[cfg(not(target_family = "wasm"))]
+            Section::Sync => ui::t!(cx, settings.repository.title),
             Section::About => ui::t!(cx, settings.about.title),
         }
     }
@@ -56,6 +64,8 @@ impl Section {
             Section::Appearance => None,
             Section::Language => Some(ui::t!(cx, settings.language.eyebrow)),
             Section::Input => Some(ui::t!(cx, settings.input.eyebrow)),
+            #[cfg(not(target_family = "wasm"))]
+            Section::Sync => Some(ui::t!(cx, settings.repository.eyebrow)),
             Section::About => Some(ui::t!(cx, settings.about.eyebrow)),
         }
     }
@@ -69,11 +79,18 @@ pub fn color_mode(prefs: &Prefs) -> ColorMode {
 pub struct Settings {
     editor: Entity<editor::Editor>,
     scroll: ScrollHandle,
+    #[cfg(not(target_family = "wasm"))]
+    repository: Entity<crate::repository::RepositoryView>,
 }
 
 impl Settings {
-    pub fn new(editor: Entity<editor::Editor>) -> Self {
-        Self { editor, scroll: ScrollHandle::new() }
+    pub fn new(editor: Entity<editor::Editor>, cx: &mut Context<Self>) -> Self {
+        Self {
+            editor,
+            scroll: ScrollHandle::new(),
+            #[cfg(not(target_family = "wasm"))]
+            repository: cx.new(crate::repository::RepositoryView::new),
+        }
     }
 
     // Bounds are last frame's, so the section nearest the top line is read against the same snapshot as the scroll offset.
@@ -126,11 +143,17 @@ impl Settings {
             .children(items)
     }
 
-    fn section(&self, s: Section, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> impl IntoElement {
+    fn section(&self, s: Section, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+        #[cfg(not(target_family = "wasm"))]
+        if s == Section::Sync {
+            return self.titled(s, th, self.repository.clone().into_any_element(), cx);
+        }
         let rows = match s {
             Section::Appearance => vec![self.theme_row(th, layout, cx)],
             Section::Language => self.language_rows(th, layout, cx),
             Section::Input => vec![self.pen_row(th, layout, cx)],
+            #[cfg(not(target_family = "wasm"))]
+            Section::Sync => unreachable!(),
             Section::About => vec![ui::controls::setting_row(
                 th,
                 layout,
@@ -140,12 +163,16 @@ impl Settings {
             )
             .into_any_element()],
         };
+        self.titled(s, th, ui::controls::setting_group(th, rows).into_any_element(), cx)
+    }
+
+    fn titled(&self, s: Section, th: &Theme, body: gpui::AnyElement, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
         div()
             .id(format!("settings-{}", s.id()))
             .child(th.text(div().mb(px(4.)), &th.recipes.text.title).child(s.title(cx)))
             .children(s.eyebrow(cx).map(|e| th.text(div(), &th.recipes.text.muted).child(e)))
             .child(div().h(px(16.)))
-            .child(ui::controls::setting_group(th, rows))
+            .child(body)
     }
 
     fn theme_row(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> gpui::AnyElement {

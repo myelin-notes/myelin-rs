@@ -24,14 +24,20 @@ pub fn named(el: Div, role: Role, id: impl Into<ElementId>, label: impl Into<Sha
 }
 
 pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, th: &Theme) -> Stateful<Div> {
+    button_with_icon(id, label, None, selected, th)
+}
+
+pub fn button_with_icon(id: impl Into<ElementId>, label: impl Into<SharedString>, glyph: Option<&'static str>, selected: bool, th: &Theme) -> Stateful<Div> {
     let v = th.recipes.button.variant(ButtonVariant::Outline);
     let label: SharedString = label.into();
-    let (hover, active) = (v.hover.clone(), v.active.clone());
+    let (hover, active, tint) = (v.hover.clone(), v.active.clone(), v.rest.text.color);
     Theme::fade(th.look(named(div(), Role::Button, id, label.clone()), if selected { &v.selected } else { &v.rest }), &th.tokens.motion.snappy)
         .px_2()
         .py_1()
         .cursor_pointer()
         .hover_style(move |s| Theme::state(s, &hover))
         .active_style(move |s| Theme::state(s, &active).scale(0.97))
+        .when(glyph.is_some(), |b| b.flex().items_center().gap_1p5())
+        .children(glyph.map(|g| icon(g, th.tokens.space.icon_sm, tint)))
         .child(label)
 }
