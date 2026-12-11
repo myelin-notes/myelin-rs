@@ -3725,6 +3725,7 @@ version = "0.1.0"
 dependencies = [
  "android_logger",
  "anyhow",
+ "block2 0.6.2",
  "dispatch2",
  "futures",
  "gpui-ce",
@@ -3745,6 +3746,7 @@ dependencies = [
  "serde",
  "serde_json",
  "uuid",
+ "windows 0.62.2",
 ]
 
 [[package]]
