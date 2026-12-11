@@ -36,7 +36,7 @@ impl Chrome {
             .w(px(PANEL_WIDTH))
             .child(ui::menu_label(th, ui::t!(cx, canvas.layers.title)))
             .children(rows)
-            .child(ui::menu_item("add-layer", icons::PLUS, ui::t!(cx, canvas.layers.add), th).on_click(self.act(|this, _, _| {
+            .child(ui::menu_item("add-layer", icons::PLUS, ui::t!(cx, canvas.layers.add), th, cx).on_click(self.act(|this, _, _| {
                 this.session.add_layer(&mut this.doc);
             })))
     }

@@ -1,6 +1,6 @@
 use std::rc::Rc;
 
-use gpui::{div, prelude::*, px, relative, App, Div, ElementId, Hsla, IntoElement, MouseButton, Pixels, Role, SharedString, Stateful, Toggled, Window};
+use gpui::{canvas, div, prelude::*, px, relative, App, Div, ElementId, Hsla, IntoElement, MouseButton, Pixels, Role, SharedString, Stateful, Toggled, Window};
 
 use gpui_elements::editable_text::actions::{Enter, Escape};
 
@@ -33,7 +33,7 @@ fn swatch_size(th: &Theme, layout: Layout) -> Pixels {
 pub fn swatch(id: impl Into<ElementId>, label: impl Into<SharedString>, color: Hsla, selected: bool, th: &Theme, layout: Layout) -> Stateful<Div> {
     let p = &th.tokens.palette;
     let (ring, edge) = if selected { (vec![Shadow::ring(3., p.halo).to_gpui()], p.deep) } else { (Vec::new(), p.border_strong) };
-    Theme::fade(crate::named(div(), Role::Button, id, label), &th.tokens.motion.smooth)
+    Theme::fade(crate::focusable(crate::named(div(), Role::Button, id, label), th), &th.tokens.motion.smooth)
         .aria_selected(selected)
         .flex_none()
         .size(swatch_size(th, layout))
@@ -52,7 +52,7 @@ pub fn removable_swatch(id: impl Into<ElementId>, swatch: Stateful<Div>, th: &Th
     let group: SharedString = format!("{id}").into();
     let (size, glyph) = if layout.comfortable() { (px(20.), px(12.)) } else { (px(14.), px(10.)) };
     let color = th.recipes.field.placeholder;
-    let badge = Theme::surface(crate::named(div(), Role::Button, ElementId::from(SharedString::from(format!("{id}.remove"))), crate::t!(cx, colorPicker.removeColor)), &th.recipes.card)
+    let badge = Theme::surface(crate::focusable(crate::named(div(), Role::Button, ElementId::from(SharedString::from(format!("{id}.remove"))), crate::t!(cx, colorPicker.removeColor)), th), &th.recipes.card)
         .absolute()
         .top(px(-4.))
         .right(px(-4.))
@@ -76,7 +76,7 @@ pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout, cx: &App
     let s = th.space(layout);
     let p = &th.tokens.palette;
     let fg = p.fg;
-    Theme::fade(crate::named(div(), Role::Button, id, crate::t!(cx, colorPicker.addColor)), &th.tokens.motion.snappy)
+    Theme::fade(crate::focusable(crate::named(div(), Role::Button, id, crate::t!(cx, colorPicker.addColor)), th), &th.tokens.motion.snappy)
         .flex_none()
         .flex()
         .items_center()
@@ -92,9 +92,10 @@ pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout, cx: &App
 }
 
 /// Items are (id, glyph, label); a glyph sits before its label.
-pub fn segmented(th: &Theme, items: &[(&'static str, Option<&'static str>, SharedString)], selected: usize, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Div {
+pub fn segmented(th: &Theme, items: &[(&'static str, Option<&'static str>, SharedString)], selected: usize, cx: &App, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Div {
     let r = &th.recipes.segmented;
-    let on_select = Rc::new(on_select);
+    let on_select: crate::OnSelect = Rc::new(on_select);
+    let ids: Rc<[ElementId]> = items.iter().map(|(id, ..)| ElementId::from(*id)).collect();
     let row = Theme::surface(div().flex().items_center().p(r.pad).gap(r.pad), &r.track);
     row.children(items.iter().enumerate().map(|(i, (id, glyph, label))| {
         let on_sel = i == selected;
@@ -116,8 +117,9 @@ pub fn segmented(th: &Theme, items: &[(&'static str, Option<&'static str>, Share
         let fill = layer(div().id(pill_id("fill")))
             .bg(if on_sel { match sel.fill { Fill::Solid(c) => c, _ => rest_fill } } else { rest_fill })
             .transitions(move |t| t.bg(fill_fade));
+        let radio = crate::radio(crate::named(div(), Role::RadioButton, *id, label.clone()), &ids, i, selected, th, cx, on.clone());
         let item = th
-            .text(Theme::fade(crate::named(div(), Role::RadioButton, *id, label.clone()), &th.tokens.motion.snappy).aria_selected(on_sel), &look.text)
+            .text(Theme::fade(radio, &th.tokens.motion.snappy).aria_selected(on_sel), &look.text)
             .relative()
             .flex_1()
             .flex()
@@ -139,7 +141,7 @@ pub fn switch(id: impl Into<ElementId>, label: impl Into<SharedString>, on: bool
     let id: ElementId = id.into();
     let r = &th.recipes.switch;
     let (track, thumb) = if on { (&r.track_on, &r.thumb_on) } else { (&r.track_off, &r.thumb_off) };
-    let base = Theme::surface(Theme::fade(crate::named(div(), Role::Switch, id.clone(), label), &th.tokens.motion.smooth).aria_toggled(if on { Toggled::True } else { Toggled::False }), track)
+    let base = Theme::surface(Theme::fade(crate::focusable(crate::named(div(), Role::Switch, id.clone(), label), th), &th.tokens.motion.smooth).aria_toggled(if on { Toggled::True } else { Toggled::False }), track)
         .relative()
         .flex_none()
         .w(r.width)
@@ -199,6 +201,21 @@ pub fn slider_value(pos: f32, track_start: f32, track_len: f32, min: f32, max: f
     snapped.clamp(min, max)
 }
 
+/// The value a slider takes for `key`: arrows step, Page keys take ten steps, Home and End jump to the ends.
+pub fn slider_key(key: &str, value: f32, min: f32, max: f32, step: f32) -> Option<f32> {
+    let step = if step > 0. { step } else { (max - min) / 100. };
+    let v = match key {
+        "left" | "down" => value - step,
+        "right" | "up" => value + step,
+        "pagedown" => value - 10. * step,
+        "pageup" => value + 10. * step,
+        "home" => min,
+        "end" => max,
+        _ => return None,
+    };
+    Some(v.clamp(min, max))
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn slider(
     id: impl Into<ElementId>,
@@ -229,12 +246,20 @@ pub fn slider(
         .child(Theme::surface(div().absolute().top((hit - r.thickness) / 2.).left_0().w_full().h(r.thickness), &r.track))
         .child(div().absolute().top((hit - r.thickness) / 2.).left_0().w(relative(frac)).h(r.thickness).rounded_full().bg(r.fill))
         .child(Theme::surface(div().absolute().top((hit - thumb) / 2.).left(relative(frac)).ml(-(thumb / 2.)).size(thumb), &r.thumb));
-    let el = crate::named(div(), Role::Slider, id.clone(), label).aria_numeric_value(f64::from(value)).aria_min_numeric_value(f64::from(min)).aria_max_numeric_value(f64::from(max));
+    let by_key = on_change.clone();
+    let el = crate::focusable(crate::named(div(), Role::Slider, id.clone(), label), th).aria_numeric_value(f64::from(value)).aria_min_numeric_value(f64::from(min)).aria_max_numeric_value(f64::from(max)).on_key_down(move |e, w, cx| {
+        if let Some(v) = slider_key(&e.keystroke.key, value, min, max, step).filter(|_| !e.keystroke.modifiers.modified()) {
+            cx.stop_propagation();
+            by_key(v, w, cx);
+        }
+    });
     let el = on_set_value(el, move |v, w, cx| by_a11y((v as f32).clamp(min, max), w, cx));
     pointer_track(el, id, &track, move |[x, _], w, cx| on_change(slider_value(x, 0., 1., min, max, step), w, cx)).relative().w_full().h(hit).cursor_pointer().child(inner)
 }
 
 /// A centred dialog over a scrim; a click on the scrim or Escape dismisses it, Enter confirms. Both keys are captured so a focused text field inside can't swallow them.
+/// Focus moves into the panel unless something inside already has it, and Tab cycles within it. Putting focus back where it was is the caller's job, as it knows the opener.
+#[allow(clippy::too_many_arguments)]
 pub fn modal(
     th: &Theme,
     id: impl Into<ElementId>,
@@ -243,18 +268,38 @@ pub fn modal(
     on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
     on_confirm: impl Fn(&mut Window, &mut App) + 'static,
     phase: &crate::PresenceState,
+    cx: &App,
 ) -> Stateful<Div> {
     let id: ElementId = id.into();
     let title: SharedString = title.into();
     let dismiss = Rc::new(on_dismiss);
-    let (by_click, by_key) = (dismiss.clone(), dismiss);
+    let (by_click, by_key, by_action) = (dismiss.clone(), dismiss.clone(), dismiss);
     let panel_id = ElementId::from(SharedString::from(format!("{id}.panel")));
-    let panel =
-        Theme::surface(crate::named(div(), Role::Dialog, panel_id, title.clone()).occlude().flex().flex_col().gap(th.tokens.space.md).p(th.tokens.space.md).w(px(PANEL_WIDTH)), &th.recipes.popover)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(th.text(div(), &th.recipes.text.muted).child(title))
-            .child(content);
+    let handle = crate::focus_handle(&panel_id, cx).tab_stop(false);
+    let (trap, enter) = (handle.clone(), handle.clone());
+    let panel = Theme::surface(
+        crate::named(div(), Role::Dialog, panel_id, title.clone()).track_focus(&handle).tab_group().occlude().flex().flex_col().gap(th.tokens.space.md).p(th.tokens.space.md).w(px(PANEL_WIDTH)),
+        &th.recipes.popover,
+    )
+    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    .child(th.text(div(), &th.recipes.text.muted).child(title))
+    .child(content);
     let panel = phase.rise(panel);
+    let live = phase.live;
+    let enter_focus = canvas(
+        move |_, window, cx| {
+            if live && !enter.contains_focused(window, cx) {
+                let enter = enter.clone();
+                window.on_next_frame(move |window, cx| {
+                    if !enter.contains_focused(window, cx) {
+                        window.focus(&enter, cx);
+                    }
+                });
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute();
     div()
         .id(id)
         .absolute()
@@ -265,7 +310,25 @@ pub fn modal(
         .justify_center()
         .bg(th.tokens.palette.scrim)
         .on_mouse_down(MouseButton::Left, move |_, w, cx| by_click(w, cx))
-        .capture_action(move |_: &Escape, w, cx| by_key(w, cx))
+        .on_key_down(move |e, window, cx| match e.keystroke.key.as_str() {
+            "escape" => {
+                cx.stop_propagation();
+                by_key(window, cx);
+            }
+            // The cap only guards a window with no tab stop inside the panel.
+            "tab" => {
+                cx.stop_propagation();
+                for _ in 0..256 {
+                    if e.keystroke.modifiers.shift { window.focus_prev(cx) } else { window.focus_next(cx) }
+                    if trap.contains_focused(window, cx) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        })
+        .capture_action(move |_: &Escape, w, cx| by_action(w, cx))
         .capture_action(move |_: &Enter, w, cx| on_confirm(w, cx))
+        .child(enter_focus)
         .child(panel)
 }

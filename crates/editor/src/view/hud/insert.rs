@@ -8,7 +8,7 @@ impl Chrome {
     pub(super) fn insert_menu(&self, th: &Theme, cx: &Context<Self>) -> Div {
         let menu = ui::menu(th)
             .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
-            .child(ui::menu_item("import-pdf", icons::IMPORT, ui::t!(cx, canvas.insert.importPdf), th).on_click(cx.listener(|this, _, window, cx| {
+            .child(ui::menu_item("import-pdf", icons::IMPORT, ui::t!(cx, canvas.insert.importPdf), th, cx).on_click(cx.listener(|this, _, window, cx| {
                 this.popover = None;
                 this.canvas.update(cx, |c, cx| {
                     if let Some(g) = c.gpu.as_mut() {
@@ -18,7 +18,7 @@ impl Chrome {
                 });
                 cx.notify();
             })))
-            .child(ui::menu_item("insert-audio", icons::MIC, ui::t!(cx, canvas.insert.audio.label), th).on_click(cx.listener(|this, _, window, cx| {
+            .child(ui::menu_item("insert-audio", icons::MIC, ui::t!(cx, canvas.insert.audio.label), th, cx).on_click(cx.listener(|this, _, window, cx| {
                 this.popover = None;
                 this.canvas.update(cx, |c, cx| {
                     let vp = window.viewport_size();
@@ -30,8 +30,8 @@ impl Chrome {
         let dev = cfg!(debug_assertions).then(|| {
             ui::menu(th)
                 .child(ui::menu_label(th, "Debug"))
-                .child(ui::menu_item("synth", icons::PLUS, "+10k strokes", th).on_click(self.act(|this, _, _| this.session.synth(&mut this.doc, SYNTH_BATCH))))
-                .child(ui::menu_item("clear", icons::CLOSE, "Clear", th).on_click(cx.listener(|this, _, _, cx| {
+                .child(ui::menu_item("synth", icons::PLUS, "+10k strokes", th, cx).on_click(self.act(|this, _, _| this.session.synth(&mut this.doc, SYNTH_BATCH))))
+                .child(ui::menu_item("clear", icons::CLOSE, "Clear", th, cx).on_click(cx.listener(|this, _, _, cx| {
                     this.canvas.update(cx, |c, cx| {
                         c.session.clear(&mut c.doc);
                         cx.notify();
