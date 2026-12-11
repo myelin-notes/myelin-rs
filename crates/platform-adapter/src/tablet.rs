@@ -75,7 +75,7 @@ pub fn install(window: &gpui::Window) {
         unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
     }
 
-    let Ok(handle) = window.window_handle() else { return };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
     let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
     let hwnd = HWND(h.hwnd.get() as *mut _);
     // Re-subclassing with the same proc and id only updates it, so repeat calls are harmless.
