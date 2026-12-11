@@ -65,6 +65,57 @@ fn choices_apply_and_persist() {
     assert_eq!(saved.get::<bool>(settings::PEN_BARREL_IMMEDIATE), Some(true));
 }
 
+fn tab_walks_the_settings_controls() {
+    let (mut ui, _) = open(tmp("tab"));
+    ui.click("tab-bar-settings");
+    assert_eq!(ui.focused(), None, "a pointer press leaves focus alone");
+    ui.press("tab");
+    assert_eq!(ui.focused().as_deref(), Some("settings-rail-appearance"));
+    ui.press("tab");
+    assert_eq!(ui.focused().as_deref(), Some("settings-rail-language"));
+    ui.press("shift-tab");
+    assert_eq!(ui.focused().as_deref(), Some("settings-rail-appearance"));
+    ui.press("enter");
+    assert_eq!(ui.focused().as_deref(), Some("settings-rail-appearance"));
+}
+
+fn space_and_enter_toggle_the_pen_switch() {
+    let (mut ui, editor) = open(tmp("switch"));
+    ui.click("tab-bar-settings");
+    let on = |ui: &mut Harness| ui.cx.update(|cx| editor.borrow().clone().unwrap().read(cx).pen_barrel_immediate(cx));
+    ui.focus("settings-pen-barrel");
+    ui.press("space");
+    assert!(on(&mut ui));
+    ui.press("enter");
+    assert!(!on(&mut ui));
+}
+
+fn arrows_move_the_theme_choice_and_wrap() {
+    let (mut ui, _) = open(tmp("arrows"));
+    ui.click("tab-bar-settings");
+    let dark = |ui: &mut Harness| ui.cx.update(|cx| Theme::get(cx).dark);
+    ui.focus("settings-theme-light");
+    ui.press("right");
+    assert_eq!((ui.focused().as_deref(), dark(&mut ui)), (Some("settings-theme-dark"), true));
+    ui.press("right");
+    ui.press("right");
+    assert_eq!(ui.focused().as_deref(), Some("settings-theme-light"), "wraps");
+    assert_eq!(ui.get("settings-theme-light").selected, Some(true));
+    ui.press("end");
+    assert_eq!(ui.get("settings-theme-system").selected, Some(true));
+    ui.press("tab");
+    assert!(ui.focused().is_some_and(|id| !id.starts_with("settings-theme-")), "the group is one tab stop");
+}
+
+fn language_rows_follow_the_arrows() {
+    let (mut ui, _) = open(tmp("language"));
+    ui.click("tab-bar-settings");
+    ui.focus("settings-language-en");
+    ui.press("down");
+    assert_eq!(ui.focused().as_deref(), Some("settings-language-es"));
+    assert_eq!(ui.cx.update(|cx| ui::i18n::locale(cx)), "es");
+}
+
 fn kind_choice_persists_and_reaches_sync() {
     let path = tmp("kind");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -97,6 +148,10 @@ fn main() {
     run(&[
         ("settings_button_toggles_the_page", settings_button_toggles_the_page),
         ("choices_apply_and_persist", choices_apply_and_persist),
+        ("tab_walks_the_settings_controls", tab_walks_the_settings_controls),
+        ("space_and_enter_toggle_the_pen_switch", space_and_enter_toggle_the_pen_switch),
+        ("arrows_move_the_theme_choice_and_wrap", arrows_move_the_theme_choice_and_wrap),
+        ("language_rows_follow_the_arrows", language_rows_follow_the_arrows),
         ("kind_choice_persists_and_reaches_sync", kind_choice_persists_and_reaches_sync),
     ]);
 }
