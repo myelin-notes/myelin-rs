@@ -4,11 +4,17 @@ use gpui::{App, AppContext, Bounds, QuitMode, WindowBounds, WindowOptions, px, s
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+// The legacy app had no GitHub sync on the web either: it needs the OS credential store and a loopback or deep-link redirect.
+#[cfg(not(target_family = "wasm"))]
+pub mod sync;
+
 pub fn run() -> gpui::ApplicationHandle {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let app = gpui_platform::application();
     #[cfg(any(target_os = "ios", target_os = "android"))]
     let app = platform_adapter::application();
+    #[cfg(target_os = "android")]
+    app.on_open_urls(sync::deep_link);
 
     app.with_assets(ui::assets()).with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
         // The web platform resolves the default font to IBM Plex Sans, so it must stay registered there.
