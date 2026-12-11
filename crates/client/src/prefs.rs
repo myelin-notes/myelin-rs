@@ -35,7 +35,7 @@ fn parse(raw: &str) -> Option<Map<String, Value>> {
 #[cfg(not(target_family = "wasm"))]
 impl Prefs {
     pub fn load() -> Self {
-        Self::open(data_dir().join("prefs.json"))
+        Self::open(platform_adapter::app_data_dir().unwrap_or_default().join("prefs.json"))
     }
 
     pub fn open(path: PathBuf) -> Self {
@@ -61,24 +61,6 @@ impl Prefs {
             log::warn!("saving prefs failed: {e}");
         }
     }
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn data_dir() -> PathBuf {
-    let home = || std::env::var_os("HOME").map(PathBuf::from).unwrap_or_default();
-    #[cfg(any(target_os = "macos", target_os = "ios"))]
-    return home().join("Library/Application Support/Myelin");
-    #[cfg(target_os = "windows")]
-    return std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_default().join("Myelin");
-    // ponytail: the package name is the process name, so this is user 0's files dir only; ask the activity for `getFilesDir()` through the bridge to support other users.
-    #[cfg(target_os = "android")]
-    return {
-        let cmdline = std::fs::read("/proc/self/cmdline").unwrap_or_default();
-        let package = cmdline.split(|b| *b == 0).next().map(|b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default();
-        PathBuf::from("/data/data").join(package).join("files")
-    };
-    #[cfg(not(any(target_os = "macos", target_os = "ios", target_os = "windows", target_os = "android")))]
-    return std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config")).join("myelin");
 }
 
 #[cfg(target_family = "wasm")]
