@@ -194,22 +194,19 @@ pub struct Block {
     pub anchor: Option<BlockAnchor>,
 }
 
-// shortcut: in memory only; persistence lands with save/load.
-#[derive(Clone)]
+pub fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+#[derive(Clone, Default)]
 pub struct Blobs {
-    prefix: u64,
-    counter: u32,
     map: Arc<HashMap<BlobId, Arc<[u8]>>>,
 }
 
 impl Blobs {
-    pub fn new(prefix: u64) -> Self {
-        Self { prefix, counter: 0, map: Arc::default() }
-    }
-
     pub fn insert(&mut self, bytes: Arc<[u8]>) -> BlobId {
-        let id: BlobId = format!("{:x}-{}", self.prefix, self.counter).into();
-        self.counter += 1;
+        let id: BlobId = sha256_hex(&bytes).into();
         Arc::make_mut(&mut self.map).insert(id.clone(), bytes);
         id
     }

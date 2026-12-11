@@ -5,6 +5,7 @@ pub mod doc;
 pub mod markdown;
 pub mod node;
 pub mod recognize;
+pub mod repository;
 pub mod shape;
 pub mod stroke;
 pub mod synth;
