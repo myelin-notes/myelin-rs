@@ -1,3 +1,4 @@
+pub mod config;
 pub mod manifest;
 pub mod outbox;
 pub mod remote;
@@ -15,6 +16,7 @@ use serde_json::{json, Value};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{block::sha256_hex, doc::Document};
+pub use config::RepositoryConfig;
 pub use manifest::{Entry, Manifest, Node, NodeKind, Settings};
 use manifest::{meta_key, DIR, SETTINGS_KEY};
 pub use outbox::{Op, OpKind, SettingKind};
@@ -116,6 +118,11 @@ impl<S: Storage> Repository<S> {
     /// A local-only repository: nothing is queued for sync.
     pub fn open(s: S) -> io::Result<Self> {
         Self::open_with(s, false, default_ids())
+    }
+
+    /// A repository whose edits are queued for sync.
+    pub fn open_tracked(s: S) -> io::Result<Self> {
+        Self::open_with(s, true, default_ids())
     }
 
     pub fn open_with(s: S, tracked: bool, ids: IdSource) -> io::Result<Self> {

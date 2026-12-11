@@ -84,45 +84,8 @@ impl<H: HttpClient, T: TokenProvider> GitHub<H, T> {
         check(self.send_raw(method, rest, body, accept).await?)
     }
 
-    /// Authenticated, with one 401 refresh and one rate-limit wait; other statuses come back unchecked.
     async fn send_raw(&self, method: Method, rest: &str, body: Option<Value>, accept: &str) -> Result<Response> {
-        let mut token = self.tokens.token().await?;
-        let (mut refreshed, mut waited) = (false, false);
-        let body_bytes = body.as_ref().map(serde_json::to_vec).transpose()?.unwrap_or_default();
-        loop {
-            let mut headers: Vec<(String, String)> = [
-                (H_ACCEPT, accept.to_owned()),
-                (H_AUTH, format!("Bearer {token}")),
-                (H_AGENT, AGENT.into()),
-                (H_VERSION, VERSION.into()),
-            ]
-            .map(|(k, v)| (k.to_owned(), v))
-            .into();
-            if body.is_some() {
-                headers.push((H_TYPE.into(), JSON.into()));
-            }
-            let r = self.http.send(Request { method, url: self.url(rest), headers, body: body_bytes.clone() }).await?;
-            if r.status == 401 && !refreshed {
-                token = match self.tokens.refresh(&token).await {
-                    Err(Error::Auth) => {
-                        self.tokens.revoked();
-                        return Err(Error::Auth);
-                    }
-                    t => t?,
-                };
-                refreshed = true;
-                continue;
-            }
-            if r.status == 401 {
-                self.tokens.revoked();
-            }
-            if limited(&r) && !waited && let Some(d) = delay(&r).filter(|d| *d <= MAX_WAIT) {
-                self.http.sleep(Duration::from_secs(d)).await;
-                waited = true;
-                continue;
-            }
-            return if r.status == 401 || limited(&r) { check(r) } else { Ok(r) };
-        }
+        authed(&self.http, &self.tokens, method, &self.url(rest), body.as_ref(), accept).await
     }
 
     async fn json(&self, method: Method, rest: &str, body: Option<Value>) -> Result<Value> {
@@ -242,6 +205,54 @@ fn assemble(
     Ok((Snapshot { manifest, records, marker, files: HashMap::new(), sync, corrupt }, wanted))
 }
 
+/// Authenticated, with one 401 refresh and one rate-limit wait; other statuses come back unchecked.
+pub(super) async fn authed<H: HttpClient, T: TokenProvider>(
+    http: &H,
+    tokens: &T,
+    method: Method,
+    url: &str,
+    body: Option<&Value>,
+    accept: &str,
+) -> Result<Response> {
+    let mut token = tokens.token().await?;
+    let (mut refreshed, mut waited) = (false, false);
+    let body_bytes = body.map(serde_json::to_vec).transpose()?.unwrap_or_default();
+    loop {
+        let mut headers: Vec<(String, String)> = [
+            (H_ACCEPT, accept.to_owned()),
+            (H_AUTH, format!("Bearer {token}")),
+            (H_AGENT, AGENT.into()),
+            (H_VERSION, VERSION.into()),
+        ]
+        .map(|(k, v)| (k.to_owned(), v))
+        .into();
+        if body.is_some() {
+            headers.push((H_TYPE.into(), JSON.into()));
+        }
+        let r = http.send(Request { method, url: url.to_owned(), headers, body: body_bytes.clone() }).await?;
+        if r.status == 401 && !refreshed {
+            token = match tokens.refresh(&token).await {
+                Err(Error::Auth) => {
+                    tokens.revoked();
+                    return Err(Error::Auth);
+                }
+                t => t?,
+            };
+            refreshed = true;
+            continue;
+        }
+        if r.status == 401 {
+            tokens.revoked();
+        }
+        if limited(&r) && !waited && let Some(d) = delay(&r).filter(|d| *d <= MAX_WAIT) {
+            http.sleep(Duration::from_secs(d)).await;
+            waited = true;
+            continue;
+        }
+        return if r.status == 401 || limited(&r) { check(r) } else { Ok(r) };
+    }
+}
+
 fn limited(r: &Response) -> bool {
     r.status == 429 || (r.status == 403 && (r.header(H_RETRY).is_some() || r.header(H_REMAINING) == Some("0")))
 }
@@ -252,7 +263,7 @@ fn delay(r: &Response) -> Option<u64> {
     num(H_RETRY).or(num(H_RESET).map(|t| t.saturating_sub(now)))
 }
 
-fn check(r: Response) -> Result<Response> {
+pub(super) fn check(r: Response) -> Result<Response> {
     if (200..300).contains(&r.status) {
         return Ok(r);
     }
