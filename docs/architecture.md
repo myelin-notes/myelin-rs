@@ -11,7 +11,7 @@ These are the core rules. DO NOT KEEP EDITING THIS FILE.
 | `editor` | The canvas editor view: `Session` (camera, tool, selection, gestures; gpui-free) turns input into `core` calls, and the view draws `core`'s state on the GPU. | `core`, `ui` |
 | `client` | The app: window, platform entry points, every screen. Hosts `editor`. | all |
 
-Platform crates (gpui, wgpu, `mobl-adapter`) sit outside these rules, but `core` uses none of them. `core` is packaged as `myelin-core` because a crate named `core` would shadow Rust's built-in one.
+Platform crates (gpui, wgpu, `platform-adapter`) sit outside these rules, but `core` uses none of them. `core` is packaged as `myelin-core` because a crate named `core` would shadow Rust's built-in one.
 
 ## Rules
 

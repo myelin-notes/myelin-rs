@@ -2,18 +2,48 @@ use gpui_wgpu::wgpu;
 use myelin_core::{
     anchor::Slot,
     doc::LayerId,
-    block::{Blobs, Block, BlockId},
+    block::{Blobs, Block, BlockId, BlockKind},
 };
 
 use std::collections::HashMap;
 
-use crate::{render::Quad, textures::TextureCache};
+use crate::{render::{Quad, target_color}, textures::TextureCache};
 
+/// Corner radius of a paper-like block's frame (page sheets, audio cards).
+pub const FRAME_RADIUS: f32 = 4.0;
+
+pub mod audio;
 pub mod edit;
 pub mod latex;
 pub mod page;
 pub mod pdf;
+pub mod shape;
 pub mod text;
+
+#[derive(Clone, Copy)]
+pub struct Caps {
+    /// Sits behind other content, so a tap or sweep on it is not a grab.
+    pub backdrop: bool,
+    /// Flows its own content, so it only changes width.
+    pub text_like: bool,
+    /// Selected through a tap-through-ink gesture like a stroke.
+    pub ink_like: bool,
+    /// The tool whose tap edits an existing block of this kind.
+    pub tool: Option<crate::session::Tool>,
+}
+
+pub fn caps(kind: &BlockKind) -> Caps {
+    use crate::session::Tool;
+    let (backdrop, text_like, ink_like, tool) = match kind {
+        BlockKind::Text { .. } => (false, true, false, Some(Tool::Text)),
+        BlockKind::Latex { .. } => (false, false, false, Some(Tool::Latex)),
+        BlockKind::Page(_) => (true, true, false, Some(Tool::Page)),
+        BlockKind::Pdf { .. } => (true, false, false, None),
+        BlockKind::Audio { .. } => (false, false, false, None),
+        BlockKind::Shape { .. } => (false, false, true, None),
+    };
+    Caps { backdrop, text_like, ink_like, tool }
+}
 
 pub struct RendererInit<'a> {
     pub device: &'a wgpu::Device,
@@ -49,7 +79,7 @@ pub struct PrepareCtx<'a> {
     pub flow: &'a page::flow::Flow,
     /// Appended in draw order, before the layer's ink.
     pub quads: &'a mut Vec<Quad>,
-    pub(crate) colors: &'a [[f32; 4]; 9],
+    pub(crate) colors: &'a [[f32; 4]; 256],
     pub dark: bool,
     /// Target-space theme card colour (page paper) and soft text colour (body text).
     pub card: [f32; 4],
@@ -66,5 +96,15 @@ impl PrepareCtx<'_> {
     /// Target-space premultiplied colour for a block colour index (0 = theme ink).
     pub fn color(&self, idx: u32) -> [f32; 4] {
         self.colors.get(idx as usize).copied().unwrap_or(self.colors[0])
+    }
+
+    /// The shadow and hairline edge shared by paper-like blocks; draw the fill after it.
+    pub fn frame_shadow(&mut self, r: [f32; 4], srgb: bool) {
+        let rgb = if self.dark { [0.0; 3] } else { [28.0, 39.0, 56.0] };
+        // Farthest layer first, as CSS stacks them; the last is the edge hairline.
+        for (y, blur, spread, a) in [(24.0, 48.0, -16.0, 0.22), (6.0, 14.0, -4.0, 0.12), (1.0, 2.0, 0.0, 0.10), (0.0, 0.0, 0.5, 0.14)] {
+            let c = target_color([rgb[0] / 255.0, rgb[1] / 255.0, rgb[2] / 255.0, a], srgb);
+            self.quads.push(Quad::shadow(r, FRAME_RADIUS, [0.0, y], blur, spread, c));
+        }
     }
 }

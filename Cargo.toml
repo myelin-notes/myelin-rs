@@ -15,7 +15,7 @@ gpui_wgpu = { package = "gpui_ce_wgpu", path = "crates/gpui-ce/crates/gpui_wgpu"
 gpui_parley = { package = "gpui_ce_parley", path = "crates/gpui-ce/crates/gpui_ce_parley" }
 gpui_render = { package = "gpui_ce_render", path = "crates/gpui-ce/crates/gpui_render" }
 gpui_elements = { package = "gpui_ce_elements", path = "crates/gpui-ce/crates/gpui_elements" }
-mobl-adapter = { path = "crates/mobl-adapter" }
+platform-adapter = { path = "crates/platform-adapter" }
 myelin-core = { path = "crates/core" }
 ui = { path = "crates/ui" }
 editor = { path = "crates/editor" }

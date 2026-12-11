@@ -27,6 +27,10 @@ build() {
   upper_target=$(echo "$env_target" | tr '[:lower:]' '[:upper:]')
   export "CC_$env_target=$clang" "AR_$env_target=$TOOLCHAIN/llvm-ar"
   export "CARGO_TARGET_${upper_target}_LINKER=$clang"
+  # whisper-rs-sys links ggml-blas whenever the build HOST is macOS, whatever the target; an empty archive satisfies it.
+  mkdir -p "$ROOT/target/android-stub"
+  "$TOOLCHAIN/llvm-ar" rc "$ROOT/target/android-stub/libggml-blas.a"
+  export "CARGO_TARGET_${upper_target}_RUSTFLAGS=-L native=$ROOT/target/android-stub"
   # With debug assertions wgpu labels Vulkan objects, which crashes the emulator's Vulkan driver
   # (vulkan.ranchu.so in vkSetDebugUtilsObjectNameEXT); gpui gives no way to turn the labels off.
   if [ "$PROFILE" = release ]; then

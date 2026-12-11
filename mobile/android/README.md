@@ -1,7 +1,7 @@
 # myelin-rs on Android
 
-The `client` crate runs on Android through `crates/mobl-adapter` (a gpui platform backend) and its
-Kotlin library `crates/mobl-adapter/android/`. Vulkan only, minSdk 24, ABIs arm64-v8a, armeabi-v7a, x86_64.
+The `client` crate runs on Android through `crates/platform-adapter` (a gpui platform backend) and its
+Kotlin library `crates/platform-adapter/android/`. Vulkan only, minSdk 24, ABIs arm64-v8a, armeabi-v7a, x86_64.
 
 ## Prerequisites
 
@@ -21,7 +21,7 @@ scripts/build-android.sh release   # release: .../apk/release/myelin-rs-release.
 ```
 
 Release builds `libclient.so` with `--release` (thin LTO, stripped, opt-level 2) and runs R8 with
-shrinking; the keep rules for the Rust/JNI boundary are in `crates/mobl-adapter/android/consumer-rules.pro`.
+shrinking; the keep rules for the Rust/JNI boundary are in `crates/platform-adapter/android/consumer-rules.pro`.
 
 **Signing.** Release is signed with `keystore.properties` in this directory (`storeFile`, `storePassword`,
 `keyAlias`, `keyPassword`; gitignored) or the env vars `MOBL_KEYSTORE`, `MOBL_KEYSTORE_PASSWORD`,
@@ -54,4 +54,4 @@ filters out other devices. A device that installs anyway but has no working Vulk
 ## Emoji font
 
 Android's system emoji font is COLRv1, which gpui can't draw, so the app bundles the CBDT Noto Color
-Emoji (`crates/mobl-adapter/android/src/main/assets/`, OFL license alongside) and registers it at startup.
+Emoji (`crates/platform-adapter/android/src/main/assets/`, OFL license alongside) and registers it at startup.

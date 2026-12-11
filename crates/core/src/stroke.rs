@@ -7,6 +7,21 @@ pub type P3 = [f32; 3];
 const RADIUS_STEP: f32 = 1.0 / 16.0;
 const MAX_RADIUS: f32 = 1023.0 * RADIUS_STEP;
 
+// Top bit of the colour index marks a translucent highlighter stroke.
+pub const HIGHLIGHT: u8 = 0x80;
+
+pub fn is_highlight(color: u8) -> bool {
+    color & HIGHLIGHT != 0
+}
+
+pub fn palette_index(color: u8) -> u8 {
+    color & !HIGHLIGHT
+}
+
+pub fn recolor(old: u8, index: u8) -> u8 {
+    index | (old & HIGHLIGHT)
+}
+
 pub fn pack(p: P3, color: u8, cont: bool) -> [u32; 2] {
     const LIM: f32 = (1 << 21) as f32;
     let q = |v: f32| ((v * 16.0).round().clamp(-LIM, LIM - 1.0) as i32 as u32) & 0x3f_ffff;
@@ -56,6 +71,51 @@ pub fn hits(l0: &[[u32; 2]], p: [f32; 2], tol: f32) -> bool {
         let t = if len2 > 0.0 { (((p[0] - ax) * abx + (p[1] - ay) * aby) / len2).clamp(0.0, 1.0) } else { 0.0 };
         (p[0] - (ax + t * abx)).hypot(p[1] - (ay + t * aby)) <= ar + (br - ar) * t + tol
     })
+}
+
+// Myelin erases raw pointer samples a few units apart; stored strokes are RDP-simplified, so they're resampled to that spacing first.
+const ERASE_SPACING: f32 = 2.0;
+
+/// The runs of a stroke, resampled every `ERASE_SPACING`, whose points lie outside the circle at `c` of radius `r`, widened by each point's own radius.
+/// `None` when no point is inside; no runs when all are. A `cont = false` record starts a new run. Runs come back simplified.
+pub fn erase_runs(l0: &[[u32; 2]], c: [f32; 2], r: f32) -> Option<Vec<Vec<[u32; 2]>>> {
+    let mut runs: Vec<(Vec<P3>, u8)> = Vec::new();
+    let (mut open, mut erased) = (false, false);
+    let mut visit = |p: P3, color: u8, cont: bool| {
+        if (p[0] - c[0]).hypot(p[1] - c[1]) <= r + p[2] {
+            (open, erased) = (false, true);
+            return;
+        }
+        if !cont || !open {
+            runs.push((Vec::new(), color));
+            open = true;
+        }
+        runs.last_mut().unwrap().0.push(p);
+    };
+    for (i, w) in l0.iter().enumerate() {
+        let (p, color, cont) = unpack(*w);
+        if i > 0 && cont {
+            let a = unpack(l0[i - 1]).0;
+            let steps = ((p[0] - a[0]).hypot(p[1] - a[1]) / ERASE_SPACING).ceil().max(1.0) as u32;
+            for k in 1..steps {
+                let t = k as f32 / steps as f32;
+                visit(std::array::from_fn(|j| a[j] + (p[j] - a[j]) * t), color, true);
+            }
+        }
+        visit(p, color, cont);
+    }
+    if !erased {
+        return None;
+    }
+    let (mut out, mut scratch) = (Vec::new(), Vec::new());
+    Some(
+        runs.into_iter()
+            .map(|(pts, color)| {
+                rdp(&pts, COMMIT_TOL, &mut out, &mut scratch);
+                pack_stroke(&out, color)
+            })
+            .collect(),
+    )
 }
 
 pub fn radius(width: f32, ema: &mut f32, raw: f32) -> f32 {

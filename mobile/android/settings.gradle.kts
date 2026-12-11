@@ -17,4 +17,4 @@ dependencyResolutionManagement {
 rootProject.name = "myelin-rs"
 
 include(":mobl")
-project(":mobl").projectDir = file("../../crates/mobl-adapter/android")
+project(":mobl").projectDir = file("../../crates/platform-adapter/android")

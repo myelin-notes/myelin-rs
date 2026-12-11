@@ -1,6 +1,6 @@
 use myelin_core::{
     doc::{Document, ElementHandle},
-    block::{BlockId, BlockKind},
+    block::{BlockId, BlockKind, Segment},
 };
 use yrs::{Any, Doc, In, Map, MapPrelim, ReadTxn, StateVector, Transact};
 
@@ -17,17 +17,22 @@ fn round_trip_all_kinds() {
     let mut d = Document::new();
     let l = d.add_layer();
     let pdf = BlockKind::Pdf { blob: "b-1".into(), pages: vec![[612.0, 792.0], [595.0, 842.0]] };
+    let transcript = vec![Segment { start: 0.0, end: 1.5, text: "hello".into() }, Segment { start: 1.5, end: 3.0, text: "wörld".into() }];
+    let audio = BlockKind::Audio { blob: Some("b-2".into()), transcript };
     let ids = [
         d.add_block(l, [1.0, 2.0, 30.0, 4.0], text("hi")).unwrap(),
         d.add_block(l, [5.0, 6.0, 70.0, 8.0], latex()).unwrap(),
         d.add_block(l, [9.0, 10.0, 110.0, 12.0], pdf.clone()).unwrap(),
+        d.add_block(l, [0.0, 0.0, 280.0, 64.0], BlockKind::Audio { blob: None, transcript: vec![] }).unwrap(),
     ];
+    d.set_kind(ids[3], audio.clone());
     d.set_kind(ids[0], text("edited"));
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(loaded.blocks(l), d.blocks(l));
     assert_eq!(loaded.blocks(l).iter().map(|e| e.id).collect::<Vec<_>>(), ids);
     assert_eq!(loaded.blocks(l)[0].kind, text("edited"));
     assert_eq!(loaded.blocks(l)[2].kind, pdf);
+    assert_eq!(loaded.blocks(l)[3].kind, audio);
 }
 
 #[test]
@@ -114,4 +119,29 @@ fn block_key_round_trips_and_rejects_malformed() {
     for bad in ["zz-1", "abc", "1-x", "01-5", "1-", "-1"] {
         assert!(bad.parse::<BlockId>().is_err(), "{bad}");
     }
+}
+
+#[test]
+fn malformed_transcript_entries_are_dropped() {
+    let yd = Doc::new();
+    let root = yd.get_or_insert_map("layers");
+    {
+        let mut txn = yd.transact_mut();
+        let seg = |s: f64, e: Any, t: Any| Any::from(std::collections::HashMap::from([("start".to_string(), s.into()), ("end".to_string(), e), ("text".to_string(), t)]));
+        let transcript = Any::from(vec![
+            seg(0.0, 1.0.into(), "ok".into()),
+            seg(1.0, "x".into(), "bad end".into()),
+            seg(f64::NAN, 2.0.into(), "nan".into()),
+            seg(2.0, 3.0.into(), 7.0.into()),
+            Any::from(5.0),
+        ]);
+        let fields = [("kind", "audio".into()), ("x", 0.0.into()), ("y", 0.0.into()), ("w", 1.0.into()), ("h", 1.0.into()), ("transcript", transcript)];
+        let layer = root.insert(&mut txn, "a-1", MapPrelim::default());
+        let blocks = layer.insert(&mut txn, "blocks", MapPrelim::default());
+        blocks.insert(&mut txn, "a-0", MapPrelim::from_iter(fields.into_iter().map(|(k, v)| (k.to_string(), In::from(v)))));
+    }
+    let d = Document::load(&yd.transact().encode_state_as_update_v1(&StateVector::default())).unwrap();
+    let BlockKind::Audio { blob, transcript } = &d.blocks("a-1".parse().unwrap())[0].kind else { panic!() };
+    assert_eq!(*blob, None);
+    assert_eq!(*transcript, [Segment { start: 0.0, end: 1.0, text: "ok".into() }]);
 }

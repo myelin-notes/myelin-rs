@@ -1,17 +1,27 @@
 use myelin_core::{
+    recognize::recognize,
     camera::{Camera, MIN_ZOOM},
     doc::{Document, ElementHandle, LayerId},
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
+    shape::{self, Shape},
     stroke::{self, P3},
     synth,
 };
 use web_time::Instant;
 
+mod eraser;
+mod selection;
+
 use crate::{
-    blocks::{latex, page::flow::Flow},
+    blocks::{caps, latex, page::flow::Flow, shape::{self as shape_block, PointDrag}},
     palette::Palette,
     pen::{Pen, StrokeBuilder},
+    ruler::{Ruler, Side},
 };
+
+pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
+pub use selection::{AnchorUi, Handle, SELECT_PAD_PX};
+use selection::{Gesture, Selection};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -29,25 +39,25 @@ pub enum Tool {
     Text,
     Latex,
     Page,
+    Highlighter,
+    Eraser,
 }
 
-/// A preset page in vertical layout keeps its paper size.
-fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
-    let ElementHandle::Block(id) = e else { return false };
-    matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(Page { preset: Some(_), layout: Layout::Vertical, .. }), .. })))
+impl Tool {
+    pub fn ink_profile(self) -> Option<&'static InkProfile> {
+        match self {
+            Self::Pen => Some(&PEN),
+            Self::Highlighter => Some(&HIGHLIGHTER),
+            _ => None,
+        }
+    }
 }
 
-/// Text and pages flow their own content, so they only change width.
-fn is_text_like(doc: &Document, id: BlockId) -> bool {
-    matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Text { .. } | BlockKind::Page(_), .. })))
-}
-
-/// What the selection toolbar shows for an element that can hang in a page's text.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub struct AnchorUi {
-    pub anchored: bool,
-    pub makes_space: bool,
-    pub can_anchor: bool,
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
+pub enum SelectMode {
+    #[default]
+    Rect,
+    Lasso,
 }
 
 fn own_id(e: &ElementHandle) -> Option<Id> {
@@ -67,74 +77,10 @@ fn page_overlap(doc: &Document, bounds: [f32; 4], skip: Option<BlockId>) -> Opti
     })
 }
 
-/// Gap between an element and its selection outline, and so its handles, in screen px.
-pub const SELECT_PAD_PX: f32 = 4.0;
-const HANDLE_HIT_PX: f32 = 10.0;
 const FIT_MARGIN_PX: f32 = 48.0;
-const STROKE_HIT_PX: f32 = 6.0;
 const TAP_SLOP_PX: f32 = 8.0;
-const MIN_W: f32 = 8.0;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Handle {
-    TopLeft,
-    Top,
-    TopRight,
-    Left,
-    Right,
-    BottomLeft,
-    Bottom,
-    BottomRight,
-}
-
-impl Handle {
-    /// Where the handle sits on the element, as fractions of its width and height.
-    pub fn at(self) -> [f32; 2] {
-        match self {
-            Self::TopLeft => [0.0, 0.0],
-            Self::Top => [0.5, 0.0],
-            Self::TopRight => [1.0, 0.0],
-            Self::Left => [0.0, 0.5],
-            Self::Right => [1.0, 0.5],
-            Self::BottomLeft => [0.0, 1.0],
-            Self::Bottom => [0.5, 1.0],
-            Self::BottomRight => [1.0, 1.0],
-        }
-    }
-
-    /// Screen-space position on `rect` (x, y, w, h) with the selection outline `pad` outside it.
-    pub fn position(self, rect: [f32; 4], pad: f32) -> [f32; 2] {
-        let [fx, fy] = self.at();
-        [rect[0] + rect[2] * fx + (2.0 * fx - 1.0) * pad, rect[1] + rect[3] * fy + (2.0 * fy - 1.0) * pad]
-    }
-}
-
-const CORNERS: [Handle; 4] = [Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
-const SIDES: [Handle; 2] = [Handle::Left, Handle::Right];
-
-/// `base` dragged by `d` from `handle`, the opposite edge or corner staying put. Width-only elements stretch sideways; the rest keep their aspect.
-fn resized(base: [f32; 4], handle: Handle, d: [f32; 2], width_only: bool, scale: [f32; 2]) -> [f32; 4] {
-    let [x, y, w, h] = base;
-    let [sx, sy] = handle.at().map(|f| f * 2.0 - 1.0);
-    if width_only {
-        let nw = (w + sx * d[0]).max(MIN_W);
-        return [if sx < 0.0 { x + w - nw } else { x }, y, nw, h];
-    }
-    let s = ((w + sx * d[0]) / w.max(1e-3)).max((h + sy * d[1]) / h.max(1e-3)).max(MIN_W / w.max(1e-3));
-    let s = s.max(scale[0]).min(scale[1]);
-    let (nw, nh) = (w * s, h * s);
-    [if sx < 0.0 { x + w - nw } else { x }, if sy < 0.0 { y + h - nh } else { y }, nw, nh]
-}
-
-struct Drag {
-    target: ElementHandle,
-    resize: Option<Handle>,
-    start: [f32; 2],
-    base: [f32; 4],
-    scale: [f32; 2],
-    /// Uncommitted rect: pointer moves never write the document.
-    rect: [f32; 4],
-}
+const HOLD_MS: u128 = 600;
+const HOLD_SLOP_PX: f32 = 3.0;
 
 struct Pinch {
     mid: [f32; 2],
@@ -151,37 +97,93 @@ pub struct PenSettings {
 }
 
 impl PenSettings {
-    pub const SIZE: std::ops::RangeInclusive<f32> = 1.0..=40.0;
     pub const STABILIZATION: std::ops::RangeInclusive<u8> = 0..=10;
 }
 
 impl Default for PenSettings {
     fn default() -> Self {
-        Self { color: 0, size: stroke::STROKE_WIDTH, dashed: false, pressure: true, stabilization: 5 }
+        PEN.defaults
+    }
+}
+
+pub struct InkProfile {
+    pub size: std::ops::RangeInclusive<f32>,
+    pub size_step: f32,
+    /// Added to the colour byte when a stroke starts.
+    pub flag: u8,
+    pub theme_ink: bool,
+    pub style_options: bool,
+    pub defaults: PenSettings,
+}
+
+static PEN: InkProfile = InkProfile {
+    size: 1.0..=40.0,
+    size_step: 1.0,
+    flag: 0,
+    theme_ink: true,
+    style_options: true,
+    defaults: PenSettings { color: 0, size: stroke::STROKE_WIDTH, dashed: false, pressure: true, stabilization: 5 },
+};
+
+static HIGHLIGHTER: InkProfile = InkProfile {
+    size: 12.0..=60.0,
+    size_step: 2.0,
+    flag: stroke::HIGHLIGHT,
+    theme_ink: false,
+    style_options: false,
+    defaults: PenSettings { color: 3, size: 36.0, dashed: false, pressure: false, stabilization: 5 },
+};
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub struct Highlighter(pub PenSettings);
+
+impl Default for Highlighter {
+    fn default() -> Self {
+        Self(HIGHLIGHTER.defaults)
     }
 }
 
 #[derive(Default)]
 pub struct Session {
     pub pen: PenSettings,
+    pub highlighter: Highlighter,
+    pub eraser: EraserSettings,
+    /// Apply a hardware eraser switch the moment it happens, even mid-stroke, instead of when the pen lifts.
+    pub pen_barrel_immediate: bool,
     pub palette: Palette,
     pub camera: Camera,
     pub flow: Flow,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
+    pub select_mode: SelectMode,
+    /// Touch-first layout: a tap passes through strokes and shapes, which only a marquee or lasso picks up, so a stray tap
+    /// among handwriting doesn't grab it.
+    pub tap_through_ink: bool,
     pub zoom_locked: bool,
+    pub ruler: Ruler,
+    /// The pointer dragging the ruler, keyed like the view's HUD pointers: (is touch, id).
+    ruler_owner: Option<(bool, u64)>,
+    /// The ruler edge the live stroke follows, chosen at its first point.
+    ruled: Option<Side>,
     editing: Option<BlockId>,
     edit_at: Option<[f32; 2]>,
     edit_size: Option<[f32; 2]>,
     active: Option<LayerId>,
-    selected_epoch: u64,
+    sel: Selection,
     live: Option<(u64, StrokeBuilder)>,
-    drag: Option<Drag>,
+    // The stroke that held still and became a shape, steered by this pointer until it lifts.
+    snapped: Option<u64>,
+    hold: Option<([f32; 2], Option<Instant>)>,
     tap: Option<(u64, [f32; 2])>,
+    last_tap: Option<(Instant, [f32; 2])>,
+    finger_tap: Option<(u64, [f32; 2])>,
     fingers: Vec<(u64, [f32; 2])>,
     last_pinch: Option<Pinch>,
     mouse_pan: Option<[f32; 2]>,
     synth_next: u32,
+    erasing: eraser::Erasing,
+    hardware: eraser::Hardware,
+    previous: Option<Tool>,
 }
 
 impl Session {
@@ -203,30 +205,41 @@ impl Session {
         id
     }
 
+    pub fn ink(&self, tool: Tool) -> &PenSettings {
+        if tool == Tool::Highlighter { &self.highlighter.0 } else { &self.pen }
+    }
+
+    fn ink_mut(&mut self) -> &mut PenSettings {
+        if self.tool == Tool::Highlighter { &mut self.highlighter.0 } else { &mut self.pen }
+    }
+
     pub fn select_color(&mut self, index: u8) {
-        self.pen.color = index;
+        self.ink_mut().color = index;
     }
 
     /// Adds `rgb` to the palette and selects it; None when every slot is taken.
     pub fn add_color(&mut self, rgb: [u8; 3]) -> Option<u8> {
         let i = self.palette.add(rgb)?;
-        self.pen.color = i;
+        self.ink_mut().color = i;
         Some(i)
     }
 
     pub fn remove_color(&mut self, index: u8) {
         self.palette.remove(index);
-        if self.pen.color == index {
-            self.pen.color = 0;
+        for (s, profile) in [(&mut self.pen, &PEN), (&mut self.highlighter.0, &HIGHLIGHTER)] {
+            if s.color == index {
+                s.color = profile.defaults.color;
+            }
         }
     }
 
     pub fn set_pen_size(&mut self, size: f32) {
-        self.pen.size = size.clamp(*PenSettings::SIZE.start(), *PenSettings::SIZE.end());
+        let range = &self.tool.ink_profile().unwrap_or(&PEN).size;
+        self.ink_mut().size = size.clamp(*range.start(), *range.end());
     }
 
     pub fn set_stabilization(&mut self, v: f32) {
-        self.pen.stabilization = (v.round() as u8).clamp(*PenSettings::STABILIZATION.start(), *PenSettings::STABILIZATION.end());
+        self.ink_mut().stabilization = (v.round() as u8).clamp(*PenSettings::STABILIZATION.start(), *PenSettings::STABILIZATION.end());
     }
 
     pub fn toggle_zoom_lock(&mut self) {
@@ -240,11 +253,37 @@ impl Session {
     }
 
     pub fn animating(&self) -> bool {
-        self.live.is_some() || !self.fingers.is_empty() || self.mouse_pan.is_some() || self.camera.inertia_running()
+        self.live.is_some() || self.snapped.is_some() || !self.fingers.is_empty() || self.mouse_pan.is_some() || self.camera.inertia_running()
     }
 
-    pub fn tick(&mut self, now: Instant) {
+    pub fn tick(&mut self, doc: &mut Document, now: Instant) {
         self.camera.tick(now);
+        self.flush_erase(doc);
+        if let Some((_, since)) = &mut self.hold {
+            let since = *since.get_or_insert(now);
+            if now.saturating_duration_since(since).as_millis() >= HOLD_MS {
+                self.hold = None;
+                self.snap_stroke(doc);
+            }
+        }
+    }
+
+    fn snap_stroke(&mut self, doc: &mut Document) {
+        let Some((id, b)) = &self.live else { return };
+        let xy: Vec<[f32; 2]> = b.points().map(|p| [p[0], p[1]]).collect();
+        let Some((shape, rect)) = recognize(&xy) else { return };
+        let pen = xy[xy.len() - 1];
+        let (id, live) = (*id, b.pen());
+        let layer = self.target_layer(doc);
+        let kind = BlockKind::Shape { shape, color: live.color.into(), size: live.width, dashed: live.dashed, filled: false };
+        let Some(block) = doc.add_block(layer, rect, kind) else { return };
+        self.live = None;
+        self.sel.gesture = Gesture::Vertex(PointDrag::snap(block, shape, rect, pen));
+        self.snapped = Some(id);
+    }
+
+    pub fn live_pen(&self) -> Option<Pen> {
+        self.live.as_ref().map(|(_, b)| b.pen())
     }
 
     pub fn live_points(&self) -> impl Iterator<Item = &P3> {
@@ -256,21 +295,32 @@ impl Session {
             return;
         }
         self.camera.cancel_inertia();
-        let pen = Pen {
-            width: self.pen.size,
-            pressure: self.pen.pressure,
-            streamline_px: self.pen.stabilization as f32 * 0.6,
-            dashed: self.pen.dashed,
-            color: self.pen.color,
-        };
+        self.ruled = self.ruler.edge_at(self.camera.screen_to_world(pos), self.camera.zoom);
+        let s = self.ink(self.tool);
+        let flag = self.tool.ink_profile().map_or(0, |p| p.flag);
+        let pen = Pen { width: s.size, pressure: s.pressure, streamline_px: s.stabilization as f32 * 0.6, dashed: s.dashed, color: s.color | flag };
         self.live = Some((id, StrokeBuilder::new(pen, pressure)));
         self.stroke_point(id, pos, pressure, false);
     }
 
     fn stroke_point(&mut self, id: u64, pos: [f32; 2], pressure: f32, predicted: bool) {
+        let mut world = self.camera.screen_to_world(pos);
+        if let Some(side) = self.ruled {
+            // Inset by half the stroke width so the ink lies against the edge, not under it.
+            let width = self.live.as_ref().map_or(0.0, |(_, b)| b.pen().width);
+            world = self.ruler.project(world, side, width / 2.0);
+        }
         let Some((live, b)) = &mut self.live else { return };
         if *live == id {
-            b.point(self.camera.screen_to_world(pos), pressure, self.camera.zoom, predicted);
+            b.point(world, pressure, self.camera.zoom, predicted);
+            // A ruled stroke is already a line, so holding still doesn't turn it into a shape.
+            if !predicted && self.ruled.is_none() {
+                match &mut self.hold {
+                    Some((at, since)) if (at[0] - pos[0]).hypot(at[1] - pos[1]) > HOLD_SLOP_PX => (*at, *since) = (pos, None),
+                    None => self.hold = Some((pos, None)),
+                    _ => {}
+                }
+            }
         }
     }
 
@@ -278,6 +328,7 @@ impl Session {
         if self.live.as_ref().is_none_or(|(i, _)| *i != id) {
             return;
         }
+        self.hold = None;
         let Some((_, b)) = self.live.take() else { return };
         if commit {
             if let Some((packed, ends)) = b.finish() {
@@ -297,6 +348,33 @@ impl Session {
     }
 
     fn pen(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+        if self.snapped == Some(id) {
+            if predicted {
+                return;
+            }
+            let world = self.camera.screen_to_world(pos);
+            match phase {
+                Phase::Moved | Phase::Started => {
+                    if let Gesture::Vertex(pd) = &mut self.sel.gesture {
+                        pd.to(world);
+                    }
+                }
+                Phase::Ended => {
+                    self.snapped = None;
+                    if let Some(mut pd) = self.sel.take_vertex() {
+                        pd.to(world);
+                        pd.commit(doc);
+                    }
+                }
+                Phase::Cancelled => {
+                    self.snapped = None;
+                    if let Some(pd) = self.sel.take_vertex() {
+                        doc.remove_block(pd.id);
+                    }
+                }
+            }
+            return;
+        }
         match phase {
             Phase::Started if !predicted => self.stroke_begin(id, pos, pressure),
             Phase::Started | Phase::Moved => self.stroke_point(id, pos, pressure, predicted),
@@ -323,9 +401,23 @@ impl Session {
         self.camera.begin_pan(now);
     }
 
-    pub fn touch(&mut self, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
+    pub fn touch(&mut self, doc: &Document, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
+        let first = self.fingers.is_empty() && self.live.is_none();
+        if self.ruler_pointer((true, id), phase, pos, first) {
+            return;
+        }
         let ended = matches!(phase, Phase::Ended | Phase::Cancelled);
         let known = self.fingers.iter().position(|f| f.0 == id);
+        self.finger_tap = match (phase, self.finger_tap) {
+            (Phase::Started, _) => (self.fingers.is_empty() && self.live.is_none()).then_some((id, pos)),
+            (Phase::Moved, Some((i, p))) if i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX => None,
+            (Phase::Ended, Some((i, _))) if i == id => {
+                self.double_tap(doc, pos, now);
+                None
+            }
+            (Phase::Cancelled, _) => None,
+            (_, t) => t,
+        };
         match (known, ended) {
             (Some(i), true) => {
                 self.fingers.remove(i);
@@ -443,12 +535,29 @@ impl Session {
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
         let palette = std::mem::take(&mut self.palette);
-        *self = Self { camera, palette, tool: self.tool, pen: self.pen, zoom_locked: self.zoom_locked, ..Self::default() };
+        *self = Self { camera, palette, tool: self.tool, pen: self.pen, highlighter: self.highlighter, eraser: self.eraser, pen_barrel_immediate: self.pen_barrel_immediate, select_mode: self.select_mode, tap_through_ink: self.tap_through_ink, zoom_locked: self.zoom_locked, ..Self::default() };
+    }
+
+    /// The tool the user picked: a hardware eraser override doesn't count.
+    pub fn selected_tool(&self) -> Tool {
+        self.hardware.saved.unwrap_or(self.tool)
     }
 
     pub fn set_tool(&mut self, tool: Tool) {
+        let selected = self.selected_tool();
+        if tool != selected {
+            self.previous = Some(selected);
+        }
+        self.hardware = Default::default();
+        self.erasing.reset();
+        self.activate(tool);
+    }
+
+    fn activate(&mut self, tool: Tool) {
         self.tool = tool;
-        self.drag = None;
+        if !matches!(self.sel.gesture, Gesture::Vertex(_)) {
+            self.sel.gesture = Gesture::Idle;
+        }
         self.tap = None;
     }
 
@@ -472,11 +581,7 @@ impl Session {
         }
         if let Some(old) = prev.filter(|p| Some(*p) != id)
             && let Some((_, e)) = doc.find_block(old)
-            && match &e.kind {
-                BlockKind::Text { text, .. } => text.trim().is_empty(),
-                BlockKind::Latex { src, .. } => src.trim().is_empty(),
-                BlockKind::Pdf { .. } | BlockKind::Page(_) => false,
-            }
+            && Self::edit_text(&e.kind).is_some_and(|t| t.trim().is_empty())
         {
             doc.remove_block(old);
         }
@@ -487,7 +592,7 @@ impl Session {
         match kind {
             BlockKind::Text { text, .. } => Some(text),
             BlockKind::Latex { src, .. } => Some(src),
-            _ => None,
+            BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } => None,
         }
     }
 
@@ -524,66 +629,9 @@ impl Session {
         true
     }
 
-    /// The resize handles the selection offers: sides for width-only elements, corners for the rest, none when the size is fixed.
-    pub fn handles(&self, doc: &Document) -> &'static [Handle] {
-        let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else { return &[] };
-        match &e {
-            ElementHandle::Block(id) if is_text_like(doc, *id) => &SIDES,
-            _ => &CORNERS,
-        }
-    }
-
-    pub fn delete_selected(&mut self, doc: &mut Document) {
-        if let Some((e, _)) = self.selected_rect(doc) {
-            doc.remove(&e);
-        }
-        self.selected = None;
-        self.set_editing(doc, None);
-        self.drag = None;
-    }
-
-    fn fresh(&self, doc: &Document, e: &ElementHandle) -> bool {
-        // A remote update can reorder stroke indices, so a stroke handle only holds within one epoch.
-        !matches!(e, ElementHandle::Stroke { .. }) || self.selected_epoch == doc.epoch()
-    }
-
-    /// The rect to draw: the in-progress drag overrides the document.
-    pub fn rect(&self, doc: &Document, e: &ElementHandle) -> Option<[f32; 4]> {
-        match &self.drag {
-            Some(d) if d.target == *e => Some(d.rect),
-            _ => doc.bounds(e),
-        }
-    }
-
-    /// `rect` for a block already in hand, skipping the document lookup.
     /// Re-flows pages and writes their origins and heights into `doc`; true when it changed.
     pub fn settle(&self, doc: &mut Document) -> bool {
         self.flow.sync(doc, |b| self.block_rect(b))
-    }
-
-    pub fn block_rect(&self, b: &Block) -> [f32; 4] {
-        match &self.drag {
-            Some(Drag { target: ElementHandle::Block(id), rect, .. }) if *id == b.id => *rect,
-            _ => b.rect,
-        }
-    }
-
-    /// The selection and its rect; `None` once it no longer exists as selected.
-    pub fn selected_rect(&self, doc: &Document) -> Option<(ElementHandle, [f32; 4])> {
-        let e = self.selected.as_ref().filter(|e| self.fresh(doc, e))?;
-        Some((e.clone(), self.rect(doc, e)?))
-    }
-
-    /// The stroke drag in progress as (layer, index, base, rect); drawn as a preview over the hidden original.
-    pub fn stroke_drag(&self, doc: &Document) -> Option<(LayerId, u32, [f32; 4], [f32; 4])> {
-        let Some(Drag { target: target @ ElementHandle::Stroke { layer, index }, base, rect, .. }) = &self.drag else { return None };
-        self.selected_rect(doc).filter(|(e, _)| e == target)?;
-        Some((*layer, *index, *base, *rect))
-    }
-
-    /// The drag in progress on `e` as (base, rect), once it has moved.
-    pub fn drag_of(&self, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
-        self.drag.as_ref().filter(|d| d.target == *e && d.rect != d.base).map(|d| (d.base, d.rect))
     }
 
     /// The node index and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
@@ -634,49 +682,28 @@ impl Session {
         moved.unwrap_or(e)
     }
 
-    /// The rect the selection toolbar sits by; a page being edited has its own chrome instead.
-    pub fn toolbar_rect(&self, doc: &Document) -> Option<[f32; 4]> {
-        let (e, rect) = self.selected_rect(doc)?;
-        let page_edit = matches!(e, ElementHandle::Block(id) if self.editing == Some(id) && matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Page(_), .. }))));
-        (!page_edit).then_some(rect)
-    }
-
-    pub fn anchor_ui(&self, doc: &Document) -> Option<AnchorUi> {
-        let (e, rect) = self.selected_rect(doc)?;
-        if matches!(&e, ElementHandle::Block(id) if matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(_), .. })))) {
-            return None;
-        }
-        Some(match doc.anchored(&e) {
-            Some((_, makes_space)) => AnchorUi { anchored: true, makes_space, can_anchor: true },
-            None => AnchorUi { anchored: false, makes_space: matches!(e, ElementHandle::Block(_)), can_anchor: page_overlap(doc, rect, None).is_some() },
-        })
-    }
-
-    /// Unlinks the selected element, or hangs it in the topmost page it touches (blocks make space, strokes do not).
-    pub fn toggle_anchor(&mut self, doc: &mut Document) {
-        let Some((e, rect)) = self.selected_rect(doc) else { return };
-        let next = if doc.anchored(&e).is_some() {
-            doc.unanchor(&e)
-        } else {
-            page_overlap(doc, rect, own_id(&e)).and_then(|(page, at)| self.attach(doc, &e, page, at, matches!(e, ElementHandle::Block(_))))
-        };
-        self.selected = Some(next.unwrap_or(e));
-        self.selected_epoch = doc.epoch();
-    }
-
-    /// Switches whether the selected anchored element reserves room for itself in the text.
-    pub fn toggle_space(&mut self, doc: &mut Document) {
-        let Some((e, rect)) = self.selected_rect(doc) else { return };
-        let Some((page, space)) = doc.anchored(&e) else { return };
-        let at = [rect[0] + rect[2] / 2.0, if space { rect[1] + rect[3] / 2.0 } else { rect[1] }];
-        if let Some(next) = self.attach(doc, &e, page, at, !space) {
-            self.selected = Some(next);
-        }
-    }
-
     pub fn pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
-        if self.tool == Tool::Pen {
+        self.pointer_at(doc, id, phase, pos, pressure, predicted, Instant::now());
+    }
+
+    /// `pointer` for a sample received at `at`, which the eraser's scrub speed is measured against.
+    #[allow(clippy::too_many_arguments)]
+    pub fn pointer_at(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool, at: Instant) {
+        if predicted && self.ruler_owner == Some((false, id)) {
+            return;
+        }
+        let idle = !predicted && self.live.is_none() && self.snapped.is_none() && self.sel.is_idle();
+        if self.ruler_pointer((false, id), phase, pos, idle) {
+            return;
+        }
+        if self.tool.ink_profile().is_some() {
             return self.pen(doc, id, phase, pos, pressure, predicted);
+        }
+        if self.tool == Tool::Eraser {
+            if !predicted {
+                self.eraser_pointer(id, phase, pos, at);
+            }
+            return;
         }
         if predicted {
             return;
@@ -687,79 +714,34 @@ impl Session {
         }
     }
 
-    fn select_pointer(&mut self, doc: &mut Document, phase: Phase, pos: [f32; 2]) {
+    /// Routes a pointer that starts on the ruler, or already drags it, to the ruler; true when it took the sample.
+    fn ruler_pointer(&mut self, key: (bool, u64), phase: Phase, pos: [f32; 2], can_start: bool) -> bool {
         let world = self.camera.screen_to_world(pos);
-        let zoom = self.camera.zoom;
+        if phase == Phase::Started && can_start && self.ruler_owner.is_none() && self.ruler.begin_drag(world, self.camera.zoom) {
+            self.ruler_owner = Some(key);
+            return true;
+        }
+        if self.ruler_owner != Some(key) {
+            return false;
+        }
         match phase {
-            Phase::Started => {
-                if self.drag.is_some() {
-                    return;
-                }
-                let on_handle = self.selected_rect(doc).and_then(|(e, r)| {
-                    let (pad, reach) = (SELECT_PAD_PX / zoom, HANDLE_HIT_PX / zoom);
-                    let dist = |h: &Handle| {
-                        let p = h.position(r, pad);
-                        (world[0] - p[0]).hypot(world[1] - p[1])
-                    };
-                    let nearest = self.handles(doc).iter().filter(|h| dist(h) <= reach).min_by(|a, b| dist(a).total_cmp(&dist(b)))?;
-                    Some((e, *nearest))
-                });
-                let (sel, resize) = match (on_handle, doc.hit(world, STROKE_HIT_PX / zoom, true, |_| true)) {
-                    (Some((e, h)), _) => (Some(e), Some(h)),
-                    (None, hit) => (hit, None),
-                };
-                let block = match &sel {
-                    Some(ElementHandle::Block(id)) => Some(*id),
-                    _ => None,
-                };
-                if self.editing != block {
-                    self.set_editing(doc, None);
-                }
-                self.selected_epoch = doc.epoch();
-                self.drag = sel.as_ref().and_then(|e| {
-                    let base = doc.bounds(e)?;
-                    let scale = match e {
-                        ElementHandle::Stroke { layer, index } => stroke::scale_range(&doc.stroke(*layer, *index)?),
-                        ElementHandle::Ink { page, id } => stroke::scale_range(&doc.ink(*page, *id)?.points),
-                        ElementHandle::Block(_) => [0.0, f32::INFINITY],
-                    };
-                    Some(Drag { target: e.clone(), resize, start: world, base, scale, rect: base })
-                });
-                self.selected = sel;
+            Phase::Started | Phase::Moved => self.ruler.drag_to(world),
+            Phase::Ended | Phase::Cancelled => {
+                self.ruler.end_drag();
+                self.ruler_owner = None;
             }
-            Phase::Moved => {
-                let Some(d) = &mut self.drag else { return };
-                let (dx, dy) = (world[0] - d.start[0], world[1] - d.start[1]);
-                // Pencil taps jitter; without slop a select would re-add the stroke on top.
-                if matches!(d.target, ElementHandle::Stroke { .. }) && d.rect == d.base && dx.hypot(dy) * zoom <= TAP_SLOP_PX {
-                    return;
-                }
-                let [x, y, w, h] = d.base;
-                let text = matches!(&d.target, ElementHandle::Block(id) if is_text_like(doc, *id));
-                d.rect = match d.resize {
-                    None => [x + dx, y + dy, w, h],
-                    Some(handle) => resized(d.base, handle, [dx, dy], text, d.scale),
-                };
-            }
-            Phase::Ended => {
-                if let Some(d) = self.drag.take()
-                    && d.rect != d.base
-                    && self.fresh(doc, &d.target)
-                    && let Some(e) = doc.set_rect(&d.target, d.rect)
-                {
-                    let e = self.rehang(doc, e);
-                    if d.resize.is_some()
-                        && let ElementHandle::Block(id) = &e
-                        && let Some((_, Block { kind: BlockKind::Page(page), .. })) = doc.find_block(*id)
-                        && page.preset.is_some()
-                    {
-                        doc.set_kind(*id, BlockKind::Page(Page { preset: None, ..page.clone() }));
-                    }
-                    self.selected = Some(e);
-                    self.selected_epoch = doc.epoch();
-                }
-            }
-            Phase::Cancelled => self.drag = None,
+        }
+        true
+    }
+
+    /// Shows or hides the ruler, placing it across the middle of a viewport of `size` (screen px).
+    pub fn toggle_ruler(&mut self, size: [f32; 2]) {
+        if self.ruler.visible {
+            self.ruler.hide();
+            self.ruler_owner = None;
+        } else {
+            let (min, max) = self.camera.visible(size);
+            self.ruler.show(min, max);
         }
     }
 
@@ -778,12 +760,7 @@ impl Session {
                 }
                 let world = self.camera.screen_to_world(pos);
                 let tool = self.tool;
-                let hit = doc.hit(world, 0.0, false, |k| match k {
-                    BlockKind::Text { .. } => tool == Tool::Text,
-                    BlockKind::Latex { .. } => tool == Tool::Latex,
-                    BlockKind::Page(_) => tool == Tool::Page,
-                    BlockKind::Pdf { .. } => false,
-                });
+                let hit = doc.hit(world, 0.0, false, |k| caps(k).tool == Some(tool));
                 let id = match hit {
                     Some(ElementHandle::Block(id)) => Some(id),
                     _ => {

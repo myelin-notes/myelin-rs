@@ -77,3 +77,25 @@ fn hits_skip_dash_gaps() {
     assert!(!hits(&l0, [8.0, 0.0], 0.0));
     assert!(hits(&l0, [11.0, 0.0], 0.0));
 }
+
+fn row(xs: &[(f32, bool)]) -> Vec<[u32; 2]> {
+    xs.iter().map(|&(x, cont)| pack([x, 0.0, 1.0], 2, cont)).collect()
+}
+
+fn xs(l0: &[[u32; 2]]) -> Vec<(f32, bool)> {
+    l0.iter().map(|w| (unpack(*w).0[0], unpack(*w).2)).collect()
+}
+
+#[test]
+fn erase_runs_cuts_between_sparse_samples_and_respects_breaks() {
+    let runs_of = |l0: &[[u32; 2]], c, r| erase_runs(l0, c, r).map(|runs| runs.iter().map(|r| xs(r)).collect::<Vec<_>>());
+    let line = row(&[(0.0, false), (100.0, true)]);
+    // No stored sample is inside, but the cut still lands near the circle's edge (radius 10 + point radius 1).
+    assert_eq!(runs_of(&line, [50.0, 0.0], 10.0), Some(vec![vec![(0.0, false), (38.0, true)], vec![(62.0, false), (100.0, true)]]));
+    assert_eq!(runs_of(&line, [50.0, 200.0], 10.0), None);
+    assert_eq!(runs_of(&line, [50.0, 0.0], 500.0), Some(vec![]));
+
+    // A cont = false record starts a new run even where nothing was erased; collinear samples simplify away.
+    let dashed = row(&[(0.0, false), (10.0, true), (50.0, false), (60.0, true), (90.0, true)]);
+    assert_eq!(runs_of(&dashed, [90.0, 0.0], 1.0), Some(vec![vec![(0.0, false), (10.0, true)], vec![(50.0, false), (86.0, true)]]));
+}

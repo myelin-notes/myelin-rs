@@ -8,7 +8,7 @@ pub fn run() -> gpui::ApplicationHandle {
     #[cfg(not(any(target_os = "ios", target_os = "android")))]
     let app = gpui_platform::application();
     #[cfg(any(target_os = "ios", target_os = "android"))]
-    let app = mobl_adapter::application();
+    let app = platform_adapter::application();
 
     app.with_assets(ui::assets()).with_quit_mode(QuitMode::LastWindowClosed).run(|cx: &mut App| {
         // The web platform resolves the default font to IBM Plex Sans, so it must stay registered there.
@@ -29,7 +29,7 @@ pub fn run() -> gpui::ApplicationHandle {
                 ui::theme::Theme::set_color_mode(ui::theme::ColorMode::System, window, cx);
                 cx.new(|cx| {
                     // Fires now and on every activation; a live observer is not worth it.
-                    cx.observe_window_activation(window, |_, _, cx| cx.set_reduce_motion(mobl_adapter::reduce_motion())).detach();
+                    cx.observe_window_activation(window, |_, _, cx| cx.set_reduce_motion(platform_adapter::reduce_motion())).detach();
                     editor::Editor::new(window, cx)
                 })
             },
@@ -40,4 +40,4 @@ pub fn run() -> gpui::ApplicationHandle {
 }
 
 #[cfg(any(target_os = "ios", target_os = "android"))]
-mobl_adapter::main!(run);
+platform_adapter::main!(run);

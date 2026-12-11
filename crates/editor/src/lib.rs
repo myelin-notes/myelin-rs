@@ -3,6 +3,7 @@ mod gpu;
 pub mod ink;
 pub mod palette;
 pub mod pen;
+pub mod ruler;
 mod render;
 pub mod session;
 pub mod textures;
