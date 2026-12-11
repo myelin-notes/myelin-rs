@@ -73,78 +73,33 @@ pub fn hits(l0: &[[u32; 2]], p: [f32; 2], tol: f32) -> bool {
     })
 }
 
-// Keeps cut points clear of the circle after quantising, so an erased stroke isn't re-cut by the same circle.
-const CUT_SLACK: f32 = 0.1;
-
-/// The part of segment `a`-`b` (t in 0..=1) within the circle at `c` of radius `r` plus the segment's own radius.
-fn span(a: P3, b: P3, c: [f32; 2], r: f32) -> Option<(f32, f32)> {
-    let d = [b[0] - a[0], b[1] - a[1]];
-    let f = [a[0] - c[0], a[1] - c[1]];
-    let dd = d[0] * d[0] + d[1] * d[1];
-    let dr = b[2] - a[2];
-    // A radius that changes faster than the segment is long has no usable linear fit: take the larger radius throughout.
-    let (ta, dr) = if dd - dr * dr > 1e-9 { (r + a[2], dr) } else { (r + a[2].max(b[2]), 0.0) };
-    let (qa, qb, qc) = (dd - dr * dr, f[0] * d[0] + f[1] * d[1] - ta * dr, f[0] * f[0] + f[1] * f[1] - ta * ta);
-    if dd == 0.0 {
-        return (qc <= 0.0).then_some((0.0, 1.0));
-    }
-    let disc = qb * qb - qa * qc;
-    if disc < 0.0 {
-        return None;
-    }
-    let s = disc.sqrt();
-    let (lo, hi) = (((-qb - s) / qa).max(0.0), ((-qb + s) / qa).min(1.0));
-    (lo <= hi).then_some((lo, hi))
-}
-
-/// The pieces of a stroke outside the circle at `c` of radius `r`, widened by the stroke's own radius; they end at the circle's edge.
-/// `None` when the circle touches nothing, no pieces when it covers everything. A `cont = false` record inside a piece stays a break.
+/// The runs of a stroke's points that lie outside the circle at `c` of radius `r`, widened by each point's own radius.
+/// `None` when no point is inside; no runs when all are. A `cont = false` record starts a new run.
 pub fn erase_runs(l0: &[[u32; 2]], c: [f32; 2], r: f32) -> Option<Vec<Vec<[u32; 2]>>> {
-    let r = r + CUT_SLACK;
     let mut runs: Vec<Vec<[u32; 2]>> = Vec::new();
-    let (mut open, mut touched) = (false, false);
-    let put = |runs: &mut Vec<Vec<[u32; 2]>>, open: &mut bool, p: P3, color: u8, cont: bool| {
-        if !*open {
+    let (mut open, mut erased) = (false, false);
+    for w in l0 {
+        let (p, color, cont) = unpack(*w);
+        if (p[0] - c[0]).hypot(p[1] - c[1]) <= r + p[2] {
+            (open, erased) = (false, true);
+            continue;
+        }
+        if !cont {
+            open = false;
+        }
+        if !open {
             runs.push(Vec::new());
-            *open = true;
+            open = true;
         }
         let run = runs.last_mut().unwrap();
         run.push(pack(p, color, cont && !run.is_empty()));
-    };
-    for (i, w) in l0.iter().enumerate() {
-        let (p, color, cont) = unpack(*w);
-        if i == 0 || !cont {
-            if (p[0] - c[0]).hypot(p[1] - c[1]) <= r + p[2] {
-                touched = true;
-                open = false;
-            } else {
-                put(&mut runs, &mut open, p, color, false);
-            }
-            continue;
-        }
-        let a = unpack(l0[i - 1]).0;
-        let lerp = |t: f32| std::array::from_fn(|k| a[k] + (p[k] - a[k]) * t);
-        match span(a, p, c, r) {
-            None => put(&mut runs, &mut open, p, color, true),
-            Some((t0, t1)) => {
-                touched = true;
-                if t0 > 0.0 {
-                    put(&mut runs, &mut open, lerp(t0), color, true);
-                }
-                open = false;
-                if t1 < 1.0 {
-                    put(&mut runs, &mut open, lerp(t1), color, false);
-                    put(&mut runs, &mut open, p, color, true);
-                }
-            }
-        }
     }
-    for run in &mut runs {
-        if run.len() == 1 {
-            run.push(pack(unpack(run[0]).0, unpack(run[0]).1, true));
-        }
+    // The shader needs at least two points.
+    for run in runs.iter_mut().filter(|r| r.len() == 1) {
+        let (p, color, _) = unpack(run[0]);
+        run.push(pack(p, color, true));
     }
-    touched.then_some(runs)
+    erased.then_some(runs)
 }
 
 pub fn radius(width: f32, ema: &mut f32, raw: f32) -> f32 {

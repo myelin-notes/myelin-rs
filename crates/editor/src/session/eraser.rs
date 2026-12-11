@@ -1,7 +1,7 @@
 use std::{collections::BTreeSet, ops::RangeInclusive};
 
 use myelin_core::{
-    block::{BlockId, BlockKind},
+    block::{BlockId, BlockKind, Id},
     doc::{Document, LayerId},
     stroke,
 };
@@ -125,8 +125,9 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
                 }
                 gone.push(b.id);
                 if mode == EraserMode::Precise {
-                    let mut records = Vec::new();
-                    shape_block::outline(shape, b.rect, *size, *dashed, u8::try_from(*color).unwrap_or(0), &mut records);
+                    let mut outline = Vec::new();
+                    shape_block::outline(shape, b.rect, *size, *dashed, u8::try_from(*color).unwrap_or(0), &mut outline);
+                    let records = densify(&outline);
                     match stroke::erase_runs(&records, c, r) {
                         Some(runs) => added.extend(runs),
                         None => added.push(records),
@@ -138,6 +139,82 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
         doc.replace_strokes(layer, &removed, &added);
         for id in gone {
             doc.remove_block(id);
+        }
+        erase_ink(doc, layer, circles, mode);
+    }
+}
+
+/// Shape outlines are sampled every `SHAPE_SPACING` world units like myelin's, since precise erasing only drops sampled points.
+const SHAPE_SPACING: f32 = 2.0;
+
+fn densify(records: &[[u32; 2]]) -> Vec<[u32; 2]> {
+    let mut out = Vec::with_capacity(records.len());
+    for (i, w) in records.iter().enumerate() {
+        let (p, color, cont) = stroke::unpack(*w);
+        if i > 0 && cont {
+            let a = stroke::unpack(records[i - 1]).0;
+            let steps = ((p[0] - a[0]).hypot(p[1] - a[1]) / SHAPE_SPACING).ceil().max(1.0) as u32;
+            for k in 1..steps {
+                let t = k as f32 / steps as f32;
+                out.push(stroke::pack(std::array::from_fn(|j| a[j] + (p[j] - a[j]) * t), color, true));
+            }
+        }
+        out.push(*w);
+    }
+    out
+}
+
+/// Ink hung in the layer's pages: points are relative to the page and the ink's origin, so circles are moved into that space.
+fn erase_ink(doc: &mut Document, layer: LayerId, circles: &[([f32; 2], f32)], mode: EraserMode) {
+    struct Cut {
+        page: BlockId,
+        id: Id,
+        at: [f32; 2],
+        frags: Vec<Vec<[u32; 2]>>,
+    }
+    let mut cuts: Vec<Cut> = Vec::new();
+    for b in doc.blocks(layer) {
+        let BlockKind::Page(p) = &b.kind else { continue };
+        for ink in &p.ink {
+            let o = doc.origin(ink.id);
+            let at = [b.rect[0] + o[0], b.rect[1] + o[1]];
+            let mut cut: Option<Cut> = None;
+            for &(c, r) in circles {
+                let c = [c[0] - at[0], c[1] - at[1]];
+                match &mut cut {
+                    None if near(&ink.bounds, c, r) => match mode {
+                        EraserMode::Stroke if stroke::hits(&ink.points, c, r) => cut = Some(Cut { page: b.id, id: ink.id, at, frags: Vec::new() }),
+                        EraserMode::Precise => {
+                            if let Some(frags) = stroke::erase_runs(&ink.points, c, r) {
+                                cut = Some(Cut { page: b.id, id: ink.id, at, frags });
+                            }
+                        }
+                        EraserMode::Stroke => {}
+                    },
+                    Some(cut) => {
+                        cut.frags = std::mem::take(&mut cut.frags).into_iter().flat_map(|f| stroke::erase_runs(&f, c, r).unwrap_or_else(|| vec![f])).collect();
+                    }
+                    None => {}
+                }
+            }
+            cuts.extend(cut);
+        }
+    }
+    for cut in cuts {
+        let Some(ink) = doc.ink(cut.page, cut.id) else { continue };
+        let place = ink.place.clone();
+        let (node, origin) = (doc.page_resolve(cut.page, &place.pos), doc.origin(cut.id));
+        doc.remove_ink(cut.page, cut.id);
+        let Some(node) = node else { continue };
+        for frag in cut.frags {
+            let world: Vec<[u32; 2]> = frag
+                .iter()
+                .map(|w| {
+                    let (p, color, cont) = stroke::unpack(*w);
+                    stroke::pack([p[0] + cut.at[0], p[1] + cut.at[1], p[2]], color, cont)
+                })
+                .collect();
+            doc.add_anchored_stroke(cut.page, &world, node, origin, place.makes_space, place.space_before);
         }
     }
 }

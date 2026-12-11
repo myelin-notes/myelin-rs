@@ -308,7 +308,10 @@ impl CanvasView {
     fn drain_input(&mut self) {
         let mut buf = std::mem::take(&mut self.pen_buf);
         self.pen.drain(&mut buf);
-        for (s, at) in buf.drain(..) {
+        let (now, up) = (Instant::now(), uptime());
+        for (s, drained) in buf.drain(..) {
+            // The sample's hardware time on the drain clock; samples drained together keep their real spacing.
+            let at = up.and_then(|up| now.checked_sub(up.checked_sub(s.timestamp)?)).unwrap_or(drained);
             self.pen_sample(&s, at);
         }
         self.pen_buf = buf;

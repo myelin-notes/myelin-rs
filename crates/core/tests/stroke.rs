@@ -87,21 +87,18 @@ fn xs(l0: &[[u32; 2]]) -> Vec<(f32, bool)> {
 }
 
 #[test]
-fn erase_runs_cuts_at_the_circle_and_keeps_breaks() {
+fn erase_runs_drops_sampled_points_only_and_respects_breaks() {
     let line = row(&[(0.0, false), (100.0, true)]);
-    assert_eq!(erase_runs(&line, [50.0, 40.0], 5.0), None);
+    // The circle crosses the segment between samples but no sample is inside.
+    assert_eq!(erase_runs(&line, [50.0, 0.0], 10.0), None);
     assert_eq!(erase_runs(&line, [50.0, 0.0], 500.0), Some(vec![]));
 
-    let runs = erase_runs(&line, [50.0, 0.0], 10.0).unwrap();
-    assert_eq!(runs.len(), 2);
-    let (a, b) = (xs(&runs[0]), xs(&runs[1]));
-    assert_eq!((a[0], a.len(), b.len()), ((0.0, false), 2, 2));
-    assert!((a[1].0 - 38.9).abs() < 0.2 && (b[0].0 - 61.1).abs() < 0.2 && !b[0].1 && b[1] == (100.0, true));
+    let dense = row(&[(0.0, false), (20.0, true), (40.0, true), (60.0, true), (80.0, true)]);
+    let runs = erase_runs(&dense, [50.0, 0.0], 12.0).unwrap();
+    assert_eq!(runs.iter().map(|r| xs(r)).collect::<Vec<_>>(), [vec![(0.0, false), (20.0, true)], vec![(80.0, false), (80.0, true)]]);
 
-    // A dash gap (cont = false) is not bridged, and the circle sitting in it touches nothing.
-    let dashed = row(&[(0.0, false), (10.0, true), (50.0, false), (60.0, true)]);
-    assert_eq!(erase_runs(&dashed, [30.0, 0.0], 5.0), None);
-    let runs = erase_runs(&dashed, [5.0, 0.0], 1.0).unwrap();
-    assert_eq!(runs.len(), 2);
-    assert_eq!(xs(&runs[1]).iter().map(|p| p.1).collect::<Vec<_>>(), [false, true, false, true]);
+    // A cont = false record starts a new run even where nothing was erased.
+    let dashed = row(&[(0.0, false), (10.0, true), (50.0, false), (60.0, true), (90.0, true)]);
+    let runs = erase_runs(&dashed, [90.0, 0.0], 1.0).unwrap();
+    assert_eq!(runs.iter().map(|r| xs(r)).collect::<Vec<_>>(), [vec![(0.0, false), (10.0, true)], vec![(50.0, false), (60.0, true)]]);
 }

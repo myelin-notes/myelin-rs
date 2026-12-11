@@ -166,7 +166,7 @@ impl Document {
         self.set_ink_points(page, id, points);
     }
 
-    pub(super) fn remove_ink(&mut self, page: BlockId, id: Id) {
+    pub fn remove_ink(&mut self, page: BlockId, id: Id) {
         if let Some(m) = self.ink_map(page) {
             m.remove(&mut self.doc.transact_mut(), &id.to_string());
         }

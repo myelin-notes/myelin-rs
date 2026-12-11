@@ -41,24 +41,20 @@ fn erases_across_visible_layers_and_skips_hidden() {
 }
 
 #[test]
-fn precise_cuts_the_stroke_at_the_circle() {
+fn precise_drops_the_sampled_points_under_the_circle() {
     let (mut d, mut s) = (Document::new(), Session::default());
     let layer = d.add_layer();
-    d.add_stroke(layer, &line(50.0));
+    d.add_stroke(layer, &pack_stroke(&(0..=10).map(|i| [i as f32 * 10.0, 50.0, 1.0]).collect::<Vec<_>>(), 0));
     s.set_tool(Tool::Eraser);
     s.eraser.mode = EraserMode::Precise;
-    s.eraser.radius = 10.0;
+    s.eraser.radius = 12.0;
     s.eraser.grow = false;
     drag(&mut s, &mut d, [50.0, 50.0], [50.0, 50.0]);
-    let strokes = d.strokes(layer, 0);
-    assert_eq!(strokes.len(), 2);
-    let x = |l0: &Vec<[u32; 2]>, i: usize| unpack(l0[i]).0[0];
-    let (mut first, mut second) = (strokes[0].clone(), strokes[1].clone());
-    if x(&first, 0) > x(&second, 0) {
-        std::mem::swap(&mut first, &mut second);
-    }
-    assert!((x(&first, first.len() - 1) - 38.9).abs() < 0.2 && (x(&second, 0) - 61.1).abs() < 0.2);
-    assert!(strokes.iter().all(|l0| !unpack(l0[0]).2));
+    let xs: Vec<Vec<f32>> = d.strokes(layer, 0).iter().map(|l0| l0.iter().map(|w| unpack(*w).0[0]).collect()).collect();
+    assert_eq!(xs, [vec![0.0, 10.0, 20.0, 30.0], vec![70.0, 80.0, 90.0, 100.0]]);
+    // The circle between samples touches none of them.
+    drag(&mut s, &mut d, [35.0, 62.0], [35.0, 62.0]);
+    assert_eq!(d.layers()[0].strokes(), 2);
 }
 
 #[test]
