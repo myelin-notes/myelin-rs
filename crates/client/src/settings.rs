@@ -6,6 +6,9 @@ use ui::{Layout, Theme, icon, icons, theme::ColorMode};
 use crate::prefs::Prefs;
 
 const RAIL_MIN_WIDTH: f32 = 1100.;
+const PAGE_MAX: f32 = 1008.;
+// The rail plus its gap to the column.
+const RAIL_SPAN: f32 = 184. + 56.;
 // Tauri's IntersectionObserver band: rootMargin -20% top, -70% bottom.
 const SPY_BAND: (f32, f32) = (0.2, 0.3);
 
@@ -192,7 +195,7 @@ impl Settings {
                 .text_color(if current { fg } else { muted })
                 .child(icon(s.icon(), px(14.), if current { fg } else { muted }))
                 .child(th.text(div(), &th.recipes.text.caption).font_weight(gpui::FontWeight::MEDIUM).text_size(px(13.)).text_color(if current { fg } else { muted }).child(title))
-                .children(current.then(|| div().ml_auto().size(px(6.)).rounded_full().bg(p.accent).border_1().border_color(p.signal_ink)));
+                .children(current.then(|| ui::controls::node(th).ml_auto()));
             let item = if current { Theme::paint(item, &th.recipes.card) } else { item.hover_style(|s| s.bg(p.hover)) };
             item.on_click(cx.listener(move |this, _, _, cx| this.jump(i, cx)))
         });
@@ -264,7 +267,7 @@ impl Settings {
             .enumerate()
             .map(|(i, &code)| {
                 let name = language_name(code);
-                let node = (i == selected).then(|| div().size(px(6.)).rounded_full().bg(p.accent).border_1().border_color(p.signal_ink));
+                let node = (i == selected).then(|| ui::controls::node(th));
                 let hover = p.hover;
                 let on = on_select.clone();
                 let row = ui::named(ui::controls::setting_row(th, layout, name, None, div().children(node)), Role::RadioButton, format!("settings-language-{code}"), name);
@@ -311,29 +314,34 @@ impl Render for Settings {
         let active = self.active();
         let gutter = if layout.phone() { px(16.) } else { px(32.) };
         let heading = if layout.phone() { &th.recipes.text.display_compact } else { &th.recipes.text.display };
-        let sections: Vec<_> = SECTIONS.iter().map(|&s| self.section(s, &th, layout, cx).into_any_element()).collect();
+        // gpui scrollers clip both axes, so the scroller spans the page (keeping card shadows whole) and each child is placed in the column beside the rail.
+        let place = |el: gpui::AnyElement| div().flex().w_full().max_w(px(PAGE_MAX)).when(wide, |d| d.pl(px(RAIL_SPAN))).child(div().flex_1().min_w_0().max_w(px(740.)).child(el));
+        let sections: Vec<_> = SECTIONS.iter().map(|&s| place(self.section(s, &th, layout, cx).into_any_element())).collect();
         let column = div()
             .id("settings-scroll")
             .track_scroll(&self.scroll)
             .overflow_y_scroll()
             .size_full()
+            .px(gutter)
             .flex()
             .flex_col()
+            .items_center()
             .gap(px(56.))
             .pt(px(32.))
             .pb(px(48.))
-            .child(th.text(div(), heading).child(ui::t!(cx, tabBar.settings)))
+            .child(place(th.text(div(), heading).child(ui::t!(cx, tabBar.settings)).into_any_element()))
             .children(sections);
+        let rail = wide.then(|| div().absolute().top(px(crate::tab_bar::HEIGHT)).left_0().right_0().px(gutter).flex().justify_center().child(div().w_full().max_w(px(PAGE_MAX)).child(self.rail(active, &th, cx))));
         let bar = ui::scrollbar::scrollbar("settings-scrollbar", ui::t!(cx, tabBar.settings), &self.scroll, &th, window, cx);
-        let column = div().relative().flex_1().min_w_0().max_w(px(740.)).h_full().child(column).children(bar);
         div()
             .id("settings")
+            .relative()
             .size_full()
             .bg(p.page)
             .pt(px(crate::tab_bar::HEIGHT))
-            .px(gutter)
-            .flex()
-            .justify_center()
-            .child(div().flex().w_full().max_w(px(1008.)).gap(px(56.)).children(wide.then(|| self.rail(active, &th, cx))).child(column))
+            // Before the scroller so Tab reaches it first; the scroller has no fill and doesn't block its clicks.
+            .children(rail)
+            .child(column)
+            .children(bar.map(|b| b.top(px(crate::tab_bar::HEIGHT))))
     }
 }

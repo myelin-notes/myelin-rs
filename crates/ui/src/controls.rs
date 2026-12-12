@@ -91,6 +91,12 @@ pub fn swatch_add(id: impl Into<ElementId>, th: &Theme, layout: Layout, cx: &App
         .child(icon(icons::PLUS, s.icon_sm, p.muted).group_hover_style("swatch-add", move |st| st.text_color(fg)))
 }
 
+/// The mint dot that marks the live choice.
+pub fn node(th: &Theme) -> Div {
+    let p = &th.tokens.palette;
+    div().flex_none().size(px(6.)).rounded_full().bg(p.accent).shadow(vec![Shadow::ring(1.5, p.signal_ink).to_gpui()])
+}
+
 /// Items are (id, glyph, label); a glyph sits before its label.
 pub fn segmented(th: &Theme, items: &[(&'static str, Option<&'static str>, SharedString)], selected: usize, cx: &App, on_select: impl Fn(usize, &mut Window, &mut App) + 'static) -> Div {
     let r = &th.recipes.segmented;
@@ -126,6 +132,7 @@ pub fn segmented(th: &Theme, items: &[(&'static str, Option<&'static str>, Share
             .items_center()
             .justify_center()
             .gap(px(6.))
+            .px(px(8.))
             .py(px(5.))
             .cursor_pointer()
             .child(shadow)

@@ -507,13 +507,13 @@ impl RepositoryView {
     #[allow(clippy::too_many_arguments)]
     fn kind_card(&self, th: &Theme, id: &'static str, glyph: &'static str, label: SharedString, description: SharedString, selected: bool, github: bool, cx: &mut Context<Self>) -> impl IntoElement {
         let p = &th.tokens.palette;
-        let hover = p.hover;
-        let node = selected.then(|| div().size(px(6.)).rounded_full().bg(p.accent).border_1().border_color(p.signal_ink));
+        let node = selected.then(|| ui::controls::node(th));
         let ids: std::rc::Rc<[gpui::ElementId]> = ["settings-sync-kind-local", "settings-sync-kind-github"].map(gpui::ElementId::from).into();
         let (this, i) = (cx.entity(), usize::from(github));
         let on_select: ui::OnSelect = std::rc::Rc::new(move |i, _, cx| this.update(cx, |t, cx| t.pick_kind(i == 1, cx)));
         // The border is always there so selecting never shifts the layout.
-        Theme::surface(ui::radio(ui::named(div(), Role::RadioButton, id, label.clone()), &ids, i, if selected { i } else { 1 - i }, th, cx, on_select), &th.recipes.card)
+        let card = Theme::surface(ui::radio(ui::named(div(), Role::RadioButton, id, label.clone()), &ids, i, if selected { i } else { 1 - i }, th, cx, on_select), &th.recipes.card);
+        Theme::fade(card, &th.tokens.motion.snappy)
             .aria_selected(selected)
             .border_2()
             .border_color(if selected { p.deep } else { gpui::transparent_black() })
@@ -523,7 +523,7 @@ impl RepositoryView {
             .gap(px(6.))
             .p(px(14.))
             .cursor_pointer()
-            .when(!selected, |c| c.hover_style(move |s| s.bg(hover)))
+            .hover_style(|s| s.translate(point(px(0.), px(-1.))))
             .child(div().flex().items_center().justify_between().child(icon(glyph, px(18.), p.fg)).children(node))
             .child(th.text(div(), &th.recipes.text.label).font_weight(FontWeight::SEMIBOLD).child(label))
             .child(th.text(div().line_height(relative(1.45)), &th.recipes.text.muted).child(description))
