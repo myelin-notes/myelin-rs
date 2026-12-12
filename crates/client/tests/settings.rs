@@ -236,6 +236,18 @@ fn dragging_the_scrollbar_thumb_scrolls_and_moves_the_highlight() {
     assert_eq!(ui.get("settings-scrollbar").value, Some(1.));
 }
 
+fn transcription_shows_the_bundled_model_active_and_undownloaded_ones_disabled() {
+    let (mut ui, _) = open(tmp("transcription"));
+    ui.click("tab-bar-settings");
+    assert_eq!(ui.get("settings-transcription-base").selected, Some(true));
+    assert!(!ui.get("settings-transcription-base").disabled);
+    let small = ui.get("settings-transcription-small");
+    assert_eq!((small.selected, small.disabled), (Some(false), true));
+    assert!(ui.find("settings-transcription-small-download").is_some());
+    ui.click("settings-transcription-small");
+    assert_eq!(ui.get("settings-transcription-base").selected, Some(true));
+}
+
 fn main() {
     // The sync worker opens its repository under the app data dir, which follows HOME.
     // SAFETY: nothing else is running yet.
@@ -248,6 +260,7 @@ fn main() {
         ("clicking_the_pen_row_or_its_switch_toggles_it", clicking_the_pen_row_or_its_switch_toggles_it),
         ("arrows_move_the_theme_choice_and_wrap", arrows_move_the_theme_choice_and_wrap),
         ("language_rows_follow_the_arrows", language_rows_follow_the_arrows),
+        ("transcription_shows_the_bundled_model_active_and_undownloaded_ones_disabled", transcription_shows_the_bundled_model_active_and_undownloaded_ones_disabled),
         ("kind_choice_persists_and_reaches_sync", kind_choice_persists_and_reaches_sync),
         ("closing_settings_returns_focus_to_the_canvas", closing_settings_returns_focus_to_the_canvas),
         ("dragging_the_scrollbar_thumb_scrolls_and_moves_the_highlight", dragging_the_scrollbar_thumb_scrolls_and_moves_the_highlight),

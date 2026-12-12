@@ -24,12 +24,14 @@ enum Section {
     Language,
     Input,
     #[cfg(not(target_family = "wasm"))]
+    Transcription,
+    #[cfg(not(target_family = "wasm"))]
     Sync,
     About,
 }
 
 // The legacy web app had no GitHub sync, so the wasm build has no Sync section either.
-const SECTIONS: &[Section] = &[Section::Appearance, Section::Language, Section::Input, #[cfg(not(target_family = "wasm"))] Section::Sync, Section::About];
+const SECTIONS: &[Section] = &[Section::Appearance, Section::Language, Section::Input, #[cfg(not(target_family = "wasm"))] Section::Transcription, #[cfg(not(target_family = "wasm"))] Section::Sync, Section::About];
 
 impl Section {
     fn id(self) -> &'static str {
@@ -37,6 +39,8 @@ impl Section {
             Section::Appearance => "appearance",
             Section::Language => "language",
             Section::Input => "input",
+            #[cfg(not(target_family = "wasm"))]
+            Section::Transcription => "transcription",
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => "sync",
             Section::About => "about",
@@ -49,6 +53,8 @@ impl Section {
             Section::Language => icons::LANGUAGES,
             Section::Input => icons::HAND,
             #[cfg(not(target_family = "wasm"))]
+            Section::Transcription => icons::MIC,
+            #[cfg(not(target_family = "wasm"))]
             Section::Sync => icons::CLOUD,
             Section::About => icons::INFO,
         }
@@ -60,6 +66,8 @@ impl Section {
             Section::Language => ui::t!(cx, settings.language.title),
             Section::Input => ui::t!(cx, settings.input.title),
             #[cfg(not(target_family = "wasm"))]
+            Section::Transcription => ui::t!(cx, settings.transcription.title),
+            #[cfg(not(target_family = "wasm"))]
             Section::Sync => ui::t!(cx, settings.repository.title),
             Section::About => ui::t!(cx, settings.about.title),
         }
@@ -70,6 +78,8 @@ impl Section {
             Section::Appearance => None,
             Section::Language => Some(ui::t!(cx, settings.language.eyebrow)),
             Section::Input => Some(ui::t!(cx, settings.input.eyebrow)),
+            #[cfg(not(target_family = "wasm"))]
+            Section::Transcription => Some(ui::t!(cx, settings.transcription.eyebrow)),
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => Some(ui::t!(cx, settings.repository.eyebrow)),
             Section::About => Some(ui::t!(cx, settings.about.eyebrow)),
@@ -100,6 +110,8 @@ pub struct Settings {
     spied: Section,
     #[cfg(not(target_family = "wasm"))]
     repository: Entity<crate::repository::RepositoryView>,
+    #[cfg(not(target_family = "wasm"))]
+    transcription: Entity<crate::transcription::TranscriptionView>,
 }
 
 impl Settings {
@@ -112,6 +124,8 @@ impl Settings {
             spied: SECTIONS[0],
             #[cfg(not(target_family = "wasm"))]
             repository: cx.new(crate::repository::RepositoryView::new),
+            #[cfg(not(target_family = "wasm"))]
+            transcription: cx.new(crate::transcription::TranscriptionView::new),
         }
     }
 
@@ -232,6 +246,8 @@ impl Settings {
             Section::Appearance => vec![self.theme_row(th, layout, cx)],
             Section::Language => self.language_rows(th, layout, cx),
             Section::Input => vec![self.pen_row(th, layout, cx)],
+            #[cfg(not(target_family = "wasm"))]
+            Section::Transcription => return self.titled(s, th, self.transcription.clone().into_any_element(), cx),
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => return self.titled(s, th, self.repository.clone().into_any_element(), cx),
             Section::About => vec![ui::controls::setting_row(

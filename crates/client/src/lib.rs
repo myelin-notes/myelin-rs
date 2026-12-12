@@ -1,8 +1,12 @@
+#[cfg(not(target_family = "wasm"))]
+pub mod models;
 pub mod prefs;
 #[cfg(not(target_family = "wasm"))]
 pub mod repository;
 pub mod settings;
 pub mod tab_bar;
+#[cfg(not(target_family = "wasm"))]
+mod transcription;
 
 use gpui::{App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 
@@ -38,6 +42,8 @@ pub fn run() -> gpui::ApplicationHandle {
         }
         #[cfg(not(target_family = "wasm"))]
         sync::init(repository::load_config(&prefs), cx);
+        #[cfg(not(target_family = "wasm"))]
+        models::apply(&prefs);
         cx.set_global(prefs);
         editor::bind_text_input_keys(cx);
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);

@@ -493,7 +493,7 @@ fn badge(th: &Theme, look: &Look, mark: Mark, text: impl Into<SharedString>, red
     th.look(div().flex().flex_none().items_center().gap(px(6.)).h(px(22.)).px(px(8.)).rounded(px(6.)), look).child(mark).child(text.into())
 }
 
-fn note(th: &Theme, text: SharedString) -> Div {
+pub(crate) fn note(th: &Theme, text: SharedString) -> Div {
     let p = &th.tokens.palette;
     th.text(div().px(px(14.)).py(px(10.)).rounded(px(8.)).bg(p.destructive_soft).line_height(relative(1.5)), &th.recipes.text.muted).text_color(p.destructive_text).child(text)
 }

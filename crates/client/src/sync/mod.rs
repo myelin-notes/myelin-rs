@@ -31,6 +31,7 @@ use myelin_core::repository::{
 
 use auth::Browser;
 pub use http::images;
+pub(crate) use http::install_provider;
 use http::Http;
 use tokens::TokenStore;
 
