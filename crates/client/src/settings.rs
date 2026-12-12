@@ -182,9 +182,24 @@ impl Settings {
         let items = SECTIONS.iter().enumerate().map(|(i, &s)| {
             let current = s == active;
             let title = s.title(cx);
-            let (muted, fg) = (p.muted, p.fg);
+            let (color, hover) = (if current { p.fg } else { p.muted }, p.hover);
+            let (snappy, knob) = (th.tokens.motion.snappy.clone(), th.tokens.motion.knob.clone());
+            let card_fade = snappy.clone();
+            // The card fades as one opaque layer so its shadow never shows through a half-faded fill.
+            let card = Theme::paint(div().id(format!("settings-rail-{}-card", s.id())), &th.recipes.card)
+                .absolute()
+                .inset_0()
+                .rounded(px(8.))
+                .opacity(if current { 1. } else { 0. })
+                .transitions(move |t| t.opacity(card_fade));
+            let dot = ui::controls::node(th)
+                .id(format!("settings-rail-{}-node", s.id()))
+                .ml_auto()
+                .scale(if current { 1. } else { 0. })
+                .transitions(move |t| t.transform(knob));
             let item = ui::focusable(ui::named(div(), Role::Link, format!("settings-rail-{}", s.id()), title.clone()), th)
                 .aria_selected(current)
+                .relative()
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -192,12 +207,13 @@ impl Settings {
                 .py(px(7.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(if current { fg } else { muted })
-                .child(icon(s.icon(), px(14.), if current { fg } else { muted }))
-                .child(th.text(div(), &th.recipes.text.caption).font_weight(gpui::FontWeight::MEDIUM).text_size(px(13.)).text_color(if current { fg } else { muted }).child(title))
-                .children(current.then(|| ui::controls::node(th).ml_auto()));
-            let snappy = th.tokens.motion.snappy.clone();
-            let item = if current { Theme::paint(item, &th.recipes.card) } else { item.hover_style(|s| s.bg(p.hover)) }.transitions(move |t| t.bg(snappy));
+                .text_color(color)
+                .hover_style(move |st| st.bg(hover))
+                .transitions(move |t| t.bg(snappy))
+                .child(card)
+                .child(icon(s.icon(), px(14.), color))
+                .child(th.text(div(), &th.recipes.text.caption).font_weight(gpui::FontWeight::MEDIUM).text_size(px(13.)).text_color(color).child(title))
+                .child(dot);
             item.on_click(cx.listener(move |this, _, _, cx| this.jump(i, cx)))
         });
         div()

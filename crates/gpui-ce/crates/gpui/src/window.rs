@@ -4653,7 +4653,15 @@ impl Window {
                 // Large inset spreads must not produce negative radii in the shader.
                 corner_radii.map(|radius| (*radius - shadow.spread_radius).max(Pixels::ZERO))
             } else {
-                corner_radii
+                // As CSS: an outer spread grows rounded corners with it (less for radii smaller than the spread), so a ring around a circle stays round.
+                corner_radii.map(|r| match (*r, spread) {
+                    (r, _) if r <= Pixels::ZERO => r,
+                    (r, s) if s <= Pixels::ZERO || r >= s => (r + s).max(Pixels::ZERO),
+                    (r, s) => {
+                        let k = r / s - 1.;
+                        r + s * (1. + k * k * k)
+                    }
+                })
             };
 
             self.next_frame.scene.insert_primitive(Shadow {
