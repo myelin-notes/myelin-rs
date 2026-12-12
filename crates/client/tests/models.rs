@@ -13,7 +13,7 @@ fn dir(name: &str) -> PathBuf {
 
 fn spec(data: &[u8]) -> ModelSpec {
     let sha: String = digest::digest(&digest::SHA256, data).as_ref().iter().map(|b| format!("{b:02x}")).collect();
-    ModelSpec { id: "t", file: "t.bin", sha256: Box::leak(sha.into_boxed_str()), bytes: data.len() as u64, desktop_only: false }
+    ModelSpec { file: "t.bin", sha256: Box::leak(sha.into_boxed_str()), bytes: data.len() as u64 }
 }
 
 fn left(dir: &PathBuf) -> Vec<String> {

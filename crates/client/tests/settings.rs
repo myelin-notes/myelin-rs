@@ -248,6 +248,20 @@ fn transcription_shows_the_bundled_model_active_and_undownloaded_ones_disabled()
     assert_eq!(ui.get("settings-transcription-base").selected, Some(true));
 }
 
+fn transcription_arrows_select_the_next_ready_model() {
+    // Debug builds count as pro, and readiness only checks the file exists.
+    let file = platform_adapter::app_data_dir().unwrap().join("transcription-models/ggml-small-q5_1.bin");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(&file, b"").unwrap();
+    let (mut ui, _) = open(tmp("transcription-arrows"));
+    ui.click("tab-bar-settings");
+    ui.focus("settings-transcription-base");
+    ui.press("down");
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(ui.focused().as_deref(), Some("settings-transcription-small"));
+    assert_eq!(ui.cx.update(|cx| cx.global::<Prefs>().get::<String>(client::models::TRANSCRIPTION_MODEL)).as_deref(), Some("small"));
+}
+
 fn main() {
     // The sync worker opens its repository under the app data dir, which follows HOME.
     // SAFETY: nothing else is running yet.
@@ -261,6 +275,7 @@ fn main() {
         ("arrows_move_the_theme_choice_and_wrap", arrows_move_the_theme_choice_and_wrap),
         ("language_rows_follow_the_arrows", language_rows_follow_the_arrows),
         ("transcription_shows_the_bundled_model_active_and_undownloaded_ones_disabled", transcription_shows_the_bundled_model_active_and_undownloaded_ones_disabled),
+        ("transcription_arrows_select_the_next_ready_model", transcription_arrows_select_the_next_ready_model),
         ("kind_choice_persists_and_reaches_sync", kind_choice_persists_and_reaches_sync),
         ("closing_settings_returns_focus_to_the_canvas", closing_settings_returns_focus_to_the_canvas),
         ("dragging_the_scrollbar_thumb_scrolls_and_moves_the_highlight", dragging_the_scrollbar_thumb_scrolls_and_moves_the_highlight),

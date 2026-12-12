@@ -160,6 +160,7 @@ impl Job {
         let (done_tx, done) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
+        // Falls back to the bundled model if the selected file was deleted since it was chosen.
         let model = SELECTED.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|p| p.is_file());
         std::thread::spawn(move || {
             let outcome = catch_unwind(AssertUnwindSafe(|| work(&rx, &flag, model))).unwrap_or_else(|p| {
