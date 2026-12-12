@@ -161,7 +161,7 @@ impl EditableTextState {
             last_click_position: None,
             click_count: 0,
 
-            focus_handle: cx.focus_handle(),
+            focus_handle: cx.focus_handle().tab_stop(true),
             blur_subscription: None,
             // TODO: what is the best way to give users access to configure this via element
             history: Some(EditableTextHistory::default()),
@@ -1139,6 +1139,10 @@ impl<'app> EditableTextActionHandler<Context<'app, Self>> for EditableTextState 
     }
 
     fn insert_tab(&mut self, _: &Tab, window: &mut Window, cx: &mut Context<'app, Self>) {
+        if !self.layout_data.supports_multiline {
+            cx.propagate();
+            return;
+        }
         if !self.layout_data.accepts_input {
             return;
         }

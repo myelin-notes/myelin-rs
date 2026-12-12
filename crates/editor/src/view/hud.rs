@@ -1,6 +1,6 @@
 use std::{cell::{Cell, RefCell}, rc::Rc};
 
-use gpui::{App, Bounds, ColorExt as _, Context, CursorStyle, Div, Entity, Pixels, SharedString, Stateful, StyleRefinement, Window, canvas, div, prelude::*, px};
+use gpui::{App, Bounds, ClickEvent, ColorExt as _, Context, CursorStyle, Div, ElementId, Entity, KeyDownEvent, Pixels, SharedString, Stateful, StyleRefinement, Window, canvas, div, prelude::*, px};
 use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
 use gpui::Hsla;
@@ -34,6 +34,32 @@ pub(super) enum Popover {
     Highlighter,
     Eraser,
     Select,
+}
+
+const PANEL: &str = "popover-panel";
+const INK_PANEL: &str = "ink-menu-panel";
+
+impl Popover {
+    fn trigger(self) -> ElementId {
+        match self {
+            Popover::Insert => "insert".into(),
+            Popover::Layers => "layers-toggle".into(),
+            Popover::Pen => ("tool", Tool::Pen as usize).into(),
+            Popover::Highlighter => ("tool", Tool::Highlighter as usize).into(),
+            Popover::Eraser => ("tool", Tool::Eraser as usize).into(),
+            Popover::Select => ("tool", Tool::Select as usize).into(),
+        }
+    }
+}
+
+fn is_plain(e: &KeyDownEvent, key: &str) -> bool {
+    e.keystroke.key == key && !e.keystroke.modifiers.modified()
+}
+
+/// Moves focus into a panel that has no first choice of its own: onto the panel, then on to its first tab stop once it has drawn.
+fn focus_into(id: &'static str, window: &mut Window, cx: &mut App) {
+    ui::focus(&id.into(), window, cx);
+    window.on_next_frame(|window, cx| window.focus_next(cx));
 }
 
 /// Screen rects of the HUD groups, so pen and touch samples that land on them don't draw.
@@ -89,6 +115,23 @@ impl Editor {
         let canvas = cx.new(|cx| CanvasView::new(window, cx));
         let chrome = cx.new(|_| Chrome { canvas: canvas.clone(), popover: None, picker: None, picker_open: false, picker_recolors: false, ink_menu: Cell::new(false), last_bar: Cell::new(None), bar_size: Rc::default() });
         Self { canvas, chrome }
+    }
+
+    pub fn set_pen_barrel_immediate(&self, on: bool, cx: &mut App) {
+        self.canvas.update(cx, |c, _| c.session.pen_barrel_immediate = on);
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        let focus = self.canvas.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    }
+
+    pub fn is_focused(&self, window: &Window, cx: &App) -> bool {
+        self.canvas.read(cx).focus.is_focused(window)
+    }
+
+    pub fn pen_barrel_immediate(&self, cx: &App) -> bool {
+        self.canvas.read(cx).session.pen_barrel_immediate
     }
 
     pub fn canvas_renders(&self, cx: &App) -> u64 {
@@ -356,8 +399,11 @@ impl Chrome {
                 if !live {
                     return b;
                 }
-                b.on_click(cx.listener(|this, _, _, cx| {
+                b.track_focus(&ui::focus_handle(&"ink-color".into(), cx)).on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                     this.ink_menu.set(!this.ink_menu.get());
+                    if e.is_keyboard() && this.ink_menu.get() {
+                        focus_into(INK_PANEL, window, cx);
+                    }
                     cx.notify();
                 }))
             });
@@ -385,7 +431,16 @@ impl Chrome {
             // Opens away from the selection when it fits, so the ink being recoloured stays in view.
             let menu = ink.filter(|_| live && self.ink_menu.get()).map(|i| {
                 let row = self.color_row(c, th, layout, cx, "ink-color", i, true, true, |t, i| t.session.set_ink_color(&mut t.doc, i));
-                let panel = c.hud.track(ui::controls::panel(th).child(row));
+                let handle = ui::focus_handle(&INK_PANEL.into(), cx).tab_stop(false);
+                let escape = cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                    if is_plain(e, "escape") {
+                        cx.stop_propagation();
+                        this.ink_menu.set(false);
+                        ui::focus(&"ink-color".into(), window, cx);
+                        cx.notify();
+                    }
+                });
+                let panel = c.hud.track(ui::controls::panel(th).track_focus(&handle).on_key_down(escape).child(row));
                 let at = div().absolute().left_0();
                 if y < target[1] && y - area[1] >= INK_MENU_ROOM_PX { at.bottom_full().mb(px(6.)) } else { at.top_full().mt(px(6.)) }.child(panel)
             });
@@ -411,10 +466,11 @@ impl Chrome {
         ui::tool_button(("tool", tool as usize), label.clone(), glyph, selected, th, layout)
             .children(dot)
             .children(more)
+            .track_focus(&ui::focus_handle(&("tool", tool as usize).into(), cx))
             .tooltip(ui::tip(label, None))
-            .on_click(cx.listener(move |this, _, _, cx| {
+            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if let Some(p) = options.filter(|_| this.canvas.read(cx).session.selected_tool() == tool) {
-                    return this.toggle_popover(p, cx);
+                    return this.toggle_popover(p, e.is_keyboard(), window, cx);
                 }
                 this.popover = None;
                 this.canvas.update(cx, |c, cx| {
@@ -429,7 +485,7 @@ impl Chrome {
         const MODES: [SelectMode; 2] = [SelectMode::Rect, SelectMode::Lasso];
         let items = [("select-rect", Some(icons::MARQUEE), ui::t!(cx, canvas.toolOptions.rectangle)), ("select-lasso", Some(icons::LASSO), ui::t!(cx, canvas.toolOptions.lasso))];
         let me = self.canvas.clone();
-        let modes = ui::controls::segmented(th, &items, c.session.select_mode as usize, move |i, _, cx| {
+        let modes = ui::controls::segmented(th, &items, c.session.select_mode as usize, cx, move |i, _, cx| {
             me.update(cx, |this, cx| {
                 this.session.select_mode = MODES[i];
                 cx.notify();
@@ -438,20 +494,62 @@ impl Chrome {
         ui::controls::panel(th).child(ui::controls::panel_section(th, ui::t!(cx, canvas.toolOptions.mode), modes))
     }
 
-    fn toggle_popover(&mut self, p: Popover, cx: &mut Context<Self>) {
-        self.popover = if self.popover == Some(p) { None } else { Some(p) };
+    // A pointer click leaves focus on the canvas; only a key press moves it into the panel.
+    fn toggle_popover(&mut self, p: Popover, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.popover == Some(p) {
+            return self.close_popover(window, cx);
+        }
+        self.popover = Some(p);
+        if keyboard {
+            self.focus_popover(p, window, cx);
+        }
+        cx.notify();
+    }
+
+    fn focus_popover(&self, p: Popover, window: &mut Window, cx: &mut App) {
+        let first: Option<ElementId> = match p {
+            Popover::Insert => Some("import-pdf".into()),
+            Popover::Layers => {
+                let c = self.canvas.read(cx);
+                let active = c.session.active_layer(&c.doc);
+                Some(c.doc.layers().iter().position(|l| Some(l.id) == active).map_or_else(|| "add-layer".into(), |i| ("layer", i).into()))
+            }
+            _ => None,
+        };
+        match first {
+            Some(id) => ui::focus(&id, window, cx),
+            None => focus_into(PANEL, window, cx),
+        }
+    }
+
+    /// Closes the open popover; focus goes back to its button only if it was inside, so a pointer close leaves the canvas its keys.
+    fn close_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(p) = self.popover.take()
+            && ui::focus_handle(&PANEL.into(), cx).contains_focused(window, cx)
+        {
+            ui::focus(&p.trigger(), window, cx);
+        }
         cx.notify();
     }
 
     /// The tool rail with its popovers: a column on the left, a row along the bottom on phones.
     fn rail(&self, c: &CanvasView, th: &Theme, layout: Layout, window: &mut Window, cx: &Context<Self>) -> Div {
         let vertical = !layout.phone();
-        let insert = ui::tool_button("insert", ui::t!(cx, canvas.toolbar.insert), icons::PLUS, self.popover == Some(Popover::Insert), th, layout)
-            .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.insert), None))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Insert, cx)));
-        let layers = ui::tool_button("layers-toggle", ui::t!(cx, canvas.layers.title), icons::LAYERS, self.popover == Some(Popover::Layers), th, layout)
-            .tooltip(ui::tip(ui::t!(cx, canvas.layers.title), None))
-            .on_click(cx.listener(|this, _, _, cx| this.toggle_popover(Popover::Layers, cx)));
+        // Down and Up open the menus from their buttons, as Enter and Space do by clicking.
+        let opener = |id: &'static str, p: Popover, label: SharedString, glyph: &'static str| {
+            ui::tool_button(id, label.clone(), glyph, self.popover == Some(p), th, layout)
+                .track_focus(&ui::focus_handle(&id.into(), cx))
+                .tooltip(ui::tip(label, None))
+                .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                    if (is_plain(e, "down") || is_plain(e, "up")) && this.popover != Some(p) {
+                        cx.stop_propagation();
+                        this.toggle_popover(p, true, window, cx);
+                    }
+                }))
+                .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| this.toggle_popover(p, e.is_keyboard(), window, cx)))
+        };
+        let insert = opener("insert", Popover::Insert, ui::t!(cx, canvas.toolbar.insert), icons::PLUS);
+        let layers = opener("layers-toggle", Popover::Layers, ui::t!(cx, canvas.layers.title), icons::LAYERS);
         let ruler = ui::tool_button("ruler", ui::t!(cx, canvas.toolbar.ruler), icons::RULER, c.session.ruler.visible, th, layout)
             .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.ruler), None))
             .on_click(self.act(|this, window, _| {
@@ -473,7 +571,7 @@ impl Chrome {
             .child(layers);
         let panel = self.popover.map(|p| {
             let panel = match p {
-                Popover::Insert => self.insert_menu(th, cx),
+                Popover::Insert => div().child(self.insert_menu(th, cx)),
                 Popover::Layers => self.layers_panel(c, th, layout, cx),
                 Popover::Pen => div().child(self.pen_panel(c, th, layout, window, cx, Tool::Pen)),
                 Popover::Highlighter => div().child(self.pen_panel(c, th, layout, window, cx, Tool::Highlighter)),
@@ -488,7 +586,13 @@ impl Chrome {
                 Popover::Eraser => ("popover-eraser", ui::EnterAnimation::Slide(-8.)),
                 Popover::Select => ("popover-select", ui::EnterAnimation::Pop),
             };
-            let anchor = ui::enter(div().absolute(), key, kind, th, window, cx).child(c.hud.track(panel));
+            let anchor = ui::enter(div().absolute(), key, kind, th, window, cx).track_focus(&ui::focus_handle(&PANEL.into(), cx).tab_stop(false)).on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if is_plain(e, "escape") {
+                    cx.stop_propagation();
+                    this.close_popover(window, cx);
+                }
+            }));
+            let anchor = anchor.child(c.hud.track(panel));
             if vertical { anchor.top_0().left_full().ml(px(12.)) } else { anchor.bottom_full().left_0().mb(px(12.)) }
         });
         let rail = ui::enter(div().relative(), "rail", ui::EnterAnimation::Fade, th, window, cx).child(c.hud.track(bar)).children(panel);

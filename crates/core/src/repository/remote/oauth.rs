@@ -47,7 +47,7 @@ pub struct GitHubCredentials {
     pub refresh_expires_at: Option<u64>,
 }
 
-/// Implemented by `client` over the keychain.
+/// Implemented by `client` over a user-only file on desktop and the platform keystore on mobile.
 pub trait CredentialStore {
     fn save(&self, credentials: &GitHubCredentials) -> Result<()>;
     fn load(&self) -> Result<Option<GitHubCredentials>>;
@@ -84,7 +84,7 @@ fn token(random: &mut impl FnMut(&mut [u8])) -> String {
     BASE64_URL_SAFE_NO_PAD.encode(bytes)
 }
 
-fn encode(s: &str) -> String {
+pub(super) fn encode(s: &str) -> String {
     s.bytes().fold(String::new(), |mut out, b| {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
             out.push(b as char);

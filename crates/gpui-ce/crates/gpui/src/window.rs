@@ -5733,6 +5733,11 @@ impl Window {
         self.next_frame.dispatch_tree.set_focus_id(focus_handle.id);
     }
 
+    /// Registers `focus_handle` as a tab stop of this frame, for an element that owns its handle instead of tracking one through a div. Call it during paint.
+    pub fn insert_tab_stop(&mut self, focus_handle: &FocusHandle) {
+        self.next_frame.tab_stops.insert(focus_handle);
+    }
+
     /// Sets the view id for the current element, which will be used to manage view caching.
     ///
     /// This method should only be called as part of element prepaint. We plan on removing this

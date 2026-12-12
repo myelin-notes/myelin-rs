@@ -129,6 +129,37 @@ impl Harness {
         self.frame();
     }
 
+    /// The id of the control that has keyboard focus.
+    pub fn focused(&mut self) -> Option<String> {
+        self.cx
+            .update_window(self.window, |_, window, _| {
+                let tree = window.a11y_tree()?;
+                tree.nodes.iter().find(|(nid, _)| *nid == tree.focus).and_then(|(_, n)| n.author_id().map(str::to_owned))
+            })
+            .expect("window")
+    }
+
+    pub fn has_focus(&mut self, handle: &gpui::FocusHandle) -> bool {
+        self.cx.update_window(self.window, |_, window, _| handle.is_focused(window)).expect("window")
+    }
+
+    pub fn focus(&mut self, id: &str) {
+        self.act(id, accesskit::Action::Focus, None);
+    }
+
+    /// Presses and releases a key, such as `tab`, `shift-tab`, `down` or `space`.
+    pub fn press(&mut self, keys: &str) {
+        let keystroke = gpui::Keystroke::parse(keys).expect("keystroke");
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_keystroke(keystroke.clone(), cx);
+                window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+            })
+            .expect("window");
+        self.frame();
+        self.frame();
+    }
+
     pub fn set_value(&mut self, id: &str, value: f64) {
         self.act(id, accesskit::Action::SetValue, Some(accesskit::ActionData::NumericValue(value)));
     }

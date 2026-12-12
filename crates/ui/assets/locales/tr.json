@@ -9,7 +9,35 @@
     "you": "Siz",
     "none": "Yok",
     "never": "Hiçbir zaman",
-    "or": "veya"
+    "or": "veya",
+    "relativeTime": {
+      "now": "şimdi",
+      "minute": {
+        "one": "{count} dakika önce",
+        "other": "{count} dakika önce"
+      },
+      "hour": {
+        "one": "{count} saat önce",
+        "other": "{count} saat önce"
+      },
+      "yesterday": "dün",
+      "twoDaysAgo": "evvelsi gün",
+      "day": {
+        "other": "{count} gün önce"
+      },
+      "lastWeek": "geçen hafta",
+      "week": {
+        "other": "{count} hafta önce"
+      },
+      "lastMonth": "geçen ay",
+      "month": {
+        "other": "{count} ay önce"
+      },
+      "lastYear": "geçen yıl",
+      "year": {
+        "other": "{count} yıl önce"
+      }
+    }
   },
   "plan": {
     "title": "Myelin Notes Pro’ya yükseltin",

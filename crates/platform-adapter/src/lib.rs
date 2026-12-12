@@ -42,6 +42,21 @@ pub fn reduce_motion() -> bool {
     return false;
 }
 
+/// The per-user directory for app data, not yet created. The suffix is the dev bundle id, so it never collides with the Tauri app's data.
+pub fn app_data_dir() -> Option<std::path::PathBuf> {
+    use std::{env::var_os, path::PathBuf};
+    const ID: &str = "com.github.wintersteve25.myelinrs";
+    #[cfg(target_os = "android")]
+    return var_os("MOBL_DATA_DIR").map(PathBuf::from);
+    // The iOS sandbox sets HOME to the app container.
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
+    return var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support").join(ID));
+    #[cfg(target_os = "windows")]
+    return var_os("APPDATA").map(|d| PathBuf::from(d).join(ID));
+    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios", target_os = "windows")))]
+    return var_os("HOME").map(|h| PathBuf::from(h).join(".local/share").join(ID));
+}
+
 /// Exports `$run` as `mobl_main`, which the Swift/Kotlin shell calls once per process.
 /// `$run` must return the `gpui::ApplicationHandle` from `Application::run`.
 #[macro_export]

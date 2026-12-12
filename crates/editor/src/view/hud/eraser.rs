@@ -13,6 +13,7 @@ impl Chrome {
             th,
             &[("eraser-stroke", Some(icons::ERASER), ui::t!(cx, canvas.toolOptions.stroke)), ("eraser-precise", Some(icons::SPLINE_POINTER), ui::t!(cx, canvas.toolOptions.precise))],
             e.mode as usize,
+            cx,
             {
                 let me = me.clone();
                 move |i, _, cx| {

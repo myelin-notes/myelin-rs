@@ -196,6 +196,10 @@ pub fn set_locale(cx: &mut App, tag: &str) {
     cx.refresh_windows();
 }
 
+pub fn locale(cx: &App) -> &'static str {
+    cx.global::<Current>().0.locale
+}
+
 impl Key {
     pub fn get(self, cx: &App, args: &[(&str, &dyn Display)]) -> SharedString {
         cx.global::<Current>().0.text(self.0, None, args)

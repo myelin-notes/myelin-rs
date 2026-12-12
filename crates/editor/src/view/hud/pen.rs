@@ -45,7 +45,7 @@ impl Chrome {
             ),
             pen.stabilization as f32,
         );
-        let style = ui::controls::segmented(th, &[("solid", None, ui::t!(cx, canvas.toolOptions.solid)), ("dashed", None, ui::t!(cx, canvas.toolOptions.dashed))], pen.dashed as usize, {
+        let style = ui::controls::segmented(th, &[("solid", None, ui::t!(cx, canvas.toolOptions.solid)), ("dashed", None, ui::t!(cx, canvas.toolOptions.dashed))], pen.dashed as usize, cx, {
             let me = me.clone();
             move |i, _, cx| {
                 me.update(cx, |this, cx| {
@@ -117,7 +117,7 @@ impl Chrome {
                 })
             })
         });
-        let add = ui::controls::swatch_add(SharedString::from(format!("{id}-add")), th, layout, cx).on_click(cx.listener(move |this, _, window, cx| this.open_color_modal(recolor, window, cx)));
+        let add = ui::controls::swatch_add(SharedString::from(format!("{id}-add")), th, layout, cx).on_click(cx.listener(move |this, _, _, cx| this.open_color_modal(recolor, cx)));
         div().flex().flex_wrap().gap(px(6.)).children(swatches).child(add)
     }
 }
@@ -149,9 +149,9 @@ pub(super) fn srgb([r, g, b]: [u8; 3]) -> Hsla {
 }
 
 impl Chrome {
-    fn open_color_modal(&mut self, recolor: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_color_modal(&mut self, recolor: bool, cx: &mut Context<Self>) {
         self.picker_recolors = recolor;
-        self.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], window, cx));
+        self.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], cx));
         self.picker_open = true;
         cx.notify();
     }
@@ -194,6 +194,6 @@ impl Chrome {
             move |window: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.close_color_modal(window, cx))
         };
         let confirm = move |window: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.commit_color_modal(window, cx));
-        ui::presence("pen-color-presence", self.picker_open, th, window, cx, |phase| self.canvas.read(cx).hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm, &phase)).into_any_element())
+        ui::presence("pen-color-presence", self.picker_open, th, window, cx, |phase| self.canvas.read(cx).hud.track(ui::controls::modal(th, "pen-color-modal", ui::t!(cx, colorPicker.customColor), body, dismiss, confirm, &phase, cx)).into_any_element())
     }
 }
