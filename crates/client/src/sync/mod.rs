@@ -43,15 +43,6 @@ const DEBOUNCE: Duration = Duration::from_secs(1);
 const SLOW: Duration = Duration::from_secs(1);
 const READINESS_RETRY: Duration = Duration::from_secs(30);
 const MANUAL_COOLDOWN: Duration = Duration::from_secs(5);
-// The legacy app's default client id; the secret has no default and ships only through the build environment.
-const CLIENT_ID: &str = match option_env!("VITE_GITHUB_CLIENT_ID") {
-    Some(id) => id,
-    None => "Ov23lio3GBRJhHIcx6ow",
-};
-const CLIENT_SECRET: &str = match option_env!("VITE_GITHUB_CLIENT_SECRET") {
-    Some(secret) => secret,
-    None => "",
-};
 
 pub type SharedRepository = Arc<Mutex<Repository<FsStorage>>>;
 
@@ -171,7 +162,7 @@ impl Reporter {
 }
 
 fn client_config() -> Option<ClientConfig> {
-    let (client_id, client_secret) = (CLIENT_ID.trim(), CLIENT_SECRET.trim());
+    let (client_id, client_secret) = (ui::env::GITHUB_CLIENT_ID.trim(), ui::env::GITHUB_CLIENT_SECRET.trim());
     (!client_id.is_empty() && !client_secret.is_empty()).then(|| ClientConfig { client_id: client_id.into(), client_secret: client_secret.into() })
 }
 
