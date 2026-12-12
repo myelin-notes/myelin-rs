@@ -1,4 +1,4 @@
-use std::{cell::RefCell, collections::{HashMap, HashSet}, ops::Range, rc::Rc};
+use std::{cell::{Cell, RefCell}, collections::HashMap, ops::Range, rc::Rc};
 
 use web_time::{Duration, Instant};
 
@@ -8,7 +8,7 @@ use futures::{
     future::poll_fn,
 };
 use gpui::{
-    App, BackgroundExecutor, Context, DevicePixels, DispatchPhase, FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
+    App, BackgroundExecutor, Context, DevicePixels, DispatchPhase, FocusHandle, HitboxBehavior, HitboxId, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent,
     Point, Pixels, Render, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas,
     div, prelude::*, size,
 };
@@ -135,10 +135,9 @@ pub struct CanvasView {
     ranges: Vec<Vec<Range<u32>>>,
     stats: Stats,
     insets: WindowInsets,
-    hud: hud::Rects,
-    audio_rects: hud::Rects,
+    /// Pen and finger contacts that start where this is hovered draw; the rest reach gpui.
+    capture: Rc<Cell<Option<HitboxId>>>,
     renders: u64,
-    hud_pointers: HashSet<(bool, u64)>,
     /// Pointer presses that landed on the canvas; the HUD closes its popover when this changes.
     presses: u64,
     hover: Option<[f32; 2]>,
@@ -193,10 +192,6 @@ impl CanvasView {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        let (hud, audio_rects) = (hud::Rects::default(), hud::Rects::default());
-        // Contacts on the HUD go to gpui, so its controls take taps; everywhere else on the canvas they draw.
-        let (h, a) = (hud.clone(), audio_rects.clone());
-        touch::set_pass_through(Some(move |p| h.contains(p) || a.contains(p)));
         let pen = Feed::new(pen::subscribe());
         let touch = Feed::new(touch::subscribe());
         let pencil = Feed::new(pencil::subscribe());
@@ -242,10 +237,8 @@ impl CanvasView {
             ranges: Vec::new(),
             stats: Stats::default(),
             insets: WindowInsets::default(),
-            hud,
-            audio_rects,
+            capture: Rc::default(),
             renders: 0,
-            hud_pointers: HashSet::new(),
             presses: 0,
             hover: None,
             audio: AudioIo::new(Default::default()),
@@ -283,26 +276,8 @@ impl CanvasView {
         }
     }
 
-    /// A gesture that starts on the HUD belongs to it until it ends, so it never draws or pans the canvas.
-    fn hud_owns(&mut self, touch: bool, id: u64, phase: Phase, pos: [f32; 2]) -> bool {
-        let key = (touch, id);
-        if phase == Phase::Started && (self.hud.hit(pos) || self.audio_rects.hit(pos)) {
-            self.hud_pointers.insert(key);
-        }
-        if !self.hud_pointers.contains(&key) {
-            self.presses += u64::from(phase == Phase::Started);
-            return false;
-        }
-        if matches!(phase, Phase::Ended | Phase::Cancelled) {
-            self.hud_pointers.remove(&key);
-        }
-        true
-    }
-
     fn pen_sample(&mut self, s: &PenSample, at: Instant) {
-        if self.hud_owns(false, s.id.0, phase(s.phase), xy(s.position)) {
-            return;
-        }
+        self.presses += u64::from(!s.predicted && phase(s.phase) == Phase::Started);
         self.session.pen_input(&mut self.doc, s.id.0, phase(s.phase), s.eraser, xy(s.position), s.pressure, s.predicted, at);
         if !s.predicted && matches!(phase(s.phase), Phase::Started) {
             // Samples drain once per frame, so this is within a frame of the real touch-down.
@@ -326,9 +301,7 @@ impl CanvasView {
         let mut buf = std::mem::take(&mut self.touch_buf);
         self.touch.drain(&mut buf);
         for (e, at) in buf.drain(..) {
-            if self.hud_owns(true, e.id.0, phase(e.phase), xy(e.position)) {
-                continue;
-            }
+            self.presses += u64::from(phase(e.phase) == Phase::Started);
             self.session.touch(&mut self.doc, e.id.0, phase(e.phase), xy(e.position), at);
         }
         self.touch_buf = buf;
@@ -645,9 +618,14 @@ impl Render for CanvasView {
 
         let area = div().absolute().size_full().child(
             canvas(
-                |bounds, _, _| {
-                    pen::set_capture_region(Some(bounds));
-                    touch::set_capture_region(Some(bounds));
+                {
+                    let capture = self.capture.clone();
+                    move |bounds, window, _| {
+                        // Inserted before every overlay and HUD surface, so whatever occludes it is on top.
+                        let id = window.insert_hitbox(bounds, HitboxBehavior::Normal).id;
+                        capture.set(Some(id));
+                        touch::set_capture(Some(id));
+                    }
                 },
                 |_, _, _, _| {},
             )
@@ -655,9 +633,7 @@ impl Render for CanvasView {
             .size_full(),
         );
 
-        self.audio_rects.begin_frame();
-        let rects = self.audio_rects.clone();
-        let audio = audio::overlay(&self.audio, &self.doc, &self.session, window, &|b| rects.track(b), cx);
+        let audio = audio::overlay(&self.audio, &self.doc, &self.session, window, cx);
         let selection = self.selection(&th);
         let eraser = self.eraser_overlay(&th);
         let ruler = self.ruler_overlay(&th);

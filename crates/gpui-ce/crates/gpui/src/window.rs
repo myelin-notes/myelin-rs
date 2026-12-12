@@ -1996,6 +1996,15 @@ impl Window {
                     .unwrap_or(None)
             })
         });
+        platform_window.on_hovered_hitboxes({
+            let mut cx = cx.to_async();
+            Box::new(move |position| {
+                handle
+                    .update(&mut cx, |_, window, _| window.hovered_hitboxes(position))
+                    .log_err()
+                    .unwrap_or_default()
+            })
+        });
         platform_window.on_move_tab_to_new_window({
             let mut cx = cx.to_async();
             Box::new(move || {
@@ -6021,6 +6030,11 @@ impl Window {
                     .join(" ")
             })
             .unwrap_or_else(|| action.name().to_string())
+    }
+
+    /// The hitboxes a pointer at `position` would hover in the last rendered frame, nearest first.
+    pub fn hovered_hitboxes(&self, position: Point<Pixels>) -> Vec<HitboxId> {
+        self.rendered_frame.hit_test(position).iter_hovered().copied().collect()
     }
 
     /// Dispatch a mouse, keyboard, or touch event on the window.

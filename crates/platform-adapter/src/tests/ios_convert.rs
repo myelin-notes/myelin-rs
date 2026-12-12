@@ -26,32 +26,10 @@ fn coalesced_phases() {
 }
 
 #[test]
-fn pen_routing_is_decided_at_contact_start() {
-    use gpui::{Bounds, point, px, size};
-    crate::pen::set_capture_region(Some(Bounds::new(
-        point(px(0.), px(0.)),
-        size(px(100.), px(100.)),
-    )));
-    let inside = point(px(50.), px(50.));
-    let outside = point(px(150.), px(50.));
-    let routes = crate::touch::route;
-    assert_eq!(routes(true, inside), Route::Pen);
-    assert_eq!(routes(true, outside), Route::Gpui);
-    // No touch region: fingers stay with gpui.
-    assert_eq!(routes(false, inside), Route::Gpui);
-    crate::touch::set_capture_region(Some(Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))));
-    assert_eq!(routes(false, inside), Route::Touch);
-    assert_eq!(routes(false, outside), Route::Gpui);
-    crate::touch::set_pass_through(Some(|p: gpui::Point<gpui::Pixels>| p.x < px(10.)));
-    assert_eq!((routes(true, point(px(5.), px(50.))), routes(false, point(px(5.), px(50.)))), (Route::Gpui, Route::Gpui), "controls over the canvas stay tappable");
-    assert_eq!(routes(true, inside), Route::Pen);
-    crate::touch::set_pass_through(None::<fn(gpui::Point<gpui::Pixels>) -> bool>);
-    crate::touch::set_capture_region(None);
-
+fn a_contact_keeps_its_route_until_it_ends() {
     let mut contacts = Contacts::default();
     let pen = contacts.start(1, Route::Pen);
-    crate::pen::set_capture_region(None);
-    // Later phases look the contact up, whatever the region or position is by then.
+    // Later phases look the contact up, whatever is under it by then.
     assert_eq!(contacts.get(1), Some(pen));
     assert_eq!(pen.route, Route::Pen);
     let finger = contacts.start(2, Route::Gpui);

@@ -1,6 +1,6 @@
-use std::{cell::Cell, rc::Rc, sync::{Arc, Mutex}};
+use std::{cell::Cell, rc::Rc};
 
-use gpui::{App, Bounds, ClickEvent, MouseButton, MouseDownEvent, ColorExt as _, Context, CursorStyle, Div, ElementId, Entity, KeyDownEvent, Pixels, SharedString, Stateful, StyleRefinement, Window, canvas, div, prelude::*, px};
+use gpui::{App, Bounds, ClickEvent, ColorExt as _, Context, CursorStyle, Div, ElementId, Entity, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, StyleRefinement, Window, canvas, div, prelude::*, px};
 use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
 use gpui::Hsla;
@@ -62,30 +62,6 @@ fn focus_into(id: &'static str, window: &mut Window, cx: &mut App) {
     window.on_next_frame(|window, cx| window.focus_next(cx));
 }
 
-/// Screen rects of the HUD groups, so pen and touch samples that land on them don't draw.
-#[derive(Clone, Default)]
-pub(super) struct Rects(Arc<Mutex<Vec<Bounds<Pixels>>>>);
-
-impl Rects {
-    pub(super) fn begin_frame(&self) {
-        self.0.lock().unwrap().clear();
-    }
-
-    pub(super) fn hit(&self, p: [f32; 2]) -> bool {
-        self.contains(gpui::point(px(p[0]), px(p[1])))
-    }
-
-    pub(super) fn contains(&self, at: gpui::Point<Pixels>) -> bool {
-        self.0.lock().unwrap().iter().any(|b| b.contains(&at))
-    }
-
-    pub(super) fn track<E: ParentElement>(&self, group: E) -> E {
-        let rects = self.0.clone();
-        // Pinned to the corner: an absolute child without insets sits after the content in a block-layout group.
-        group.child(canvas(move |bounds, _, _| rects.lock().unwrap().push(bounds), |_, _, _, _| {}).absolute().top_0().left_0().size_full())
-    }
-}
-
 pub(super) fn ruler_cursor(r: &Ruler, part: Part) -> CursorStyle {
     match part {
         Part::Body => CursorStyle::ClosedHand,
@@ -138,9 +114,10 @@ impl Editor {
         self.canvas.read(cx).session.pen_barrel_immediate
     }
 
-    /// Whether a pen or finger contact starting at `p` belongs to the HUD rather than the canvas.
-    pub fn on_hud(&self, cx: &App, p: [f32; 2]) -> bool {
-        self.canvas.read(cx).hud.hit(p)
+    /// Whether a pen or finger contact starting at `p` goes to gpui rather than the canvas, as the platform routes it.
+    pub fn on_hud(&self, window: &Window, cx: &App, p: [f32; 2]) -> bool {
+        let capture = self.canvas.read(cx).capture.get();
+        !capture.is_some_and(|id| window.hovered_hitboxes(gpui::point(px(p[0]), px(p[1]))).contains(&id))
     }
 
     pub fn canvas_renders(&self, cx: &App) -> u64 {
@@ -175,14 +152,13 @@ impl Render for Chrome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let c = self.canvas.read(cx);
-        c.hud.begin_frame();
-        // A press on the canvas closes the open popover, as an outside press does on the web.
+        // A press on the canvas closes the open popover.
         if std::mem::replace(&mut self.presses, c.presses) != c.presses {
             self.popover = None;
         }
         // On phones the press that closes a popover is swallowed rather than drawing.
         let scrim = (layout.phone() && self.popover.is_some())
-            .then(|| c.hud.track(div().absolute().size_full().occlude().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_popover(window, cx)))));
+            .then(|| div().absolute().size_full().occlude().on_mouse_down(MouseButton::Left, cx.listener(|this, _: &MouseDownEvent, window, cx| this.close_popover(window, cx))));
         div()
             .size_full()
             .children(scrim)
@@ -458,11 +434,11 @@ impl Chrome {
                         cx.notify();
                     }
                 });
-                let panel = c.hud.track(ui::controls::panel(th).track_focus(&handle).on_key_down(escape).child(row));
+                let panel = ui::controls::panel(th).track_focus(&handle).on_key_down(escape).child(row);
                 let at = div().absolute().left_0();
                 if y < target[1] && y - area[1] >= INK_MENU_ROOM_PX { at.bottom_full().mb(px(6.)) } else { at.top_full().mt(px(6.)) }.child(panel)
             });
-            phase.pop(div().absolute().left(px(x)).top(px(y))).when(size == [0.0; 2], |d| d.opacity(0.0)).child(c.hud.track(bar)).children(menu).into_any_element()
+            phase.pop(div().absolute().left(px(x)).top(px(y))).when(size == [0.0; 2], |d| d.opacity(0.0)).child(bar).children(menu).into_any_element()
         })
     }
 
@@ -610,10 +586,10 @@ impl Chrome {
                     this.close_popover(window, cx);
                 }
             }));
-            let anchor = anchor.child(c.hud.track(panel));
+            let anchor = anchor.child(panel);
             if vertical { anchor.top_0().left_full().ml(px(12.)) } else { anchor.bottom_full().left_0().mb(px(12.)) }
         });
-        let rail = ui::enter(div().relative(), "rail", ui::EnterAnimation::Fade, th, window, cx).child(c.hud.track(bar)).children(panel);
+        let rail = ui::enter(div().relative(), "rail", ui::EnterAnimation::Fade, th, window, cx).child(bar).children(panel);
         let insets = c.insets.effective();
         if vertical {
             div().absolute().top(insets.top).bottom(insets.bottom).left(px(RAIL_EDGE_PX)).flex().items_center().child(rail)
@@ -643,7 +619,7 @@ impl Chrome {
             ui::float(th).px_3().py_2().max_w(px((window.viewport_size().width.as_f32() - 2.0 * STATUS_EDGE_PX).max(120.0))).child(mono.child(c.stats_text()))
         });
         // On phones the bottom edge is the rail's, so the status moves to the top corner.
-        let col = div().flex().flex_col().items_end().gap_2().children(dev).child(c.hud.track(pill));
+        let col = div().flex().flex_col().items_end().gap_2().children(dev).child(pill);
         let insets = c.insets.effective();
         let at = div().absolute().right(px(STATUS_EDGE_PX));
         if layout.phone() { at.top(insets.top + px(14.)).child(col) } else { at.bottom(insets.bottom + px(14.)).child(col) }

@@ -9,7 +9,7 @@ use std::{
 use anyhow::Context as _;
 use futures::channel::oneshot;
 use gpui::{
-    AppLifecyclePhase, Bounds, Capslock, DevicePixels, DispatchEventResult, Edges, GpuSpecs,
+    AppLifecyclePhase, Bounds, Capslock, DevicePixels, DispatchEventResult, Edges, GpuSpecs, HitboxId,
     Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
     PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
     Scene, Size, TextInputConfiguration, TextInputStateChange, WindowAppearance,
@@ -224,6 +224,7 @@ pub(super) struct WindowInner {
     resize: RefCell<Option<Box<dyn FnMut(Size<Pixels>, f32)>>>,
     active_status_change: RefCell<Option<Box<dyn FnMut(bool)>>>,
     input: RefCell<Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>>,
+    hovered_hitboxes: RefCell<Option<Box<dyn FnMut(Point<Pixels>) -> Vec<HitboxId>>>>,
     pub(super) input_handler: RefCell<Option<PlatformInputHandler>>,
     insets_changed: RefCell<Option<Box<dyn FnMut(WindowInsets)>>>,
     back: RefCell<Option<Box<dyn FnMut()>>>,
@@ -235,6 +236,16 @@ pub(super) struct WindowInner {
 }
 
 impl WindowInner {
+    pub(super) fn hovered_hitboxes(&self, at: Point<Pixels>) -> Vec<HitboxId> {
+        // Taken out while it runs, like `input`.
+        let Some(mut callback) = self.hovered_hitboxes.take() else {
+            return Vec::new();
+        };
+        let ids = callback(at);
+        self.hovered_hitboxes.borrow_mut().get_or_insert(callback);
+        ids
+    }
+
     pub(super) fn dispatch(&self, input: PlatformInput) -> bool {
         // Taken out while it runs, because gpui re-enters this window.
         let Some(mut callback) = self.input.take() else {
@@ -370,6 +381,7 @@ impl AndroidWindow {
             resize: RefCell::default(),
             active_status_change: RefCell::default(),
             input: RefCell::default(),
+            hovered_hitboxes: RefCell::default(),
             input_handler: RefCell::default(),
             insets_changed: RefCell::default(),
             back: RefCell::default(),
@@ -574,6 +586,10 @@ impl PlatformWindow for AndroidWindow {
     fn on_should_close(&self, _callback: Box<dyn FnMut() -> bool>) {}
 
     fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    }
+
+    fn on_hovered_hitboxes(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Vec<HitboxId>>) {
+        self.inner.hovered_hitboxes.replace(Some(callback));
     }
 
     fn on_close(&self, _callback: Box<dyn FnOnce()>) {}
