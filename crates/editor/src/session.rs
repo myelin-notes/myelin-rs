@@ -401,7 +401,7 @@ impl Session {
         self.camera.begin_pan(now);
     }
 
-    pub fn touch(&mut self, doc: &Document, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
+    pub fn touch(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
         let first = self.fingers.is_empty() && self.live.is_none();
         if self.ruler_pointer((true, id), phase, pos, first) {
             return;

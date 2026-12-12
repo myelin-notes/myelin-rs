@@ -35,6 +35,13 @@ fn second_pen_click_toggles_the_panel() {
     assert!(ui.find("pen-size").is_none(), "switching tools closes the panel");
 }
 
+fn a_press_on_the_canvas_closes_the_options() {
+    let mut ui = open(1440., 900.);
+    open_pen_panel(&mut ui);
+    ui.mouse_click(gpui::point(gpui::px(900.), gpui::px(450.)));
+    assert!(ui.find("pen-size").is_none());
+}
+
 fn select_panel_switches_between_rectangle_and_lasso() {
     let mut ui = open(1440., 900.);
     ui.click("tool-1");
@@ -194,6 +201,54 @@ fn layer_rows_are_a_radio_group_over_the_active_layer() {
     assert!(ui.find("add-layer").is_none());
 }
 
+// iPad and Android route a pen or finger contact to the canvas only where its hitbox is hovered; every control must occlude it.
+fn every_popover_control_takes_touches() {
+    for (w, h) in SIZES {
+        let mut editor = None;
+        let mut ui = Harness::open(w, h, editor::bind_text_input_keys, |window, cx| {
+            let e = cx.new(|cx| Editor::new(window, cx));
+            editor = Some(e.clone());
+            e
+        });
+        let ed = editor.expect("editor");
+        for (tool, again) in [("tool-1", true), ("tool-0", true), ("tool-6", true), ("insert", false), ("layers-toggle", false)] {
+            ui.click(tool);
+            if again {
+                ui.click(tool);
+            }
+            ui.advance(std::time::Duration::from_millis(600));
+            for n in ui.tree().into_iter().filter(|n| matches!(n.role, Role::Button | Role::Slider | Role::Switch | Role::RadioButton | Role::MenuItem)) {
+                let (Some(id), Some(b)) = (n.id, n.bounds) else { continue };
+                let c = [b.center().x.as_f32(), b.center().y.as_f32()];
+                let routed = ui.cx.update_window(ui.window, |_, window, cx| ed.read(cx).on_hud(window, cx, c)).expect("window");
+                assert!(routed, "{w}x{h}: a touch on `{id}` would go to the canvas");
+            }
+            ui.click(tool);
+        }
+        let mid = [w / 2.0, h / 2.0];
+        assert!(!ui.cx.update_window(ui.window, |_, window, cx| ed.read(cx).on_hud(window, cx, mid)).expect("window"), "{w}x{h}: open canvas must still draw");
+    }
+}
+
+fn a_touch_drag_slides_a_slider() {
+    let mut ui = open(1180., 820.);
+    open_pen_panel(&mut ui);
+    let b = ui.get("pen-size").bounds.expect("slider");
+    let y = b.center().y;
+    let touch = |ui: &mut Harness, phase, x: gpui::Pixels| {
+        let e = gpui::TouchEvent { id: gpui::TouchId(1), phase, position: gpui::point(x, y), predicted_position: None, force: None };
+        ui.cx.update_window(ui.window, |_, window, cx| window.dispatch_event(gpui::PlatformInput::Touch(e), cx)).expect("window");
+        ui.frame();
+    };
+    touch(&mut ui, gpui::TouchPhase::Started, b.left() + gpui::px(4.));
+    let low = ui.get("pen-size").value.expect("value");
+    for k in 1..=10 {
+        touch(&mut ui, gpui::TouchPhase::Moved, b.left() + b.size.width * (k as f32 / 10.));
+    }
+    touch(&mut ui, gpui::TouchPhase::Ended, b.right());
+    assert!(ui.get("pen-size").value.expect("value") > low + 10., "dragging the size slider by touch must move it");
+}
+
 fn main() {
     run(&[
         ("selecting_a_tool_marks_only_it", selecting_a_tool_marks_only_it),
@@ -202,6 +257,9 @@ fn main() {
         ("the_insert_menu_opens_walks_chooses_and_closes_by_key", the_insert_menu_opens_walks_chooses_and_closes_by_key),
         ("layer_rows_are_a_radio_group_over_the_active_layer", layer_rows_are_a_radio_group_over_the_active_layer),
         ("second_pen_click_toggles_the_panel", second_pen_click_toggles_the_panel),
+        ("a_press_on_the_canvas_closes_the_options", a_press_on_the_canvas_closes_the_options),
+        ("every_popover_control_takes_touches", every_popover_control_takes_touches),
+        ("a_touch_drag_slides_a_slider", a_touch_drag_slides_a_slider),
         ("select_panel_switches_between_rectangle_and_lasso", select_panel_switches_between_rectangle_and_lasso),
         ("select_panel_looks_the_same", select_panel_looks_the_same),
         ("pen_size_slider_writes_through", pen_size_slider_writes_through),

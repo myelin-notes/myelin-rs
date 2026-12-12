@@ -137,7 +137,7 @@ impl AudioRenderer {
 }
 
 /// The buttons and transcript, drawn as real controls over the GPU card; the rest of the card stays click-through.
-pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window, track: &dyn Fn(Stateful<Div>) -> Stateful<Div>, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
+pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
     let th = Theme::get(cx);
     let p = &th.tokens.palette;
     let (o, z) = (session.camera.offset, session.camera.zoom);
@@ -184,10 +184,10 @@ pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window,
                         this.audio.toggle(&mut this.doc, id);
                         cx.notify();
                     }));
-            out = out.child(track(button_el));
+            out = out.child(button_el);
         }
         if let Some(c) = face.captions.filter(|_| !covered(CAPTIONS_AT, CAPTIONS_SIZE)) {
-            out = out.child(track(captions_button(c, id, (x, y, s), p.muted, p.fg, p.hover, cx)));
+            out = out.child(captions_button(c, id, (x, y, s), p.muted, p.fg, p.hover, cx));
         }
         if let Some(panel) = io.panel(id).filter(|_| !transcript.is_empty()) {
             let active = dsp::active_segment(transcript, io.position(id));
@@ -241,7 +241,7 @@ pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window,
                 .occlude()
                 .on_scroll_wheel(cx.listener(move |this, _, _, _| this.audio.unfollow(id)))
                 .children(rows);
-            out = out.child(track(panel_el));
+            out = out.child(panel_el);
         }
         any = true;
     }

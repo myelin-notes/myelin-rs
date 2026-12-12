@@ -41,7 +41,8 @@ impl WindowState {
         let contact = if phase == TouchPhase::Started {
             let stylus = touch.r#type() == UITouchType::Pencil;
             let at = position(touch.preciseLocationInView(view));
-            self.contacts.borrow_mut().start(key, touch::route(stylus, at))
+            let route = touch::route(stylus, &self.hovered_hitboxes(at));
+            self.contacts.borrow_mut().start(key, route)
         } else {
             let Some(contact) = self.contacts.borrow().get(key) else {
                 return;

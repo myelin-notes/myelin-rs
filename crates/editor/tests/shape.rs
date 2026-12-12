@@ -141,13 +141,13 @@ fn dragging_a_vertex_commits_once_and_follows_the_selection() {
 
 #[test]
 fn finger_double_tap_edits_points_only_when_quick_and_still() {
-    let (d, mut s, _) = setup(shape(Shape::Rect, false));
+    let (mut d, mut s, _) = setup(shape(Shape::Rect, false));
     let ms = |n| web_time::Instant::now() + std::time::Duration::from_millis(n);
     let mut tap = |id, at, to: [f32; 2]| {
-        s.touch(&d, id, Phase::Started, [100.0, 130.0], at);
-        s.touch(&d, id, Phase::Moved, to, at);
-        s.touch(&d, id, Phase::Moved, [100.0, 130.0], at);
-        s.touch(&d, id, Phase::Ended, [100.0, 130.0], at);
+        s.touch(&mut d, id, Phase::Started, [100.0, 130.0], at);
+        s.touch(&mut d, id, Phase::Moved, to, at);
+        s.touch(&mut d, id, Phase::Moved, [100.0, 130.0], at);
+        s.touch(&mut d, id, Phase::Ended, [100.0, 130.0], at);
         s.point_editing(&d).is_some()
     };
     assert!(!tap(1, ms(0), [100.0, 130.0]));

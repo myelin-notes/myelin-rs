@@ -8,7 +8,7 @@ use std::{
 
 use futures::channel::oneshot;
 use gpui::{
-    AppLifecyclePhase, Bounds, Capslock, DispatchEventResult, GpuSpecs, Modifiers, Pixels,
+    AppLifecyclePhase, Bounds, Capslock, DispatchEventResult, GpuSpecs, HitboxId, Modifiers, Pixels,
     PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
     PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration,
     TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
@@ -40,6 +40,7 @@ struct Callbacks {
     input: Option<Box<dyn FnMut(PlatformInput) -> DispatchEventResult>>,
     insets_changed: Option<Box<dyn FnMut(WindowInsets)>>,
     appearance_changed: Option<Box<dyn FnMut()>>,
+    hovered_hitboxes: Option<Box<dyn FnMut(Point<Pixels>) -> Vec<HitboxId>>>,
 }
 
 /// Fullscreen window on the scene's root `MoblView`, whose layer is a `CAMetalLayer`.
@@ -121,6 +122,10 @@ impl WindowState {
             |callbacks| &mut callbacks.insets_changed,
             |callback| callback(insets),
         );
+    }
+
+    pub(super) fn hovered_hitboxes(&self, at: Point<Pixels>) -> Vec<HitboxId> {
+        self.with_callback(|callbacks| &mut callbacks.hovered_hitboxes, |callback| callback(at)).unwrap_or_default()
     }
 
     pub(super) fn dispatch(&self, input: PlatformInput) -> bool {
@@ -425,6 +430,10 @@ impl PlatformWindow for IosWindow {
     fn on_should_close(&self, _callback: Box<dyn FnMut() -> bool>) {}
 
     fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    }
+
+    fn on_hovered_hitboxes(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Vec<HitboxId>>) {
+        self.state.callbacks.borrow_mut().hovered_hitboxes = Some(callback);
     }
 
     fn on_close(&self, _callback: Box<dyn FnOnce()>) {}

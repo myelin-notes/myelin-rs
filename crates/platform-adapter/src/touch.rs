@@ -3,12 +3,12 @@
 use std::sync::Mutex;
 
 use futures::channel::mpsc::UnboundedReceiver;
-use gpui::{Bounds, Pixels, Point, TouchEvent};
+use gpui::{HitboxId, TouchEvent};
 
-use crate::{pen, subscriber::Subscriber};
+use crate::subscriber::Subscriber;
 
 pub(crate) static TOUCHES: Subscriber<TouchEvent> = Subscriber::new();
-static CAPTURE_REGION: Mutex<Option<Bounds<Pixels>>> = Mutex::new(None);
+static CAPTURE: Mutex<Option<HitboxId>> = Mutex::new(None);
 
 /// Where a contact goes for its whole lifetime, decided when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,31 +23,17 @@ pub fn subscribe() -> UnboundedReceiver<TouchEvent> {
     TOUCHES.subscribe()
 }
 
-/// Finger contacts that start inside `region` go only to the touch stream; others reach gpui.
-pub fn set_capture_region(region: Option<Bounds<Pixels>>) {
-    *CAPTURE_REGION.lock().unwrap() = region;
+/// Pen and finger contacts that start where `hitbox` is hovered go only to the pen and touch streams; anything occluding it gets them through gpui.
+pub fn set_capture(hitbox: Option<HitboxId>) {
+    *CAPTURE.lock().unwrap() = hitbox;
 }
 
-#[cfg_attr(not(any(test, target_os = "ios", target_os = "android")), allow(dead_code))]
-pub(crate) fn captures(position: Point<Pixels>) -> bool {
-    CAPTURE_REGION
-        .lock()
-        .unwrap()
-        .is_some_and(|region| region.contains(&position))
-}
-
-/// Platform side: the route of a new contact; `stylus` is whether the tool is a pen.
-#[cfg_attr(not(any(test, target_os = "ios", target_os = "android")), allow(dead_code))]
-pub(crate) fn route(stylus: bool, position: Point<Pixels>) -> Route {
-    if stylus {
-        if pen::captures(position) {
-            Route::Pen
-        } else {
-            Route::Gpui
-        }
-    } else if captures(position) {
-        Route::Touch
-    } else {
-        Route::Gpui
+/// Platform side: the route of a new contact from the hitboxes hovered where it starts; `stylus` is whether the tool is a pen.
+#[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
+pub(crate) fn route(stylus: bool, hovered: &[HitboxId]) -> Route {
+    match (CAPTURE.lock().unwrap().is_some_and(|id| hovered.contains(&id)), stylus) {
+        (false, _) => Route::Gpui,
+        (true, true) => Route::Pen,
+        (true, false) => Route::Touch,
     }
 }

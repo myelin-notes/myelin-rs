@@ -44,7 +44,7 @@ impl WindowInner {
         };
         let position = dp(p.x, p.y);
         let contact = if phase == TouchPhase::Started {
-            let route = touch::route(convert::is_stylus(p.tool), position);
+            let route = touch::route(convert::is_stylus(p.tool), &self.hovered_hitboxes(position));
             self.contacts.borrow_mut().start(p.id, route)
         } else {
             let Some(contact) = self.contacts.borrow().get(p.id) else {
