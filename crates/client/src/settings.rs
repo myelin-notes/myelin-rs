@@ -196,7 +196,8 @@ impl Settings {
                 .child(icon(s.icon(), px(14.), if current { fg } else { muted }))
                 .child(th.text(div(), &th.recipes.text.caption).font_weight(gpui::FontWeight::MEDIUM).text_size(px(13.)).text_color(if current { fg } else { muted }).child(title))
                 .children(current.then(|| ui::controls::node(th).ml_auto()));
-            let item = if current { Theme::paint(item, &th.recipes.card) } else { item.hover_style(|s| s.bg(p.hover)) };
+            let snappy = th.tokens.motion.snappy.clone();
+            let item = if current { Theme::paint(item, &th.recipes.card) } else { item.hover_style(|s| s.bg(p.hover)) }.transitions(move |t| t.bg(snappy));
             item.on_click(cx.listener(move |this, _, _, cx| this.jump(i, cx)))
         });
         div()
@@ -268,13 +269,15 @@ impl Settings {
             .map(|(i, &code)| {
                 let name = language_name(code);
                 let node = (i == selected).then(|| ui::controls::node(th));
-                let hover = p.hover;
+                let (hover, snappy) = (p.hover, th.tokens.motion.snappy.clone());
                 let on = on_select.clone();
-                let row = ui::named(ui::controls::setting_row(th, layout, name, None, div().children(node)), Role::RadioButton, format!("settings-language-{code}"), name);
+                let row = ui::controls::group_ends(ui::controls::setting_row(th, layout, name, None, div().children(node)), th, i == 0, i == ui::i18n::LOCALES.len() - 1);
+                let row = ui::named(row, Role::RadioButton, format!("settings-language-{code}"), name);
                 ui::radio(row, &ids, i, selected, th, cx, on_select.clone())
                     .aria_selected(i == selected)
                     .cursor_pointer()
                     .hover_style(move |s| s.bg(hover))
+                    .transitions(move |t| t.bg(snappy))
                     .on_click(move |_, window, cx| on(i, window, cx))
                     .into_any_element()
             })
@@ -296,11 +299,12 @@ impl Settings {
             cx.stop_propagation();
             t(cx);
         });
-        let hover = th.tokens.palette.hover;
-        ui::controls::setting_row(th, layout, label, Some(ui::t!(cx, settings.input.penBarrelButtonImmediate.description)), switch)
+        let (hover, snappy) = (th.tokens.palette.hover, th.tokens.motion.snappy.clone());
+        ui::controls::group_ends(ui::controls::setting_row(th, layout, label, Some(ui::t!(cx, settings.input.penBarrelButtonImmediate.description)), switch), th, true, true)
             .id("settings-pen-barrel-row")
             .cursor_pointer()
             .hover_style(move |s| s.bg(hover))
+            .transitions(move |t| t.bg(snappy))
             .on_click(move |_, _, cx| toggle(cx))
             .into_any_element()
     }
