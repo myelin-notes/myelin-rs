@@ -42,6 +42,10 @@ fn pen_routing_is_decided_at_contact_start() {
     crate::touch::set_capture_region(Some(Bounds::new(point(px(0.), px(0.)), size(px(100.), px(100.)))));
     assert_eq!(routes(false, inside), Route::Touch);
     assert_eq!(routes(false, outside), Route::Gpui);
+    crate::touch::set_pass_through(Some(|p: gpui::Point<gpui::Pixels>| p.x < px(10.)));
+    assert_eq!((routes(true, point(px(5.), px(50.))), routes(false, point(px(5.), px(50.)))), (Route::Gpui, Route::Gpui), "controls over the canvas stay tappable");
+    assert_eq!(routes(true, inside), Route::Pen);
+    crate::touch::set_pass_through(None::<fn(gpui::Point<gpui::Pixels>) -> bool>);
     crate::touch::set_capture_region(None);
 
     let mut contacts = Contacts::default();

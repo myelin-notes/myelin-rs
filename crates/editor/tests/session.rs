@@ -87,19 +87,19 @@ fn palm_rejection_then_pinch_zooms() {
     let (mut d, mut s) = setup(Tool::Pen);
     let now = Instant::now();
     p(&mut s, &mut d, 1, Phase::Started, [10.0, 10.0]);
-    s.touch(&d, 1, Phase::Started, [100.0, 100.0], now);
-    s.touch(&d, 2, Phase::Started, [200.0, 100.0], now);
-    s.touch(&d, 1, Phase::Moved, [50.0, 100.0], now);
-    s.touch(&d, 2, Phase::Moved, [250.0, 100.0], now);
+    s.touch(&mut d, 1, Phase::Started, [100.0, 100.0], now);
+    s.touch(&mut d, 2, Phase::Started, [200.0, 100.0], now);
+    s.touch(&mut d, 1, Phase::Moved, [50.0, 100.0], now);
+    s.touch(&mut d, 2, Phase::Moved, [250.0, 100.0], now);
     assert_eq!((s.camera.zoom, s.camera.offset), (1.0, [0.0; 2]));
     p(&mut s, &mut d, 1, Phase::Ended, [20.0, 20.0]);
-    s.touch(&d, 1, Phase::Ended, [50.0, 100.0], now);
-    s.touch(&d, 2, Phase::Ended, [250.0, 100.0], now);
+    s.touch(&mut d, 1, Phase::Ended, [50.0, 100.0], now);
+    s.touch(&mut d, 2, Phase::Ended, [250.0, 100.0], now);
 
-    s.touch(&d, 1, Phase::Started, [100.0, 100.0], now);
-    s.touch(&d, 2, Phase::Started, [200.0, 100.0], now);
-    s.touch(&d, 1, Phase::Moved, [50.0, 100.0], now);
-    s.touch(&d, 2, Phase::Moved, [250.0, 100.0], now);
+    s.touch(&mut d, 1, Phase::Started, [100.0, 100.0], now);
+    s.touch(&mut d, 2, Phase::Started, [200.0, 100.0], now);
+    s.touch(&mut d, 1, Phase::Moved, [50.0, 100.0], now);
+    s.touch(&mut d, 2, Phase::Moved, [250.0, 100.0], now);
     assert!(s.camera.zoom > 1.5);
 }
 
@@ -510,4 +510,26 @@ fn toggle_visible_flips_and_restores() {
     assert!(!d.layers()[0].visible);
     d.toggle_visible(a);
     assert!(d.layers()[0].visible);
+}
+
+#[test]
+fn select_tool_enters_edit_on_double_click_or_a_still_click_on_the_selected_box() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    let page = d.add_block(l, [0.0, 0.0, 680.0, 880.0], BlockKind::Page(myelin_core::block::Page::custom())).unwrap();
+    let t = d.add_block(l, [100.0, 100.0, 240.0, 32.0], text("hi")).unwrap();
+
+    tap(&mut s, &mut d, [110.0, 110.0]);
+    assert_eq!((s.selected.clone(), s.editing()), (Some(ElementHandle::Block(t)), None), "first click only selects");
+    p(&mut s, &mut d, 1, Phase::Started, [110.0, 110.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [150.0, 110.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [150.0, 110.0]);
+    assert_eq!(s.editing(), None, "dragging the selected box moves it");
+    tap(&mut s, &mut d, [150.0, 110.0]);
+    assert_eq!(s.editing(), Some(t));
+
+    tap(&mut s, &mut d, [400.0, 600.0]);
+    assert_eq!(s.editing(), None, "clicking away ends the edit");
+    s.edit_at(&mut d, [400.0, 600.0]);
+    assert_eq!((s.selected.clone(), s.editing(), s.take_edit_at()), (Some(ElementHandle::Block(page)), Some(page), Some([400.0, 600.0])));
 }

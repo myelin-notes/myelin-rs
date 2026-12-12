@@ -162,6 +162,8 @@ pub(super) struct Drag {
     scale: [f32; 2],
     /// Uncommitted rect: pointer moves never write the document.
     rect: [f32; 4],
+    /// A press on an already selected text, formula or page, which enters its edit mode if released without moving.
+    click_edit: bool,
 }
 
 /// The one pointer gesture in flight; the rects it holds are uncommitted, so moves never write the document.
@@ -461,30 +463,38 @@ impl Session {
         self.retarget(doc, next);
     }
 
-    /// A pen or finger tap; the second of two quick ones on a shape edits its points.
-    pub fn double_tap(&mut self, doc: &Document, pos: [f32; 2], now: Instant) {
+    /// A pen or finger tap; the second of two quick ones edits what is under it.
+    pub fn double_tap(&mut self, doc: &mut Document, pos: [f32; 2], now: Instant) {
         let near = |(t, p): (Instant, [f32; 2])| now.duration_since(t) <= DOUBLE_TAP && (pos[0] - p[0]).hypot(pos[1] - p[1]) <= DOUBLE_TAP_SLOP_PX;
         if self.last_tap.replace((now, pos)).is_some_and(near) {
             self.last_tap = None;
-            self.edit_points_at(doc, pos);
+            self.edit_at(doc, pos);
         }
     }
 
-    /// Selects the shape under `pos` and starts editing its points, with the select tool.
-    pub fn edit_points_at(&mut self, doc: &Document, pos: [f32; 2]) {
-        if self.tool != Tool::Select || self.point_editing(doc).is_some() {
+    /// With the select tool, selects the topmost editable element under `pos` and enters its edit mode: a shape edits its points.
+    pub fn edit_at(&mut self, doc: &mut Document, pos: [f32; 2]) {
+        if self.tool != Tool::Select {
             return;
         }
         let world = self.camera.screen_to_world(pos);
-        if let Some(e @ ElementHandle::Block(id)) = doc.hit(world, STROKE_HIT_PX / self.camera.zoom, true, |_| true)
-            && shape_block::of(doc, &e).is_some()
-        {
-            self.select(doc, Some(e));
-            if matches!(self.sel.gesture, Gesture::Drag(_) | Gesture::Vertex(_)) {
-                self.sel.gesture = Gesture::Idle;
+        let editable = |k: &BlockKind| caps(k).tool.is_some() || matches!(k, BlockKind::Shape { .. });
+        let Some(e @ ElementHandle::Block(id)) = doc.hit(world, STROKE_HIT_PX / self.camera.zoom, false, editable) else { return };
+        if shape_block::of(doc, &e).is_some() {
+            if self.point_editing(doc).is_some() {
+                return;
             }
+            self.set_editing(doc, None);
             self.sel.point_edit = Some(id);
+        } else {
+            self.sel.point_edit = None;
+            self.edit_at = Some(world);
+            self.set_editing(doc, Some(id));
         }
+        if let Gesture::Sweep(_) = std::mem::take(&mut self.sel.gesture) {
+            self.sel.group.clear();
+        }
+        self.select(doc, Some(e));
     }
 
     /// World positions of the editable points of the shape being edited.
@@ -670,7 +680,8 @@ impl Session {
                 ElementHandle::Ink { page, id } => stroke::scale_range(&doc.ink(*page, *id)?.points),
                 ElementHandle::Block(_) => [0.0, f32::INFINITY],
             };
-            Some(Drag { target: e.clone(), resize, start: world, base, scale, rect: base })
+            let click_edit = resize.is_none() && self.selected.as_ref() == Some(e) && block != self.editing && block.and_then(|id| doc.find_block(id)).is_some_and(|(_, b)| caps(&b.kind).tool.is_some());
+            Some(Drag { target: e.clone(), resize, start: world, base, scale, rect: base, click_edit })
         });
         if let Some(d) = drag {
             self.sel.gesture = Gesture::Drag(d);
@@ -735,6 +746,12 @@ impl Session {
                     0 => self.selected = s.backdrop.map(ElementHandle::Block),
                     1 => self.selected = self.sel.group.pop(),
                     _ => {}
+                }
+            }
+            Gesture::Drag(d) if d.click_edit && d.rect == d.base => {
+                if let ElementHandle::Block(id) = d.target {
+                    self.edit_at = Some(d.start);
+                    self.set_editing(doc, Some(id));
                 }
             }
             Gesture::Drag(d) => {

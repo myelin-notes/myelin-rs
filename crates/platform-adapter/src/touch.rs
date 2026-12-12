@@ -9,6 +9,8 @@ use crate::{pen, subscriber::Subscriber};
 
 pub(crate) static TOUCHES: Subscriber<TouchEvent> = Subscriber::new();
 static CAPTURE_REGION: Mutex<Option<Bounds<Pixels>>> = Mutex::new(None);
+type PassThrough = Box<dyn Fn(Point<Pixels>) -> bool + Send>;
+static PASS_THROUGH: Mutex<Option<PassThrough>> = Mutex::new(None);
 
 /// Where a contact goes for its whole lifetime, decided when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,8 +39,16 @@ pub(crate) fn captures(position: Point<Pixels>) -> bool {
 }
 
 /// Platform side: the route of a new contact; `stylus` is whether the tool is a pen.
+/// Pen and finger contacts that start where `test` is true reach gpui even inside a capture region, e.g. controls drawn over a canvas.
+pub fn set_pass_through(test: Option<impl Fn(Point<Pixels>) -> bool + Send + 'static>) {
+    *PASS_THROUGH.lock().unwrap() = test.map(|t| Box::new(t) as PassThrough);
+}
+
 #[cfg_attr(not(any(test, target_os = "ios", target_os = "android")), allow(dead_code))]
 pub(crate) fn route(stylus: bool, position: Point<Pixels>) -> Route {
+    if PASS_THROUGH.lock().unwrap().as_ref().is_some_and(|t| t(position)) {
+        return Route::Gpui;
+    }
     if stylus {
         if pen::captures(position) {
             Route::Pen

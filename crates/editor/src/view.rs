@@ -139,6 +139,8 @@ pub struct CanvasView {
     audio_rects: hud::Rects,
     renders: u64,
     hud_pointers: HashSet<(bool, u64)>,
+    /// Pointer presses that landed on the canvas; the HUD closes its popover when this changes.
+    presses: u64,
     hover: Option<[f32; 2]>,
     pub(crate) audio: AudioIo,
 }
@@ -191,6 +193,10 @@ impl CanvasView {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        let (hud, audio_rects) = (hud::Rects::default(), hud::Rects::default());
+        // Contacts on the HUD go to gpui, so its controls take taps; everywhere else on the canvas they draw.
+        let (h, a) = (hud.clone(), audio_rects.clone());
+        touch::set_pass_through(Some(move |p| h.contains(p) || a.contains(p)));
         let pen = Feed::new(pen::subscribe());
         let touch = Feed::new(touch::subscribe());
         let pencil = Feed::new(pencil::subscribe());
@@ -236,10 +242,11 @@ impl CanvasView {
             ranges: Vec::new(),
             stats: Stats::default(),
             insets: WindowInsets::default(),
-            hud: hud::Rects::default(),
-            audio_rects: hud::Rects::default(),
+            hud,
+            audio_rects,
             renders: 0,
             hud_pointers: HashSet::new(),
+            presses: 0,
             hover: None,
             audio: AudioIo::new(Default::default()),
         }
@@ -283,6 +290,7 @@ impl CanvasView {
             self.hud_pointers.insert(key);
         }
         if !self.hud_pointers.contains(&key) {
+            self.presses += u64::from(phase == Phase::Started);
             return false;
         }
         if matches!(phase, Phase::Ended | Phase::Cancelled) {
@@ -298,7 +306,7 @@ impl CanvasView {
         self.session.pen_input(&mut self.doc, s.id.0, phase(s.phase), s.eraser, xy(s.position), s.pressure, s.predicted, at);
         if !s.predicted && matches!(phase(s.phase), Phase::Started) {
             // Samples drain once per frame, so this is within a frame of the real touch-down.
-            self.session.double_tap(&self.doc, xy(s.position), Instant::now());
+            self.session.double_tap(&mut self.doc, xy(s.position), Instant::now());
         }
         if let (false, Some(now)) = (s.predicted, uptime()) {
             self.stats.input_age_ms = Some(now.saturating_sub(s.timestamp).as_secs_f32() * 1000.0);
@@ -321,7 +329,7 @@ impl CanvasView {
             if self.hud_owns(true, e.id.0, phase(e.phase), xy(e.position)) {
                 continue;
             }
-            self.session.touch(&self.doc, e.id.0, phase(e.phase), xy(e.position), at);
+            self.session.touch(&mut self.doc, e.id.0, phase(e.phase), xy(e.position), at);
         }
         self.touch_buf = buf;
         let mut gestures = Vec::new();
@@ -336,11 +344,12 @@ impl CanvasView {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.presses += 1;
         match e.button {
             MouseButton::Left => {
                 self.session.mouse_input(&mut self.doc, MOUSE_ID, Phase::Started, tablet::eraser(), xy(e.position), Instant::now());
                 if e.click_count == 2 {
-                    self.session.edit_points_at(&self.doc, xy(e.position));
+                    self.session.edit_at(&mut self.doc, xy(e.position));
                 }
                 if self.session.editing().is_none() {
                     window.focus(&self.focus, cx);
