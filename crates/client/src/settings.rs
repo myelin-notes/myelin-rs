@@ -363,7 +363,7 @@ impl Render for Settings {
         let gutter = if layout.phone() { px(16.) } else { px(32.) };
         let heading = if layout.phone() { &th.recipes.text.display_compact } else { &th.recipes.text.display };
         // gpui scrollers clip both axes, so the scroller spans the page (keeping card shadows whole) and each child is placed in the column beside the rail.
-        let place = |el: gpui::AnyElement| div().flex().w_full().max_w(px(PAGE_MAX)).when(wide, |d| d.pl(px(RAIL_SPAN))).child(div().flex_1().min_w_0().max_w(px(740.)).child(el));
+        let place = |el: gpui::AnyElement| div().flex().w_full().max_w(px(PAGE_MAX)).map(|d| if wide { d.pl(px(RAIL_SPAN)) } else { d.justify_center() }).child(div().flex_1().min_w_0().max_w(px(740.)).child(el));
         let sections: Vec<_> = SECTIONS.iter().map(|&s| place(self.section(s, &th, layout, cx).into_any_element())).collect();
         let column = div()
             .id("settings-scroll")
