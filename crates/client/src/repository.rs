@@ -633,7 +633,7 @@ impl RepositoryView {
         let menu = ui::menu_nav(ui::menu(th).id(menu_id.clone()).min_w(px(208.)).max_h(px(320.)).overflow_y_scroll().children(items), menu_id, entries, cx, move |window, cx| me.update(cx, |this, cx| this.close_menu(window, cx)));
         div()
             .child(deferred(anchored().position(point(px(0.), px(0.))).child(backdrop)))
-            .child(deferred(anchored().offset(point(px(0.), px(40.))).snap_to_window_with_margin(px(8.)).child(menu)).priority(1))
+            .child(deferred(anchored().offset(point(px(0.), px(4.))).snap_to_window_with_margin(px(8.)).child(menu)).priority(1))
     }
 
     fn owner_field(&self, th: &Theme, r: &Remote, window: &Window, cx: &mut Context<Self>) -> AnyElement {

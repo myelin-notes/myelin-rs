@@ -47,7 +47,7 @@ pub struct GitHubCredentials {
     pub refresh_expires_at: Option<u64>,
 }
 
-/// Implemented by `client` over the keychain.
+/// Implemented by `client` over a user-only file on desktop and the platform keystore on mobile.
 pub trait CredentialStore {
     fn save(&self, credentials: &GitHubCredentials) -> Result<()>;
     fn load(&self) -> Result<Option<GitHubCredentials>>;

@@ -3,7 +3,7 @@
 
 mod auth;
 mod http;
-mod keychain;
+mod tokens;
 pub mod loopback;
 
 use std::{
@@ -32,7 +32,7 @@ use myelin_core::repository::{
 use auth::Browser;
 pub use http::images;
 use http::Http;
-use keychain::Keychain;
+use tokens::TokenStore;
 
 const SIGN_IN_REQUIRED: &str = "GitHub access expired or was revoked. Sign in again from Settings to resume sync.";
 const NOT_CONFIGURED: &str = "GitHub sign-in is not configured in this build.";
@@ -285,7 +285,7 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
         let Some(client) = client_config() else {
             return report.stop(Some(NOT_CONFIGURED.into()));
         };
-        let store = Keychain { main: env.main.clone(), credential_id: credential_id.clone() };
+        let store = TokenStore { main: env.main.clone(), credential_id: credential_id.clone() };
         // Errors here read as not signed in, like the legacy readiness check.
         let credentials = if config.is_complete() { store.load().ok().flatten() } else { None };
         let Some(credentials) = credentials else {
@@ -454,12 +454,12 @@ impl RepositorySync {
         self.status.config.credential_id().unwrap_or_else(|| "default".into())
     }
 
-    fn keychain(&self) -> Keychain {
-        Keychain { main: self.main.clone(), credential_id: self.credential_id() }
+    fn token_store(&self) -> TokenStore {
+        TokenStore { main: self.main.clone(), credential_id: self.credential_id() }
     }
 
     pub fn token_present(&self, cx: &App) -> Task<bool> {
-        let store = self.keychain();
+        let store = self.token_store();
         cx.background_executor().spawn(async move { store.load().ok().flatten().is_some() })
     }
 
@@ -471,7 +471,7 @@ impl RepositorySync {
         };
         let title = ui::t!(cx, settings.repository.auth.browserCallback.title, provider = "GitHub").to_string();
         let page_message = ui::t!(cx, settings.repository.auth.browserCallback.message).to_string();
-        let (main, http, store) = (self.main.clone(), self.http.clone(), self.keychain());
+        let (main, http, store) = (self.main.clone(), self.http.clone(), self.token_store());
         let executor = cx.background_executor().clone();
         let (flow, abort) = abortable(async move {
             let browser = Browser::start(main, executor, &title, &page_message)?;
@@ -509,7 +509,7 @@ impl RepositorySync {
 
     /// Forgets the credentials and stops syncing until the next sign-in.
     pub fn sign_out(&mut self, cx: &mut Context<Self>) -> Task<Result<(), String>> {
-        let store = self.keychain();
+        let store = self.token_store();
         let cleared = cx.background_executor().spawn(async move { store.clear() });
         cx.spawn(async move |this, cx| {
             let result = cleared.await.map_err(|e| e.to_string());
@@ -522,9 +522,9 @@ impl RepositorySync {
     fn api<T: Send + 'static, F: Future<Output = myelin_core::repository::remote::Result<T>> + Send>(
         &self,
         cx: &App,
-        call: impl FnOnce(Http, OAuthTokens<Http, Keychain>) -> F + Send + 'static,
+        call: impl FnOnce(Http, OAuthTokens<Http, TokenStore>) -> F + Send + 'static,
     ) -> Task<Result<T, String>> {
-        let (http, store) = (self.http.clone(), self.keychain());
+        let (http, store) = (self.http.clone(), self.token_store());
         let client = client_config();
         cx.background_executor().spawn(async move {
             let run = async {
