@@ -1,5 +1,6 @@
 use std::{
     collections::HashMap,
+    rc::Rc,
     sync::{Arc, atomic::{AtomicBool, Ordering::Relaxed}},
 };
 
@@ -85,7 +86,7 @@ impl TranscriptionView {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn row(&self, th: &Theme, layout: Layout, spec: Option<&'static ModelSpec>, radio: Option<(&std::rc::Rc<[ElementId]>, usize)>, active: bool, last: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn row(&self, th: &Theme, layout: Layout, spec: Option<&'static ModelSpec>, radio: Option<(&Rc<[ElementId]>, usize)>, active: bool, last: bool, cx: &mut Context<Self>) -> gpui::AnyElement {
         let p = &th.tokens.palette;
         let id = spec.map_or(models::BUNDLED, |s| s.id);
         let download = self.downloads.get(id);
@@ -125,7 +126,7 @@ impl TranscriptionView {
         pick = match radio {
             Some((ids, i)) => {
                 let this = cx.entity();
-                let on_select: ui::OnSelect = std::rc::Rc::new(move |_, _, cx| this.update(cx, |t, cx| t.select(id, cx)));
+                let on_select: ui::OnSelect = Rc::new(move |_, _, cx| this.update(cx, |t, cx| t.select(id, cx)));
                 ui::radio(pick, ids, i, if active { i } else { usize::MAX }, th, cx, on_select).cursor_pointer().on_click(cx.listener(move |t, _, _, cx| t.select(id, cx)))
             }
             None => pick.aria_disabled(true).cursor_default(),
@@ -173,7 +174,7 @@ impl Render for TranscriptionView {
         let active = models::effective(cx.global::<Prefs>());
         let specs: Vec<_> = std::iter::once(None).chain(models::available().map(Some)).collect();
         let enabled: Vec<_> = specs.iter().filter(|s| s.is_none_or(|s| models::downloaded_path(s.id).is_some())).map(|s| s.map_or(models::BUNDLED, |s| s.id)).collect();
-        let ids: std::rc::Rc<[ElementId]> = enabled.iter().map(|id| SharedString::from(format!("settings-transcription-{id}")).into()).collect();
+        let ids: Rc<[ElementId]> = enabled.iter().map(|id| SharedString::from(format!("settings-transcription-{id}")).into()).collect();
         let header = ui::controls::group_ends(ui::controls::setting_row(&th, layout, ui::t!(cx, settings.transcription.label), Some(ui::t!(cx, settings.transcription.description)), div()), &th, true, false).into_any_element();
         let mut rows = vec![header];
         for (i, spec) in specs.iter().enumerate() {

@@ -24,7 +24,6 @@ struct Toasts {
 
 impl Global for Toasts {}
 
-/// Shows a message that dismisses itself after a few seconds.
 pub fn toast(text: impl Into<SharedString>, glyph: &'static str, cx: &mut App) {
     push(text.into(), glyph, false, None, cx);
 }
