@@ -179,6 +179,13 @@ pub fn setting_row(th: &Theme, layout: Layout, title: impl Into<SharedString>, d
     div().flex().items_center().justify_between().gap(px(20.)).px(th.space(layout).pad + px(2.)).py(px(14.)).w_full().child(text).child(div().flex_none().child(control))
 }
 
+/// Rounds a hoverable row at the ends of a `setting_group`, since gpui clips children to rectangles, not the card's corners.
+pub fn group_ends<E: Styled>(el: E, th: &Theme, first: bool, last: bool) -> E {
+    let r = th.recipes.card.radius;
+    let el = if first { el.rounded_t(r) } else { el };
+    if last { el.rounded_b(r) } else { el }
+}
+
 /// A card of `setting_row`s (or row-shaped items) separated by dividers.
 pub fn setting_group(th: &Theme, rows: impl IntoIterator<Item = impl IntoElement>) -> Div {
     let line = th.tokens.palette.divider;

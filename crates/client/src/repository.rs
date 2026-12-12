@@ -586,8 +586,10 @@ impl RepositoryView {
         if disabled {
             el.aria_disabled(true).tab_stop(false).opacity(0.6).cursor_default()
         } else {
+            let snappy = th.tokens.motion.snappy.clone();
             el.cursor_pointer()
                 .hover_style(move |s| s.bg(hover))
+                .transitions(move |t| t.bg(snappy))
                 .on_key_down(cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
                     if matches!(e.keystroke.key.as_str(), "down" | "up") && this.open != Some(field) {
                         cx.stop_propagation();

@@ -91,6 +91,17 @@ fn space_and_enter_toggle_the_pen_switch() {
     assert!(!on(&mut ui));
 }
 
+fn clicking_the_pen_row_or_its_switch_toggles_it() {
+    let (mut ui, editor) = open(tmp("row"));
+    ui.click("tab-bar-settings");
+    let on = |ui: &mut Harness| ui.cx.update(|cx| editor.borrow().clone().unwrap().read(cx).pen_barrel_immediate(cx));
+    let knob = ui.get("settings-pen-barrel").bounds.expect("bounds").center();
+    ui.mouse_click(knob);
+    assert!(on(&mut ui));
+    ui.mouse_click(gpui::point(knob.x - gpui::px(200.), knob.y));
+    assert!(!on(&mut ui));
+}
+
 fn arrows_move_the_theme_choice_and_wrap() {
     let (mut ui, _) = open(tmp("arrows"));
     ui.click("tab-bar-settings");
@@ -234,6 +245,7 @@ fn main() {
         ("choices_apply_and_persist", choices_apply_and_persist),
         ("tab_walks_the_settings_controls", tab_walks_the_settings_controls),
         ("space_and_enter_toggle_the_pen_switch", space_and_enter_toggle_the_pen_switch),
+        ("clicking_the_pen_row_or_its_switch_toggles_it", clicking_the_pen_row_or_its_switch_toggles_it),
         ("arrows_move_the_theme_choice_and_wrap", arrows_move_the_theme_choice_and_wrap),
         ("language_rows_follow_the_arrows", language_rows_follow_the_arrows),
         ("kind_choice_persists_and_reaches_sync", kind_choice_persists_and_reaches_sync),

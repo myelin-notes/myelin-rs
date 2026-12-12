@@ -118,6 +118,18 @@ impl Harness {
         self.act(id, accesskit::Action::Click, None);
     }
 
+    /// A real left mouse press and release at `at`, so bubbling and hitboxes apply.
+    pub fn mouse_click(&mut self, at: gpui::Point<gpui::Pixels>) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                let modifiers = gpui::Modifiers::default();
+                window.dispatch_event(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent { button: gpui::MouseButton::Left, position: at, modifiers, click_count: 1, first_mouse: false }), cx);
+                window.dispatch_event(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent { button: gpui::MouseButton::Left, position: at, modifiers, click_count: 1 }), cx);
+            })
+            .expect("window");
+        self.frame();
+    }
+
     pub fn hover(&mut self, id: &str) {
         let at = self.get(id).bounds.expect("node has bounds").center();
         self.cx

@@ -385,7 +385,8 @@ impl Default for Background {
     fn default() -> Self {
         Self {
             tag: BackgroundTag::Solid,
-            solid: Hsla::default().into(),
+            // palette's `Hsla::default()` is opaque black; an unset background is transparent, so transitions from it don't flash.
+            solid: transparent_black().into(),
             color_space: ColorSpace::default(),
             gradient_angle_or_pattern_height: 0.0,
             colors: [LinearColorStop::default(), LinearColorStop::default()],

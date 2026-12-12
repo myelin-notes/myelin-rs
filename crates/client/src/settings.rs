@@ -182,9 +182,24 @@ impl Settings {
         let items = SECTIONS.iter().enumerate().map(|(i, &s)| {
             let current = s == active;
             let title = s.title(cx);
-            let (muted, fg) = (p.muted, p.fg);
+            let (color, hover) = (if current { p.fg } else { p.muted }, p.hover);
+            let (snappy, knob) = (th.tokens.motion.snappy.clone(), th.tokens.motion.knob.clone());
+            let card_fade = snappy.clone();
+            // The card fades as one opaque layer so its shadow never shows through a half-faded fill.
+            let card = Theme::paint(div().id(format!("settings-rail-{}-card", s.id())), &th.recipes.card)
+                .absolute()
+                .inset_0()
+                .rounded(px(8.))
+                .opacity(if current { 1. } else { 0. })
+                .transitions(move |t| t.opacity(card_fade));
+            let dot = ui::controls::node(th)
+                .id(format!("settings-rail-{}-node", s.id()))
+                .ml_auto()
+                .scale(if current { 1. } else { 0. })
+                .transitions(move |t| t.transform(knob));
             let item = ui::focusable(ui::named(div(), Role::Link, format!("settings-rail-{}", s.id()), title.clone()), th)
                 .aria_selected(current)
+                .relative()
                 .flex()
                 .items_center()
                 .gap(px(10.))
@@ -192,11 +207,13 @@ impl Settings {
                 .py(px(7.))
                 .rounded(px(8.))
                 .cursor_pointer()
-                .text_color(if current { fg } else { muted })
-                .child(icon(s.icon(), px(14.), if current { fg } else { muted }))
-                .child(th.text(div(), &th.recipes.text.caption).font_weight(gpui::FontWeight::MEDIUM).text_size(px(13.)).text_color(if current { fg } else { muted }).child(title))
-                .children(current.then(|| ui::controls::node(th).ml_auto()));
-            let item = if current { Theme::paint(item, &th.recipes.card) } else { item.hover_style(|s| s.bg(p.hover)) };
+                .text_color(color)
+                .hover_style(move |st| st.bg(hover))
+                .transitions(move |t| t.bg(snappy))
+                .child(card)
+                .child(icon(s.icon(), px(14.), color))
+                .child(th.text(div(), &th.recipes.text.caption).font_weight(gpui::FontWeight::MEDIUM).text_size(px(13.)).text_color(color).child(title))
+                .child(dot);
             item.on_click(cx.listener(move |this, _, _, cx| this.jump(i, cx)))
         });
         div()
@@ -268,13 +285,15 @@ impl Settings {
             .map(|(i, &code)| {
                 let name = language_name(code);
                 let node = (i == selected).then(|| ui::controls::node(th));
-                let hover = p.hover;
+                let (hover, snappy) = (p.hover, th.tokens.motion.snappy.clone());
                 let on = on_select.clone();
-                let row = ui::named(ui::controls::setting_row(th, layout, name, None, div().children(node)), Role::RadioButton, format!("settings-language-{code}"), name);
+                let row = ui::controls::group_ends(ui::controls::setting_row(th, layout, name, None, div().children(node)), th, i == 0, i == ui::i18n::LOCALES.len() - 1);
+                let row = ui::named(row, Role::RadioButton, format!("settings-language-{code}"), name);
                 ui::radio(row, &ids, i, selected, th, cx, on_select.clone())
                     .aria_selected(i == selected)
                     .cursor_pointer()
                     .hover_style(move |s| s.bg(hover))
+                    .transitions(move |t| t.bg(snappy))
                     .on_click(move |_, window, cx| on(i, window, cx))
                     .into_any_element()
             })
@@ -285,12 +304,25 @@ impl Settings {
         let on = cx.global::<Prefs>().get::<bool>(PEN_BARREL_IMMEDIATE).unwrap_or(false);
         let label = ui::t!(cx, settings.input.penBarrelButtonImmediate.label);
         let editor = self.editor.clone();
-        let switch = ui::controls::switch("settings-pen-barrel", label.clone(), on, th).on_click(move |_, _, cx| {
+        let toggle = std::rc::Rc::new(move |cx: &mut App| {
             cx.global_mut::<Prefs>().set(PEN_BARREL_IMMEDIATE, !on);
             editor.update(cx, |e, cx| e.set_pen_barrel_immediate(!on, cx));
             cx.refresh_windows();
         });
-        ui::controls::setting_row(th, layout, label, Some(ui::t!(cx, settings.input.penBarrelButtonImmediate.description)), switch).into_any_element()
+        let t = toggle.clone();
+        // The row toggles too; stop the switch's click from bubbling into a second prefs write.
+        let switch = ui::controls::switch("settings-pen-barrel", label.clone(), on, th).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            t(cx);
+        });
+        let (hover, snappy) = (th.tokens.palette.hover, th.tokens.motion.snappy.clone());
+        ui::controls::group_ends(ui::controls::setting_row(th, layout, label, Some(ui::t!(cx, settings.input.penBarrelButtonImmediate.description)), switch), th, true, true)
+            .id("settings-pen-barrel-row")
+            .cursor_pointer()
+            .hover_style(move |s| s.bg(hover))
+            .transitions(move |t| t.bg(snappy))
+            .on_click(move |_, _, cx| toggle(cx))
+            .into_any_element()
     }
 }
 

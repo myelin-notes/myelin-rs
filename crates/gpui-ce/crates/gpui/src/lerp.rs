@@ -148,7 +148,18 @@ impl Lerp for Hsla {
 
         let from: Rgba = (*self).into_color();
         let to: Rgba = (*to).into_color();
-        from.lerp(&to, delta).into_color()
+        // Premultiplied, as CSS does: a fade from transparent black takes the other end's hue instead of passing through grey.
+        let alpha = lerp(from.alpha, to.alpha, delta);
+        if alpha <= 0.0 {
+            return from.lerp(&to, delta).into_color();
+        }
+        let channel = |a: f32, b: f32| lerp(a * from.alpha, b * to.alpha, delta) / alpha;
+        let color = Rgb::new(
+            channel(from.color.red, to.color.red),
+            channel(from.color.green, to.color.green),
+            channel(from.color.blue, to.color.blue),
+        );
+        Rgba { color, alpha }.into_color()
     }
 }
 
