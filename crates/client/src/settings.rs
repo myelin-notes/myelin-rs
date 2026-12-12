@@ -285,12 +285,24 @@ impl Settings {
         let on = cx.global::<Prefs>().get::<bool>(PEN_BARREL_IMMEDIATE).unwrap_or(false);
         let label = ui::t!(cx, settings.input.penBarrelButtonImmediate.label);
         let editor = self.editor.clone();
-        let switch = ui::controls::switch("settings-pen-barrel", label.clone(), on, th).on_click(move |_, _, cx| {
+        let toggle = std::rc::Rc::new(move |cx: &mut App| {
             cx.global_mut::<Prefs>().set(PEN_BARREL_IMMEDIATE, !on);
             editor.update(cx, |e, cx| e.set_pen_barrel_immediate(!on, cx));
             cx.refresh_windows();
         });
-        ui::controls::setting_row(th, layout, label, Some(ui::t!(cx, settings.input.penBarrelButtonImmediate.description)), switch).into_any_element()
+        let t = toggle.clone();
+        // The row toggles too; stop the switch's click from bubbling into a second prefs write.
+        let switch = ui::controls::switch("settings-pen-barrel", label.clone(), on, th).on_click(move |_, _, cx| {
+            cx.stop_propagation();
+            t(cx);
+        });
+        let hover = th.tokens.palette.hover;
+        ui::controls::setting_row(th, layout, label, Some(ui::t!(cx, settings.input.penBarrelButtonImmediate.description)), switch)
+            .id("settings-pen-barrel-row")
+            .cursor_pointer()
+            .hover_style(move |s| s.bg(hover))
+            .on_click(move |_, _, cx| toggle(cx))
+            .into_any_element()
     }
 }
 
