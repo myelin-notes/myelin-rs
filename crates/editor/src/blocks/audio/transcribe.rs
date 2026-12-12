@@ -1,5 +1,6 @@
 use std::{
     ffi::c_void,
+    path::PathBuf,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex, PoisonError, Weak,
@@ -18,7 +19,13 @@ const MAX_WINDOW: usize = 30 * RATE;
 const MAX_BACKOFF_SHIFT: u32 = 4;
 
 static MODEL: &[u8] = include_bytes!("../../../assets/whisper/ggml-base-q5_1.bin");
-static ENGINE: Mutex<Weak<WhisperContext>> = Mutex::new(Weak::new());
+static SELECTED: Mutex<Option<PathBuf>> = Mutex::new(None);
+// Keyed by model file (`None` is the bundled one) so a switch loads the new model; a job in flight keeps its own engine.
+static ENGINE: Mutex<(Option<PathBuf>, Weak<WhisperContext>)> = Mutex::new((None, Weak::new()));
+
+pub fn set_model(path: Option<PathBuf>) {
+    *SELECTED.lock().unwrap_or_else(PoisonError::into_inner) = path;
+}
 
 /// Streaming windowing over a growing 16 kHz buffer: infers once enough audio has arrived, keeps every segment but the last (it may be cut off), and restarts after the last one kept.
 pub struct Windower<F> {
@@ -78,14 +85,19 @@ impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
     }
 }
 
-fn engine() -> Result<Arc<WhisperContext>, String> {
+fn engine(model: Option<PathBuf>) -> Result<Arc<WhisperContext>, String> {
     let mut slot = ENGINE.lock().unwrap_or_else(PoisonError::into_inner);
-    if let Some(c) = slot.upgrade() {
+    if let Some(c) = slot.1.upgrade().filter(|_| slot.0 == model) {
         return Ok(c);
     }
     whisper_rs::install_logging_hooks();
-    let c = Arc::new(WhisperContext::new_from_buffer_with_params(MODEL, WhisperContextParameters::default()).map_err(|e| e.to_string())?);
-    *slot = Arc::downgrade(&c);
+    let params = WhisperContextParameters::default();
+    let c = match &model {
+        Some(path) => WhisperContext::new_with_params(path.to_str().ok_or("model path is not UTF-8")?, params),
+        None => WhisperContext::new_from_buffer_with_params(MODEL, params),
+    };
+    let c = Arc::new(c.map_err(|e| e.to_string())?);
+    *slot = (model, Arc::downgrade(&c));
     Ok(c)
 }
 
@@ -148,8 +160,10 @@ impl Job {
         let (done_tx, done) = channel();
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
+        // Falls back to the bundled model if the selected file was deleted since it was chosen.
+        let model = SELECTED.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|p| p.is_file());
         std::thread::spawn(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| work(&rx, &flag))).unwrap_or_else(|p| {
+            let outcome = catch_unwind(AssertUnwindSafe(|| work(&rx, &flag, model))).unwrap_or_else(|p| {
                 Err(p.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "worker panicked".into()))
             });
             if !flag.load(Relaxed) {
@@ -178,8 +192,8 @@ impl Drop for Job {
     }
 }
 
-fn work(rx: &Receiver<Msg>, cancel: &AtomicBool) -> Outcome {
-    let ctx = engine()?;
+fn work(rx: &Receiver<Msg>, cancel: &AtomicBool, model: Option<PathBuf>) -> Outcome {
+    let ctx = engine(model)?;
     let mut windower = Windower::new(|s| whisper(&ctx, cancel, s));
     loop {
         match rx.recv() {

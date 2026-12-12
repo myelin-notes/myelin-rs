@@ -13,7 +13,7 @@ pub struct Http {
     executor: BackgroundExecutor,
 }
 
-fn install_provider() {
+pub(crate) fn install_provider() {
     static PROVIDER: Once = Once::new();
     // The deprecation is only about missing post-quantum suites, which GitHub does not need.
     #[allow(deprecated)]

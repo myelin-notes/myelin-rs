@@ -987,6 +987,7 @@ dependencies = [
  "mimalloc",
  "myelin-core",
  "platform-adapter",
+ "ring",
  "rustls",
  "serde",
  "serde_json",

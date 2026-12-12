@@ -24,6 +24,12 @@ impl Prefs {
         self.map.insert(key.to_owned(), value);
         self.save();
     }
+
+    pub fn remove(&mut self, key: &str) {
+        if self.map.remove(key).is_some() {
+            self.save();
+        }
+    }
 }
 
 fn parse(raw: &str) -> Option<Map<String, Value>> {

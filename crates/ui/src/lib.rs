@@ -6,6 +6,7 @@ pub mod i18n;
 mod hud;
 mod layout;
 mod presence;
+mod toast;
 pub mod scrollbar;
 mod track;
 pub mod theme;
@@ -16,6 +17,7 @@ pub use focus::{OnSelect, focus, focus_handle, focusable, menu_nav, menu_step, r
 pub use hud::*;
 pub use layout::{FormFactor, Layout};
 pub use presence::{EnterAnimation, PresenceState, enter, presence};
+pub use toast::{toast, toast_action, toast_error, toasts};
 pub use theme::{ButtonVariant, Theme};
 
 use gpui::{Div, ElementId, Role, SharedString, Stateful, div, prelude::*};

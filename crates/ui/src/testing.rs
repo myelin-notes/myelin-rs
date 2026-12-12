@@ -11,6 +11,7 @@ pub struct Node {
     pub label: Option<String>,
     pub value: Option<f64>,
     pub selected: Option<bool>,
+    pub disabled: bool,
     pub hidden: bool,
     pub bounds: Option<Bounds<Pixels>>,
 }
@@ -89,6 +90,7 @@ impl Harness {
                         label: n.label().map(str::to_owned),
                         value: n.numeric_value(),
                         selected: n.is_selected(),
+                        disabled: n.is_disabled(),
                         hidden: n.is_hidden(),
                         bounds: window.a11y_node_bounds(*nid),
                     })
