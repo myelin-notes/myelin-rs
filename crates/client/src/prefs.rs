@@ -1,4 +1,5 @@
-use std::path::{Path, PathBuf};
+#[cfg(not(target_family = "wasm"))]
+use std::path::PathBuf;
 
 use gpui::Global;
 use serde::{Serialize, de::DeserializeOwned};
@@ -8,7 +9,7 @@ use serde_json::{Map, Value};
 pub struct Prefs {
     map: Map<String, Value>,
     #[cfg(not(target_family = "wasm"))]
-    path: PathBuf,
+    path: Option<PathBuf>,
 }
 
 impl Global for Prefs {}
@@ -35,7 +36,13 @@ fn parse(raw: &str) -> Option<Map<String, Value>> {
 #[cfg(not(target_family = "wasm"))]
 impl Prefs {
     pub fn load() -> Self {
-        Self::open(platform_adapter::app_data_dir().unwrap_or_default().join("prefs.json"))
+        match platform_adapter::app_data_dir() {
+            Some(dir) => Self::open(dir.join("prefs.json")),
+            None => {
+                log::warn!("no app data directory; prefs won't persist");
+                Self { map: Map::new(), path: None }
+            }
+        }
     }
 
     pub fn open(path: PathBuf) -> Self {
@@ -47,15 +54,13 @@ impl Prefs {
             }),
             Err(_) => Map::new(),
         };
-        Self { map, path }
+        Self { map, path: Some(path) }
     }
 
     fn save(&self) {
+        let Some(path) = &self.path else { return };
         let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(self.path.parent().unwrap_or(Path::new(".")))?;
-            let tmp = self.path.with_extension("json.tmp");
-            std::fs::write(&tmp, serde_json::to_vec_pretty(&self.map)?)?;
-            std::fs::rename(&tmp, &self.path)
+            myelin_core::repository::storage::write_atomic(path, &serde_json::to_vec_pretty(&self.map)?)
         };
         if let Err(e) = write() {
             log::warn!("saving prefs failed: {e}");

@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
@@ -106,6 +106,22 @@ impl FsStorage {
     }
 }
 
+/// Creates parent dirs, writes a user-only sibling `.tmp`, then renames it over `path` so readers never see a partial file.
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    use io::Write;
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(&tmp)?.write_all(bytes)?;
+    fs::rename(tmp, path)
+}
+
 fn missing_ok<T: Default>(r: io::Result<T>) -> io::Result<T> {
     match r {
         Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(T::default()),
@@ -122,12 +138,7 @@ impl Storage for FsStorage {
     }
 
     fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
-        let path = self.path(key)?;
-        fs::create_dir_all(path.parent().unwrap())?;
-        let mut tmp = path.clone().into_os_string();
-        tmp.push(".tmp");
-        fs::write(&tmp, bytes)?;
-        fs::rename(tmp, path)
+        write_atomic(&self.path(key)?, bytes)
     }
 
     fn delete(&self, key: &str) -> io::Result<()> {

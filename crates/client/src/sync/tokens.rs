@@ -42,20 +42,7 @@ impl TokenStore {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl CredentialStore for TokenStore {
     fn save(&self, credentials: &GitHubCredentials) -> Result<()> {
-        use std::io::Write;
-        let path = self.path()?;
-        let tmp = path.with_extension("json.tmp");
-        let write = || -> std::io::Result<()> {
-            std::fs::create_dir_all(path.parent().expect("credential path has a parent"))?;
-            let mut options = std::fs::OpenOptions::new();
-            options.write(true).create(true).truncate(true);
-            #[cfg(unix)]
-            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-            options.open(&tmp)?.write_all(&serde_json::to_vec(credentials)?)?;
-            // Rename keeps a concurrent refresh from reading a half-written file.
-            std::fs::rename(&tmp, &path)
-        };
-        write().map_err(failed)
+        myelin_core::repository::storage::write_atomic(&self.path()?, &serde_json::to_vec(credentials)?).map_err(failed)
     }
 
     fn load(&self) -> Result<Option<GitHubCredentials>> {
