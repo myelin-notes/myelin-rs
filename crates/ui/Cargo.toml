@@ -26,3 +26,8 @@ required-features = ["test-support"]
 name = "modal"
 harness = false
 required-features = ["test-support"]
+
+[[test]]
+name = "toast"
+harness = false
+required-features = ["test-support"]

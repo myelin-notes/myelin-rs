@@ -4,13 +4,12 @@ use std::{
 };
 
 use futures::StreamExt as _;
-use gpui::{ColorExt as _, Context, Div, ElementId, IntoElement, Render, Role, SharedString, Task, Window, div, prelude::*, px, relative};
+use gpui::{Context, Div, ElementId, IntoElement, Render, Role, SharedString, Task, Window, div, prelude::*, px, relative};
 use ui::{Layout, Theme, icons};
 
 use crate::{
     models::{self, ModelSpec},
     prefs::Prefs,
-    repository::note,
 };
 
 struct Download {
@@ -21,13 +20,11 @@ struct Download {
 
 pub struct TranscriptionView {
     downloads: HashMap<&'static str, Download>,
-    // ponytail: the port has no toast, so a failed download shows as an inline note until the next attempt.
-    error: Option<SharedString>,
 }
 
 impl TranscriptionView {
     pub fn new(_: &mut Context<Self>) -> Self {
-        Self { downloads: HashMap::new(), error: None }
+        Self { downloads: HashMap::new() }
     }
 
     fn select(&mut self, id: &'static str, cx: &mut Context<Self>) {
@@ -45,7 +42,6 @@ impl TranscriptionView {
         if !models::is_pro(cx.global::<Prefs>()) || self.downloads.contains_key(spec.id) {
             return;
         }
-        self.error = None;
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         let (tx, mut rx) = futures::channel::mpsc::unbounded();
@@ -67,7 +63,7 @@ impl TranscriptionView {
                 t.downloads.remove(spec.id);
                 if let Err(e) = result {
                     log::warn!("transcription model download failed: {e}");
-                    t.error = Some(format!("{}: {e}", ui::t!(cx, settings.transcription.downloadFailed)).into());
+                    ui::toast_error(format!("{}: {e}", ui::t!(cx, settings.transcription.downloadFailed)), cx);
                 }
                 models::apply(cx.global::<Prefs>());
                 cx.notify();
@@ -125,7 +121,7 @@ impl TranscriptionView {
                     .child(th.text(div(), &th.recipes.text.muted).child(size)),
             )
             .child(th.text(div().max_w(px(440.)).line_height(relative(1.5)), &th.recipes.text.muted).child(description));
-        let mut pick = ui::named(div().flex().flex_1().min_w_0().items_center().gap(px(12.)), Role::RadioButton, format!("settings-transcription-{id}"), label).aria_selected(active).child(dot).child(text);
+        let mut pick = ui::named(div().flex().flex_1().min_w_0().items_center().gap(px(12.)), Role::RadioButton, format!("settings-transcription-{id}"), label.clone()).aria_selected(active).child(dot).child(text);
         pick = match radio {
             Some((ids, i)) => {
                 let this = cx.entity();
@@ -136,11 +132,23 @@ impl TranscriptionView {
         };
         let control = match (spec, download) {
             (Some(s), Some(d)) => {
-                let percent = (d.received * 100 / s.bytes).min(100);
+                let frac = (d.received as f32 / s.bytes as f32).clamp(0., 1.);
+                let percent = (frac * 100.).floor() as u32;
                 let cancel = d.cancel.clone();
-                let bar = div().w(px(80.)).h(px(4.)).rounded_full().overflow_hidden().bg(p.muted.opacity(0.2)).child(div().h_full().w(relative(percent as f32 / 100.)).bg(p.deep));
+                // A mint tip marks the fill as live, the mock's signal colour; inset so it doesn't read as a slider thumb.
+                let bar = ui::named(div(), Role::ProgressIndicator, format!("settings-transcription-{id}-progress"), label.clone())
+                    .aria_numeric_value(f64::from(percent))
+                    .aria_min_numeric_value(0.)
+                    .aria_max_numeric_value(100.)
+                    .relative()
+                    .w(px(112.))
+                    .h(px(6.))
+                    .rounded_full()
+                    .bg(p.border_strong)
+                    .child(div().absolute().top_0().left_0().h_full().w(px((frac * 112.).max(6.))).rounded_full().bg(p.deep).flex().justify_end().child(div().size(px(6.)).rounded_full().bg(p.accent)));
+                let readout = th.text(div().w(px(36.)).flex().justify_end(), &th.recipes.text.mono).text_size(px(11.5)).font_weight(gpui::FontWeight::MEDIUM).child(format!("{percent}%"));
                 let stop = ui::mini_button(format!("settings-transcription-{id}-cancel"), ui::t!(cx, common.cancel), icons::CLOSE, false, th, layout).on_click(move |_, _, _| cancel.store(true, Relaxed));
-                Some(div().flex().items_center().gap(px(8.)).child(bar).child(th.text(div().w(px(32.)).flex().justify_end(), &th.recipes.text.muted).child(format!("{percent}%"))).child(stop))
+                Some(div().flex().items_center().gap(px(10.)).child(bar).child(readout).child(stop))
             }
             (Some(s), None) if !downloaded => {
                 let b = ui::button_with_icon(format!("settings-transcription-{id}-download"), ui::t!(cx, settings.transcription.download), Some(icons::DOWNLOAD), false, th);
@@ -173,10 +181,6 @@ impl Render for TranscriptionView {
             let radio = enabled.iter().position(|e| *e == id).map(|j| (&ids, j));
             rows.push(self.row(&th, layout, *spec, radio, id == active, i == specs.len() - 1, cx));
         }
-        let mut col = div().flex().flex_col().gap(px(16.)).child(ui::controls::setting_group(&th, rows));
-        if let Some(e) = self.error.clone() {
-            col = col.child(note(&th, e));
-        }
-        col
+        ui::controls::setting_group(&th, rows)
     }
 }

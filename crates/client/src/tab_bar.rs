@@ -60,7 +60,7 @@ impl Render for Shell {
             .child(div().flex().items_center().px_2().child(settings))
             .when(cfg!(target_os = "windows"), |bar| bar.child(window_controls(window, cx)));
         let content = if self.settings_open { self.settings.clone().into_any_element() } else { self.editor.clone().into_any_element() };
-        div().size_full().relative().child(content).child(bar)
+        div().size_full().relative().child(content).child(bar).child(ui::toasts(window, cx))
     }
 }
 

@@ -276,11 +276,8 @@ fn recipes(t: &Tokens, dark: bool, elevated: Vec<Shadow>) -> Recipes {
         toast: ToastRecipe {
             surface: solid(p.card, r.xl).shadows(elevated),
             text: body.clone(),
-            action: strong.clone().size(t.text.small).color(p.primary),
-            marker: Marker { kind: MarkerKind::Segment, color: p.marker, long: px(16.), short: px(3.) },
             error: p.destructive,
-            success: p.marker,
-            info: p.muted,
+            success: p.signal_ink,
         },
         switch: SwitchRecipe {
             thumb: ThumbShape::Circle,

@@ -112,11 +112,8 @@ pub struct TooltipRecipe {
 pub struct ToastRecipe {
     pub surface: Surface,
     pub text: TextStyle,
-    pub action: TextStyle,
-    pub marker: Marker,
     pub error: Hsla,
     pub success: Hsla,
-    pub info: Hsla,
 }
 
 pub struct SwitchRecipe {
