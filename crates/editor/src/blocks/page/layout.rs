@@ -88,6 +88,8 @@ pub struct Chip {
     pub band: u32,
     /// x, y, w, h.
     pub rect: [f32; 4],
+    /// Index in `Laid::decos` of the code box this chip heads.
+    pub deco: usize,
 }
 
 /// A table cell by the table's node index, row (0 is the header) and column position.
@@ -564,7 +566,7 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
                     let mut l = shaper.shape(&label, &[(label.len(), Style { mono: true, tint: highlight::COMMENT, ..Style::default() })], LABEL_SIZE, LABEL_H, f32::MAX / 4.0);
                     if !l.is_empty() {
                         let rect = [g.margin + LABEL_X - CHIP_PAD, head + (LABEL_H - CHIP_H) / 2.0, l[0].width + 2.0 * CHIP_PAD + CHEVRON_W, CHIP_H];
-                        chips.push(Chip { para: pi, band, rect });
+                        chips.push(Chip { para: pi, band, rect, deco: code_bg.expect("set above") });
                         let (dx, dy) = (g.margin + LABEL_X - x, head - y);
                         for r in l.swap_remove(0).runs {
                             let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1] + dy] }).collect();

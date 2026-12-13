@@ -726,9 +726,11 @@ impl Document {
         let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
         let stored = |r: [f32; 4]| [r[0] - at[0], r[1] - at[1], r[2], r[3]];
         self.edit_block(id, |el, write| {
+            // A card's in-memory rect is derived, so the stored one can differ from it in any field.
+            let card = matches!(el.kind, BlockKind::CodeOutput { .. });
             let old = block::rect_fields(stored(el.rect));
             for (o, n) in old.iter().zip(block::rect_fields(stored(rect))) {
-                if o.1 != n.1 {
+                if card || o.1 != n.1 {
                     write(n.0, n.1);
                 }
             }
@@ -749,6 +751,13 @@ impl Document {
             }
         });
         self.relocate();
+    }
+
+    /// Sets a block's rect in memory only, for a position the editor derives every frame; nothing is written or synced.
+    pub fn set_derived_rect(&mut self, id: BlockId, rect: [f32; 4]) {
+        if let Some(b) = self.layers.iter_mut().flat_map(|l| &mut l.blocks).find(|b| b.id == id) {
+            b.rect = rect;
+        }
     }
 
     /// A page's nodes are never touched here; edit them with the node methods.
