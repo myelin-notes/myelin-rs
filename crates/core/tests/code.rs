@@ -3,7 +3,7 @@ mod common;
 use common::new_page;
 use myelin_core::{
     block::{BlockKind, Id},
-    code::{Lang, RunItem, RunOutput, RunResult, Stream, canonicalize, concat, parse_display, rich_mime, trim_for_storage},
+    code::{Lang, RunItem, RunOutput, RunResult, Stream, Table, canonicalize, concat, natural_cmp, parse_display, rich_mime, trim_for_storage},
     doc::Document,
     node::{Kind, NodeData},
 };
@@ -119,4 +119,48 @@ fn malformed_code_output_fields_are_dropped() {
     let d = Document::load(&bytes).unwrap();
     let ids: Vec<_> = d.blocks("a-1".parse().unwrap()).iter().map(|e| e.id.to_string()).collect();
     assert_eq!(ids, ["a-0", "a-4"]);
+}
+
+fn frame_table() -> RunItem {
+    display(
+        json!({"application/vnd.dataresource+json": {
+            "schema": {"fields": [{"name": "index", "type": "integer"}, {"name": "name", "type": "string"}, {"name": "x", "type": "number"}], "primaryKey": ["index"]},
+            "data": [{"index": 0, "name": "item10", "x": 2.0}, {"index": 1, "name": "item9", "x": null}, {"index": 2, "name": "Item2", "x": 1.5}, {"index": 3, "name": null, "x": {"a": [1]}}]
+        }}),
+        json!({"application/vnd.dataresource+json": {"totalRows": 1200}}),
+    )
+}
+
+#[test]
+fn a_dataresource_becomes_text_cells_with_missing_values_as_nan() {
+    let t = Table::from_item(&frame_table()).unwrap();
+    assert_eq!(t.columns.iter().map(|c| (c.name.as_str(), c.numeric, c.index)).collect::<Vec<_>>(), [("index", true, true), ("name", false, false), ("x", true, false)]);
+    let text = |r: usize| t.rows[r].iter().map(|c| c.text.as_str()).collect::<Vec<_>>();
+    assert_eq!(text(0), ["0", "item10", "2"]);
+    assert_eq!(text(1), ["1", "item9", "NaN"]);
+    assert_eq!(text(3), ["3", "NaN", r#"{"a":[1]}"#]);
+    assert_eq!((t.total, t.rows.len()), (1200, 4));
+    assert_eq!(t.col_chars(1), 6);
+    assert!(Table::from_item(&display(json!({"application/vnd.dataresource+json": {"schema": {}}}), json!({}))).is_none());
+    assert!(Table::from_item(&display(json!({"text/plain": "x"}), json!({}))).is_none());
+}
+
+#[test]
+fn a_table_never_claims_fewer_total_rows_than_it_has() {
+    let mut item = frame_table();
+    let RunItem::Display { metadata, .. } = &mut item else { panic!() };
+    metadata.clear();
+    assert_eq!(Table::from_item(&item).unwrap().total, 4);
+}
+
+#[test]
+fn sorting_puts_missing_last_ascending_and_first_descending_and_reads_digits_as_numbers() {
+    let t = Table::from_item(&frame_table()).unwrap();
+    assert_eq!(t.order(None), [0, 1, 2, 3]);
+    assert_eq!(t.order(Some((2, false))), [2, 0, 3, 1]);
+    assert_eq!(t.order(Some((1, false))), [2, 1, 0, 3]);
+    assert_eq!(t.order(Some((1, true))), [3, 0, 1, 2]);
+    assert_eq!(natural_cmp("a2", "a10"), std::cmp::Ordering::Less);
+    assert_eq!(natural_cmp("B", "a"), std::cmp::Ordering::Greater);
+    assert_eq!(natural_cmp("007", "7"), std::cmp::Ordering::Equal);
 }
