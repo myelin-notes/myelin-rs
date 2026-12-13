@@ -741,6 +741,7 @@ impl<M: Focusable + EventEmitter<DismissEvent> + Render> ManagedView for M {}
 /// Emitted by implementers of [`ManagedView`] to indicate the view should be dismissed, such as when a view is presented as a modal.
 pub struct DismissEvent;
 
+type HitboxObserver = Box<dyn FnMut(&[Hitbox], Option<Bounds<Pixels>>, f32) -> bool>;
 type FrameCallback = Box<dyn FnOnce(&mut Window, &mut App)>;
 
 pub(crate) type AnyMouseListener =
@@ -1334,6 +1335,7 @@ pub struct Window {
     pub(crate) image_cache_stack: Vec<AnyImageCache>,
     pub(crate) rendered_frame: Frame,
     pub(crate) next_frame: Frame,
+    hitbox_observers: Vec<HitboxObserver>,
     next_hitbox_id: HitboxId,
     pub(crate) next_tooltip_id: TooltipId,
     pub(crate) tooltip_bounds: Option<TooltipBounds>,
@@ -2098,6 +2100,7 @@ impl Window {
             rendered_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame: Frame::new(DispatchTree::new(cx.keymap.clone(), cx.actions.clone())),
             next_frame_callbacks,
+            hitbox_observers: Vec::new(),
             next_hitbox_id: HitboxId(0),
             next_tooltip_id: TooltipId::default(),
             tooltip_bounds: None,
@@ -3618,6 +3621,9 @@ impl Window {
             tooltip_element = self.prepaint_tooltip(cx);
         }
 
+        self.hitbox_observers.retain_mut(|observe| {
+            observe(&self.next_frame.hitboxes, self.tooltip_bounds.as_ref().map(|t| t.bounds), self.scale_factor)
+        });
         self.mouse_hit_test = self.next_frame.hit_test(self.mouse_position);
 
         // Now actually paint the elements.
@@ -5685,6 +5691,14 @@ impl Window {
         self.layout_engine
             .as_ref()
             .map(|layout_engine| layout_engine.vertical_align(layout_id))
+    }
+
+    /// Observe the final hitbox stack, including cached and deferred elements, until the callback returns false.
+    pub fn observe_hitboxes(
+        &mut self,
+        observe: impl FnMut(&[Hitbox], Option<Bounds<Pixels>>, f32) -> bool + 'static,
+    ) {
+        self.hitbox_observers.push(Box::new(observe));
     }
 
     /// This method should be called during `prepaint`. You can use the returned [Hitbox]

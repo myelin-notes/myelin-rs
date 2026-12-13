@@ -323,7 +323,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                                     RunItem::Display { data, .. } => data.get("text/html").and_then(|v| v.as_str()).unwrap_or_default(),
                                     RunItem::Line { .. } => "",
                                 };
-                                html_todo.push((id, seq, html, bounds.filter(|(b, _)| b[3] >= 1.0)));
+                                html_todo.push((cards.len() + 1, id, seq, html, bounds.filter(|(b, _)| b[3] >= 1.0)));
                                 if seen_u {
                                     kids.push(at(ui::named(div(), Role::Group, SharedString::from(format!("code-frame-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).bg(gpui::white()).border(px(z)).border_color(p.border).rounded(px(6.0 * z)).into_any_element());
                                 }
@@ -363,8 +363,10 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         out = out.child(canvas(|_, _, _| (), move |_, (), window, _| splines.iter().for_each(|s| paint_spline(window, s, phase))).absolute().size_full());
         any = true;
     }
+    let mut card_bounds = Vec::with_capacity(cards.len());
     for (id, node, r, out_data, running, empty, kids) in cards {
         let (x, y, s) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, z);
+        card_bounds.push([x, y, r[2] * s, r[3] * s]);
         let status: SharedString = match (&out_data.result, running) {
             (_, true) => ui::t!(cx, canvas.codeOutput.running),
             (Some(res), _) if res.cancelled => ui::t!(cx, canvas.codeOutput.stopped),
@@ -450,8 +452,16 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         );
         any = true;
     }
-    for (id, seq, html, placed) in html_todo {
-        v.runs.frames.show(window, (id, seq), html, placed, z, cx);
+    #[cfg(any(target_os = "macos", target_os = "windows"))]
+    if !html_todo.is_empty() {
+        // Cached canvas hitboxes retain their IDs while the HUD above them changes.
+        let marker = v.runs.frames.marker();
+        out = out.child(canvas(move |_, window, _| {
+            marker.set(Some(window.insert_hitbox(Bounds::default(), gpui::HitboxBehavior::Normal).id));
+        }, |_, _, _, _| {}).absolute());
+    }
+    for (above, id, seq, html, placed) in html_todo {
+        v.runs.frames.show(window, (id, seq), html, placed, z, &card_bounds[above..], cx);
     }
     v.runs.frames.sweep(|(b, s)| alive.contains(&b) && (!visited.contains(&b) || present.contains(&(b, s))));
     for img in freed {
