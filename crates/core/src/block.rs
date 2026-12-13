@@ -4,6 +4,7 @@ use yrs::{Any, ArrayPrelim, In, Map, MapRef, Out, ReadTxn};
 
 use crate::{
     anchor::{BlockAnchor, Ink, Placement},
+    code::RunOutput,
     node::{self, Node},
     shape::Shape,
 };
@@ -170,6 +171,8 @@ pub enum BlockKind {
     // ponytail: the blob is raw little-endian i16 mono PCM at `AUDIO_RATE` (32 KB/s); move to Opus when long recordings matter.
     /// `blob` is `None` until the creator has recorded; `transcript` is in playback order.
     Audio { blob: Option<BlobId>, transcript: Vec<Segment> },
+    /// Output card of a code node, linked by (`frame`, `node`); the link is cleared once `saved` holds the output.
+    CodeOutput { frame: Option<BlockId>, node: Option<Id>, detached: bool, saved: Option<RunOutput>, auto_size: bool },
 }
 
 impl Block {
@@ -295,6 +298,25 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef, skips: &mut Has
                 _ => Vec::new(),
             },
         },
+        "code_output" => {
+            let link = |k| string(m.get(txn, k)).filter(|s| !s.is_empty()).map(|s| s.parse::<Id>().ok());
+            let (frame, node) = match (link("page"), link("code")) {
+                (None, None) => (None, None),
+                (Some(Some(f)), Some(Some(n))) => (Some(f), Some(n)),
+                _ => return None,
+            };
+            let saved = match string(m.get(txn, "saved")).filter(|s| !s.is_empty()) {
+                Some(s) => Some(serde_json::from_str(&s).ok()?),
+                None => None,
+            };
+            BlockKind::CodeOutput {
+                frame,
+                node,
+                detached: matches!(m.get(txn, "detached"), Some(Out::Any(Any::Bool(true)))),
+                saved,
+                auto_size: !matches!(m.get(txn, "auto_size"), Some(Out::Any(Any::Bool(false)))),
+            }
+        }
         "shape" => {
             let pts: Vec<f32> = match m.get(txn, "pts") {
                 Some(Out::Any(Any::Buffer(b))) if b.len() % 4 == 0 => bytemuck::pod_collect_to_vec(&b),
@@ -357,6 +379,14 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
             ("kind", Any::from("audio")),
             ("blob", Any::from(blob.as_deref().unwrap_or(""))),
             ("transcript", Any::from(transcript.iter().map(Segment::write).collect::<Vec<_>>())),
+        ],
+        BlockKind::CodeOutput { frame, node, detached, saved, auto_size } => vec![
+            ("kind", Any::from("code_output")),
+            ("page", Any::from(frame.map(|f| f.to_string()).unwrap_or_default().as_str())),
+            ("code", Any::from(node.map(|n| n.to_string()).unwrap_or_default().as_str())),
+            ("detached", Any::from(*detached)),
+            ("saved", Any::from(saved.as_ref().map(|o| serde_json::to_string(o).expect("run output serializes")).unwrap_or_default().as_str())),
+            ("auto_size", Any::from(*auto_size)),
         ],
         BlockKind::Shape { shape, color, size, dashed, filled } => vec![
             ("kind", Any::from("shape")),

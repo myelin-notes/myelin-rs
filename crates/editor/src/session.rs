@@ -592,7 +592,7 @@ impl Session {
         match kind {
             BlockKind::Text { text, .. } => Some(text),
             BlockKind::Latex { src, .. } => Some(src),
-            BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } => None,
+            BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } | BlockKind::CodeOutput { .. } => None,
         }
     }
 

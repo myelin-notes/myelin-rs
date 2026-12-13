@@ -13,6 +13,7 @@ use crate::{render::{Quad, target_color}, textures::TextureCache};
 pub const FRAME_RADIUS: f32 = 4.0;
 
 pub mod audio;
+pub mod code;
 pub mod edit;
 pub mod latex;
 pub mod page;
@@ -41,6 +42,7 @@ pub fn caps(kind: &BlockKind) -> Caps {
         BlockKind::Pdf { .. } => (true, false, false, None),
         BlockKind::Audio { .. } => (false, false, false, None),
         BlockKind::Shape { .. } => (false, false, true, None),
+        BlockKind::CodeOutput { .. } => (false, false, false, None),
     };
     Caps { backdrop, text_like, ink_like, tool }
 }

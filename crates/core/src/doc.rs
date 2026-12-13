@@ -732,6 +732,17 @@ impl Document {
                     write(n.0, n.1);
                 }
             }
+            // Moving a card pins it where it is, and resizing it stops it following its content.
+            if let BlockKind::CodeOutput { detached, auto_size, .. } = &mut el.kind {
+                if !*detached && (el.rect[0] != rect[0] || el.rect[1] != rect[1]) {
+                    *detached = true;
+                    write("detached", Any::from(true));
+                }
+                if *auto_size && (el.rect[2] != rect[2] || el.rect[3] != rect[3]) {
+                    *auto_size = false;
+                    write("auto_size", Any::from(false));
+                }
+            }
             el.rect = rect;
             if let Some(a) = &mut el.anchor {
                 a.d = [rect[0] - at[0], rect[1] - at[1]];
