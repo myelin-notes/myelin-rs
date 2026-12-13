@@ -47,6 +47,20 @@ fn panel(ink: Hsla, paper: Hsla, radius: f32) -> gpui::Div {
     div().absolute().rounded(px(radius)).bg(paper).border_1().border_color(ink.opacity(0.2)).shadow_md()
 }
 
+const MENU_MAX_H: f32 = 320.0;
+
+/// A floating menu's scrolling list of rows.
+fn menu_list(id: &'static str, scroll: &ScrollHandle, th: &Theme) -> gpui::Stateful<gpui::Div> {
+    div().id(id).flex().flex_col().gap(px(1.0)).max_h(px(MENU_MAX_H) - th.recipes.menu.pad * 2.0).overflow_y_scroll().track_scroll(scroll)
+}
+
+/// Puts a menu at `x` under `below`, or over `above` when it fits only there; it hangs from its bottom then, so a short menu still meets its anchor.
+fn place<E: Styled>(el: E, window: &Window, x: Pixels, [above, below]: [Pixels; 2]) -> E {
+    let vh = window.viewport_size().height;
+    let el = el.absolute().left(x);
+    if vh - below < px(MENU_MAX_H + 12.0) && above > vh - below { el.bottom(vh - above + px(4.0)) } else { el.top(below + px(4.0)) }
+}
+
 /// Copies the text only when it changed, as this runs every frame.
 fn copy_mirror(mirror: &mut (String, Range<usize>), ed: &PageEdit, doc: &Document) {
     let text = ed.active_text(doc);
@@ -121,12 +135,15 @@ pub struct PageEditor {
     lang_scroll: ScrollHandle,
     /// The language menu as last drawn, to scroll only when its pick moves.
     lang_shown: Cell<Option<LangMenu>>,
+    slash_scroll: ScrollHandle,
+    /// The slash menu's pick and length as last drawn.
+    slash_shown: Cell<Option<(usize, usize)>>,
     type_ahead: Option<(String, Instant)>,
 }
 
 impl PageEditor {
     pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, focus: FocusHandle) -> Self {
-        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, mirror: Default::default(), pop: None, lang_scroll: ScrollHandle::new(), lang_shown: Cell::new(None), type_ahead: None }
+        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, mirror: Default::default(), pop: None, lang_scroll: ScrollHandle::new(), lang_shown: Cell::new(None), slash_scroll: ScrollHandle::new(), slash_shown: Cell::new(None), type_ahead: None }
     }
 
     /// Runs `f` on the editing state and the document, then publishes the result.
@@ -555,7 +572,7 @@ impl PageEditor {
             move |paths, _, cx| e.update(cx, |s, cx| s.insert_images(cx, read_images(paths.paths())))
         });
         let mut out = div().absolute().size_full().child(root);
-        if let Some(menu) = self.slash_menu(entity, doc, ink, paper, cx) {
+        if let Some(menu) = self.slash_menu(entity, doc, window, cx) {
             out = out.child(menu);
         }
         if let Some(pop) = self.popover(entity, doc, window, ink, paper, cx) {
@@ -564,6 +581,9 @@ impl PageEditor {
         out = out.children(self.chips(cx));
         if self.ed.lang_menu.is_none() {
             self.lang_shown.set(None);
+        }
+        if self.ed.slash(doc).is_none() {
+            self.slash_shown.set(None);
         }
         if let Some(menu) = self.language_menu(entity, doc, window, cx) {
             out = out.child(menu);
@@ -577,37 +597,37 @@ impl PageEditor {
         out.into_any_element()
     }
 
-    fn slash_menu(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla, cx: &App) -> Option<gpui::Div> {
-        const SHOWN: usize = 8;
+    fn slash_menu(&self, entity: &Entity<Self>, doc: &Document, window: &Window, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
         let (a, items) = self.ed.slash(doc)?;
         let c = self.ed.laid.as_ref()?.caret(Pos { node: a.node, at: a.range.start }, false)?;
-        let at = self.to_window([c.x, c.y + c.h]);
+        let th = Theme::get(cx);
         let pick = self.ed.slash_pick.min(items.len() - 1);
-        let first = (pick + 1).saturating_sub(SHOWN);
-        let mut menu = panel(ink, paper, 8.0).left(at.x).top(at.y + px(4.0)).w(px(220.0)).p(px(4.0)).flex().flex_col();
-        for (i, item) in items.iter().enumerate().skip(first).take(SHOWN) {
-            let e = entity.clone();
-            let row = div()
-                .id(item.title)
-                .flex()
-                .justify_between()
-                .px(px(8.0))
-                .py(px(4.0))
-                .rounded(px(5.0))
-                .text_size(px(13.0))
-                .text_color(ink)
-                .when(i == pick, |d| d.bg(ink.opacity(0.12)))
-                .child(item.label.get(cx, &[]))
-                .child(div().text_color(ink.opacity(0.5)).child(item.detail))
-                .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                    cx.stop_propagation();
-                    e.update(cx, |s, cx| {
-                        s.slash_pick(cx, Some(i));
-                    });
-                });
-            menu = menu.child(row);
+        if self.slash_shown.replace(Some((pick, items.len()))) != Some((pick, items.len())) {
+            self.slash_scroll.scroll_to_item(pick);
         }
-        Some(menu)
+        let mut list = menu_list("slash-list", &self.slash_scroll, &th);
+        for (i, item) in items.iter().enumerate() {
+            let (choose, hover) = (entity.clone(), entity.clone());
+            let detail = th.text(div().ml_auto().pl(px(12.0)), &th.recipes.menu.shortcut).child(item.detail);
+            list = list.child(
+                ui::menu_item_with(item.title, div(), item.label.get(cx, &[]), &th, cx)
+                    .gap_0()
+                    .child(detail)
+                    .when(i == pick, |d| d.bg(th.tokens.palette.hover))
+                    .on_mouse_move(move |_, _, cx| {
+                        hover.update(cx, |s, cx| if s.ed.slash_pick != i { s.command(cx, |ed, _| ed.slash_pick = i) });
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                        cx.stop_propagation();
+                        window.prevent_default();
+                        choose.update(cx, |s, cx| {
+                            s.slash_pick(cx, Some(i));
+                        });
+                    }),
+            );
+        }
+        let (above, below) = (self.to_window([c.x, c.y]), self.to_window([c.x, c.y + c.h]));
+        Some(place(ui::menu(&th).id("slash-menu").w(px(240.0)).text_size(th.tokens.text.small), window, below.x, [above.y, below.y]).on_scroll_wheel(|_, _, cx| cx.stop_propagation()).child(list))
     }
 
     /// Where the popover of the source the selection is on goes, in window pixels: left, top and width. A block's is under its picture and as wide, an inline formula's starts at the formula, a link's under its text.
@@ -720,8 +740,6 @@ impl PageEditor {
     }
 
     fn language_menu(&self, entity: &Entity<Self>, doc: &Document, window: &Window, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
-        const WIDTH: f32 = 200.0;
-        const MAX_H: f32 = 320.0;
         let (m, node, rows) = self.ed.language_menu(doc)?;
         let Kind::Code { lang: current } = &self.ed.nodes(doc).get(node)?.kind else { return None };
         let laid = self.ed.laid.as_ref()?;
@@ -731,10 +749,8 @@ impl PageEditor {
         if self.lang_shown.replace(Some(m)) != Some(m) {
             self.lang_scroll.scroll_to_item(m.pick);
         }
-        let (below, above) = (self.to_window([chip.rect[0], chip.rect[1] + chip.rect[3]]), self.to_window([chip.rect[0], chip.rect[1]]));
-        let room = window.viewport_size().height - below.y - px(12.0);
-        let top = if room < px(MAX_H) && above.y > room { (above.y - px(4.0 + MAX_H)).max(px(8.0)) } else { below.y + px(4.0) };
-        let mut list = div().id("language-list").flex().flex_col().gap(px(1.0)).max_h(px(MAX_H) - th.recipes.menu.pad * 2.0).overflow_y_scroll().track_scroll(&self.lang_scroll);
+        let (above, below) = (self.to_window([chip.rect[0], chip.rect[1]]), self.to_window([chip.rect[0], chip.rect[1] + chip.rect[3]]));
+        let mut list = menu_list("language-list", &self.lang_scroll, &th);
         for (i, (label, value)) in rows.iter().enumerate() {
             let check = ui::icon(icons::CHECK, th.tokens.space.icon_sm, th.recipes.menu.item.rest.text.color).when(value != current, |c| c.invisible());
             let (pick, hover) = (entity.clone(), entity.clone());
@@ -754,18 +770,7 @@ impl PageEditor {
                     }),
             );
         }
-        Some(
-            ui::menu(&th)
-                .id("language-menu")
-                .absolute()
-                .left(below.x)
-                .top(top)
-                .w(px(WIDTH))
-                .text_size(th.tokens.text.small)
-                // The list scrolls first; the canvas under the menu does not pan.
-                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
-                .child(list),
-        )
+        Some(place(ui::menu(&th).id("language-menu").w(px(200.0)).text_size(th.tokens.text.small), window, below.x, [above.y, below.y]).on_scroll_wheel(|_, _, cx| cx.stop_propagation()).child(list))
     }
 
     /// Outlines each language chip as a button with a chevron while the page is edited; clicks go through to the page, which opens the menu.
