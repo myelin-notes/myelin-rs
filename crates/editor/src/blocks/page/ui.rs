@@ -505,7 +505,7 @@ impl PageEditor {
         .absolute()
         .size_full();
 
-        let mut root = div().absolute().left(px(rect_px[0])).top(px(rect_px[1])).w(px(rect_px[2])).h(px(rect_px[3])).key_context(CONTEXT).track_focus(&self.focus).child(surface);
+        let mut root = div().absolute().left(px(rect_px[0])).top(px(rect_px[1])).w(px(rect_px[2])).h(px(rect_px[3])).cursor_text().key_context(CONTEXT).track_focus(&self.focus).child(surface);
         let (e, w) = (&me, &*window);
         root = on!(root, e, w, Escape, |s, w, cx| {
             if s.lang_open(cx) {
