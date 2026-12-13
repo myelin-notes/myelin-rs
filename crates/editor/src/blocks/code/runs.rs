@@ -270,7 +270,7 @@ impl CanvasView {
     pub(crate) fn detach_card(&mut self) {
         let Some(ElementHandle::Block(id)) = self.session.selected.clone() else { return };
         let Some((_, b)) = self.doc.find_block(id) else { return };
-        let rect = b.rect;
+        let rect = self.session.block_rect(b);
         card::detach(&mut self.doc, &self.runs.store, id, rect);
     }
 }

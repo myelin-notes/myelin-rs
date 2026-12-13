@@ -88,12 +88,28 @@ fn card_spawns_once_per_node_beside_the_page() {
 }
 
 #[test]
-fn moving_an_attached_card_detaches_its_position() {
+fn moving_keeps_the_live_link_until_detach_saves_the_card_in_place() {
     let (mut d, page) = setup();
     let c = ensure_card(&mut d, page, id(5), 300.0).unwrap();
-    let r = d.find_block(c).unwrap().1.rect;
-    d.set_rect(&ElementHandle::Block(c), [r[0] + 10.0, r[1], r[2], r[3]]);
+    let mut shown = d.find_block(c).unwrap().1.rect;
+    shown[0] += 100.0;
+    d.set_rect(&ElementHandle::Block(c), shown);
     assert!(matches!(d.find_block(c).unwrap().1.kind, BlockKind::CodeOutput { detached: true, .. }));
+    assert_eq!(ensure_card(&mut d, page, id(5), 500.0), Some(c));
+
+    let mut store = Store::default();
+    store.start(id(5), Lang::Python);
+    store.end(id(5), Some(1), Some("failed".into()));
+    shown[3] += 80.0;
+    d.set_derived_rect(c, shown);
+    assert!(detach(&mut d, &store, c, shown));
+
+    let mut reopened = Document::load(&d.encode()).unwrap();
+    let snapshot = reopened.find_block(c).unwrap().1;
+    assert_eq!(snapshot.rect, shown);
+    let BlockKind::CodeOutput { frame: None, node: None, saved: Some(output), .. } = &snapshot.kind else { panic!() };
+    assert_eq!(output, &store.get(id(5)).unwrap().output);
+    assert_ne!(ensure_card(&mut reopened, page, id(5), 500.0), Some(c));
 }
 
 #[test]

@@ -231,7 +231,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         for b in doc.blocks(l.id) {
             let r = v.session.block_rect(b);
             match &b.kind {
-                BlockKind::CodeOutput { frame, node, detached, .. } => {
+                BlockKind::CodeOutput { frame, node, .. } => {
                     alive.insert(b.id);
                     if !seen(r) {
                         continue;
@@ -239,7 +239,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                     let Some((out, running, started)) = output(doc, &v.runs.store, b.id) else { continue };
                     visited.insert(b.id);
                     let selected = v.session.selected == Some(ElementHandle::Block(b.id));
-                    if let (false, Some(f), Some(n)) = (*detached, frame, node)
+                    if let (Some(f), Some(n)) = (frame, node)
                         && let Some((_, bx)) = code_box(doc, &v.session, *f, *n)
                     {
                         let q = spline(bx, r).map(|q| [(q[0] + o[0]) * z, (q[1] + o[1]) * z]);
