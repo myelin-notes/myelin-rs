@@ -65,6 +65,23 @@ fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
     matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(Page { preset: Some(_), layout: Layout::Vertical, .. }), .. })))
 }
 
+/// Whether the element is a code output card, and if so whether its position is detached.
+fn code_card(doc: &Document, e: &ElementHandle) -> Option<bool> {
+    let ElementHandle::Block(id) = e else { return None };
+    match doc.find_block(*id) {
+        Some((_, Block { kind: BlockKind::CodeOutput { detached, .. }, .. })) => Some(*detached),
+        _ => None,
+    }
+}
+
+/// `stretched`, but the card never shrinks below its minimum size; the opposite edge stays put.
+fn card_stretched(base: [f32; 4], handle: Handle, d: [f32; 2]) -> [f32; 4] {
+    let [x, y, w, h] = stretched(base, handle, d);
+    let [sx, sy] = handle.at().map(|f| f * 2.0 - 1.0);
+    let (nw, nh) = (w.max(MIN_SIZE[0]), h.max(MIN_SIZE[1]));
+    [if sx < 0.0 { x + w - nw } else { x }, if sy < 0.0 { y + h - nh } else { y }, nw, nh]
+}
+
 /// Text and pages flow their own content, so they only change width.
 fn is_text_like(doc: &Document, id: BlockId) -> bool {
     doc.find_block(id).is_some_and(|(_, b)| caps(&b.kind).text_like)
@@ -122,6 +139,7 @@ impl Handle {
 
 const CORNERS: [Handle; 4] = [Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
 const SIDES: [Handle; 2] = [Handle::Left, Handle::Right];
+const ATTACHED_CARD: [Handle; 3] = [Handle::Right, Handle::Bottom, Handle::BottomRight];
 const ALL: [Handle; 8] = [Handle::TopLeft, Handle::Top, Handle::TopRight, Handle::Left, Handle::Right, Handle::BottomLeft, Handle::Bottom, Handle::BottomRight];
 
 /// `base` with the dragged edges moved by `d`, each axis on its own; a side never shrinks below 1 unit.
@@ -250,6 +268,9 @@ impl Session {
         }
         let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else { return &[] };
         match &e {
+            // An attached card is pinned at its top-left, so only the grow-away handles are offered.
+            _ if code_card(doc, &e) == Some(false) => &ATTACHED_CARD,
+            _ if code_card(doc, &e).is_some() => &ALL,
             _ if matches!(shape_block::of(doc, &e), Some(Shape::Line(_))) => &CORNERS,
             _ if shape_block::of(doc, &e).is_some() => &ALL,
             ElementHandle::Block(id) if is_text_like(doc, *id) => &SIDES,
@@ -726,6 +747,7 @@ impl Session {
                 let text = matches!(&d.target, ElementHandle::Block(id) if is_text_like(doc, *id));
                 d.rect = match d.resize {
                     None => [x + dx, y + dy, w, h],
+                    Some(handle) if code_card(doc, &d.target).is_some() => card_stretched(d.base, handle, [dx, dy]),
                     Some(handle) if shape_block::of(doc, &d.target).is_some() => stretched(d.base, handle, [dx, dy]),
                     Some(handle) => resized(d.base, handle, [dx, dy], text, d.scale),
                 };

@@ -1,0 +1,53 @@
+use myelin_core::{
+    block::{BlockId, BlockKind, Id},
+    code::{ATTACH_GAP, DEFAULT_SIZE, DETACH_NUDGE, MAX_FIT, MIN_SIZE, RunOutput, SPAWN_GAP, trim_for_storage},
+    doc::{Document, ElementHandle},
+};
+
+use super::store::Store;
+
+pub fn find_card(doc: &Document, frame: BlockId, node: Id) -> Option<BlockId> {
+    doc.layers().iter().flat_map(|l| doc.blocks(l.id)).find_map(|b| matches!(b.kind, BlockKind::CodeOutput { frame: Some(f), node: Some(n), .. } if f == frame && n == node).then_some(b.id))
+}
+
+/// The card for a code node, spawned right of its page at the node's top (`top`, world y) if it has none; re-runs reuse it.
+pub fn ensure_card(doc: &mut Document, frame: BlockId, node: Id, top: f32) -> Option<BlockId> {
+    if let Some(id) = find_card(doc, frame, node) {
+        return Some(id);
+    }
+    let (layer, page) = doc.find_block(frame)?;
+    let rect = [page.rect[0] + page.rect[2] + SPAWN_GAP, top, DEFAULT_SIZE[0], DEFAULT_SIZE[1]];
+    doc.add_block(layer, rect, BlockKind::CodeOutput { frame: Some(frame), node: Some(node), detached: false, saved: None, auto_size: true })
+}
+
+/// Where an attached card sits; derived from layout each frame and never written to the document.
+pub fn attached_pos(frame_rect: [f32; 4], top: f32) -> [f32; 2] {
+    [frame_rect[0] + frame_rect[2] + ATTACH_GAP, top]
+}
+
+/// The size a card should take for content of `content`, or `None` to keep `cur`. While running it only grows, so a re-run clearing the output doesn't collapse and regrow it.
+pub fn fit(cur: [f32; 2], content: [f32; 2], running: bool, auto_size: bool) -> Option<[f32; 2]> {
+    if !auto_size {
+        return None;
+    }
+    let mut size = [content[0].clamp(DEFAULT_SIZE[0], MAX_FIT[0]), content[1].clamp(MIN_SIZE[1], MAX_FIT[1])];
+    if running {
+        size = [size[0].max(cur[0]), size[1].max(cur[1])];
+    }
+    (size != cur).then_some(size)
+}
+
+/// Saves a finished run's output on the card and unlinks it, so later runs get a new card. `rect` is where the card is shown now,
+/// which for an attached or auto-fitted card is not what the document holds. False when the card has no finished session.
+pub fn detach(doc: &mut Document, store: &Store, card: BlockId, rect: [f32; 4]) -> bool {
+    let Some((_, b)) = doc.find_block(card) else { return false };
+    let BlockKind::CodeOutput { node: Some(node), detached, auto_size, .. } = b.kind else { return false };
+    let Some(s) = store.get(node).filter(|s| !s.running()) else { return false };
+    let nudge = if detached { 0.0 } else { DETACH_NUDGE };
+    let o = &s.output;
+    let saved = RunOutput { language: o.language, items: o.items.iter().map(trim_for_storage).collect(), dropped: o.dropped, result: o.result.clone() };
+    // Moving first pins the card (and drops auto_size over the fitted size); the kind then restores the flags.
+    doc.set_rect(&ElementHandle::Block(card), [rect[0] + nudge, rect[1] + nudge, rect[2], rect[3]]);
+    doc.set_kind(card, BlockKind::CodeOutput { frame: None, node: None, detached: true, saved: Some(saved), auto_size });
+    true
+}

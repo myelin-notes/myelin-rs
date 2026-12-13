@@ -121,3 +121,15 @@ pub fn trim_for_storage(item: &RunItem) -> RunItem {
         metadata: metadata.get(mime).map(|v| Map::from_iter([(mime.to_owned(), v.clone())])).unwrap_or_default(),
     }
 }
+
+/// A display line's `{data, metadata}` bundle; `None` when it isn't one.
+pub fn parse_display(bundle: &str) -> Option<RunItem> {
+    let Value::Object(mut b) = serde_json::from_str(bundle).ok()? else { return None };
+    let Some(Value::Object(data)) = b.remove("data") else { return None };
+    let metadata = match b.remove("metadata") {
+        Some(Value::Object(m)) => m,
+        None | Some(Value::Null) => Map::new(),
+        _ => return None,
+    };
+    Some(RunItem::Display { data, metadata })
+}
