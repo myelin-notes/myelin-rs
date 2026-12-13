@@ -107,6 +107,9 @@ impl Gpui {
             .visual_lines()
             .iter()
             .map(|line| {
+                // GPUI includes the hard break, but the caret after it belongs to the next row.
+                let mut range = line.text_range.clone();
+                range.end = range.start + text[range.clone()].trim_end_matches(['\r', '\n']).len();
                 let runs = shaped
                     .fragments_for_line(line)
                     .iter()
@@ -116,12 +119,11 @@ impl Gpui {
                         ShapedRun {
                             font: f.font_id.0,
                             style: runs_in[f.source_run].1,
-                            text: a.max(line.text_range.start)..b.min(line.text_range.end),
+                            text: a.max(range.start).min(range.end)..b.min(range.end),
                             glyphs: glyphs.map(|g| Glyph { id: g.id.0, pos: [line.offset.as_f32() + g.position.x.as_f32(), top + g.position.y.as_f32()] }).collect(),
                         }
                     })
                     .collect();
-                let range = line.text_range.clone();
                 let mut stops: Vec<_> = text[range.clone()]
                     .grapheme_indices(true)
                     .map(|(i, _)| range.start + i)
