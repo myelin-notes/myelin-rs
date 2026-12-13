@@ -56,6 +56,10 @@ impl Store {
         }
     }
 
+    pub fn ids(&self) -> Vec<Id> {
+        self.sessions.keys().copied().collect()
+    }
+
     pub fn remove(&mut self, id: Id) -> bool {
         self.sessions.remove(&id).is_some()
     }

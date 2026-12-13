@@ -998,6 +998,7 @@
       "nextShort": "下一个"
     },
     "codeOutput": {
+      "run": "运行",
       "title": "代码输出",
       "detach": "与代码块分离",
       "running": "运行中",

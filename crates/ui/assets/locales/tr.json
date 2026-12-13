@@ -1018,6 +1018,7 @@
       "nextShort": "Sonraki"
     },
     "codeOutput": {
+      "run": "Çalıştır",
       "title": "Kod çıktısı",
       "detach": "Kod bloğundan ayır",
       "running": "Çalışıyor",

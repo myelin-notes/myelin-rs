@@ -1,6 +1,6 @@
 use myelin_core::{
     block::{BlockId, BlockKind, Id},
-    code::{ATTACH_GAP, DEFAULT_SIZE, DETACH_NUDGE, MAX_FIT, MIN_SIZE, RunOutput, SPAWN_GAP, trim_for_storage},
+    code::{ATTACH_GAP, DEFAULT_SIZE, DETACH_NUDGE, MAX_FIT, MIN_SIZE, RunItem, RunOutput, SPAWN_GAP, trim_for_storage},
     doc::{Document, ElementHandle},
 };
 
@@ -50,4 +50,57 @@ pub fn detach(doc: &mut Document, store: &Store, card: BlockId, rect: [f32; 4]) 
     doc.set_rect(&ElementHandle::Block(card), [rect[0] + nudge, rect[1] + nudge, rect[2], rect[3]]);
     doc.set_kind(card, BlockKind::CodeOutput { frame: None, node: None, detached: true, saved: Some(saved), auto_size });
     true
+}
+
+pub const LINE_H: f32 = 18.0;
+pub const HEADER_H: f32 = 31.0;
+pub const PAD: [f32; 2] = [10.0, 8.0];
+pub const FONT: f32 = 12.0;
+
+/// One visual line of output: `start..end` of the item's text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Row {
+    pub item: usize,
+    pub start: usize,
+    pub end: usize,
+}
+
+pub fn item_text(item: &RunItem) -> &str {
+    match item {
+        RunItem::Line { text, .. } => text,
+        RunItem::Display { data, .. } => data.get("text/plain").and_then(|v| v.as_str()).unwrap_or_default(),
+    }
+}
+
+/// Breaks every item into rows of at most `cols` characters; an empty item still takes a row.
+// ponytail: wraps at the column, not at word boundaries, and counts a wide glyph as one column.
+pub fn rows(items: &[RunItem], cols: usize) -> Vec<Row> {
+    let cols = cols.max(1);
+    let mut out = Vec::with_capacity(items.len());
+    for (item, it) in items.iter().enumerate() {
+        let text = item_text(it);
+        let mut line_start = 0;
+        for line in text.split('\n') {
+            let (mut start, mut n) = (line_start, 0);
+            for (i, c) in line.char_indices() {
+                if n == cols {
+                    out.push(Row { item, start, end: line_start + i });
+                    (start, n) = (line_start + i, 0);
+                }
+                n += usize::from(c != '\r');
+            }
+            out.push(Row { item, start, end: line_start + line.len() });
+            line_start += line.len() + 1;
+        }
+    }
+    out
+}
+
+/// The card height that shows `rows` lines (plus the dropped-lines note) without scrolling.
+pub fn content_height(rows: usize) -> f32 {
+    HEADER_H + 2.0 * PAD[1] + rows.max(1) as f32 * LINE_H + 2.0
+}
+
+pub fn format_duration(ms: u64) -> String {
+    if ms < 1000 { format!("{ms}ms") } else { format!("{:.1}s", ms as f64 / 1000.0) }
 }

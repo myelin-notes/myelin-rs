@@ -1018,6 +1018,7 @@
       "nextShort": "Suiv."
     },
     "codeOutput": {
+      "run": "Exécuter",
       "title": "Sortie du code",
       "detach": "Détacher du bloc de code",
       "running": "En cours",
