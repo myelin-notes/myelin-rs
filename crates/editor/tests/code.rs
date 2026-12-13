@@ -1,12 +1,15 @@
 use editor::blocks::code::{
     Poll, RawItem,
-    card::{attached_pos, detach, ensure_card, find_card, fit},
+    card::{Row, attached_pos, detach, ensure_card, find_card, fit, rows},
+    runs::Runs,
     store::Store,
 };
+use editor::session::{Phase, Session, Tool};
 use myelin_core::{
     block::{BlockKind, Id, Page},
     code::{Lang, RunItem, Stream},
     doc::{Document, ElementHandle},
+    node::{Kind, NodeData},
 };
 
 fn id(n: u32) -> Id {
@@ -122,6 +125,80 @@ fn fit_clamps_grows_while_running_and_respects_manual_size() {
     assert_eq!(fit([500.0, 300.0], [400.0, 100.0], true, true), None);
     assert_eq!(fit([500.0, 300.0], [600.0, 100.0], true, true), Some([600.0, 300.0]));
     assert_eq!(fit([500.0, 300.0], [600.0, 100.0], false, false), None);
+}
+
+fn row(item: usize, start: usize, end: usize) -> Row {
+    Row { item, start, end }
+}
+
+#[test]
+fn rows_wrap_at_the_column_and_keep_empty_lines() {
+    let items = [line("abcdefg"), line(""), line("abcd"), line("ab\ncd")];
+    assert_eq!(rows(&items, 3), [row(0, 0, 3), row(0, 3, 6), row(0, 6, 7), row(1, 0, 0), row(2, 0, 3), row(2, 3, 4), row(3, 0, 2), row(3, 3, 5)]);
+    assert_eq!(rows(&[line("héllo")], 2).iter().map(|r| &"héllo"[r.start..r.end]).collect::<Vec<_>>(), ["hé", "ll", "o"]);
+}
+
+type BlockId = myelin_core::block::BlockId;
+
+fn attached_card() -> (Document, Session, BlockId, BlockId, Id) {
+    let mut d = Document::new();
+    let l = d.add_layer();
+    let page = d.add_block(l, [0.0, 0.0, 600.0, 800.0], BlockKind::Page(Page::custom())).unwrap();
+    d.insert_node(page, 0, NodeData::plain(Kind::Code { lang: "bash".into() }, "echo")).unwrap();
+    let node = d.nodes(page)[0].id;
+    let card = ensure_card(&mut d, page, node, 100.0).unwrap();
+    // What the editor derives each frame: the position beside the page and a fitted size, neither written to the document.
+    d.set_derived_rect(card, [attached_pos([0.0, 0.0, 600.0, 800.0], 150.0)[0], 150.0, 300.0, 120.0]);
+    let mut s = Session::default();
+    s.set_tool(Tool::Select);
+    (d, s, page, card, node)
+}
+
+fn drag(s: &mut Session, d: &mut Document, from: [f32; 2], to: [f32; 2]) {
+    s.pointer(d, 1, Phase::Started, from, 0.5, false);
+    s.pointer(d, 1, Phase::Moved, to, 0.5, false);
+    s.pointer(d, 1, Phase::Ended, to, 0.5, false);
+}
+
+fn card_state(d: &Document, card: BlockId) -> ([f32; 4], bool, bool) {
+    let (_, b) = d.find_block(card).unwrap();
+    let BlockKind::CodeOutput { detached, auto_size, .. } = b.kind else { panic!("not a card") };
+    (b.rect, detached, auto_size)
+}
+
+#[test]
+fn dragging_an_attached_card_starts_from_where_it_is_shown_and_pins_it_there() {
+    let (mut d, mut s, _, card, _) = attached_card();
+    let shown = d.find_block(card).unwrap().1.rect;
+    let at = [shown[0] + 50.0, shown[1] + 50.0];
+    drag(&mut s, &mut d, at, [at[0] + 40.0, at[1]]);
+    let (rect, detached, auto_size) = card_state(&d, card);
+    assert_eq!((rect, detached, auto_size), ([shown[0] + 40.0, shown[1], 300.0, 120.0], true, true));
+}
+
+#[test]
+fn resizing_an_attached_card_keeps_it_attached_but_stops_auto_fit() {
+    let (mut d, mut s, _, card, _) = attached_card();
+    let shown = d.find_block(card).unwrap().1.rect;
+    s.selected = Some(ElementHandle::Block(card));
+    let corner = [shown[0] + shown[2] + 4.0, shown[1] + shown[3] + 4.0];
+    drag(&mut s, &mut d, corner, [corner[0] + 30.0, corner[1] + 20.0]);
+    let (rect, detached, auto_size) = card_state(&d, card);
+    assert_eq!((rect, detached, auto_size), ([shown[0], shown[1], 330.0, 140.0], false, false));
+}
+
+#[test]
+fn runs_drop_sessions_of_vanished_nodes_and_stop_marks_cancelled() {
+    let (mut d, _, page, _, node) = attached_card();
+    let mut runs = Runs::default();
+    runs.store.start(node, Lang::Bash);
+    runs.prune(&d);
+    assert!(runs.store.get(node).is_some());
+    runs.stop(node);
+    assert!(runs.store.get(node).unwrap().cancelled);
+    d.remove_node(page, 0);
+    runs.prune(&d);
+    assert!(runs.store.get(node).is_none());
 }
 
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
