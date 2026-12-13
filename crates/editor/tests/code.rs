@@ -1,5 +1,7 @@
 use editor::blocks::code::{
     Poll, RawItem,
+    html::{Msg, parse_msg},
+    media::{Kind as Slot, Media, TableView, image_width, layout},
     card::{Row, attached_pos, detach, ensure_card, find_card, fit, rows},
     runs::Runs,
     store::Store,
@@ -7,7 +9,7 @@ use editor::blocks::code::{
 use editor::session::{Phase, Session, Tool};
 use myelin_core::{
     block::{BlockKind, Id, Page},
-    code::{Lang, RunItem, Stream},
+    code::{Lang, RunItem, Stream, Table},
     doc::{Document, ElementHandle},
     node::{Kind, NodeData},
 };
@@ -325,5 +327,68 @@ mod runner {
         run.cancel();
         let p = wait(&run, Duration::from_secs(10));
         assert!(p.finished && t.elapsed() < Duration::from_secs(3));
+    }
+}
+
+fn table_item() -> RunItem {
+    let RunItem::Display { data, metadata } = serde_json::from_value::<RunItem>(serde_json::json!({"kind": "display", "data": {"application/vnd.dataresource+json": {
+        "schema": {"fields": [{"name": "a", "type": "integer"}, {"name": "b"}]}, "data": [{"a": 3, "b": "x"}, {"a": 1, "b": "yy"}, {"a": 2}]
+    }}, "metadata": {"application/vnd.dataresource+json": {"totalRows": 9}}})).unwrap() else { panic!() };
+    RunItem::Display { data, metadata }
+}
+
+#[test]
+fn layout_collapses_rich_margins_into_neighbours_and_reports_the_widest_fixed_item() {
+    let items = [line("a"), table_item(), RunItem::Display { data: serde_json::from_str(r#"{"text/html":"<i>"}"#).unwrap(), metadata: Default::default() }, line("b")];
+    let rows = rows(&items, 80);
+    assert_eq!(rows.iter().map(|r| r.item).collect::<Vec<_>>(), [0, 3]);
+    let table = TableView::new(Table::from_item(&items[1]).unwrap(), 7.0);
+    let th = table.height();
+    let tw = table.width() + 2.0;
+    let media = std::collections::HashMap::from([(11, Media::Table(table)), (12, Media::Html)]);
+    let l = layout(&items, &rows, true, 300.0, 10, &media, |_| 100.0);
+    let at: Vec<_> = l.units.iter().map(|u| (u.y, u.h)).collect();
+    assert_eq!(at, [(0.0, 18.0), (18.0, 18.0), (40.0, th), (44.0 + th, 102.0), (150.0 + th, 18.0)]);
+    assert_eq!(l.units.iter().map(|u| &u.kind).collect::<Vec<_>>(), [&Slot::Dropped, &Slot::Row(0), &Slot::Item(1), &Slot::Item(2), &Slot::Row(1)]);
+    assert_eq!(l.height, 168.0 + th);
+    assert_eq!(l.width, tw.max(640.0));
+    let text_only = layout(&[line("a")], &rows[..1], false, 300.0, 0, &Default::default(), |_| 0.0);
+    assert_eq!((text_only.height, text_only.width), (18.0, 0.0));
+}
+
+#[test]
+fn a_table_is_as_tall_as_its_rows_up_to_the_cap_and_cycles_through_sorts() {
+    let mut t = TableView::new(Table::from_item(&table_item()).unwrap(), 7.0);
+    assert_eq!(t.height(), 25.5 + 3.0 * 23.5 + 24.5 + 2.0);
+    assert!(t.note());
+    assert_eq!(t.width(), (3 + 3) as f32 * 7.0 * 11.0 / 12.0 + 2.0 * 16.0);
+    t.cycle(0);
+    assert_eq!((t.sort, t.order.clone()), (Some((0, false)), vec![1, 2, 0]));
+    t.cycle(0);
+    assert_eq!(t.order, [0, 2, 1]);
+    t.cycle(0);
+    assert_eq!((t.sort, t.order.clone()), (None, vec![0, 1, 2]));
+    t.cycle(1);
+    t.cycle(0);
+    assert_eq!(t.sort, Some((0, false)));
+}
+
+#[test]
+fn image_width_prefers_a_valid_metadata_width_over_the_natural_one() {
+    assert_eq!(image_width(Some(320.0), 640.0), 320.0);
+    for bad in [Some(0.0), Some(-4.0), Some(f64::NAN), None] {
+        assert_eq!(image_width(bad, 640.0), 640.0);
+    }
+}
+
+#[test]
+fn the_frame_only_accepts_ready_and_clamped_height_messages() {
+    assert_eq!(parse_msg(r#"{"type":"ready"}"#), Some(Msg::Ready));
+    assert_eq!(parse_msg(r#"{"type":"height","height":300.5}"#), Some(Msg::Height(300.5)));
+    assert_eq!(parse_msg(r#"{"type":"height","height":5}"#), Some(Msg::Height(24.0)));
+    assert_eq!(parse_msg(r#"{"type":"height","height":99999}"#), Some(Msg::Height(800.0)));
+    let huge = format!(r#"{{"type":"ready","pad":"{}"}}"#, "x".repeat(200));
+    for bad in ["", "ready", "[]", r#"{"type":"height"}"#, r#"{"type":"height","height":"9"}"#, r#"{"type":"height","height":null}"#, r#"{"type":"eval","js":"1"}"#, r#"{"type":3}"#, huge.as_str()] {
+        assert_eq!(parse_msg(bad), None, "{bad}");
     }
 }

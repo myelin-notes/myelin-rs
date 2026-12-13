@@ -1,8 +1,7 @@
-use std::ops::Range;
+use std::collections::HashSet;
 
 use gpui::{
-    Animation, AnimationExt, AnyElement, BoxShadow, Bounds, Context, Hsla, LineCap, PaintQuad, PathBuilder, PathStyle, Role, ScrollWheelEvent, SharedString, StrokeOptions, Window, canvas, div, font, point, prelude::*, px, size,
-    uniform_list,
+    Animation, AnimationExt, AnyElement, BoxShadow, Bounds, Context, Hsla, LineCap, PaintQuad, PathBuilder, PathStyle, Role, ScrollWheelEvent, SharedString, StrokeOptions, Window, canvas, div, font, img, point, prelude::*, px, size,
 };
 use myelin_core::{
     block::{BlockId, BlockKind},
@@ -13,9 +12,11 @@ use ui::Theme;
 
 use super::{
     card::{self, FONT, HEADER_H, LINE_H, PAD, item_text},
-    runs::{Card, Gate, code_box},
+    media::{self, CELL_PAD, Kind, Media, TABLE_HEAD_H, TABLE_ROW_H, TABLE_NOTE_H, TableView},
+    runs::{Gate, code_box},
     store::Store,
 };
+use web_time::Instant;
 use crate::{session::Tool, view::CanvasView};
 
 const BUTTON: f32 = 20.0;
@@ -77,14 +78,129 @@ fn paint_spline(window: &mut Window, (p, color, running): &Spline, phase: f32) {
     }
 }
 
-fn output<'a>(doc: &'a Document, store: &'a Store, card: BlockId) -> Option<(&'a RunOutput, bool)> {
+fn output<'a>(doc: &'a Document, store: &'a Store, card: BlockId) -> Option<(&'a RunOutput, bool, Option<Instant>)> {
     let (_, b) = doc.find_block(card)?;
     let BlockKind::CodeOutput { node, saved, .. } = &b.kind else { return None };
     match (saved, node.and_then(|n| store.get(n))) {
-        (Some(o), _) => Some((o, false)),
-        (None, Some(s)) => Some((&s.output, s.running())),
+        (Some(o), _) => Some((o, false, None)),
+        (None, Some(s)) => Some((&s.output, s.running(), Some(s.started))),
         _ => None,
     }
+}
+
+fn group(n: usize) -> String {
+    let s = n.to_string();
+    let mut out = String::new();
+    for (i, c) in s.chars().enumerate() {
+        if i > 0 && (s.len() - i).is_multiple_of(3) {
+            out.push(',');
+        }
+        out.push(c);
+    }
+    out
+}
+
+fn at<E: Styled>(e: E, top: f32, u: &media::Unit, z: f32) -> E {
+    e.absolute().left(px(PAD[0] * z)).top(px(top * z)).w(px(u.w * z)).h(px(u.h * z))
+}
+
+struct Look {
+    muted: Hsla,
+    border: Hsla,
+    strong: Hsla,
+    card: Hsla,
+    hover: Hsla,
+}
+
+/// A table card item: headers pinned over rows that scroll both ways, drawn only where visible.
+fn table_el((id, seq): (BlockId, u64), view: &TableView, [w, h]: [f32; 2], s: f32, select: bool, l: &Look, cx: &mut Context<CanvasView>) -> AnyElement {
+    let (vw, vh) = (w - 2.0, h - 2.0);
+    let [sx, sy] = view.scroll;
+    let (tw, mono) = (view.width(), 11.0 * s);
+    let rows_h = vh - TABLE_HEAD_H;
+    let first = (sy / TABLE_ROW_H).floor().max(0.0) as usize;
+    let last = (((sy + rows_h) / TABLE_ROW_H).ceil() as usize).min(view.table.rows.len());
+    let cell = |w: f32, text: SharedString, c: usize, right: bool, index: bool| {
+        let d = div().w(px(w * s)).h_full().flex_none().px(px(CELL_PAD / 2.0 * s)).flex().items_center().whitespace_nowrap().overflow_hidden().text_size(px(mono)).child(text);
+        let d = if right { d.justify_end() } else { d };
+        let _ = c;
+        if index { d.text_color(l.muted).font_weight(gpui::FontWeight::SEMIBOLD) } else { d }
+    };
+    let head = {
+        let mut row = div().absolute().left(px(-sx * s)).top(px(0.0)).w(px(tw * s)).h(px(TABLE_HEAD_H * s)).flex().bg(l.card).border_b(px(s)).border_color(l.strong);
+        for (c, col) in view.table.columns.iter().enumerate() {
+            let arrow = match view.sort {
+                Some((sc, desc)) if sc == c => if desc { " ↓" } else { " ↑" },
+                _ => "",
+            };
+            let b = ui::named(div(), Role::Button, SharedString::from(format!("code-sort-{id}-{seq}-{c}")), SharedString::from(col.name.clone()))
+                .w(px(view.widths[c] * s))
+                .h_full()
+                .flex_none()
+                .px(px(CELL_PAD / 2.0 * s))
+                .flex()
+                .items_center()
+                .whitespace_nowrap()
+                .overflow_hidden()
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_size(px(mono))
+                .child(SharedString::from(format!("{}{arrow}", col.name)));
+            let hover = l.hover;
+            row = row.child(if select {
+                b.occlude().cursor_pointer().hover_style(move |st| st.bg(hover)).on_click(cx.listener(move |this, _, _, cx| {
+                    if let Some(Media::Table(t)) = this.runs.cards.get_mut(&id).and_then(|c| c.media.get_mut(&seq)) {
+                        t.cycle(c);
+                    }
+                    cx.notify();
+                }))
+            } else {
+                b
+            });
+        }
+        row
+    };
+    let mut body = div().absolute().left(px(0.0)).top(px(TABLE_HEAD_H * s)).w(px(vw * s)).h(px(rows_h.max(0.0) * s)).overflow_hidden();
+    for k in first..last {
+        let r = &view.table.rows[view.order[k]];
+        let mut row = div().absolute().left(px(-sx * s)).top(px((k as f32 * TABLE_ROW_H - sy) * s)).w(px(tw * s)).h(px(TABLE_ROW_H * s)).flex().border_b(px(s)).border_color(l.border);
+        for (c, col) in view.table.columns.iter().enumerate() {
+            row = row.child(cell(view.widths[c], SharedString::from(r[c].text.clone()), c, col.numeric, col.index));
+        }
+        body = body.child(row);
+    }
+    if view.note() && last == view.table.rows.len() {
+        let text = format!("Showing first {} of {} rows", group(view.table.rows.len()), group(view.table.total));
+        body = body.child(div().absolute().left(px(0.0)).top(px((view.table.rows.len() as f32 * TABLE_ROW_H - sy) * s)).h(px(TABLE_NOTE_H * s)).px(px(8.0 * s)).flex().items_center().text_size(px(mono)).text_color(l.muted).child(text));
+    }
+    let d = ui::named(div(), Role::Group, SharedString::from(format!("code-table-{id}-{seq}")), SharedString::from("Table"))
+        .relative()
+        .w(px(w * s))
+        .h(px(h * s))
+        .border(px(s))
+        .border_color(l.border)
+        .rounded(px(6.0 * s))
+        .overflow_hidden()
+        .child(head)
+        .child(body);
+    if select {
+        return d
+            .on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
+                let Some(Media::Table(t)) = this.runs.cards.get_mut(&id).and_then(|c| c.media.get_mut(&seq)) else { return };
+                if e.modifiers.control {
+                    return;
+                }
+                let d = e.delta.pixel_delta(px(TABLE_ROW_H * s));
+                let old = t.scroll;
+                let (dx, dy) = if e.modifiers.shift { (d.y.as_f32() + d.x.as_f32(), 0.0) } else { (d.x.as_f32(), d.y.as_f32()) };
+                t.scroll = [(old[0] - dx / s).clamp(0.0, t.max[0]), (old[1] - dy / s).clamp(0.0, t.max[1])];
+                if t.scroll != old {
+                    cx.stop_propagation();
+                    cx.notify();
+                }
+            }))
+            .into_any_element();
+    }
+    d.into_any_element()
 }
 
 /// Run buttons over code blocks, output cards and their connectors, as real controls over the GPU page; the rest stays click-through.
@@ -103,6 +219,10 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         ts.advance(ts.resolve_font(&font(th.tokens.fonts.mono.clone())), px(FONT), 'm').map_or(7.2, |s| s.width.as_f32())
     };
     let phase = (v.runs.t0.elapsed().as_secs_f32() * DASH_SPEED) % (DASH[0] + DASH[1]);
+    let svg = cx.svg_renderer();
+    let (mut visited, mut alive, mut present, mut html_todo, mut freed) = (HashSet::new(), HashSet::new(), HashSet::new(), Vec::new(), Vec::new());
+    let (fg, err) = (p.fg, p.destructive_text);
+    let look = Look { muted: p.muted, border: p.border, strong: p.border_strong, card: p.card, hover: p.hover };
     let mut splines: Vec<Spline> = Vec::new();
     let mut cards = Vec::new();
     let mut buttons = Vec::new();
@@ -112,10 +232,12 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
             let r = v.session.block_rect(b);
             match &b.kind {
                 BlockKind::CodeOutput { frame, node, detached, .. } => {
+                    alive.insert(b.id);
                     if !seen(r) {
                         continue;
                     }
-                    let Some((out, running)) = output(doc, &v.runs.store, b.id) else { continue };
+                    let Some((out, running, started)) = output(doc, &v.runs.store, b.id) else { continue };
+                    visited.insert(b.id);
                     let selected = v.session.selected == Some(ElementHandle::Block(b.id));
                     if let (false, Some(f), Some(n)) = (*detached, frame, node)
                         && let Some((_, bx)) = code_box(doc, &v.session, *f, *n)
@@ -123,27 +245,97 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                         let q = spline(bx, r).map(|q| [(q[0] + o[0]) * z, (q[1] + o[1]) * z]);
                         splines.push((q, if running || selected { p.selection } else { p.border }, running));
                     }
-                    let c = v.runs.cards.entry(b.id).or_insert_with(|| Card { scroll: Default::default(), rows: Vec::new(), follow: true, scrolled: false, content_h: None, zoom: z });
-                    let cols = ((r[2] - 2.0 - 2.0 * PAD[0]) / adv).floor().max(1.0) as usize;
-                    c.rows = card::rows(&out.items, cols);
-                    let n = c.rows.len() + usize::from(out.dropped > 0);
-                    c.content_h = Some(card::content_height(n));
-                    if std::mem::take(&mut c.scrolled) {
-                        let st = c.scroll.0.borrow();
-                        let (off, max) = (st.base_handle.offset(), st.base_handle.max_offset());
-                        c.follow = max.y <= px(0.0) || -off.y >= max.y - px(STICK_PX * z);
+                    let id = b.id;
+                    let c = v.runs.cards.entry(id).or_default();
+                    let (avail, seq0) = (r[2] - 2.0 - 2.0 * PAD[0], out.dropped);
+                    if std::mem::replace(&mut c.run, started) != started {
+                        freed.extend(c.media.drain().filter_map(|(_, m)| if let Media::Image { img, .. } = m { Some(img) } else { None }));
                     }
-                    if c.zoom != z {
-                        c.zoom = z;
-                        if !c.follow {
-                            let top = c.scroll.0.borrow().base_handle.logical_scroll_top().0;
-                            c.scroll.scroll_to_item(top, gpui::ScrollStrategy::Top);
+                    c.media.retain(|seq, m| {
+                        let keep = (seq0..seq0 + out.items.len() as u64).contains(seq);
+                        if let (false, Media::Image { img, .. }) = (keep, m) {
+                            freed.push(img.clone());
+                        }
+                        keep
+                    });
+                    for (i, it) in out.items.iter().enumerate() {
+                        if let Some(m) = media::mime(it)
+                            && !c.media.contains_key(&(seq0 + i as u64))
+                        {
+                            c.media.insert(seq0 + i as u64, Media::build(it, m, adv, &svg));
                         }
                     }
-                    if c.follow && n > 0 {
-                        c.scroll.scroll_to_bottom();
+                    c.rows = card::rows(&out.items, (avail / adv).floor().max(1.0) as usize);
+                    let frames = &v.runs.frames;
+                    let lay = media::layout(&out.items, &c.rows, out.dropped > 0, avail, seq0, &c.media, |i| frames.height((id, seq0 + i as u64)));
+                    let body_h = r[3] - 2.0 - HEADER_H;
+                    c.max_scroll = (lay.height + 2.0 * PAD[1] - body_h).max(0.0);
+                    c.content = Some([card::content_width(lay.width), card::content_height(lay.height)]);
+                    if c.follow {
+                        c.scroll = c.max_scroll;
                     }
-                    cards.push((b.id, *node, r, out, running, n, c.scroll.clone()));
+                    c.scroll = c.scroll.clamp(0.0, c.max_scroll);
+                    let scroll = c.scroll;
+                    let (clip_top, clip_bot) = ((r[1] + o[1] + 1.0 + HEADER_H) * z, (r[1] + o[1] + r[3] - 1.0) * z);
+                    let mut kids = Vec::new();
+                    for (ix, u) in lay.units.iter().enumerate() {
+                        let top = PAD[1] + u.y - scroll;
+                        let seen_u = top + u.h > 0.0 && top < body_h;
+                        let Kind::Item(i) = u.kind else {
+                            if seen_u {
+                                let (text, color) = match u.kind {
+                                    Kind::Row(ri) => {
+                                        let row = &c.rows[ri];
+                                        let item = &out.items[row.item];
+                                        (SharedString::from(item_text(item)[row.start..row.end].to_owned()), if matches!(item, RunItem::Line { stream: Stream::Stderr, .. }) { err } else { fg })
+                                    }
+                                    _ => (ui::t!(cx, canvas.codeOutput.droppedLines, count = out.dropped), err),
+                                };
+                                kids.push(at(ui::named(div(), Role::Label, SharedString::from(format!("code-line-{id}-{ix}")), text.clone()), top, u, z).whitespace_nowrap().text_color(color).child(text).into_any_element());
+                            }
+                            continue;
+                        };
+                        let seq = seq0 + i as u64;
+                        let name = SharedString::from(format!("{id}-{ix}"));
+                        match c.media.get_mut(&seq) {
+                            Some(Media::Image { img: im, .. }) if seen_u => {
+                                let pic = img(im.clone()).size_full();
+                                kids.push(at(ui::named(div(), Role::Image, SharedString::from(format!("code-image-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).rounded(px(6.0 * z)).overflow_hidden().bg(gpui::white()).child(pic).into_any_element());
+                            }
+                            Some(Media::Table(t)) => {
+                                present.insert((id, seq));
+                                let (vw, vh) = (u.w - 2.0, u.h - 2.0 - TABLE_HEAD_H);
+                                t.max = [(t.width() - vw).max(0.0), (t.body_h() - vh).max(0.0)];
+                                t.scroll = [t.scroll[0].clamp(0.0, t.max[0]), t.scroll[1].clamp(0.0, t.max[1])];
+                                if seen_u {
+                                    kids.push(at(div(), top, u, z).child(table_el((id, seq), t, [u.w, u.h], z, select, &look, cx)).into_any_element());
+                                }
+                            }
+                            Some(Media::Html) => {
+                                present.insert((id, seq));
+                                let bounds = seen_u.then(|| {
+                                    let (x, y) = ((r[0] + o[0] + 1.0 + PAD[0]) * z + z, (r[1] + o[1] + 1.0 + HEADER_H + top) * z + z);
+                                    let (w, h) = (u.w * z - 2.0 * z, u.h * z - 2.0 * z);
+                                    let (y0, y1) = (y.max(clip_top), (y + h).min(clip_bot));
+                                    ([x, y0, w, y1 - y0], (y0 - y) / z)
+                                });
+                                let html = match &out.items[i] {
+                                    RunItem::Display { data, .. } => data.get("text/html").and_then(|v| v.as_str()).unwrap_or_default(),
+                                    RunItem::Line { .. } => "",
+                                };
+                                html_todo.push((id, seq, html, bounds.filter(|(b, _)| b[3] >= 1.0)));
+                                if seen_u {
+                                    kids.push(at(ui::named(div(), Role::Group, SharedString::from(format!("code-frame-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).bg(gpui::white()).border(px(z)).border_color(p.border).rounded(px(6.0 * z)).into_any_element());
+                                }
+                            }
+                            Some(Media::Bad) | None if seen_u => {
+                                let text = SharedString::from(item_text(&out.items[i]).to_owned());
+                                kids.push(at(ui::named(div(), Role::Label, SharedString::from(format!("code-line-{name}")), text.clone()), top, u, z).whitespace_nowrap().text_color(err).child(text).into_any_element());
+                            }
+                            _ => {}
+                        }
+                    }
+                    cards.push((id, *node, r, out, running, lay.units.is_empty(), kids));
                 }
                 BlockKind::Page(_) if gate => {
                     let Some(laid) = v.session.flow.laid_of(doc, b.id) else { continue };
@@ -170,8 +362,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         out = out.child(canvas(|_, _, _| (), move |_, (), window, _| splines.iter().for_each(|s| paint_spline(window, s, phase))).absolute().size_full());
         any = true;
     }
-    let err = p.destructive_text;
-    for (id, node, r, out_data, running, n, scroll) in cards {
+    for (id, node, r, out_data, running, empty, kids) in cards {
         let (x, y, s) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, z);
         let status: SharedString = match (&out_data.result, running) {
             (_, true) => ui::t!(cx, canvas.codeOutput.running),
@@ -216,34 +407,11 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
             .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(out_data.language.name()))
             .child(ui::named(div(), Role::Label, SharedString::from(format!("code-status-{id}")), status.clone()).ml_auto().flex().items_center().gap(px(5.0 * s)).when(running, |d| d.child(dot)).child(status))
             .children(stop);
-        let (fg, mono) = (p.fg, th.tokens.fonts.mono.clone());
-        let body = div().flex_1().min_h_0().px(px(PAD[0] * s)).py(px(PAD[1] * s)).font_family(mono).text_size(px(FONT * s)).text_color(fg);
-        let body = if n == 0 && !running {
-            body.text_color(p.muted).child(ui::named(div(), Role::Label, SharedString::from(format!("code-empty-{id}")), ui::t!(cx, canvas.codeOutput.empty)).child(ui::t!(cx, canvas.codeOutput.empty)))
+        let mono = th.tokens.fonts.mono.clone();
+        let body = div().relative().flex_1().min_h_0().overflow_hidden().font_family(mono).text_size(px(FONT * s)).text_color(fg);
+        let body = if empty && !running {
+            body.px(px(PAD[0] * s)).py(px(PAD[1] * s)).text_color(p.muted).child(ui::named(div(), Role::Label, SharedString::from(format!("code-empty-{id}")), ui::t!(cx, canvas.codeOutput.empty)).child(ui::t!(cx, canvas.codeOutput.empty)))
         } else {
-            let list = uniform_list(
-                SharedString::from(format!("code-rows-{id}")),
-                n,
-                cx.processor(move |this: &mut CanvasView, range: Range<usize>, _, cx| {
-                    let (Some(c), Some((o, _))) = (this.runs.cards.get(&id), output(&this.doc, &this.runs.store, id)) else { return Vec::new() };
-                    let d = usize::from(o.dropped > 0);
-                    range
-                        .map(|ix| {
-                            let (text, color) = if ix < d {
-                                (ui::t!(cx, canvas.codeOutput.droppedLines, count = o.dropped), err)
-                            } else {
-                                let Some(row) = c.rows.get(ix - d) else { return div().into_any_element() };
-                                let item = &o.items[row.item];
-                                let color = if matches!(item, RunItem::Line { stream: Stream::Stderr, .. }) { err } else { fg };
-                                (SharedString::from(item_text(item)[row.start..row.end].to_owned()), color)
-                            };
-                            ui::named(div(), Role::Label, SharedString::from(format!("code-line-{id}-{ix}")), text.clone()).h(px(LINE_H * s)).flex_none().whitespace_nowrap().text_color(color).child(text).into_any_element()
-                        })
-                        .collect()
-                }),
-            )
-            .track_scroll(&scroll)
-            .size_full();
             // ponytail: output text is not selectable; needs a selectable-text element.
             body.when(select, |b| {
                 b.occlude().on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
@@ -251,11 +419,14 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                         this.scroll(e, cx);
                         cx.stop_propagation();
                     } else if let Some(c) = this.runs.cards.get_mut(&id) {
-                        c.scrolled = true;
+                        let dy = e.delta.pixel_delta(px(LINE_H * s)).y.as_f32() / s;
+                        c.scroll = (c.scroll - dy).clamp(0.0, c.max_scroll);
+                        c.follow = c.scroll >= c.max_scroll - STICK_PX;
+                        cx.notify();
                     }
                 }))
             })
-            .child(list)
+            .children(kids)
         };
         let shadow = BoxShadow::new(px(0.0), px(8.0 * s), gpui::hsla(0.0, 0.0, 0.0, if th.dark { 0.4 } else { 0.18 })).blur_radius(px(24.0 * s)).spread_radius(px(-8.0 * s));
         out = out.child(
@@ -277,6 +448,13 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                 .child(body),
         );
         any = true;
+    }
+    for (id, seq, html, placed) in html_todo {
+        v.runs.frames.show(window, (id, seq), html, placed, z, cx);
+    }
+    v.runs.frames.sweep(|(b, s)| alive.contains(&b) && (!visited.contains(&b) || present.contains(&(b, s))));
+    for img in freed {
+        cx.drop_image(img, Some(window));
     }
     for (frame, node, at) in buttons {
         let running = v.runs.running(node);

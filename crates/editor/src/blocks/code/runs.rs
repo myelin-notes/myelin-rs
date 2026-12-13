@@ -1,6 +1,6 @@
 use std::{collections::HashMap, time::Duration};
 
-use gpui::{App, Context, Global, Task, UniformListScrollHandle};
+use gpui::{App, Context, Global, Task};
 use myelin_core::{
     block::{BlockId, BlockKind, Id},
     code::{self, Lang},
@@ -10,6 +10,8 @@ use web_time::Instant;
 
 use super::{
     card::{self, Row},
+    html::Frames,
+    media::Media,
     store::Store,
 };
 use crate::{session::Session, view::CanvasView};
@@ -103,20 +105,31 @@ mod live {
 
 /// What the overlay keeps per card between frames.
 pub struct Card {
-    pub scroll: UniformListScrollHandle,
-    pub rows: Vec<Row>,
+    /// Output scrolled past the top, in world px.
+    pub scroll: f32,
+    pub max_scroll: f32,
     /// Stick to the bottom as output arrives, until the user scrolls up.
     pub follow: bool,
-    /// The user scrolled since the last frame, so `follow` is re-read from the offset.
-    pub scrolled: bool,
-    pub content_h: Option<f32>,
-    pub zoom: f32,
+    pub rows: Vec<Row>,
+    /// What fitting the card needs, as body width and height.
+    pub content: Option<[f32; 2]>,
+    /// Decoded rich items by their number in the run, dropped ones included.
+    pub media: HashMap<u64, Media>,
+    /// The run `media` belongs to.
+    pub run: Option<Instant>,
+}
+
+impl Default for Card {
+    fn default() -> Self {
+        Self { scroll: 0.0, max_scroll: 0.0, follow: true, rows: Vec::new(), content: None, media: HashMap::new(), run: None }
+    }
 }
 
 pub struct Runs {
     pub store: Store,
     lives: live::Lives,
     pub cards: HashMap<BlockId, Card>,
+    pub frames: Frames,
     task: Option<Task<()>>,
     dirty: bool,
     last_notify: Instant,
@@ -126,7 +139,7 @@ pub struct Runs {
 impl Default for Runs {
     fn default() -> Self {
         let now = Instant::now();
-        Self { store: Store::default(), lives: live::Lives::default(), cards: HashMap::new(), task: None, dirty: false, last_notify: now, t0: now }
+        Self { store: Store::default(), lives: live::Lives::default(), cards: HashMap::new(), frames: Frames::default(), task: None, dirty: false, last_notify: now, t0: now }
     }
 }
 
@@ -233,8 +246,8 @@ impl CanvasView {
                 [rect[0], rect[1]] = card::attached_pos(fr, b[1]);
             }
             let running = node.is_some_and(|n| self.runs.running(n));
-            if let Some(h) = self.runs.cards.get(&id).and_then(|c| c.content_h)
-                && let Some(size) = card::fit([rect[2], rect[3]], [0.0, h], running, auto_size)
+            if let Some(c) = self.runs.cards.get(&id).and_then(|c| c.content)
+                && let Some(size) = card::fit([rect[2], rect[3]], c, running, auto_size)
             {
                 [rect[2], rect[3]] = size;
             }

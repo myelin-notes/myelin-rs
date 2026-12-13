@@ -72,12 +72,12 @@ pub fn item_text(item: &RunItem) -> &str {
     }
 }
 
-/// Breaks every item into rows of at most `cols` characters; an empty item still takes a row.
+/// Breaks every item that renders as text into rows of at most `cols` characters; an empty item still takes a row.
 // ponytail: wraps at the column, not at word boundaries, and counts a wide glyph as one column.
 pub fn rows(items: &[RunItem], cols: usize) -> Vec<Row> {
     let cols = cols.max(1);
     let mut out = Vec::with_capacity(items.len());
-    for (item, it) in items.iter().enumerate() {
+    for (item, it) in items.iter().enumerate().filter(|(_, it)| super::media::mime(it).is_none()) {
         let text = item_text(it);
         let mut line_start = 0;
         for line in text.split('\n') {
@@ -96,9 +96,14 @@ pub fn rows(items: &[RunItem], cols: usize) -> Vec<Row> {
     out
 }
 
-/// The card height that shows `rows` lines (plus the dropped-lines note) without scrolling.
-pub fn content_height(rows: usize) -> f32 {
-    HEADER_H + 2.0 * PAD[1] + rows.max(1) as f32 * LINE_H + 2.0
+/// The card height that shows `body` px of output without scrolling, at least one line.
+pub fn content_height(body: f32) -> f32 {
+    HEADER_H + 2.0 * PAD[1] + body.max(LINE_H) + 2.0
+}
+
+/// The card width that shows output `body` px wide without scrolling.
+pub fn content_width(body: f32) -> f32 {
+    body + 2.0 * PAD[0] + 2.0
 }
 
 pub fn format_duration(ms: u64) -> String {
