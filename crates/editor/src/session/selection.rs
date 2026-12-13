@@ -78,7 +78,7 @@ fn code_card(doc: &Document, e: &ElementHandle) -> Option<bool> {
 fn card_stretched(base: [f32; 4], handle: Handle, d: [f32; 2]) -> [f32; 4] {
     let [x, y, w, h] = stretched(base, handle, d);
     let [sx, sy] = handle.at().map(|f| f * 2.0 - 1.0);
-    let (nw, nh) = (w.max(MIN_SIZE[0]), h.max(MIN_SIZE[1]));
+    let (nw, nh) = (w.max(myelin_core::code::MIN_SIZE[0]), h.max(myelin_core::code::MIN_SIZE[1]));
     [if sx < 0.0 { x + w - nw } else { x }, if sy < 0.0 { y + h - nh } else { y }, nw, nh]
 }
 
