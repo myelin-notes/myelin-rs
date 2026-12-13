@@ -1,10 +1,10 @@
-use std::ops::Range;
+use std::{cell::Cell, ops::Range, time::Instant};
 
 use gpui::prelude::FluentBuilder;
 use gpui::Context;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, ColorExt, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, Focusable, FocusHandle, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, SharedString, Styled, UTF16Selection, WeakEntity, Window, canvas,
+    InteractiveElement, IntoElement, StatefulInteractiveElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, ScrollHandle, SharedString, Styled, UTF16Selection, WeakEntity, Window, canvas,
     div, point, px, size,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, actions::*, text_area};
@@ -14,8 +14,10 @@ use myelin_core::{
     table::Align,
 };
 
+use ui::{Theme, icons};
+
 use super::{
-    input::{Dir, NestKind, Nested, PageEdit, TableCmd, Unit, utf8_to_utf16, utf16_to_utf8},
+    input::{LangMenu, Dir, NestKind, Nested, PageEdit, TableCmd, Unit, utf8_to_utf16, utf16_to_utf8},
     keys::{self, Mark},
 };
 use crate::view::CanvasView;
@@ -116,11 +118,15 @@ pub struct PageEditor {
     /// The text of the caret's node (or cell) and the selection in it, copied so input-method queries never reach into the canvas view.
     mirror: (String, Range<usize>),
     pop: Option<Popover>,
+    lang_scroll: ScrollHandle,
+    /// The language menu as last drawn, to scroll only when its pick moves.
+    lang_shown: Cell<Option<LangMenu>>,
+    type_ahead: Option<(String, Instant)>,
 }
 
 impl PageEditor {
     pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, focus: FocusHandle) -> Self {
-        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, mirror: Default::default(), pop: None }
+        Self { view, ed, focus, origin: [0.0; 2], zoom: 1.0, dragging: false, mirror: Default::default(), pop: None, lang_scroll: ScrollHandle::new(), lang_shown: Cell::new(None), type_ahead: None }
     }
 
     /// Runs `f` on the editing state and the document, then publishes the result.
@@ -337,6 +343,14 @@ impl EntityInputHandler for PageEditor {
     }
 
     fn replace_text_in_range(&mut self, range: Option<Range<usize>>, with: &str, _: &mut Window, cx: &mut Context<Self>) {
+        // Typing with the language menu open jumps to a language instead of editing the code.
+        if let Some(m) = self.ed.lang_menu {
+            let labels: Option<Vec<SharedString>> = self.with_doc(cx, |ed, doc| ed.language_menu(doc).map(|(_, _, rows)| rows.iter().map(|r| SharedString::from(r.0.to_owned())).collect())).flatten();
+            if let Some(j) = labels.and_then(|l| ui::menu_step("", Some(with), Some(m.pick), &l, &mut self.type_ahead, Instant::now())) {
+                self.command(cx, |ed, _| ed.lang_menu.iter_mut().for_each(|m| m.pick = j));
+            }
+            return;
+        }
         let r = range.map(|r| utf16_to_utf8(&self.mirror.0, r.start)..utf16_to_utf8(&self.mirror.0, r.end));
         self.with_doc(cx, |ed, doc| ed.insert(doc, r, with));
     }
@@ -547,7 +561,11 @@ impl PageEditor {
         if let Some(pop) = self.popover(entity, doc, window, ink, paper, cx) {
             out = out.child(pop);
         }
-        if let Some(menu) = self.language_menu(entity, doc, ink, paper) {
+        out = out.children(self.chips(cx));
+        if self.ed.lang_menu.is_none() {
+            self.lang_shown.set(None);
+        }
+        if let Some(menu) = self.language_menu(entity, doc, window, cx) {
             out = out.child(menu);
         }
         if let Some(bar) = self.toolbar(entity, doc, ink, paper, cx) {
@@ -701,51 +719,86 @@ impl PageEditor {
         Some(pop.child(text_area("popover-source").state(p.state.downgrade()).placeholder(hint).caret_color(ink).text_color(ink).font_family(super::MONO).text_size(px(13.0)).w_full().max_h(px(POPOVER_H - 2.0 * POPOVER_PAD))))
     }
 
-    fn language_menu(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla) -> Option<gpui::Stateful<gpui::Div>> {
-        const SHOWN: usize = 10;
-        const WIDTH: f32 = 160.0;
+    fn language_menu(&self, entity: &Entity<Self>, doc: &Document, window: &Window, cx: &App) -> Option<gpui::Stateful<gpui::Div>> {
+        const WIDTH: f32 = 200.0;
+        const MAX_H: f32 = 320.0;
         let (m, node, rows) = self.ed.language_menu(doc)?;
+        let Kind::Code { lang: current } = &self.ed.nodes(doc).get(node)?.kind else { return None };
         let laid = self.ed.laid.as_ref()?;
         let chip = laid.chips.iter().find(|c| c.para == node)?;
-        let at = self.to_window([chip.rect[0], chip.rect[1] + chip.rect[3]]);
-        let (left, top) = (at.x, at.y + px(4.0));
-        let first = (m.pick + 1).saturating_sub(SHOWN);
-        let wheel = entity.clone();
-        let mut menu = panel(ink, paper, 8.0)
-            .id("language-menu")
-            .left(left)
-            .top(top)
-            .w(px(WIDTH))
-            .p(px(4.0))
-            .flex()
-            .flex_col()
-            // The wheel moves the pick instead of panning the canvas under the menu.
-            .on_scroll_wheel(move |e, _, cx| {
-                cx.stop_propagation();
-                let by = if e.delta.pixel_delta(px(20.0)).y.as_f32() < 0.0 { 1 } else { -1 };
-                wheel.update(cx, |s, cx| s.command(cx, |ed, doc| ed.move_language(doc, by)));
-            });
-        for (i, (label, _)) in rows.iter().enumerate().skip(first).take(SHOWN) {
-            let e = entity.clone();
-            menu = menu.child(
-                div()
-                    .id(("language-row", i))
-                    .px(px(8.0))
-                    .py(px(4.0))
-                    .rounded(px(5.0))
-                    .text_size(px(13.0))
-                    .text_color(ink)
-                    .when(i == m.pick, |d| d.bg(ink.opacity(0.12)))
-                    .child(label.to_string())
-                    .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+        let th = Theme::get(cx);
+        // Only a pick that moved (by key or by opening) scrolls the list, so the wheel stays free to scroll it.
+        if self.lang_shown.replace(Some(m)) != Some(m) {
+            self.lang_scroll.scroll_to_item(m.pick);
+        }
+        let (below, above) = (self.to_window([chip.rect[0], chip.rect[1] + chip.rect[3]]), self.to_window([chip.rect[0], chip.rect[1]]));
+        let room = window.viewport_size().height - below.y - px(12.0);
+        let top = if room < px(MAX_H) && above.y > room { (above.y - px(4.0 + MAX_H)).max(px(8.0)) } else { below.y + px(4.0) };
+        let mut list = div().id("language-list").flex().flex_col().gap(px(1.0)).max_h(px(MAX_H) - th.recipes.menu.pad * 2.0).overflow_y_scroll().track_scroll(&self.lang_scroll);
+        for (i, (label, value)) in rows.iter().enumerate() {
+            let check = ui::icon(icons::CHECK, th.tokens.space.icon_sm, th.recipes.menu.item.rest.text.color).when(value != current, |c| c.invisible());
+            let (pick, hover) = (entity.clone(), entity.clone());
+            list = list.child(
+                ui::menu_item_with(("language-row", i), check, label.to_string(), &th, cx)
+                    .when(i == m.pick, |d| d.bg(th.tokens.palette.hover))
+                    .on_mouse_move(move |_, _, cx| {
+                        hover.update(cx, |s, cx| if s.ed.lang_menu.is_some_and(|m| m.pick != i) { s.command(cx, |ed, _| ed.lang_menu.iter_mut().for_each(|m| m.pick = i)) });
+                    })
+                    .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                         cx.stop_propagation();
-                        e.update(cx, |s, cx| {
+                        // Keeps the page's focus, so the menu's keys stay the page's.
+                        window.prevent_default();
+                        pick.update(cx, |s, cx| {
                             s.lang_pick(cx, Some(i));
                         });
                     }),
             );
         }
-        Some(menu)
+        Some(
+            ui::menu(&th)
+                .id("language-menu")
+                .absolute()
+                .left(below.x)
+                .top(top)
+                .w(px(WIDTH))
+                .text_size(th.tokens.text.small)
+                // The list scrolls first; the canvas under the menu does not pan.
+                .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
+                .child(list),
+        )
+    }
+
+    /// Outlines each language chip as a button with a chevron while the page is edited; clicks go through to the page, which opens the menu.
+    fn chips(&self, cx: &App) -> Vec<gpui::Stateful<gpui::Div>> {
+        let Some(laid) = self.ed.laid.as_ref() else { return Vec::new() };
+        let th = Theme::get(cx);
+        let open = self.ed.lang_menu.map(|m| m.id);
+        laid.chips
+            .iter()
+            .map(|c| {
+                let at = self.to_window([c.rect[0], c.rect[1]]);
+                let z = self.zoom;
+                let hover = th.tokens.palette.hover;
+                div()
+                    .id(("language-chip", c.para))
+                    .absolute()
+                    .left(at.x)
+                    .top(at.y)
+                    .w(px(c.rect[2] * z))
+                    .h(px(c.rect[3] * z))
+                    .rounded(px(5.0 * z))
+                    .border_1()
+                    .border_color(th.tokens.palette.border_strong)
+                    .cursor_pointer()
+                    .when(open == laid.paras.get(c.para).map(|p| p.id), |d| d.bg(hover))
+                    .hover_style(move |s| s.bg(hover))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .pr(px(4.0 * z))
+                    .child(ui::icon(icons::DOWN, px(10.0 * z), th.tokens.palette.muted))
+            })
+            .collect()
     }
 
     fn table_bar(&self, entity: &Entity<Self>, doc: &Document, ink: Hsla, paper: Hsla, cx: &App) -> Option<gpui::Div> {

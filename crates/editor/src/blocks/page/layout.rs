@@ -15,7 +15,7 @@ use super::{
     para::{BODY_SIZE, CALLOUT_TINT, CODE_BG, INDENT, LINE_H, Para, Role, Style, Widget, paras},
     paginate::{At, Item, paginate},
 };
-use crate::blocks::latex::formula;
+use crate::blocks::{FRAME_RADIUS, latex::formula};
 
 #[derive(Clone)]
 pub struct Glyph {
@@ -259,9 +259,10 @@ const LABEL_X: f32 = 12.0;
 const CODE_PAD_Y: f32 = 12.0;
 /// From the box's top to its first line: header, rule, padding.
 const CODE_HEAD: f32 = LABEL_H + 1.0 + CODE_PAD_Y;
-const CODE_RADIUS: f32 = 10.0;
 const CHIP_H: f32 = 18.0;
-const CHIP_PAD: f32 = 4.0;
+const CHIP_PAD: f32 = 6.0;
+/// Room after the label for the chevron the editor draws on the chip.
+const CHEVRON_W: f32 = 12.0;
 /// Longest label a chip shows.
 const CHIP_CHARS: usize = 16;
 
@@ -553,7 +554,7 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
                     Some(d) => d.rect[3] = bottom - d.rect[1],
                     None => {
                         code_bg = Some(decos.len());
-                        decos.push(Deco { band, rect: [g.margin, top, content_w, bottom - top], alpha: 1.0, link: false, tint: CODE_BG, radius: CODE_RADIUS });
+                        decos.push(Deco { band, rect: [g.margin, top, content_w, bottom - top], alpha: 1.0, link: false, tint: CODE_BG, radius: FRAME_RADIUS });
                     }
                 }
                 if i == 0 {
@@ -562,7 +563,7 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
                     let label: String = highlight::label(p.lang.as_deref().unwrap_or("")).chars().take(CHIP_CHARS).collect();
                     let mut l = shaper.shape(&label, &[(label.len(), Style { mono: true, tint: highlight::COMMENT, ..Style::default() })], LABEL_SIZE, LABEL_H, f32::MAX / 4.0);
                     if !l.is_empty() {
-                        let rect = [g.margin + LABEL_X - CHIP_PAD, head + (LABEL_H - CHIP_H) / 2.0, l[0].width + 2.0 * CHIP_PAD, CHIP_H];
+                        let rect = [g.margin + LABEL_X - CHIP_PAD, head + (LABEL_H - CHIP_H) / 2.0, l[0].width + 2.0 * CHIP_PAD + CHEVRON_W, CHIP_H];
                         chips.push(Chip { para: pi, band, rect });
                         let (dx, dy) = (g.margin + LABEL_X - x, head - y);
                         for r in l.swap_remove(0).runs {
