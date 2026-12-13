@@ -154,6 +154,7 @@ mod frame {
     }
 
     /// One child webview per visible HTML item, created on first sight and destroyed when its item goes.
+    // ponytail: a native view always paints above gpui, so menus, toolbars and other cards overlapping a frame are hidden behind it; hide frames under overlays if that proves common.
     #[derive(Default)]
     pub struct Frames {
         map: HashMap<Key, Frame>,
