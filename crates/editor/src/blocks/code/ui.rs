@@ -17,7 +17,7 @@ use super::{
     store::Store,
 };
 use web_time::Instant;
-use crate::{session::Tool, view::CanvasView};
+use crate::{blocks::FRAME_RADIUS, session::Tool, view::CanvasView};
 
 const BUTTON: f32 = 20.0;
 const BUTTON_INSET: f32 = 6.0;
@@ -345,7 +345,8 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                             continue;
                         }
                         let bx = laid.code_box(chip);
-                        let at = [r[0] + bx[0] + bx[2] - BUTTON_INSET - BUTTON, r[1] + bx[1] + BUTTON_INSET, BUTTON, BUTTON];
+                        let top = chip.rect[1] + (chip.rect[3] - BUTTON) / 2.0;
+                        let at = [r[0] + bx[0] + bx[2] - BUTTON_INSET - BUTTON, r[1] + top, BUTTON, BUTTON];
                         if seen(at) {
                             buttons.push((b.id, para.id, at));
                         }
@@ -442,7 +443,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                 .bg(p.card)
                 .border(px(s))
                 .border_color(p.border_strong)
-                .rounded(px(12.0 * s))
+                .rounded(px(FRAME_RADIUS * s))
                 .shadow(vec![shadow])
                 .child(header)
                 .child(body),
