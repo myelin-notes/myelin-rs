@@ -18,7 +18,7 @@ use crate::{
     TextStyleRefinement, ThermalState, TransformationMatrix, Transition, TransitionState,
     Underline, UnderlineStyle, UnicodeBidi, WindowAppearance, WindowBackgroundAppearance,
     WindowBounds, WindowControls, WindowDecorations, WindowOptions, WindowParams, WindowTextSystem,
-    gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer},
+    gestures::{GestureTuning, RecognizedTouchGesture, TouchGestureRecognizer, TouchScroll},
     interactive::TouchEvent,
     point, px, rems, size, transparent_black,
     util::{
@@ -1363,6 +1363,7 @@ pub struct Window {
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
+    touch_scroll: Option<TouchScroll>,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
@@ -2127,6 +2128,7 @@ impl Window {
                     .gestures()
                     .map_or_else(GestureTuning::default, |gestures| gestures.tuning()),
             ),
+            touch_scroll: None,
             touch_prediction_enabled: true,
             long_press_timer: None,
             long_press_capture: None,
@@ -6262,6 +6264,7 @@ impl Window {
             event.predicted_position = None;
         }
         let recognized_gestures = self.touch_gestures.handle_event(&event);
+        self.touch_scroll = Some(TouchScroll::Drag);
         if event.phase == crate::TouchPhase::Started
             && let Some(touch_drag) = self.touch_gestures.offer_touch_drag(event.id)
         {
@@ -6277,6 +6280,7 @@ impl Window {
             tapped |= matches!(gesture, RecognizedTouchGesture::Tap { .. });
             self.dispatch_recognized_touch_gesture(gesture, cx);
         }
+        self.touch_scroll = None;
         if event.phase == crate::TouchPhase::Started {
             self.schedule_long_press_timer(cx);
         } else if self.touch_gestures.pending_long_press().is_none() {
@@ -6365,10 +6369,17 @@ impl Window {
         }));
     }
 
+    /// The touch scroll being dispatched, which scroll containers rubber-band past their edges.
+    pub(crate) fn touch_overscroll(&self) -> Option<TouchScroll> {
+        self.touch_scroll
+    }
+
     fn schedule_touch_momentum_tick(&mut self) {
         self.on_next_frame(|window, cx| {
             if let Some(gesture) = window.touch_gestures.tick_momentum() {
+                window.touch_scroll = Some(TouchScroll::Momentum);
                 window.dispatch_recognized_touch_gesture(gesture, cx);
+                window.touch_scroll = None;
             }
             if window.touch_gestures.has_momentum() {
                 window.schedule_touch_momentum_tick();

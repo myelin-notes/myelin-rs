@@ -43,12 +43,18 @@ pub mod shadow {
     }
 
     pub fn blurred_shadow_coverage(shadow: Shadow, position: Vec2f) -> f32 {
+        let integration_radius = GAUSSIAN_CUTOFF_STANDARD_DEVIATIONS * shadow.blur_radius;
+        // Deeper inside than the integration reaches, every sample is covered; card interiors are most of a shadow's pixels.
+        if rounded_rectangle_signed_distance(position, shadow.bounds, shadow.corner_radii)
+            <= -integration_radius
+        {
+            return 1.0;
+        }
         let half_size = Bounds::half_size(shadow.bounds);
         let center_to_point = position - Bounds::center(shadow.bounds);
         let corner_radius = pick_corner_radius(center_to_point, shadow.corner_radii);
         let vertical_minimum = center_to_point.y - half_size.y;
         let vertical_maximum = center_to_point.y + half_size.y;
-        let integration_radius = GAUSSIAN_CUTOFF_STANDARD_DEVIATIONS * shadow.blur_radius;
         let integration_start = clamp(-integration_radius, vertical_minimum, vertical_maximum);
         let integration_end = clamp(integration_radius, vertical_minimum, vertical_maximum);
         let sample_step =
