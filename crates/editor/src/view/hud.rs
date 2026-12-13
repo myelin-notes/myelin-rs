@@ -123,6 +123,14 @@ impl Editor {
     pub fn canvas_renders(&self, cx: &App) -> u64 {
         self.canvas.read(cx).renders
     }
+
+    /// Runs `f` on the canvas's document and session, for tests to set a scene up.
+    pub fn edit_canvas<R>(&self, cx: &mut Context<Self>, f: impl FnOnce(&mut myelin_core::doc::Document, &mut crate::session::Session) -> R) -> R {
+        self.canvas.update(cx, |c, cx| {
+            cx.notify();
+            f(&mut c.doc, &mut c.session)
+        })
+    }
 }
 
 impl Render for Editor {

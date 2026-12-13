@@ -58,3 +58,7 @@ harness = false
 [[test]]
 name = "isolation"
 harness = false
+
+[[test]]
+name = "code_ui"
+harness = false
