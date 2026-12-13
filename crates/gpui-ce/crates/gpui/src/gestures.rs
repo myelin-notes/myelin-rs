@@ -19,8 +19,8 @@ use smallvec::SmallVec;
 
 use crate::{
     Axis, GestureEvent, InputEvent, IsZero, Modifiers, MouseButton, MouseDownEvent, MouseEvent,
-    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, TouchEvent, TouchId,
-    TouchPhase, point, px, seal::Sealed,
+    MouseUpEvent, Pixels, PlatformInput, Point, ScrollDelta, ScrollWheelEvent, Size, SpringConfig,
+    SpringState, TouchEvent, TouchId, TouchPhase, point, px, seal::Sealed,
 };
 
 const SCROLL_EVENT_SEPARATION: Duration = Duration::from_millis(28);
@@ -49,6 +49,164 @@ fn movements_oppose(left: Point<Pixels>, right: Point<Pixels>) -> bool {
 pub struct OngoingScroll {
     last_event: Option<Instant>,
     axis: Option<Axis>,
+    pub(crate) overscroll: Overscroll,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TouchScroll {
+    Drag,
+    Momentum,
+}
+
+/// `UIScrollView`'s rubber-band resistance constant.
+const RUBBER_BAND: f32 = 0.55;
+
+/// Critically damped at ~0.5 s per cycle, close to `UIScrollView`'s bounce back.
+const BOUNCE_SPRING: SpringConfig = SpringConfig::new(158., 25.1, 1.);
+
+/// iOS-style rubber-banding: a drag past an edge stretches with resistance; a release or a fling into the edge springs back.
+#[derive(Clone, Copy, Debug, Default)]
+pub(crate) struct Overscroll {
+    x: AxisOverscroll,
+    y: AxisOverscroll,
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct AxisOverscroll {
+    max: f32,
+    extent: f32,
+    /// Finger travel past the edge, before resistance; positive past the start edge.
+    stretch: f32,
+    spring: Option<(SpringState, Instant)>,
+    last_momentum: Option<Instant>,
+    /// Once a bounce takes over, the fling still decaying in the recognizer must not push past the edge again.
+    fling_spent: bool,
+}
+
+fn rubber_band(stretch: f32, extent: f32) -> f32 {
+    if extent <= 0. {
+        return 0.;
+    }
+    stretch.signum() * (1. - 1. / (stretch.abs() * RUBBER_BAND / extent + 1.)) * extent
+}
+
+fn unrubber_band(shown: f32, extent: f32) -> f32 {
+    if extent <= 0. {
+        return 0.;
+    }
+    let shown = shown.abs().min(extent * 0.99);
+    shown.signum() * extent / RUBBER_BAND * (1. / (1. - shown / extent) - 1.)
+}
+
+impl Overscroll {
+    pub(crate) fn layout(&mut self, max: Point<Pixels>, extent: Size<Pixels>) {
+        (self.x.max, self.x.extent) = (max.x.into(), extent.width.into());
+        (self.y.max, self.y.extent) = (max.y.into(), extent.height.into());
+    }
+
+    /// Applies `delta` to `offset`, keeping what crosses an edge as overscroll; returns whether to repaint.
+    pub(crate) fn scroll(
+        &mut self,
+        offset: &mut Point<Pixels>,
+        delta: Point<Pixels>,
+        kind: TouchScroll,
+        phase: TouchPhase,
+        now: Instant,
+    ) -> bool {
+        let x = self.x.scroll(&mut offset.x, delta.x, kind, phase, now);
+        let y = self.y.scroll(&mut offset.y, delta.y, kind, phase, now);
+        x || y
+    }
+
+    /// The displacement past the edges to draw at `now`, and whether it is still springing back.
+    pub(crate) fn displacement(&mut self, now: Instant) -> (Point<Pixels>, bool) {
+        let (x, x_moving) = self.x.displacement(now);
+        let (y, y_moving) = self.y.displacement(now);
+        (point(px(x), px(y)), x_moving || y_moving)
+    }
+}
+
+impl AxisOverscroll {
+    fn scroll(
+        &mut self,
+        offset: &mut Pixels,
+        delta: Pixels,
+        kind: TouchScroll,
+        phase: TouchPhase,
+        now: Instant,
+    ) -> bool {
+        let delta = f32::from(delta);
+        if self.max <= 0. {
+            *offset += px(delta);
+            return delta != 0.;
+        }
+        let before = (*offset, self.displacement(now).0);
+        match kind {
+            TouchScroll::Drag => {
+                if let Some((spring, _)) = self.spring.take() {
+                    // A finger catches the bounce where it is.
+                    self.stretch = unrubber_band(spring.position, self.extent);
+                }
+                self.last_momentum = None;
+                self.fling_spent = false;
+                let total = f32::from(*offset) + self.stretch + delta;
+                let clamped = total.clamp(-self.max, 0.);
+                *offset = px(clamped);
+                self.stretch = total - clamped;
+                if matches!(phase, TouchPhase::Ended | TouchPhase::Cancelled) && self.stretch != 0.
+                {
+                    let position = rubber_band(self.stretch, self.extent);
+                    self.spring = Some((
+                        SpringState {
+                            position,
+                            velocity: 0.,
+                        },
+                        now,
+                    ));
+                    self.stretch = 0.;
+                    self.fling_spent = true;
+                }
+            }
+            TouchScroll::Momentum => {
+                if self.fling_spent {
+                    return false;
+                }
+                let dt = self.last_momentum.map_or(1. / 60., |last| {
+                    now.duration_since(last).as_secs_f32().max(1e-3)
+                });
+                self.last_momentum = Some(now);
+                let total = f32::from(*offset) + delta;
+                let clamped = total.clamp(-self.max, 0.);
+                *offset = px(clamped);
+                if total != clamped {
+                    let velocity = (delta / dt).clamp(-MAX_FLING_VELOCITY, MAX_FLING_VELOCITY);
+                    self.spring = Some((
+                        SpringState {
+                            position: 0.,
+                            velocity,
+                        },
+                        now,
+                    ));
+                    self.fling_spent = true;
+                }
+            }
+        }
+        // A bounce starting right at the edge has no displacement yet but still needs frames.
+        self.spring.is_some() || before != (*offset, self.displacement(now).0)
+    }
+
+    fn displacement(&mut self, now: Instant) -> (f32, bool) {
+        let Some((state, at)) = self.spring else {
+            return (rubber_band(self.stretch, self.extent), false);
+        };
+        let state = BOUNCE_SPRING.step(state, 0., now.duration_since(at).as_secs_f32());
+        if BOUNCE_SPRING.is_settled(state, 0., 0.5) {
+            self.spring = None;
+            return (0., false);
+        }
+        self.spring = Some((state, now));
+        (state.position, true)
+    }
 }
 
 impl OngoingScroll {
@@ -1663,6 +1821,97 @@ mod tests {
             now + Duration::from_millis(600),
         );
         assert!(!recognizer.has_momentum());
+    }
+
+    fn overscroll() -> (Overscroll, Point<Pixels>) {
+        let mut overscroll = Overscroll::default();
+        overscroll.layout(point(px(0.), px(1000.)), crate::size(px(400.), px(600.)));
+        (overscroll, Point::default())
+    }
+
+    #[test]
+    fn dragging_past_the_edge_resists_then_springs_back() {
+        let now = Instant::now();
+        let (mut overscroll, mut offset) = overscroll();
+        let ms = |n| now + Duration::from_millis(n);
+        let drag = |o: &mut Overscroll, offset: &mut Point<Pixels>, dy: f32, phase, at| {
+            o.scroll(offset, point(px(0.), px(dy)), TouchScroll::Drag, phase, at)
+        };
+
+        drag(
+            &mut overscroll,
+            &mut offset,
+            100.,
+            TouchPhase::Started,
+            ms(0),
+        );
+        drag(
+            &mut overscroll,
+            &mut offset,
+            100.,
+            TouchPhase::Moved,
+            ms(16),
+        );
+        let (shown, springing) = overscroll.displacement(ms(16));
+        assert_eq!(offset.y, px(0.), "the logical offset stays at the edge");
+        assert!(
+            shown.y > px(0.) && shown.y < px(200.),
+            "resisted: {shown:?}"
+        );
+        assert!(!springing, "a held finger holds the stretch");
+
+        drag(&mut overscroll, &mut offset, 0., TouchPhase::Ended, ms(32));
+        assert!(overscroll.displacement(ms(100)).0.y < shown.y);
+        assert_eq!(overscroll.displacement(ms(2000)), (Point::default(), false));
+        // The release's fling outlives the bounce; it must not bounce again.
+        overscroll.scroll(
+            &mut offset,
+            point(px(0.), px(20.)),
+            TouchScroll::Momentum,
+            TouchPhase::Moved,
+            ms(2016),
+        );
+        assert_eq!(overscroll.displacement(ms(2100)), (Point::default(), false));
+    }
+
+    #[test]
+    fn a_fling_into_the_edge_overshoots_and_returns() {
+        let now = Instant::now();
+        let (mut overscroll, mut offset) = overscroll();
+        offset.y = px(-990.);
+        let ms = |n| now + Duration::from_millis(n);
+
+        overscroll.scroll(
+            &mut offset,
+            point(px(0.), px(-20.)),
+            TouchScroll::Momentum,
+            TouchPhase::Moved,
+            ms(0),
+        );
+        overscroll.scroll(
+            &mut offset,
+            point(px(0.), px(-20.)),
+            TouchScroll::Momentum,
+            TouchPhase::Moved,
+            ms(16),
+        );
+        assert_eq!(offset.y, px(-1000.));
+        let (peak, springing) = overscroll.displacement(ms(80));
+        assert!(
+            springing && peak.y < px(0.),
+            "carried past the bottom edge: {peak:?}"
+        );
+        assert!(
+            !overscroll.scroll(
+                &mut offset,
+                point(px(0.), px(-20.)),
+                TouchScroll::Momentum,
+                TouchPhase::Moved,
+                ms(96)
+            ),
+            "the rest of the fling is spent on the bounce"
+        );
+        assert_eq!(overscroll.displacement(ms(2000)), (Point::default(), false));
     }
 
     #[test]

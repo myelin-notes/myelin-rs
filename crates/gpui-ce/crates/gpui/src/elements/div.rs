@@ -3204,7 +3204,19 @@ impl Interactivity {
                 scroll_handle_state.bounds = bounds;
             }
 
-            *scroll_offset
+            let mut shown = *scroll_offset;
+            if let Some(ongoing_scroll) = self.ongoing_scroll.as_ref() {
+                let mut ongoing_scroll = ongoing_scroll.borrow_mut();
+                ongoing_scroll.overscroll.layout(scroll_max, bounds.size);
+                let (displacement, springing) = ongoing_scroll
+                    .overscroll
+                    .displacement(scheduler::Instant::now());
+                shown += displacement;
+                if springing {
+                    window.request_animation_frame();
+                }
+            }
+            shown
         } else {
             Point::default()
         }
@@ -4138,6 +4150,21 @@ impl Interactivity {
                         } else {
                             delta_x = Pixels::ZERO;
                         }
+                    }
+                    if let (Some(kind), Some(ongoing_scroll)) =
+                        (window.touch_scroll, &ongoing_scroll)
+                    {
+                        let moved = ongoing_scroll.borrow_mut().overscroll.scroll(
+                            &mut scroll_offset,
+                            point(delta_x, delta_y),
+                            kind,
+                            event.touch_phase,
+                            scheduler::Instant::now(),
+                        );
+                        if moved {
+                            cx.notify(current_view);
+                        }
+                        return;
                     }
                     scroll_offset.y += delta_y;
                     scroll_offset.x += delta_x;

@@ -90,6 +90,10 @@ impl Theme {
 
     pub fn text<S: Styled>(&self, s: S, t: &TextStyle) -> S {
         let mut s = s.font_family(self.font(t.family)).text_size(t.size).font_weight(t.weight).text_color(t.color);
+        if matches!(t.family, FontFamily::Mono) {
+            // JetBrains Mono's `calt` ligature lookups made shaping the per-frame stats line ~9 ms on iPad (debug); UI numbers don't need them.
+            s = s.font_features(gpui::FontFeatures::disable_ligatures());
+        }
         if t.italic {
             s = s.italic();
         }
