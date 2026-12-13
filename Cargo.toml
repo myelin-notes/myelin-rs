@@ -34,6 +34,5 @@ base64 = "0.22"
 flate2 = "1"
 tar = { version = "0.4", default-features = false }
 
-# Dependencies (gpui, taffy, parley included) build optimized even in dev: at opt-level 0, laying out the settings page took 30-80 ms per scroll frame on an A10 iPad. Our own crates stay debuggable.
 [profile.dev.package."*"]
 opt-level = 2

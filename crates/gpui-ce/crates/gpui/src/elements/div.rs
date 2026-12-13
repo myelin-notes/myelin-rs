@@ -3208,8 +3208,9 @@ impl Interactivity {
             if let Some(ongoing_scroll) = self.ongoing_scroll.as_ref() {
                 let mut ongoing_scroll = ongoing_scroll.borrow_mut();
                 ongoing_scroll.overscroll.layout(scroll_max, bounds.size);
-                let (displacement, springing) =
-                    ongoing_scroll.overscroll.displacement(scheduler::Instant::now());
+                let (displacement, springing) = ongoing_scroll
+                    .overscroll
+                    .displacement(scheduler::Instant::now());
                 shown += displacement;
                 if springing {
                     window.request_animation_frame();
@@ -4151,7 +4152,7 @@ impl Interactivity {
                         }
                     }
                     if let (Some(kind), Some(ongoing_scroll)) =
-                        (window.touch_overscroll(), &ongoing_scroll)
+                        (window.touch_scroll, &ongoing_scroll)
                     {
                         let moved = ongoing_scroll.borrow_mut().overscroll.scroll(
                             &mut scroll_offset,

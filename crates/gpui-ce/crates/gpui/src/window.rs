@@ -1363,7 +1363,7 @@ pub struct Window {
     window_profiler: profiler::WindowProfiler,
     last_input_modality: InputModality,
     touch_gestures: TouchGestureRecognizer,
-    touch_scroll: Option<TouchScroll>,
+    pub(crate) touch_scroll: Option<TouchScroll>,
     touch_prediction_enabled: bool,
     long_press_timer: Option<Task<()>>,
     long_press_capture: Option<EntityId>,
@@ -6367,11 +6367,6 @@ impl Window {
             })
             .log_err();
         }));
-    }
-
-    /// The touch scroll being dispatched, which scroll containers rubber-band past their edges.
-    pub(crate) fn touch_overscroll(&self) -> Option<TouchScroll> {
-        self.touch_scroll
     }
 
     fn schedule_touch_momentum_tick(&mut self) {
