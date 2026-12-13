@@ -27,7 +27,7 @@ use myelin_core::{
 };
 
 use crate::{
-    blocks::{audio::{self, AudioIo, AudioRenderer}, edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, shape, text::TextRenderer},
+    blocks::{audio::{self, AudioIo, AudioRenderer}, code::{self, runs::Runs}, edit::Edit, RendererInit, VisibleBlock, PrepareCtx, latex::LatexRenderer, page::PageRenderer, pdf::PdfRenderer, shape, text::TextRenderer},
     gpu::{GpuInk, LevelMover},
     ink::{self, Ink},
     render::{FillVertex, Frame, LayerDraw, Quad, Renderer, target_color},
@@ -142,6 +142,7 @@ pub struct CanvasView {
     presses: u64,
     hover: Option<[f32; 2]>,
     pub(crate) audio: AudioIo,
+    pub(crate) runs: Runs,
 }
 
 fn xy(p: Point<Pixels>) -> [f32; 2] {
@@ -242,6 +243,7 @@ impl CanvasView {
             presses: 0,
             hover: None,
             audio: AudioIo::new(Default::default()),
+            runs: Runs::default(),
         }
     }
 
@@ -367,7 +369,7 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn scroll(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
+    pub(crate) fn scroll(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
         let d = match e.delta {
             ScrollDelta::Pixels(p) => xy(p),
             ScrollDelta::Lines(l) => [l.x * 20.0, l.y * 20.0],
@@ -613,7 +615,9 @@ impl Render for CanvasView {
         self.drain_input();
         self.session.tick(&mut self.doc, now);
         self.audio.sync(&mut self.doc);
-        if self.session.animating() || self.audio.animating() {
+        self.runs.prune(&self.doc);
+        let moved = self.sync_cards();
+        if self.session.animating() || self.audio.animating() || self.runs.live() || moved {
             window.request_animation_frame();
         }
         self.render_gpu(window, &th, cx);
@@ -663,6 +667,8 @@ impl Render for CanvasView {
             None => None,
         };
 
+        let code_ui = code::ui::overlay(self, window, &th, cx);
+
         div()
             .size_full()
             .relative()
@@ -700,5 +706,6 @@ impl Render for CanvasView {
             .children(audio)
             .children(chrome)
             .children(overlay)
+            .children(code_ui)
     }
 }

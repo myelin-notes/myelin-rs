@@ -401,6 +401,7 @@ impl Chrome {
                     cx.notify();
                 }))
             });
+            let detach = c.detach_ui().map(|running| self.bar_button(th, layout, "detach", ui::t!(cx, canvas.codeOutput.detach), icons::UNLINK, false, !live || running, None, |t| t.detach_card()));
             let delete = self.bar_button(th, layout, "delete", ui::t!(cx, canvas.selectionToolbar.delete), icons::TRASH, false, !live, Some(th.tokens.palette.destructive_text), |t| t.session.delete_selected(&mut t.doc));
             let measured = self.bar_size.clone();
             // Placement needs the bar's size, which is only known after layout: re-place on the next frame whenever it changes.
@@ -418,6 +419,7 @@ impl Chrome {
                 .when_some(anchor, |b, a| b.children(a).child(ui::divider(th, false).mx(px(3.))))
                 .when_some(fill, |b, f| b.child(f).child(ui::divider(th, false).mx(px(3.))))
                 .when_some(ink_button, |b, i| b.child(i).child(ui::divider(th, false).mx(px(3.))))
+                .when_some(detach, |b, d| b.child(d).child(ui::divider(th, false).mx(px(3.))))
                 .child(delete)
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();
