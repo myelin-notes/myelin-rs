@@ -126,10 +126,7 @@ impl RunBuffer {
         let mut bytes = 0;
         let mut index = (start - oldest) as usize;
         while index < self.items.len() && items.len() < POLL_MAX_LINES && bytes < POLL_MAX_BYTES {
-            let item = match &self.items[index] {
-                RawItem::Line { stream, text } => RawItem::Line { stream: *stream, text: text.clone() },
-                RawItem::Display { bundle } => RawItem::Display { bundle: bundle.clone() },
-            };
+            let item = self.items[index].clone();
             bytes += item.byte_len();
             items.push(item);
             index += 1;

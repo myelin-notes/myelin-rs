@@ -9,6 +9,7 @@ pub mod ui;
 pub mod runner;
 pub mod store;
 
+#[derive(Clone)]
 pub enum RawItem {
     Line { stream: Stream, text: String },
     /// A MIME bundle as JSON text.

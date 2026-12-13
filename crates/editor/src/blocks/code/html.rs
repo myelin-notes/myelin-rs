@@ -60,11 +60,9 @@ impl Frames {
 
 #[cfg(any(target_os = "macos", target_os = "windows"))]
 mod frame {
-    use std::{borrow::Cow, cell::{Cell, RefCell}, rc::Rc};
+    use std::{borrow::Cow, cell::{Cell, RefCell}, collections::{HashMap, HashSet, hash_map::Entry}, rc::Rc};
 
-    use std::collections::{HashMap, HashSet};
-
-    use futures::{StreamExt as _, channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded}};
+    use futures::{StreamExt as _, channel::mpsc::{UnboundedSender, unbounded}};
     use gpui::{Context, Task, Window};
     #[cfg(target_os = "windows")]
     use wry::{Rect, dpi::{LogicalPosition, LogicalSize}};
@@ -241,42 +239,45 @@ mod frame {
 
         /// Places the frame at window px bounds with `clip` CSS px of its top cut off (`None` when out of view), `zoom` times its CSS size.
         pub fn show(&mut self, window: &mut Window, k: Key, html: &str, placed: Option<([f32; 4], f32)>, zoom: f32, above: &[[f32; 4]], cx: &mut Context<CanvasView>) {
-            if placed.is_none() && !self.map.contains_key(&k) {
-                return;
-            }
-            if !self.map.contains_key(&k) {
-                let tx = self.tx.get_or_insert_with(|| {
-                    let (tx, rx): (_, UnboundedReceiver<(Key, Msg)>) = unbounded();
-                    self.task = Some(cx.spawn(async move |this, cx| {
-                        let mut rx = rx;
-                        while let Some((k, m)) = rx.next().await {
-                            if this.update(cx, |v, cx| (v.runs.frames.on_msg(k, m), cx.notify())).is_err() {
-                                break;
+            let frame = match self.map.entry(k) {
+                Entry::Occupied(entry) => entry.into_mut(),
+                Entry::Vacant(_) if placed.is_none() => return,
+                Entry::Vacant(entry) => {
+                    let tx = self.tx.get_or_insert_with(|| {
+                        let (tx, mut rx) = unbounded();
+                        self.task = Some(cx.spawn(async move |this, cx| {
+                            while let Some((k, m)) = rx.next().await {
+                                if this.update(cx, |v, cx| {
+                                    v.runs.frames.on_msg(k, m);
+                                    cx.notify();
+                                }).is_err() {
+                                    break;
+                                }
                             }
+                        }));
+                        tx
+                    });
+                    let Some(f) = Frame::new(window, k, html.to_owned(), tx.clone()) else { return };
+                    let frame = Rc::new(RefCell::new(f));
+                    let weak = Rc::downgrade(&frame);
+                    let marker = self.marker.clone();
+                    window.observe_hitboxes(move |hits, tooltip, scale| {
+                        let Some(frame) = weak.upgrade() else { return false };
+                        let mut frame = frame.borrow_mut();
+                        if let Some(i) = hits.iter().position(|h| Some(h.id) == marker.get()) {
+                            frame.place(&hits[i + 1..], tooltip, scale);
+                        } else {
+                            frame.hide();
                         }
-                    }));
-                    tx
-                });
-                let Some(f) = Frame::new(window, k, html.to_owned(), tx.clone()) else { return };
-                let frame = Rc::new(RefCell::new(f));
-                let weak = Rc::downgrade(&frame);
-                let marker = self.marker.clone();
-                window.observe_hitboxes(move |hits, tooltip, scale| {
-                    let Some(frame) = weak.upgrade() else { return false };
-                    let mut frame = frame.borrow_mut();
-                    if let Some(i) = hits.iter().position(|h| Some(h.id) == marker.get()) {
-                        frame.place(&hits[i + 1..], tooltip, scale);
-                    } else {
-                        frame.hide();
-                    }
-                    true
-                });
-                self.map.insert(k, frame);
-            }
+                        true
+                    });
+                    entry.insert(frame)
+                }
+            };
             if placed.is_some() {
                 self.shown.insert(k);
             }
-            let mut frame = self.map[&k].borrow_mut();
+            let mut frame = frame.borrow_mut();
             frame.placement = placed.map(|(b, clip)| (b, zoom, clip));
             frame.above.clear();
             frame.above.extend_from_slice(above);

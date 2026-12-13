@@ -81,7 +81,7 @@ impl Store {
             RawItem::Line { stream, text } => RunItem::Line { stream, text },
             RawItem::Display { bundle } => parse_display(&bundle).unwrap_or_else(|| stderr("[unreadable display output]".into())),
         });
-        self.append(id, items.collect::<Vec<_>>());
+        self.append(id, items);
         let done = poll.finished && drained;
         if done {
             self.end(id, poll.exit_code, poll.error);

@@ -482,7 +482,6 @@ impl CanvasView {
                     BlockKind::Audio { .. } => gpu.audio.prepare(&mut ctx, &mut gpu.text, &self.audio, doc.client_id(), th, srgb, cx),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx),
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
-                    // ponytail: phase 2 draws the card.
                     BlockKind::CodeOutput { .. } => {}
                     BlockKind::Shape { .. } => {} // drawn with the ink so it layers and previews drags like a stroke
                 }
