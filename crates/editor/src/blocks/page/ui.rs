@@ -707,8 +707,8 @@ impl PageEditor {
         let (m, node, rows) = self.ed.language_menu(doc)?;
         let laid = self.ed.laid.as_ref()?;
         let chip = laid.chips.iter().find(|c| c.para == node)?;
-        let at = self.to_window([chip.rect[0] + chip.rect[2], chip.rect[1] + chip.rect[3]]);
-        let (left, top) = (at.x - px(WIDTH), at.y + px(4.0));
+        let at = self.to_window([chip.rect[0], chip.rect[1] + chip.rect[3]]);
+        let (left, top) = (at.x, at.y + px(4.0));
         let first = (m.pick + 1).saturating_sub(SHOWN);
         let wheel = entity.clone();
         let mut menu = panel(ink, paper, 8.0)

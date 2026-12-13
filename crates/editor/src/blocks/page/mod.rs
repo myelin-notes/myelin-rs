@@ -37,7 +37,8 @@ pub mod widget;
 
 use input::PageEdit;
 use layout::{Glyph, Laid, Measure, ObjKind, ShapedLine, ShapedRun, Shaper};
-use para::{CALLOUT_TINT, OBJECT_CHAR, Style, Widget, paras};
+use highlight::{COMMENT, CONSTANT, KEYWORD, STRING, TAG};
+use para::{CALLOUT_TINT, CODE_BG, OBJECT_CHAR, Style, Widget, paras};
 use widget::{Sizes, Source};
 use ui::PageEditor;
 use chrome::{Chrome, Format};
@@ -218,17 +219,20 @@ pub struct PageRenderer {
     pub chrome: Chrome,
 }
 
-// GitHub light and dark, as the TS app's syntax tokens: comment, keyword, string, constant, type, function, tag.
-const SYNTAX: [[[u8; 3]; 7]; 2] = [
-    [[0x6e, 0x77, 0x81], [0xcf, 0x22, 0x2e], [0x0a, 0x30, 0x69], [0x05, 0x50, 0xae], [0x95, 0x38, 0x00], [0x82, 0x50, 0xdf], [0x11, 0x63, 0x29]],
-    [[0x8b, 0x94, 0x9e], [0xff, 0x7b, 0x72], [0xa5, 0xd6, 0xff], [0x79, 0xc0, 0xff], [0xff, 0xa6, 0x57], [0xd2, 0xa8, 0xff], [0x7e, 0xe7, 0x87]],
-];
+// The Myelin mock's code palette, (light, dark): --ink-3, --code-k, --signal-ink and the block's --surface.
+const MUTED: [[u8; 3]; 2] = [[0x5b, 0x66, 0x77], [0x8f, 0x99, 0xa7]];
+const CODE_K: [[u8; 3]; 2] = [[0x7c, 0x3a, 0xed], [0xc4, 0xb5, 0xfd]];
+const LITERAL: [[u8; 3]; 2] = [[0x00, 0x70, 0x4a], [0x6f, 0xfb, 0xbe]];
+const SURFACE: [[u8; 3]; 2] = [[0xf2, 0xf4, 0xf6], [0x19, 0x1e, 0x25]];
 const CALLOUT_RGB: [[u8; 3]; 7] = [[8, 109, 221], [0, 191, 188], [8, 185, 78], [236, 117, 0], [233, 49, 71], [120, 82, 238], [158, 158, 158]];
 
 /// sRGB (0..=255) of a `Style::tint`, or `None` for the ink.
 pub fn tint_rgb(tint: u8, dark: bool) -> Option<[f32; 3]> {
     match tint {
-        1..=7 => Some(SYNTAX[usize::from(dark)][usize::from(tint) - 1].map(f32::from)),
+        COMMENT => Some(MUTED[usize::from(dark)].map(f32::from)),
+        KEYWORD | TAG => Some(CODE_K[usize::from(dark)].map(f32::from)),
+        STRING | CONSTANT => Some(LITERAL[usize::from(dark)].map(f32::from)),
+        CODE_BG => Some(SURFACE[usize::from(dark)].map(f32::from)),
         CALLOUT_TINT.. => {
             // Mixed toward the text colour so titles stay legible on both light and dark pages.
             let (rgb, ink) = (CALLOUT_RGB[usize::from(tint - CALLOUT_TINT).min(6)], if dark { 230.0 } else { 26.0 });
@@ -384,14 +388,14 @@ impl PageRenderer {
                         let mut q = Band { solid: Vec::new(), glyphs: Vec::new(), incomplete: false, used: true };
                         for d in laid.decos.iter().filter(|d| d.band == b) {
                             let c = if d.link { LINK } else { tint_color(d.tint, dark, self.srgb).unwrap_or(ink) };
-                            q.solid.push(Quad::solid(d.rect, scaled(c, d.alpha)));
+                            q.solid.push(if d.radius > 0.0 { Quad::rounded(d.rect, d.radius, scaled(c, d.alpha)) } else { Quad::solid(d.rect, scaled(c, d.alpha)) });
                         }
                         let cells = laid.cells.iter().map(|c| &c.line).filter(|l| l.band == b);
                         let numbers = laid.numbers.iter().filter(|l| l.band == b);
                         for l in laid.bands.get(b as usize).into_iter().flat_map(|r| &laid.lines[r.clone()]).chain(cells).chain(numbers) {
                             for run in &l.runs {
                                 let k = bucket(run.size * ppu);
-                                let base = tint_color(run.style.tint, dark, self.srgb).unwrap_or(if run.style.link { LINK } else if run.style.bold || run.style.display { ink } else { body });
+                                let base = tint_color(run.style.tint, dark, self.srgb).unwrap_or(if run.style.link { LINK } else if run.style.bold || run.style.display || run.style.mono { ink } else { body });
                                 for gl in &run.glyphs {
                                     let (quad, partial) = glyphs.quad(ctx.queue, run.font, gl.id, run.size, k, [l.pos[0] + gl.pos[0], l.pos[1] + gl.pos[1]], base);
                                     q.incomplete |= partial;

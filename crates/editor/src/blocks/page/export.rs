@@ -22,7 +22,7 @@ const NUMBER_GRAY: [u8; 3] = [90, 94, 98];
 pub enum Item {
     /// `y` is the baseline and `size` the font size, both in points.
     Text { x: f32, y: f32, text: String, size: f32, mono: bool, bold: bool, italic: bool, color: [u8; 3] },
-    Rect { rect: [f32; 4], color: [u8; 3], alpha: f32 },
+    Rect { rect: [f32; 4], radius: f32, color: [u8; 3], alpha: f32 },
     Fill { pts: Vec<[f32; 2]>, color: [u8; 3], alpha: f32 },
     Picture { rect: [f32; 4], kind: ObjKind },
 }
@@ -103,7 +103,7 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], pal
     for d in &laid.decos {
         let color = if d.link { LINK } else { tint_rgb(d.tint, false).map_or(INK, |c| c.map(|v| v.round() as u8)) };
         let [x, y] = pt(d.band, d.rect[0], d.rect[1]);
-        out[at(d.band)].items.push(Item::Rect { rect: [x, y, d.rect[2] * PT, d.rect[3] * PT], color, alpha: d.alpha });
+        out[at(d.band)].items.push(Item::Rect { rect: [x, y, d.rect[2] * PT, d.rect[3] * PT], radius: d.radius * PT, color, alpha: d.alpha });
     }
     for o in laid.objects.iter().filter(|o| o.kind != ObjKind::Missing) {
         let [x, y] = pt(o.band, o.rect[0], o.rect[1]);
