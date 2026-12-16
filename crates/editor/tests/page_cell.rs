@@ -134,7 +134,7 @@ fn a_click_puts_the_caret_in_the_cell_and_a_drag_selects_inside_it() {
     assert_eq!(r.cell(), Some((1, 1, 0, 6)), "a double click picks the word");
     let cr = CellRef { node: 1, row: 1, col: 1 };
     assert_eq!(r.ed.cell_ref(), Some(cr));
-    assert_eq!(r.ed.selected(&r.doc), "abcdef");
+    assert_eq!(r.ed.selected(&r.doc).unwrap().text().unwrap(), "abcdef");
 }
 
 #[test]

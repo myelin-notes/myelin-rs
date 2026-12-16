@@ -3,7 +3,7 @@ use std::{cell::Cell, ops::Range, time::Instant};
 use gpui::prelude::FluentBuilder;
 use gpui::Context;
 use gpui::{
-    AnyElement, App, AppContext, Bounds, ClipboardEntry, ClipboardItem, ColorExt, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, Focusable, FocusHandle, FontWeight, Hsla,
+    AnyElement, App, AppContext, Bounds, ClipboardEntry, ColorExt, DispatchPhase, ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, Focusable, FocusHandle, FontWeight, Hsla,
     InteractiveElement, IntoElement, StatefulInteractiveElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, ScrollHandle, SharedString, Styled, UTF16Selection, WeakEntity, Window, canvas,
     div, point, px, size,
 };
@@ -299,26 +299,23 @@ impl PageEditor {
     }
 
     fn copy(&mut self, cx: &mut Context<Self>, cut: bool) {
-        let Some(s) = self.with_doc(cx, |ed, doc| {
-            let s = ed.selected(doc);
-            if cut && !s.is_empty() {
+        let item = self.with_doc(cx, |ed, doc| {
+            let item = ed.selected(doc)?;
+            if cut {
                 ed.delete(doc, true, Unit::Grapheme);
                 doc.page_undo_boundary(ed.id);
             }
-            s
-        }) else {
-            return;
-        };
-        if !s.is_empty() {
-            cx.write_to_clipboard(ClipboardItem::new_string(s));
+            Some(item)
+        });
+        if let Some(Some(item)) = item {
+            cx.write_to_clipboard(item);
         }
     }
 
-    // ponytail: paste is plain text or images; converting rich clipboard HTML to markdown waits until it is needed.
     fn paste(&mut self, cx: &mut Context<Self>) {
         let Some(item) = cx.read_from_clipboard() else { return };
-        if let Some(s) = item.text() {
-            self.with_doc(cx, |ed, doc| ed.paste(doc, &s));
+        if item.entries().iter().any(|entry| matches!(entry, ClipboardEntry::String(_))) {
+            self.with_doc(cx, |ed, doc| ed.paste_clipboard(doc, &item));
             return;
         }
         let images = item.entries().iter().flat_map(|e| match e {

@@ -1,6 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
 mod cell;
+mod clipboard;
 mod nest;
 
 use myelin_core::{
@@ -677,34 +678,6 @@ impl PageEdit {
         let kind = keys::block_kind(&cur, kind);
         let at = self.head;
         self.run(doc, |d, id| d.set_node_kind(id, n, kind).map(|()| at));
-    }
-
-    /// The selection as markdown, tables as GFM.
-    pub fn selected(&self, doc: &Document) -> String {
-        if self.cell.is_some() {
-            return self.cell_text(doc).get(self.cell_sel()).unwrap_or_default().to_owned();
-        }
-        let (lo, hi) = self.sel();
-        page(doc, self.id).map(|p| p.markdown(lo, hi)).unwrap_or_default()
-    }
-
-    /// Replaces the selection with markdown: tables become table nodes, marks come through; into a code body it is just text.
-    pub fn paste(&mut self, doc: &mut Document, s: &str) {
-        if self.cell.is_some() {
-            let r = self.cell_sel();
-            doc.page_undo_boundary(self.id);
-            self.cell_replace(doc, r, s, false);
-            return doc.page_undo_boundary(self.id);
-        }
-        let (lo, hi) = self.sel();
-        let raw = lo.node == hi.node && doc.nodes(self.id).get(lo.node).is_some_and(|n| matches!(n.kind, Kind::Code { .. }));
-        self.run(doc, |d, id| {
-            if !raw {
-                return d.paste_markdown(id, lo, hi, s);
-            }
-            let at = if lo == hi { lo } else { d.delete(id, lo, hi)? };
-            d.insert(id, at, s, &Marks::default())
-        });
     }
 
     /// Stores a pasted or dropped image as a blob and inserts it as a figure of its own; bytes that are not an image are ignored.

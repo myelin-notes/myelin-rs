@@ -10,7 +10,7 @@ use crate::{
 /// Stands for an inline formula in `Node::text`; one byte, like the embed it mirrors in yrs.
 pub const OBJECT: char = '\u{1}';
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct Marks {
     pub bold: bool,
     pub italic: bool,
@@ -49,7 +49,7 @@ impl MarkEdit {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Prop {
     Num(f64),
     Str(String),
@@ -65,7 +65,7 @@ pub struct Pos {
     pub at: usize,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub enum Kind {
     Para,
     Heading(u8),
@@ -124,7 +124,7 @@ impl Kind {
 }
 
 /// A plain description of a node's content, what markdown parsing produces and what is written into yrs.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct NodeData {
     pub kind: Kind,
     pub text: String,
