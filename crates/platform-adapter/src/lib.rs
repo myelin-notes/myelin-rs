@@ -69,3 +69,6 @@ macro_rules! main {
         }
     };
 }
+
+#[cfg(target_os = "android")]
+pub use android::output::OutputView;

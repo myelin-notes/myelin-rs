@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::{
     card::{LINE_H, Row},
-    html::{FIT_WIDTH, HTML_FRAMES},
+    html::{FIT_WIDTH, supported},
 };
 
 const MARGIN: f32 = 4.0;
@@ -21,10 +21,9 @@ pub const CELL_PAD: f32 = 16.0;
 const SVG_RASTER: f32 = 2.0;
 
 /// The MIME type an item renders as, or `None` when it renders as its text.
-// ponytail: without a webview, HTML-only output (and detached cards trimmed to HTML) shows as its text/plain, which is gone after trimming; keep a plain fallback in `trim_for_storage` if Linux needs it.
 pub fn mime(item: &RunItem) -> Option<&'static str> {
     let RunItem::Display { data, .. } = item else { return None };
-    RICH_MIMES.into_iter().filter(|m| HTML_FRAMES || *m != "text/html").find(|m| data.get(*m).is_some_and(|v| !v.is_null()))
+    RICH_MIMES.into_iter().filter(|m| supported() || *m != "text/html").find(|m| data.get(*m).is_some_and(|v| !v.is_null()))
 }
 
 pub struct TableView {

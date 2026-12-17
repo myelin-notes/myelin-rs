@@ -452,7 +452,6 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         );
         any = true;
     }
-    #[cfg(any(target_os = "macos", target_os = "windows"))]
     if !html_todo.is_empty() {
         // Cached canvas hitboxes retain their IDs while the HUD above them changes.
         let marker = v.runs.frames.marker();

@@ -32,6 +32,7 @@ object MoblServices {
     fun sync(method: String, arg: String): String? {
         val activity = MoblBridge.activity ?: return null
         return when (method) {
+            "output" -> OutputViews.command(activity, org.json.JSONObject(arg))
             "appearance" -> activity.resources.configuration.uiMode.toString()
             "clipboardRead" -> activity.getSystemService(ClipboardManager::class.java)
                 .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(activity)?.toString()

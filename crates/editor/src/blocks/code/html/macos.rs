@@ -68,28 +68,8 @@ impl Host {
     }
 
     pub(super) fn mask(&self, visible: &[[i32; 4]]) {
-        use objc2_core_graphics::CGMutablePath;
-        use objc2_quartz_core::CAShapeLayer;
         self.ivars().replace(visible.to_vec());
         let Some(layer) = self.layer() else { return };
-        if visible.is_empty() {
-            unsafe { layer.setMask(None) };
-            return;
-        }
-        let bounds = layer.bounds();
-        let path = CGMutablePath::new();
-        for &[x, y, w, h] in visible {
-            let mut rect = bounds;
-            rect.origin.x = x.into();
-            rect.origin.y = y.into();
-            rect.size.width = w.into();
-            rect.size.height = h.into();
-            unsafe { CGMutablePath::add_rect(Some(&path), std::ptr::null(), rect) };
-        }
-        let mask = CAShapeLayer::new();
-        mask.setFrame(bounds);
-        mask.setPath(Some(&path));
-        // Only an unparented layer can be used as a mask.
-        unsafe { layer.setMask(Some(&mask)) };
+        super::native::mask_layer(&layer, visible);
     }
 }

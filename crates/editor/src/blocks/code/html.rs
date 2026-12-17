@@ -3,7 +3,12 @@ use myelin_core::block::BlockId;
 pub const INITIAL_HEIGHT: f32 = 400.0;
 pub const MAX_HEIGHT: f32 = 800.0;
 pub const FIT_WIDTH: f32 = 640.0;
-pub const HTML_FRAMES: bool = cfg!(any(target_os = "macos", target_os = "windows"));
+pub fn supported() -> bool {
+    #[cfg(target_os = "linux")]
+    return gpui::guess_compositor() == "X11";
+    #[cfg(not(target_os = "linux"))]
+    true
+}
 
 const MIN_HEIGHT: f32 = 24.0;
 const MAX_MSG: usize = 128;
@@ -37,60 +42,63 @@ mod windows;
 
 pub type Key = (BlockId, u64);
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
 pub use frame::Frames;
 
-/// Platforms without a child webview render HTML output as its other representations.
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-#[derive(Default)]
-pub struct Frames;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(any(target_os = "macos", target_os = "windows", target_os = "ios", target_os = "linux"))]
+mod native;
+#[cfg(target_family = "wasm")]
+#[path = "html/web.rs"]
+mod embedded;
 
-#[cfg(not(any(target_os = "macos", target_os = "windows")))]
-impl Frames {
-    pub fn height(&self, _: Key) -> f32 {
-        INITIAL_HEIGHT
-    }
+#[cfg(target_os = "android")]
+#[path = "html/android.rs"]
+mod embedded;
 
-    pub fn on_msg(&mut self, _: Key, _: Msg) {}
-
-    pub fn show(&mut self, _: &gpui::Window, _: Key, _: &str, _: Option<([f32; 4], f32)>, _: f32, _: &[[f32; 4]], _: &mut gpui::Context<crate::view::CanvasView>) {}
-
-    pub fn sweep(&mut self, _: impl Fn(Key) -> bool) {}
+#[cfg(any(target_family = "wasm", target_os = "android"))]
+fn document(html: &str) -> String {
+    // Keep even closing script tags inside the JSON string until the sandbox writes the result.
+    let data = serde_json::to_string(html).unwrap().replace('<', "\\u003c");
+    include_str!("output_frame.html")
+        .replace("/*policy*/", &format!(r#"`<meta http-equiv="Content-Security-Policy" content="{CSP}">` +"#))
+        .replace("window.ipc.postMessage(JSON.stringify({ type: 'ready' }));", &format!("window.__render({data});"))
 }
 
-#[cfg(any(target_os = "macos", target_os = "windows"))]
+struct Layout<'a> {
+    bounds: [i32; 4],
+    #[cfg_attr(target_family = "wasm", allow(dead_code))]
+    scale: f32,
+    zoom: f32,
+    clip: i32,
+    mask: &'a [[i32; 4]],
+}
+
+// Output may load chart libraries from a CDN; nothing else, and no app IPC beyond the frame's own messages.
+const CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https:; \
+        style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; \
+        connect-src https:; worker-src blob:";
+
 mod frame {
-    use std::{borrow::Cow, cell::{Cell, RefCell}, collections::{HashMap, HashSet, hash_map::Entry}, rc::Rc};
+    use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, hash_map::Entry}, rc::Rc};
 
     use futures::{StreamExt as _, channel::mpsc::{UnboundedSender, unbounded}};
     use gpui::{Context, Task, Window};
-    #[cfg(target_os = "windows")]
-    use wry::{Rect, dpi::{LogicalPosition, LogicalSize}};
-    use wry::{
-        NewWindowResponse, WebView, WebViewBuilder,
-        http::Response,
-    };
-
-    use super::{INITIAL_HEIGHT, Key, Msg, parse_msg};
+    use super::{INITIAL_HEIGHT, Key, Msg};
     use crate::view::CanvasView;
-
-    // Output may load chart libraries from a CDN; nothing else, and no app IPC beyond the frame's own messages.
-    const CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' https:; \
-        style-src 'unsafe-inline' https:; img-src data: blob: https:; font-src data: https:; \
-        connect-src https:; worker-src blob:";
-    const PAGE: &[u8] = include_bytes!("output_frame.html");
-    const ORIGINS: [&str; 2] = ["myelin-output://localhost/", "http://myelin-output.localhost/"];
+    #[cfg(any(target_os = "android", target_family = "wasm"))]
+    use super::embedded::View;
+    #[cfg(not(any(target_os = "android", target_family = "wasm")))]
+    use super::native::View;
 
     struct Frame {
-        view: WebView,
-        #[cfg(target_os = "macos")]
-        host: objc2::rc::Retained<super::macos::Host>,
+        view: View,
         scale: f32,
         placement: Option<([f32; 4], f32, f32)>,
         above: Vec<[f32; 4]>,
         height: f32,
-        html: String,
-        ready: bool,
         visible: bool,
         bounds: Option<[i32; 4]>,
         zoom: f32,
@@ -98,43 +106,11 @@ mod frame {
         mask: Vec<[i32; 4]>,
     }
 
-    #[cfg(target_os = "macos")]
-    impl Drop for Frame {
-        fn drop(&mut self) {
-            self.host.removeFromSuperview();
-        }
-    }
-
-    #[cfg(target_os = "windows")]
-    fn rect(r: [i32; 4]) -> Rect {
-        Rect { position: LogicalPosition::new(r[0] as f64, r[1] as f64).into(), size: LogicalSize::new(r[2].max(1) as f64, r[3].max(1) as f64).into() }
-    }
-
     impl Frame {
-        fn new(window: &Window, key: Key, html: String, tx: UnboundedSender<(Key, Msg)>) -> Option<Self> {
-            let view = WebViewBuilder::new()
-                .with_custom_protocol("myelin-output".into(), |_, _| {
-                    Response::builder().header("Content-Type", "text/html; charset=utf-8").header("Content-Security-Policy", CSP).body(Cow::Borrowed(PAGE)).expect("static response is valid")
-                })
-                .with_url("myelin-output://localhost/")
-                .with_background_color((255, 255, 255, 255))
-                .with_visible(false)
-                .with_navigation_handler(|url| ORIGINS.iter().any(|o| url == *o) || url.starts_with("about:"))
-                .with_new_window_req_handler(|_, _| NewWindowResponse::Deny)
-                .with_ipc_handler(move |req| {
-                    if let Some(m) = parse_msg(req.body()) {
-                        tx.unbounded_send((key, m)).ok();
-                    }
-                })
-                .build_as_child(window)
-                .map_err(|e| log::warn!("output frame: {e}"))
-                .ok()?;
-            #[cfg(target_os = "macos")]
-            let host = super::macos::Host::attach(&view)?;
+        fn new(window: &Window, key: Key, html: &str, tx: UnboundedSender<(Key, Msg)>) -> Option<Self> {
+            let view = View::new(window, key, html, tx)?;
             Some(Self {
-                #[cfg(target_os = "macos")]
-                host,
-                view, height: INITIAL_HEIGHT, html, ready: false, visible: false,
+                view, height: INITIAL_HEIGHT, visible: false,
                 bounds: None, zoom: 1.0, clip: 0, scale: 1.0,
                 placement: None, above: Vec::new(), mask: Vec::new(),
             })
@@ -144,18 +120,16 @@ mod frame {
             match m {
                 Msg::Height(h) => self.height = h,
                 Msg::Ready => {
-                    let js = format!("window.__render({})", serde_json::to_string(&self.html).unwrap_or_default());
-                    self.ready = self.view.evaluate_script(&js).is_ok();
-                    self.clip = 0;
+                    #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                    self.view.render();
+                    self.clip = -1;
                 }
             }
         }
 
         fn hide(&mut self) {
             if std::mem::take(&mut self.visible) {
-                self.view.set_visible(false).ok();
-                #[cfg(target_os = "macos")]
-                self.host.setHidden(true);
+                self.view.hide();
             }
         }
 
@@ -176,38 +150,26 @@ mod frame {
             if visible == [[0, 0, b[2], b[3]]] {
                 visible.clear();
             }
-            let resized = self.bounds.is_none_or(|old| old[2..] != b[2..]);
-            if self.bounds != Some(b) || self.scale != scale {
-                #[cfg(target_os = "macos")]
-                self.host.position(&self.view, b);
-                #[cfg(target_os = "windows")]
-                if self.view.set_bounds(rect(b)).is_err() { return self.hide(); }
-                self.bounds = Some(b);
-            }
-            if self.mask != visible || ((resized || self.scale != scale) && !visible.is_empty()) {
-                #[cfg(target_os = "macos")]
-                self.host.mask(&visible);
-                #[cfg(target_os = "windows")]
-                if !super::windows::mask(&self.view, &visible, scale) {
-                    log::warn!("could not set code output window region");
+            let moved = self.bounds != Some(b) || self.scale != scale;
+            let resized = self.bounds.is_none_or(|old| old[2..] != b[2..]) || self.scale != scale;
+            let masked = self.mask != visible || (resized && !visible.is_empty());
+            let zoomed = (self.zoom - zoom).abs() > 1e-3;
+            let clip = clip.round() as i32;
+            if !self.visible || moved || masked || zoomed || self.clip != clip {
+                let layout = super::Layout { bounds: b, scale, zoom, clip, mask: &visible };
+                #[cfg(any(target_family = "wasm", target_os = "android"))]
+                let placed = self.view.place(layout);
+                #[cfg(not(any(target_family = "wasm", target_os = "android")))]
+                let placed = self.view.place(layout, moved, masked, zoomed, !self.visible);
+                if !placed {
                     return self.hide();
                 }
+                self.bounds = Some(b);
                 self.mask = visible;
-            }
-            self.scale = scale;
-            if (self.zoom - zoom).abs() > 1e-3 {
-                self.view.zoom(zoom as f64).ok();
                 self.zoom = zoom;
-            }
-            let clip = clip.round() as i32;
-            if self.ready && self.clip != clip {
-                self.view.evaluate_script(&format!("window.__clip({clip})")).ok();
                 self.clip = clip;
-            }
-            if !std::mem::replace(&mut self.visible, true) {
-                #[cfg(target_os = "macos")]
-                self.host.setHidden(false);
-                self.view.set_visible(true).ok();
+                self.scale = scale;
+                self.visible = true;
             }
         }
     }
@@ -220,6 +182,8 @@ mod frame {
         shown: HashSet<Key>,
         tx: Option<UnboundedSender<(Key, Msg)>>,
         task: Option<Task<()>>,
+        #[cfg(target_os = "linux")]
+        pump: Option<Task<()>>,
     }
 
     impl Frames {
@@ -257,7 +221,14 @@ mod frame {
                         }));
                         tx
                     });
-                    let Some(f) = Frame::new(window, k, html.to_owned(), tx.clone()) else { return };
+                    let Some(f) = Frame::new(window, k, html, tx.clone()) else { return };
+                    #[cfg(target_os = "linux")]
+                    self.pump.get_or_insert_with(|| cx.spawn(async |_, cx| {
+                        loop {
+                            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
+                            while gtk::events_pending() { gtk::main_iteration_do(false); }
+                        }
+                    }));
                     let frame = Rc::new(RefCell::new(f));
                     let weak = Rc::downgrade(&frame);
                     let marker = self.marker.clone();
@@ -292,12 +263,13 @@ mod frame {
                 }
             }
             self.shown.clear();
+            #[cfg(target_os = "linux")]
+            if self.map.is_empty() { self.pump = None; }
         }
     }
 }
 
 // Native webviews sit above the canvas. Subtract higher cards in paint order, in local pixels.
-#[cfg(any(target_os = "macos", target_os = "windows", test))]
 fn visible_parts([x, y, w, h]: [i32; 4], above: &[[f32; 4]]) -> Vec<[i32; 4]> {
     if w <= 0 || h <= 0 {
         return Vec::new();

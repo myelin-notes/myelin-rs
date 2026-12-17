@@ -1,4 +1,5 @@
-use std::{cell::Cell, rc::Rc, time::{Duration, Instant}};
+use std::{cell::Cell, rc::Rc};
+use web_time::{Duration, Instant};
 
 use gpui::{accesskit::ActionData, canvas, prelude::*, AccessibleAction, App, Bounds, Div, ElementId, Empty, MouseButton, Pixels, Role, ScrollHandle, SharedString, Stateful, Window, div, point, px};
 

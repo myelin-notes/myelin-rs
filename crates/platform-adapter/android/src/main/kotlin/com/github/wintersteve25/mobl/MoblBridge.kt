@@ -38,6 +38,7 @@ object MoblBridge {
     @JvmStatic external fun lifecycle(phase: Int)
 
     @JvmStatic external fun memoryWarning()
+    @JvmStatic external fun outputHeight(id: Int, height: Int)
 
     /** One sample of one pointer: [x], [y] in view pixels, [tool] a `MotionEvent.TOOL_TYPE_*`, [tilt] and [orientation] in radians. */
     @JvmStatic

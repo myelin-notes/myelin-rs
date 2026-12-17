@@ -2,14 +2,19 @@
 <html>
   <head>
     <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no" />
   </head>
   <body>
     <script>
       // Injected ahead of the output so it catches failed CDN script loads and reports height.
       var HELPER =
+        /*policy*/ `<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">` +
         '<script>(function () {' +
         // offsetHeight, not scrollHeight: scrollHeight is at least the viewport, so it can never shrink.
-        'var post = function () { window.ipc.postMessage(JSON.stringify({ type: "height", height: document.documentElement.offsetHeight })); };' +
+        'var post = function () { var h = document.documentElement.offsetHeight;'+
+        'if (window.parent !== window) parent.postMessage(h, "*");'+
+        'else if (window.ipc) window.ipc.postMessage(JSON.stringify({type:"height", height:h}));'+
+        'else document.title = "height:" + h; };' +
         'new ResizeObserver(post).observe(document.documentElement);' +
         'var warned = false;' +
         'addEventListener("error", function (e) {' +

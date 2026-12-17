@@ -34,11 +34,18 @@ krilla = "0.8.1"
 cpal = "0.16"
 whisper-rs = { version = "0.16", features = ["log_backend"] }
 
-[target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "windows", target_os = "ios"))'.dependencies]
 wry = { version = "0.58", default-features = false, features = ["os-webview"] }
+
+[target.'cfg(target_os = "ios")'.dependencies]
+objc2-ui-kit = { version = "0.3", default-features = false, features = ["UIView", "UIScrollView", "objc2-quartz-core"] }
 
 [target.'cfg(any(target_os = "macos", target_os = "ios"))'.dependencies]
 whisper-rs = { version = "0.16", features = ["metal"] }
+objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGPath", "CGAffineTransform"] }
+objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAShapeLayer", "objc2-core-graphics"] }
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry"] }
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"
@@ -51,6 +58,11 @@ web-sys = { version = "0.3", features = [
 
 [target.'cfg(any(target_os = "ios", target_os = "android"))'.dependencies]
 libc = "0.2"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+wry = { version = "0.58", default-features = false, features = ["os-webview", "x11"] }
+gtk = "0.19"
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 ui = { workspace = true, features = ["test-support"] }
@@ -70,10 +82,6 @@ harness = false
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2-app-kit = { version = "0.3", default-features = false, features = ["NSView", "objc2-quartz-core"] }
-objc2-core-graphics = { version = "0.3", default-features = false, features = ["CGPath", "CGAffineTransform"] }
-objc2-quartz-core = { version = "0.3", default-features = false, features = ["CALayer", "CAShapeLayer", "objc2-core-graphics"] }
-objc2 = "0.6"
-objc2-foundation = { version = "0.3", default-features = false, features = ["NSGeometry"] }
 
 [target.'cfg(target_os = "windows")'.dependencies]
 windows = { version = "0.62", features = ["Win32_Graphics_Gdi"] }
