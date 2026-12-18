@@ -1,7 +1,7 @@
 use myelin_core::{
     block::{BlockId, BlockKind, Id, OutputPlacement, OutputSource, Sizing},
     code::{ATTACH_GAP, DEFAULT_SIZE, DETACH_NUDGE, MAX_FIT, MIN_SIZE, RunItem, SPAWN_GAP},
-    doc::{Document, ElementHandle},
+    doc::Document,
 };
 
 use super::store::Store;
@@ -45,14 +45,10 @@ pub fn fit(cur: [f32; 2], content: [f32; 2], running: bool, sizing: Sizing) -> O
 /// which for an attached or auto-fitted card is not what the document holds. False when the card has no finished session.
 pub fn detach(doc: &mut Document, store: &Store, card: BlockId, rect: [f32; 4]) -> bool {
     let Some((_, b)) = doc.find_block(card) else { return false };
-    let BlockKind::CodeOutput { source: OutputSource::Live { node, placement, .. }, sizing } = b.kind else { return false };
+    let BlockKind::CodeOutput { source: OutputSource::Live { node, placement, .. }, .. } = b.kind else { return false };
     let Some(s) = store.get(node).filter(|s| !s.running()) else { return false };
     let nudge = if placement == OutputPlacement::Pinned { 0.0 } else { DETACH_NUDGE };
-    let saved = s.snapshot();
-    // Moving can pin or resize the card. Preserve its original sizing when saving.
-    doc.set_rect(&ElementHandle::Block(card), [rect[0] + nudge, rect[1] + nudge, rect[2], rect[3]]);
-    doc.set_kind(card, BlockKind::CodeOutput { source: OutputSource::Snapshot(saved), sizing });
-    true
+    doc.snapshot_output(card, [rect[0] + nudge, rect[1] + nudge, rect[2], rect[3]], s.snapshot())
 }
 
 pub const LINE_H: f32 = 18.0;

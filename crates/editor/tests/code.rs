@@ -124,7 +124,9 @@ fn detach_saves_trimmed_output_and_refuses_while_running() {
     let rich = RawItem::Display { bundle: r#"{"data":{"text/plain":"t","text/html":"<i>"}}"#.into() };
     s.apply_poll(id(5), poll(vec![rich], 0, false, None));
     s.end(id(5), Some(0), None);
+    let before = d.blocks_rev();
     assert!(detach(&mut d, &s, c, shown));
+    assert_eq!(d.blocks_rev(), before + 1);
 
     let b = d.find_block(c).unwrap().1;
     assert_eq!(b.rect, [948.0, 334.0, 400.0, 250.0]);
