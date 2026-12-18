@@ -203,7 +203,7 @@ mod frame {
         }
 
         /// Places the frame at window px bounds with `clip` CSS px of its top cut off (`None` when out of view), `zoom` times its CSS size.
-        pub fn show(&mut self, window: &mut Window, k: Key, html: &str, placed: Option<([f32; 4], f32)>, zoom: f32, above: &[[f32; 4]], cx: &mut Context<CanvasView>) {
+        pub fn show(&mut self, window: &mut Window, k: Key, html: &str, placed: Option<([f32; 4], f32)>, zoom: f32, above: impl Iterator<Item = [f32; 4]>, cx: &mut Context<CanvasView>) {
             let frame = match self.map.entry(k) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(_) if placed.is_none() => return,
@@ -252,7 +252,7 @@ mod frame {
             let mut frame = frame.borrow_mut();
             frame.placement = placed.map(|(b, clip)| (b, zoom, clip));
             frame.above.clear();
-            frame.above.extend_from_slice(above);
+            frame.above.extend(above);
         }
 
         /// Destroys the frames `keep` rejects and hides the ones not placed since the last sweep.

@@ -9,7 +9,7 @@ use myelin_core::{
 use web_time::Instant;
 
 use super::{
-    card::{self, Row},
+    card,
     html::Frames,
     media::Media,
     store::{OutputId, Store},
@@ -31,7 +31,6 @@ pub struct Card {
     pub max_scroll: f32,
     /// Stick to the bottom as output arrives, until the user scrolls up.
     pub follow: bool,
-    pub rows: Vec<Row>,
     /// What fitting the card needs, as body width and height.
     pub content: Option<[f32; 2]>,
     /// Decoded rich items by their number in the run, dropped ones included.
@@ -42,7 +41,7 @@ pub struct Card {
 
 impl Default for Card {
     fn default() -> Self {
-        Self { scroll: 0.0, max_scroll: 0.0, follow: true, rows: Vec::new(), content: None, media: HashMap::new(), output_id: None }
+        Self { scroll: 0.0, max_scroll: 0.0, follow: true, content: None, media: HashMap::new(), output_id: None }
     }
 }
 

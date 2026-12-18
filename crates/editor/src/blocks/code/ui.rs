@@ -1,3 +1,6 @@
+mod layout;
+
+use layout::{CardInput, CardPlan, Viewport, VisibleUnit, layout_card};
 use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 use gpui::{
@@ -6,17 +9,18 @@ use gpui::{
 use myelin_core::{
     block::{BlockId, BlockKind, OutputSource},
     code::{RunItem, RunOutput, Stream, canonicalize},
-    doc::ElementHandle,
+    doc::{Document, ElementHandle},
 };
 use ui::Theme;
 
 use super::{
     card::{self, FONT, HEADER_H, LINE_H, PAD, item_text},
     media::{self, CELL_PAD, Kind, Media, TABLE_HEAD_H, TABLE_ROW_H, TABLE_NOTE_H, TableView},
+    html::Frames,
     runs::{Card, Gate, code_box},
     store::{OutputId, Store},
 };
-use crate::{blocks::FRAME_RADIUS, session::Tool, view::CanvasView};
+use crate::{blocks::FRAME_RADIUS, session::{Session, Tool}, view::CanvasView};
 
 const BUTTON: f32 = 20.0;
 const BUTTON_INSET: f32 = 6.0;
@@ -25,7 +29,17 @@ const DASH_SPEED: f32 = 60.0;
 const DASH: [f32; 2] = [6.0, 5.0];
 const STICK_PX: f32 = 4.0;
 
-type Spline = ([[f32; 2]; 4], Hsla, bool);
+struct Spline {
+    points: [[f32; 2]; 4],
+    highlighted: bool,
+    running: bool,
+}
+
+struct RunButton {
+    frame: BlockId,
+    node: BlockId,
+    bounds: [f32; 4],
+}
 
 fn sgn(v: f32) -> f32 {
     if v < 0.0 { -1.0 } else { 1.0 }
@@ -52,11 +66,12 @@ fn spline(anchor: [f32; 4], card: [f32; 4]) -> [[f32; 2]; 4] {
     [p0, c1, c2, p3].map(|q| [q[0] + ox, q[1] + oy])
 }
 
-fn paint_spline(window: &mut Window, (p, color, running): &Spline, phase: f32) {
+fn paint_spline(window: &mut Window, spline: &Spline, color: Hsla, phase: f32) {
+    let p = &spline.points;
     let pt = |q: [f32; 2]| point(px(q[0]), px(q[1]));
     let opts = StrokeOptions::default().with_line_width(1.5).with_line_cap(LineCap::Round);
     let mut b = PathBuilder::stroke(px(1.5)).with_style(PathStyle::Stroke(opts));
-    if *running {
+    if spline.running {
         // The pattern shifted forward by `phase`, so dashes march from the block to the card.
         let len: f32 = p.windows(2).map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1])).sum();
         let period = DASH[0] + DASH[1];
@@ -69,11 +84,11 @@ fn paint_spline(window: &mut Window, (p, color, running): &Spline, phase: f32) {
     b.move_to(pt(p[0]));
     b.cubic_bezier_to(pt(p[3]), pt(p[1]), pt(p[2]));
     if let Ok(path) = b.build() {
-        window.paint_path(path, *color);
+        window.paint_path(path, color);
     }
     for q in [p[0], p[3]] {
         let r = px(2.5);
-        window.paint_quad(PaintQuad::new(Bounds::new(point(px(q[0]) - r, px(q[1]) - r), size(r * 2.0, r * 2.0))).background(*color).corner_radii(r));
+        window.paint_quad(PaintQuad::new(Bounds::new(point(px(q[0]) - r, px(q[1]) - r), size(r * 2.0, r * 2.0))).background(color).corner_radii(r));
     }
 }
 
@@ -224,134 +239,59 @@ fn table_el((id, output_id, seq): (BlockId, OutputId, u64), view: &TableView, [w
     d.into_any_element()
 }
 
-/// Run buttons over code blocks, output cards and their connectors, as real controls over the GPU page; the rest stays click-through.
-pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
-    let p = &th.tokens.palette;
-    let (o, z) = (v.session.camera.offset, v.session.camera.zoom);
-    let vp = window.viewport_size();
-    let seen = |r: [f32; 4]| {
-        let (x, y) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z);
-        x <= vp.width.as_f32() && y <= vp.height.as_f32() && x + r[2] * z >= 0.0 && y + r[3] * z >= 0.0
-    };
-    let select = v.session.selected_tool() == Tool::Select;
-    let gate = cx.has_global::<Gate>();
-    let adv = {
-        let ts = window.text_system();
-        ts.advance(ts.resolve_font(&font(th.tokens.fonts.mono.clone())), px(FONT), 'm').map_or(7.2, |s| s.width.as_f32())
-    };
-    let phase = (v.runs.t0.elapsed().as_secs_f32() * DASH_SPEED) % (DASH[0] + DASH[1]);
-    let svg = cx.svg_renderer();
-    let (mut live, mut html_todo, mut freed) = (HashSet::new(), Vec::new(), Vec::new());
-    let (fg, err) = (p.fg, p.destructive_text);
-    let look = Look { muted: p.muted, border: p.border, strong: p.border_strong, card: p.card, hover: p.hover };
-    let mut splines: Vec<Spline> = Vec::new();
-    let mut cards = Vec::new();
-    let mut buttons = Vec::new();
-    let doc = &v.doc;
+struct Scene<'a> {
+    cards: Vec<CardPlan<'a>>,
+    splines: Vec<Spline>,
+    buttons: Vec<RunButton>,
+    freed: Vec<Arc<gpui::RenderImage>>,
+}
+
+struct Preparation<'a> {
+    session: &'a Session,
+    view: &'a Viewport,
+    frames: &'a Frames,
+    svg: &'a gpui::SvgRenderer,
+    gate: bool,
+}
+
+fn prepare<'a>(doc: &'a Document, store: &'a Store, cache: &mut HashMap<BlockId, Card>, prep: Preparation<'_>) -> Scene<'a> {
+    let Preparation { session, view, frames, svg, gate } = prep;
+    let (o, z) = (view.offset, view.zoom);
+    let (mut live, mut freed) = (HashSet::new(), Vec::new());
+    let (mut cards, mut splines, mut buttons) = (Vec::new(), Vec::new(), Vec::new());
     for l in doc.layers().iter().filter(|l| l.visible) {
         for b in doc.blocks(l.id) {
-            let r = v.session.block_rect(b);
+            let r = session.block_rect(b);
             match &b.kind {
                 BlockKind::CodeOutput { source, .. } => {
-                    let Some((out, running, output_id)) = output(source, &v.runs.store) else { continue };
+                    let Some((out, running, output_id)) = output(source, store) else { continue };
                     live.insert(b.id);
-                    if !seen(r) {
-                        if let Some(c) = v.runs.cards.get_mut(&b.id) {
+                    if !view.visible(r) {
+                        if let Some(c) = cache.get_mut(&b.id) {
                             retain_media(c, output_id, out, &mut freed);
                         }
                         continue;
                     }
-                    let selected = v.session.selected == Some(ElementHandle::Block(b.id));
+                    let selected = session.selected == Some(ElementHandle::Block(b.id));
                     if let OutputSource::Live { frame: f, node: n, .. } = source
-                        && let Some((_, bx)) = code_box(doc, &v.session, *f, *n)
+                        && let Some((_, bx)) = code_box(doc, session, *f, *n)
                     {
                         let q = spline(bx, r).map(|q| [(q[0] + o[0]) * z, (q[1] + o[1]) * z]);
-                        splines.push((q, if running || selected { p.selection } else { p.border }, running));
+                        splines.push(Spline { points: q, highlighted: running || selected, running });
                     }
                     let id = b.id;
-                    let c = v.runs.cards.entry(id).or_default();
-                    let (avail, seq0) = (r[2] - 2.0 - 2.0 * PAD[0], out.dropped);
+                    let c = cache.entry(id).or_default();
                     retain_media(c, output_id, out, &mut freed);
-                    for (i, it) in out.items.iter().enumerate() {
-                        if let Some(m) = media::mime(it)
-                            && !c.media.contains_key(&(seq0 + i as u64))
-                        {
-                            c.media.insert(seq0 + i as u64, Media::build(it, m, adv, &svg));
+                    for (i, item) in out.items.iter().enumerate() {
+                        if let Some(mime) = media::mime(item) {
+                            c.media.entry(out.dropped + i as u64).or_insert_with(|| Media::build(item, mime, view.advance, svg));
                         }
                     }
-                    c.rows = card::rows(&out.items, (avail / adv).floor().max(1.0) as usize);
-                    let frames = &v.runs.frames;
-                    let lay = media::layout(&out.items, &c.rows, out.dropped > 0, avail, seq0, &c.media, |i| frames.height((id, output_id, seq0 + i as u64)));
-                    let body_h = r[3] - 2.0 - HEADER_H;
-                    c.max_scroll = (lay.height + 2.0 * PAD[1] - body_h).max(0.0);
-                    c.content = Some([card::content_width(lay.width), card::content_height(lay.height)]);
-                    if c.follow {
-                        c.scroll = c.max_scroll;
-                    }
-                    c.scroll = c.scroll.clamp(0.0, c.max_scroll);
-                    let scroll = c.scroll;
-                    let (clip_top, clip_bot) = ((r[1] + o[1] + 1.0 + HEADER_H) * z, (r[1] + o[1] + r[3] - 1.0) * z);
-                    let mut kids = Vec::new();
-                    for (ix, u) in lay.units.iter().enumerate() {
-                        let top = PAD[1] + u.y - scroll;
-                        let seen_u = top + u.h > 0.0 && top < body_h;
-                        let Kind::Item(i) = u.kind else {
-                            if seen_u {
-                                let (text, color) = match u.kind {
-                                    Kind::Row(ri) => {
-                                        let row = &c.rows[ri];
-                                        let item = &out.items[row.item];
-                                        (SharedString::from(item_text(item)[row.start..row.end].to_owned()), if matches!(item, RunItem::Line { stream: Stream::Stderr, .. }) { err } else { fg })
-                                    }
-                                    _ => (ui::t!(cx, canvas.codeOutput.droppedLines, count = out.dropped), err),
-                                };
-                                kids.push(at(ui::named(div(), Role::Label, SharedString::from(format!("code-line-{id}-{ix}")), text.clone()), top, u, z).whitespace_nowrap().text_color(color).child(text).into_any_element());
-                            }
-                            continue;
-                        };
-                        let seq = seq0 + i as u64;
-                        let name = SharedString::from(format!("{id}-{ix}"));
-                        match c.media.get_mut(&seq) {
-                            Some(Media::Image { img: im, .. }) if seen_u => {
-                                let pic = img(im.clone()).size_full();
-                                kids.push(at(ui::named(div(), Role::Image, SharedString::from(format!("code-image-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).rounded(px(6.0 * z)).overflow_hidden().bg(gpui::white()).child(pic).into_any_element());
-                            }
-                            Some(Media::Table(t)) => {
-                                let (vw, vh) = (u.w - 2.0, u.h - 2.0 - TABLE_HEAD_H);
-                                t.max = [(t.width() - vw).max(0.0), (t.body_h() - vh).max(0.0)];
-                                t.scroll = [t.scroll[0].clamp(0.0, t.max[0]), t.scroll[1].clamp(0.0, t.max[1])];
-                                if seen_u {
-                                    kids.push(at(div(), top, u, z).child(table_el((id, output_id, seq), t, [u.w, u.h], z, select, &look, cx)).into_any_element());
-                                }
-                            }
-                            Some(Media::Html) => {
-                                let key = (id, output_id, seq);
-                                let bounds = seen_u.then(|| {
-                                    let (x, y) = ((r[0] + o[0] + 1.0 + PAD[0]) * z + z, (r[1] + o[1] + 1.0 + HEADER_H + top) * z + z);
-                                    let (w, h) = (u.w * z - 2.0 * z, u.h * z - 2.0 * z);
-                                    let (y0, y1) = (y.max(clip_top), (y + h).min(clip_bot));
-                                    ([x, y0, w, y1 - y0], (y0 - y) / z)
-                                });
-                                let html = match &out.items[i] {
-                                    RunItem::Display { data, .. } => data.get("text/html").and_then(|v| v.as_str()).unwrap_or_default(),
-                                    RunItem::Line { .. } => "",
-                                };
-                                html_todo.push((cards.len() + 1, key, html, bounds.filter(|(b, _)| b[3] >= 1.0)));
-                                if seen_u {
-                                    kids.push(at(ui::named(div(), Role::Group, SharedString::from(format!("code-frame-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).bg(gpui::white()).border(px(z)).border_color(p.border).rounded(px(6.0 * z)).into_any_element());
-                                }
-                            }
-                            Some(Media::Bad) | None if seen_u => {
-                                let text = SharedString::from(item_text(&out.items[i]).to_owned());
-                                kids.push(at(ui::named(div(), Role::Label, SharedString::from(format!("code-line-{name}")), text.clone()), top, u, z).whitespace_nowrap().text_color(err).child(text).into_any_element());
-                            }
-                            _ => {}
-                        }
-                    }
-                    cards.push((id, source.node(), r, out, running, lay.units.is_empty(), kids));
+                    let input = CardInput { id, node: source.node(), rect: r, output: out, output_id, running };
+                    cards.push(layout_card(input, c, view, |key| frames.height(key)));
                 }
                 BlockKind::Page(_) if gate => {
-                    let Some(laid) = v.session.flow.laid_of(doc, b.id) else { continue };
+                    let Some(laid) = session.flow.laid_of(doc, b.id) else { continue };
                     for chip in &laid.chips {
                         let para = &laid.paras[chip.para];
                         if para.lang.as_deref().and_then(canonicalize).is_none() {
@@ -360,8 +300,8 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                         let bx = laid.code_box(chip);
                         let top = chip.rect[1] + (chip.rect[3] - BUTTON) / 2.0;
                         let at = [r[0] + bx[0] + bx[2] - BUTTON_INSET - BUTTON, r[1] + top, BUTTON, BUTTON];
-                        if seen(at) {
-                            buttons.push((b.id, para.id, at));
+                        if view.visible(at) {
+                            buttons.push(RunButton { frame: b.id, node: para.id, bounds: view.screen(at) });
                         }
                     }
                 }
@@ -370,121 +310,201 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         }
     }
 
-    let mut out = div().absolute().size_full();
-    let mut any = false;
-    if !splines.is_empty() {
-        out = out.child(canvas(|_, _, _| (), move |_, (), window, _| splines.iter().for_each(|s| paint_spline(window, s, phase))).absolute().size_full());
-        any = true;
-    }
-    let mut card_bounds = Vec::with_capacity(cards.len());
-    for (id, node, r, out_data, running, empty, kids) in cards {
-        let (x, y, s) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, z);
-        card_bounds.push([x, y, r[2] * s, r[3] * s]);
-        let status: SharedString = match (&out_data.result, running) {
-            (_, true) => ui::t!(cx, canvas.codeOutput.running),
-            (Some(res), _) if res.cancelled => ui::t!(cx, canvas.codeOutput.stopped),
-            (Some(res), _) if res.error.is_some() => ui::t!(cx, canvas.codeOutput.failed),
-            (Some(res), _) if res.exit_code != Some(0) => ui::t!(cx, canvas.codeOutput.exitCode, code = res.exit_code.map_or("null".into(), |c| c.to_string())),
-            (Some(res), _) => ui::t!(cx, canvas.codeOutput.doneIn, duration = card::format_duration(res.duration_ms)),
-            _ => SharedString::default(),
+    retain_cards(cache, &live, &mut freed);
+    Scene { cards, splines, buttons, freed }
+}
+
+struct Style<'a> {
+    theme: &'a Theme,
+    look: Look,
+    zoom: f32,
+    select: bool,
+}
+
+fn render_items(plan: &CardPlan<'_>, c: &Card, style: &Style<'_>, cx: &mut Context<CanvasView>) -> Vec<AnyElement> {
+    let CardInput { id, output: out, output_id, .. } = plan.input;
+    let p = &style.theme.tokens.palette;
+    let (fg, err, z) = (p.fg, p.destructive_text, style.zoom);
+    let mut kids = Vec::with_capacity(plan.visible.len());
+    for VisibleUnit { index: ix, top, unit: u } in &plan.visible {
+        let top = *top;
+        let Kind::Item(i) = u.kind else {
+            let (text, color) = match u.kind {
+                Kind::Row(ri) => {
+                    let row = &plan.rows[ri];
+                    let item = &out.items[row.item];
+                    (SharedString::from(item_text(item)[row.start..row.end].to_owned()), if matches!(item, RunItem::Line { stream: Stream::Stderr, .. }) { err } else { fg })
+                }
+                _ => (ui::t!(cx, canvas.codeOutput.droppedLines, count = out.dropped), err),
+            };
+            kids.push(at(ui::named(div(), Role::Label, SharedString::from(format!("code-line-{id}-{ix}")), text.clone()), top, u, z).whitespace_nowrap().text_color(color).child(text).into_any_element());
+            continue;
         };
-        let dot = div().size(px(6.0 * s)).rounded_full().bg(p.primary).with_animation(SharedString::from(format!("code-pulse-{id}")), Animation::new(std::time::Duration::from_millis(1200)).repeat(), |d, t| d.opacity(1.0 - 0.7 * (1.0 - (2.0 * t - 1.0).abs())));
-        let stop = (running && node.is_some()).then(|| {
-            let node = node.expect("checked");
-            let button = ui::named(div(), Role::Button, SharedString::from(format!("code-stop-{id}")), ui::t!(cx, canvas.codeOutput.stop))
-                .size(px(18.0 * s))
-                .rounded(px(5.0 * s))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.0 * s))
-                .child("■");
-            let (hover, fg) = (p.hover, p.fg);
-            if select {
-                button.occlude().cursor_pointer().hover_style(move |st| st.bg(hover).text_color(fg)).on_click(cx.listener(move |this, _, _, cx| {
-                    this.runs.stop(node);
-                    cx.notify();
-                }))
-            } else {
-                button
+        let seq = out.dropped + i as u64;
+        let name = SharedString::from(format!("{id}-{ix}"));
+        match c.media.get(&seq) {
+            Some(Media::Image { img: im, .. }) => {
+                let pic = img(im.clone()).size_full();
+                kids.push(at(ui::named(div(), Role::Image, SharedString::from(format!("code-image-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).rounded(px(6.0 * z)).overflow_hidden().bg(gpui::white()).child(pic).into_any_element());
             }
-        });
-        let header = div()
-            .h(px(HEADER_H * s))
-            .flex_none()
+            Some(Media::Table(t)) => {
+                kids.push(at(div(), top, u, z).child(table_el((id, output_id, seq), t, [u.w, u.h], z, style.select, &style.look, cx)).into_any_element());
+            }
+            Some(Media::Html) => {
+                kids.push(at(ui::named(div(), Role::Group, SharedString::from(format!("code-frame-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).bg(gpui::white()).border(px(z)).border_color(p.border).rounded(px(6.0 * z)).into_any_element());
+            }
+            Some(Media::Bad) | None => {
+                let text = SharedString::from(item_text(&out.items[i]).to_owned());
+                kids.push(at(ui::named(div(), Role::Label, SharedString::from(format!("code-line-{name}")), text.clone()), top, u, z).whitespace_nowrap().text_color(err).child(text).into_any_element());
+            }
+        }
+    }
+    kids
+}
+
+fn render_card(plan: &CardPlan<'_>, card: &Card, style: &Style<'_>, cx: &mut Context<CanvasView>) -> AnyElement {
+    let CardInput { id, node, output: out_data, running, .. } = plan.input;
+    let [x, y, width, height] = plan.bounds;
+    let (th, s, select) = (style.theme, style.zoom, style.select);
+    let p = &th.tokens.palette;
+    let status: SharedString = match (&out_data.result, running) {
+        (_, true) => ui::t!(cx, canvas.codeOutput.running),
+        (Some(res), _) if res.cancelled => ui::t!(cx, canvas.codeOutput.stopped),
+        (Some(res), _) if res.error.is_some() => ui::t!(cx, canvas.codeOutput.failed),
+        (Some(res), _) if res.exit_code != Some(0) => ui::t!(cx, canvas.codeOutput.exitCode, code = res.exit_code.map_or("null".into(), |c| c.to_string())),
+        (Some(res), _) => ui::t!(cx, canvas.codeOutput.doneIn, duration = card::format_duration(res.duration_ms)),
+        _ => SharedString::default(),
+    };
+    let dot = div().size(px(6.0 * s)).rounded_full().bg(p.primary).with_animation(SharedString::from(format!("code-pulse-{id}")), Animation::new(std::time::Duration::from_millis(1200)).repeat(), |d, t| d.opacity(1.0 - 0.7 * (1.0 - (2.0 * t - 1.0).abs())));
+    let stop = (running && node.is_some()).then(|| {
+        let node = node.expect("checked");
+        let button = ui::named(div(), Role::Button, SharedString::from(format!("code-stop-{id}")), ui::t!(cx, canvas.codeOutput.stop))
+            .size(px(18.0 * s))
+            .rounded(px(5.0 * s))
             .flex()
             .items_center()
-            .gap(px(8.0 * s))
-            .px(px(PAD[0] * s))
-            .border_b(px(s))
-            .border_color(p.border)
-            .text_size(px(11.0 * s))
-            .text_color(p.muted)
-            .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(out_data.language.name()))
-            .child(ui::named(div(), Role::Label, SharedString::from(format!("code-status-{id}")), status.clone()).ml_auto().flex().items_center().gap(px(5.0 * s)).when(running, |d| d.child(dot)).child(status))
-            .children(stop);
-        let mono = th.tokens.fonts.mono.clone();
-        let body = div().relative().flex_1().min_h_0().overflow_hidden().font_family(mono).text_size(px(FONT * s)).text_color(fg);
-        let body = if empty && !running {
-            body.px(px(PAD[0] * s)).py(px(PAD[1] * s)).text_color(p.muted).child(ui::named(div(), Role::Label, SharedString::from(format!("code-empty-{id}")), ui::t!(cx, canvas.codeOutput.empty)).child(ui::t!(cx, canvas.codeOutput.empty)))
+            .justify_center()
+            .text_size(px(10.0 * s))
+            .child("■");
+        let (hover, fg) = (p.hover, p.fg);
+        if select {
+            button.occlude().cursor_pointer().hover_style(move |st| st.bg(hover).text_color(fg)).on_click(cx.listener(move |this, _, _, cx| {
+                this.runs.stop(node);
+                cx.notify();
+            }))
         } else {
-            // ponytail: output text is not selectable; needs a selectable-text element.
-            body.when(select, |b| {
-                b.occlude().on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
-                    if e.modifiers.control {
-                        this.scroll(e, cx);
-                        cx.stop_propagation();
-                    } else if let Some(c) = this.runs.cards.get_mut(&id) {
-                        let dy = e.delta.pixel_delta(px(LINE_H * s)).y.as_f32() / s;
-                        c.scroll = (c.scroll - dy).clamp(0.0, c.max_scroll);
-                        c.follow = c.scroll >= c.max_scroll - STICK_PX;
-                        cx.notify();
-                    }
-                }))
-            })
-            .children(kids)
-        };
-        let shadow = BoxShadow::new(px(0.0), px(8.0 * s), gpui::hsla(0.0, 0.0, 0.0, if th.dark { 0.4 } else { 0.18 })).blur_radius(px(24.0 * s)).spread_radius(px(-8.0 * s));
-        out = out.child(
-            ui::named(div(), Role::Group, SharedString::from(format!("code-output-{id}")), ui::t!(cx, canvas.codeOutput.title))
-                .absolute()
-                .left(px(x))
-                .top(px(y))
-                .w(px(r[2] * s))
-                .h(px(r[3] * s))
-                .flex()
-                .flex_col()
-                .overflow_hidden()
-                .bg(p.card)
-                .border(px(s))
-                .border_color(p.border_strong)
-                .rounded(px(FRAME_RADIUS * s))
-                .shadow(vec![shadow])
-                .child(header)
-                .child(body),
-        );
-        any = true;
+            button
+        }
+    });
+    let header = div()
+        .h(px(HEADER_H * s))
+        .flex_none()
+        .flex()
+        .items_center()
+        .gap(px(8.0 * s))
+        .px(px(PAD[0] * s))
+        .border_b(px(s))
+        .border_color(p.border)
+        .text_size(px(11.0 * s))
+        .text_color(p.muted)
+        .child(div().font_weight(gpui::FontWeight::SEMIBOLD).child(out_data.language.name()))
+        .child(ui::named(div(), Role::Label, SharedString::from(format!("code-status-{id}")), status.clone()).ml_auto().flex().items_center().gap(px(5.0 * s)).when(running, |d| d.child(dot)).child(status))
+        .children(stop);
+    let mono = th.tokens.fonts.mono.clone();
+    let body = div().relative().flex_1().min_h_0().overflow_hidden().font_family(mono).text_size(px(FONT * s)).text_color(p.fg);
+    let body = if plan.empty && !running {
+        body.px(px(PAD[0] * s)).py(px(PAD[1] * s)).text_color(p.muted).child(ui::named(div(), Role::Label, SharedString::from(format!("code-empty-{id}")), ui::t!(cx, canvas.codeOutput.empty)).child(ui::t!(cx, canvas.codeOutput.empty)))
+    } else {
+        // ponytail: output text is not selectable; needs a selectable-text element.
+        body.when(select, |b| {
+            b.occlude().on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
+                if e.modifiers.control {
+                    this.scroll(e, cx);
+                    cx.stop_propagation();
+                } else if let Some(c) = this.runs.cards.get_mut(&id) {
+                    let dy = e.delta.pixel_delta(px(LINE_H * s)).y.as_f32() / s;
+                    c.scroll = (c.scroll - dy).clamp(0.0, c.max_scroll);
+                    c.follow = c.scroll >= c.max_scroll - STICK_PX;
+                    cx.notify();
+                }
+            }))
+        })
+        .children(render_items(plan, card, style, cx))
+    };
+    let shadow = BoxShadow::new(px(0.0), px(8.0 * s), gpui::hsla(0.0, 0.0, 0.0, if th.dark { 0.4 } else { 0.18 })).blur_radius(px(24.0 * s)).spread_radius(px(-8.0 * s));
+    ui::named(div(), Role::Group, SharedString::from(format!("code-output-{id}")), ui::t!(cx, canvas.codeOutput.title))
+        .absolute()
+        .left(px(x))
+        .top(px(y))
+        .w(px(width))
+        .h(px(height))
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .bg(p.card)
+        .border(px(s))
+        .border_color(p.border_strong)
+        .rounded(px(FRAME_RADIUS * s))
+        .shadow(vec![shadow])
+        .child(header)
+        .child(body)
+        .into_any_element()
+}
+
+/// Run buttons over code blocks, output cards and their connectors, as real controls over the GPU page; the rest stays click-through.
+pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
+    let p = &th.tokens.palette;
+    let (o, z) = (v.session.camera.offset, v.session.camera.zoom);
+    let vp = window.viewport_size();
+    let select = v.session.selected_tool() == Tool::Select;
+    let gate = cx.has_global::<Gate>();
+    let adv = {
+        let ts = window.text_system();
+        ts.advance(ts.resolve_font(&font(th.tokens.fonts.mono.clone())), px(FONT), 'm').map_or(7.2, |s| s.width.as_f32())
+    };
+    let phase = (v.runs.t0.elapsed().as_secs_f32() * DASH_SPEED) % (DASH[0] + DASH[1]);
+    let svg = cx.svg_renderer();
+    let view = Viewport { offset: o, zoom: z, size: [vp.width.as_f32(), vp.height.as_f32()], advance: adv };
+    let prep = Preparation { session: &v.session, view: &view, frames: &v.runs.frames, svg: &svg, gate };
+    let Scene { cards, splines, buttons, freed } = prepare(&v.doc, &v.runs.store, &mut v.runs.cards, prep);
+    let look = Look { muted: p.muted, border: p.border, strong: p.border_strong, card: p.card, hover: p.hover };
+    let style = Style { theme: th, zoom: z, select, look };
+    let mut out = div().absolute().size_full();
+    if !splines.is_empty() {
+        let (active, idle) = (p.selection, p.border);
+        out = out.child(canvas(|_, _, _| (), move |_, (), window, _| {
+            for spline in &splines {
+                paint_spline(window, spline, if spline.highlighted { active } else { idle }, phase);
+            }
+        }).absolute().size_full());
     }
-    if !html_todo.is_empty() {
+    for plan in &cards {
+        out = out.child(render_card(plan, &v.runs.cards[&plan.input.id], &style, cx));
+    }
+    if cards.iter().any(|plan| !plan.frames.is_empty()) {
         // Cached canvas hitboxes retain their IDs while the HUD above them changes.
         let marker = v.runs.frames.marker();
         out = out.child(canvas(move |_, window, _| {
             marker.set(Some(window.insert_hitbox(Bounds::default(), gpui::HitboxBehavior::Normal).id));
         }, |_, _, _, _| {}).absolute());
     }
-    for (above, key, html, placed) in html_todo {
-        v.runs.frames.show(window, key, html, placed, z, &card_bounds[above..], cx);
+    let mut plans = cards.iter();
+    while let Some(plan) = plans.next() {
+        for frame in &plan.frames {
+            let above = plans.as_slice().iter().map(|p| p.bounds);
+            v.runs.frames.show(window, frame.key, frame.html, frame.placement, z, above, cx);
+        }
     }
-    retain_cards(&mut v.runs.cards, &live, &mut freed);
     v.runs.frames.sweep(|(id, output, seq)| {
         v.runs.cards.get(&id).is_some_and(|c| c.output_id == Some(output) && matches!(c.media.get(&seq), Some(Media::Html)))
     });
     for img in freed {
         cx.drop_image(img, Some(window));
     }
-    for (frame, node, at) in buttons {
+    let any = !cards.is_empty() || !buttons.is_empty();
+    for RunButton { frame, node, bounds: [x, y, width, _] } in buttons {
         let running = v.runs.running(node);
-        let (x, y, s) = ((at[0] + o[0]) * z, (at[1] + o[1]) * z, z);
+        let s = z;
         let label = if running { ui::t!(cx, canvas.codeOutput.stop) } else { ui::t!(cx, canvas.codeOutput.run) };
         let (muted, primary) = (p.muted, p.primary);
         out = out.child(
@@ -492,7 +512,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                 .absolute()
                 .left(px(x))
                 .top(px(y))
-                .size(px(BUTTON * s))
+                .size(px(width))
                 .rounded(px(6.0 * s))
                 .bg(p.surface)
                 .text_color(muted)
@@ -506,7 +526,6 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                 .child(if running { "■" } else { "▶" })
                 .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(frame, node, cx))),
         );
-        any = true;
     }
     any.then(|| out.into_any_element())
 }
