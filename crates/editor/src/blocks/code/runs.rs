@@ -12,7 +12,7 @@ use super::{
     card::{self, Row},
     html::Frames,
     media::Media,
-    store::Store,
+    store::{OutputId, Store},
 };
 use crate::{session::Session, view::CanvasView};
 
@@ -115,13 +115,13 @@ pub struct Card {
     pub content: Option<[f32; 2]>,
     /// Decoded rich items by their number in the run, dropped ones included.
     pub media: HashMap<u64, Media>,
-    /// The run `media` belongs to.
-    pub run: Option<Instant>,
+    /// The output `media` belongs to.
+    pub output_id: Option<OutputId>,
 }
 
 impl Default for Card {
     fn default() -> Self {
-        Self { scroll: 0.0, max_scroll: 0.0, follow: true, rows: Vec::new(), content: None, media: HashMap::new(), run: None }
+        Self { scroll: 0.0, max_scroll: 0.0, follow: true, rows: Vec::new(), content: None, media: HashMap::new(), output_id: None }
     }
 }
 

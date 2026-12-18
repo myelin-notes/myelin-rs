@@ -6,7 +6,7 @@ use gpui::{
 use myelin_core::{
     block::{BlockId, BlockKind},
     code::{RunItem, RunOutput, Stream, canonicalize},
-    doc::{Document, ElementHandle},
+    doc::ElementHandle,
 };
 use ui::Theme;
 
@@ -14,9 +14,8 @@ use super::{
     card::{self, FONT, HEADER_H, LINE_H, PAD, item_text},
     media::{self, CELL_PAD, Kind, Media, TABLE_HEAD_H, TABLE_ROW_H, TABLE_NOTE_H, TableView},
     runs::{Gate, code_box},
-    store::Store,
+    store::{OutputId, Store},
 };
-use web_time::Instant;
 use crate::{blocks::FRAME_RADIUS, session::Tool, view::CanvasView};
 
 const BUTTON: f32 = 20.0;
@@ -78,12 +77,11 @@ fn paint_spline(window: &mut Window, (p, color, running): &Spline, phase: f32) {
     }
 }
 
-fn output<'a>(doc: &'a Document, store: &'a Store, card: BlockId) -> Option<(&'a RunOutput, bool, Option<Instant>)> {
-    let (_, b) = doc.find_block(card)?;
-    let BlockKind::CodeOutput { node, saved, .. } = &b.kind else { return None };
+fn output<'a>(kind: &'a BlockKind, store: &'a Store) -> Option<(&'a RunOutput, bool, OutputId)> {
+    let BlockKind::CodeOutput { node, saved, .. } = kind else { return None };
     match (saved, node.and_then(|n| store.get(n))) {
-        (Some(o), _) => Some((o, false, None)),
-        (None, Some(s)) => Some((&s.output, s.running(), Some(s.started))),
+        (Some(o), _) => Some((o, false, OutputId::Saved)),
+        (None, Some(s)) => Some((&s.output, s.running(), OutputId::Live(s.generation))),
         _ => None,
     }
 }
@@ -113,7 +111,7 @@ struct Look {
 }
 
 /// A table card item: headers pinned over rows that scroll both ways, drawn only where visible.
-fn table_el((id, seq): (BlockId, u64), view: &TableView, [w, h]: [f32; 2], s: f32, select: bool, l: &Look, cx: &mut Context<CanvasView>) -> AnyElement {
+fn table_el((id, output_id, seq): (BlockId, OutputId, u64), view: &TableView, [w, h]: [f32; 2], s: f32, select: bool, l: &Look, cx: &mut Context<CanvasView>) -> AnyElement {
     let (vw, vh) = (w - 2.0, h - 2.0);
     let [sx, sy] = view.scroll;
     let (tw, mono) = (view.width(), 11.0 * s);
@@ -148,7 +146,7 @@ fn table_el((id, seq): (BlockId, u64), view: &TableView, [w, h]: [f32; 2], s: f3
             let hover = l.hover;
             row = row.child(if select {
                 b.occlude().cursor_pointer().hover_style(move |st| st.bg(hover)).on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(Media::Table(t)) = this.runs.cards.get_mut(&id).and_then(|c| c.media.get_mut(&seq)) {
+                    if let Some(Media::Table(t)) = this.runs.cards.get_mut(&id).filter(|c| c.output_id == Some(output_id)).and_then(|c| c.media.get_mut(&seq)) {
                         t.cycle(c);
                     }
                     cx.notify();
@@ -185,7 +183,7 @@ fn table_el((id, seq): (BlockId, u64), view: &TableView, [w, h]: [f32; 2], s: f3
     if select {
         return d
             .on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
-                let Some(Media::Table(t)) = this.runs.cards.get_mut(&id).and_then(|c| c.media.get_mut(&seq)) else { return };
+                let Some(Media::Table(t)) = this.runs.cards.get_mut(&id).filter(|c| c.output_id == Some(output_id)).and_then(|c| c.media.get_mut(&seq)) else { return };
                 if e.modifiers.control {
                     return;
                 }
@@ -220,7 +218,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
     };
     let phase = (v.runs.t0.elapsed().as_secs_f32() * DASH_SPEED) % (DASH[0] + DASH[1]);
     let svg = cx.svg_renderer();
-    let (mut visited, mut alive, mut present, mut html_todo, mut freed) = (HashSet::new(), HashSet::new(), HashSet::new(), Vec::new(), Vec::new());
+    let (mut hidden, mut present, mut html_todo, mut freed) = (HashSet::new(), HashSet::new(), Vec::new(), Vec::new());
     let (fg, err) = (p.fg, p.destructive_text);
     let look = Look { muted: p.muted, border: p.border, strong: p.border_strong, card: p.card, hover: p.hover };
     let mut splines: Vec<Spline> = Vec::new();
@@ -232,12 +230,11 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
             let r = v.session.block_rect(b);
             match &b.kind {
                 BlockKind::CodeOutput { frame, node, .. } => {
-                    alive.insert(b.id);
+                    let Some((out, running, output_id)) = output(&b.kind, &v.runs.store) else { continue };
                     if !seen(r) {
+                        hidden.insert((b.id, output_id));
                         continue;
                     }
-                    let Some((out, running, started)) = output(doc, &v.runs.store, b.id) else { continue };
-                    visited.insert(b.id);
                     let selected = v.session.selected == Some(ElementHandle::Block(b.id));
                     if let (Some(f), Some(n)) = (frame, node)
                         && let Some((_, bx)) = code_box(doc, &v.session, *f, *n)
@@ -248,7 +245,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                     let id = b.id;
                     let c = v.runs.cards.entry(id).or_default();
                     let (avail, seq0) = (r[2] - 2.0 - 2.0 * PAD[0], out.dropped);
-                    if std::mem::replace(&mut c.run, started) != started {
+                    if c.output_id.replace(output_id) != Some(output_id) {
                         freed.extend(c.media.drain().filter_map(|(_, m)| if let Media::Image { img, .. } = m { Some(img) } else { None }));
                     }
                     c.media.retain(|seq, m| {
@@ -267,7 +264,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                     }
                     c.rows = card::rows(&out.items, (avail / adv).floor().max(1.0) as usize);
                     let frames = &v.runs.frames;
-                    let lay = media::layout(&out.items, &c.rows, out.dropped > 0, avail, seq0, &c.media, |i| frames.height((id, seq0 + i as u64)));
+                    let lay = media::layout(&out.items, &c.rows, out.dropped > 0, avail, seq0, &c.media, |i| frames.height((id, output_id, seq0 + i as u64)));
                     let body_h = r[3] - 2.0 - HEADER_H;
                     c.max_scroll = (lay.height + 2.0 * PAD[1] - body_h).max(0.0);
                     c.content = Some([card::content_width(lay.width), card::content_height(lay.height)]);
@@ -303,16 +300,16 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                                 kids.push(at(ui::named(div(), Role::Image, SharedString::from(format!("code-image-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).rounded(px(6.0 * z)).overflow_hidden().bg(gpui::white()).child(pic).into_any_element());
                             }
                             Some(Media::Table(t)) => {
-                                present.insert((id, seq));
                                 let (vw, vh) = (u.w - 2.0, u.h - 2.0 - TABLE_HEAD_H);
                                 t.max = [(t.width() - vw).max(0.0), (t.body_h() - vh).max(0.0)];
                                 t.scroll = [t.scroll[0].clamp(0.0, t.max[0]), t.scroll[1].clamp(0.0, t.max[1])];
                                 if seen_u {
-                                    kids.push(at(div(), top, u, z).child(table_el((id, seq), t, [u.w, u.h], z, select, &look, cx)).into_any_element());
+                                    kids.push(at(div(), top, u, z).child(table_el((id, output_id, seq), t, [u.w, u.h], z, select, &look, cx)).into_any_element());
                                 }
                             }
                             Some(Media::Html) => {
-                                present.insert((id, seq));
+                                let key = (id, output_id, seq);
+                                present.insert(key);
                                 let bounds = seen_u.then(|| {
                                     let (x, y) = ((r[0] + o[0] + 1.0 + PAD[0]) * z + z, (r[1] + o[1] + 1.0 + HEADER_H + top) * z + z);
                                     let (w, h) = (u.w * z - 2.0 * z, u.h * z - 2.0 * z);
@@ -323,7 +320,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                                     RunItem::Display { data, .. } => data.get("text/html").and_then(|v| v.as_str()).unwrap_or_default(),
                                     RunItem::Line { .. } => "",
                                 };
-                                html_todo.push((cards.len() + 1, id, seq, html, bounds.filter(|(b, _)| b[3] >= 1.0)));
+                                html_todo.push((cards.len() + 1, key, html, bounds.filter(|(b, _)| b[3] >= 1.0)));
                                 if seen_u {
                                     kids.push(at(ui::named(div(), Role::Group, SharedString::from(format!("code-frame-{name}")), ui::t!(cx, canvas.codeOutput.title)), top, u, z).bg(gpui::white()).border(px(z)).border_color(p.border).rounded(px(6.0 * z)).into_any_element());
                                 }
@@ -459,10 +456,10 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
             marker.set(Some(window.insert_hitbox(Bounds::default(), gpui::HitboxBehavior::Normal).id));
         }, |_, _, _, _| {}).absolute());
     }
-    for (above, id, seq, html, placed) in html_todo {
-        v.runs.frames.show(window, (id, seq), html, placed, z, &card_bounds[above..], cx);
+    for (above, key, html, placed) in html_todo {
+        v.runs.frames.show(window, key, html, placed, z, &card_bounds[above..], cx);
     }
-    v.runs.frames.sweep(|(b, s)| alive.contains(&b) && (!visited.contains(&b) || present.contains(&(b, s))));
+    v.runs.frames.sweep(|key| hidden.contains(&(key.0, key.1)) || present.contains(&key));
     for img in freed {
         cx.drop_image(img, Some(window));
     }
@@ -493,4 +490,32 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         any = true;
     }
     any.then(|| out.into_any_element())
+}
+
+#[test]
+fn rerun_and_saved_snapshot_do_not_reuse_the_first_html_frame() {
+    use myelin_core::code::Lang;
+
+    let node = BlockId { client: 1, counter: 1 };
+    let card = BlockId { client: 1, counter: 2 };
+    let live = BlockKind::CodeOutput { frame: None, node: Some(node), detached: false, saved: None, auto_size: true };
+    let key = |kind: &BlockKind, store: &Store| -> super::html::Key {
+        let (out, _, id) = output(kind, store).unwrap();
+        (card, id, out.dropped)
+    };
+    let mut store = Store::default();
+    store.start(node, Lang::Python);
+    let first = key(&live, &store);
+    store.append(node, [RunItem::Display {
+        data: [("text/html".into(), "<p>first</p>".into())].into_iter().collect(),
+        metadata: Default::default(),
+    }]);
+    assert_eq!(key(&live, &store), first);
+    let saved = Some(store.get(node).unwrap().output.clone());
+    let snapshot = BlockKind::CodeOutput { frame: None, node: None, detached: true, saved, auto_size: true };
+    store.start(node, Lang::Python);
+    let second = key(&live, &store);
+    assert_ne!(first, second);
+    assert_ne!(key(&snapshot, &store), first);
+    assert_ne!(key(&snapshot, &store), second);
 }

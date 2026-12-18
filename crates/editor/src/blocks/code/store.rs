@@ -10,7 +10,15 @@ use super::{Poll, RawItem};
 
 const MAX_ITEMS: usize = 2000;
 
+/// Scoped to a card. A detached card owns one immutable saved snapshot.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum OutputId {
+    Live(u64),
+    Saved,
+}
+
 pub struct Session {
+    pub generation: u64,
     pub output: RunOutput,
     pub started: Instant,
     pub cancelled: bool,
@@ -26,6 +34,7 @@ impl Session {
 #[derive(Default)]
 pub struct Store {
     sessions: HashMap<Id, Session>,
+    generation: u64,
 }
 
 fn stderr(text: String) -> RunItem {
@@ -39,7 +48,8 @@ impl Store {
 
     pub fn start(&mut self, id: Id, language: Lang) {
         let output = RunOutput { language, items: Vec::new(), dropped: 0, result: None };
-        self.sessions.insert(id, Session { output, started: Instant::now(), cancelled: false });
+        self.generation += 1;
+        self.sessions.insert(id, Session { generation: self.generation, output, started: Instant::now(), cancelled: false });
     }
 
     pub fn append(&mut self, id: Id, items: impl IntoIterator<Item = RunItem>) {

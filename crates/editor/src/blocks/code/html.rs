@@ -40,7 +40,8 @@ mod macos;
 #[cfg(target_os = "windows")]
 mod windows;
 
-pub type Key = (BlockId, u64);
+/// Carried through each webview callback so late messages cannot target a rerun.
+pub type Key = (BlockId, super::store::OutputId, u64);
 
 pub use frame::Frames;
 
