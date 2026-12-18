@@ -24,85 +24,6 @@ pub struct Gate(pub fn(&App) -> bool);
 
 impl Global for Gate {}
 
-#[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
-mod live {
-    use std::collections::HashMap;
-
-    use myelin_core::{block::Id, code::Lang};
-
-    use crate::blocks::code::{runner, store::Store};
-
-    #[derive(Default)]
-    pub struct Lives(HashMap<Id, (runner::Run, u64)>);
-
-    impl Lives {
-        pub fn start(&mut self, id: Id, lang: Lang, source: &str) -> Result<(), String> {
-            self.0.insert(id, (runner::start(lang.name(), source)?, 0));
-            Ok(())
-        }
-
-        pub fn cancel(&self, id: Id) {
-            if let Some((run, _)) = self.0.get(&id) {
-                run.cancel();
-            }
-        }
-
-        pub fn remove(&mut self, id: Id) {
-            self.0.remove(&id);
-        }
-
-        pub fn is_empty(&self) -> bool {
-            self.0.is_empty()
-        }
-
-        /// Takes in what each run has output; true when any session changed. A finished run with backlog is drained at once.
-        pub fn poll(&mut self, store: &mut Store) -> bool {
-            let mut changed = false;
-            self.0.retain(|id, (run, cursor)| loop {
-                let p = run.poll(*cursor);
-                *cursor = p.next_cursor;
-                changed |= !p.items.is_empty() || p.skipped > 0 || p.finished;
-                let backlog = p.finished && !p.items.is_empty();
-                if store.apply_poll(*id, p) {
-                    return false;
-                }
-                if !backlog {
-                    return true;
-                }
-            });
-            changed
-        }
-    }
-}
-
-#[cfg(any(target_family = "wasm", target_os = "ios", target_os = "android"))]
-mod live {
-    use myelin_core::{block::Id, code::Lang};
-
-    use crate::blocks::code::store::Store;
-
-    #[derive(Default)]
-    pub struct Lives;
-
-    impl Lives {
-        pub fn start(&mut self, _: Id, _: Lang, _: &str) -> Result<(), String> {
-            Err("Running code is not supported on this platform.".into())
-        }
-
-        pub fn cancel(&self, _: Id) {}
-
-        pub fn remove(&mut self, _: Id) {}
-
-        pub fn is_empty(&self) -> bool {
-            true
-        }
-
-        pub fn poll(&mut self, _: &mut Store) -> bool {
-            false
-        }
-    }
-}
-
 /// What the overlay keeps per card between frames.
 pub struct Card {
     /// Output scrolled past the top, in world px.
@@ -127,7 +48,6 @@ impl Default for Card {
 
 pub struct Runs {
     pub store: Store,
-    lives: live::Lives,
     pub cards: HashMap<BlockId, Card>,
     pub frames: Frames,
     task: Option<Task<()>>,
@@ -139,13 +59,13 @@ pub struct Runs {
 impl Default for Runs {
     fn default() -> Self {
         let now = Instant::now();
-        Self { store: Store::default(), lives: live::Lives::default(), cards: HashMap::new(), frames: Frames::default(), task: None, dirty: false, last_notify: now, t0: now }
+        Self { store: Store::default(), cards: HashMap::new(), frames: Frames::default(), task: None, dirty: false, last_notify: now, t0: now }
     }
 }
 
 impl Runs {
     pub fn live(&self) -> bool {
-        !self.lives.is_empty()
+        self.store.live()
     }
 
     pub fn running(&self, node: Id) -> bool {
@@ -154,7 +74,6 @@ impl Runs {
 
     pub fn stop(&mut self, node: Id) {
         self.store.cancel(node);
-        self.lives.cancel(node);
     }
 
     /// Resolve card positions and fitted sizes for this session without editing shared geometry.
@@ -194,7 +113,6 @@ impl Runs {
         for id in self.store.ids() {
             let alive = doc.layers().iter().flat_map(|l| doc.blocks(l.id)).any(|b| matches!(b.kind, BlockKind::Page(_)) && doc.nodes(b.id).iter().any(|n| n.id == id));
             if !alive {
-                self.lives.remove(id);
                 self.store.remove(id);
             }
         }
@@ -227,10 +145,7 @@ impl CanvasView {
     }
 
     fn start_run(&mut self, node: Id, lang: Lang, source: &str, cx: &mut Context<Self>) {
-        self.runs.store.start(node, lang);
-        if let Err(e) = self.runs.lives.start(node, lang, source) {
-            self.runs.store.end(node, None, Some(e));
-        }
+        self.runs.store.execute(node, lang, source);
         self.poll_runs(cx);
         cx.notify();
     }
@@ -244,7 +159,7 @@ impl CanvasView {
                 cx.background_executor().timer(POLL).await;
                 let more = this.update(cx, |v, cx| {
                     let r = &mut v.runs;
-                    r.dirty |= r.lives.poll(&mut r.store);
+                    r.dirty |= r.store.poll();
                     let live = r.live();
                     if r.dirty && (!live || r.last_notify.elapsed() >= FLUSH) {
                         (r.dirty, r.last_notify) = (false, Instant::now());

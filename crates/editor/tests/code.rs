@@ -276,7 +276,7 @@ fn runs_drop_sessions_of_vanished_nodes_and_stop_marks_cancelled() {
     runs.prune(&d);
     assert!(runs.store.get(node).is_some());
     runs.stop(node);
-    assert!(runs.store.get(node).unwrap().cancelled);
+    assert!(runs.store.get(node).unwrap().cancelled());
     d.remove_node(page, 0);
     runs.prune(&d);
     assert!(runs.store.get(node).is_none());

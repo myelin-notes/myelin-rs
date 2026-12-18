@@ -150,6 +150,11 @@ pub struct Run {
 }
 
 impl Run {
+    #[cfg(all(test, unix))]
+    pub(super) fn cancellation_flag(&self) -> Arc<AtomicBool> {
+        self.cancel.clone()
+    }
+
     pub fn poll(&self, cursor: u64) -> Poll {
         lock(&self.buffer).poll(cursor)
     }
