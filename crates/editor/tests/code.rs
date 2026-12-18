@@ -8,7 +8,7 @@ use editor::blocks::code::{
 };
 use editor::session::{Phase, Session, Tool};
 use myelin_core::{
-    block::{BlockKind, Id, Page},
+    block::{BlockKind, Id, OutputPlacement, OutputSource, Page, Sizing},
     code::{Lang, RunItem, Stream, Table},
     doc::{Document, ElementHandle},
     node::{Kind, NodeData},
@@ -94,7 +94,7 @@ fn moving_keeps_the_live_link_until_detach_saves_the_card_in_place() {
     let mut shown = d.find_block(c).unwrap().1.rect;
     shown[0] += 100.0;
     d.set_rect(&ElementHandle::Block(c), shown);
-    assert!(matches!(d.find_block(c).unwrap().1.kind, BlockKind::CodeOutput { detached: true, .. }));
+    assert!(matches!(d.find_block(c).unwrap().1.kind, BlockKind::CodeOutput { source: OutputSource::Live { placement: OutputPlacement::Pinned, .. }, .. }));
     assert_eq!(ensure_card(&mut d, page, id(5), 500.0), Some(c));
 
     let mut store = Store::default();
@@ -107,7 +107,7 @@ fn moving_keeps_the_live_link_until_detach_saves_the_card_in_place() {
     let mut reopened = Document::load(&d.encode()).unwrap();
     let snapshot = reopened.find_block(c).unwrap().1;
     assert_eq!(snapshot.rect, shown);
-    let BlockKind::CodeOutput { frame: None, node: None, saved: Some(output), .. } = &snapshot.kind else { panic!() };
+    let BlockKind::CodeOutput { source: OutputSource::Snapshot(output), .. } = &snapshot.kind else { panic!() };
     assert_eq!(output, &store.get(id(5)).unwrap().output);
     assert_ne!(ensure_card(&mut reopened, page, id(5), 500.0), Some(c));
 }
@@ -128,7 +128,7 @@ fn detach_saves_trimmed_output_and_refuses_while_running() {
 
     let b = d.find_block(c).unwrap().1;
     assert_eq!(b.rect, [948.0, 334.0, 400.0, 250.0]);
-    let BlockKind::CodeOutput { frame: None, node: None, detached: true, saved: Some(out), auto_size: true } = &b.kind else { panic!("{:?}", b.kind) };
+    let BlockKind::CodeOutput { source: OutputSource::Snapshot(out), sizing: Sizing::Automatic } = &b.kind else { panic!("{:?}", b.kind) };
     assert_eq!(out.items.len(), 1);
     let RunItem::Display { data, .. } = &out.items[0] else { panic!() };
     assert_eq!(data.keys().collect::<Vec<_>>(), ["text/html"]);
@@ -138,11 +138,11 @@ fn detach_saves_trimmed_output_and_refuses_while_running() {
 
 #[test]
 fn fit_clamps_grows_while_running_and_respects_manual_size() {
-    assert_eq!(fit([360.0, 220.0], [100.0, 10.0], false, true), Some([360.0, 96.0]));
-    assert_eq!(fit([360.0, 220.0], [5000.0, 5000.0], false, true), Some([720.0, 520.0]));
-    assert_eq!(fit([500.0, 300.0], [400.0, 100.0], true, true), None);
-    assert_eq!(fit([500.0, 300.0], [600.0, 100.0], true, true), Some([600.0, 300.0]));
-    assert_eq!(fit([500.0, 300.0], [600.0, 100.0], false, false), None);
+    assert_eq!(fit([360.0, 220.0], [100.0, 10.0], false, Sizing::Automatic), Some([360.0, 96.0]));
+    assert_eq!(fit([360.0, 220.0], [5000.0, 5000.0], false, Sizing::Automatic), Some([720.0, 520.0]));
+    assert_eq!(fit([500.0, 300.0], [400.0, 100.0], true, Sizing::Automatic), None);
+    assert_eq!(fit([500.0, 300.0], [600.0, 100.0], true, Sizing::Automatic), Some([600.0, 300.0]));
+    assert_eq!(fit([500.0, 300.0], [600.0, 100.0], false, Sizing::Manual), None);
 }
 
 fn row(item: usize, start: usize, end: usize) -> Row {
@@ -178,10 +178,10 @@ fn drag(s: &mut Session, d: &mut Document, from: [f32; 2], to: [f32; 2]) {
     s.pointer(d, 1, Phase::Ended, to, 0.5, false);
 }
 
-fn card_state(d: &Document, card: BlockId) -> ([f32; 4], bool, bool) {
+fn card_state(d: &Document, card: BlockId) -> ([f32; 4], OutputPlacement, Sizing) {
     let (_, b) = d.find_block(card).unwrap();
-    let BlockKind::CodeOutput { detached, auto_size, .. } = b.kind else { panic!("not a card") };
-    (b.rect, detached, auto_size)
+    let BlockKind::CodeOutput { source, sizing } = &b.kind else { panic!("not a card") };
+    (b.rect, source.placement(), *sizing)
 }
 
 #[test]
@@ -190,8 +190,7 @@ fn dragging_an_attached_card_starts_from_where_it_is_shown_and_pins_it_there() {
     let shown = d.find_block(card).unwrap().1.rect;
     let at = [shown[0] + 50.0, shown[1] + 50.0];
     drag(&mut s, &mut d, at, [at[0] + 40.0, at[1]]);
-    let (rect, detached, auto_size) = card_state(&d, card);
-    assert_eq!((rect, detached, auto_size), ([shown[0] + 40.0, shown[1], 300.0, 120.0], true, true));
+    assert_eq!(card_state(&d, card), ([shown[0] + 40.0, shown[1], 300.0, 120.0], OutputPlacement::Pinned, Sizing::Automatic));
 }
 
 #[test]
@@ -201,8 +200,7 @@ fn resizing_an_attached_card_keeps_it_attached_but_stops_auto_fit() {
     s.selected = Some(ElementHandle::Block(card));
     let corner = [shown[0] + shown[2] + 4.0, shown[1] + shown[3] + 4.0];
     drag(&mut s, &mut d, corner, [corner[0] + 30.0, corner[1] + 20.0]);
-    let (rect, detached, auto_size) = card_state(&d, card);
-    assert_eq!((rect, detached, auto_size), ([shown[0], shown[1], 330.0, 140.0], false, false));
+    assert_eq!(card_state(&d, card), ([shown[0], shown[1], 330.0, 140.0], OutputPlacement::Attached, Sizing::Manual));
 }
 
 #[test]

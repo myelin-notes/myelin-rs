@@ -4,7 +4,7 @@ use gpui::{
     Animation, AnimationExt, AnyElement, BoxShadow, Bounds, Context, Hsla, LineCap, PaintQuad, PathBuilder, PathStyle, Role, ScrollWheelEvent, SharedString, StrokeOptions, Window, canvas, div, font, img, point, prelude::*, px, size,
 };
 use myelin_core::{
-    block::{BlockId, BlockKind},
+    block::{BlockId, BlockKind, OutputSource},
     code::{RunItem, RunOutput, Stream, canonicalize},
     doc::ElementHandle,
 };
@@ -77,12 +77,14 @@ fn paint_spline(window: &mut Window, (p, color, running): &Spline, phase: f32) {
     }
 }
 
-fn output<'a>(kind: &'a BlockKind, store: &'a Store) -> Option<(&'a RunOutput, bool, OutputId)> {
-    let BlockKind::CodeOutput { node, saved, .. } = kind else { return None };
-    match (saved, node.and_then(|n| store.get(n))) {
-        (Some(o), _) => Some((o, false, OutputId::Saved)),
-        (None, Some(s)) => Some((&s.output, s.running(), OutputId::Live(s.generation))),
-        _ => None,
+fn output<'a>(source: &'a OutputSource, store: &'a Store) -> Option<(&'a RunOutput, bool, OutputId)> {
+    match source {
+        OutputSource::Empty { .. } => None,
+        OutputSource::Snapshot(o) => Some((o, false, OutputId::Saved)),
+        OutputSource::Live { node, .. } => {
+            let s = store.get(*node)?;
+            Some((&s.output, s.running(), OutputId::Live(s.generation)))
+        }
     }
 }
 
@@ -250,8 +252,8 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
         for b in doc.blocks(l.id) {
             let r = v.session.block_rect(b);
             match &b.kind {
-                BlockKind::CodeOutput { frame, node, .. } => {
-                    let Some((out, running, output_id)) = output(&b.kind, &v.runs.store) else { continue };
+                BlockKind::CodeOutput { source, .. } => {
+                    let Some((out, running, output_id)) = output(source, &v.runs.store) else { continue };
                     live.insert(b.id);
                     if !seen(r) {
                         if let Some(c) = v.runs.cards.get_mut(&b.id) {
@@ -260,7 +262,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                         continue;
                     }
                     let selected = v.session.selected == Some(ElementHandle::Block(b.id));
-                    if let (Some(f), Some(n)) = (frame, node)
+                    if let OutputSource::Live { frame: f, node: n, .. } = source
                         && let Some((_, bx)) = code_box(doc, &v.session, *f, *n)
                     {
                         let q = spline(bx, r).map(|q| [(q[0] + o[0]) * z, (q[1] + o[1]) * z]);
@@ -346,7 +348,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                             _ => {}
                         }
                     }
-                    cards.push((id, *node, r, out, running, lay.units.is_empty(), kids));
+                    cards.push((id, source.node(), r, out, running, lay.units.is_empty(), kids));
                 }
                 BlockKind::Page(_) if gate => {
                     let Some(laid) = v.session.flow.laid_of(doc, b.id) else { continue };
@@ -515,8 +517,8 @@ fn rerun_and_saved_snapshot_do_not_reuse_the_first_html_frame() {
 
     let node = BlockId { client: 1, counter: 1 };
     let card = BlockId { client: 1, counter: 2 };
-    let live = BlockKind::CodeOutput { frame: None, node: Some(node), detached: false, saved: None, auto_size: true };
-    let key = |kind: &BlockKind, store: &Store| -> super::html::Key {
+    let live = OutputSource::Live { frame: card, node, placement: myelin_core::block::OutputPlacement::Attached };
+    let key = |kind: &OutputSource, store: &Store| -> super::html::Key {
         let (out, _, id) = output(kind, store).unwrap();
         (card, id, out.dropped)
     };
@@ -528,8 +530,7 @@ fn rerun_and_saved_snapshot_do_not_reuse_the_first_html_frame() {
         metadata: Default::default(),
     }]);
     assert_eq!(key(&live, &store), first);
-    let saved = Some(store.get(node).unwrap().output.clone());
-    let snapshot = BlockKind::CodeOutput { frame: None, node: None, detached: true, saved, auto_size: true };
+    let snapshot = OutputSource::Snapshot(store.get(node).unwrap().output.clone());
     store.start(node, Lang::Python);
     let second = key(&live, &store);
     assert_ne!(first, second);

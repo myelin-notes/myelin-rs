@@ -2,7 +2,7 @@ mod common;
 
 use common::new_page;
 use myelin_core::{
-    block::{BlockKind, Id},
+    block::{BlockKind, Id, OutputPlacement, OutputSource, Sizing},
     code::{Lang, RunItem, RunOutput, RunResult, Stream, Table, canonicalize, concat, natural_cmp, parse_display, rich_mime, trim_for_storage},
     doc::Document,
     node::{Kind, NodeData},
@@ -62,7 +62,7 @@ fn code_output_round_trips_with_saved_output() {
     let mut d = Document::new();
     let l = d.add_layer();
     let (frame, node) = (Id { counter: 3, client: 9 }, Id { counter: 4, client: 9 });
-    let linked = BlockKind::CodeOutput { frame: Some(frame), node: Some(node), detached: false, saved: None, auto_size: true };
+    let linked = BlockKind::CodeOutput { source: OutputSource::Live { frame, node, placement: OutputPlacement::Attached }, sizing: Sizing::Automatic };
     let id = d.add_block(l, [1.0, 2.0, 360.0, 220.0], linked.clone()).unwrap();
     assert_eq!(Document::load(&d.encode()).unwrap().blocks(l)[0].kind, linked);
 
@@ -72,7 +72,7 @@ fn code_output_round_trips_with_saved_output() {
         dropped: 5,
         result: Some(RunResult { exit_code: Some(1), duration_ms: 12, error: None, cancelled: true }),
     };
-    let unlinked = BlockKind::CodeOutput { frame: None, node: None, detached: true, saved: Some(saved), auto_size: false };
+    let unlinked = BlockKind::CodeOutput { source: OutputSource::Snapshot(saved), sizing: Sizing::Manual };
     d.set_kind(id, unlinked.clone());
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(loaded.blocks(l)[0].kind, unlinked);
@@ -82,19 +82,20 @@ fn code_output_round_trips_with_saved_output() {
 fn moving_a_card_pins_it_and_resizing_stops_auto_fit() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let kind = BlockKind::CodeOutput { frame: None, node: None, detached: false, saved: None, auto_size: true };
+    let source = OutputSource::Live { frame: "a-5".parse().unwrap(), node: "a-6".parse().unwrap(), placement: OutputPlacement::Attached };
+    let kind = BlockKind::CodeOutput { source, sizing: Sizing::Automatic };
     let id = d.add_block(l, [0.0, 0.0, 300.0, 200.0], kind).unwrap();
     let e = myelin_core::doc::ElementHandle::Block(id);
-    let flags = |d: &Document| match d.find_block(id).unwrap().1.kind {
-        BlockKind::CodeOutput { detached, auto_size, .. } => (detached, auto_size),
+    let flags = |d: &Document| match &d.find_block(id).unwrap().1.kind {
+        BlockKind::CodeOutput { source, sizing } => (source.placement(), *sizing),
         _ => unreachable!(),
     };
     d.set_rect(&e, [0.0, 0.0, 300.0, 200.0]);
-    assert_eq!(flags(&d), (false, true));
+    assert_eq!(flags(&d), (OutputPlacement::Attached, Sizing::Automatic));
     d.set_rect(&e, [5.0, 0.0, 300.0, 200.0]);
-    assert_eq!(flags(&d), (true, true));
+    assert_eq!(flags(&d), (OutputPlacement::Pinned, Sizing::Automatic));
     d.set_rect(&e, [5.0, 0.0, 320.0, 200.0]);
-    assert_eq!(flags(&Document::load(&d.encode()).unwrap()), (true, false));
+    assert_eq!(flags(&Document::load(&d.encode()).unwrap()), (OutputPlacement::Pinned, Sizing::Manual));
 }
 
 #[test]
@@ -114,11 +115,18 @@ fn malformed_code_output_fields_are_dropped() {
         blocks.insert(&mut txn, "a-2", el(&[("page", "zz".into()), ("code", "a-6".into())]));
         blocks.insert(&mut txn, "a-3", el(&[("saved", "{not json".into())]));
         blocks.insert(&mut txn, "a-4", el(&[("page", "a-5".into()), ("code", "a-6".into())]));
+        let saved = RunOutput { language: Lang::Python, items: vec![], dropped: 1, result: None };
+        let json = serde_json::to_string(&saved).unwrap();
+        blocks.insert(&mut txn, "a-7", el(&[("page", "a-5".into()), ("code", "a-6".into()), ("saved", json.as_str().into())]));
     }
     let bytes = yd.transact().encode_state_as_update_v1(&StateVector::default());
     let d = Document::load(&bytes).unwrap();
     let ids: Vec<_> = d.blocks("a-1".parse().unwrap()).iter().map(|e| e.id.to_string()).collect();
-    assert_eq!(ids, ["a-0", "a-4"]);
+    assert_eq!(ids, ["a-0", "a-4", "a-7"]);
+    let kind = |id: &str| &d.find_block(id.parse().unwrap()).unwrap().1.kind;
+    assert!(matches!(kind("a-0"), BlockKind::CodeOutput { source: OutputSource::Empty { placement: OutputPlacement::Attached }, sizing: Sizing::Automatic }));
+    assert!(matches!(kind("a-4"), BlockKind::CodeOutput { source: OutputSource::Live { placement: OutputPlacement::Attached, .. }, sizing: Sizing::Automatic }));
+    assert!(matches!(kind("a-7"), BlockKind::CodeOutput { source: OutputSource::Snapshot(out), .. } if out.dropped == 1));
 }
 
 fn frame_table() -> RunItem {

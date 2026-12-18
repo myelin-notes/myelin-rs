@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     anchor::Ink,
-    block::{self, Blobs, Block, BlockId, BlockKind, Id, Page},
+    block::{self, Blobs, Block, BlockId, BlockKind, Id, OutputPlacement, OutputSource, Page, Sizing},
     node::Node,
     stroke,
 };
@@ -735,13 +735,16 @@ impl Document {
                 }
             }
             // Moving a card pins it where it is, and resizing it stops it following its content.
-            if let BlockKind::CodeOutput { detached, auto_size, .. } = &mut el.kind {
-                if !*detached && (el.rect[0] != rect[0] || el.rect[1] != rect[1]) {
-                    *detached = true;
+            if let BlockKind::CodeOutput { source, sizing } = &mut el.kind {
+                if let OutputSource::Live { placement, .. } | OutputSource::Empty { placement } = source
+                    && *placement == OutputPlacement::Attached
+                    && (el.rect[0] != rect[0] || el.rect[1] != rect[1])
+                {
+                    *placement = OutputPlacement::Pinned;
                     write("detached", Any::from(true));
                 }
-                if *auto_size && (el.rect[2] != rect[2] || el.rect[3] != rect[3]) {
-                    *auto_size = false;
+                if *sizing == Sizing::Automatic && (el.rect[2] != rect[2] || el.rect[3] != rect[3]) {
+                    *sizing = Sizing::Manual;
                     write("auto_size", Any::from(false));
                 }
             }

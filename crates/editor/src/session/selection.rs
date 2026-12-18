@@ -1,3 +1,4 @@
+use myelin_core::block::OutputPlacement;
 use super::*;
 use crate::ink::StrokeDrag;
 
@@ -65,11 +66,11 @@ fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
     matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(Page { preset: Some(_), layout: Layout::Vertical, .. }), .. })))
 }
 
-/// Whether the element is a code output card, and if so whether its position is detached.
-fn code_card(doc: &Document, e: &ElementHandle) -> Option<bool> {
+/// The placement of a code output card, if selected.
+fn code_card(doc: &Document, e: &ElementHandle) -> Option<OutputPlacement> {
     let ElementHandle::Block(id) = e else { return None };
     match doc.find_block(*id) {
-        Some((_, Block { kind: BlockKind::CodeOutput { detached, .. }, .. })) => Some(*detached),
+        Some((_, Block { kind: BlockKind::CodeOutput { source, .. }, .. })) => Some(source.placement()),
         _ => None,
     }
 }
@@ -269,7 +270,7 @@ impl Session {
         let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else { return &[] };
         match &e {
             // An attached card is pinned at its top-left, so only the grow-away handles are offered.
-            _ if code_card(doc, &e) == Some(false) => &ATTACHED_CARD,
+            _ if code_card(doc, &e) == Some(OutputPlacement::Attached) => &ATTACHED_CARD,
             _ if code_card(doc, &e).is_some() => &ALL,
             _ if matches!(shape_block::of(doc, &e), Some(Shape::Line(_))) => &CORNERS,
             _ if shape_block::of(doc, &e).is_some() => &ALL,
