@@ -552,13 +552,15 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
                 // One rounded box per page the block is on.
                 let top = if i == 0 { y - CODE_HEAD } else { y };
                 let bottom = y + p.line_h + if i + 1 == shaped.len() { CODE_PAD_Y } else { 0.0 };
-                match code_bg.map(|k| &mut decos[k]).filter(|d| d.band == band) {
-                    Some(d) => d.rect[3] = bottom - d.rect[1],
-                    None => {
-                        code_bg = Some(decos.len());
-                        decos.push(Deco { band, rect: [g.margin, top, content_w, bottom - top], alpha: 1.0, link: false, tint: CODE_BG, radius: FRAME_RADIUS });
-                    }
-                }
+                let deco = if let Some(k) = code_bg.filter(|&k| decos[k].band == band) {
+                    decos[k].rect[3] = bottom - decos[k].rect[1];
+                    k
+                } else {
+                    let k = decos.len();
+                    decos.push(Deco { band, rect: [g.margin, top, content_w, bottom - top], alpha: 1.0, link: false, tint: CODE_BG, radius: FRAME_RADIUS });
+                    code_bg = Some(k);
+                    k
+                };
                 if i == 0 {
                     let head = y - CODE_HEAD;
                     decos.push(Deco { band, rect: [g.margin, head + LABEL_H, content_w, 1.0], alpha: 0.09, link: false, tint: 0, radius: 0.0 });
@@ -566,7 +568,7 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
                     let mut l = shaper.shape(&label, &[(label.len(), Style { mono: true, tint: highlight::COMMENT, ..Style::default() })], LABEL_SIZE, LABEL_H, f32::MAX / 4.0);
                     if !l.is_empty() {
                         let rect = [g.margin + LABEL_X - CHIP_PAD, head + (LABEL_H - CHIP_H) / 2.0, l[0].width + 2.0 * CHIP_PAD + CHEVRON_W, CHIP_H];
-                        chips.push(Chip { para: pi, band, rect, deco: code_bg.expect("set above") });
+                        chips.push(Chip { para: pi, band, rect, deco });
                         let (dx, dy) = (g.margin + LABEL_X - x, head - y);
                         for r in l.swap_remove(0).runs {
                             let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1] + dy] }).collect();

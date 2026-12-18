@@ -376,8 +376,7 @@ fn render_card(plan: &CardPlan<'_>, card: &Card, style: &Style<'_>, cx: &mut Con
         _ => SharedString::default(),
     };
     let dot = div().size(px(6.0 * s)).rounded_full().bg(p.primary).with_animation(SharedString::from(format!("code-pulse-{id}")), Animation::new(std::time::Duration::from_millis(1200)).repeat(), |d, t| d.opacity(1.0 - 0.7 * (1.0 - (2.0 * t - 1.0).abs())));
-    let stop = (running && node.is_some()).then(|| {
-        let node = node.expect("checked");
+    let stop = node.filter(|_| running).map(|node| {
         let button = ui::named(div(), Role::Button, SharedString::from(format!("code-stop-{id}")), ui::t!(cx, canvas.codeOutput.stop))
             .size(px(18.0 * s))
             .rounded(px(5.0 * s))
@@ -415,7 +414,6 @@ fn render_card(plan: &CardPlan<'_>, card: &Card, style: &Style<'_>, cx: &mut Con
     let body = if plan.empty && !running {
         body.px(px(PAD[0] * s)).py(px(PAD[1] * s)).text_color(p.muted).child(ui::named(div(), Role::Label, SharedString::from(format!("code-empty-{id}")), ui::t!(cx, canvas.codeOutput.empty)).child(ui::t!(cx, canvas.codeOutput.empty)))
     } else {
-        // ponytail: output text is not selectable; needs a selectable-text element.
         body.when(select, |b| {
             b.occlude().on_scroll_wheel(cx.listener(move |this, e: &ScrollWheelEvent, _, cx| {
                 if e.modifiers.control {

@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Duration};
 use gpui::{App, Context, Global, Task};
 use myelin_core::{
     block::{BlockId, BlockKind, Id, OutputPlacement, OutputSource, Sizing},
-    code::{self, Lang},
+    code,
     doc::{Document, ElementHandle},
 };
 use web_time::Instant;
@@ -107,14 +107,12 @@ impl Runs {
     }
 
     /// Ends the runs of code nodes that are gone, and forgets their sessions.
-    // ponytail: scans every page's nodes each frame while any session exists; cache per node revision if documents get large.
     pub fn prune(&mut self, doc: &Document) {
-        for id in self.store.ids() {
-            let alive = doc.layers().iter().flat_map(|l| doc.blocks(l.id)).any(|b| matches!(b.kind, BlockKind::Page(_)) && doc.nodes(b.id).iter().any(|n| n.id == id));
-            if !alive {
-                self.store.remove(id);
-            }
-        }
+        self.store.retain(|id| {
+            doc.layers().iter().flat_map(|l| doc.blocks(l.id)).any(|b| {
+                matches!(&b.kind, BlockKind::Page(page) if page.nodes.iter().any(|n| n.id == id))
+            })
+        });
     }
 }
 
@@ -132,7 +130,6 @@ impl CanvasView {
             self.runs.stop(node);
             return cx.notify();
         }
-        // ponytail: Tauri shows an upgrade prompt where this returns without running; the port has no upgrade dialog yet.
         if !cx.try_global::<Gate>().is_some_and(|g| (g.0)(cx)) {
             return;
         }
@@ -140,11 +137,7 @@ impl CanvasView {
         let Some((lang, source)) = nodes.iter().position(|n| n.id == node).and_then(|i| code::concat(nodes, i)) else { return };
         let Some((_, b)) = code_box(&self.doc, &self.session, frame, node) else { return };
         card::ensure_card(&mut self.doc, frame, node, b[1]);
-        self.start_run(node, lang, &source, cx);
-    }
-
-    fn start_run(&mut self, node: Id, lang: Lang, source: &str, cx: &mut Context<Self>) {
-        self.runs.store.execute(node, lang, source);
+        self.runs.store.execute(node, lang, &source);
         self.poll_runs(cx);
         cx.notify();
     }

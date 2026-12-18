@@ -228,6 +228,10 @@ impl Store {
         self.sessions.keys().copied().collect()
     }
 
+    pub(super) fn retain(&mut self, keep: impl Fn(Id) -> bool) {
+        self.sessions.retain(|id, _| keep(*id));
+    }
+
     pub fn remove(&mut self, id: Id) -> bool {
         self.sessions.remove(&id).is_some()
     }
