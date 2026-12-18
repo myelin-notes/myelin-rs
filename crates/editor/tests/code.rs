@@ -1,3 +1,5 @@
+mod common;
+
 use editor::blocks::code::{
     Poll, RawItem,
     html::{Msg, parse_msg},
@@ -8,7 +10,7 @@ use editor::blocks::code::{
 };
 use editor::session::{Phase, Session, Tool};
 use myelin_core::{
-    block::{BlockKind, Id, OutputPlacement, OutputSource, Page, Sizing},
+    block::{BlockKind, Id, OutputEdit, OutputPlacement, OutputSource, Page, Sizing},
     code::{Lang, RunItem, Stream, Table},
     doc::{Document, ElementHandle},
     node::{Kind, NodeData},
@@ -93,7 +95,7 @@ fn moving_keeps_the_live_link_until_detach_saves_the_card_in_place() {
     let c = ensure_card(&mut d, page, id(5), 300.0).unwrap();
     let mut shown = d.find_block(c).unwrap().1.rect;
     shown[0] += 100.0;
-    d.set_rect(&ElementHandle::Block(c), shown);
+    d.set_output_rect(c, shown, OutputEdit::Pin);
     assert!(matches!(d.find_block(c).unwrap().1.kind, BlockKind::CodeOutput { source: OutputSource::Live { placement: OutputPlacement::Pinned, .. }, .. }));
     assert_eq!(ensure_card(&mut d, page, id(5), 500.0), Some(c));
 
@@ -101,7 +103,6 @@ fn moving_keeps_the_live_link_until_detach_saves_the_card_in_place() {
     store.start(id(5), Lang::Python);
     store.end(id(5), Some(1), Some("failed".into()));
     shown[3] += 80.0;
-    d.set_derived_rect(c, shown);
     assert!(detach(&mut d, &store, c, shown));
 
     let mut reopened = Document::load(&d.encode()).unwrap();
@@ -166,11 +167,13 @@ fn attached_card() -> (Document, Session, BlockId, BlockId, Id) {
     let page = d.add_block(l, [0.0, 0.0, 600.0, 800.0], BlockKind::Page(Page::custom())).unwrap();
     d.insert_node(page, 0, NodeData::plain(Kind::Code { lang: "bash".into() }, "echo")).unwrap();
     let node = d.nodes(page)[0].id;
-    let card = ensure_card(&mut d, page, node, 100.0).unwrap();
-    // What the editor derives each frame: the position beside the page and a fitted size, neither written to the document.
-    d.set_derived_rect(card, [attached_pos([0.0, 0.0, 600.0, 800.0], 150.0)[0], 150.0, 300.0, 120.0]);
+    let card = ensure_card(&mut d, page, node, 900.0).unwrap();
     let mut s = Session::default();
     s.set_tool(Tool::Select);
+    s.flow.set_shaper(std::rc::Rc::new(common::Mono));
+    let mut runs = Runs::default();
+    runs.cards.entry(card).or_default().content = Some([400.0, 120.0]);
+    assert!(runs.layout_cards(&d, &mut s));
     (d, s, page, card, node)
 }
 
@@ -187,22 +190,82 @@ fn card_state(d: &Document, card: BlockId) -> ([f32; 4], OutputPlacement, Sizing
 }
 
 #[test]
+fn fitted_output_hit_testing_and_drag_preview_are_local_to_the_session() {
+    let (mut d, mut s, _, card, _) = attached_card();
+    let target = ElementHandle::Block(card);
+    let stored = d.bounds(&target).unwrap();
+    let shown = s.rect(&d, &target).unwrap();
+    assert_ne!(stored, shown);
+    assert_eq!(Session::default().rect(&d, &target), Some(stored));
+    assert_eq!(Document::load(&d.encode()).unwrap().bounds(&target), Some(stored));
+
+    let at = [shown[0] + 380.0, shown[1] + 50.0];
+    s.pointer(&mut d, 1, Phase::Started, at, 0.5, false);
+    s.pointer(&mut d, 1, Phase::Moved, [at[0] + 30.0, at[1]], 0.5, false);
+    let preview = [shown[0] + 30.0, shown[1], shown[2], shown[3]];
+    assert_eq!(s.selected_rect(&d), Some((target.clone(), preview)));
+    assert_eq!(s.block_rect(d.find_block(card).unwrap().1), preview);
+    assert_eq!(d.bounds(&target), Some(stored));
+    s.pointer(&mut d, 1, Phase::Cancelled, at, 0.5, false);
+    assert_eq!(s.rect(&d, &target), Some(shown));
+
+    let old = [stored[0] + 20.0, stored[1] + 20.0];
+    drag(&mut s, &mut d, old, old);
+    assert_ne!(s.selected, Some(target));
+}
+
+#[test]
+fn sweeping_and_moving_a_group_uses_the_fitted_output_bounds() {
+    let (mut d, mut s, page, card, _) = attached_card();
+    let shown = s.block_rect(d.find_block(card).unwrap().1);
+    let at = [shown[0] + 20.0, shown[1] + 20.0];
+    drag(&mut s, &mut d, [shown[0] + shown[2] + 50.0, at[1] - 5.0], [580.0, at[1] + 5.0]);
+    assert!(s.group().contains(&ElementHandle::Block(page)));
+    assert!(s.group().contains(&ElementHandle::Block(card)));
+    assert_eq!(s.group_rect(&d).unwrap()[2], shown[0] + shown[2]);
+
+    s.pointer(&mut d, 1, Phase::Started, at, 0.5, false);
+    let to = [at[0] + 20.0, at[1] + 40.0];
+    s.pointer(&mut d, 1, Phase::Moved, to, 0.5, false);
+    let mut runs = Runs::default();
+    runs.cards.entry(card).or_default().content = Some([shown[2], shown[3]]);
+    runs.layout_cards(&d, &mut s);
+    let moved = [shown[0] + 20.0, shown[1] + 40.0, shown[2], shown[3]];
+    assert_eq!(s.block_rect(d.find_block(card).unwrap().1), moved);
+    s.pointer(&mut d, 1, Phase::Ended, to, 0.5, false);
+    assert_eq!(card_state(&d, card), (moved, OutputPlacement::Pinned, Sizing::Automatic));
+}
+
+#[test]
+fn detaching_saves_the_session_layout_with_the_snapshot() {
+    let (mut d, s, _, card, node) = attached_card();
+    let mut store = Store::default();
+    store.start(node, Lang::Bash);
+    store.end(node, Some(0), None);
+    let shown = s.block_rect(d.find_block(card).unwrap().1);
+    assert!(detach(&mut d, &store, card, shown));
+    let loaded = Document::load(&d.encode()).unwrap();
+    let nudge = myelin_core::code::DETACH_NUDGE;
+    assert_eq!(card_state(&loaded, card), ([shown[0] + nudge, shown[1] + nudge, shown[2], shown[3]], OutputPlacement::Pinned, Sizing::Automatic));
+}
+
+#[test]
 fn dragging_an_attached_card_starts_from_where_it_is_shown_and_pins_it_there() {
     let (mut d, mut s, _, card, _) = attached_card();
-    let shown = d.find_block(card).unwrap().1.rect;
+    let shown = s.block_rect(d.find_block(card).unwrap().1);
     let at = [shown[0] + 50.0, shown[1] + 50.0];
     drag(&mut s, &mut d, at, [at[0] + 40.0, at[1]]);
-    assert_eq!(card_state(&d, card), ([shown[0] + 40.0, shown[1], 300.0, 120.0], OutputPlacement::Pinned, Sizing::Automatic));
+    assert_eq!(card_state(&d, card), ([shown[0] + 40.0, shown[1], 400.0, 120.0], OutputPlacement::Pinned, Sizing::Automatic));
 }
 
 #[test]
 fn resizing_an_attached_card_keeps_it_attached_but_stops_auto_fit() {
     let (mut d, mut s, _, card, _) = attached_card();
-    let shown = d.find_block(card).unwrap().1.rect;
+    let shown = s.block_rect(d.find_block(card).unwrap().1);
     s.selected = Some(ElementHandle::Block(card));
     let corner = [shown[0] + shown[2] + 4.0, shown[1] + shown[3] + 4.0];
     drag(&mut s, &mut d, corner, [corner[0] + 30.0, corner[1] + 20.0]);
-    assert_eq!(card_state(&d, card), ([shown[0], shown[1], 330.0, 140.0], OutputPlacement::Attached, Sizing::Manual));
+    assert_eq!(card_state(&d, card), ([shown[0], shown[1], 430.0, 140.0], OutputPlacement::Attached, Sizing::Manual));
 }
 
 #[test]

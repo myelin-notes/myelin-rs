@@ -10,7 +10,7 @@ use std::{
 
 use crate::{
     anchor::Ink,
-    block::{self, Blobs, Block, BlockId, BlockKind, Id, OutputPlacement, OutputSource, Page, Sizing},
+    block::{self, Blobs, Block, BlockId, BlockKind, Id, OutputEdit, OutputPlacement, OutputSource, Page, Sizing},
     code::RunOutput,
     node::Node,
     stroke,
@@ -725,11 +725,9 @@ impl Document {
     fn write_rect(el: &mut Block, rect: [f32; 4], at: [f32; 2], write: &mut dyn FnMut(&'static str, Any)) {
         // An anchored block stores its displacement from the anchor's world origin.
         let stored = |r: [f32; 4]| [r[0] - at[0], r[1] - at[1], r[2], r[3]];
-        // A card's in-memory rect is derived, so the stored one can differ from it in any field.
-        let card = matches!(el.kind, BlockKind::CodeOutput { .. });
         let old = block::rect_fields(stored(el.rect));
         for (o, n) in old.iter().zip(block::rect_fields(stored(rect))) {
-            if card || o.1 != n.1 {
+            if o.1 != n.1 {
                 write(n.0, n.1);
             }
         }
@@ -741,24 +739,33 @@ impl Document {
 
     fn set_block_rect(&mut self, id: BlockId, rect: [f32; 4]) {
         let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
+        self.edit_block(id, |el, write| Self::write_rect(el, rect, at, write));
+        self.relocate();
+    }
+
+    /// Commit a gesture from the displayed rectangle. A fitted size can differ from the
+    /// stored one during a move, just as an attached position can differ during a resize.
+    pub fn set_output_rect(&mut self, id: BlockId, rect: [f32; 4], edit: OutputEdit) {
+        let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
         self.edit_block(id, |el, write| {
-            // Moving a card pins it where it is, and resizing it stops it following its content.
-            if let BlockKind::CodeOutput { source, sizing } = &mut el.kind {
-                if let OutputSource::Live { placement, .. } | OutputSource::Empty { placement } = source
-                    && *placement == OutputPlacement::Attached
-                    && (el.rect[0] != rect[0] || el.rect[1] != rect[1])
-                {
-                    *placement = OutputPlacement::Pinned;
-                    write("detached", Any::from(true));
+            let BlockKind::CodeOutput { source, sizing } = &mut el.kind else { return };
+            match edit {
+                OutputEdit::Pin => {
+                    if let OutputSource::Live { placement, .. } | OutputSource::Empty { placement } = source
+                        && *placement == OutputPlacement::Attached
+                    {
+                        *placement = OutputPlacement::Pinned;
+                        write("detached", Any::from(true));
+                    }
                 }
-                if *sizing == Sizing::Automatic && (el.rect[2] != rect[2] || el.rect[3] != rect[3]) {
+                OutputEdit::Resize if *sizing == Sizing::Automatic => {
                     *sizing = Sizing::Manual;
                     write("auto_size", Any::from(false));
                 }
+                OutputEdit::Resize => {}
             }
             Self::write_rect(el, rect, at, write);
         });
-        self.relocate();
     }
 
     /// Persist the displayed rect and unlink a live card in one update, retaining its sizing mode.
@@ -775,13 +782,6 @@ impl Document {
             saved = true;
         });
         saved
-    }
-
-    /// Sets a block's rect in memory only, for a position the editor derives every frame; nothing is written or synced.
-    pub fn set_derived_rect(&mut self, id: BlockId, rect: [f32; 4]) {
-        if let Some(b) = self.layers.iter_mut().flat_map(|l| &mut l.blocks).find(|b| b.id == id) {
-            b.rect = rect;
-        }
     }
 
     /// A page's nodes are never touched here; edit them with the node methods.
@@ -827,6 +827,11 @@ impl Document {
     // shortcut: linear scan, fine to ~10k blocks; add a spatial index beyond that.
     // Ink draws above blocks, so within a layer strokes are tested first.
     pub fn hit(&self, world: [f32; 2], tol: f32, strokes: bool, accept: impl Fn(&BlockKind) -> bool) -> Option<ElementHandle> {
+        self.hit_where(world, tol, strokes, |b| accept(&b.kind) && b.contains(world, tol))
+    }
+
+    /// Test blocks in paint order with caller-supplied geometry, retaining the usual ink precedence.
+    pub fn hit_where(&self, world: [f32; 2], tol: f32, strokes: bool, hits: impl Fn(&Block) -> bool) -> Option<ElementHandle> {
         let near = |b: &[f32; 4]| world[0] >= b[0] - tol && world[0] <= b[2] + tol && world[1] >= b[1] - tol && world[1] <= b[3] + tol;
         for l in self.layers.iter().rev().filter(|l| l.visible) {
             let stroke = strokes.then(|| {
@@ -840,7 +845,7 @@ impl Document {
             if ink.is_some() {
                 return ink;
             }
-            if let Some(e) = l.blocks.iter().rev().find(|e| accept(&e.kind) && e.contains(world, tol)) {
+            if let Some(e) = l.blocks.iter().rev().find(|e| hits(e)) {
                 return Some(ElementHandle::Block(e.id));
             }
         }

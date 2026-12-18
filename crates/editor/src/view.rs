@@ -615,7 +615,7 @@ impl Render for CanvasView {
         self.session.tick(&mut self.doc, now);
         self.audio.sync(&mut self.doc);
         self.runs.prune(&self.doc);
-        let moved = self.sync_cards();
+        let moved = self.runs.layout_cards(&self.doc, &mut self.session);
         if self.session.animating() || self.audio.animating() || self.runs.live() || moved {
             window.request_animation_frame();
         }

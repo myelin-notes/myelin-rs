@@ -2,7 +2,7 @@ use std::{collections::HashMap, time::Duration};
 
 use gpui::{App, Context, Global, Task};
 use myelin_core::{
-    block::{BlockId, BlockKind, Id, OutputPlacement, OutputSource},
+    block::{BlockId, BlockKind, Id, OutputPlacement, OutputSource, Sizing},
     code::{self, Lang},
     doc::{Document, ElementHandle},
 };
@@ -157,6 +157,37 @@ impl Runs {
         self.lives.cancel(node);
     }
 
+    /// Resolve card positions and fitted sizes for this session without editing shared geometry.
+    pub fn layout_cards(&self, doc: &Document, session: &mut Session) -> bool {
+        let mut next = HashMap::new();
+        for b in doc.layers().iter().flat_map(|l| doc.blocks(l.id)) {
+            let BlockKind::CodeOutput { source, sizing } = &b.kind else { continue };
+            let mut rect = b.rect;
+            if let OutputSource::Live { frame, node, placement: OutputPlacement::Attached } = source
+                && let Some((fr, bx)) = code_box(doc, session, *frame, *node)
+            {
+                // Group previews already translate the card along with the page.
+                if session.group_moving() && session.group().contains(&ElementHandle::Block(b.id)) {
+                    rect = session.output_rects.get(&b.id).copied().unwrap_or(rect);
+                } else {
+                    [rect[0], rect[1]] = card::attached_pos(fr, bx[1]);
+                }
+            }
+            if *sizing == Sizing::Automatic && let Some(content) = self.cards.get(&b.id).and_then(|c| c.content) {
+                let prev = session.output_rects.get(&b.id).unwrap_or(&b.rect);
+                let cur = [prev[2], prev[3]];
+                let running = source.node().is_some_and(|node| self.running(node));
+                [rect[2], rect[3]] = card::fit(cur, content, running, *sizing).unwrap_or(cur);
+            }
+            if rect != b.rect {
+                next.insert(b.id, rect);
+            }
+        }
+        let changed = session.output_rects != next;
+        session.output_rects = next;
+        changed
+    }
+
     /// Ends the runs of code nodes that are gone, and forgets their sessions.
     // ponytail: scans every page's nodes each frame while any session exists; cache per node revision if documents get large.
     pub fn prune(&mut self, doc: &Document) {
@@ -231,40 +262,6 @@ impl CanvasView {
         }));
     }
 
-    /// Puts each attached card where its code block is, at the size its output fits; in memory only. True when any moved.
-    pub(crate) fn sync_cards(&mut self) -> bool {
-        let cards: Vec<_> = self.doc.layers().iter().flat_map(|l| self.doc.blocks(l.id)).filter_map(|b| match &b.kind {
-            BlockKind::CodeOutput { source, sizing } => {
-                let link = match source {
-                    OutputSource::Live { frame, node, placement: OutputPlacement::Attached } => Some((*frame, *node)),
-                    _ => None,
-                };
-                Some((b.id, b.rect, link, source.node(), *sizing))
-            }
-            _ => None,
-        }).collect();
-        let mut moved = false;
-        for (id, cur, link, node, sizing) in cards {
-            let mut rect = cur;
-            if let Some((frame, node)) = link
-                && let Some((fr, b)) = code_box(&self.doc, &self.session, frame, node)
-            {
-                [rect[0], rect[1]] = card::attached_pos(fr, b[1]);
-            }
-            let running = node.is_some_and(|n| self.runs.running(n));
-            if let Some(c) = self.runs.cards.get(&id).and_then(|c| c.content)
-                && let Some(size) = card::fit([rect[2], rect[3]], c, running, sizing)
-            {
-                [rect[2], rect[3]] = size;
-            }
-            if rect != cur {
-                self.doc.set_derived_rect(id, rect);
-                moved = true;
-            }
-        }
-        moved
-    }
-
     /// Whether the selected card can detach, and if so whether it is disabled; `None` when there is nothing to detach.
     pub(crate) fn detach_ui(&self) -> Option<bool> {
         let Some(ElementHandle::Block(id)) = self.session.selected.as_ref().filter(|_| self.session.group().is_empty()) else { return None };
@@ -277,6 +274,8 @@ impl CanvasView {
         let Some(ElementHandle::Block(id)) = self.session.selected.clone() else { return };
         let Some((_, b)) = self.doc.find_block(id) else { return };
         let rect = self.session.block_rect(b);
-        card::detach(&mut self.doc, &self.runs.store, id, rect);
+        if card::detach(&mut self.doc, &self.runs.store, id, rect) {
+            self.session.output_rects.remove(&id);
+        }
     }
 }

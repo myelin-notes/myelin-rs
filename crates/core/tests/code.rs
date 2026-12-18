@@ -2,7 +2,7 @@ mod common;
 
 use common::new_page;
 use myelin_core::{
-    block::{BlockKind, Id, OutputPlacement, OutputSource, Sizing},
+    block::{BlockKind, Id, OutputEdit, OutputPlacement, OutputSource, Sizing},
     code::{Lang, RunItem, RunOutput, RunResult, Stream, Table, canonicalize, concat, natural_cmp, parse_display, rich_mime, trim_for_storage},
     doc::Document,
     node::{Kind, NodeData},
@@ -90,11 +90,11 @@ fn moving_a_card_pins_it_and_resizing_stops_auto_fit() {
         BlockKind::CodeOutput { source, sizing } => (source.placement(), *sizing),
         _ => unreachable!(),
     };
-    d.set_rect(&e, [0.0, 0.0, 300.0, 200.0]);
+    d.set_rect(&e, [1.0, 2.0, 350.0, 225.0]);
     assert_eq!(flags(&d), (OutputPlacement::Attached, Sizing::Automatic));
-    d.set_rect(&e, [5.0, 0.0, 300.0, 200.0]);
+    d.set_output_rect(id, [5.0, 0.0, 300.0, 200.0], OutputEdit::Pin);
     assert_eq!(flags(&d), (OutputPlacement::Pinned, Sizing::Automatic));
-    d.set_rect(&e, [5.0, 0.0, 320.0, 200.0]);
+    d.set_output_rect(id, [5.0, 0.0, 320.0, 200.0], OutputEdit::Resize);
     assert_eq!(flags(&Document::load(&d.encode()).unwrap()), (OutputPlacement::Pinned, Sizing::Manual));
 }
 

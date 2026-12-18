@@ -161,6 +161,12 @@ impl Page {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputEdit {
+    Pin,
+    Resize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum OutputPlacement {
     Attached,
     Pinned,
