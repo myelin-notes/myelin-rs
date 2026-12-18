@@ -301,14 +301,14 @@ fn a_code_body_keeps_its_indent_leaves_after_two_blank_lines_and_tabs_its_lines(
 }
 
 #[test]
-fn paste_into_a_code_body_is_raw_and_elsewhere_markdown() {
+fn plain_paste_keeps_markdown_syntax_literal() {
     let mut r = Rig::new(&[(code(), ""), (Kind::Para, "")]);
     r.at(0, 0);
     r.ed.paste(&mut r.doc, "# not a heading\n- x");
     assert_eq!((r.kinds()[0].clone(), r.texts()[0].as_str()), (code(), "# not a heading\n- x"));
     r.at(1, 0);
     r.ed.paste(&mut r.doc, "# big\n\n- x");
-    assert_eq!(&r.kinds()[1..], [Kind::Heading(1), bullet()]);
+    assert_eq!(&r.texts()[1..], ["# big", "", "- x"]);
 }
 
 #[test]
@@ -466,6 +466,44 @@ fn a_page_ending_on_a_picture_always_has_a_way_to_go_on() {
 }
 
 #[test]
+fn copy_inside_code_preserves_literal_text_and_whitespace() {
+    let code = "  let s = \"λ`x`\";\n  next();\n";
+    let mut r = Rig::new(&[(Kind::Code { lang: "rust".into() }, code), (Kind::Para, "after")]);
+    r.sel(at(0, 0), at(0, code.len()));
+    assert_eq!(r.ed.selected(&r.doc).unwrap().text().unwrap(), code);
+    r.sel(at(0, code.len() - 1), at(0, 2));
+    assert_eq!(r.ed.selected(&r.doc).unwrap().text().unwrap(), &code[2..code.len() - 1]);
+    r.sel(at(0, 0), at(1, 5));
+    assert_eq!(r.ed.selected(&r.doc).unwrap().text().unwrap(), format!("{code}\nafter"));
+}
+
+#[test]
+fn a_rule_survives_copy_without_plain_text() {
+    let mut r = Rig::new(&[(Kind::Rule, ""), (Kind::Para, "")]);
+    r.sel(at(0, 0), at(1, 0));
+    let item = r.ed.selected(&r.doc).unwrap();
+    assert_eq!(item.text(), None);
+    r.at(1, 0);
+    r.ed.paste_clipboard(&mut r.doc, &item);
+    assert_eq!(r.kinds()[1], Kind::Rule);
+}
+
+#[test]
+fn rich_clipboard_uses_plain_text_in_code_and_when_metadata_is_stale() {
+    let mut r = Rig::new(&[(Kind::Heading(2), "**literal**"), (code(), ""), (Kind::Para, "")]);
+    r.sel(at(0, 0), at(0, 11));
+    let item = r.ed.selected(&r.doc).unwrap();
+    r.at(1, 0);
+    r.ed.paste_clipboard(&mut r.doc, &item);
+    assert_eq!(r.texts()[1], "**literal**");
+    let stale = gpui::ClipboardItem::new_string_with_metadata("# new".into(), item.metadata().unwrap().clone());
+    r.at(2, 0);
+    r.ed.paste_clipboard(&mut r.doc, &stale);
+    assert_eq!(r.texts()[2], "# new");
+    assert_eq!(r.kinds()[2], Kind::Para);
+}
+
+#[test]
 fn copy_and_paste_round_trip_marks_kinds_and_tables_across_nodes() {
     let mut r = Rig::new(&[(Kind::Heading(2), "head"), (Kind::Para, "a b c"), (bullet(), "item")]);
     r.sel(at(1, 2), at(1, 3));
@@ -475,12 +513,13 @@ fn copy_and_paste_round_trip_marks_kinds_and_tables_across_nodes() {
     r.doc.edit_table_cell(r.id, 2, 1, &t.columns[0], 0..0, "cell").unwrap();
     r.relayout();
     r.sel(at(0, 0), at(3, 4));
-    let md = r.ed.selected(&r.doc);
-    assert!(md.starts_with("## head\n\na **b** c\n\n|") && md.contains("cell") && md.ends_with("- item"), "{md}");
+    let item = r.ed.selected(&r.doc).unwrap();
+    let text = item.text().unwrap();
+    assert_eq!(text, "head\na b c\n\t\ncell\t\nitem");
     r.doc.insert_node(r.id, 4, myelin_core::node::NodeData::new(Kind::Para)).unwrap();
     let n = r.doc.nodes(r.id).len();
     r.sel(at(4, 0), at(4, 0));
-    r.ed.paste(&mut r.doc, &md);
+    r.ed.paste_clipboard(&mut r.doc, &item);
     let nodes = r.doc.nodes(r.id);
     assert!(nodes.len() > n + 2);
     let copies: Vec<_> = nodes.iter().filter(|x| x.kind == Kind::Heading(2)).collect();

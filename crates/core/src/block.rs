@@ -4,6 +4,7 @@ use yrs::{Any, ArrayPrelim, In, Map, MapRef, Out, ReadTxn};
 
 use crate::{
     anchor::{BlockAnchor, Ink, Placement},
+    code::RunOutput,
     node::{self, Node},
     shape::Shape,
 };
@@ -159,6 +160,48 @@ impl Page {
     }
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputEdit {
+    Pin,
+    Resize,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OutputPlacement {
+    Attached,
+    Pinned,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Sizing {
+    Automatic,
+    Manual,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub enum OutputSource {
+    Live { frame: BlockId, node: Id, placement: OutputPlacement },
+    Snapshot(RunOutput),
+    /// Older documents can contain cards without a link or saved output.
+    Empty { placement: OutputPlacement },
+}
+
+impl OutputSource {
+    pub fn placement(&self) -> OutputPlacement {
+        match self {
+            Self::Live { placement, .. } | Self::Empty { placement } => *placement,
+            Self::Snapshot(_) => OutputPlacement::Pinned,
+        }
+    }
+
+    pub fn node(&self) -> Option<Id> {
+        match self {
+            Self::Live { node, .. } => Some(*node),
+            Self::Snapshot(_) | Self::Empty { .. } => None,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub enum BlockKind {
     Page(Page),
@@ -170,6 +213,7 @@ pub enum BlockKind {
     // ponytail: the blob is raw little-endian i16 mono PCM at `AUDIO_RATE` (32 KB/s); move to Opus when long recordings matter.
     /// `blob` is `None` until the creator has recorded; `transcript` is in playback order.
     Audio { blob: Option<BlobId>, transcript: Vec<Segment> },
+    CodeOutput { source: OutputSource, sizing: Sizing },
 }
 
 impl Block {
@@ -295,6 +339,29 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef, skips: &mut Has
                 _ => Vec::new(),
             },
         },
+        "code_output" => {
+            let field = |k| string(m.get(txn, k)).filter(|s| !s.is_empty());
+            let placement = match m.get(txn, "detached") {
+                Some(Out::Any(Any::Bool(true))) => OutputPlacement::Pinned,
+                _ => OutputPlacement::Attached,
+            };
+            let link = match (field("page"), field("code")) {
+                (Some(frame), Some(node)) => Some((frame.parse().ok()?, node.parse().ok()?)),
+                (None, None) => None,
+                _ => return None,
+            };
+            // Legacy cards displayed saved output in preference to a surviving link.
+            let source = match (field("saved"), link) {
+                (Some(saved), _) => OutputSource::Snapshot(serde_json::from_str(&saved).ok()?),
+                (None, Some((frame, node))) => OutputSource::Live { frame, node, placement },
+                (None, None) => OutputSource::Empty { placement },
+            };
+            let sizing = match m.get(txn, "auto_size") {
+                Some(Out::Any(Any::Bool(false))) => Sizing::Manual,
+                _ => Sizing::Automatic,
+            };
+            BlockKind::CodeOutput { source, sizing }
+        }
         "shape" => {
             let pts: Vec<f32> = match m.get(txn, "pts") {
                 Some(Out::Any(Any::Buffer(b))) if b.len() % 4 == 0 => bytemuck::pod_collect_to_vec(&b),
@@ -358,6 +425,21 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
             ("blob", Any::from(blob.as_deref().unwrap_or(""))),
             ("transcript", Any::from(transcript.iter().map(Segment::write).collect::<Vec<_>>())),
         ],
+        BlockKind::CodeOutput { source, sizing } => {
+            let (page, code, saved) = match source {
+                OutputSource::Live { frame, node, .. } => (frame.to_string(), node.to_string(), String::new()),
+                OutputSource::Empty { .. } => (String::new(), String::new(), String::new()),
+                OutputSource::Snapshot(output) => (String::new(), String::new(), serde_json::to_string(output).expect("run output serializes")),
+            };
+            vec![
+                ("kind", Any::from("code_output")),
+                ("page", Any::from(page.as_str())),
+                ("code", Any::from(code.as_str())),
+                ("detached", Any::from(source.placement() == OutputPlacement::Pinned)),
+                ("saved", Any::from(saved.as_str())),
+                ("auto_size", Any::from(*sizing == Sizing::Automatic)),
+            ]
+        }
         BlockKind::Shape { shape, color, size, dashed, filled } => vec![
             ("kind", Any::from("shape")),
             ("shape", Any::from(shape.name())),

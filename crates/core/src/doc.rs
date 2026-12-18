@@ -10,7 +10,8 @@ use std::{
 
 use crate::{
     anchor::Ink,
-    block::{self, Blobs, Block, BlockId, BlockKind, Id, Page},
+    block::{self, Blobs, Block, BlockId, BlockKind, Id, OutputEdit, OutputPlacement, OutputSource, Page, Sizing},
+    code::RunOutput,
     node::Node,
     stroke,
 };
@@ -721,23 +722,66 @@ impl Document {
         self.blocks_rev += wrote as u64;
     }
 
-    fn set_block_rect(&mut self, id: BlockId, rect: [f32; 4]) {
+    fn write_rect(el: &mut Block, rect: [f32; 4], at: [f32; 2], write: &mut dyn FnMut(&'static str, Any)) {
         // An anchored block stores its displacement from the anchor's world origin.
-        let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
         let stored = |r: [f32; 4]| [r[0] - at[0], r[1] - at[1], r[2], r[3]];
-        self.edit_block(id, |el, write| {
-            let old = block::rect_fields(stored(el.rect));
-            for (o, n) in old.iter().zip(block::rect_fields(stored(rect))) {
-                if o.1 != n.1 {
-                    write(n.0, n.1);
-                }
+        let old = block::rect_fields(stored(el.rect));
+        for (o, n) in old.iter().zip(block::rect_fields(stored(rect))) {
+            if o.1 != n.1 {
+                write(n.0, n.1);
             }
-            el.rect = rect;
-            if let Some(a) = &mut el.anchor {
-                a.d = [rect[0] - at[0], rect[1] - at[1]];
-            }
-        });
+        }
+        el.rect = rect;
+        if let Some(a) = &mut el.anchor {
+            a.d = [rect[0] - at[0], rect[1] - at[1]];
+        }
+    }
+
+    fn set_block_rect(&mut self, id: BlockId, rect: [f32; 4]) {
+        let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
+        self.edit_block(id, |el, write| Self::write_rect(el, rect, at, write));
         self.relocate();
+    }
+
+    /// Commit a gesture from the displayed rectangle. A fitted size can differ from the
+    /// stored one during a move, just as an attached position can differ during a resize.
+    pub fn set_output_rect(&mut self, id: BlockId, rect: [f32; 4], edit: OutputEdit) {
+        let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
+        self.edit_block(id, |el, write| {
+            let BlockKind::CodeOutput { source, sizing } = &mut el.kind else { return };
+            match edit {
+                OutputEdit::Pin => {
+                    if let OutputSource::Live { placement, .. } | OutputSource::Empty { placement } = source
+                        && *placement == OutputPlacement::Attached
+                    {
+                        *placement = OutputPlacement::Pinned;
+                        write("detached", Any::from(true));
+                    }
+                }
+                OutputEdit::Resize if *sizing == Sizing::Automatic => {
+                    *sizing = Sizing::Manual;
+                    write("auto_size", Any::from(false));
+                }
+                OutputEdit::Resize => {}
+            }
+            Self::write_rect(el, rect, at, write);
+        });
+    }
+
+    /// Persist the displayed rect and unlink a live card in one update, retaining its sizing mode.
+    pub fn snapshot_output(&mut self, id: BlockId, rect: [f32; 4], output: RunOutput) -> bool {
+        let at = self.anchor_origin(id).unwrap_or([0.0; 2]);
+        let mut saved = false;
+        self.edit_block(id, |el, write| {
+            let BlockKind::CodeOutput { source: OutputSource::Live { .. }, sizing } = el.kind else { return };
+            Self::write_rect(el, rect, at, write);
+            el.kind = BlockKind::CodeOutput { source: OutputSource::Snapshot(output), sizing };
+            for (key, value) in block::kind_fields(&el.kind) {
+                write(key, value);
+            }
+            saved = true;
+        });
+        saved
     }
 
     /// A page's nodes are never touched here; edit them with the node methods.
@@ -783,6 +827,11 @@ impl Document {
     // shortcut: linear scan, fine to ~10k blocks; add a spatial index beyond that.
     // Ink draws above blocks, so within a layer strokes are tested first.
     pub fn hit(&self, world: [f32; 2], tol: f32, strokes: bool, accept: impl Fn(&BlockKind) -> bool) -> Option<ElementHandle> {
+        self.hit_where(world, tol, strokes, |b| accept(&b.kind) && b.contains(world, tol))
+    }
+
+    /// Test blocks in paint order with caller-supplied geometry, retaining the usual ink precedence.
+    pub fn hit_where(&self, world: [f32; 2], tol: f32, strokes: bool, hits: impl Fn(&Block) -> bool) -> Option<ElementHandle> {
         let near = |b: &[f32; 4]| world[0] >= b[0] - tol && world[0] <= b[2] + tol && world[1] >= b[1] - tol && world[1] <= b[3] + tol;
         for l in self.layers.iter().rev().filter(|l| l.visible) {
             let stroke = strokes.then(|| {
@@ -796,7 +845,7 @@ impl Document {
             if ink.is_some() {
                 return ink;
             }
-            if let Some(e) = l.blocks.iter().rev().find(|e| accept(&e.kind) && e.contains(world, tol)) {
+            if let Some(e) = l.blocks.iter().rev().find(|e| hits(e)) {
                 return Some(ElementHandle::Block(e.id));
             }
         }
@@ -830,4 +879,33 @@ fn stamp(rev: &mut u64, old: &[Node], new: &mut [Node]) {
             }
         };
     }
+}
+
+#[test]
+fn anchored_output_snapshot_reaches_peers_in_one_update() {
+    use crate::{code::Lang, node::{Kind, NodeData}};
+
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    let frame = doc.add_block(layer, [100.0, 50.0, 600.0, 800.0], BlockKind::Page(Page::custom())).unwrap();
+    doc.insert_node(frame, 0, NodeData::plain(Kind::Code { lang: "bash".into() }, "echo")).unwrap();
+    let source = OutputSource::Live { frame, node: doc.nodes(frame)[0].id, placement: OutputPlacement::Pinned };
+    let card = doc.add_block(layer, [800.0, 300.0, 200.0, 100.0], BlockKind::CodeOutput { source, sizing: Sizing::Automatic }).unwrap();
+    let origin = [20.0, 80.0];
+    doc.anchor(&ElementHandle::Block(card), frame, 0, origin, false).unwrap();
+    let mut peer = Document::load(&doc.encode()).unwrap();
+    let (tx, rx) = std::sync::mpsc::channel();
+    doc.doc.observe_update_v1("snapshot", move |_, e| tx.send(e.update.clone()).unwrap()).unwrap();
+
+    let shown = [820.0, 360.0, 420.0, 220.0];
+    let output = RunOutput { language: Lang::Bash, items: vec![], dropped: 0, result: None };
+    assert!(doc.snapshot_output(card, shown, output.clone()));
+    let updates = rx.try_iter().collect::<Vec<_>>();
+    assert_eq!(updates.len(), 1);
+    peer.apply_update(&updates[0]).unwrap();
+    peer.set_origins(&[(card, origin)]);
+    let block = peer.find_block(card).unwrap().1;
+    assert_eq!(block.rect, shown);
+    assert_eq!(block.anchor.as_ref().unwrap().frame, frame);
+    assert_eq!(block.kind, BlockKind::CodeOutput { source: OutputSource::Snapshot(output), sizing: Sizing::Automatic });
 }

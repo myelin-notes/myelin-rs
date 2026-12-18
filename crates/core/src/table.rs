@@ -2,7 +2,7 @@ use yrs::{Any, Array, ArrayPrelim, GetString, In, Map, MapPrelim, MapRef, Out, R
 
 use crate::node::{Props, props_prelim, read_props};
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Align {
     #[default]
     None,
@@ -32,7 +32,7 @@ impl Align {
 }
 
 /// A table read from its shared type; `header`, `align`, `col_style` and each row are in `columns` order, missing cells empty.
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Table {
     pub columns: Vec<String>,
     pub align: Vec<Align>,

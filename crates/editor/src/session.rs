@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use myelin_core::{
     recognize::recognize,
     camera::{Camera, MIN_ZOOM},
@@ -153,6 +155,8 @@ pub struct Session {
     pub palette: Palette,
     pub camera: Camera,
     pub flow: Flow,
+    /// Resolved output geometry before drag previews. Never synced to the document.
+    pub(crate) output_rects: HashMap<BlockId, [f32; 4]>,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
     pub select_mode: SelectMode,
@@ -501,7 +505,7 @@ impl Session {
         };
         for l in doc.layers().iter().filter(|l| l.visible) {
             l.stroke_bounds().iter().for_each(|s| add([s[0], s[1], s[2] - s[0], s[3] - s[1]]));
-            doc.blocks(l.id).iter().for_each(|k| add(k.rect));
+            doc.blocks(l.id).iter().for_each(|k| add(self.block_rect(k)));
         }
         self.camera.cancel_inertia();
         if b[0] > b[2] {
@@ -592,7 +596,7 @@ impl Session {
         match kind {
             BlockKind::Text { text, .. } => Some(text),
             BlockKind::Latex { src, .. } => Some(src),
-            BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } => None,
+            BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } | BlockKind::CodeOutput { .. } => None,
         }
     }
 

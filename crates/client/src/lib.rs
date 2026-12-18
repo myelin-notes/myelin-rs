@@ -45,6 +45,8 @@ pub fn run() -> gpui::ApplicationHandle {
         #[cfg(not(target_family = "wasm"))]
         models::apply(&prefs);
         cx.set_global(prefs);
+        #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
+        cx.set_global(editor::Gate(|cx| models::is_pro(cx.global::<prefs::Prefs>())));
         editor::bind_text_input_keys(cx);
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         cx.open_window(

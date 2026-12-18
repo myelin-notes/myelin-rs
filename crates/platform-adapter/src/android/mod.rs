@@ -34,3 +34,6 @@ pub(crate) fn invoke(id: u64, method: &str, args: &str) -> anyhow::Result<()> {
 pub(crate) fn set_back_enabled(enabled: bool) {
     host::back_enabled(enabled);
 }
+
+#[cfg(target_os = "android")]
+pub(crate) mod output;

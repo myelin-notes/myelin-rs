@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use myelin_core::node::Pos;
+use myelin_core::{block::Id, node::Pos};
 
 use super::layout::{CellRef, Chip, Laid, Line, Object, TableBox, x_at};
 
@@ -160,6 +160,16 @@ impl Laid {
     /// The picture under a frame-space point.
     pub fn picture_at(&self, p: [f32; 2]) -> Option<&Object> {
         self.objects.iter().find(|o| p[0] >= o.rect[0] && p[0] < o.rect[0] + o.rect[2] && p[1] >= o.rect[1] && p[1] < o.rect[1] + o.rect[3])
+    }
+
+    /// The code box a chip heads, in frame space.
+    pub fn code_box(&self, c: &Chip) -> [f32; 4] {
+        self.decos[c.deco].rect
+    }
+
+    /// The code box of the code node `id`, in frame space.
+    pub fn code_box_of(&self, id: Id) -> Option<[f32; 4]> {
+        self.chips.iter().find(|c| self.paras.get(c.para).is_some_and(|p| p.id == id)).map(|c| self.code_box(c))
     }
 
     /// The language chip under a frame-space point.

@@ -556,8 +556,12 @@ pub fn write(nodes: &[NodeData]) -> String {
 impl Page {
     /// The markdown of a range of nodes; the first and last text nodes are trimmed to it, and a last non-text node it only reaches the start of is left out.
     pub fn markdown(&self, from: Pos, to: Pos) -> String {
+        write(&self.selected_nodes(from, to))
+    }
+
+    pub fn selected_nodes(&self, from: Pos, to: Pos) -> Vec<NodeData> {
         if from.node > to.node || to.node >= self.nodes.len() {
-            return String::new();
+            return Vec::new();
         }
         let mut data = Vec::new();
         for (i, n) in self.nodes.iter().enumerate().take(to.node + 1).skip(from.node) {
@@ -571,9 +575,9 @@ impl Page {
                     data.push(n.data().slice(s, e));
                 }
             } else {
-                return String::new();
+                return Vec::new();
             }
         }
-        write(&data)
+        data
     }
 }

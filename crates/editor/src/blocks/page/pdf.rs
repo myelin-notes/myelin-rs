@@ -151,12 +151,18 @@ fn draw(surface: &mut Surface, fonts: &mut Fonts, pictures: &HashMap<ObjKind, Im
             surface.set_fill(Some(fill(*color, 1.0)));
             surface.draw_text(Point::from_xy(*x, *y), font, *size, text, false, TextDirection::Auto);
         }
-        Item::Rect { rect: [x, y, w, h], color, alpha } => {
-            let mut pb = PathBuilder::new();
-            pb.move_to(*x, *y);
-            pb.line_to(x + w, *y);
-            pb.line_to(x + w, y + h);
-            pb.line_to(*x, y + h);
+        Item::Rect { rect: [x, y, w, h], radius, color, alpha } => {
+            let (r, mut pb) = (radius.min(w / 2.0).min(h / 2.0), PathBuilder::new());
+            let (x1, y1) = (x + w, y + h);
+            pb.move_to(x + r, *y);
+            pb.line_to(x1 - r, *y);
+            pb.quad_to(x1, *y, x1, y + r);
+            pb.line_to(x1, y1 - r);
+            pb.quad_to(x1, y1, x1 - r, y1);
+            pb.line_to(x + r, y1);
+            pb.quad_to(*x, y1, *x, y1 - r);
+            pb.line_to(*x, y + r);
+            pb.quad_to(*x, *y, x + r, *y);
             pb.close();
             if let Some(path) = pb.finish() {
                 surface.set_stroke(None);

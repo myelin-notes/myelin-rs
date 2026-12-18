@@ -16,4 +16,6 @@ Rust port of Myelin on [gpui-ce](https://github.com/gpui-ce/gpui-ce), for deskto
 | Android | `scripts/build-android.sh [debug\|release]` then `adb install -r <apk>` | [mobile/android/README.md](mobile/android/README.md) |
 | Run on a connected device | `scripts/run-device.sh ios\|android [debug\|release]` (builds, installs, launches) | iOS: `DEVICE=<udid\|name>` to pick a device |
 
+Linux HTML results use Wry with GTK 3 and WebKitGTK 4.1. Install their development packages before building (on Debian or Ubuntu, `libgtk-3-dev libwebkit2gtk-4.1-dev`). The app prefers X11 or XWayland for embedded results. Wayland-only sessions use alternate output formats when available.
+
 Unit tests: `cargo test -p platform-adapter -p myelin-core -p editor` (host).

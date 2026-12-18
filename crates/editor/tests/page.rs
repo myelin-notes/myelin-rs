@@ -172,7 +172,7 @@ fn an_empty_node_still_lays_out_a_line_for_the_caret() {
 }
 
 #[test]
-fn a_code_block_has_a_language_chip_in_its_corner_that_is_found_by_a_point() {
+fn a_code_block_has_a_language_chip_in_its_header_that_is_found_by_a_point() {
     let code = |i, lang: &str, t| node(i, Kind::Code { lang: lang.into() }, t);
     let ns = vec![code(0, "javascript", "let a;\nlet b;"), code(1, "py", "x"), code(2, "", "y"), node(3, Kind::Mermaid, "m"), node(4, Kind::Para, "plain")];
     let l = lay(&ns, false);
@@ -182,10 +182,10 @@ fn a_code_block_has_a_language_chip_in_its_corner_that_is_found_by_a_point() {
     let label = |c: &editor::blocks::page::layout::Chip| l.lines.iter().find(|x| x.para == c.para).unwrap().runs.last().unwrap().text.clone();
     assert_eq!(l.chips.iter().map(label).collect::<Vec<_>>(), ["JavaScript", "py", "Plain text"]);
     for c in &l.chips {
-        // On the first line of its block, inside the block's right edge, and in the frame band of that line.
+        // In the header above the block's first line, inside the block's left edge, and in the frame band of that line.
         let line = l.lines.iter().find(|x| x.para == c.para).unwrap();
-        assert!(c.rect[1] >= line.pos[1] && c.rect[1] + c.rect[3] <= line.pos[1] + line.h, "{c:?} {:?}", line.pos);
-        assert!(c.rect[0] + c.rect[2] <= 20.0 + 160.0 && c.rect[0] > 20.0);
+        assert!(c.rect[1] + c.rect[3] <= line.pos[1] && c.rect[1] >= line.pos[1] - 40.0, "{c:?} {:?}", line.pos);
+        assert!(c.rect[0] > 20.0 && c.rect[0] < 40.0);
         assert_eq!(c.band, line.band);
         let mid = [c.rect[0] + c.rect[2] / 2.0, c.rect[1] + c.rect[3] / 2.0];
         assert_eq!(l.chip_at(mid).map(|h| h.para), Some(c.para));
@@ -198,6 +198,25 @@ fn a_code_block_has_a_language_chip_in_its_corner_that_is_found_by_a_point() {
     let (bare, js) = (lay(&[code(0, "", "let a;\nlet b;")], false), lay(&[code(0, "js", "let a;\nlet b;")], false));
     assert_eq!(bare.lines.iter().map(|x| x.pos[1]).collect::<Vec<_>>(), js.lines.iter().map(|x| x.pos[1]).collect::<Vec<_>>());
     assert_eq!(bare.height, js.height);
+}
+
+#[test]
+fn a_code_block_is_one_box_per_page_with_its_header_kept_at_the_top_of_a_page() {
+    let src = (0..12).map(|i| format!("l{i}")).collect::<Vec<_>>().join("\n");
+    let l = lay(&[node(0, Kind::Code { lang: "rust".into() }, &src)], false);
+    let boxes: Vec<_> = l.decos.iter().filter(|d| d.tint == editor::blocks::page::para::CODE_BG).collect();
+    let lines: Vec<_> = l.lines.iter().filter(|x| x.para == 0).collect();
+    assert!(l.pages > 1);
+    assert_eq!(boxes.iter().map(|d| d.band).collect::<Vec<_>>(), (0..l.pages).collect::<Vec<_>>());
+    // The first page's box starts at the content top, its header above the first line rather than dropped like a gap.
+    assert_eq!(boxes[0].rect[1], 20.0);
+    assert!(lines[0].pos[1] > boxes[0].rect[1] + 30.0);
+    for x in &lines {
+        let b = boxes.iter().find(|d| d.band == x.band).unwrap();
+        assert!(b.rect[1] <= x.pos[1] && x.pos[1] + x.h <= b.rect[1] + b.rect[3], "{:?} {:?}", x.pos, b.rect);
+    }
+    let (last, b) = (lines.last().unwrap(), boxes.last().unwrap());
+    assert!(b.rect[1] + b.rect[3] > last.pos[1] + last.h, "bottom padding");
 }
 
 #[test]

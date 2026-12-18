@@ -1018,6 +1018,7 @@
       "nextShort": "Sig."
     },
     "codeOutput": {
+      "run": "Ejecutar",
       "title": "Salida del código",
       "detach": "Separar del bloque de código",
       "running": "Ejecutando",

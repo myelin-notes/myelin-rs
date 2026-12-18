@@ -1,3 +1,4 @@
+use myelin_core::block::{OutputEdit, OutputPlacement};
 use super::*;
 use crate::ink::StrokeDrag;
 
@@ -26,7 +27,7 @@ fn is_backdrop(doc: &Document, id: BlockId) -> bool {
 }
 
 /// The visible strokes and blocks a sweep catches: a marquee whatever its box touches, a lasso whatever has its centre inside.
-fn swept(doc: &Document, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHandle> {
+fn swept(doc: &Document, rects: &HashMap<BlockId, [f32; 4]>, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHandle> {
     let min_points = if mode == SelectMode::Lasso { 3 } else { 2 };
     if path.len() < min_points {
         return Vec::new();
@@ -47,7 +48,7 @@ fn swept(doc: &Document, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHand
             }
         }
         for b in doc.blocks(l.id) {
-            if catches(b.rect) {
+            if catches(rects.get(&b.id).copied().unwrap_or(b.rect)) {
                 out.push(ElementHandle::Block(b.id));
             }
             if let BlockKind::Page(p) = &b.kind {
@@ -63,6 +64,23 @@ fn swept(doc: &Document, mode: SelectMode, path: &[[f32; 2]]) -> Vec<ElementHand
 fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
     let ElementHandle::Block(id) = e else { return false };
     matches!(doc.find_block(*id), Some((_, Block { kind: BlockKind::Page(Page { preset: Some(_), layout: Layout::Vertical, .. }), .. })))
+}
+
+/// The placement of a code output card, if selected.
+fn code_card(doc: &Document, e: &ElementHandle) -> Option<OutputPlacement> {
+    let ElementHandle::Block(id) = e else { return None };
+    match doc.find_block(*id) {
+        Some((_, Block { kind: BlockKind::CodeOutput { source, .. }, .. })) => Some(source.placement()),
+        _ => None,
+    }
+}
+
+/// `stretched`, but the card never shrinks below its minimum size; the opposite edge stays put.
+fn card_stretched(base: [f32; 4], handle: Handle, d: [f32; 2]) -> [f32; 4] {
+    let [x, y, w, h] = stretched(base, handle, d);
+    let [sx, sy] = handle.at().map(|f| f * 2.0 - 1.0);
+    let (nw, nh) = (w.max(myelin_core::code::MIN_SIZE[0]), h.max(myelin_core::code::MIN_SIZE[1]));
+    [if sx < 0.0 { x + w - nw } else { x }, if sy < 0.0 { y + h - nh } else { y }, nw, nh]
 }
 
 /// Text and pages flow their own content, so they only change width.
@@ -122,6 +140,7 @@ impl Handle {
 
 const CORNERS: [Handle; 4] = [Handle::TopLeft, Handle::TopRight, Handle::BottomLeft, Handle::BottomRight];
 const SIDES: [Handle; 2] = [Handle::Left, Handle::Right];
+const ATTACHED_CARD: [Handle; 3] = [Handle::Right, Handle::Bottom, Handle::BottomRight];
 const ALL: [Handle; 8] = [Handle::TopLeft, Handle::Top, Handle::TopRight, Handle::Left, Handle::Right, Handle::BottomLeft, Handle::Bottom, Handle::BottomRight];
 
 /// `base` with the dragged edges moved by `d`, each axis on its own; a side never shrinks below 1 unit.
@@ -217,20 +236,6 @@ impl Selection {
             _ => None,
         }
     }
-
-    fn group_drag(&self, doc: &Document, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
-        let d = self.group_offset().filter(|_| self.fresh(doc, e))?;
-        let b = doc.bounds(e)?;
-        Some((b, [b[0] + d[0], b[1] + d[1], b[2], b[3]]))
-    }
-
-    pub fn group_rect(&self, doc: &Document) -> Option<[f32; 4]> {
-        let d = self.group_offset().unwrap_or([0.0; 2]);
-        let b = self.group.iter().filter(|e| self.fresh(doc, e)).filter_map(|e| doc.bounds(e)).fold(None, |acc: Option<[f32; 4]>, r| {
-            Some(acc.map_or([r[0], r[1], r[0] + r[2], r[1] + r[3]], |a| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[0] + r[2]), a[3].max(r[1] + r[3])]))
-        })?;
-        Some([b[0] + d[0], b[1] + d[1], b[2] - b[0], b[3] - b[1]])
-    }
 }
 
 fn within(r: [f32; 4], p: [f32; 2], pad: f32) -> bool {
@@ -249,10 +254,12 @@ impl Session {
             return &[];
         }
         let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else { return &[] };
-        match &e {
-            _ if matches!(shape_block::of(doc, &e), Some(Shape::Line(_))) => &CORNERS,
-            _ if shape_block::of(doc, &e).is_some() => &ALL,
-            ElementHandle::Block(id) if is_text_like(doc, *id) => &SIDES,
+        let ElementHandle::Block(id) = e else { return &CORNERS };
+        match doc.find_block(id).map(|(_, b)| &b.kind) {
+            Some(BlockKind::CodeOutput { source, .. }) if source.placement() == OutputPlacement::Attached => &ATTACHED_CARD,
+            Some(BlockKind::Shape { shape: Shape::Line(_), .. }) => &CORNERS,
+            Some(BlockKind::CodeOutput { .. } | BlockKind::Shape { .. }) => &ALL,
+            Some(kind) if caps(kind).text_like => &SIDES,
             _ => &CORNERS,
         }
     }
@@ -269,20 +276,32 @@ impl Session {
         }
     }
 
-    /// The rect to draw: the in-progress drag overrides the document.
+    fn base_bounds(&self, doc: &Document, e: &ElementHandle) -> Option<[f32; 4]> {
+        match e {
+            ElementHandle::Block(id) => {
+                let (_, b) = doc.find_block(*id)?;
+                Some(self.output_rects.get(id).copied().unwrap_or(b.rect))
+            }
+            _ => doc.bounds(e),
+        }
+    }
+
+    /// The rect to draw, including the current drag preview.
     pub fn rect(&self, doc: &Document, e: &ElementHandle) -> Option<[f32; 4]> {
-        match &self.sel.gesture {
-            Gesture::Drag(d) if d.target == *e => Some(d.rect),
+        match (&self.sel.gesture, e) {
+            (_, ElementHandle::Block(id)) => Some(self.block_rect(doc.find_block(*id)?.1)),
+            (Gesture::Drag(d), _) if d.target == *e => Some(d.rect),
             _ => doc.bounds(e),
         }
     }
 
     /// `rect` for a block already in hand, skipping the document lookup.
     pub fn block_rect(&self, b: &Block) -> [f32; 4] {
+        let r = self.output_rects.get(&b.id).copied().unwrap_or(b.rect);
         match (&self.sel.gesture, self.sel.group_offset()) {
             (Gesture::Drag(Drag { target: ElementHandle::Block(id), rect, .. }), _) if *id == b.id => *rect,
-            (_, Some(d)) if self.sel.group.contains(&ElementHandle::Block(b.id)) => [b.rect[0] + d[0], b.rect[1] + d[1], b.rect[2], b.rect[3]],
-            _ => b.rect,
+            (_, Some(d)) if self.sel.group.contains(&ElementHandle::Block(b.id)) => [r[0] + d[0], r[1] + d[1], r[2], r[3]],
+            _ => r,
         }
     }
 
@@ -296,9 +315,19 @@ impl Session {
         &self.sel.group
     }
 
+    fn group_drag(&self, doc: &Document, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
+        let d = self.sel.group_offset().filter(|_| self.sel.fresh(doc, e))?;
+        let b = self.base_bounds(doc, e)?;
+        Some((b, [b[0] + d[0], b[1] + d[1], b[2], b[3]]))
+    }
+
     /// The box around the group, moved along with a drag in progress.
     pub fn group_rect(&self, doc: &Document) -> Option<[f32; 4]> {
-        self.sel.group_rect(doc)
+        let d = self.sel.group_offset().unwrap_or([0.0; 2]);
+        let b = self.sel.group.iter().filter(|e| self.sel.fresh(doc, e)).filter_map(|e| self.base_bounds(doc, e)).fold(None, |acc: Option<[f32; 4]>, r| {
+            Some(acc.map_or([r[0], r[1], r[0] + r[2], r[1] + r[3]], |a| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[0] + r[2]), a[3].max(r[1] + r[3])]))
+        })?;
+        Some([b[0] + d[0], b[1] + d[1], b[2] - b[0], b[3] - b[1]])
     }
 
     /// The marquee or lasso being dragged out, as world points.
@@ -307,6 +336,15 @@ impl Session {
             Gesture::Sweep(s) => Some((self.select_mode, &s.path[..])),
             _ => None,
         }
+    }
+
+    fn commit_rect(&mut self, doc: &mut Document, e: &ElementHandle, rect: [f32; 4], edit: OutputEdit) -> Option<ElementHandle> {
+        if let ElementHandle::Block(id) = e && code_card(doc, e).is_some() {
+            doc.set_output_rect(*id, rect, edit);
+            self.output_rects.remove(id);
+            return Some(e.clone());
+        }
+        doc.set_rect(e, rect)
     }
 
     fn commit_group_drag(&mut self, doc: &mut Document, d: [f32; 2]) {
@@ -324,8 +362,8 @@ impl Session {
                 }
                 continue;
             }
-            let Some(r) = doc.bounds(&e) else { continue };
-            if let Some(e) = doc.set_rect(&e, [r[0] + d[0], r[1] + d[1], r[2], r[3]]) {
+            let Some(r) = self.base_bounds(doc, &e) else { continue };
+            if let Some(e) = self.commit_rect(doc, &e, [r[0] + d[0], r[1] + d[1], r[2], r[3]], OutputEdit::Pin) {
                 let e = self.rehang(doc, e);
                 self.sel.group.push(e);
             }
@@ -381,7 +419,7 @@ impl Session {
         let mut t: Vec<_> = if self.sel.group.is_empty() {
             self.selected_rect(doc).into_iter().collect()
         } else {
-            self.sel.group.iter().filter(|e| self.sel.fresh(doc, e)).filter_map(|e| Some((e.clone(), doc.bounds(e)?))).collect()
+            self.sel.group.iter().filter(|e| self.sel.fresh(doc, e)).filter_map(|e| Some((e.clone(), self.base_bounds(doc, e)?))).collect()
         };
         t.sort_by_key(|(e, _)| std::cmp::Reverse(if let ElementHandle::Stroke { index, .. } = e { i64::from(*index) } else { -1 }));
         t
@@ -510,7 +548,7 @@ impl Session {
             return if live { vec![StrokeDrag { layer: *layer, index: *index, base: *base, rect: *rect }] } else { Vec::new() };
         }
         let strokes = self.sel.group.iter().filter_map(|e| match e {
-            ElementHandle::Stroke { layer, index } => self.sel.group_drag(doc, e).map(|(base, rect)| StrokeDrag { layer: *layer, index: *index, base, rect }),
+            ElementHandle::Stroke { layer, index } => self.group_drag(doc, e).map(|(base, rect)| StrokeDrag { layer: *layer, index: *index, base, rect }),
             _ => None,
         });
         strokes.collect()
@@ -524,7 +562,7 @@ impl Session {
         {
             return Some((d.base, d.rect));
         }
-        self.sel.group.contains(e).then(|| self.sel.group_drag(doc, e)).flatten()
+        self.sel.group.contains(e).then(|| self.group_drag(doc, e)).flatten()
     }
 
     /// The rect the selection toolbar sits by; a page being edited has its own chrome instead.
@@ -533,7 +571,7 @@ impl Session {
             return None;
         }
         if !self.sel.group.is_empty() {
-            return self.sel.group_rect(doc);
+            return self.group_rect(doc);
         }
         let (e, rect) = self.selected_rect(doc)?;
         let page_edit = matches!(e, ElementHandle::Block(id) if self.editing == Some(id) && matches!(doc.find_block(id), Some((_, Block { kind: BlockKind::Page(_), .. }))));
@@ -547,7 +585,7 @@ impl Session {
             let (h, rect) = match e {
                 ElementHandle::Block(id) => match doc.find_block(*id) {
                     Some((_, Block { kind: BlockKind::Page(_), .. })) => return None,
-                    b => (b.and_then(|(_, b)| b.anchor.as_ref()).map(|a| a.place.makes_space), b.map(|(_, b)| b.rect)),
+                    b => (b.and_then(|(_, b)| b.anchor.as_ref()).map(|a| a.place.makes_space), b.map(|(_, b)| self.block_rect(b))),
                 },
                 _ => (doc.anchored(e).map(|h| h.1), doc.bounds(e)),
             };
@@ -626,7 +664,7 @@ impl Session {
             }
         }
         if !self.sel.group.is_empty() {
-            if self.sel.group_rect(doc).is_some_and(|r| within(r, world, SELECT_PAD_PX / zoom)) {
+            if self.group_rect(doc).is_some_and(|r| within(r, world, SELECT_PAD_PX / zoom)) {
                 self.sel.gesture = Gesture::GroupMove { start: world, d: [0.0; 2] };
                 return;
             }
@@ -642,7 +680,10 @@ impl Session {
             Some((e, *nearest))
         });
         let through = self.tap_through_ink;
-        let hit = doc.hit(world, STROKE_HIT_PX / zoom, !through, |k| !(through && caps(k).ink_like));
+        let tol = STROKE_HIT_PX / zoom;
+        let hit = doc.hit_where(world, tol, !through, |b| {
+            !(through && caps(&b.kind).ink_like) && self.output_rects.get(&b.id).map_or_else(|| b.contains(world, tol), |r| within(*r, world, 0.0))
+        });
         // What taps pass through can still be dragged once a sweep has selected it.
         let grabbable = matches!(&hit, Some(e @ ElementHandle::Block(id)) if !is_backdrop(doc, *id) || self.selected.as_ref() == Some(e));
         let hit = match self.selected_rect(doc) {
@@ -674,7 +715,7 @@ impl Session {
         }
         self.sel.stamp(doc);
         let drag = sel.as_ref().and_then(|e| {
-            let base = doc.bounds(e)?;
+            let base = self.base_bounds(doc, e)?;
             let scale = match e {
                 ElementHandle::Stroke { layer, index } => stroke::scale_range(&doc.stroke(*layer, *index)?),
                 ElementHandle::Ink { page, id } => stroke::scale_range(&doc.ink(*page, *id)?.points),
@@ -713,7 +754,7 @@ impl Session {
                     SelectMode::Lasso if far(last, 2.0) => s.path.push(world),
                     SelectMode::Lasso => return,
                 }
-                self.sel.group = swept(doc, self.select_mode, &s.path);
+                self.sel.group = swept(doc, &self.output_rects, self.select_mode, &s.path);
                 self.sel.stamp(doc);
             }
             Gesture::Drag(d) => {
@@ -726,6 +767,7 @@ impl Session {
                 let text = matches!(&d.target, ElementHandle::Block(id) if is_text_like(doc, *id));
                 d.rect = match d.resize {
                     None => [x + dx, y + dy, w, h],
+                    Some(handle) if code_card(doc, &d.target).is_some() => card_stretched(d.base, handle, [dx, dy]),
                     Some(handle) if shape_block::of(doc, &d.target).is_some() => stretched(d.base, handle, [dx, dy]),
                     Some(handle) => resized(d.base, handle, [dx, dy], text, d.scale),
                 };
@@ -755,9 +797,10 @@ impl Session {
                 }
             }
             Gesture::Drag(d) => {
+                let edit = if d.resize.is_some() { OutputEdit::Resize } else { OutputEdit::Pin };
                 if d.rect != d.base
                     && self.sel.fresh(doc, &d.target)
-                    && let Some(e) = doc.set_rect(&d.target, d.rect)
+                    && let Some(e) = self.commit_rect(doc, &d.target, d.rect, edit)
                 {
                     let e = self.rehang(doc, e);
                     if d.resize.is_some()

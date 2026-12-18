@@ -12,10 +12,10 @@ use myelin_core::{
 
 use super::{
     highlight,
-    para::{BODY_SIZE, CALLOUT_TINT, CODE_PAD, INDENT, LINE_H, Para, Role, Style, Widget, paras},
+    para::{BODY_SIZE, CALLOUT_TINT, CODE_BG, INDENT, LINE_H, Para, Role, Style, Widget, paras},
     paginate::{At, Item, paginate},
 };
-use crate::blocks::latex::formula;
+use crate::blocks::{FRAME_RADIUS, latex::formula};
 
 #[derive(Clone)]
 pub struct Glyph {
@@ -58,6 +58,7 @@ pub struct Deco {
     pub link: bool,
     /// Accent in the `Style::tint` encoding; 0 is the ink.
     pub tint: u8,
+    pub radius: f32,
 }
 
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
@@ -87,6 +88,8 @@ pub struct Chip {
     pub band: u32,
     /// x, y, w, h.
     pub rect: [f32; 4],
+    /// Index in `Laid::decos` of the code box this chip heads.
+    pub deco: usize,
 }
 
 /// A table cell by the table's node index, row (0 is the header) and column position.
@@ -251,10 +254,17 @@ const CAPTION_SIZE: f32 = 14.4;
 const CAPTION_LH: f32 = 22.0;
 const CAPTION_GAP: f32 = 8.0;
 const PENDING_ASPECT: f32 = 1.6;
-const LABEL_SIZE: f32 = 11.0;
+const LABEL_SIZE: f32 = 10.5;
+/// A code block's header row, above its rule; the label starts `LABEL_X` in from the box.
+const LABEL_H: f32 = 24.0;
+const LABEL_X: f32 = 12.0;
+const CODE_PAD_Y: f32 = 12.0;
+/// From the box's top to its first line: header, rule, padding.
+const CODE_HEAD: f32 = LABEL_H + 1.0 + CODE_PAD_Y;
 const CHIP_H: f32 = 18.0;
 const CHIP_PAD: f32 = 6.0;
-const CHIP_INSET: f32 = 8.0;
+/// Room after the label for the chevron the editor draws on the chip.
+const CHEVRON_W: f32 = 12.0;
 /// Longest label a chip shows.
 const CHIP_CHARS: usize = 16;
 
@@ -413,11 +423,16 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
         if p.role != Role::Break {
             prev_bottom = p.bottom;
         }
-        let heights = match (grid, boxed) {
+        let mut heights = match (grid, boxed) {
             (Some(g), _) => g.heights.clone(),
             (_, Some(b)) => vec![b.h],
             _ => vec![p.line_h; lines.len()],
         };
+        // In the lines, not the gap, so a code block's header and padding are never dropped at the top of a page.
+        if p.role == Role::Code {
+            heights[0] += CODE_HEAD;
+            *heights.last_mut().unwrap_or(&mut 0.0) += CODE_PAD_Y;
+        }
         para_item.push(items.len());
         items.push(Item { gap, lines: heights, keep_next: matches!(p.role, Role::Heading(_)), page_break: p.role == Role::Break });
     }
@@ -442,7 +457,7 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
                 let band = if g.continuous { (at.y / g.page_h) as u32 } else { at.page };
                 let h = grid.heights[r];
                 tb.rows.push((band, y, h));
-                let line = |alpha, rect| Deco { band, rect, alpha, link: false, tint: 0 };
+                let line = |alpha, rect| Deco { band, rect, alpha, link: false, tint: 0, radius: 0.0 };
                 if r == 0 {
                     decos.push(line(0.06, [x, y, content_w, h]));
                     decos.push(line(0.25, [x, y, content_w, 1.0]));
@@ -497,9 +512,11 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
             let mut l = shaper.shape(m, &[(m.len(), Style::default())], p.size, p.line_h, f32::MAX / 4.0);
             (!l.is_empty()).then(|| l.swap_remove(0))
         });
+        let mut code_bg: Option<usize> = None;
         for (i, (sl, at)) in shaped.iter().zip(at).enumerate() {
             let y = if g.continuous { g.margin + at.y } else { at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y };
             let band = if g.continuous { (at.y / g.page_h) as u32 } else { at.page };
+            let y = if p.role == Role::Code && i == 0 { y + CODE_HEAD } else { y };
             let x = g.margin + p.indent;
             let mut runs: Vec<Run> = sl.runs.iter().map(|r| Run { font: r.font, size: p.size, style: r.style, text: p.text[r.text.clone()].to_owned(), glyphs: r.glyphs.clone() }).collect();
             for r in &sl.runs {
@@ -507,13 +524,13 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
                 let base = r.glyphs.first().map_or(p.line_h * 0.8, |g| g.pos[1]);
                 let t = (p.size / 16.0).max(1.0);
                 if r.style.strike {
-                    decos.push(Deco { band, rect: [x + a, y + base - p.size * 0.3, b - a, t], alpha: 1.0, link: false, tint: 0 });
+                    decos.push(Deco { band, rect: [x + a, y + base - p.size * 0.3, b - a, t], alpha: 1.0, link: false, tint: 0, radius: 0.0 });
                 }
                 if r.style.underline {
-                    decos.push(Deco { band, rect: [x + a, y + base + p.size * 0.12, b - a, t], alpha: 1.0, link: false, tint: 0 });
+                    decos.push(Deco { band, rect: [x + a, y + base + p.size * 0.12, b - a, t], alpha: 1.0, link: false, tint: 0, radius: 0.0 });
                 }
                 if r.style.link {
-                    decos.push(Deco { band, rect: [x + a, y + base + p.size * 0.12, b - a, t], alpha: LINK_ALPHA, link: true, tint: 0 });
+                    decos.push(Deco { band, rect: [x + a, y + base + p.size * 0.12, b - a, t], alpha: LINK_ALPHA, link: true, tint: 0, radius: 0.0 });
                 }
             }
             if let (0, Some(m)) = (i, &marker) {
@@ -526,26 +543,35 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
             }
             if let Some(kind) = p.callout {
                 let (left, tint) = (x - INDENT + 4.0, CALLOUT_TINT + kind);
-                decos.push(Deco { band, rect: [left, y, content_w + g.margin - left, p.line_h], alpha: 0.1, link: false, tint });
-                decos.push(Deco { band, rect: [left, y, BAR_W, p.line_h], alpha: 0.7, link: false, tint });
+                decos.push(Deco { band, rect: [left, y, content_w + g.margin - left, p.line_h], alpha: 0.1, link: false, tint, radius: 0.0 });
+                decos.push(Deco { band, rect: [left, y, BAR_W, p.line_h], alpha: 0.7, link: false, tint, radius: 0.0 });
             } else if p.quote > 0 {
-                decos.push(Deco { band, rect: [x - INDENT + 4.0, y, BAR_W, p.line_h], alpha: 0.35, link: false, tint: 0 });
+                decos.push(Deco { band, rect: [x - INDENT + 4.0, y, BAR_W, p.line_h], alpha: 0.35, link: false, tint: 0, radius: 0.0 });
             }
             if p.role == Role::Code {
-                let (top, bottom) = (if i == 0 { CODE_PAD / 3.0 } else { 0.0 }, if i + 1 == shaped.len() { CODE_PAD / 3.0 } else { 0.0 });
-                let left = x - CODE_PAD;
-                decos.push(Deco { band, rect: [left, y - top, content_w + g.margin - left, p.line_h + top + bottom], alpha: 0.07, link: false, tint: 0 });
+                // One rounded box per page the block is on.
+                let top = if i == 0 { y - CODE_HEAD } else { y };
+                let bottom = y + p.line_h + if i + 1 == shaped.len() { CODE_PAD_Y } else { 0.0 };
+                let deco = if let Some(k) = code_bg.filter(|&k| decos[k].band == band) {
+                    decos[k].rect[3] = bottom - decos[k].rect[1];
+                    k
+                } else {
+                    let k = decos.len();
+                    decos.push(Deco { band, rect: [g.margin, top, content_w, bottom - top], alpha: 1.0, link: false, tint: CODE_BG, radius: FRAME_RADIUS });
+                    code_bg = Some(k);
+                    k
+                };
                 if i == 0 {
+                    let head = y - CODE_HEAD;
+                    decos.push(Deco { band, rect: [g.margin, head + LABEL_H, content_w, 1.0], alpha: 0.09, link: false, tint: 0, radius: 0.0 });
                     let label: String = highlight::label(p.lang.as_deref().unwrap_or("")).chars().take(CHIP_CHARS).collect();
-                    let mut l = shaper.shape(&label, &[(label.len(), Style { mono: true, ..Style::default() })], LABEL_SIZE, p.line_h, f32::MAX / 4.0);
+                    let mut l = shaper.shape(&label, &[(label.len(), Style { mono: true, tint: highlight::COMMENT, ..Style::default() })], LABEL_SIZE, LABEL_H, f32::MAX / 4.0);
                     if !l.is_empty() {
-                        let w = l[0].width + 2.0 * CHIP_PAD;
-                        let rect = [g.margin + content_w - CHIP_INSET - w, y + (p.line_h - CHIP_H) / 2.0, w, CHIP_H];
-                        decos.push(Deco { band, rect, alpha: 0.14, link: false, tint: 0 });
-                        chips.push(Chip { para: pi, band, rect });
-                        let dx = rect[0] + CHIP_PAD - x;
+                        let rect = [g.margin + LABEL_X - CHIP_PAD, head + (LABEL_H - CHIP_H) / 2.0, l[0].width + 2.0 * CHIP_PAD + CHEVRON_W, CHIP_H];
+                        chips.push(Chip { para: pi, band, rect, deco });
+                        let (dx, dy) = (g.margin + LABEL_X - x, head - y);
                         for r in l.swap_remove(0).runs {
-                            let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1]] }).collect();
+                            let glyphs = r.glyphs.iter().map(|g| Glyph { id: g.id, pos: [g.pos[0] + dx, g.pos[1] + dy] }).collect();
                             let text = label.get(r.text.clone()).unwrap_or_default().to_owned();
                             runs.push(Run { font: r.font, size: LABEL_SIZE, style: r.style, text, glyphs });
                         }
@@ -564,7 +590,7 @@ pub fn layout_gaps(nodes: &[Node], g: &Geometry, gaps: &[Gap], shaper: &dyn Shap
                 objects.push(Object { band, rect, kind, id: p.id, node: pi, at: Some(o.at) });
             }
             if p.role == Role::Rule {
-                decos.push(Deco { band, rect: [x, y, content_w - p.indent, 1.0], alpha: 0.4, link: false, tint: 0 });
+                decos.push(Deco { band, rect: [x, y, content_w - p.indent, 1.0], alpha: 0.4, link: false, tint: 0, radius: 0.0 });
             }
             lines.push(Line { band, pos: [x, y], h: p.line_h, span: sl.text.clone(), runs, para: pi, stops: sl.stops.clone() });
         }

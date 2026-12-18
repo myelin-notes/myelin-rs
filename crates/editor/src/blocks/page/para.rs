@@ -3,7 +3,7 @@ use myelin_core::{
     node::{Kind, Marks, Node, Numbering, OBJECT, cover, push_run},
 };
 
-use super::highlight::{COMMENT, highlight};
+use super::highlight::highlight;
 
 pub const INDENT: f32 = 24.0;
 pub const BODY_SIZE: f32 = 16.0;
@@ -11,7 +11,7 @@ pub const LINE_H: f32 = 26.0;
 const PARA_GAP: f32 = 14.4;
 const ITEM_GAP: f32 = 4.0;
 const TABLE_GAP: f32 = 19.2;
-pub const CODE_PAD: f32 = 12.0;
+pub const CODE_PAD: f32 = 14.0;
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Hash, Debug)]
 pub struct Style {
@@ -30,6 +30,8 @@ pub struct Style {
 }
 
 pub const CALLOUT_TINT: u8 = 16;
+/// The fill of a code block.
+pub const CODE_BG: u8 = 8;
 pub const OBJECT_CHAR: &str = "\u{a0}";
 
 /// A node that renders as a picture.
@@ -97,7 +99,7 @@ impl Para {
                 let (em, lh) = [(2.35, 42.0), (1.8, 32.0), (1.4, 25.0), (1.15, 28.0), (1.0, LINE_H), (1.0, LINE_H)][usize::from(l.clamp(1, 6)) - 1];
                 (BODY_SIZE * em, lh, 1.35 * BODY_SIZE * em, 0.5 * BODY_SIZE * em)
             }
-            Role::Code => (14.0, 22.0, 0.0, PARA_GAP),
+            Role::Code => (12.5, 20.0, 6.0, 14.0),
             Role::Rule => (BODY_SIZE, 1.0, 1.15 * BODY_SIZE, 1.15 * BODY_SIZE),
             Role::Break => (BODY_SIZE, 0.0, 0.0, 0.0),
             Role::Widget => (BODY_SIZE, LINE_H, 0.0, PARA_GAP),
@@ -174,7 +176,7 @@ fn para(n: &Node, number: u32) -> Para {
             p.text.clone_from(&n.text);
             (p.indent, p.lang) = (CODE_PAD, Some(lang.clone()).filter(|l| !l.is_empty()));
             for &(len, tint) in highlight(lang, &n.text).iter() {
-                push_run(&mut p.runs, len, Style { mono: true, tint, italic: tint == COMMENT, ..Style::default() });
+                push_run(&mut p.runs, len, Style { mono: true, tint, ..Style::default() });
             }
             return p;
         }

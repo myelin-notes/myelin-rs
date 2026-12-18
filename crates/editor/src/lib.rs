@@ -9,6 +9,7 @@ pub mod session;
 pub mod textures;
 mod view;
 
+pub use blocks::code::runs::Gate;
 pub use view::Editor;
 #[cfg(not(target_family = "wasm"))]
 pub use blocks::audio::transcribe::set_model as set_transcription_model;

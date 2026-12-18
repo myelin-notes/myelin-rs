@@ -593,7 +593,10 @@ impl Document {
 
     /// Replaces the range with markdown: one inline paragraph merges into the current node, otherwise nodes are spliced in.
     pub fn paste_markdown(&mut self, page: BlockId, from: Pos, to: Pos, md: &str) -> Option<Pos> {
-        let mut data = markdown::parse(md);
+        self.paste_nodes(page, from, to, markdown::parse(md))
+    }
+
+    pub fn paste_nodes(&mut self, page: BlockId, from: Pos, to: Pos, mut data: Vec<NodeData>) -> Option<Pos> {
         for d in &mut data {
             self.fresh_columns(&mut d.kind);
         }

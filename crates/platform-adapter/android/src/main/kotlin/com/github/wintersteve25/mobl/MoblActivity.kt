@@ -63,6 +63,7 @@ open class MoblActivity : ComponentActivity() {
             override fun handleOnBackPressed() = MoblBridge.backPressed()
         }.also { onBackPressedDispatcher.addCallback(this, it) }
         setContentView(MoblSurfaceView(this))
+        OutputViews.attach(this)
     }
 
     // singleTask: a link opened while the app runs arrives here instead of in a second Activity.
@@ -82,6 +83,7 @@ open class MoblActivity : ComponentActivity() {
     }
 
     override fun onDestroy() {
+        OutputViews.detach(this)
         if (MoblBridge.activity === this) MoblBridge.activity = null
         super.onDestroy()
     }
