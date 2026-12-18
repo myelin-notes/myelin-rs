@@ -1,6 +1,9 @@
 use std::time::Instant;
 
-use gpui::{App, Context, Entity, IntoElement, Pixels, Render, Role, ScrollHandle, SharedString, Window, div, point, prelude::*, px};
+use gpui::{
+    App, Context, Entity, IntoElement, Pixels, Render, Role, ScrollHandle, SharedString,
+    Window, div, point, prelude::*, px,
+};
 use ui::{Layout, Theme, icon, icons, theme::ColorMode};
 
 use crate::prefs::Prefs;
@@ -16,7 +19,11 @@ pub const THEME: &str = "theme";
 pub const LANGUAGE: &str = "language";
 pub const PEN_BARREL_IMMEDIATE: &str = "pen-barrel-button-immediate";
 
-const THEMES: [(&str, ColorMode, &str); 3] = [("light", ColorMode::Light, icons::SUN), ("dark", ColorMode::Dark, icons::MOON), ("system", ColorMode::System, icons::MONITOR)];
+const THEMES: [(&str, ColorMode, &str); 3] = [
+    ("light", ColorMode::Light, icons::SUN),
+    ("dark", ColorMode::Dark, icons::MOON),
+    ("system", ColorMode::System, icons::MONITOR),
+];
 
 #[derive(Clone, Copy, PartialEq)]
 enum Section {
@@ -31,7 +38,16 @@ enum Section {
 }
 
 // The legacy web app had no GitHub sync, so the wasm build has no Sync section either.
-const SECTIONS: &[Section] = &[Section::Appearance, Section::Language, Section::Input, #[cfg(not(target_family = "wasm"))] Section::Transcription, #[cfg(not(target_family = "wasm"))] Section::Sync, Section::About];
+const SECTIONS: &[Section] = &[
+    Section::Appearance,
+    Section::Language,
+    Section::Input,
+    #[cfg(not(target_family = "wasm"))]
+    Section::Transcription,
+    #[cfg(not(target_family = "wasm"))]
+    Section::Sync,
+    Section::About,
+];
 
 impl Section {
     fn id(self) -> &'static str {
@@ -89,7 +105,10 @@ impl Section {
 
 pub fn color_mode(prefs: &Prefs) -> ColorMode {
     let name = prefs.get::<String>(THEME).unwrap_or_default();
-    THEMES.iter().find(|t| t.0 == name).map_or(ColorMode::System, |t| t.1)
+    THEMES
+        .iter()
+        .find(|t| t.0 == name)
+        .map_or(ColorMode::System, |t| t.1)
 }
 
 // A rail jump in flight; `last` is what it wrote to the offset, so any other change is the user scrolling.
@@ -142,15 +161,23 @@ impl Settings {
     }
 
     fn jump(&mut self, i: usize, cx: &mut Context<Self>) {
-        let Some(b) = self.scroll.bounds_for_item(i + 1) else { return };
+        let Some(b) = self.scroll.bounds_for_item(i + 1) else {
+            return;
+        };
         let offset = self.scroll.offset();
-        let to = -(b.origin.y - self.scroll.bounds().origin.y).clamp(px(0.), self.scroll.max_offset().y);
+        let to = -(b.origin.y - self.scroll.bounds().origin.y)
+            .clamp(px(0.), self.scroll.max_offset().y);
         self.pinned = Some((SECTIONS[i], to));
         if cx.reduce_motion() {
             self.fly = None;
             self.scroll.set_offset(point(offset.x, to));
         } else {
-            self.fly = Some(Fly { from: offset.y, to, start: Instant::now(), last: offset.y });
+            self.fly = Some(Fly {
+                from: offset.y,
+                to,
+                start: Instant::now(),
+                last: offset.y,
+            });
         }
         cx.notify();
     }
@@ -163,7 +190,11 @@ impl Settings {
                 (self.fly, self.pinned) = (None, None);
             } else {
                 let s = th.tokens.motion.rise.sample(f.start.elapsed());
-                let y = if s.is_complete() { f.to } else { f.from + (f.to - f.from) * s.progress.get() };
+                let y = if s.is_complete() {
+                    f.to
+                } else {
+                    f.from + (f.to - f.from) * s.progress.get()
+                };
                 f.last = y;
                 self.scroll.set_offset(point(offset.x, y));
                 if s.is_complete() {
@@ -183,8 +214,15 @@ impl Settings {
             return s;
         }
         let (view, offset) = (self.scroll.bounds(), self.scroll.offset().y);
-        let (top, bottom) = (view.top() + view.size.height * SPY_BAND.0, view.top() + view.size.height * SPY_BAND.1);
-        let crossing = SECTIONS.iter().enumerate().find(|(i, _)| self.scroll.bounds_for_item(i + 1).is_some_and(|b| b.top() + offset < bottom && b.bottom() + offset > top));
+        let (top, bottom) = (
+            view.top() + view.size.height * SPY_BAND.0,
+            view.top() + view.size.height * SPY_BAND.1,
+        );
+        let crossing = SECTIONS.iter().enumerate().find(|(i, _)| {
+            self.scroll
+                .bounds_for_item(i + 1)
+                .is_some_and(|b| b.top() + offset < bottom && b.bottom() + offset > top)
+        });
         if let Some((_, &s)) = crossing {
             self.spied = s;
         }
@@ -197,37 +235,57 @@ impl Settings {
             let current = s == active;
             let title = s.title(cx);
             let (color, hover) = (if current { p.fg } else { p.muted }, p.hover);
-            let (snappy, knob) = (th.tokens.motion.snappy.clone(), th.tokens.motion.knob.clone());
+            let (snappy, knob) = (
+                th.tokens.motion.snappy.clone(),
+                th.tokens.motion.knob.clone(),
+            );
             let card_fade = snappy.clone();
             // The card fades as one opaque layer so its shadow never shows through a half-faded fill.
-            let card = Theme::paint(div().id(format!("settings-rail-{}-card", s.id())), &th.recipes.card)
-                .absolute()
-                .inset_0()
-                .rounded(px(8.))
-                .opacity(if current { 1. } else { 0. })
-                .transitions(move |t| t.opacity(card_fade));
+            let card = Theme::paint(
+                div().id(format!("settings-rail-{}-card", s.id())),
+                &th.recipes.card,
+            )
+            .absolute()
+            .inset_0()
+            .rounded(px(8.))
+            .opacity(if current { 1. } else { 0. })
+            .transitions(move |t| t.opacity(card_fade));
             let dot = ui::controls::node(th)
                 .id(format!("settings-rail-{}-node", s.id()))
                 .ml_auto()
                 .scale(if current { 1. } else { 0. })
                 .transitions(move |t| t.transform(knob));
-            let item = ui::focusable(ui::named(div(), Role::Link, format!("settings-rail-{}", s.id()), title.clone()), th)
-                .aria_selected(current)
-                .relative()
-                .flex()
-                .items_center()
-                .gap(px(10.))
-                .px(px(10.))
-                .py(px(7.))
-                .rounded(px(8.))
-                .cursor_pointer()
-                .text_color(color)
-                .hover_style(move |st| st.bg(hover))
-                .transitions(move |t| t.bg(snappy))
-                .child(card)
-                .child(icon(s.icon(), px(14.), color))
-                .child(th.text(div(), &th.recipes.text.caption).font_weight(gpui::FontWeight::MEDIUM).text_size(px(13.)).text_color(color).child(title))
-                .child(dot);
+            let item = ui::focusable(
+                ui::named(
+                    div(),
+                    Role::Link,
+                    format!("settings-rail-{}", s.id()),
+                    title.clone(),
+                ),
+                th,
+            )
+            .aria_selected(current)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .px(px(10.))
+            .py(px(7.))
+            .rounded(px(8.))
+            .cursor_pointer()
+            .text_color(color)
+            .hover_style(move |st| st.bg(hover))
+            .transitions(move |t| t.bg(snappy))
+            .child(card)
+            .child(icon(s.icon(), px(14.), color))
+            .child(
+                th.text(div(), &th.recipes.text.caption)
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_size(px(13.))
+                    .text_color(color)
+                    .child(title),
+            )
+            .child(dot);
             item.on_click(cx.listener(move |this, _, _, cx| this.jump(i, cx)))
         });
         div()
@@ -237,59 +295,122 @@ impl Settings {
             .w(px(184.))
             .flex_none()
             .pt(px(32.))
-            .child(th.text(div().px(px(10.)).pb(px(10.)), &th.recipes.text.eyebrow).child(ui::t!(cx, tabBar.settings)))
+            .child(
+                th.text(div().px(px(10.)).pb(px(10.)), &th.recipes.text.eyebrow)
+                    .child(ui::t!(cx, tabBar.settings)),
+            )
             .children(items)
     }
 
-    fn section(&self, s: Section, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn section(
+        &self,
+        s: Section,
+        th: &Theme,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         let rows = match s {
             Section::Appearance => vec![self.theme_row(th, layout, cx)],
             Section::Language => self.language_rows(th, layout, cx),
             Section::Input => vec![self.pen_row(th, layout, cx)],
             #[cfg(not(target_family = "wasm"))]
-            Section::Transcription => return self.titled(s, th, self.transcription.clone().into_any_element(), cx),
+            Section::Transcription => {
+                return self.titled(s, th, self.transcription.clone().into_any_element(), cx);
+            }
             #[cfg(not(target_family = "wasm"))]
-            Section::Sync => return self.titled(s, th, self.repository.clone().into_any_element(), cx),
-            Section::About => vec![ui::controls::setting_row(
-                th,
-                layout,
-                ui::t!(cx, settings.about.version.label),
-                Some(ui::t!(cx, settings.about.version.description)),
-                th.text(div(), &th.recipes.text.mono).child(env!("CARGO_PKG_VERSION")),
-            )
-            .into_any_element()],
+            Section::Sync => {
+                return self.titled(s, th, self.repository.clone().into_any_element(), cx);
+            }
+            Section::About => vec![
+                ui::controls::setting_row(
+                    th,
+                    layout,
+                    ui::t!(cx, settings.about.version.label),
+                    Some(ui::t!(cx, settings.about.version.description)),
+                    th.text(div(), &th.recipes.text.mono)
+                        .child(env!("CARGO_PKG_VERSION")),
+                )
+                .into_any_element(),
+            ],
         };
-        self.titled(s, th, ui::controls::setting_group(th, rows).into_any_element(), cx)
+        self.titled(
+            s,
+            th,
+            ui::controls::setting_group(th, rows).into_any_element(),
+            cx,
+        )
     }
 
-    fn titled(&self, s: Section, th: &Theme, body: gpui::AnyElement, cx: &mut Context<Self>) -> gpui::Stateful<gpui::Div> {
+    fn titled(
+        &self,
+        s: Section,
+        th: &Theme,
+        body: gpui::AnyElement,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(format!("settings-{}", s.id()))
-            .child(th.text(div().mb(px(4.)), &th.recipes.text.title).child(s.title(cx)))
-            .children(s.eyebrow(cx).map(|e| th.text(div(), &th.recipes.text.muted).child(e)))
+            .child(
+                th.text(div().mb(px(4.)), &th.recipes.text.title)
+                    .child(s.title(cx)),
+            )
+            .children(
+                s.eyebrow(cx)
+                    .map(|e| th.text(div(), &th.recipes.text.muted).child(e)),
+            )
             .child(div().h(px(16.)))
             .child(body)
     }
 
-    fn theme_row(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> gpui::AnyElement {
+    fn theme_row(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> gpui::AnyElement {
         let current = color_mode(cx.global::<Prefs>());
-        let labels = [ui::t!(cx, settings.theme.options.light), ui::t!(cx, settings.theme.options.dark), ui::t!(cx, settings.theme.options.system)];
-        let ids = ["settings-theme-light", "settings-theme-dark", "settings-theme-system"];
-        let items: Vec<_> = THEMES.iter().zip(labels).zip(ids).map(|(((_, _, glyph), label), id)| (id, Some(*glyph), label)).collect();
+        let labels = [
+            ui::t!(cx, settings.theme.options.light),
+            ui::t!(cx, settings.theme.options.dark),
+            ui::t!(cx, settings.theme.options.system),
+        ];
+        let ids = [
+            "settings-theme-light",
+            "settings-theme-dark",
+            "settings-theme-system",
+        ];
+        let items: Vec<_> = THEMES
+            .iter()
+            .zip(labels)
+            .zip(ids)
+            .map(|(((_, _, glyph), label), id)| (id, Some(*glyph), label))
+            .collect();
         let selected = THEMES.iter().position(|t| t.1 == current).unwrap_or(2);
         let seg = ui::controls::segmented(th, &items, selected, cx, move |i, window, cx| {
             let (name, mode, _) = THEMES[i];
             cx.global_mut::<Prefs>().set(THEME, name);
             Theme::set_color_mode(mode, window, cx);
         });
-        ui::controls::setting_row(th, layout, ui::t!(cx, settings.theme.title), None, seg).into_any_element()
+        ui::controls::setting_row(th, layout, ui::t!(cx, settings.theme.title), None, seg)
+            .into_any_element()
     }
 
-    fn language_rows(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> Vec<gpui::AnyElement> {
+    fn language_rows(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> Vec<gpui::AnyElement> {
         let p = &th.tokens.palette;
         let current = ui::i18n::locale(cx);
-        let ids: std::rc::Rc<[gpui::ElementId]> = ui::i18n::LOCALES.iter().map(|code| SharedString::from(format!("settings-language-{code}")).into()).collect();
-        let selected = ui::i18n::LOCALES.iter().position(|&code| code == current).unwrap_or(0);
+        let ids: std::rc::Rc<[gpui::ElementId]> = ui::i18n::LOCALES
+            .iter()
+            .map(|code| SharedString::from(format!("settings-language-{code}")).into())
+            .collect();
+        let selected = ui::i18n::LOCALES
+            .iter()
+            .position(|&code| code == current)
+            .unwrap_or(0);
         let on_select: ui::OnSelect = std::rc::Rc::new(|i, _, cx| {
             let code = ui::i18n::LOCALES[i];
             cx.global_mut::<Prefs>().set(LANGUAGE, code);
@@ -303,8 +424,18 @@ impl Settings {
                 let node = (i == selected).then(|| ui::controls::node(th));
                 let (hover, snappy) = (p.hover, th.tokens.motion.snappy.clone());
                 let on = on_select.clone();
-                let row = ui::controls::group_ends(ui::controls::setting_row(th, layout, name, None, div().children(node)), th, i == 0, i == ui::i18n::LOCALES.len() - 1);
-                let row = ui::named(row, Role::RadioButton, format!("settings-language-{code}"), name);
+                let row = ui::controls::group_ends(
+                    ui::controls::setting_row(th, layout, name, None, div().children(node)),
+                    th,
+                    i == 0,
+                    i == ui::i18n::LOCALES.len() - 1,
+                );
+                let row = ui::named(
+                    row,
+                    Role::RadioButton,
+                    format!("settings-language-{code}"),
+                    name,
+                );
                 ui::radio(row, &ids, i, selected, th, cx, on_select.clone())
                     .aria_selected(i == selected)
                     .cursor_pointer()
@@ -317,7 +448,10 @@ impl Settings {
     }
 
     fn pen_row(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> gpui::AnyElement {
-        let on = cx.global::<Prefs>().get::<bool>(PEN_BARREL_IMMEDIATE).unwrap_or(false);
+        let on = cx
+            .global::<Prefs>()
+            .get::<bool>(PEN_BARREL_IMMEDIATE)
+            .unwrap_or(false);
         let label = ui::t!(cx, settings.input.penBarrelButtonImmediate.label);
         let editor = self.editor.clone();
         let toggle = std::rc::Rc::new(move |cx: &mut App| {
@@ -327,18 +461,33 @@ impl Settings {
         });
         let t = toggle.clone();
         // The row toggles too; stop the switch's click from bubbling into a second prefs write.
-        let switch = ui::controls::switch("settings-pen-barrel", label.clone(), on, th).on_click(move |_, _, cx| {
-            cx.stop_propagation();
-            t(cx);
-        });
+        let switch = ui::controls::switch("settings-pen-barrel", label.clone(), on, th)
+            .on_click(move |_, _, cx| {
+                cx.stop_propagation();
+                t(cx);
+            });
         let (hover, snappy) = (th.tokens.palette.hover, th.tokens.motion.snappy.clone());
-        ui::controls::group_ends(ui::controls::setting_row(th, layout, label, Some(ui::t!(cx, settings.input.penBarrelButtonImmediate.description)), switch), th, true, true)
-            .id("settings-pen-barrel-row")
-            .cursor_pointer()
-            .hover_style(move |s| s.bg(hover))
-            .transitions(move |t| t.bg(snappy))
-            .on_click(move |_, _, cx| toggle(cx))
-            .into_any_element()
+        ui::controls::group_ends(
+            ui::controls::setting_row(
+                th,
+                layout,
+                label,
+                Some(ui::t!(
+                    cx,
+                    settings.input.penBarrelButtonImmediate.description
+                )),
+                switch,
+            ),
+            th,
+            true,
+            true,
+        )
+        .id("settings-pen-barrel-row")
+        .cursor_pointer()
+        .hover_style(move |s| s.bg(hover))
+        .transitions(move |t| t.bg(snappy))
+        .on_click(move |_, _, cx| toggle(cx))
+        .into_any_element()
     }
 }
 
@@ -361,10 +510,30 @@ impl Render for Settings {
         self.follow(&th, window);
         let active = self.active();
         let gutter = if layout.phone() { px(16.) } else { px(32.) };
-        let heading = if layout.phone() { &th.recipes.text.display_compact } else { &th.recipes.text.display };
+        let heading = if layout.phone() {
+            &th.recipes.text.display_compact
+        } else {
+            &th.recipes.text.display
+        };
         // gpui scrollers clip both axes, so the scroller spans the page (keeping card shadows whole) and each child is placed in the column beside the rail.
-        let place = |el: gpui::AnyElement| div().flex().w_full().max_w(px(PAGE_MAX)).map(|d| if wide { d.pl(px(RAIL_SPAN)) } else { d.justify_center() }).child(div().flex_1().min_w_0().max_w(px(740.)).child(el));
-        let sections: Vec<_> = SECTIONS.iter().map(|&s| place(self.section(s, &th, layout, cx).into_any_element())).collect();
+        let place = |el: gpui::AnyElement| {
+            div()
+                .flex()
+                .w_full()
+                .max_w(px(PAGE_MAX))
+                .map(|d| {
+                    if wide {
+                        d.pl(px(RAIL_SPAN))
+                    } else {
+                        d.justify_center()
+                    }
+                })
+                .child(div().flex_1().min_w_0().max_w(px(740.)).child(el))
+        };
+        let sections: Vec<_> = SECTIONS
+            .iter()
+            .map(|&s| place(self.section(s, &th, layout, cx).into_any_element()))
+            .collect();
         let column = div()
             .id("settings-scroll")
             .track_scroll(&self.scroll)
@@ -377,10 +546,36 @@ impl Render for Settings {
             .gap(px(56.))
             .pt(px(32.))
             .pb(px(48.))
-            .child(place(th.text(div(), heading).child(ui::t!(cx, tabBar.settings)).into_any_element()))
+            .child(place(
+                th.text(div(), heading)
+                    .child(ui::t!(cx, tabBar.settings))
+                    .into_any_element(),
+            ))
             .children(sections);
-        let rail = wide.then(|| div().absolute().top(px(crate::tab_bar::HEIGHT)).left_0().right_0().px(gutter).flex().justify_center().child(div().w_full().max_w(px(PAGE_MAX)).child(self.rail(active, &th, cx))));
-        let bar = ui::scrollbar::scrollbar("settings-scrollbar", ui::t!(cx, tabBar.settings), &self.scroll, &th, window, cx);
+        let rail = wide.then(|| {
+            div()
+                .absolute()
+                .top(px(crate::tab_bar::HEIGHT))
+                .left_0()
+                .right_0()
+                .px(gutter)
+                .flex()
+                .justify_center()
+                .child(
+                    div()
+                        .w_full()
+                        .max_w(px(PAGE_MAX))
+                        .child(self.rail(active, &th, cx)),
+                )
+        });
+        let bar = ui::scrollbar::scrollbar(
+            "settings-scrollbar",
+            ui::t!(cx, tabBar.settings),
+            &self.scroll,
+            &th,
+            window,
+            cx,
+        );
         div()
             .id("settings")
             .relative()

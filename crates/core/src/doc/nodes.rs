@@ -4,7 +4,8 @@ use super::*;
 use crate::{
     markdown,
     node::{
-        self, Kind, MarkEdit, Marks, NodeData, OBJECT, Pos, Prop, Props, embed, insert_node, mark_attrs, read_node, set_kind_fields, write_frag,
+        self, Kind, MarkEdit, Marks, NodeData, OBJECT, Pos, Prop, Props, embed, insert_node,
+        mark_attrs, read_node, set_kind_fields, write_frag,
     },
 };
 use yrs::{Text, types::Attrs};
@@ -19,15 +20,26 @@ pub(super) struct Sync {
 
 impl Sync {
     pub(super) fn one(at: usize) -> Self {
-        Self { at, removed: 1, added: 1 }
+        Self {
+            at,
+            removed: 1,
+            added: 1,
+        }
     }
 
     /// `self` followed by `next`, which is in the coordinates `self` left behind.
     fn then(self, next: Self) -> Self {
         let lo = self.at.min(next.at);
         let hi_mid = (self.at + self.added).max(next.at + next.removed);
-        let (hi_old, hi_new) = (hi_mid - self.added + self.removed, hi_mid - next.removed + next.added);
-        Self { at: lo, removed: hi_old - lo, added: hi_new - lo }
+        let (hi_old, hi_new) = (
+            hi_mid - self.added + self.removed,
+            hi_mid - next.removed + next.added,
+        );
+        Self {
+            at: lo,
+            removed: hi_old - lo,
+            added: hi_new - lo,
+        }
     }
 }
 
@@ -75,7 +87,16 @@ pub(super) fn bound(n: &Node, at: usize) -> bool {
 }
 
 fn clean(s: &str, rich: bool) -> String {
-    s.chars().filter(|c| rich || *c != '\r').map(|c| if c == OBJECT || (rich && c == '\n') || (rich && c == '\r') { ' ' } else { c }).collect()
+    s.chars()
+        .filter(|c| rich || *c != '\r')
+        .map(|c| {
+            if c == OBJECT || (rich && c == '\n') || (rich && c == '\r') {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 fn fits(len: usize) -> Option<()> {
@@ -83,7 +104,10 @@ fn fits(len: usize) -> Option<()> {
 }
 
 fn delete_in(txn: &mut TransactionMut, v: &View, from: Pos, to: Pos) -> Option<(Pos, Sync)> {
-    if from.node >= v.nodes.len() || to.node >= v.nodes.len() || (from.node, from.at) > (to.node, to.at) {
+    if from.node >= v.nodes.len()
+        || to.node >= v.nodes.len()
+        || (from.node, from.at) > (to.node, to.at)
+    {
         return None;
     }
     let (a, b) = (from.node, to.node);
@@ -92,7 +116,8 @@ fn delete_in(txn: &mut TransactionMut, v: &View, from: Pos, to: Pos) -> Option<(
         if !bound(na, from.at) || !bound(na, to.at) || from.at == to.at {
             return None;
         }
-        v.text(txn, a)?.remove_range(txn, from.at as u32, (to.at - from.at) as u32);
+        v.text(txn, a)?
+            .remove_range(txn, from.at as u32, (to.at - from.at) as u32);
         return Some((from, Sync::one(a)));
     }
     if (na.kind.is_text() && !bound(na, from.at)) || (nb.kind.is_text() && !bound(nb, to.at)) {
@@ -104,51 +129,125 @@ fn delete_in(txn: &mut TransactionMut, v: &View, from: Pos, to: Pos) -> Option<(
         let t = v.text(txn, a)?;
         t.remove_range(txn, from.at as u32, (na.text.len() - from.at) as u32);
         if b_text {
-            write_frag(txn, &t, from.at, &nb.data().slice(to.at, nb.text.len()).retarget(&na.kind));
+            write_frag(
+                txn,
+                &t,
+                from.at,
+                &nb.data().slice(to.at, nb.text.len()).retarget(&na.kind),
+            );
         }
         if last > a {
             let (y0, y1) = (v.y(a + 1), v.y(last) + 1);
             v.arr.remove_range(txn, y0, y1 - y0);
         }
-        Some((from, Sync { at: a, removed: last - a + 1, added: 1 }))
+        Some((
+            from,
+            Sync {
+                at: a,
+                removed: last - a + 1,
+                added: 1,
+            },
+        ))
     } else {
         if b_text {
             v.text(txn, b)?.remove_range(txn, 0, to.at as u32);
         }
         let (y0, y1) = (v.y(a), v.y(b));
         v.arr.remove_range(txn, y0, y1 - y0);
-        Some((Pos { node: a, at: 0 }, Sync { at: a, removed: b - a + 1, added: 1 }))
+        Some((
+            Pos { node: a, at: 0 },
+            Sync {
+                at: a,
+                removed: b - a + 1,
+                added: 1,
+            },
+        ))
     }
 }
 
-fn split_in(txn: &mut TransactionMut, v: &View, at: Pos, kind: Kind, id: Id) -> Option<(Pos, Sync)> {
+fn split_in(
+    txn: &mut TransactionMut,
+    v: &View,
+    at: Pos,
+    kind: Kind,
+    id: Id,
+) -> Option<(Pos, Sync)> {
     let n = v.text_node(at)?;
     if !kind.is_text() {
         return None;
     }
     let tail = n.data().slice(at.at, n.text.len()).retarget(&kind);
-    v.text(txn, at.node)?.remove_range(txn, at.at as u32, (n.text.len() - at.at) as u32);
+    v.text(txn, at.node)?
+        .remove_range(txn, at.at as u32, (n.text.len() - at.at) as u32);
     insert_node(txn, &v.arr, v.y(at.node + 1), id, &tail, &n.style);
-    Some((Pos { node: at.node + 1, at: 0 }, Sync { at: at.node, removed: 1, added: 2 }))
+    Some((
+        Pos {
+            node: at.node + 1,
+            at: 0,
+        },
+        Sync {
+            at: at.node,
+            removed: 1,
+            added: 2,
+        },
+    ))
 }
 
-fn insert_all(txn: &mut TransactionMut, v: &View, at_arr: u32, at: usize, data: &[NodeData], ids: &mut std::vec::IntoIter<Id>, first_style: &Props) -> Option<(Pos, Sync)> {
+fn insert_all(
+    txn: &mut TransactionMut,
+    v: &View,
+    at_arr: u32,
+    at: usize,
+    data: &[NodeData],
+    ids: &mut std::vec::IntoIter<Id>,
+    first_style: &Props,
+) -> Option<(Pos, Sync)> {
     let none = Props::new();
     for (k, d) in data.iter().enumerate() {
-        insert_node(txn, &v.arr, at_arr + k as u32, ids.next()?, d, if k == 0 { first_style } else { &none });
+        insert_node(
+            txn,
+            &v.arr,
+            at_arr + k as u32,
+            ids.next()?,
+            d,
+            if k == 0 { first_style } else { &none },
+        );
     }
     let last = data.last()?;
-    let caret = Pos { node: at + data.len() - 1, at: if last.kind.is_text() { last.text.len() } else { 0 } };
-    Some((caret, Sync { at, removed: 0, added: data.len() }))
+    let caret = Pos {
+        node: at + data.len() - 1,
+        at: if last.kind.is_text() {
+            last.text.len()
+        } else {
+            0
+        },
+    };
+    Some((
+        caret,
+        Sync {
+            at,
+            removed: 0,
+            added: data.len(),
+        },
+    ))
 }
 
-fn paste_in(txn: &mut TransactionMut, v: &View, from: Pos, to: Pos, data: Vec<NodeData>, ids: &mut std::vec::IntoIter<Id>) -> Option<(Pos, Sync)> {
+fn paste_in(
+    txn: &mut TransactionMut,
+    v: &View,
+    from: Pos,
+    to: Pos,
+    data: Vec<NodeData>,
+    ids: &mut std::vec::IntoIter<Id>,
+) -> Option<(Pos, Sync)> {
     let mut done = None;
     let mut caret = from;
     if from != to {
         let (c, s) = delete_in(txn, v, from, to)?;
         (caret, done) = (c, Some(s));
-    } else if from.node >= v.nodes.len() || (v.nodes[from.node].kind.is_text() && !bound(&v.nodes[from.node], from.at)) {
+    } else if from.node >= v.nodes.len()
+        || (v.nodes[from.node].kind.is_text() && !bound(&v.nodes[from.node], from.at))
+    {
         return None;
     }
     let deleted = done.map(|s| (caret, s));
@@ -159,7 +258,14 @@ fn paste_in(txn: &mut TransactionMut, v: &View, from: Pos, to: Pos, data: Vec<No
     splice_in(txn, v, caret, done, data, ids).or(deleted)
 }
 
-fn splice_in(txn: &mut TransactionMut, v: &View, caret: Pos, done: Option<Sync>, mut data: Vec<NodeData>, ids: &mut std::vec::IntoIter<Id>) -> Option<(Pos, Sync)> {
+fn splice_in(
+    txn: &mut TransactionMut,
+    v: &View,
+    caret: Pos,
+    done: Option<Sync>,
+    mut data: Vec<NodeData>,
+    ids: &mut std::vec::IntoIter<Id>,
+) -> Option<(Pos, Sync)> {
     let (a, ya) = (caret.node, v.y(caret.node));
     let an = read_node(txn, v.arr.get(txn, ya)?)?;
     let join = |s: Sync, next: Sync| match done {
@@ -181,14 +287,20 @@ fn splice_in(txn: &mut TransactionMut, v: &View, caret: Pos, done: Option<Sync>,
     if data.len() == 1 && data[0].kind == Kind::Para {
         let f = data.remove(0).retarget(&an.kind);
         write_frag(txn, &ta, x, &f);
-        return one(Pos { node: a, at: x + f.text.len() });
+        return one(Pos {
+            node: a,
+            at: x + f.text.len(),
+        });
     }
     let (kept, at_arr);
     if x > 0 && data[0].kind.is_text() {
         let first = data.remove(0).retarget(&an.kind);
         if data.is_empty() {
             write_frag(txn, &ta, x, &first);
-            return one(Pos { node: a, at: x + first.text.len() });
+            return one(Pos {
+                node: a,
+                at: x + first.text.len(),
+            });
         }
         ta.remove_range(txn, x as u32, (an.text.len() - x) as u32);
         write_frag(txn, &ta, x, &first);
@@ -210,18 +322,32 @@ fn splice_in(txn: &mut TransactionMut, v: &View, caret: Pos, done: Option<Sync>,
                 joined = Some((data.len() - 1, off));
             }
             _ => {
-                data.push(NodeData { kind: an.kind.clone(), ..tail });
+                data.push(NodeData {
+                    kind: an.kind.clone(),
+                    ..tail
+                });
                 joined = Some((data.len() - 1, 0));
             }
         }
     }
-    let style = if kept == 0 { an.style.clone() } else { Vec::new() };
+    let style = if kept == 0 {
+        an.style.clone()
+    } else {
+        Vec::new()
+    };
     let (end, _) = insert_all(txn, v, at_arr, a + kept, &data, ids, &style)?;
     let caret = match joined {
-        Some((i, off)) => Pos { node: a + kept + i, at: off },
+        Some((i, off)) => Pos {
+            node: a + kept + i,
+            at: off,
+        },
         None => end,
     };
-    let s = Sync { at: a, removed: 1, added: kept + data.len() };
+    let s = Sync {
+        at: a,
+        removed: 1,
+        added: kept + data.len(),
+    };
     Some((caret, join(sync0, s)))
 }
 
@@ -242,13 +368,22 @@ fn set_prop(txn: &mut TransactionMut, holder: &MapRef, key: &str, v: Option<&Pro
 impl Document {
     pub fn nodes(&self, page: BlockId) -> &[Node] {
         match self.find_block(page) {
-            Some((_, Block { kind: BlockKind::Page(p), .. })) => &p.nodes,
+            Some((
+                _,
+                Block {
+                    kind: BlockKind::Page(p),
+                    ..
+                },
+            )) => &p.nodes,
             _ => &[],
         }
     }
 
     pub(super) fn nodes_array(&self, layer: LayerId, page: BlockId) -> Option<ArrayRef> {
-        match self.block_map(layer, page)?.get(&self.doc.transact(), "nodes") {
+        match self
+            .block_map(layer, page)?
+            .get(&self.doc.transact(), "nodes")
+        {
             Some(Out::YArray(a)) => Some(a),
             _ => None,
         }
@@ -263,14 +398,22 @@ impl Document {
     }
 
     /// Runs `f` in one transaction; it must check everything before it writes.
-    pub(super) fn edit<R>(&mut self, page: BlockId, f: impl FnOnce(&mut TransactionMut, &View) -> Option<(R, Sync)>) -> Option<R> {
+    pub(super) fn edit<R>(
+        &mut self,
+        page: BlockId,
+        f: impl FnOnce(&mut TransactionMut, &View) -> Option<(R, Sync)>,
+    ) -> Option<R> {
         let (layer, _) = self.find_block(page)?;
         let arr = self.nodes_array(layer, page)?;
         self.undoable(page, &arr);
         let out = {
             let p = page_of(&self.layers, layer, page)?;
             let skips = self.skips.get(&page).map_or(&[][..], Vec::as_slice);
-            let v = View { arr, nodes: &p.nodes, skips };
+            let v = View {
+                arr,
+                nodes: &p.nodes,
+                skips,
+            };
             f(&mut self.doc.transact_mut(), &v)
         };
         let (r, s) = out?;
@@ -279,16 +422,24 @@ impl Document {
     }
 
     fn resync(&mut self, layer: LayerId, page: BlockId, s: Sync) {
-        let Some(arr) = self.nodes_array(layer, page) else { return };
+        let Some(arr) = self.nodes_array(layer, page) else {
+            return;
+        };
         let txn = self.doc.transact();
-        let fresh: Option<Vec<Node>> = (s.at..s.at + s.added).map(|i| arr.get(&txn, i as u32).and_then(|v| read_node(&txn, v))).collect();
+        let fresh: Option<Vec<Node>> = (s.at..s.at + s.added)
+            .map(|i| arr.get(&txn, i as u32).and_then(|v| read_node(&txn, v)))
+            .collect();
         drop(txn);
-        let ok = !self.skips.contains_key(&page) && page_of(&self.layers, layer, page).is_some_and(|p| s.at + s.removed <= p.nodes.len());
+        let ok = !self.skips.contains_key(&page)
+            && page_of(&self.layers, layer, page)
+                .is_some_and(|p| s.at + s.removed <= p.nodes.len());
         let (true, Some(mut fresh)) = (ok, fresh) else {
             self.reread_all(layer, page);
             return;
         };
-        let Some(p) = page_of_mut(&mut self.layers, layer, page) else { return };
+        let Some(p) = page_of_mut(&mut self.layers, layer, page) else {
+            return;
+        };
         let range = s.at..s.at + s.removed;
         stamp(&mut self.node_rev, &p.nodes[range.clone()], &mut fresh);
         let changed = p.nodes[range.clone()] != fresh[..];
@@ -297,14 +448,18 @@ impl Document {
     }
 
     pub(super) fn reread_all(&mut self, layer: LayerId, page: BlockId) -> bool {
-        let Some(arr) = self.nodes_array(layer, page) else { return false };
+        let Some(arr) = self.nodes_array(layer, page) else {
+            return false;
+        };
         let (mut nodes, skipped) = node::read_nodes(&self.doc.transact(), &arr);
         if skipped.is_empty() {
             self.skips.remove(&page);
         } else {
             self.skips.insert(page, skipped);
         }
-        let Some(p) = page_of_mut(&mut self.layers, layer, page) else { return false };
+        let Some(p) = page_of_mut(&mut self.layers, layer, page) else {
+            return false;
+        };
         stamp(&mut self.node_rev, &p.nodes, &mut nodes);
         let changed = p.nodes != nodes;
         p.nodes = nodes;
@@ -313,15 +468,41 @@ impl Document {
     }
 
     /// Re-reads just the nodes at these array indices; false when the cache and the array no longer line up.
-    pub(super) fn reread_some(&mut self, layer: LayerId, page: BlockId, idx: &BTreeSet<usize>) -> bool {
-        let Some(arr) = self.nodes_array(layer, page) else { return false };
+    pub(super) fn reread_some(
+        &mut self,
+        layer: LayerId,
+        page: BlockId,
+        idx: &BTreeSet<usize>,
+    ) -> bool {
+        let Some(arr) = self.nodes_array(layer, page) else {
+            return false;
+        };
         let txn = self.doc.transact();
-        let aligned = !self.skips.contains_key(&page) && page_of(&self.layers, layer, page).is_some_and(|p| p.nodes.len() == arr.len(&txn) as usize);
-        let fresh: Option<Vec<(usize, Node)>> = aligned.then(|| idx.iter().map(|i| Some((*i, arr.get(&txn, *i as u32).and_then(|v| read_node(&txn, v))?))).collect()).flatten();
+        let aligned = !self.skips.contains_key(&page)
+            && page_of(&self.layers, layer, page)
+                .is_some_and(|p| p.nodes.len() == arr.len(&txn) as usize);
+        let fresh: Option<Vec<(usize, Node)>> = aligned
+            .then(|| {
+                idx.iter()
+                    .map(|i| {
+                        Some((
+                            *i,
+                            arr.get(&txn, *i as u32).and_then(|v| read_node(&txn, v))?,
+                        ))
+                    })
+                    .collect()
+            })
+            .flatten();
         drop(txn);
-        let (Some(fresh), Some(p)) = (fresh, page_of_mut(&mut self.layers, layer, page)) else { return false };
+        let (Some(fresh), Some(p)) = (fresh, page_of_mut(&mut self.layers, layer, page)) else {
+            return false;
+        };
         for (i, mut n) in fresh {
-            stamp(&mut self.node_rev, std::slice::from_ref(&p.nodes[i]), std::slice::from_mut(&mut n));
+            stamp(
+                &mut self.node_rev,
+                std::slice::from_ref(&p.nodes[i]),
+                std::slice::from_mut(&mut n),
+            );
             if p.nodes[i] != n {
                 p.nodes[i] = n;
                 self.blocks_rev += 1;
@@ -348,10 +529,18 @@ impl Document {
 
     /// Undoes (or redoes) this client's last step on the page, never anyone else's; the cache is re-read from yrs.
     pub fn page_undo(&mut self, id: BlockId, redo: bool) -> bool {
-        let Some((layer, _)) = self.find_block(id) else { return false };
-        let Some(u) = self.undo.get_mut(&id) else { return false };
+        let Some((layer, _)) = self.find_block(id) else {
+            return false;
+        };
+        let Some(u) = self.undo.get_mut(&id) else {
+            return false;
+        };
         u.reset();
-        let done = if redo { u.redo_blocking() } else { u.undo_blocking() };
+        let done = if redo {
+            u.redo_blocking()
+        } else {
+            u.undo_blocking()
+        };
         u.reset();
         self.reread_all(layer, id);
         done
@@ -363,9 +552,20 @@ impl Document {
             let n = v.text_node(at)?;
             let s = clean(s, n.kind.is_rich());
             fits(n.text.len() + s.len())?;
-            let attrs = if n.kind.is_rich() { mark_attrs(marks) } else { Attrs::new() };
-            v.text(txn, at.node)?.insert_with_attributes(txn, at.at as u32, &s, attrs);
-            Some((Pos { node: at.node, at: at.at + s.len() }, Sync::one(at.node)))
+            let attrs = if n.kind.is_rich() {
+                mark_attrs(marks)
+            } else {
+                Attrs::new()
+            };
+            v.text(txn, at.node)?
+                .insert_with_attributes(txn, at.at as u32, &s, attrs);
+            Some((
+                Pos {
+                    node: at.node,
+                    at: at.at + s.len(),
+                },
+                Sync::one(at.node),
+            ))
         })
     }
 
@@ -396,10 +596,25 @@ impl Document {
             if !prev.kind.is_text() || !cur.kind.is_text() {
                 return None;
             }
-            write_frag(txn, &v.text(txn, node - 1)?, prev.text.len(), &cur.data().retarget(&prev.kind));
+            write_frag(
+                txn,
+                &v.text(txn, node - 1)?,
+                prev.text.len(),
+                &cur.data().retarget(&prev.kind),
+            );
             let y = v.y(node);
             v.arr.remove(txn, y);
-            Some((Pos { node: node - 1, at: prev.text.len() }, Sync { at: node - 1, removed: 2, added: 1 }))
+            Some((
+                Pos {
+                    node: node - 1,
+                    at: prev.text.len(),
+                },
+                Sync {
+                    at: node - 1,
+                    removed: 2,
+                    added: 1,
+                },
+            ))
         })
     }
 
@@ -429,22 +644,42 @@ impl Document {
     }
 
     /// Applies one mark change to every rich node's part of the range.
-    pub fn set_marks(&mut self, page: BlockId, from: Pos, to: Pos, edit: &MarkEdit) -> Option<()> {
+    pub fn set_marks(
+        &mut self,
+        page: BlockId,
+        from: Pos,
+        to: Pos,
+        edit: &MarkEdit,
+    ) -> Option<()> {
         self.edit(page, |txn, v| {
-            if from.node > to.node || to.node >= v.nodes.len() || (from.node == to.node && from.at > to.at) {
+            if from.node > to.node
+                || to.node >= v.nodes.len()
+                || (from.node == to.node && from.at > to.at)
+            {
                 return None;
             }
             let mut any = false;
             for i in from.node..=to.node {
                 let n = &v.nodes[i];
-                let (s, e) = (if i == from.node { from.at } else { 0 }, if i == to.node { to.at } else { n.text.len() });
+                let (s, e) = (
+                    if i == from.node { from.at } else { 0 },
+                    if i == to.node { to.at } else { n.text.len() },
+                );
                 if !n.kind.is_rich() || e <= s || !bound(n, s) || !bound(n, e) {
                     continue;
                 }
-                v.text(txn, i)?.format(txn, s as u32, (e - s) as u32, edit.attrs());
+                v.text(txn, i)?
+                    .format(txn, s as u32, (e - s) as u32, edit.attrs());
                 any = true;
             }
-            any.then_some(((), Sync { at: from.node, removed: to.node - from.node + 1, added: to.node - from.node + 1 }))
+            any.then_some((
+                (),
+                Sync {
+                    at: from.node,
+                    removed: to.node - from.node + 1,
+                    added: to.node - from.node + 1,
+                },
+            ))
         })
     }
 
@@ -452,13 +687,30 @@ impl Document {
         self.edit(page, |txn, v| {
             let n = v.text_node(at).filter(|n| n.kind.is_rich())?;
             fits(n.text.len() + 1)?;
-            v.text(txn, at.node)?.insert_embed_with_attributes(txn, at.at as u32, embed(latex), Attrs::new());
-            Some((Pos { node: at.node, at: at.at + 1 }, Sync::one(at.node)))
+            v.text(txn, at.node)?.insert_embed_with_attributes(
+                txn,
+                at.at as u32,
+                embed(latex),
+                Attrs::new(),
+            );
+            Some((
+                Pos {
+                    node: at.node,
+                    at: at.at + 1,
+                },
+                Sync::one(at.node),
+            ))
         })
     }
 
     /// Replaces the formula whose object char is at byte `offset`, keeping its marks.
-    pub fn set_object(&mut self, page: BlockId, node: usize, offset: usize, latex: &str) -> Option<()> {
+    pub fn set_object(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        offset: usize,
+        latex: &str,
+    ) -> Option<()> {
         self.edit(page, |txn, v| {
             let n = v.nodes.get(node)?;
             n.objects.iter().find(|(o, _)| *o == offset)?;
@@ -469,21 +721,50 @@ impl Document {
             })?;
             let t = v.text(txn, node)?;
             t.remove_range(txn, offset as u32, 1);
-            t.insert_embed_with_attributes(txn, offset as u32, embed(latex), mark_attrs(&marks.1));
+            t.insert_embed_with_attributes(
+                txn,
+                offset as u32,
+                embed(latex),
+                mark_attrs(&marks.1),
+            );
             Some(((), Sync::one(node)))
         })
     }
 
-    pub fn insert_node(&mut self, page: BlockId, index: usize, mut data: NodeData) -> Option<usize> {
+    pub fn insert_node(
+        &mut self,
+        page: BlockId,
+        index: usize,
+        mut data: NodeData,
+    ) -> Option<usize> {
         data.kind = data.kind.clamped();
         self.fresh_columns(&mut data.kind);
         let id = self.new_id();
         self.edit(page, |txn, v| {
             (index <= v.nodes.len()).then_some(())?;
-            let d = if data.kind.is_text() { data.clone() } else { NodeData::new(data.kind.clone()) };
-            let d = if d.kind.is_rich() { d } else { NodeData { objects: Vec::new(), marks: Vec::new(), ..d } };
+            let d = if data.kind.is_text() {
+                data.clone()
+            } else {
+                NodeData::new(data.kind.clone())
+            };
+            let d = if d.kind.is_rich() {
+                d
+            } else {
+                NodeData {
+                    objects: Vec::new(),
+                    marks: Vec::new(),
+                    ..d
+                }
+            };
             insert_node(txn, &v.arr, v.y(index), id, &d, &Vec::new());
-            Some((index, Sync { at: index, removed: 0, added: 1 }))
+            Some((
+                index,
+                Sync {
+                    at: index,
+                    removed: 0,
+                    added: 1,
+                },
+            ))
         })
     }
 
@@ -491,7 +772,14 @@ impl Document {
         self.edit(page, |txn, v| {
             (index < v.nodes.len()).then_some(())?;
             v.arr.remove(txn, v.y(index));
-            Some(((), Sync { at: index, removed: 1, added: 0 }))
+            Some((
+                (),
+                Sync {
+                    at: index,
+                    removed: 1,
+                    added: 0,
+                },
+            ))
         })
     }
 
@@ -512,14 +800,24 @@ impl Document {
             };
             insert_node(txn, &v.arr, at, n.id, &n.data(), &n.style);
             let (lo, hi) = (from.min(to), from.max(to));
-            Some(((), Sync { at: lo, removed: hi - lo + 1, added: hi - lo + 1 }))
+            Some((
+                (),
+                Sync {
+                    at: lo,
+                    removed: hi - lo + 1,
+                    added: hi - lo + 1,
+                },
+            ))
         })
     }
 
     /// Replaces the source of a code, math or mermaid node, touching only the part that differs.
     pub fn set_node_text(&mut self, page: BlockId, node: usize, text: &str) -> Option<()> {
         self.edit(page, |txn, v| {
-            let n = v.nodes.get(node).filter(|n| matches!(n.kind, Kind::Code { .. } | Kind::Math | Kind::Mermaid))?;
+            let n = v
+                .nodes
+                .get(node)
+                .filter(|n| matches!(n.kind, Kind::Code { .. } | Kind::Math | Kind::Mermaid))?;
             let new = clean(text, false);
             fits(new.len())?;
             let old = &n.text;
@@ -548,16 +846,39 @@ impl Document {
         })
     }
 
-    pub fn set_figure(&mut self, page: BlockId, node: usize, src: &str, alt: &str, caption: &str) -> Option<()> {
+    pub fn set_figure(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        src: &str,
+        alt: &str,
+        caption: &str,
+    ) -> Option<()> {
         self.edit(page, |txn, v| {
-            v.nodes.get(node).filter(|n| matches!(n.kind, Kind::Figure { .. }))?;
-            set_kind_fields(txn, &v.map(txn, node)?, &Kind::Figure { src: src.into(), alt: alt.into(), caption: caption.into() });
+            v.nodes
+                .get(node)
+                .filter(|n| matches!(n.kind, Kind::Figure { .. }))?;
+            set_kind_fields(
+                txn,
+                &v.map(txn, node)?,
+                &Kind::Figure {
+                    src: src.into(),
+                    alt: alt.into(),
+                    caption: caption.into(),
+                },
+            );
             Some(((), Sync::one(node)))
         })
     }
 
     /// `None` removes the key; a non-finite number is refused.
-    pub fn set_node_style(&mut self, page: BlockId, node: usize, key: &str, value: Option<Prop>) -> Option<()> {
+    pub fn set_node_style(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        key: &str,
+        value: Option<Prop>,
+    ) -> Option<()> {
         self.edit(page, |txn, v| {
             v.nodes.get(node)?;
             if matches!(value, Some(Prop::Num(n)) if !n.is_finite()) {
@@ -570,9 +891,18 @@ impl Document {
         })
     }
 
-    pub fn set_col_style(&mut self, page: BlockId, node: usize, col: &str, key: &str, value: Option<Prop>) -> Option<()> {
+    pub fn set_col_style(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        col: &str,
+        key: &str,
+        value: Option<Prop>,
+    ) -> Option<()> {
         self.edit(page, |txn, v| {
-            let Kind::Table(t) = &v.nodes.get(node)?.kind else { return None };
+            let Kind::Table(t) = &v.nodes.get(node)?.kind else {
+                return None;
+            };
             t.columns.iter().any(|c| c == col).then_some(())?;
             if matches!(value, Some(Prop::Num(n)) if !n.is_finite()) {
                 return None;
@@ -592,24 +922,45 @@ impl Document {
     }
 
     /// Replaces the range with markdown: one inline paragraph merges into the current node, otherwise nodes are spliced in.
-    pub fn paste_markdown(&mut self, page: BlockId, from: Pos, to: Pos, md: &str) -> Option<Pos> {
+    pub fn paste_markdown(
+        &mut self,
+        page: BlockId,
+        from: Pos,
+        to: Pos,
+        md: &str,
+    ) -> Option<Pos> {
         self.paste_nodes(page, from, to, markdown::parse(md))
     }
 
-    pub fn paste_nodes(&mut self, page: BlockId, from: Pos, to: Pos, mut data: Vec<NodeData>) -> Option<Pos> {
+    pub fn paste_nodes(
+        &mut self,
+        page: BlockId,
+        from: Pos,
+        to: Pos,
+        mut data: Vec<NodeData>,
+    ) -> Option<Pos> {
         for d in &mut data {
             self.fresh_columns(&mut d.kind);
         }
         let ids: Vec<Id> = (0..=data.len()).map(|_| self.new_id()).collect();
-        self.edit(page, |txn, v| paste_in(txn, v, from, to, data, &mut ids.into_iter()))
+        self.edit(page, |txn, v| {
+            paste_in(txn, v, from, to, data, &mut ids.into_iter())
+        })
     }
 }
 
 impl Document {
     /// Runs `f` on the table node's shared map in one transaction; it must check before writing, since a `None` still commits what it wrote.
-    pub(super) fn edit_table_node<R>(&mut self, page: BlockId, node: usize, f: impl FnOnce(&mut TransactionMut, &MapRef, &crate::table::Table) -> Option<R>) -> Option<R> {
+    pub(super) fn edit_table_node<R>(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        f: impl FnOnce(&mut TransactionMut, &MapRef, &crate::table::Table) -> Option<R>,
+    ) -> Option<R> {
         self.edit(page, |txn, v| {
-            let Kind::Table(before) = &v.nodes.get(node)?.kind else { return None };
+            let Kind::Table(before) = &v.nodes.get(node)?.kind else {
+                return None;
+            };
             let m = v.map(txn, node)?;
             let r = f(txn, &m, before);
             Some((r, Sync::one(node)))

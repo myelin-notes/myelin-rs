@@ -28,7 +28,10 @@ impl Host {
         let regions = self.ivars().borrow();
         if !regions.is_empty()
             && !regions.iter().any(|&[x, y, w, h]| {
-                p.x >= x as f64 && p.x < (x + w) as f64 && p.y >= y as f64 && p.y < (y + h) as f64
+                p.x >= x as f64
+                    && p.x < (x + w) as f64
+                    && p.y >= y as f64
+                    && p.y < (y + h) as f64
             })
         {
             return None;
@@ -41,7 +44,8 @@ impl Host {
         let view = web.webview();
         let parent = unsafe { view.superview() }?;
         let host = Self::alloc(view.mtm()).set_ivars(RefCell::default());
-        let host: Retained<Self> = unsafe { msg_send![super(host), initWithFrame: view.frame()] };
+        let host: Retained<Self> =
+            unsafe { msg_send![super(host), initWithFrame: view.frame()] };
         host.setHidden(true);
         host.setWantsLayer(true);
         parent.replaceSubview_with(&view, &host);

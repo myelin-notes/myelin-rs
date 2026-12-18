@@ -46,7 +46,11 @@ fn resample(pts: &[P], n: usize) -> Option<Vec<P>> {
                     seg += 1;
                 }
                 let span = cum[seg + 1] - cum[seg];
-                let t = if span <= 1e-6 { 0.0 } else { (target - cum[seg]) / span };
+                let t = if span <= 1e-6 {
+                    0.0
+                } else {
+                    (target - cum[seg]) / span
+                };
                 let (a, b) = (pts[seg], pts[seg + 1]);
                 [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]
             })
@@ -56,13 +60,20 @@ fn resample(pts: &[P], n: usize) -> Option<Vec<P>> {
 
 fn polygon_area(p: &[P]) -> f32 {
     let n = p.len();
-    (0..n).map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1]).sum::<f32>().abs() / 2.0
+    (0..n)
+        .map(|i| p[i][0] * p[(i + 1) % n][1] - p[(i + 1) % n][0] * p[i][1])
+        .sum::<f32>()
+        .abs()
+        / 2.0
 }
 
 /// Endpoints of the best-fit line's extent and the farthest any point strays from it.
 fn line_fit(p: &[P]) -> (f32, P, P) {
     let n = p.len() as f32;
-    let (mx, my) = (p.iter().map(|q| q[0]).sum::<f32>() / n, p.iter().map(|q| q[1]).sum::<f32>() / n);
+    let (mx, my) = (
+        p.iter().map(|q| q[0]).sum::<f32>() / n,
+        p.iter().map(|q| q[1]).sum::<f32>() / n,
+    );
     let (mut sxx, mut syy, mut sxy) = (0.0, 0.0, 0.0);
     for q in p {
         let (dx, dy) = (q[0] - mx, q[1] - my);
@@ -110,7 +121,11 @@ fn corners(p: &[P], closed: bool) -> Vec<P> {
             _ => groups.push(vec![i]),
         }
     }
-    if closed && groups.len() >= 2 && hits.len() >= 2 && n - hits[hits.len() - 1] + hits[0] <= CORNER_CLUSTER_WINDOW {
+    if closed
+        && groups.len() >= 2
+        && hits.len() >= 2
+        && n - hits[hits.len() - 1] + hits[0] <= CORNER_CLUSTER_WINDOW
+    {
         groups.pop();
     }
     groups.iter().map(|g| p[g[g.len() / 2]]).collect()
@@ -119,12 +134,15 @@ fn corners(p: &[P], closed: bool) -> Vec<P> {
 fn convex_hull(p: &[P]) -> Vec<P> {
     let mut pts = p.to_vec();
     pts.sort_by(|a, b| a[0].total_cmp(&b[0]).then(a[1].total_cmp(&b[1])));
-    let cross = |o: P, a: P, b: P| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
+    let cross =
+        |o: P, a: P, b: P| (a[0] - o[0]) * (b[1] - o[1]) - (a[1] - o[1]) * (b[0] - o[0]);
     let mut hull: Vec<P> = Vec::with_capacity(pts.len() * 2);
     for pass in [&pts[..], &pts.iter().rev().copied().collect::<Vec<_>>()[..]] {
         let floor = hull.len();
         for &q in pass {
-            while hull.len() >= floor + 2 && cross(hull[hull.len() - 2], hull[hull.len() - 1], q) <= 0.0 {
+            while hull.len() >= floor + 2
+                && cross(hull[hull.len() - 2], hull[hull.len() - 1], q) <= 0.0
+            {
                 hull.pop();
             }
             hull.push(q);
@@ -154,7 +172,12 @@ fn min_area_rect(hull: &[P]) -> (P, P, [f32; 2]) {
         let area = (hi[0] - lo[0]) * (hi[1] - lo[1]);
         if area < best.0 {
             let (cx, cy) = ((lo[0] + hi[0]) / 2.0, (lo[1] + hi[1]) / 2.0);
-            best = (area, [cx * u[0] - cy * u[1], cx * u[1] + cy * u[0]], u, [(hi[0] - lo[0]) / 2.0, (hi[1] - lo[1]) / 2.0]);
+            best = (
+                area,
+                [cx * u[0] - cy * u[1], cx * u[1] + cy * u[0]],
+                u,
+                [(hi[0] - lo[0]) / 2.0, (hi[1] - lo[1]) / 2.0],
+            );
         }
     }
     (best.1, best.2, best.3)
@@ -181,8 +204,12 @@ pub fn recognize(points: &[P]) -> Option<(Shape, [f32; 4])> {
         return None;
     }
     let p = resample(points, RESAMPLE_N)?;
-    let min = p.iter().fold([f32::MAX; 2], |m, q| [m[0].min(q[0]), m[1].min(q[1])]);
-    let max = p.iter().fold([f32::MIN; 2], |m, q| [m[0].max(q[0]), m[1].max(q[1])]);
+    let min = p
+        .iter()
+        .fold([f32::MAX; 2], |m, q| [m[0].min(q[0]), m[1].min(q[1])]);
+    let max = p
+        .iter()
+        .fold([f32::MIN; 2], |m, q| [m[0].max(q[0]), m[1].max(q[1])]);
     let long = (max[0] - min[0]).max(max[1] - min[1]);
     let len = path_len(&p);
     if long <= 1e-6 || len <= 1e-6 {
@@ -190,14 +217,25 @@ pub fn recognize(points: &[P]) -> Option<(Shape, [f32; 4])> {
     }
 
     let (dev, a, b) = line_fit(&p);
-    if dist(p[0], p[p.len() - 1]) / len >= CLOSED_RATIO && dev / long < LINE_DEVIATION_RATIO && dist(a, b) >= MIN_LINE_SPAN {
+    if dist(p[0], p[p.len() - 1]) / len >= CLOSED_RATIO
+        && dev / long < LINE_DEVIATION_RATIO
+        && dist(a, b) >= MIN_LINE_SPAN
+    {
         let tilt = (b[1] - a[1]).atan2(b[0] - a[0]).to_degrees().abs();
-        let (ay, by) = if tilt.min(180.0 - tilt) <= LINE_HORIZONTAL_SNAP_DEG { ((a[1] + b[1]) / 2.0, (a[1] + b[1]) / 2.0) } else { (a[1], b[1]) };
+        let (ay, by) = if tilt.min(180.0 - tilt) <= LINE_HORIZONTAL_SNAP_DEG {
+            ((a[1] + b[1]) / 2.0, (a[1] + b[1]) / 2.0)
+        } else {
+            (a[1], b[1])
+        };
         return Shape::fit(&[[a[0], ay], [b[0], by]]);
     }
     let lp = close_loop(&p, len)?;
-    let min = lp.iter().fold([f32::MAX; 2], |m, q| [m[0].min(q[0]), m[1].min(q[1])]);
-    let max = lp.iter().fold([f32::MIN; 2], |m, q| [m[0].max(q[0]), m[1].max(q[1])]);
+    let min = lp
+        .iter()
+        .fold([f32::MAX; 2], |m, q| [m[0].min(q[0]), m[1].min(q[1])]);
+    let max = lp
+        .iter()
+        .fold([f32::MIN; 2], |m, q| [m[0].max(q[0]), m[1].max(q[1])]);
     let boxed = [min[0], min[1], max[0] - min[0], max[1] - min[1]];
 
     let hull = convex_hull(lp);
@@ -211,7 +249,11 @@ pub fn recognize(points: &[P]) -> Option<(Shape, [f32; 4])> {
     let fill = polygon_area(&hull) / (4.0 * half[0] * half[1]);
     if fill < TRIANGLE_MAX_FILL {
         // Drop a duplicated final vertex so the turn at the start corner isn't hidden by a zero-length edge.
-        let corner_pts = if dist(lp[0], lp[lp.len() - 1]) < long * 0.02 { &lp[..lp.len() - 1] } else { lp };
+        let corner_pts = if dist(lp[0], lp[lp.len() - 1]) < long * 0.02 {
+            &lp[..lp.len() - 1]
+        } else {
+            lp
+        };
         let found = corners(corner_pts, true);
         return (found.len() == 3).then(|| Shape::fit(&found)).flatten();
     }
@@ -220,7 +262,10 @@ pub fn recognize(points: &[P]) -> Option<(Shape, [f32; 4])> {
     let (mut e_ellipse, mut e_rect) = (0.0, 0.0);
     for q in lp {
         let (dx, dy) = (q[0] - c[0], q[1] - c[1]);
-        let (x, y) = ((dx * u[0] + dy * u[1]) / half[0], (-dx * u[1] + dy * u[0]) / half[1]);
+        let (x, y) = (
+            (dx * u[0] + dy * u[1]) / half[0],
+            (-dx * u[1] + dy * u[0]) / half[1],
+        );
         e_ellipse += (x.hypot(y) - 1.0).abs();
         e_rect += (x.abs().max(y.abs()) - 1.0).abs();
     }
@@ -237,6 +282,16 @@ pub fn recognize(points: &[P]) -> Option<(Shape, [f32; 4])> {
         return Some((Shape::Rect, boxed));
     }
     let v = [-u[1], u[0]];
-    let corner = |sx: f32, sy: f32| [c[0] + sx * half[0] * u[0] + sy * half[1] * v[0], c[1] + sx * half[0] * u[1] + sy * half[1] * v[1]];
-    Shape::fit(&[corner(-1.0, -1.0), corner(1.0, -1.0), corner(1.0, 1.0), corner(-1.0, 1.0)])
+    let corner = |sx: f32, sy: f32| {
+        [
+            c[0] + sx * half[0] * u[0] + sy * half[1] * v[0],
+            c[1] + sx * half[0] * u[1] + sy * half[1] * v[1],
+        ]
+    };
+    Shape::fit(&[
+        corner(-1.0, -1.0),
+        corner(1.0, -1.0),
+        corner(1.0, 1.0),
+        corner(-1.0, 1.0),
+    ])
 }

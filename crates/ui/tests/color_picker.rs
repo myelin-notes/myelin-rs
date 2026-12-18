@@ -2,7 +2,11 @@ use ui::color_picker::{hsv_to_rgb, parse_hex, rgb_to_hsv, to_hex};
 
 #[test]
 fn rgb_survives_the_round_trip_through_hsv() {
-    for (r, g, b) in (0..=255).step_by(15).flat_map(|r| (0..=255).step_by(17).flat_map(move |g| (0..=255).step_by(51).map(move |b| (r, g, b)))) {
+    for (r, g, b) in (0..=255).step_by(15).flat_map(|r| {
+        (0..=255)
+            .step_by(17)
+            .flat_map(move |g| (0..=255).step_by(51).map(move |b| (r, g, b)))
+    }) {
         assert_eq!(hsv_to_rgb(rgb_to_hsv([r, g, b])), [r, g, b]);
     }
 }

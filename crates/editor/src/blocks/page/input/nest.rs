@@ -39,16 +39,26 @@ pub struct Nested {
 impl Nested {
     /// Whether the source is a node of its own rather than a part of one.
     pub fn block(&self) -> bool {
-        matches!(self.kind, NestKind::Display | NestKind::Mermaid | NestKind::Figure)
+        matches!(
+            self.kind,
+            NestKind::Display | NestKind::Mermaid | NestKind::Figure
+        )
     }
 }
 
 fn figure_line(src: &str, alt: &str, caption: &str) -> String {
-    markdown::write(&[NodeData::new(Kind::Figure { src: src.into(), alt: alt.into(), caption: caption.into() })])
+    markdown::write(&[NodeData::new(Kind::Figure {
+        src: src.into(),
+        alt: alt.into(),
+        caption: caption.into(),
+    })])
 }
 
 fn looks_like_url(s: &str) -> bool {
-    ["http://", "https://", "mailto:"].iter().any(|p| s.starts_with(p)) && !s.contains(char::is_whitespace)
+    ["http://", "https://", "mailto:"]
+        .iter()
+        .any(|p| s.starts_with(p))
+        && !s.contains(char::is_whitespace)
 }
 
 impl PageEdit {
@@ -60,7 +70,12 @@ impl PageEdit {
             Some(Nest::Inline { id, at }) => {
                 let node = by_id(*id)?;
                 let (_, latex) = nodes[node].objects.iter().find(|(o, _)| o == at)?;
-                Some(Nested { kind: NestKind::Inline, node, at: Some(*at), text: latex.clone() })
+                Some(Nested {
+                    kind: NestKind::Inline,
+                    node,
+                    at: Some(*at),
+                    text: latex.clone(),
+                })
             }
             Some(Nest::Link { id, from, .. }) => {
                 let node = by_id(*id)?;
@@ -70,17 +85,32 @@ impl PageEdit {
                     end += len;
                     *from < end
                 });
-                Some(Nested { kind: NestKind::Link, node, at: None, text: url.and_then(|(_, m)| m.link.as_deref()).unwrap_or_default().to_owned() })
+                Some(Nested {
+                    kind: NestKind::Link,
+                    node,
+                    at: None,
+                    text: url
+                        .and_then(|(_, m)| m.link.as_deref())
+                        .unwrap_or_default()
+                        .to_owned(),
+                })
             }
             None if self.collapsed() && self.cell.is_none() => {
                 let (node, n) = (self.head.node, nodes.get(self.head.node)?);
                 let (kind, text) = match &n.kind {
                     Kind::Math => (NestKind::Display, n.text.clone()),
                     Kind::Mermaid => (NestKind::Mermaid, n.text.clone()),
-                    Kind::Figure { src, alt, caption } => (NestKind::Figure, figure_line(src, alt, caption)),
+                    Kind::Figure { src, alt, caption } => {
+                        (NestKind::Figure, figure_line(src, alt, caption))
+                    }
                     _ => return None,
                 };
-                Some(Nested { kind, node, at: None, text })
+                Some(Nested {
+                    kind,
+                    node,
+                    at: None,
+                    text,
+                })
             }
             None => None,
         }
@@ -99,7 +129,9 @@ impl PageEdit {
 
     /// Opens the formula at `at` by putting the caret on it.
     pub(super) fn open_inline(&mut self, doc: &mut Document, at: Pos) {
-        let Some(id) = self.nodes(doc).get(at.node).map(|n| n.id) else { return };
+        let Some(id) = self.nodes(doc).get(at.node).map(|n| n.id) else {
+            return;
+        };
         self.set(doc, at, at, false, false);
         self.nest = Some(Nest::Inline { id, at: at.at });
     }
@@ -108,7 +140,11 @@ impl PageEdit {
     pub fn link(&mut self, doc: &mut Document) {
         let (lo, hi) = self.sel();
         let nodes = doc.nodes(self.id);
-        let Some(n) = nodes.get(lo.node).filter(|n| n.kind.is_rich() && lo.node == hi.node && lo.at < hi.at && self.cell.is_none()) else { return };
+        let Some(n) = nodes.get(lo.node).filter(|n| {
+            n.kind.is_rich() && lo.node == hi.node && lo.at < hi.at && self.cell.is_none()
+        }) else {
+            return;
+        };
         let url = n.text[lo.at..hi.at].to_owned();
         let edit = if keys::all_marked(nodes, lo, hi, |m| m.link.is_some()) {
             MarkEdit::Link(None)
@@ -124,9 +160,15 @@ impl PageEdit {
     }
 
     pub(super) fn open_link(&mut self, doc: &mut Document, from: Pos, to: Pos) {
-        let Some(id) = self.nodes(doc).get(from.node).map(|n| n.id) else { return };
+        let Some(id) = self.nodes(doc).get(from.node).map(|n| n.id) else {
+            return;
+        };
         self.select(doc, from, to);
-        self.nest = Some(Nest::Link { id, from: from.at, to: to.at });
+        self.nest = Some(Nest::Link {
+            id,
+            from: from.at,
+            to: to.at,
+        });
     }
 
     /// Applies the popover's `text`; a blank inline formula is removed.
@@ -161,7 +203,18 @@ impl PageEdit {
                     && text.trim() != n.text
                 {
                     let url = Some(text.trim()).filter(|u| !u.is_empty()).map(Arc::from);
-                    doc.set_marks(id, Pos { node: n.node, at: from }, Pos { node: n.node, at: to }, &MarkEdit::Link(url));
+                    doc.set_marks(
+                        id,
+                        Pos {
+                            node: n.node,
+                            at: from,
+                        },
+                        Pos {
+                            node: n.node,
+                            at: to,
+                        },
+                        &MarkEdit::Link(url),
+                    );
                 }
             }
         }
@@ -173,7 +226,10 @@ impl PageEdit {
         let Some(n) = self.nested(doc) else { return };
         let nodes = self.nodes(doc);
         let to = match (&self.nest, n.at) {
-            (Some(Nest::Link { from, .. }), _) => Pos { node: n.node, at: *from },
+            (Some(Nest::Link { from, .. }), _) => Pos {
+                node: n.node,
+                at: *from,
+            },
             (_, Some(at)) => Pos { node: n.node, at },
             _ => match prev_stop(nodes, n.node) {
                 Some(q) => node_end(nodes, q),
@@ -184,9 +240,20 @@ impl PageEdit {
     }
 
     /// Leaves the source when the arrow goes past the popover's edge; `false` otherwise.
-    pub fn nested_arrow(&mut self, doc: &mut Document, text: &str, sel: Range<usize>, dir: Dir) -> bool {
-        let (back, line) = (matches!(dir, Dir::Left | Dir::Up), matches!(dir, Dir::Up | Dir::Down));
-        if !matches!(dir, Dir::Left | Dir::Right | Dir::Up | Dir::Down) || !keys::at_edge(text, sel, back, line) {
+    pub fn nested_arrow(
+        &mut self,
+        doc: &mut Document,
+        text: &str,
+        sel: Range<usize>,
+        dir: Dir,
+    ) -> bool {
+        let (back, line) = (
+            matches!(dir, Dir::Left | Dir::Up),
+            matches!(dir, Dir::Up | Dir::Down),
+        );
+        if !matches!(dir, Dir::Left | Dir::Right | Dir::Up | Dir::Down)
+            || !keys::at_edge(text, sel, back, line)
+        {
             return false;
         }
         self.nested_replace(doc, text);
@@ -200,7 +267,9 @@ impl PageEdit {
 
     /// Enter leaves a formula (a display one only at its end) and edits a diagram like code; `false` means the field inserts the newline.
     pub fn nested_enter(&mut self, doc: &mut Document, text: &str, sel: Range<usize>) -> bool {
-        let Some(n) = self.nested(doc) else { return false };
+        let Some(n) = self.nested(doc) else {
+            return false;
+        };
         if n.kind == NestKind::Display && !(sel.is_empty() && sel.start == text.len()) {
             return false;
         }
@@ -223,7 +292,13 @@ impl PageEdit {
     }
 
     /// Indents a diagram's selected lines; `false` for a formula.
-    pub fn nested_tab(&mut self, doc: &mut Document, text: &str, sel: Range<usize>, outdent: bool) -> bool {
+    pub fn nested_tab(
+        &mut self,
+        doc: &mut Document,
+        text: &str,
+        sel: Range<usize>,
+        outdent: bool,
+    ) -> bool {
         if self.nested(doc).is_none_or(|n| n.kind != NestKind::Mermaid) {
             return false;
         }
@@ -241,8 +316,28 @@ impl PageEdit {
     pub fn nested_exit(&mut self, doc: &mut Document) {
         let Some(n) = self.nested(doc) else { return };
         match (&self.nest, n.at) {
-            (Some(Nest::Link { to, .. }), _) => self.select(doc, Pos { node: n.node, at: *to }, Pos { node: n.node, at: *to }),
-            (_, Some(at)) => self.select(doc, Pos { node: n.node, at: at + 1 }, Pos { node: n.node, at: at + 1 }),
+            (Some(Nest::Link { to, .. }), _) => self.select(
+                doc,
+                Pos {
+                    node: n.node,
+                    at: *to,
+                },
+                Pos {
+                    node: n.node,
+                    at: *to,
+                },
+            ),
+            (_, Some(at)) => self.select(
+                doc,
+                Pos {
+                    node: n.node,
+                    at: at + 1,
+                },
+                Pos {
+                    node: n.node,
+                    at: at + 1,
+                },
+            ),
             _ => self.run(doc, |d, id| keys::exit_after(d, id, n.node)),
         }
     }
@@ -251,8 +346,22 @@ impl PageEdit {
     pub fn nested_delete(&mut self, doc: &mut Document) {
         let Some(n) = self.nested(doc) else { return };
         match n.at {
-            Some(at) => self.run(doc, |d, id| d.delete(id, Pos { node: n.node, at }, Pos { node: n.node, at: at + 1 })),
-            None if n.block() => self.run(doc, |d, id| d.set_node_kind(id, n.node, Kind::Para).map(|()| Pos { node: n.node, at: 0 })),
+            Some(at) => self.run(doc, |d, id| {
+                d.delete(
+                    id,
+                    Pos { node: n.node, at },
+                    Pos {
+                        node: n.node,
+                        at: at + 1,
+                    },
+                )
+            }),
+            None if n.block() => self.run(doc, |d, id| {
+                d.set_node_kind(id, n.node, Kind::Para).map(|()| Pos {
+                    node: n.node,
+                    at: 0,
+                })
+            }),
             None => self.nested_exit(doc),
         }
     }

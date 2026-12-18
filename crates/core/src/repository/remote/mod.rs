@@ -8,14 +8,14 @@ use std::{
     fmt, io,
 };
 
+pub use api::{Account, Branch, Repo, branches, org_repos, orgs, user, user_repos};
 pub use encode::blob_sha;
-pub use api::{branches, org_repos, orgs, user, user_repos, Account, Branch, Repo};
 pub use github::GitHub;
 
 use super::{
-    sync::{plan, Changes, Plan, Snapshot},
-    outbox::OpKind,
     Captured, Repository, Storage, SyncState,
+    outbox::OpKind,
+    sync::{Changes, Plan, Snapshot, plan},
 };
 
 const ATTEMPTS: usize = 3;
@@ -28,7 +28,10 @@ pub enum Error {
     HeadMoved,
     /// Seconds until the limit resets, when the server said.
     RateLimited(Option<u64>),
-    Http { status: u16, message: String },
+    Http {
+        status: u16,
+        message: String,
+    },
     Network(String),
     Invalid(String),
     Io(io::Error),
@@ -86,7 +89,10 @@ pub struct Response {
 
 impl Response {
     pub fn header(&self, name: &str) -> Option<&str> {
-        self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
+        self.headers
+            .iter()
+            .find(|(k, _)| k.eq_ignore_ascii_case(name))
+            .map(|(_, v)| v.as_str())
     }
 }
 
@@ -112,7 +118,12 @@ pub trait Remote {
     async fn head(&self) -> Result<String>;
 
     /// `known` revisions are not fetched again unless the id is in `pending`; `held` maps blob revisions to bytes already local.
-    async fn download_snapshot(&self, known: &SyncState, pending: &HashSet<String>, held: &HashMap<String, Vec<u8>>) -> Result<Snapshot>;
+    async fn download_snapshot(
+        &self,
+        known: &SyncState,
+        pending: &HashSet<String>,
+        held: &HashMap<String, Vec<u8>>,
+    ) -> Result<Snapshot>;
 
     /// `expected_head` is the revision the plan was built on; `HeadMoved` if the remote has since changed.
     async fn upload(&self, plan: &Plan, expected_head: &str) -> Result<SyncState>;
@@ -138,13 +149,21 @@ pub struct Exchange {
 }
 
 pub fn begin<S: Storage>(repo: &mut Repository<S>) -> Result<Begun> {
-    Ok(Begun { captured: repo.capture()?, known: repo.sync.clone(), generation: (repo.ids)() })
+    Ok(Begun {
+        captured: repo.capture()?,
+        known: repo.sync.clone(),
+        generation: (repo.ids)(),
+    })
 }
 
 pub async fn exchange(remote: &impl Remote, begun: Begun) -> Result<Exchange> {
     let head = remote.head().await?;
     if begun.captured.outbox.is_empty() && begun.known.head_revision.as_deref() == Some(&head) {
-        return Ok(Exchange { begun, plan: None, sync: SyncState::default() });
+        return Ok(Exchange {
+            begun,
+            plan: None,
+            sync: SyncState::default(),
+        });
     }
     let pending: HashSet<String> = begun
         .captured
@@ -161,27 +180,42 @@ pub async fn exchange(remote: &impl Remote, begun: Begun) -> Result<Exchange> {
     }
     let bytes = serde_json::to_vec(&manifest.settings)?;
     held.insert(blob_sha(&bytes), bytes);
-    let snapshot = remote.download_snapshot(&begun.known, &pending, &held).await?;
-    let base = snapshot.sync.head_revision.clone().ok_or_else(|| Error::Invalid("Remote snapshot has no revision".into()))?;
+    let snapshot = remote
+        .download_snapshot(&begun.known, &pending, &held)
+        .await?;
+    let base = snapshot
+        .sync
+        .head_revision
+        .clone()
+        .ok_or_else(|| Error::Invalid("Remote snapshot has no revision".into()))?;
     let plan = plan(&begun.captured, snapshot, || begun.generation.clone())?;
     let sync = if plan.additions.is_empty() && plan.deletions.is_empty() {
         plan.snapshot.sync.clone()
     } else {
         remote.upload(&plan, &base).await?
     };
-    Ok(Exchange { begun, plan: Some(plan), sync })
+    Ok(Exchange {
+        begun,
+        plan: Some(plan),
+        sync,
+    })
 }
 
 /// Edits made since `begin` stay queued for the next sync.
 pub fn finish<S: Storage>(repo: &mut Repository<S>, x: Exchange) -> Result<SyncOutcome> {
-    let Some(plan) = x.plan else { return Ok(SyncOutcome::default()) };
+    let Some(plan) = x.plan else {
+        return Ok(SyncOutcome::default());
+    };
     let uploaded = !plan.additions.is_empty() || !plan.deletions.is_empty();
     let changes = repo.apply_plan(&x.begun.captured, plan, x.sync)?;
     Ok(SyncOutcome { changes, uploaded })
 }
 
 /// Holds `&mut repo` across the network; callers that must not block edits drive `begin`/`exchange`/`finish` themselves.
-pub async fn sync<S: Storage>(repo: &mut Repository<S>, remote: &impl Remote) -> Result<SyncOutcome> {
+pub async fn sync<S: Storage>(
+    repo: &mut Repository<S>,
+    remote: &impl Remote,
+) -> Result<SyncOutcome> {
     for _ in 0..ATTEMPTS {
         match exchange(remote, begin(repo)?).await {
             Err(Error::HeadMoved) => continue,

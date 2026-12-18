@@ -1,6 +1,6 @@
 use myelin_core::{
-    doc::{Document, ElementHandle},
     block::BlockKind,
+    doc::{Document, ElementHandle},
     stroke::{bounds, pack_stroke, simplify, unpack},
 };
 
@@ -36,10 +36,22 @@ fn hit_picks_topmost_stroke_within_tolerance_and_skips_hidden() {
 fn stroke_beats_block_below_it_in_the_same_layer() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let el = d.add_block(l, [0.0, -20.0, 200.0, 40.0], BlockKind::Latex { src: "x".into(), color: 0 }).unwrap();
+    let el = d
+        .add_block(
+            l,
+            [0.0, -20.0, 200.0, 40.0],
+            BlockKind::Latex {
+                src: "x".into(),
+                color: 0,
+            },
+        )
+        .unwrap();
     d.add_stroke(l, &line(0.0, 0.0, 1));
     assert_eq!(d.hit([50.0, 0.0], 6.0, true, |_| true), stroke_at(l, 0));
-    assert_eq!(d.hit([50.0, 15.0], 6.0, true, |_| true), Some(ElementHandle::Block(el)));
+    assert_eq!(
+        d.hit([50.0, 15.0], 6.0, true, |_| true),
+        Some(ElementHandle::Block(el))
+    );
 }
 
 fn handle(layer: myelin_core::doc::LayerId, index: u32) -> ElementHandle {
@@ -55,7 +67,10 @@ fn translating_a_stroke_readds_it_on_top_and_logs_removal() {
     d.add_stroke(l, &second);
 
     let [x, y, w, h] = d.bounds(&handle(l, 0)).unwrap();
-    assert_eq!(d.set_rect(&handle(l, 0), [x + 20.0, y + 30.0, w, h]), Some(handle(l, 1)));
+    assert_eq!(
+        d.set_rect(&handle(l, 0), [x + 20.0, y + 30.0, w, h]),
+        Some(handle(l, 1))
+    );
     assert_eq!(d.set_rect(&handle(l, 9), [0.0; 4]), None);
     let layer = &d.layers()[0];
     assert_eq!(layer.removed(), [0]);
@@ -64,7 +79,10 @@ fn translating_a_stroke_readds_it_on_top_and_logs_removal() {
     let moved = d.stroke(l, 1).unwrap();
     for (a, b) in first.iter().zip(&moved) {
         let ((pa, ca, ka), (pb, cb, kb)) = (unpack(*a), unpack(*b));
-        assert_eq!((pb[0] - pa[0], pb[1] - pa[1], pb[2], cb, kb), (20.0, 30.0, pa[2], ca, ka));
+        assert_eq!(
+            (pb[0] - pa[0], pb[1] - pa[1], pb[2], cb, kb),
+            (20.0, 30.0, pa[2], ca, ka)
+        );
     }
 }
 
@@ -77,7 +95,9 @@ fn scaling_a_stroke_lands_its_bounds_on_the_rect() {
     let [x, y, w, h] = d.bounds(&handle(l, 0)).unwrap();
     let before = unpack(d.stroke(l, 0).unwrap()[0]).0[2];
 
-    let new = d.set_rect(&handle(l, 0), [x + 10.0, y - 5.0, w * 2.0, h * 2.0]).unwrap();
+    let new = d
+        .set_rect(&handle(l, 0), [x + 10.0, y - 5.0, w * 2.0, h * 2.0])
+        .unwrap();
     assert_eq!(new, handle(l, 1));
     assert_eq!(d.bounds(&new), Some([x + 10.0, y - 5.0, w * 2.0, h * 2.0]));
     assert_eq!(unpack(d.stroke(l, 1).unwrap()[0]).0[2], before * 2.0);

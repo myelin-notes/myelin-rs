@@ -1,17 +1,26 @@
-use std::sync::{Arc, Mutex, atomic::{AtomicBool, AtomicUsize}};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, AtomicUsize},
+};
 
+use super::{
+    device::{Device, Input, Player},
+    transcribe,
+};
 use cpal::{
-    Stream,
-    FromSample, Sample, SampleFormat, SizedSample, StreamConfig,
+    FromSample, Sample, SampleFormat, SizedSample, Stream, StreamConfig,
     traits::{DeviceTrait, HostTrait, StreamTrait},
 };
-use super::{device::{Device, Input, Player}, transcribe};
 
 fn failed(e: impl std::fmt::Display) {
     log::error!("audio stream: {e}");
 }
 
-fn record<T: SizedSample>(dev: &cpal::Device, cfg: &StreamConfig, buf: Arc<Mutex<Vec<f32>>>) -> Result<Stream, cpal::BuildStreamError>
+fn record<T: SizedSample>(
+    dev: &cpal::Device,
+    cfg: &StreamConfig,
+    buf: Arc<Mutex<Vec<f32>>>,
+) -> Result<Stream, cpal::BuildStreamError>
 where
     f32: FromSample<T>,
 {
@@ -28,7 +37,9 @@ where
 }
 
 fn input(buf: Arc<Mutex<Vec<f32>>>) -> Result<Input<Stream>, String> {
-    let dev = cpal::default_host().default_input_device().ok_or("no input device")?;
+    let dev = cpal::default_host()
+        .default_input_device()
+        .ok_or("no input device")?;
     let supported = dev.default_input_config().map_err(|e| e.to_string())?;
     let cfg = supported.config();
     let stream = match supported.sample_format() {
@@ -39,10 +50,20 @@ fn input(buf: Arc<Mutex<Vec<f32>>>) -> Result<Input<Stream>, String> {
     }
     .map_err(|e| e.to_string())?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok(Input { stream, rate: cfg.sample_rate.0, channels: usize::from(cfg.channels) })
+    Ok(Input {
+        stream,
+        rate: cfg.sample_rate.0,
+        channels: usize::from(cfg.channels),
+    })
 }
 
-fn play<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: &StreamConfig, pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Stream, cpal::BuildStreamError> {
+fn play<T: SizedSample + FromSample<f32>>(
+    dev: &cpal::Device,
+    cfg: &StreamConfig,
+    pcm: Arc<[i16]>,
+    pos: Arc<AtomicUsize>,
+    done: Arc<AtomicBool>,
+) -> Result<Stream, cpal::BuildStreamError> {
     let channels = usize::from(cfg.channels).max(1);
     let mut player = Player::new(pcm, pos, done, f64::from(cfg.sample_rate.0));
     dev.build_output_stream(
@@ -58,8 +79,14 @@ fn play<T: SizedSample + FromSample<f32>>(dev: &cpal::Device, cfg: &StreamConfig
     )
 }
 
-fn output(pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Stream, String> {
-    let dev = cpal::default_host().default_output_device().ok_or("no output device")?;
+fn output(
+    pcm: Arc<[i16]>,
+    pos: Arc<AtomicUsize>,
+    done: Arc<AtomicBool>,
+) -> Result<Stream, String> {
+    let dev = cpal::default_host()
+        .default_output_device()
+        .ok_or("no output device")?;
     let supported = dev.default_output_config().map_err(|e| e.to_string())?;
     let cfg = supported.config();
     let stream = match supported.sample_format() {
@@ -81,10 +108,19 @@ impl Device for Cpal {
     type Job = transcribe::Job;
     const TRANSCRIBES: bool = true;
 
-    fn input(&self, buf: Arc<Mutex<Vec<f32>>>, _: Arc<AtomicBool>) -> Result<Input<Stream>, String> {
+    fn input(
+        &self,
+        buf: Arc<Mutex<Vec<f32>>>,
+        _: Arc<AtomicBool>,
+    ) -> Result<Input<Stream>, String> {
         input(buf)
     }
-    fn output(&self, pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Stream, String> {
+    fn output(
+        &self,
+        pcm: Arc<[i16]>,
+        pos: Arc<AtomicUsize>,
+        done: Arc<AtomicBool>,
+    ) -> Result<Stream, String> {
         output(pcm, pos, done)
     }
     fn job(&self) -> transcribe::Job {

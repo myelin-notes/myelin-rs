@@ -6,6 +6,12 @@ Rust port of Myelin on [gpui-ce](https://github.com/gpui-ce/gpui-ce), for deskto
 - `crates/client`: `run()` is shared by desktop `main.rs` and the mobile entry (`platform_adapter::main!`).
 - `crates/platform-adapter`: gpui-ce `Platform` backend for iOS and Android, plus myelin's native features (Pencil, handwriting, store, web auth, folders). Design and decisions: [docs/platform-adapter.md](docs/platform-adapter.md).
 
+## Rust formatting
+
+Run `cargo fmt` from the repository root to format workspace members, or `cargo fmt --check` to check without writing files. Omit `--all` to leave vendored path dependencies alone.
+
+Rustfmt targets 96 columns. Comments, string literals and some macro calls can exceed that width.
+
 ## Run
 
 | Target | Command | Details |

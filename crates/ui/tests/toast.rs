@@ -1,7 +1,10 @@
 use std::{cell::Cell, rc::Rc, time::Duration};
 
 use gpui::{AppContext as _, Context, IntoElement, Render, Window, div, prelude::*};
-use ui::{icons, testing::{Harness, run}};
+use ui::{
+    icons,
+    testing::{Harness, run},
+};
 
 struct Host;
 
@@ -23,7 +26,11 @@ fn plain_toasts_expire_but_errors_and_actions_wait_for_the_user() {
     ui.frame();
     let has_saved = |ui: &mut Harness| ui.find("toast-0").is_some();
     assert!(has_saved(&mut ui));
-    assert_eq!(ui.ids("toast-close").len(), 2, "only sticky toasts get a close button");
+    assert_eq!(
+        ui.ids("toast-close").len(),
+        2,
+        "only sticky toasts get a close button"
+    );
     ui.advance(Duration::from_millis(3300));
     assert_eq!(ui.ids("toast-close").len(), 2, "a sticky toast expired");
     assert_eq!(ui.ids("toast-action").len(), 1);
@@ -32,7 +39,11 @@ fn plain_toasts_expire_but_errors_and_actions_wait_for_the_user() {
     ui.click(&action);
     ui.frame();
     assert!(ran.get());
-    assert_eq!(ui.ids("toast-close").len(), 1, "acting on a toast should dismiss it");
+    assert_eq!(
+        ui.ids("toast-close").len(),
+        1,
+        "acting on a toast should dismiss it"
+    );
     let close = ui.ids("toast-close").remove(0);
     ui.click(&close);
     ui.frame();
@@ -40,5 +51,8 @@ fn plain_toasts_expire_but_errors_and_actions_wait_for_the_user() {
 }
 
 fn main() {
-    run(&[("plain_toasts_expire_but_errors_and_actions_wait_for_the_user", plain_toasts_expire_but_errors_and_actions_wait_for_the_user)]);
+    run(&[(
+        "plain_toasts_expire_but_errors_and_actions_wait_for_the_user",
+        plain_toasts_expire_but_errors_and_actions_wait_for_the_user,
+    )]);
 }

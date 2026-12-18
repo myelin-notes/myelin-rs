@@ -33,7 +33,10 @@ fn encode(batch: &[Op]) -> Vec<u8> {
 fn decode(mut b: &[u8]) -> io::Result<Vec<Op>> {
     fn take<'a>(b: &mut &'a [u8], n: usize) -> io::Result<&'a [u8]> {
         if b.len() < n {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "truncated journal"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "truncated journal",
+            ));
         }
         let (h, t) = b.split_at(n);
         *b = t;
@@ -43,7 +46,8 @@ fn decode(mut b: &[u8]) -> io::Result<Vec<Op>> {
     while !b.is_empty() {
         let tag = take(&mut b, 1)?[0];
         let n = u32::from_le_bytes(take(&mut b, 4)?.try_into().unwrap()) as usize;
-        let key = String::from_utf8(take(&mut b, n)?.to_vec()).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let key = String::from_utf8(take(&mut b, n)?.to_vec())
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         out.push(if tag == 1 {
             let n = u64::from_le_bytes(take(&mut b, 8)?.try_into().unwrap()) as usize;
             Op::Put(key, take(&mut b, n)?.to_vec())
@@ -64,8 +68,13 @@ fn replay<S: Storage + ?Sized>(s: &S, batch: &[Op]) -> io::Result<()> {
     Ok(())
 }
 
-pub fn read_json<T: serde::de::DeserializeOwned, S: Storage + ?Sized>(s: &S, key: &str) -> io::Result<Option<T>> {
-    s.read(key)?.map(|b| Ok(serde_json::from_slice(&b)?)).transpose()
+pub fn read_json<T: serde::de::DeserializeOwned, S: Storage + ?Sized>(
+    s: &S,
+    key: &str,
+) -> io::Result<Option<T>> {
+    s.read(key)?
+        .map(|b| Ok(serde_json::from_slice(&b)?))
+        .transpose()
 }
 
 /// Keys are `/`-separated relative paths; `write` is atomic and `delete` of a missing key succeeds.
@@ -99,7 +108,10 @@ pub struct FsStorage(pub PathBuf);
 
 impl FsStorage {
     fn path(&self, key: &str) -> io::Result<PathBuf> {
-        if key.split('/').any(|p| p.is_empty() || p == "." || p == "..") {
+        if key
+            .split('/')
+            .any(|p| p.is_empty() || p == "." || p == "..")
+        {
             return Err(io::Error::new(io::ErrorKind::InvalidInput, "bad key"));
         }
         Ok(self.0.join(key))
@@ -148,14 +160,22 @@ impl Storage for FsStorage {
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         let (dir, stem) = prefix.rsplit_once('/').unwrap_or(("", prefix));
         let mut out = Vec::new();
-        let entries = match fs::read_dir(if dir.is_empty() { self.0.clone() } else { self.path(dir)? }) {
+        let entries = match fs::read_dir(if dir.is_empty() {
+            self.0.clone()
+        } else {
+            self.path(dir)?
+        }) {
             Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(out),
             r => r?,
         };
         for e in entries {
             let name = e?.file_name().to_string_lossy().into_owned();
             if name.starts_with(stem) && !name.ends_with(".tmp") {
-                out.push(if dir.is_empty() { name } else { format!("{dir}/{name}") });
+                out.push(if dir.is_empty() {
+                    name
+                } else {
+                    format!("{dir}/{name}")
+                });
             }
         }
         Ok(out)
@@ -182,6 +202,10 @@ impl Storage for MemStorage {
 
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
         let m = self.0.lock().unwrap();
-        Ok(m.range(prefix.to_string()..).map(|(k, _)| k).take_while(|k| k.starts_with(prefix)).cloned().collect())
+        Ok(m.range(prefix.to_string()..)
+            .map(|(k, _)| k)
+            .take_while(|k| k.starts_with(prefix))
+            .cloned()
+            .collect())
     }
 }

@@ -8,17 +8,18 @@ use std::{
 
 use futures::channel::oneshot;
 use gpui::{
-    AppLifecyclePhase, Bounds, Capslock, DispatchEventResult, GpuSpecs, HitboxId, Modifiers, Pixels,
-    PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler, PlatformWindow, Point,
-    PromptButton, PromptLevel, RequestFrameOptions, Scene, Size, TextInputConfiguration,
-    TextInputStateChange, WindowAppearance, WindowBackgroundAppearance, WindowBounds,
-    WindowControlArea, WindowInsets, px, size,
+    AppLifecyclePhase, Bounds, Capslock, DispatchEventResult, GpuSpecs, HitboxId, Modifiers,
+    Pixels, PlatformAtlas, PlatformDisplay, PlatformInput, PlatformInputHandler,
+    PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions, Scene, Size,
+    TextInputConfiguration, TextInputStateChange, WindowAppearance, WindowBackgroundAppearance,
+    WindowBounds, WindowControlArea, WindowInsets, px, size,
 };
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use objc2::rc::Retained;
 use objc2_ui_kit::UIView;
 use raw_window_handle::{
-    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, UiKitWindowHandle, WindowHandle,
+    DisplayHandle, HandleError, HasDisplayHandle, HasWindowHandle, UiKitWindowHandle,
+    WindowHandle,
 };
 
 use super::{convert::Contacts, native::spawn, platform::IosDisplay, text::TextState};
@@ -125,7 +126,11 @@ impl WindowState {
     }
 
     pub(super) fn hovered_hitboxes(&self, at: Point<Pixels>) -> Vec<HitboxId> {
-        self.with_callback(|callbacks| &mut callbacks.hovered_hitboxes, |callback| callback(at)).unwrap_or_default()
+        self.with_callback(
+            |callbacks| &mut callbacks.hovered_hitboxes,
+            |callback| callback(at),
+        )
+        .unwrap_or_default()
     }
 
     pub(super) fn dispatch(&self, input: PlatformInput) -> bool {
@@ -429,7 +434,10 @@ impl PlatformWindow for IosWindow {
 
     fn on_should_close(&self, _callback: Box<dyn FnMut() -> bool>) {}
 
-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    fn on_hit_test_window_control(
+        &self,
+        _callback: Box<dyn FnMut() -> Option<WindowControlArea>>,
+    ) {
     }
 
     fn on_hovered_hitboxes(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Vec<HitboxId>>) {
@@ -461,7 +469,8 @@ impl PlatformWindow for IosWindow {
     }
 
     fn gpu_context_info(&self) -> Option<Box<dyn std::any::Any>> {
-        self.state.renderer
+        self.state
+            .renderer
             .borrow()
             .gpu_context_info()
             .map(|context| Box::new(context) as Box<dyn std::any::Any>)

@@ -116,7 +116,14 @@ pub struct Shadow {
 
 impl Shadow {
     pub fn drop(y: f32, blur: f32, spread: f32, color: Hsla) -> Self {
-        Self { x: px(0.), y: px(y), blur: px(blur), spread: px(spread), color, inset: false }
+        Self {
+            x: px(0.),
+            y: px(y),
+            blur: px(blur),
+            spread: px(spread),
+            color,
+            inset: false,
+        }
     }
 
     pub fn edge(y: f32, color: Hsla) -> Self {
@@ -124,7 +131,10 @@ impl Shadow {
     }
 
     pub fn inset(y: f32, color: Hsla) -> Self {
-        Self { inset: true, ..Self::drop(y, 0., 0., color) }
+        Self {
+            inset: true,
+            ..Self::drop(y, 0., 0., color)
+        }
     }
 
     pub fn ring(spread: f32, color: Hsla) -> Self {
@@ -132,7 +142,9 @@ impl Shadow {
     }
 
     pub(crate) fn to_gpui(&self) -> BoxShadow {
-        let s = BoxShadow::new(self.x, self.y, self.color).blur_radius(self.blur).spread_radius(self.spread);
+        let s = BoxShadow::new(self.x, self.y, self.color)
+            .blur_radius(self.blur)
+            .spread_radius(self.spread);
         if self.inset { s.inset() } else { s }
     }
 }

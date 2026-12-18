@@ -1,8 +1,12 @@
-use yrs::{Any, Array, ArrayPrelim, GetString, In, Map, MapPrelim, MapRef, Out, ReadTxn, TextPrelim};
+use yrs::{
+    Any, Array, ArrayPrelim, GetString, In, Map, MapPrelim, MapRef, Out, ReadTxn, TextPrelim,
+};
 
 use crate::node::{Props, props_prelim, read_props};
 
-#[derive(serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash,
+)]
 pub enum Align {
     #[default]
     None,
@@ -44,7 +48,11 @@ pub struct Table {
 impl Table {
     /// Row 0 is the header, row `i + 1` is body row `i`.
     pub fn cell(&self, row: usize, col: usize) -> Option<&str> {
-        let r = if row == 0 { &self.header } else { self.rows.get(row - 1)? };
+        let r = if row == 0 {
+            &self.header
+        } else {
+            self.rows.get(row - 1)?
+        };
         r.get(col).map(String::as_str)
     }
 
@@ -66,7 +74,9 @@ impl Table {
 }
 
 pub(crate) fn read_table(txn: &impl ReadTxn, m: &MapRef) -> Table {
-    let Some(Out::YArray(ids)) = m.get(txn, "columns") else { return Table::default() };
+    let Some(Out::YArray(ids)) = m.get(txn, "columns") else {
+        return Table::default();
+    };
     let mut columns: Vec<String> = Vec::new();
     for v in ids.iter(txn) {
         if let Out::Any(Any::String(id)) = v
@@ -98,22 +108,63 @@ pub(crate) fn read_table(txn: &impl ReadTxn, m: &MapRef) -> Table {
         _ => Vec::new(),
     };
     let styles = map(m.get(txn, "col_style"));
-    let col_style = columns.iter().map(|c| read_props(txn, styles.as_ref().and_then(|s| s.get(txn, c)))).collect();
-    Table { columns, align, header, rows, col_style }
+    let col_style = columns
+        .iter()
+        .map(|c| read_props(txn, styles.as_ref().and_then(|s| s.get(txn, c))))
+        .collect();
+    Table {
+        columns,
+        align,
+        header,
+        rows,
+        col_style,
+    }
 }
 
-pub(crate) fn row_prelim<'a>(ids: &[String], texts: impl IntoIterator<Item = &'a str>) -> MapPrelim {
-    MapPrelim::from_iter(ids.iter().zip(texts.into_iter().chain(std::iter::repeat(""))).map(|(id, t)| (id.clone(), In::from(TextPrelim::new(t)))))
+pub(crate) fn row_prelim<'a>(
+    ids: &[String],
+    texts: impl IntoIterator<Item = &'a str>,
+) -> MapPrelim {
+    MapPrelim::from_iter(
+        ids.iter()
+            .zip(texts.into_iter().chain(std::iter::repeat("")))
+            .map(|(id, t)| (id.clone(), In::from(TextPrelim::new(t)))),
+    )
 }
 
 pub(crate) fn prelim(t: &Table, ids: &[String]) -> MapPrelim {
-    let align = ids.iter().zip(&t.align).filter(|(_, a)| **a != Align::None).map(|(id, a)| (id.clone(), Any::from(a.name())));
+    let align = ids
+        .iter()
+        .zip(&t.align)
+        .filter(|(_, a)| **a != Align::None)
+        .map(|(id, a)| (id.clone(), Any::from(a.name())));
     MapPrelim::from_iter([
-        ("columns", In::from(ArrayPrelim::from_iter(ids.iter().map(|c| Any::from(c.as_str()))))),
-        ("header", In::from(row_prelim(ids, t.header.iter().map(String::as_str)))),
-        ("rows", In::from(ArrayPrelim::from_iter(t.rows.iter().map(|r| In::from(row_prelim(ids, r.iter().map(String::as_str))))))),
+        (
+            "columns",
+            In::from(ArrayPrelim::from_iter(
+                ids.iter().map(|c| Any::from(c.as_str())),
+            )),
+        ),
+        (
+            "header",
+            In::from(row_prelim(ids, t.header.iter().map(String::as_str))),
+        ),
+        (
+            "rows",
+            In::from(ArrayPrelim::from_iter(t.rows.iter().map(|r| {
+                In::from(row_prelim(ids, r.iter().map(String::as_str)))
+            }))),
+        ),
         ("align", In::from(MapPrelim::from_iter(align))),
-        ("col_style", In::from(MapPrelim::from_iter(ids.iter().zip(&t.col_style).filter(|(_, p)| !p.is_empty()).map(|(id, p)| (id.clone(), In::from(props_prelim(p))))))),
+        (
+            "col_style",
+            In::from(MapPrelim::from_iter(
+                ids.iter()
+                    .zip(&t.col_style)
+                    .filter(|(_, p)| !p.is_empty())
+                    .map(|(id, p)| (id.clone(), In::from(props_prelim(p)))),
+            )),
+        ),
     ])
 }
 

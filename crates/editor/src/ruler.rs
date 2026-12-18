@@ -49,7 +49,13 @@ pub struct Ruler {
 
 impl Default for Ruler {
     fn default() -> Self {
-        Self { visible: false, center: [0.0; 2], angle: 0.0, length: MIN_LENGTH, drag: None }
+        Self {
+            visible: false,
+            center: [0.0; 2],
+            angle: 0.0,
+            length: MIN_LENGTH,
+            drag: None,
+        }
     }
 }
 
@@ -57,7 +63,12 @@ impl Ruler {
     /// Shows the ruler level across the middle of the world rect `min`..`max`.
     pub fn show(&mut self, min: [f32; 2], max: [f32; 2]) {
         let w = max[0] - min[0];
-        *self = Self { visible: true, length: MIN_LENGTH.max((w * 0.6 / PX_PER_CM).round() * PX_PER_CM), center: [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0], ..Self::default() };
+        *self = Self {
+            visible: true,
+            length: MIN_LENGTH.max((w * 0.6 / PX_PER_CM).round() * PX_PER_CM),
+            center: [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+            ..Self::default()
+        };
     }
 
     pub fn hide(&mut self) {
@@ -95,7 +106,10 @@ impl Ruler {
         }
         let [x, y] = self.to_local(p);
         let beyond = y.abs() - WIDTH / 2.0;
-        if x.abs() > self.length / 2.0 || beyond > EDGE_OUTSIDE_PX / zoom || beyond < -self.edge_inside(zoom) {
+        if x.abs() > self.length / 2.0
+            || beyond > EDGE_OUTSIDE_PX / zoom
+            || beyond < -self.edge_inside(zoom)
+        {
             return None;
         }
         Some(if y < 0.0 { -1.0 } else { 1.0 })
@@ -112,16 +126,28 @@ impl Ruler {
 
     /// Starts dragging whatever part is under `p`; false when it misses.
     pub fn begin_drag(&mut self, p: [f32; 2], zoom: f32) -> bool {
-        self.drag = self.hit(p, zoom).map(|part| Drag { part, from: p, center: self.center, angle: self.angle, length: self.length });
+        self.drag = self.hit(p, zoom).map(|part| Drag {
+            part,
+            from: p,
+            center: self.center,
+            angle: self.angle,
+            length: self.length,
+        });
         self.drag.is_some()
     }
 
     pub fn drag_to(&mut self, p: [f32; 2]) {
         let Some(d) = self.drag else { return };
         match d.part {
-            Part::Body => self.center = [d.center[0] + p[0] - d.from[0], d.center[1] + p[1] - d.from[1]],
+            Part::Body => {
+                self.center = [
+                    d.center[0] + p[0] - d.from[0],
+                    d.center[1] + p[1] - d.from[1],
+                ]
+            }
             Part::Rotate => {
-                let turn = (p[1] - d.center[1]).atan2(p[0] - d.center[0]) - (d.from[1] - d.center[1]).atan2(d.from[0] - d.center[0]);
+                let turn = (p[1] - d.center[1]).atan2(p[0] - d.center[0])
+                    - (d.from[1] - d.center[1]).atan2(d.from[0] - d.center[0]);
                 self.angle = snap_angle(d.angle + turn);
             }
             Part::Start | Part::End => {
@@ -168,5 +194,9 @@ impl Ruler {
 
 fn snap_angle(angle: f32) -> f32 {
     let nearest = (angle / FRAC_PI_4).round() * FRAC_PI_4;
-    if (angle - nearest).abs() <= ANGLE_SNAP_TOLERANCE { nearest } else { angle }
+    if (angle - nearest).abs() <= ANGLE_SNAP_TOLERANCE {
+        nearest
+    } else {
+        angle
+    }
 }

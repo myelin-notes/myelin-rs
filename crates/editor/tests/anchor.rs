@@ -21,10 +21,17 @@ const SHEET: f32 = 240.0;
 fn build(n: usize) -> (Document, Session, BlockId) {
     let mut d = Document::new();
     let l = d.add_layer();
-    let page = Page { page_h: 200.0, margin: 20.0, ..Page::custom() };
-    let id = d.add_block(l, [0.0, 0.0, 200.0, 200.0], BlockKind::Page(page)).unwrap();
+    let page = Page {
+        page_h: 200.0,
+        margin: 20.0,
+        ..Page::custom()
+    };
+    let id = d
+        .add_block(l, [0.0, 0.0, 200.0, 200.0], BlockKind::Page(page))
+        .unwrap();
     for i in 0..n {
-        d.insert_node(id, i, NodeData::plain(Kind::Para, &format!("p{i}"))).unwrap();
+        d.insert_node(id, i, NodeData::plain(Kind::Para, &format!("p{i}")))
+            .unwrap();
     }
     let mut s = Session::default();
     (s.camera.zoom, s.camera.offset) = (1.0, [0.0, 0.0]);
@@ -46,7 +53,18 @@ fn frame(d: &mut Document, s: &mut Session, id: BlockId) -> Arc<Laid> {
 
 fn text_block(d: &mut Document, rect: [f32; 4]) -> ElementHandle {
     let layer = d.layers()[0].id;
-    ElementHandle::Block(d.add_block(layer, rect, BlockKind::Text { text: "t".into(), size: 20.0, color: 0 }).unwrap())
+    ElementHandle::Block(
+        d.add_block(
+            layer,
+            rect,
+            BlockKind::Text {
+                text: "t".into(),
+                size: 20.0,
+                color: 0,
+            },
+        )
+        .unwrap(),
+    )
 }
 
 fn near(a: f32, b: f32) {
@@ -89,18 +107,40 @@ fn a_gap_that_does_not_fit_moves_to_the_next_sheet_as_a_unit() {
 fn ink_follows_its_text_across_a_page_break() {
     let (mut d, mut s, id) = setup(8);
     let layer = d.layers()[0].id;
-    d.add_stroke(layer, &stroke::pack_stroke(&[[30.0, SHEET + PARA + 25.0, 1.5], [60.0, SHEET + PARA + 30.0, 1.5]], 1));
-    let ink = d.anchor(&ElementHandle::Stroke { layer, index: 0 }, id, 5, [0.0, SHEET + 20.0 + PARA], false).unwrap();
+    d.add_stroke(
+        layer,
+        &stroke::pack_stroke(
+            &[
+                [30.0, SHEET + PARA + 25.0, 1.5],
+                [60.0, SHEET + PARA + 30.0, 1.5],
+            ],
+            1,
+        ),
+    );
+    let ink = d
+        .anchor(
+            &ElementHandle::Stroke { layer, index: 0 },
+            id,
+            5,
+            [0.0, SHEET + 20.0 + PARA],
+            false,
+        )
+        .unwrap();
     let before = d.bounds(&ink).unwrap();
     frame(&mut d, &mut s, id);
     near(d.bounds(&ink).unwrap()[1], before[1]);
 
     // Three paragraphs above push p5 from the second sheet to the third.
     for t in ["c", "b", "a"] {
-        d.insert_node(id, 0, NodeData::plain(Kind::Para, t)).unwrap();
+        d.insert_node(id, 0, NodeData::plain(Kind::Para, t))
+            .unwrap();
     }
     let laid = frame(&mut d, &mut s, id);
-    let line = laid.lines.iter().find(|l| text_of(&d, id, l.para) == "p5").unwrap();
+    let line = laid
+        .lines
+        .iter()
+        .find(|l| text_of(&d, id, l.para) == "p5")
+        .unwrap();
     assert_eq!(line.band, 2);
     let after = d.bounds(&ink).unwrap();
     near(after[1] - line.pos[1], before[1] - (SHEET + 20.0 + PARA));
@@ -111,24 +151,49 @@ fn ink_follows_its_text_across_a_page_break() {
 fn an_anchor_whose_paragraph_is_deleted_falls_back_to_the_text_that_took_its_place() {
     let (mut d, mut s, id) = setup(3);
     let layer = d.layers()[0].id;
-    d.add_stroke(layer, &stroke::pack_stroke(&[[30.0, 65.0, 1.5], [60.0, 70.0, 1.5]], 1));
-    d.anchor(&ElementHandle::Stroke { layer, index: 0 }, id, 1, [0.0, 60.4], false).unwrap();
+    d.add_stroke(
+        layer,
+        &stroke::pack_stroke(&[[30.0, 65.0, 1.5], [60.0, 70.0, 1.5]], 1),
+    );
+    d.anchor(
+        &ElementHandle::Stroke { layer, index: 0 },
+        id,
+        1,
+        [0.0, 60.4],
+        false,
+    )
+    .unwrap();
     d.remove_node(id, 1).unwrap();
     let laid = frame(&mut d, &mut s, id);
     assert_eq!(d.page_slots(id)[0].node, 1);
     assert_eq!(text_of(&d, id, 1), "p2");
-    near(d.bounds(&d_ink(&d, id)).unwrap()[1], laid.lines[1].pos[1] + 3.1);
+    near(
+        d.bounds(&d_ink(&d, id)).unwrap()[1],
+        laid.lines[1].pos[1] + 3.1,
+    );
 }
 
 fn d_ink(d: &Document, page: BlockId) -> ElementHandle {
-    let BlockKind::Page(p) = &d.find_block(page).unwrap().1.kind else { panic!() };
-    ElementHandle::Ink { page, id: p.ink[0].id }
+    let BlockKind::Page(p) = &d.find_block(page).unwrap().1.kind else {
+        panic!()
+    };
+    ElementHandle::Ink {
+        page,
+        id: p.ink[0].id,
+    }
 }
 
 fn pen(s: &mut Session, d: &mut Document, from: [f32; 2], to: [f32; 2]) {
     s.set_tool(Tool::Pen);
     s.pointer(d, 1, Phase::Started, from, 0.5, false);
-    s.pointer(d, 1, Phase::Moved, [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0], 0.5, false);
+    s.pointer(
+        d,
+        1,
+        Phase::Moved,
+        [(from[0] + to[0]) / 2.0, (from[1] + to[1]) / 2.0],
+        0.5,
+        false,
+    );
     s.pointer(d, 1, Phase::Ended, to, 0.5, false);
 }
 
@@ -175,7 +240,10 @@ fn toolbar_actions_anchor_unlink_and_toggle_space() {
     let block = text_block(&mut d, [20.0, 62.0, 100.0, 40.0]);
     s.selected = Some(block.clone());
     let ui = s.anchor_ui(&d).unwrap();
-    assert_eq!((ui.anchored, ui.can_anchor, ui.makes_space), (false, true, true));
+    assert_eq!(
+        (ui.anchored, ui.can_anchor, ui.makes_space),
+        (false, true, true)
+    );
     s.toggle_anchor(&mut d);
     let slots = d.page_slots(id);
     assert_eq!((slots.len(), slots[0].node), (1, 1));
@@ -205,7 +273,8 @@ fn ink_anchors_and_follows_its_text_on_a_page_that_was_never_laid_out() {
     s.settle(&mut d);
     let ink = d.page_slots(id)[0].id;
     near(d.origin(ink)[1], 60.4);
-    d.insert_node(id, 0, NodeData::plain(Kind::Para, "new")).unwrap();
+    d.insert_node(id, 0, NodeData::plain(Kind::Para, "new"))
+        .unwrap();
     s.settle(&mut d);
     near(d.origin(ink)[1], 60.4 + 40.4);
 }
@@ -236,8 +305,16 @@ fn a_sweep_in_touch_layout_picks_up_ink_hung_in_a_page() {
 fn the_eraser_removes_and_cuts_ink_hung_in_a_page() {
     use editor::session::EraserMode;
     let (mut d, mut s, id) = setup(3);
-    let dense = |y: f32| myelin_core::stroke::pack_stroke(&(0..=10).map(|i| [30.0 + i as f32 * 6.0, y, 1.0]).collect::<Vec<_>>(), 0);
-    d.add_anchored_stroke(id, &dense(70.0), 0, [0.0, 0.0], false, 0.0).unwrap();
+    let dense = |y: f32| {
+        myelin_core::stroke::pack_stroke(
+            &(0..=10)
+                .map(|i| [30.0 + i as f32 * 6.0, y, 1.0])
+                .collect::<Vec<_>>(),
+            0,
+        )
+    };
+    d.add_anchored_stroke(id, &dense(70.0), 0, [0.0, 0.0], false, 0.0)
+        .unwrap();
     s.set_tool(Tool::Eraser);
     s.eraser.grow = false;
     s.eraser.radius = 10.0;

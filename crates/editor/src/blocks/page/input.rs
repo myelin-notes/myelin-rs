@@ -89,7 +89,9 @@ pub(super) fn order(p: Pos) -> (usize, usize) {
 }
 
 pub(super) fn clamp(nodes: &[Node], p: Pos) -> Pos {
-    let Some(last) = nodes.len().checked_sub(1) else { return Pos { node: 0, at: 0 } };
+    let Some(last) = nodes.len().checked_sub(1) else {
+        return Pos { node: 0, at: 0 };
+    };
     let node = p.node.min(last);
     let n = &nodes[node];
     if atom(n) {
@@ -103,7 +105,14 @@ pub(super) fn clamp(nodes: &[Node], p: Pos) -> Pos {
 }
 
 pub(super) fn node_end(nodes: &[Node], node: usize) -> Pos {
-    Pos { node, at: if atom(&nodes[node]) { 0 } else { nodes[node].text.len() } }
+    Pos {
+        node,
+        at: if atom(&nodes[node]) {
+            0
+        } else {
+            nodes[node].text.len()
+        },
+    }
 }
 
 pub(super) fn prev_stop(nodes: &[Node], node: usize) -> Option<usize> {
@@ -115,11 +124,17 @@ pub(super) fn next_stop(nodes: &[Node], node: usize) -> Option<usize> {
 }
 
 pub fn doc_start(nodes: &[Node]) -> Pos {
-    Pos { node: nodes.iter().position(|n| !skipped(n)).unwrap_or(0), at: 0 }
+    Pos {
+        node: nodes.iter().position(|n| !skipped(n)).unwrap_or(0),
+        at: 0,
+    }
 }
 
 pub fn doc_end(nodes: &[Node]) -> Pos {
-    nodes.iter().rposition(|n| !skipped(n)).map_or(Pos { node: 0, at: 0 }, |i| node_end(nodes, i))
+    nodes
+        .iter()
+        .rposition(|n| !skipped(n))
+        .map_or(Pos { node: 0, at: 0 }, |i| node_end(nodes, i))
 }
 
 /// The marks typing takes at `at`: those of the character before it, except that a link or code does not continue past its end.
@@ -129,10 +144,13 @@ pub fn seed_marks(n: &Node, at: usize) -> Marks {
     }
     let mark_at = |i: usize| {
         let mut end = 0;
-        n.marks.iter().find(|(len, _)| {
-            end += len;
-            i < end
-        }).map(|(_, m)| m.clone())
+        n.marks
+            .iter()
+            .find(|(len, _)| {
+                end += len;
+                i < end
+            })
+            .map(|(_, m)| m.clone())
     };
     let mut m = mark_at(at - 1).unwrap_or_default();
     let next = mark_at(at).unwrap_or_default();
@@ -155,16 +173,38 @@ fn changed_at(before: &[Node], after: &[Node]) -> Option<Pos> {
     let n = &after[first];
     match before.get(first) {
         Some(b) if b.id == n.id && b.text != n.text => {
-            let start = b.text.bytes().zip(n.text.bytes()).take_while(|(x, y)| x == y).count();
-            let start = (0..=start).rev().find(|&k| b.text.is_char_boundary(k) && n.text.is_char_boundary(k))?;
+            let start = b
+                .text
+                .bytes()
+                .zip(n.text.bytes())
+                .take_while(|(x, y)| x == y)
+                .count();
+            let start = (0..=start)
+                .rev()
+                .find(|&k| b.text.is_char_boundary(k) && n.text.is_char_boundary(k))?;
             let tail = b.text.len().min(n.text.len()) - start;
-            let same = b.text.bytes().rev().zip(n.text.bytes().rev()).take(tail).take_while(|(x, y)| x == y).count();
-            let end = (start..=n.text.len() - same).rev().find(|&k| n.text.is_char_boundary(k))?;
-            Some(Pos { node: first, at: end })
+            let same = b
+                .text
+                .bytes()
+                .rev()
+                .zip(n.text.bytes().rev())
+                .take(tail)
+                .take_while(|(x, y)| x == y)
+                .count();
+            let end = (start..=n.text.len() - same)
+                .rev()
+                .find(|&k| n.text.is_char_boundary(k))?;
+            Some(Pos {
+                node: first,
+                at: end,
+            })
         }
         Some(b) if b.id == n.id => None,
         _ if after.len() < before.len() && first > 0 => Some(node_end(after, first - 1)),
-        _ => Some(node_end(after, (first + after.len().saturating_sub(before.len())).min(last))),
+        _ => Some(node_end(
+            after,
+            (first + after.len().saturating_sub(before.len())).min(last),
+        )),
     }
 }
 
@@ -203,7 +243,9 @@ pub struct PageEdit {
 impl PageEdit {
     /// The caret starts at `at`, or at the end of the page; an empty page gets the paragraph to hold it.
     pub fn new(doc: &mut Document, id: BlockId, at: Option<Pos>) -> Self {
-        if doc.nodes(id).is_empty() && doc.insert_node(id, 0, NodeData::new(Kind::Para)).is_some() {
+        if doc.nodes(id).is_empty()
+            && doc.insert_node(id, 0, NodeData::new(Kind::Para)).is_some()
+        {
             doc.page_undo_boundary(id);
         }
         let nodes = doc.nodes(id);
@@ -243,12 +285,20 @@ impl PageEdit {
 
     /// The text input methods see: the cell's while in one.
     pub fn active_text<'a>(&self, doc: &'a Document) -> &'a str {
-        if self.cell.is_some() { self.cell_text(doc) } else { self.text(doc) }
+        if self.cell.is_some() {
+            self.cell_text(doc)
+        } else {
+            self.text(doc)
+        }
     }
 
     /// The selection, start first.
     pub fn sel(&self) -> (Pos, Pos) {
-        if order(self.anchor) <= order(self.head) { (self.anchor, self.head) } else { (self.head, self.anchor) }
+        if order(self.anchor) <= order(self.head) {
+            (self.anchor, self.head)
+        } else {
+            (self.head, self.anchor)
+        }
     }
 
     pub fn collapsed(&self) -> bool {
@@ -270,7 +320,10 @@ impl PageEdit {
 
     fn remember(&mut self, doc: &Document) {
         let nodes = doc.nodes(self.id);
-        self.ids = (nodes.get(self.anchor.node).map(|n| n.id), nodes.get(self.head.node).map(|n| n.id));
+        self.ids = (
+            nodes.get(self.anchor.node).map(|n| n.id),
+            nodes.get(self.head.node).map(|n| n.id),
+        );
         self.seen = doc.blocks_rev();
         self.lang_menu = None;
         if let Some(n) = nodes.get(self.head.node) {
@@ -284,7 +337,17 @@ impl PageEdit {
             return;
         }
         let nodes = doc.nodes(self.id);
-        let find = |id: Option<Id>, p: Pos| clamp(nodes, Pos { node: id.and_then(|id| nodes.iter().position(|n| n.id == id)).unwrap_or(p.node), at: p.at });
+        let find = |id: Option<Id>, p: Pos| {
+            clamp(
+                nodes,
+                Pos {
+                    node: id
+                        .and_then(|id| nodes.iter().position(|n| n.id == id))
+                        .unwrap_or(p.node),
+                    at: p.at,
+                },
+            )
+        };
         (self.anchor, self.head) = (find(self.ids.0, self.anchor), find(self.ids.1, self.head));
         (self.marked, self.goal) = (None, None);
         if let Some(c) = &mut self.cell {
@@ -315,12 +378,25 @@ impl PageEdit {
     /// Puts the caret at `p` after an edit, which has already ended its undo step if it is one.
     fn caret_to(&mut self, doc: &Document, p: Pos) {
         let p = clamp(doc.nodes(self.id), p);
-        (self.anchor, self.head, self.end, self.goal, self.marked, self.cell, self.nest, self.slash_pick) = (p, p, false, None, None, None, None, 0);
+        (
+            self.anchor,
+            self.head,
+            self.end,
+            self.goal,
+            self.marked,
+            self.cell,
+            self.nest,
+            self.slash_pick,
+        ) = (p, p, false, None, None, None, None, 0);
         self.remember(doc);
     }
 
     /// Runs `f` as an undo step of its own and puts the caret where it says.
-    fn run(&mut self, doc: &mut Document, f: impl FnOnce(&mut Document, BlockId) -> Option<Pos>) {
+    fn run(
+        &mut self,
+        doc: &mut Document,
+        f: impl FnOnce(&mut Document, BlockId) -> Option<Pos>,
+    ) {
         doc.page_undo_boundary(self.id);
         let at = f(doc, self.id);
         doc.page_undo_boundary(self.id);
@@ -333,24 +409,43 @@ impl PageEdit {
     /// Typed or IME-committed text over `range` of the caret's node (default the composition, else the selection). Typing a character may fire an input rule, which is an undo step of its own after the character's.
     pub fn insert(&mut self, doc: &mut Document, range: Option<Range<usize>>, with: &str) {
         if self.cell.is_some() {
-            let r = range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.cell_sel()));
+            let r =
+                range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.cell_sel()));
             return self.cell_replace(doc, r, with, true);
         }
         let n = self.head.node;
-        let typed = (range.is_none() && self.marked.is_none() && self.collapsed()).then(|| with.chars().next().filter(|_| with.chars().count() == 1)).flatten();
+        let typed = (range.is_none() && self.marked.is_none() && self.collapsed())
+            .then(|| with.chars().next().filter(|_| with.chars().count() == 1))
+            .flatten();
         let range = range.or_else(|| self.marked.take());
         let (mut lo, mut hi) = match range {
-            Some(r) => (Pos { node: n, at: r.start }, Pos { node: n, at: r.end }),
+            Some(r) => (
+                Pos {
+                    node: n,
+                    at: r.start,
+                },
+                Pos { node: n, at: r.end },
+            ),
             None => self.sel(),
         };
         let page = self.id;
         if lo == hi && doc.nodes(page).get(lo.node).is_some_and(atom) {
             // Nothing to type in: the text goes into a paragraph after it.
-            let Some(p) = keys::exit_after(doc, page, lo.node) else { return };
+            let Some(p) = keys::exit_after(doc, page, lo.node) else {
+                return;
+            };
             (lo, hi) = (p, p);
         }
-        let Some(at) = (if lo == hi { Some(lo) } else { doc.delete(page, lo, hi) }) else { return };
-        let Some(after) = doc.insert(page, at, with, &self.marks) else { return };
+        let Some(at) = (if lo == hi {
+            Some(lo)
+        } else {
+            doc.delete(page, lo, hi)
+        }) else {
+            return;
+        };
+        let Some(after) = doc.insert(page, at, with, &self.marks) else {
+            return;
+        };
         let marks = std::mem::take(&mut self.marks);
         self.caret_to(doc, after);
         self.marks = marks;
@@ -363,8 +458,16 @@ impl PageEdit {
     }
 
     /// IME composition: `with` replaces `range` and stays marked; `sel` is relative to it.
-    pub fn mark(&mut self, doc: &mut Document, range: Option<Range<usize>>, with: &str, sel: Option<Range<usize>>) {
-        let r = range.or_else(|| self.marked.clone()).unwrap_or_else(|| self.input_sel(doc));
+    pub fn mark(
+        &mut self,
+        doc: &mut Document,
+        range: Option<Range<usize>>,
+        with: &str,
+        sel: Option<Range<usize>>,
+    ) {
+        let r = range
+            .or_else(|| self.marked.clone())
+            .unwrap_or_else(|| self.input_sel(doc));
         let s = sel.unwrap_or(with.len()..with.len());
         if self.cell.is_some() {
             let start = r.start;
@@ -376,17 +479,38 @@ impl PageEdit {
             return;
         }
         let n = self.head.node;
-        let (lo, hi) = (Pos { node: n, at: r.start }, Pos { node: n, at: r.end });
+        let (lo, hi) = (
+            Pos {
+                node: n,
+                at: r.start,
+            },
+            Pos { node: n, at: r.end },
+        );
         if !doc.nodes(self.id).get(n).is_some_and(|x| x.kind.is_text()) {
             return;
         }
-        let Some(at) = (if lo == hi { Some(lo) } else { doc.delete(self.id, lo, hi) }) else { return };
+        let Some(at) = (if lo == hi {
+            Some(lo)
+        } else {
+            doc.delete(self.id, lo, hi)
+        }) else {
+            return;
+        };
         if doc.insert(self.id, at, with, &self.marks).is_none() {
             return;
         }
         let marks = std::mem::take(&mut self.marks);
-        self.caret_to(doc, Pos { node: n, at: at.at + s.end });
-        self.anchor = Pos { node: n, at: at.at + s.start };
+        self.caret_to(
+            doc,
+            Pos {
+                node: n,
+                at: at.at + s.end,
+            },
+        );
+        self.anchor = Pos {
+            node: n,
+            at: at.at + s.start,
+        };
         self.marks = marks;
         self.marked = (!with.is_empty()).then(|| at.at..at.at + with.len());
     }
@@ -394,7 +518,11 @@ impl PageEdit {
     fn left(&self, nodes: &[Node], p: Pos, word: bool) -> Pos {
         let n = &nodes[p.node];
         if !atom(n) && p.at > 0 {
-            let at = if word { keys::prev_word(&n.text, p.at) } else { keys::prev_grapheme(&n.text, p.at) };
+            let at = if word {
+                keys::prev_word(&n.text, p.at)
+            } else {
+                keys::prev_grapheme(&n.text, p.at)
+            };
             return Pos { node: p.node, at };
         }
         prev_stop(nodes, p.node).map_or(p, |q| node_end(nodes, q))
@@ -403,7 +531,11 @@ impl PageEdit {
     fn right(&self, nodes: &[Node], p: Pos, word: bool) -> Pos {
         let n = &nodes[p.node];
         if !atom(n) && p.at < n.text.len() {
-            let at = if word { keys::next_word(&n.text, p.at) } else { keys::next_grapheme(&n.text, p.at) };
+            let at = if word {
+                keys::next_word(&n.text, p.at)
+            } else {
+                keys::next_grapheme(&n.text, p.at)
+            };
             return Pos { node: p.node, at };
         }
         next_stop(nodes, p.node).map_or(p, |q| Pos { node: q, at: 0 })
@@ -419,7 +551,10 @@ impl PageEdit {
         }
         let (lo, hi) = self.sel();
         let collapse = !extend && !self.collapsed();
-        if !extend && !collapse && let Some(at) = self.formula_beside(nodes, dir) {
+        if !extend
+            && !collapse
+            && let Some(at) = self.formula_beside(nodes, dir)
+        {
             return self.open_inline(doc, at);
         }
         let (mut vertical, mut end, mut goal) = (false, false, None);
@@ -433,22 +568,49 @@ impl PageEdit {
             Dir::DocStart => doc_start(nodes),
             Dir::DocEnd => doc_end(nodes),
             Dir::LineStart | Dir::LineEnd => {
-                let Some(laid) = self.laid.as_deref() else { return };
-                let Some(i) = laid.line_for(self.head, self.end).filter(|_| !atom(&nodes[self.head.node])) else { return };
+                let Some(laid) = self.laid.as_deref() else {
+                    return;
+                };
+                let Some(i) = laid
+                    .line_for(self.head, self.end)
+                    .filter(|_| !atom(&nodes[self.head.node]))
+                else {
+                    return;
+                };
                 let (line, to_end) = (&laid.lines[i], dir == Dir::LineEnd);
-                end = to_end && laid.lines.get(i + 1).is_some_and(|n| n.para == line.para && n.span.start == line.span.end);
-                Pos { node: self.head.node, at: if to_end { line.span.end } else { line.span.start } }
+                end = to_end
+                    && laid
+                        .lines
+                        .get(i + 1)
+                        .is_some_and(|n| n.para == line.para && n.span.start == line.span.end);
+                Pos {
+                    node: self.head.node,
+                    at: if to_end {
+                        line.span.end
+                    } else {
+                        line.span.start
+                    },
+                }
             }
             Dir::Up | Dir::Down | Dir::PageUp | Dir::PageDown => {
-                let Some(laid) = self.laid.clone() else { return };
-                let g = *self.goal.get_or_insert_with(|| laid.caret_x(self.head, self.end));
+                let Some(laid) = self.laid.clone() else {
+                    return;
+                };
+                let g = *self
+                    .goal
+                    .get_or_insert_with(|| laid.caret_x(self.head, self.end));
                 (vertical, goal) = (true, Some(g));
                 let up = matches!(dir, Dir::Up | Dir::PageUp);
                 let hit = if matches!(dir, Dir::Up | Dir::Down) {
                     laid.step_line(self.head, self.end, g, up)
                 } else {
-                    let Some(c) = laid.caret(self.head, self.end) else { return };
-                    Some(laid.hit([g, c.y + c.h / 2.0 + if up { -self.page_h } else { self.page_h }]))
+                    let Some(c) = laid.caret(self.head, self.end) else {
+                        return;
+                    };
+                    Some(laid.hit([
+                        g,
+                        c.y + c.h / 2.0 + if up { -self.page_h } else { self.page_h },
+                    ]))
                 };
                 match hit {
                     Some(h) => {
@@ -467,10 +629,16 @@ impl PageEdit {
         let (last, last_atom) = (nodes.len() - 1, atom(&nodes[nodes.len() - 1]));
         if !extend {
             let down = matches!(dir, Dir::Right | Dir::Down | Dir::WordRight | Dir::PageDown);
-            if head != self.head && let Some((rows, cols)) = table {
+            if head != self.head
+                && let Some((rows, cols)) = table
+            {
                 let forward = order(head) > order(self.head);
                 let (row, col, at) = match (goal, forward) {
-                    (Some(g), _) => (if forward { 0 } else { rows - 1 }, self.laid.as_deref().map_or(0, |l| l.col_at(head.node, g)), CellAt::Start),
+                    (Some(g), _) => (
+                        if forward { 0 } else { rows - 1 },
+                        self.laid.as_deref().map_or(0, |l| l.col_at(head.node, g)),
+                        CellAt::Start,
+                    ),
                     (None, true) => (0, 0, CellAt::Start),
                     (None, false) => (rows - 1, cols - 1, CellAt::End),
                 };
@@ -479,15 +647,28 @@ impl PageEdit {
                     return;
                 }
             }
-            if let Some(g) = goal && let Some(at) = self.formula_under(head, g) {
+            if let Some(g) = goal
+                && let Some(at) = self.formula_under(head, g)
+            {
                 return self.open_inline(doc, at);
             }
             // Past the end of a page that ends on a picture, rule or table there is a paragraph to continue in.
-            if down && head == self.head && self.collapsed() && self.head.node == last && last_atom {
+            if down
+                && head == self.head
+                && self.collapsed()
+                && self.head.node == last
+                && last_atom
+            {
                 return self.run(doc, |d, id| keys::exit_after(d, id, last));
             }
         }
-        self.set(doc, if extend { self.anchor } else { head }, head, vertical, end);
+        self.set(
+            doc,
+            if extend { self.anchor } else { head },
+            head,
+            vertical,
+            end,
+        );
     }
 
     /// The formula an arrow key at the caret steps onto, which it opens instead.
@@ -495,7 +676,10 @@ impl PageEdit {
         let (n, h) = (nodes.get(self.head.node)?, self.head);
         match dir {
             Dir::Right if n.text[h.at..].starts_with(OBJECT) => Some(h),
-            Dir::Left if n.text[..h.at].ends_with(OBJECT) => Some(Pos { node: h.node, at: h.at - 1 }),
+            Dir::Left if n.text[..h.at].ends_with(OBJECT) => Some(Pos {
+                node: h.node,
+                at: h.at - 1,
+            }),
             _ => None,
         }
     }
@@ -504,7 +688,18 @@ impl PageEdit {
     fn formula_under(&self, head: Pos, x: f32) -> Option<Pos> {
         let laid = self.laid.as_deref()?;
         let line = &laid.lines[laid.line_for(head, false)?];
-        laid.objects.iter().find(|o| o.node == head.node && o.at.is_some_and(|a| line.span.contains(&a)) && o.rect[0] <= x && x < o.rect[0] + o.rect[2]).map(|o| Pos { node: o.node, at: o.at.unwrap_or(0) })
+        laid.objects
+            .iter()
+            .find(|o| {
+                o.node == head.node
+                    && o.at.is_some_and(|a| line.span.contains(&a))
+                    && o.rect[0] <= x
+                    && x < o.rect[0] + o.rect[2]
+            })
+            .map(|o| Pos {
+                node: o.node,
+                at: o.at.unwrap_or(0),
+            })
     }
 
     /// The whole page, or the code the caret is in.
@@ -513,7 +708,14 @@ impl PageEdit {
         match nodes.get(self.head.node) {
             Some(n) if matches!(n.kind, Kind::Code { .. }) && self.cell.is_none() => {
                 let node = self.head.node;
-                self.select(doc, Pos { node, at: 0 }, Pos { node, at: n.text.len() });
+                self.select(
+                    doc,
+                    Pos { node, at: 0 },
+                    Pos {
+                        node,
+                        at: n.text.len(),
+                    },
+                );
             }
             _ => self.select(doc, doc_start(nodes), doc_end(nodes)),
         }
@@ -530,12 +732,29 @@ impl PageEdit {
             return Self::whole(nodes, at.node);
         }
         let w = keys::word_at(&n.text, at.at);
-        (Pos { node: at.node, at: w.start }, Pos { node: at.node, at: w.end })
+        (
+            Pos {
+                node: at.node,
+                at: w.start,
+            },
+            Pos {
+                node: at.node,
+                at: w.end,
+            },
+        )
     }
 
     /// Pointer down at a frame-space point; `count` is the click count. A click on a table cell or picture edits that and no drag follows when `false`.
-    pub fn click(&mut self, doc: &mut Document, p: [f32; 2], count: usize, shift: bool) -> bool {
-        let Some(laid) = self.laid.clone() else { return false };
+    pub fn click(
+        &mut self,
+        doc: &mut Document,
+        p: [f32; 2],
+        count: usize,
+        shift: bool,
+    ) -> bool {
+        let Some(laid) = self.laid.clone() else {
+            return false;
+        };
         self.unit = None;
         if let Some(cr) = laid.cell_at(p) {
             self.click_cell(doc, &laid, cr, p, count, shift);
@@ -544,7 +763,17 @@ impl PageEdit {
         if let Some(o) = laid.picture_at(p) {
             match o.at {
                 Some(at) => self.open_inline(doc, Pos { node: o.node, at }),
-                None => self.select(doc, Pos { node: o.node, at: 0 }, Pos { node: o.node, at: 0 }),
+                None => self.select(
+                    doc,
+                    Pos {
+                        node: o.node,
+                        at: 0,
+                    },
+                    Pos {
+                        node: o.node,
+                        at: 0,
+                    },
+                ),
             }
             return false;
         }
@@ -553,7 +782,13 @@ impl PageEdit {
             return false;
         }
         match count {
-            0 | 1 => self.set(doc, if shift { self.anchor } else { hit.pos }, hit.pos, false, hit.end),
+            0 | 1 => self.set(
+                doc,
+                if shift { self.anchor } else { hit.pos },
+                hit.pos,
+                false,
+                hit.end,
+            ),
             _ => {
                 let (a, b) = Self::grown(doc.nodes(self.id), hit.pos, count > 2);
                 self.unit = Some((a, b, count > 2));
@@ -564,7 +799,9 @@ impl PageEdit {
     }
 
     pub fn drag(&mut self, doc: &mut Document, p: [f32; 2]) {
-        let Some(laid) = self.laid.clone() else { return };
+        let Some(laid) = self.laid.clone() else {
+            return;
+        };
         if self.cell.is_some() {
             return self.drag_cell(&laid, p);
         }
@@ -573,7 +810,11 @@ impl PageEdit {
             return self.set(doc, self.anchor, hit.pos, false, hit.end);
         };
         let (from, to) = Self::grown(doc.nodes(self.id), hit.pos, block);
-        let (anchor, head) = if order(hit.pos) < order(a) { (b, from) } else { (a, if order(to) > order(b) { to } else { b }) };
+        let (anchor, head) = if order(hit.pos) < order(a) {
+            (b, from)
+        } else {
+            (a, if order(to) > order(b) { to } else { b })
+        };
         self.set(doc, anchor, head, false, false);
     }
 
@@ -584,7 +825,9 @@ impl PageEdit {
         }
         let (lo, hi) = self.sel();
         let nodes = doc.nodes(self.id);
-        let Some(n) = nodes.get(self.head.node) else { return };
+        let Some(n) = nodes.get(self.head.node) else {
+            return;
+        };
         if lo != hi {
             return self.run(doc, |d, id| d.delete(id, lo, hi));
         }
@@ -594,8 +837,12 @@ impl PageEdit {
         }
         let (len, text) = (n.text.len(), &n.text);
         let range = match (back, unit) {
-            _ if back && h.at == 0 => return self.run(doc, |d, id| keys::backspace_start(d, id, h.node)),
-            _ if !back && h.at == len => return self.run(doc, |d, id| keys::delete_end(d, id, h.node)),
+            _ if back && h.at == 0 => {
+                return self.run(doc, |d, id| keys::backspace_start(d, id, h.node));
+            }
+            _ if !back && h.at == len => {
+                return self.run(doc, |d, id| keys::delete_end(d, id, h.node));
+            }
             (true, Unit::Grapheme) => keys::prev_grapheme(text, h.at)..h.at,
             (false, Unit::Grapheme) => h.at..keys::next_grapheme(text, h.at),
             (true, Unit::Word) => keys::prev_word(text, h.at)..h.at,
@@ -603,7 +850,16 @@ impl PageEdit {
             (true, Unit::Line) => 0..h.at,
             (false, Unit::Line) => h.at..len,
         };
-        let (from, to) = (Pos { node: h.node, at: range.start }, Pos { node: h.node, at: range.end });
+        let (from, to) = (
+            Pos {
+                node: h.node,
+                at: range.start,
+            },
+            Pos {
+                node: h.node,
+                at: range.end,
+            },
+        );
         if unit == Unit::Grapheme {
             // A character or so joins the typing run before it.
             if let Some(at) = doc.delete(self.id, from, to) {
@@ -631,7 +887,12 @@ impl PageEdit {
     /// Leaves the code block the caret is in for the paragraph below it.
     pub fn exit_block(&mut self, doc: &mut Document) {
         let n = self.head.node;
-        if self.cell.is_none() && matches!(doc.nodes(self.id).get(n).map(|x| &x.kind), Some(Kind::Code { .. })) {
+        if self.cell.is_none()
+            && matches!(
+                doc.nodes(self.id).get(n).map(|x| &x.kind),
+                Some(Kind::Code { .. })
+            )
+        {
             self.run(doc, |d, id| keys::exit_after(d, id, n));
         }
     }
@@ -674,7 +935,14 @@ impl PageEdit {
     /// Makes the node the caret is in `kind`, or a paragraph when it already is.
     pub fn block(&mut self, doc: &mut Document, kind: Kind) {
         let n = self.head.node;
-        let Some(cur) = doc.nodes(self.id).get(n).filter(|x| x.kind.is_rich() && self.cell.is_none()).map(|x| x.kind.clone()) else { return };
+        let Some(cur) = doc
+            .nodes(self.id)
+            .get(n)
+            .filter(|x| x.kind.is_rich() && self.cell.is_none())
+            .map(|x| x.kind.clone())
+        else {
+            return;
+        };
         let kind = keys::block_kind(&cur, kind);
         let at = self.head;
         self.run(doc, |d, id| d.set_node_kind(id, n, kind).map(|()| at));
@@ -686,18 +954,31 @@ impl PageEdit {
             return;
         }
         let src = format!("blob:{}", doc.blobs.insert(bytes));
-        let alt: String = alt.chars().filter(|c| !matches!(c, '[' | ']' | '\n' | '\r')).collect();
+        let alt: String = alt
+            .chars()
+            .filter(|c| !matches!(c, '[' | ']' | '\n' | '\r'))
+            .collect();
         let (lo, hi) = self.sel();
         self.run(doc, |d, id| {
             let at = if lo == hi { lo } else { d.delete(id, lo, hi)? };
             let n = d.nodes(id).get(at.node)?;
             let (text, rich) = (n.text.len(), n.kind.is_rich());
-            let kind = Kind::Figure { src, alt, caption: String::new() };
+            let kind = Kind::Figure {
+                src,
+                alt,
+                caption: String::new(),
+            };
             let fig = if text == 0 && rich {
                 d.set_node_kind(id, at.node, kind)?;
                 at.node
             } else {
-                let after = if !rich || at.at == text { at.node + 1 } else if at.at == 0 { at.node } else { d.split(id, at)?.node };
+                let after = if !rich || at.at == text {
+                    at.node + 1
+                } else if at.at == 0 {
+                    at.node
+                } else {
+                    d.split(id, at)?.node
+                };
                 d.insert_node(id, after, NodeData::new(kind))?
             };
             keys::exit_after(d, id, fig)
@@ -711,7 +992,10 @@ impl PageEdit {
         }
         let nodes = doc.nodes(self.id);
         let at = changed_at(&before, nodes);
-        let in_table = self.cell.is_some() && at.is_none_or(|p| matches!(nodes.get(p.node).map(|n| &n.kind), Some(Kind::Table(_))));
+        let in_table = self.cell.is_some()
+            && at.is_none_or(|p| {
+                matches!(nodes.get(p.node).map(|n| &n.kind), Some(Kind::Table(_)))
+            });
         if in_table {
             self.marked = None;
             self.sync(doc);
@@ -728,52 +1012,93 @@ impl PageEdit {
         let n = self.nodes(doc).get(self.head.node)?;
         let a = slash::find(self.head.node, n, self.head.at)?;
         let items = slash::filter(slash::items(), &a);
-        (self.slash_off != Some((n.id, a.range.start)) && !items.is_empty()).then_some((a, items))
+        (self.slash_off != Some((n.id, a.range.start)) && !items.is_empty())
+            .then_some((a, items))
     }
 
     pub fn dismiss_slash(&mut self, doc: &Document) {
-        self.slash_off = self.slash(doc).and_then(|(a, _)| Some((self.nodes(doc).get(a.node)?.id, a.range.start)));
+        self.slash_off = self
+            .slash(doc)
+            .and_then(|(a, _)| Some((self.nodes(doc).get(a.node)?.id, a.range.start)));
     }
 
     /// Clears the slash and applies the command to the node it was typed in, as one undo step.
     pub fn pick_slash(&mut self, doc: &mut Document, a: &slash::Active, item: &slash::Item) {
         use slash::Action;
         let (id, node) = (self.id, a.node);
-        let at = Pos { node, at: a.range.start };
+        let at = Pos {
+            node,
+            at: a.range.start,
+        };
         doc.page_undo_boundary(id);
-        doc.delete(id, at, Pos { node, at: a.range.end });
+        doc.delete(
+            id,
+            at,
+            Pos {
+                node,
+                at: a.range.end,
+            },
+        );
         let empty = doc.nodes(id).get(node).is_none_or(|n| n.text.is_empty());
         let mut mark = None;
         let caret = match &item.action {
-            Action::Kind(k) => doc.set_node_kind(id, node, k.clone()).map(|()| Pos { node, at: 0 }).or(Some(at)),
+            Action::Kind(k) => doc
+                .set_node_kind(id, node, k.clone())
+                .map(|()| Pos { node, at: 0 })
+                .or(Some(at)),
             Action::Mark(m) => {
                 mark = Some(*m);
                 Some(at)
             }
-            Action::Date(days, time) => doc.insert(id, at, &slash::now_text(*days, *time), &self.marks),
+            Action::Date(days, time) => {
+                doc.insert(id, at, &slash::now_text(*days, *time), &self.marks)
+            }
             Action::Link => doc.insert(id, at, "link", &self.marks).map(|_| at),
             Action::Table => {
                 let table = if empty { node } else { node + 1 };
-                doc.insert_table(id, node + 1, 1, 2).filter(|_| !empty || doc.remove_node(id, node).is_some()).map(|_| Pos { node: table, at: 0 })
+                doc.insert_table(id, node + 1, 1, 2)
+                    .filter(|_| !empty || doc.remove_node(id, node).is_some())
+                    .map(|_| Pos { node: table, at: 0 })
             }
             Action::PageBreak => {
-                let br = if empty && doc.set_node_kind(id, node, Kind::Break).is_some() { Some(node) } else { doc.insert_node(id, node + 1, NodeData::new(Kind::Break)) };
+                let br = if empty && doc.set_node_kind(id, node, Kind::Break).is_some() {
+                    Some(node)
+                } else {
+                    doc.insert_node(id, node + 1, NodeData::new(Kind::Break))
+                };
                 br.and_then(|b| keys::exit_after(doc, id, b))
             }
             Action::Image => {
-                let kind = Kind::Figure { src: String::new(), alt: String::new(), caption: String::new() };
-                let fig = if empty && doc.set_node_kind(id, node, kind.clone()).is_some() { Some(node) } else { doc.insert_node(id, node + 1, NodeData::new(kind)) };
+                let kind = Kind::Figure {
+                    src: String::new(),
+                    alt: String::new(),
+                    caption: String::new(),
+                };
+                let fig = if empty && doc.set_node_kind(id, node, kind.clone()).is_some() {
+                    Some(node)
+                } else {
+                    doc.insert_node(id, node + 1, NodeData::new(kind))
+                };
                 fig.map(|f| Pos { node: f, at: 0 })
             }
         };
         doc.page_undo_boundary(id);
-        let Some(p) = caret else { return self.remember(doc) };
+        let Some(p) = caret else {
+            return self.remember(doc);
+        };
         self.caret_to(doc, p);
         match &item.action {
             Action::Table => {
                 self.enter_cell(doc, p.node, 0, 0, CellAt::Start);
             }
-            Action::Link => self.open_link(doc, Pos { node, at: at.at }, Pos { node, at: at.at + 4 }),
+            Action::Link => self.open_link(
+                doc,
+                Pos { node, at: at.at },
+                Pos {
+                    node,
+                    at: at.at + 4,
+                },
+            ),
             _ => {}
         }
         if let Some(m) = mark {
@@ -783,29 +1108,43 @@ impl PageEdit {
 
     /// Opens the language menu of the code block `id` on its current language, or closes it when it is already open there.
     pub fn toggle_language(&mut self, doc: &Document, node: usize) {
-        let Some(n) = self.nodes(doc).get(node) else { return };
+        let Some(n) = self.nodes(doc).get(node) else {
+            return;
+        };
         let Kind::Code { lang } = &n.kind else { return };
         let pick = highlight::options(lang).iter().position(|r| r.1 == lang);
-        self.lang_menu = pick.filter(|_| self.lang_menu.is_none_or(|m| m.id != n.id)).map(|pick| LangMenu { id: n.id, pick });
+        self.lang_menu = pick
+            .filter(|_| self.lang_menu.is_none_or(|m| m.id != n.id))
+            .map(|pick| LangMenu { id: n.id, pick });
     }
 
     /// The open language menu: its rows as (label, value) and the picked one.
-    pub fn language_menu<'a>(&self, doc: &'a Document) -> Option<(LangMenu, usize, LangRows<'a>)> {
+    pub fn language_menu<'a>(
+        &self,
+        doc: &'a Document,
+    ) -> Option<(LangMenu, usize, LangRows<'a>)> {
         let m = self.lang_menu?;
         let node = self.nodes(doc).iter().position(|n| n.id == m.id)?;
-        let Kind::Code { lang } = &self.nodes(doc)[node].kind else { return None };
+        let Kind::Code { lang } = &self.nodes(doc)[node].kind else {
+            return None;
+        };
         Some((m, node, highlight::options(lang)))
     }
 
     pub fn move_language(&mut self, doc: &Document, by: isize) {
         if let Some((m, _, rows)) = self.language_menu(doc) {
-            self.lang_menu = Some(LangMenu { pick: (m.pick as isize + by).rem_euclid(rows.len() as isize) as usize, ..m });
+            self.lang_menu = Some(LangMenu {
+                pick: (m.pick as isize + by).rem_euclid(rows.len() as isize) as usize,
+                ..m
+            });
         }
     }
 
     /// Applies the row `at` (default the picked one) to the block as its own undo step and closes the menu.
     pub fn pick_language(&mut self, doc: &mut Document, at: Option<usize>) -> bool {
-        let Some((m, node, rows)) = self.language_menu(doc) else { return false };
+        let Some((m, node, rows)) = self.language_menu(doc) else {
+            return false;
+        };
         let lang = rows[at.unwrap_or(m.pick).min(rows.len() - 1)].1.to_owned();
         doc.page_undo_boundary(self.id);
         doc.set_node_kind(self.id, node, Kind::Code { lang });

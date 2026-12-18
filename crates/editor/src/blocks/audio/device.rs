@@ -26,9 +26,18 @@ pub trait Device {
     const TRANSCRIBES: bool;
 
     /// Starts capturing into `buf` at the device's own rate; `failed` is set if the stream dies later.
-    fn input(&self, buf: Arc<Mutex<Vec<f32>>>, failed: Arc<AtomicBool>) -> Result<Input<Self::Stream>, String>;
+    fn input(
+        &self,
+        buf: Arc<Mutex<Vec<f32>>>,
+        failed: Arc<AtomicBool>,
+    ) -> Result<Input<Self::Stream>, String>;
     /// Plays 16 kHz `pcm` from `pos`, advancing `pos` and setting `done` at the end.
-    fn output(&self, pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Self::Stream, String>;
+    fn output(
+        &self,
+        pcm: Arc<[i16]>,
+        pos: Arc<AtomicUsize>,
+        done: Arc<AtomicBool>,
+    ) -> Result<Self::Stream, String>;
     fn job(&self) -> Self::Job;
 }
 
@@ -42,14 +51,28 @@ pub(super) struct Player {
 }
 
 impl Player {
-    pub fn new(pcm: Arc<[i16]>, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>, rate: f64) -> Self {
-        Self { at: pos.load(Relaxed) as f64, step: f64::from(AUDIO_RATE) / rate, pcm, pos, done }
+    pub fn new(
+        pcm: Arc<[i16]>,
+        pos: Arc<AtomicUsize>,
+        done: Arc<AtomicBool>,
+        rate: f64,
+    ) -> Self {
+        Self {
+            at: pos.load(Relaxed) as f64,
+            step: f64::from(AUDIO_RATE) / rate,
+            pcm,
+            pos,
+            done,
+        }
     }
 
     pub fn next(&mut self) -> f32 {
         let i = self.at as usize;
         let v = match (self.pcm.get(i), self.pcm.get(i + 1)) {
-            (Some(&a), Some(&b)) => (f32::from(a) + (f32::from(b) - f32::from(a)) * (self.at - i as f64) as f32) / 32768.0,
+            (Some(&a), Some(&b)) => {
+                (f32::from(a) + (f32::from(b) - f32::from(a)) * (self.at - i as f64) as f32)
+                    / 32768.0
+            }
             _ => {
                 self.done.store(true, Relaxed);
                 0.0
@@ -60,6 +83,7 @@ impl Player {
     }
 
     pub fn store(&self) {
-        self.pos.store((self.at as usize).min(self.pcm.len()), Relaxed);
+        self.pos
+            .store((self.at as usize).min(self.pcm.len()), Relaxed);
     }
 }

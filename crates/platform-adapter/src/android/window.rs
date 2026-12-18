@@ -9,11 +9,12 @@ use std::{
 use anyhow::Context as _;
 use futures::channel::oneshot;
 use gpui::{
-    AppLifecyclePhase, Bounds, Capslock, DevicePixels, DispatchEventResult, Edges, GpuSpecs, HitboxId,
-    Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
-    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel, RequestFrameOptions,
-    Scene, Size, TextInputConfiguration, TextInputStateChange, WindowAppearance,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowInsets, px, size,
+    AppLifecyclePhase, Bounds, Capslock, DevicePixels, DispatchEventResult, Edges, GpuSpecs,
+    HitboxId, Modifiers, MouseButton, Pixels, PlatformAtlas, PlatformDisplay, PlatformInput,
+    PlatformInputHandler, PlatformWindow, Point, PromptButton, PromptLevel,
+    RequestFrameOptions, Scene, Size, TextInputConfiguration, TextInputStateChange,
+    WindowAppearance, WindowBackgroundAppearance, WindowBounds, WindowControlArea,
+    WindowInsets, px, size,
 };
 use gpui_wgpu::{GpuContext, WgpuRenderer, WgpuSurfaceConfig};
 use ndk::native_window::NativeWindow;
@@ -267,9 +268,11 @@ impl WindowInner {
             .as_ref()
             .map(|c| c.instance.clone());
         let result = instance.context("no GPU context").and_then(|instance| {
-            self.renderer
-                .borrow_mut()
-                .replace_surface(&surface, surface_config(size), &instance)
+            self.renderer.borrow_mut().replace_surface(
+                &surface,
+                surface_config(size),
+                &instance,
+            )
         });
         match result {
             Ok(()) => {
@@ -585,7 +588,10 @@ impl PlatformWindow for AndroidWindow {
 
     fn on_should_close(&self, _callback: Box<dyn FnMut() -> bool>) {}
 
-    fn on_hit_test_window_control(&self, _callback: Box<dyn FnMut() -> Option<WindowControlArea>>) {
+    fn on_hit_test_window_control(
+        &self,
+        _callback: Box<dyn FnMut() -> Option<WindowControlArea>>,
+    ) {
     }
 
     fn on_hovered_hitboxes(&self, callback: Box<dyn FnMut(Point<Pixels>) -> Vec<HitboxId>>) {
@@ -618,7 +624,8 @@ impl PlatformWindow for AndroidWindow {
     }
 
     fn gpu_context_info(&self) -> Option<Box<dyn std::any::Any>> {
-        self.inner.renderer
+        self.inner
+            .renderer
             .borrow()
             .gpu_context_info()
             .map(|context| Box::new(context) as Box<dyn std::any::Any>)

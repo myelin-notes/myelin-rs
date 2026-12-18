@@ -12,12 +12,22 @@ fn at(node: usize, at: usize) -> Pos {
 }
 
 fn fig() -> Kind {
-    Kind::Figure { src: "s".into(), alt: String::new(), caption: String::new() }
+    Kind::Figure {
+        src: "s".into(),
+        alt: String::new(),
+        caption: String::new(),
+    }
 }
 
 /// 0 "top", 1 table, 2 figure, 3 rule, 4 page break, 5 "bottom".
 fn mixed() -> Rig {
-    let (mut doc, id) = new_page(&[(Kind::Para, "top"), (fig(), ""), (Kind::Rule, ""), (Kind::Break, ""), (Kind::Para, "bottom")]);
+    let (mut doc, id) = new_page(&[
+        (Kind::Para, "top"),
+        (fig(), ""),
+        (Kind::Rule, ""),
+        (Kind::Break, ""),
+        (Kind::Para, "bottom"),
+    ]);
     doc.insert_table(id, 1, 1, 2).unwrap();
     doc.page_undo_boundary(id);
     Rig::open(doc, id, Some(at(0, 3)))
@@ -39,14 +49,34 @@ impl Rig {
 #[test]
 fn arrows_walk_the_text_then_cross_into_the_next_node() {
     let mut r = Rig::new(&[(Kind::Para, "ab"), (Kind::Para, "c\u{e9}")]);
-    assert_eq!(r.ed.head, at(1, 3), "a page opens with the caret at its end");
+    assert_eq!(
+        r.ed.head,
+        at(1, 3),
+        "a page opens with the caret at its end"
+    );
     r.go(Dir::DocStart);
     assert_eq!(r.ed.head, at(0, 0));
-    assert_eq!([r.go(Dir::Right).1, r.go(Dir::Right).1, r.go(Dir::Right).1], [at(0, 1), at(0, 2), at(1, 0)]);
-    assert_eq!([r.go(Dir::Left).1, r.go(Dir::Right).1, r.go(Dir::Right).1, r.go(Dir::Right).1, r.go(Dir::Right).1], [at(0, 2), at(1, 0), at(1, 1), at(1, 3), at(1, 3)]);
+    assert_eq!(
+        [r.go(Dir::Right).1, r.go(Dir::Right).1, r.go(Dir::Right).1],
+        [at(0, 1), at(0, 2), at(1, 0)]
+    );
+    assert_eq!(
+        [
+            r.go(Dir::Left).1,
+            r.go(Dir::Right).1,
+            r.go(Dir::Right).1,
+            r.go(Dir::Right).1,
+            r.go(Dir::Right).1
+        ],
+        [at(0, 2), at(1, 0), at(1, 1), at(1, 3), at(1, 3)]
+    );
     r.go(Dir::DocStart);
     assert_eq!(r.go(Dir::WordRight).1, at(0, 2));
-    assert_eq!(r.go(Dir::WordRight).1, at(1, 0), "a word step at a node's end crosses to the next node");
+    assert_eq!(
+        r.go(Dir::WordRight).1,
+        at(1, 0),
+        "a word step at a node's end crosses to the next node"
+    );
     assert_eq!(r.go(Dir::WordLeft).1, at(0, 2));
     assert_eq!(r.go(Dir::DocEnd).1, at(1, 3));
 }
@@ -55,13 +85,41 @@ fn arrows_walk_the_text_then_cross_into_the_next_node() {
 fn the_caret_walks_the_cells_of_a_table_stops_on_each_picture_and_skips_page_breaks() {
     let mut r = mixed();
     let stops: Vec<_> = (0..9).map(|_| r.go(Dir::Right).1).collect();
-    assert_eq!(stops, [at(1, 0), at(1, 0), at(1, 0), at(1, 0), at(2, 0), at(3, 0), at(5, 0), at(5, 1), at(5, 2)], "the four cells each take a step");
+    assert_eq!(
+        stops,
+        [
+            at(1, 0),
+            at(1, 0),
+            at(1, 0),
+            at(1, 0),
+            at(2, 0),
+            at(3, 0),
+            at(5, 0),
+            at(5, 1),
+            at(5, 2)
+        ],
+        "the four cells each take a step"
+    );
     assert!(r.ed.cell.is_none());
     r.go(Dir::DocEnd);
     let back: Vec<_> = (0..6).map(|_| r.go(Dir::Left).1).collect();
-    assert_eq!(back, [at(5, 5), at(5, 4), at(5, 3), at(5, 2), at(5, 1), at(5, 0)]);
+    assert_eq!(
+        back,
+        [at(5, 5), at(5, 4), at(5, 3), at(5, 2), at(5, 1), at(5, 0)]
+    );
     let out: Vec<_> = (0..7).map(|_| r.go(Dir::Left).1).collect();
-    assert_eq!(out, [at(3, 0), at(2, 0), at(1, 0), at(1, 0), at(1, 0), at(1, 0), at(0, 3)]);
+    assert_eq!(
+        out,
+        [
+            at(3, 0),
+            at(2, 0),
+            at(1, 0),
+            at(1, 0),
+            at(1, 0),
+            at(1, 0),
+            at(0, 3)
+        ]
+    );
 }
 
 #[test]
@@ -70,21 +128,41 @@ fn up_and_down_step_through_every_kind_of_node() {
     r.go(Dir::DocStart);
     r.go(Dir::Right);
     let down: Vec<_> = (0..6).map(|_| r.go(Dir::Down).1.node).collect();
-    assert_eq!(down, [1, 1, 2, 3, 5, 5], "two table rows, then the last step finds no line below and goes to the end");
+    assert_eq!(
+        down,
+        [1, 1, 2, 3, 5, 5],
+        "two table rows, then the last step finds no line below and goes to the end"
+    );
     assert_eq!(r.ed.head, doc_end(r.doc.nodes(r.id)));
     let up: Vec<_> = (0..6).map(|_| r.go(Dir::Up).1.node).collect();
     assert_eq!(up, [3, 2, 1, 1, 0, 0]);
-    assert_eq!(r.ed.head, at(0, 0), "past the first line it goes to the start");
+    assert_eq!(
+        r.ed.head,
+        at(0, 0),
+        "past the first line it goes to the start"
+    );
 }
 
 #[test]
 fn vertical_movement_keeps_its_column_through_a_shorter_line() {
-    let mut r = Rig::new(&[(Kind::Para, "abcdef"), (Kind::Para, "x"), (Kind::Para, "abcdef")]);
+    let mut r = Rig::new(&[
+        (Kind::Para, "abcdef"),
+        (Kind::Para, "x"),
+        (Kind::Para, "abcdef"),
+    ]);
     r.go(Dir::DocStart);
     r.go(Dir::Right);
     r.go(Dir::Right);
     r.go(Dir::Right);
-    assert_eq!([r.go(Dir::Down).1, r.go(Dir::Down).1, r.go(Dir::Up).1, r.go(Dir::Up).1], [at(1, 1), at(2, 3), at(1, 1), at(0, 3)]);
+    assert_eq!(
+        [
+            r.go(Dir::Down).1,
+            r.go(Dir::Down).1,
+            r.go(Dir::Up).1,
+            r.go(Dir::Up).1
+        ],
+        [at(1, 1), at(2, 3), at(1, 1), at(0, 3)]
+    );
 }
 
 #[test]
@@ -108,7 +186,11 @@ fn shift_extends_across_nodes_and_an_arrow_collapses_to_the_selections_edge() {
     r.extend(Dir::Right);
     assert_eq!(r.ed.sel(), (at(0, 1), at(1, 2)));
     r.go(Dir::Left);
-    assert_eq!((r.ed.anchor, r.ed.head), (at(0, 1), at(0, 1)), "left collapses to the start");
+    assert_eq!(
+        (r.ed.anchor, r.ed.head),
+        (at(0, 1), at(0, 1)),
+        "left collapses to the start"
+    );
     r.extend(Dir::DocEnd);
     r.go(Dir::Right);
     assert_eq!(r.ed.head, at(1, 3));
@@ -120,7 +202,16 @@ fn shift_extends_across_nodes_and_an_arrow_collapses_to_the_selections_edge() {
 
 #[test]
 fn select_all_takes_the_page_or_only_the_code_the_caret_is_in() {
-    let mut r = Rig::new(&[(Kind::Para, "a"), (Kind::Code { lang: String::new() }, "x\ny"), (Kind::Para, "b")]);
+    let mut r = Rig::new(&[
+        (Kind::Para, "a"),
+        (
+            Kind::Code {
+                lang: String::new(),
+            },
+            "x\ny",
+        ),
+        (Kind::Para, "b"),
+    ]);
     r.ed.select(&mut r.doc, at(2, 1), at(2, 1));
     r.ed.select_all(&mut r.doc);
     assert_eq!(r.ed.sel(), (at(0, 0), at(2, 1)));
@@ -136,7 +227,12 @@ fn select_all_takes_the_page_or_only_the_code_the_caret_is_in() {
 fn click(r: &mut Rig, node: usize, at_x: f32, count: usize, shift: bool) {
     let l = r.relayout();
     let line = &l.lines[l.node_lines(node).start];
-    r.ed.click(&mut r.doc, [line.pos[0] + at_x, line.pos[1] + 2.0], count, shift);
+    r.ed.click(
+        &mut r.doc,
+        [line.pos[0] + at_x, line.pos[1] + 2.0],
+        count,
+        shift,
+    );
     r.relayout();
 }
 
@@ -146,17 +242,37 @@ fn clicks_place_the_caret_pick_words_and_nodes_and_drag_grows_by_the_same_unit()
     click(&mut r, 0, 8.0 * 5.0 + 1.0, 1, false);
     assert_eq!(r.ed.head, at(0, 5));
     click(&mut r, 0, 8.0 * 9.0, 1, true);
-    assert_eq!((r.ed.anchor, r.ed.head), (at(0, 5), at(0, 9)), "shift extends");
+    assert_eq!(
+        (r.ed.anchor, r.ed.head),
+        (at(0, 5), at(0, 9)),
+        "shift extends"
+    );
     click(&mut r, 0, 8.0 * 5.0, 2, false);
-    assert_eq!(r.ed.sel(), (at(0, 4), at(0, 7)), "a double click picks the word");
+    assert_eq!(
+        r.ed.sel(),
+        (at(0, 4), at(0, 7)),
+        "a double click picks the word"
+    );
     let l = r.relayout();
     let end_of_three = [20.0 + 8.0 * 12.0, l.lines[0].pos[1] + 2.0];
     r.ed.drag(&mut r.doc, end_of_three);
-    assert_eq!(r.ed.sel(), (at(0, 4), at(0, 13)), "dragging adds whole words");
+    assert_eq!(
+        r.ed.sel(),
+        (at(0, 4), at(0, 13)),
+        "dragging adds whole words"
+    );
     r.ed.drag(&mut r.doc, [20.0, l.lines[0].pos[1] + 2.0]);
-    assert_eq!(r.ed.sel(), (at(0, 0), at(0, 7)), "and back before the first one");
+    assert_eq!(
+        r.ed.sel(),
+        (at(0, 0), at(0, 7)),
+        "and back before the first one"
+    );
     click(&mut r, 0, 8.0 * 5.0, 3, false);
-    assert_eq!(r.ed.sel(), (at(0, 0), at(0, 13)), "a triple click picks the node");
+    assert_eq!(
+        r.ed.sel(),
+        (at(0, 0), at(0, 13)),
+        "a triple click picks the node"
+    );
     let l = r.relayout();
     r.ed.drag(&mut r.doc, [20.0, l.lines[1].pos[1] + 2.0]);
     assert_eq!(r.ed.sel(), (at(0, 0), at(1, 4)));
@@ -172,28 +288,70 @@ fn a_click_on_a_picture_or_table_selects_that_node_as_a_whole() {
     let o = &l.objects.iter().find(|o| o.node == 2).unwrap().rect;
     r.ed.click(&mut r.doc, [o[0] + 1.0, o[1] + 1.0], 1, false);
     assert_eq!(r.ed.head, at(2, 0));
-    let covered: Vec<_> = l.rects(r.ed.anchor, r.ed.head).into_iter().map(|x| x.1).collect();
+    let covered: Vec<_> = l
+        .rects(r.ed.anchor, r.ed.head)
+        .into_iter()
+        .map(|x| x.1)
+        .collect();
     assert_eq!(covered, [*o]);
 }
 
 fn marked(text: &str, runs: &[(usize, Marks)]) -> Node {
-    Node { marks: runs.to_vec(), ..node(0, Kind::Para, text) }
+    Node {
+        marks: runs.to_vec(),
+        ..node(0, Kind::Para, text)
+    }
 }
 
 #[test]
 fn typing_takes_the_marks_before_the_caret_but_a_link_or_code_does_not_continue_past_its_end() {
-    let bold = Marks { bold: true, ..Marks::default() };
-    let link = Marks { link: Some("u".into()), ..Marks::default() };
-    let code = Marks { code: true, bold: true, ..Marks::default() };
+    let bold = Marks {
+        bold: true,
+        ..Marks::default()
+    };
+    let link = Marks {
+        link: Some("u".into()),
+        ..Marks::default()
+    };
+    let code = Marks {
+        code: true,
+        bold: true,
+        ..Marks::default()
+    };
     let none = Marks::default();
-    let n = marked("ab cd ef", &[(2, bold.clone()), (3, none.clone()), (2, link.clone()), (1, none.clone())]);
+    let n = marked(
+        "ab cd ef",
+        &[
+            (2, bold.clone()),
+            (3, none.clone()),
+            (2, link.clone()),
+            (1, none.clone()),
+        ],
+    );
     assert_eq!(seed_marks(&n, 0), none, "nothing before the start");
-    assert_eq!((seed_marks(&n, 1), seed_marks(&n, 2)), (bold.clone(), bold.clone()), "bold continues, even at its end");
-    assert_eq!((seed_marks(&n, 3), seed_marks(&n, 5)), (none.clone(), none.clone()));
+    assert_eq!(
+        (seed_marks(&n, 1), seed_marks(&n, 2)),
+        (bold.clone(), bold.clone()),
+        "bold continues, even at its end"
+    );
+    assert_eq!(
+        (seed_marks(&n, 3), seed_marks(&n, 5)),
+        (none.clone(), none.clone())
+    );
     assert_eq!(seed_marks(&n, 6), link, "inside a link");
     assert_eq!(seed_marks(&n, 7), none, "after the link's last character");
     let c = marked("xy", &[(2, code.clone())]);
-    assert_eq!((seed_marks(&c, 1), seed_marks(&c, 2)), (code.clone(), Marks { bold: true, ..Marks::default() }), "code ends with the run, bold stays");
+    assert_eq!(
+        (seed_marks(&c, 1), seed_marks(&c, 2)),
+        (
+            code.clone(),
+            Marks {
+                bold: true,
+                ..Marks::default()
+            }
+        ),
+        "code ends with the run, bold stays"
+    );
     // A node without marks (a heading's plain text, code) seeds none.
     assert_eq!(seed_marks(&marked("x", &[]), 1), none);
 }
@@ -201,7 +359,10 @@ fn typing_takes_the_marks_before_the_caret_but_a_link_or_code_does_not_continue_
 #[test]
 fn moving_the_caret_reseeds_the_stored_marks() {
     let (mut doc, id) = new_page(&[(Kind::Para, "")]);
-    let bold = Marks { bold: true, ..Marks::default() };
+    let bold = Marks {
+        bold: true,
+        ..Marks::default()
+    };
     doc.insert(id, at(0, 0), "ab", &bold).unwrap();
     doc.insert(id, at(0, 2), "cd", &Marks::default()).unwrap();
     doc.page_undo_boundary(id);
@@ -223,12 +384,18 @@ fn remote(doc: &mut Document, f: impl FnOnce(&mut Document)) {
 
 #[test]
 fn the_selection_stays_on_its_nodes_when_someone_else_edits_the_page() {
-    let (mut doc, id) = new_page(&[(Kind::Para, "one"), (Kind::Para, "two"), (Kind::Para, "three")]);
+    let (mut doc, id) = new_page(&[
+        (Kind::Para, "one"),
+        (Kind::Para, "two"),
+        (Kind::Para, "three"),
+    ]);
     let mut ed = PageEdit::new(&mut doc, id, Some(at(1, 2)));
     ed.select(&mut doc, at(0, 1), at(1, 2));
     remote(&mut doc, |d| {
-        d.insert_node(id, 0, NodeData::plain(Kind::Para, "new")).unwrap();
-        d.insert_node(id, 0, NodeData::plain(Kind::Para, "newer")).unwrap();
+        d.insert_node(id, 0, NodeData::plain(Kind::Para, "new"))
+            .unwrap();
+        d.insert_node(id, 0, NodeData::plain(Kind::Para, "newer"))
+            .unwrap();
     });
     ed.sync(&doc);
     assert_eq!((ed.anchor, ed.head), (at(2, 1), at(3, 2)));
@@ -251,5 +418,8 @@ fn the_selection_stays_on_its_nodes_when_someone_else_edits_the_page() {
 fn an_empty_page_gets_a_paragraph_for_the_caret() {
     let (mut doc, id) = new_page(&[]);
     let ed = PageEdit::new(&mut doc, id, None);
-    assert_eq!((doc.nodes(id).len(), doc.nodes(id)[0].kind.clone(), ed.head), (1, Kind::Para, at(0, 0)));
+    assert_eq!(
+        (doc.nodes(id).len(), doc.nodes(id)[0].kind.clone(), ed.head),
+        (1, Kind::Para, at(0, 0))
+    );
 }

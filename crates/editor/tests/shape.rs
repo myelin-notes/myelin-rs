@@ -10,7 +10,13 @@ use myelin_core::{
 };
 
 fn shape(s: Shape, filled: bool) -> BlockKind {
-    BlockKind::Shape { shape: s, color: 0, size: 4.0, dashed: false, filled }
+    BlockKind::Shape {
+        shape: s,
+        color: 0,
+        size: 4.0,
+        dashed: false,
+        filled,
+    }
 }
 
 fn pointer(s: &mut Session, d: &mut Document, phase: Phase, pos: [f32; 2]) {
@@ -66,7 +72,14 @@ fn lines_offer_only_corner_handles() {
 #[test]
 fn closed_outline_returns_to_its_start() {
     let mut out = Vec::new();
-    outline(&Shape::Rect, [0.0, 0.0, 10.0, 10.0], 2.0, false, 3, &mut out);
+    outline(
+        &Shape::Rect,
+        [0.0, 0.0, 10.0, 10.0],
+        2.0,
+        false,
+        3,
+        &mut out,
+    );
     let (first, color, _) = unpack(out[0]);
     let (last, ..) = unpack(*out.last().unwrap());
     assert_eq!((first, last), ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]));
@@ -90,16 +103,31 @@ fn dashed_outline_has_gaps() {
 #[test]
 fn fill_covers_exactly_the_closed_area() {
     let area = |v: &[[f32; 2]]| {
-        v.chunks(3).map(|t| ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs() / 2.0).sum::<f32>()
+        v.chunks(3)
+            .map(|t| {
+                ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                    - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]))
+                    .abs()
+                    / 2.0
+            })
+            .sum::<f32>()
     };
     let mut out = Vec::new();
     fill(&Shape::Rect, [0.0, 0.0, 10.0, 20.0], &mut out);
     assert_eq!(area(&out), 200.0);
     out.clear();
-    fill(&Shape::Triangle([[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]]), [0.0, 0.0, 10.0, 10.0], &mut out);
+    fill(
+        &Shape::Triangle([[0.5, 0.0], [1.0, 1.0], [0.0, 1.0]]),
+        [0.0, 0.0, 10.0, 10.0],
+        &mut out,
+    );
     assert_eq!(area(&out), 50.0);
     out.clear();
-    fill(&Shape::Line([[0.0, 0.0], [1.0, 1.0]]), [0.0, 0.0, 10.0, 10.0], &mut out);
+    fill(
+        &Shape::Line([[0.0, 0.0], [1.0, 1.0]]),
+        [0.0, 0.0, 10.0, 10.0],
+        &mut out,
+    );
     assert!(out.is_empty());
     fill(&Shape::Ellipse, [0.0, 0.0, 10.0, 10.0], &mut out);
     let circle = std::f32::consts::PI * 25.0;
@@ -111,7 +139,15 @@ fn concave_quad_fill_excludes_the_notch() {
     let mut out = Vec::new();
     let arrow = Shape::Quad([[0.0, 0.0], [1.0, 0.5], [0.0, 1.0], [0.4, 0.5]]);
     fill(&arrow, [0.0, 0.0, 10.0, 10.0], &mut out);
-    let area: f32 = out.chunks(3).map(|t| ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1]) - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1])).abs() / 2.0).sum();
+    let area: f32 = out
+        .chunks(3)
+        .map(|t| {
+            ((t[1][0] - t[0][0]) * (t[2][1] - t[0][1])
+                - (t[2][0] - t[0][0]) * (t[1][1] - t[0][1]))
+                .abs()
+                / 2.0
+        })
+        .sum();
     // Shoelace area of the arrowhead (0,0) (10,5) (0,10) (4,5).
     assert!((area - 30.0).abs() < 1e-3, "{area}");
 }
@@ -127,12 +163,24 @@ fn dragging_a_vertex_commits_once_and_follows_the_selection() {
 
     pointer(&mut s, &mut d, Phase::Started, [200.0, 160.0]);
     pointer(&mut s, &mut d, Phase::Moved, [230.0, 190.0]);
-    assert_eq!(d.bounds(&e), Some([100.0, 100.0, 100.0, 60.0]), "uncommitted while dragging");
+    assert_eq!(
+        d.bounds(&e),
+        Some([100.0, 100.0, 100.0, 60.0]),
+        "uncommitted while dragging"
+    );
     assert_eq!(s.selected_rect(&d).unwrap().1, [100.0, 100.0, 130.0, 90.0]);
     pointer(&mut s, &mut d, Phase::Ended, [230.0, 190.0]);
     assert_eq!(d.bounds(&e), Some([100.0, 100.0, 130.0, 90.0]));
-    let ElementHandle::Block(id) = e else { unreachable!() };
-    assert!(matches!(d.find_block(id).unwrap().1.kind, BlockKind::Shape { shape: Shape::Quad(_), .. }));
+    let ElementHandle::Block(id) = e else {
+        unreachable!()
+    };
+    assert!(matches!(
+        d.find_block(id).unwrap().1.kind,
+        BlockKind::Shape {
+            shape: Shape::Quad(_),
+            ..
+        }
+    ));
 
     pointer(&mut s, &mut d, Phase::Started, [900.0, 900.0]);
     pointer(&mut s, &mut d, Phase::Ended, [900.0, 900.0]);
@@ -152,7 +200,10 @@ fn finger_double_tap_edits_points_only_when_quick_and_still() {
     };
     assert!(!tap(1, ms(0), [100.0, 130.0]));
     assert!(!tap(2, ms(500), [100.0, 130.0]), "too slow");
-    assert!(!tap(3, ms(600), [140.0, 130.0]), "a pan there and back isn't a tap");
+    assert!(
+        !tap(3, ms(600), [140.0, 130.0]),
+        "a pan there and back isn't a tap"
+    );
     assert!(tap(4, ms(700), [100.0, 130.0]));
 }
 
@@ -160,7 +211,10 @@ fn finger_double_tap_edits_points_only_when_quick_and_still() {
 fn a_group_fills_together_only_when_every_member_can() {
     let (mut d, mut s, a) = setup(shape(Shape::Rect, true));
     let l = d.layers()[0].id;
-    let b = ElementHandle::Block(d.add_block(l, [300.0, 100.0, 100.0, 60.0], shape(Shape::Ellipse, false)).unwrap());
+    let b = ElementHandle::Block(
+        d.add_block(l, [300.0, 100.0, 100.0, 60.0], shape(Shape::Ellipse, false))
+            .unwrap(),
+    );
     let sweep = |s: &mut Session, d: &mut Document, to: [f32; 2]| {
         pointer(s, d, Phase::Started, [50.0, 50.0]);
         pointer(s, d, Phase::Moved, to);
@@ -174,7 +228,12 @@ fn a_group_fills_together_only_when_every_member_can() {
     assert!(filled(&d, &a) && filled(&d, &b));
     assert_eq!(s.fill_ui(&d), Some(true));
 
-    d.add_block(l, [500.0, 100.0, 100.0, 60.0], shape(Shape::Line([[0.0, 0.0], [1.0, 1.0]]), false)).unwrap();
+    d.add_block(
+        l,
+        [500.0, 100.0, 100.0, 60.0],
+        shape(Shape::Line([[0.0, 0.0], [1.0, 1.0]]), false),
+    )
+    .unwrap();
     pointer(&mut s, &mut d, Phase::Started, [800.0, 800.0]);
     pointer(&mut s, &mut d, Phase::Ended, [800.0, 800.0]);
     sweep(&mut s, &mut d, [650.0, 200.0]);
@@ -186,10 +245,22 @@ fn a_group_fills_together_only_when_every_member_can() {
 fn recolouring_a_group_reaches_its_strokes_and_shapes_but_not_its_text() {
     let (mut d, mut s, a) = setup(shape(Shape::Rect, false));
     let l = d.layers()[0].id;
-    let mut pts: Vec<_> = (0..20).map(|i| [300.0 + i as f32 * 5.0, 130.0, 2.0]).collect();
+    let mut pts: Vec<_> = (0..20)
+        .map(|i| [300.0 + i as f32 * 5.0, 130.0, 2.0])
+        .collect();
     d.add_stroke(l, &myelin_core::stroke::simplify(&mut pts, 2));
     d.add_stroke(l, &myelin_core::stroke::simplify(&mut pts.clone(), 3));
-    let text = d.add_block(l, [100.0, 300.0, 100.0, 30.0], BlockKind::Text { text: "hi".into(), size: 24.0, color: 4 }).unwrap();
+    let text = d
+        .add_block(
+            l,
+            [100.0, 300.0, 100.0, 30.0],
+            BlockKind::Text {
+                text: "hi".into(),
+                size: 24.0,
+                color: 4,
+            },
+        )
+        .unwrap();
     pointer(&mut s, &mut d, Phase::Started, [50.0, 50.0]);
     pointer(&mut s, &mut d, Phase::Moved, [450.0, 350.0]);
     pointer(&mut s, &mut d, Phase::Ended, [450.0, 350.0]);
@@ -198,21 +269,45 @@ fn recolouring_a_group_reaches_its_strokes_and_shapes_but_not_its_text() {
     s.set_ink_color(&mut d, 12);
     assert_eq!(s.ink_color(&d), Some(12));
     assert_eq!(s.group().len(), 4, "the recoloured strokes stay selected");
-    assert!(matches!(&a, ElementHandle::Block(id) if matches!(d.find_block(*id).unwrap().1.kind, BlockKind::Shape { color: 12, .. })));
+    assert!(
+        matches!(&a, ElementHandle::Block(id) if matches!(d.find_block(*id).unwrap().1.kind, BlockKind::Shape { color: 12, .. }))
+    );
     for i in 0..2 {
         assert!(d.stroke(l, i).unwrap().iter().all(|w| unpack(*w).1 == 12));
     }
-    assert!(matches!(d.find_block(text).unwrap().1.kind, BlockKind::Text { color: 4, .. }));
+    assert!(matches!(
+        d.find_block(text).unwrap().1.kind,
+        BlockKind::Text { color: 4, .. }
+    ));
 }
 
 #[test]
 fn recolouring_a_shape_keeps_the_highlighter_flag() {
     let flagged = 3 | u32::from(myelin_core::stroke::HIGHLIGHT);
-    let BlockKind::Shape { shape, size, dashed, filled, .. } = shape(Shape::Rect, false) else { unreachable!() };
-    let (mut d, mut s, a) = setup(BlockKind::Shape { shape, color: flagged, size, dashed, filled });
+    let BlockKind::Shape {
+        shape,
+        size,
+        dashed,
+        filled,
+        ..
+    } = shape(Shape::Rect, false)
+    else {
+        unreachable!()
+    };
+    let (mut d, mut s, a) = setup(BlockKind::Shape {
+        shape,
+        color: flagged,
+        size,
+        dashed,
+        filled,
+    });
     drag(&mut s, &mut d, [150.0, 100.0], [155.0, 100.0]);
     assert_eq!(s.selected, Some(a.clone()));
     s.set_ink_color(&mut d, 5);
-    let ElementHandle::Block(id) = a else { unreachable!() };
-    assert!(matches!(d.find_block(id).unwrap().1.kind, BlockKind::Shape { color, .. } if color == 5 | u32::from(myelin_core::stroke::HIGHLIGHT)));
+    let ElementHandle::Block(id) = a else {
+        unreachable!()
+    };
+    assert!(
+        matches!(d.find_block(id).unwrap().1.kind, BlockKind::Shape { color, .. } if color == 5 | u32::from(myelin_core::stroke::HIGHLIGHT))
+    );
 }

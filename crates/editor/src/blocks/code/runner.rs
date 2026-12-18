@@ -41,7 +41,10 @@ pub struct RunPlan {
 }
 
 fn spec(program: &str, args: &[&str]) -> CommandSpec {
-    CommandSpec { program: program.into(), args: args.iter().map(|a| (*a).into()).collect() }
+    CommandSpec {
+        program: program.into(),
+        args: args.iter().map(|a| (*a).into()).collect(),
+    }
 }
 
 fn gnu_compile(program: &str, source: &str, bin: &str) -> CommandSpec {
@@ -60,13 +63,26 @@ pub fn resolve_plan(language: &str, dir: &Path) -> Option<RunPlan> {
     let interpreted = |file: &'static str, program: &str, args: &[&str]| {
         let path = join(file);
         let args: Vec<&str> = args.iter().copied().chain([path.as_str()]).collect();
-        RunPlan { source_filename: file, support_files: vec![], build: vec![], run: spec(program, &args) }
+        RunPlan {
+            source_filename: file,
+            support_files: vec![],
+            build: vec![],
+            run: spec(program, &args),
+        }
     };
-    let compiled = |file: &'static str, build: Vec<CommandSpec>| RunPlan { source_filename: file, support_files: vec![], build, run: spec(&bin, &[]) };
+    let compiled = |file: &'static str, build: Vec<CommandSpec>| RunPlan {
+        source_filename: file,
+        support_files: vec![],
+        build,
+        run: spec(&bin, &[]),
+    };
     Some(match language.to_ascii_lowercase().as_str() {
         "python" => RunPlan {
             support_files: vec![("_myelin_boot.py", include_str!("python_bootstrap.py"))],
-            run: spec(if cfg!(windows) { "python" } else { "python3" }, &[&join("_myelin_boot.py"), &join("main.py")]),
+            run: spec(
+                if cfg!(windows) { "python" } else { "python3" },
+                &[&join("_myelin_boot.py"), &join("main.py")],
+            ),
             ..interpreted("main.py", "", &[])
         },
         "javascript" => interpreted("main.js", "node", &[]),
@@ -74,14 +90,33 @@ pub fn resolve_plan(language: &str, dir: &Path) -> Option<RunPlan> {
         "ruby" => interpreted("main.rb", "ruby", &[]),
         "bash" => interpreted("main.sh", "bash", &[]),
         "go" => interpreted("main.go", "go", &["run"]),
-        "rust" => compiled("main.rs", vec![gnu_compile("rustc", &join("main.rs"), &bin)]),
+        "rust" => compiled(
+            "main.rs",
+            vec![gnu_compile("rustc", &join("main.rs"), &bin)],
+        ),
         "c" => {
             let src = join("main.c");
-            compiled("main.c", vec![gnu_compile("cc", &src, &bin), gnu_compile("clang", &src, &bin), gnu_compile("gcc", &src, &bin), msvc_compile(&src, &bin)])
+            compiled(
+                "main.c",
+                vec![
+                    gnu_compile("cc", &src, &bin),
+                    gnu_compile("clang", &src, &bin),
+                    gnu_compile("gcc", &src, &bin),
+                    msvc_compile(&src, &bin),
+                ],
+            )
         }
         "cpp" => {
             let src = join("main.cpp");
-            compiled("main.cpp", vec![gnu_compile("c++", &src, &bin), gnu_compile("clang++", &src, &bin), gnu_compile("g++", &src, &bin), msvc_compile(&src, &bin)])
+            compiled(
+                "main.cpp",
+                vec![
+                    gnu_compile("c++", &src, &bin),
+                    gnu_compile("clang++", &src, &bin),
+                    gnu_compile("g++", &src, &bin),
+                    msvc_compile(&src, &bin),
+                ],
+            )
         }
         _ => return None,
     })
@@ -89,7 +124,10 @@ pub fn resolve_plan(language: &str, dir: &Path) -> Option<RunPlan> {
 
 enum Status {
     Running,
-    Done { exit_code: Option<i32>, error: Option<String> },
+    Done {
+        exit_code: Option<i32>,
+        error: Option<String>,
+    },
 }
 
 /// `total` is the cursor space: items ever produced, of which the newest `items.len()` (holding `bytes`) are retained.
@@ -103,14 +141,21 @@ pub struct RunBuffer {
 
 impl Default for RunBuffer {
     fn default() -> Self {
-        Self { items: VecDeque::new(), total: 0, bytes: 0, status: Status::Running }
+        Self {
+            items: VecDeque::new(),
+            total: 0,
+            bytes: 0,
+            status: Status::Running,
+        }
     }
 }
 
 impl RunBuffer {
     fn push(&mut self, item: RawItem) {
         let size = item.byte_len();
-        while self.items.len() == RING_CAP || (!self.items.is_empty() && self.bytes + size > RING_MAX_BYTES) {
+        while self.items.len() == RING_CAP
+            || (!self.items.is_empty() && self.bytes + size > RING_MAX_BYTES)
+        {
             self.bytes -= self.items.pop_front().expect("non-empty").byte_len();
         }
         self.bytes += size;
@@ -125,7 +170,8 @@ impl RunBuffer {
         let mut items = Vec::new();
         let mut bytes = 0;
         let mut index = (start - oldest) as usize;
-        while index < self.items.len() && items.len() < POLL_MAX_LINES && bytes < POLL_MAX_BYTES {
+        while index < self.items.len() && items.len() < POLL_MAX_LINES && bytes < POLL_MAX_BYTES
+        {
             let item = self.items[index].clone();
             bytes += item.byte_len();
             items.push(item);
@@ -135,7 +181,14 @@ impl RunBuffer {
             Status::Running => (false, None, None),
             Status::Done { exit_code, error } => (true, *exit_code, error.clone()),
         };
-        Poll { items, next_cursor: oldest + index as u64, skipped: start.saturating_sub(cursor), finished, exit_code, error }
+        Poll {
+            items,
+            next_cursor: oldest + index as u64,
+            skipped: start.saturating_sub(cursor),
+            finished,
+            exit_code,
+            error,
+        }
     }
 }
 
@@ -179,18 +232,28 @@ pub fn start(language: &str, source: &str) -> Result<Run, String> {
         return Err(format!("Cannot run '{language}' — unsupported language."));
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("create run dir: {e}"))?;
-    std::fs::write(dir.join(plan.source_filename), source).map_err(|e| format!("write source: {e}"))?;
+    std::fs::write(dir.join(plan.source_filename), source)
+        .map_err(|e| format!("write source: {e}"))?;
     for (name, contents) in &plan.support_files {
         std::fs::write(dir.join(name), contents).map_err(|e| format!("write {name}: {e}"))?;
     }
-    let run = Run { buffer: Arc::default(), cancel: Arc::default() };
+    let run = Run {
+        buffer: Arc::default(),
+        cancel: Arc::default(),
+    };
     let (buffer, cancel) = (run.buffer.clone(), run.cancel.clone());
     thread::spawn(move || {
         let result = run_to_completion(&dir, &plan, &cancel, &buffer);
         let _ = std::fs::remove_dir_all(&dir);
         lock(&buffer).status = match result {
-            Ok(exit_code) => Status::Done { exit_code, error: None },
-            Err(error) => Status::Done { exit_code: None, error: Some(error) },
+            Ok(exit_code) => Status::Done {
+                exit_code,
+                error: None,
+            },
+            Err(error) => Status::Done {
+                exit_code: None,
+                error: Some(error),
+            },
         };
     });
     Ok(run)
@@ -396,16 +459,25 @@ fn is_display(stream: Stream, pending: &[u8]) -> bool {
 }
 
 fn line_limit(stream: Stream, pending: &[u8]) -> usize {
-    if is_display(stream, pending) { MAX_DISPLAY_BYTES } else { MAX_LINE_BYTES }
+    if is_display(stream, pending) {
+        MAX_DISPLAY_BYTES
+    } else {
+        MAX_LINE_BYTES
+    }
 }
 
 fn finish_item(stream: Stream, pending: &mut Vec<u8>, truncated: &mut bool) -> RawItem {
     let item = if is_display(stream, pending) {
         match (*truncated, &pending[DISPLAY_PREFIX.len()..]) {
-            (false, [json @ .., DISPLAY_SUFFIX]) => RawItem::Display { bundle: String::from_utf8_lossy(json).into_owned() },
+            (false, [json @ .., DISPLAY_SUFFIX]) => RawItem::Display {
+                bundle: String::from_utf8_lossy(json).into_owned(),
+            },
             _ => RawItem::Line {
                 stream: Stream::Stderr,
-                text: format!("[display output dropped: over {} MB or malformed]", MAX_DISPLAY_BYTES / (1024 * 1024)),
+                text: format!(
+                    "[display output dropped: over {} MB or malformed]",
+                    MAX_DISPLAY_BYTES / (1024 * 1024)
+                ),
             },
         }
     } else {
@@ -446,7 +518,8 @@ mod tests {
         let buffer = Arc::default();
         let cancel = AtomicBool::default();
         thread::scope(|scope| {
-            let worker = scope.spawn(|| run_to_completion(Path::new("."), &plan, &cancel, &buffer));
+            let worker =
+                scope.spawn(|| run_to_completion(Path::new("."), &plan, &cancel, &buffer));
             let start = Instant::now();
             while lock(&buffer).total == 0 && start.elapsed() < Duration::from_secs(3) {
                 thread::sleep(POLL_INTERVAL);

@@ -20,7 +20,9 @@ impl Anchor {
     }
 
     fn from_out(v: Option<Out>) -> Option<Self> {
-        let Some(Out::Any(Any::Buffer(b))) = v else { return None };
+        let Some(Out::Any(Any::Buffer(b))) = v else {
+            return None;
+        };
         StickyIndex::decode_v1(&b).ok().map(Self)
     }
 }
@@ -40,13 +42,21 @@ impl Placement {
         let space_before = number(m.get(txn, "space_before")).map_or(0.0, |v| v as f32);
         Some(Self {
             pos: Anchor::from_out(m.get(txn, "pos"))?,
-            space_before: if space_before.is_finite() { space_before.max(0.0) } else { 0.0 },
+            space_before: if space_before.is_finite() {
+                space_before.max(0.0)
+            } else {
+                0.0
+            },
             makes_space: matches!(m.get(txn, "makes_space"), Some(Out::Any(Any::Bool(true)))),
         })
     }
 
     pub(crate) fn fields(&self) -> [(&'static str, Any); 3] {
-        [("pos", self.pos.to_any()), ("space_before", Any::from(f64::from(self.space_before))), ("makes_space", Any::from(self.makes_space))]
+        [
+            ("pos", self.pos.to_any()),
+            ("space_before", Any::from(f64::from(self.space_before))),
+            ("makes_space", Any::from(self.makes_space)),
+        ]
     }
 }
 
@@ -70,13 +80,20 @@ pub struct Ink {
 
 impl Ink {
     pub(crate) fn read(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Self> {
-        let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "points") else { return None };
+        let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "points") else {
+            return None;
+        };
         if b.len() < 16 || b.len() % 8 != 0 {
             return None;
         }
         let points: Vec<[u32; 2]> = bytemuck::pod_collect_to_vec(&b);
         let bounds = stroke::bounds(&points);
-        Some(Self { id, place: Placement::read(txn, m)?, points, bounds })
+        Some(Self {
+            id,
+            place: Placement::read(txn, m)?,
+            points,
+            bounds,
+        })
     }
 
     pub fn height(&self) -> f32 {

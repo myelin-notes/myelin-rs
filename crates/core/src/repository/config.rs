@@ -5,7 +5,11 @@ const DEFAULT_CREDENTIAL: &str = "default";
 
 /// Serializes like the legacy app's `repositoryConfig` pref, so a stored value loads unchanged.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "kebab-case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "kebab-case",
+    rename_all_fields = "camelCase"
+)]
 pub enum RepositoryConfig {
     #[default]
     Local,
@@ -21,7 +25,10 @@ pub enum RepositoryConfig {
 }
 
 fn or(value: &str, default: &str) -> String {
-    Some(value.trim()).filter(|v| !v.is_empty()).unwrap_or(default).to_owned()
+    Some(value.trim())
+        .filter(|v| !v.is_empty())
+        .unwrap_or(default)
+        .to_owned()
 }
 
 fn key_part(value: &str) -> String {
@@ -34,7 +41,11 @@ fn key_part(value: &str) -> String {
         }
         replaced = !ok;
     }
-    if out.is_empty() { "default".into() } else { out }
+    if out.is_empty() {
+        "default".into()
+    } else {
+        out
+    }
 }
 
 impl RepositoryConfig {
@@ -42,7 +53,12 @@ impl RepositoryConfig {
     pub fn normalized(&self) -> Self {
         match self {
             Self::Local => Self::Local,
-            Self::GitHub { owner, repo, branch, credential_id } => Self::GitHub {
+            Self::GitHub {
+                owner,
+                repo,
+                branch,
+                credential_id,
+            } => Self::GitHub {
                 owner: owner.trim().into(),
                 repo: repo.trim().into(),
                 branch: or(branch, DEFAULT_BRANCH),
@@ -70,8 +86,18 @@ impl RepositoryConfig {
     pub fn storage_dir(&self) -> String {
         match self.normalized() {
             Self::Local => "repositories/local".into(),
-            Self::GitHub { owner, repo, branch, .. } => {
-                format!("repositories/github/{}__{}__{}", key_part(&owner), key_part(&repo), key_part(&branch))
+            Self::GitHub {
+                owner,
+                repo,
+                branch,
+                ..
+            } => {
+                format!(
+                    "repositories/github/{}__{}__{}",
+                    key_part(&owner),
+                    key_part(&repo),
+                    key_part(&branch)
+                )
             }
         }
     }

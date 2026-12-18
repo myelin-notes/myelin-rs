@@ -4,7 +4,16 @@ use ui::Theme;
 pub const FIRST_CUSTOM: u8 = 9;
 const HIGHLIGHT_ALPHA: f32 = 0.3;
 
-pub const PRESETS: [[u8; 3]; 8] = [[219, 51, 46], [245, 140, 26], [230, 199, 26], [51, 166, 77], [26, 166, 191], [51, 102, 230], [140, 77, 217], [230, 89, 166]];
+pub const PRESETS: [[u8; 3]; 8] = [
+    [219, 51, 46],
+    [245, 140, 26],
+    [230, 199, 26],
+    [51, 166, 77],
+    [26, 166, 191],
+    [51, 102, 230],
+    [140, 77, 217],
+    [230, 89, 166],
+];
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct CustomColor {
@@ -31,12 +40,23 @@ impl Palette {
         match index {
             0 => ink,
             1..=8 => PRESETS[index as usize - 1],
-            _ => self.custom.iter().find(|c| c.index == index).map_or(ink, |c| c.rgb),
+            _ => self
+                .custom
+                .iter()
+                .find(|c| c.index == index)
+                .map_or(ink, |c| c.rgb),
         }
     }
 
     pub fn resolve(&self, color: u8, ink: [u8; 3]) -> ([u8; 3], f32) {
-        (self.rgb(color, ink), if stroke::is_highlight(color) { HIGHLIGHT_ALPHA } else { 1.0 })
+        (
+            self.rgb(color, ink),
+            if stroke::is_highlight(color) {
+                HIGHLIGHT_ALPHA
+            } else {
+                1.0
+            },
+        )
     }
 
     /// The GPU's lookup, one entry per possible colour byte.
@@ -54,9 +74,17 @@ impl Palette {
         if let Some(c) = self.custom.iter().find(|c| !c.hidden && c.rgb == rgb) {
             return Some(c.index);
         }
-        let index = (FIRST_CUSTOM..stroke::HIGHLIGHT).find(|i| self.custom.iter().all(|c| c.index != *i))?;
+        let index = (FIRST_CUSTOM..stroke::HIGHLIGHT)
+            .find(|i| self.custom.iter().all(|c| c.index != *i))?;
         let at = self.custom.partition_point(|c| c.index < index);
-        self.custom.insert(at, CustomColor { index, rgb, hidden: false });
+        self.custom.insert(
+            at,
+            CustomColor {
+                index,
+                rgb,
+                hidden: false,
+            },
+        );
         Some(index)
     }
 

@@ -3,7 +3,10 @@ use editor::{
     pen::{Pen, StrokeBuilder},
     session::{Phase, Session, Tool},
 };
-use myelin_core::{doc::Document, stroke::{pack, unpack, HIGHLIGHT}};
+use myelin_core::{
+    doc::Document,
+    stroke::{HIGHLIGHT, pack, unpack},
+};
 
 fn last_xy(b: StrokeBuilder) -> [f32; 2] {
     let p = unpack(*b.finish().unwrap().0.last().unwrap()).0;
@@ -25,9 +28,15 @@ fn draw(s: &mut Session, d: &mut Document, pressure: impl Fn(usize) -> f32) -> V
 fn dashed_stroke_breaks_into_dashes() {
     let (mut d, mut s) = (Document::new(), Session::default());
     s.pen.dashed = true;
-    let breaks = draw(&mut s, &mut d, |_| 0.5).iter().filter(|w| !unpack(**w).2).count();
+    let breaks = draw(&mut s, &mut d, |_| 0.5)
+        .iter()
+        .filter(|w| !unpack(**w).2)
+        .count();
     assert!(breaks > 2, "{breaks} dashes");
-    let solid = draw(&mut Session::default(), &mut Document::new(), |_| 0.5).iter().filter(|w| !unpack(**w).2).count();
+    let solid = draw(&mut Session::default(), &mut Document::new(), |_| 0.5)
+        .iter()
+        .filter(|w| !unpack(**w).2)
+        .count();
     assert_eq!(solid, 1);
 }
 
@@ -39,7 +48,11 @@ fn stroke_commits_with_pen_colour() {
     assert!(pts.iter().all(|w| unpack(*w).1 == s.pen.color));
     s.pen.dashed = true;
     s.pen.color = 3;
-    assert!(draw(&mut s, &mut d, |_| 0.5).iter().all(|w| unpack(*w).1 == 3));
+    assert!(
+        draw(&mut s, &mut d, |_| 0.5)
+            .iter()
+            .all(|w| unpack(*w).1 == 3)
+    );
 }
 
 #[test]
@@ -47,11 +60,16 @@ fn pressure_off_ignores_input_pressure() {
     let radii = |on: bool| {
         let mut s = Session::default();
         s.pen.pressure = on;
-        let pts = draw(&mut s, &mut Document::new(), |i| 0.1 + 0.8 * (i % 7) as f32 / 7.0);
+        let pts = draw(&mut s, &mut Document::new(), |i| {
+            0.1 + 0.8 * (i % 7) as f32 / 7.0
+        });
         pts.iter().map(|w| unpack(*w).0[2]).collect::<Vec<_>>()
     };
     let off = radii(false);
-    assert!(off.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-2), "{off:?}");
+    assert!(
+        off.windows(2).all(|w| (w[0] - w[1]).abs() < 1e-2),
+        "{off:?}"
+    );
     let on = radii(true);
     assert!(on.iter().any(|r| (r - on[0]).abs() > 0.05));
 }
@@ -61,10 +79,15 @@ fn stabilization_smooths_the_path() {
     let path = |n: u8| {
         let mut s = Session::default();
         s.pen.stabilization = n;
-        draw(&mut s, &mut Document::new(), |_| 0.5).iter().map(|w| unpack(*w).0[1]).collect::<Vec<_>>()
+        draw(&mut s, &mut Document::new(), |_| 0.5)
+            .iter()
+            .map(|w| unpack(*w).0[1])
+            .collect::<Vec<_>>()
     };
     let (raw, smooth) = (path(0), path(10));
-    let span = |v: &[f32]| v.iter().fold(f32::MIN, |a, b| a.max(*b)) - v.iter().fold(f32::MAX, |a, b| a.min(*b));
+    let span = |v: &[f32]| {
+        v.iter().fold(f32::MIN, |a, b| a.max(*b)) - v.iter().fold(f32::MAX, |a, b| a.min(*b))
+    };
     assert!(span(&smooth) < span(&raw));
 }
 
@@ -86,7 +109,14 @@ fn remove_hides_but_keeps_slot_allocated() {
     let mut s = Session::default();
     let a = s.palette.add([1, 2, 3]).unwrap();
     s.palette.remove(a);
-    assert_eq!(s.palette.custom(), [CustomColor { index: a, rgb: [1, 2, 3], hidden: true }]);
+    assert_eq!(
+        s.palette.custom(),
+        [CustomColor {
+            index: a,
+            rgb: [1, 2, 3],
+            hidden: true
+        }]
+    );
     assert_eq!(s.palette.add([1, 2, 3]), Some(a + 1));
     s.reset();
     assert_eq!(s.palette.custom().len(), 2);
@@ -198,12 +228,28 @@ fn holding_a_closed_stroke_snaps_it_to_a_shape_that_follows_the_pen() {
     use std::time::Duration;
     use web_time::Instant;
     let (mut d, mut s) = (Document::new(), Session::default());
-    let pts = [[100.0, 100.0], [300.0, 100.0], [300.0, 250.0], [100.0, 250.0], [100.0, 103.0]];
+    let pts = [
+        [100.0, 100.0],
+        [300.0, 100.0],
+        [300.0, 250.0],
+        [100.0, 250.0],
+        [100.0, 103.0],
+    ];
     s.pointer(&mut d, 1, Phase::Started, pts[0], 0.5, false);
     for w in pts.windows(2) {
         for k in 1..=20 {
             let t = k as f32 / 20.0;
-            s.pointer(&mut d, 1, Phase::Moved, [w[0][0] + (w[1][0] - w[0][0]) * t, w[0][1] + (w[1][1] - w[0][1]) * t], 0.5, false);
+            s.pointer(
+                &mut d,
+                1,
+                Phase::Moved,
+                [
+                    w[0][0] + (w[1][0] - w[0][0]) * t,
+                    w[0][1] + (w[1][1] - w[0][1]) * t,
+                ],
+                0.5,
+                false,
+            );
         }
     }
     let t0 = Instant::now();
@@ -220,8 +266,18 @@ fn holding_a_closed_stroke_snaps_it_to_a_shape_that_follows_the_pen() {
     assert!(d.strokes(l, 0).is_empty());
     let b = &d.blocks(l)[0];
     assert_eq!(b.id, id);
-    assert!(matches!(b.kind, BlockKind::Shape { shape: Shape::Rect, .. }));
-    assert!((b.rect[0] - 60.0).abs() < 1.0 && (b.rect[1] - 70.0).abs() < 1.0, "{:?}", b.rect);
+    assert!(matches!(
+        b.kind,
+        BlockKind::Shape {
+            shape: Shape::Rect,
+            ..
+        }
+    ));
+    assert!(
+        (b.rect[0] - 60.0).abs() < 1.0 && (b.rect[1] - 70.0).abs() < 1.0,
+        "{:?}",
+        b.rect
+    );
     assert!((b.rect[0] + b.rect[2] - 300.0).abs() < 6.0, "{:?}", b.rect);
 }
 
@@ -247,7 +303,10 @@ fn highlighter_strokes_are_flagged_fixed_width_and_keep_the_flag_when_recoloured
     let (mut d, mut s) = (Document::new(), Session::default());
     s.set_tool(Tool::Highlighter);
     let pts = draw(&mut s, &mut d, |i| 0.1 + 0.8 * (i % 7) as f32 / 7.0);
-    assert!(pts.iter().all(|w| unpack(*w).1 & HIGHLIGHT != 0 && (unpack(*w).0[2] - 18.0).abs() < 0.1));
+    assert!(
+        pts.iter()
+            .all(|w| unpack(*w).1 & HIGHLIGHT != 0 && (unpack(*w).0[2] - 18.0).abs() < 0.1)
+    );
     s.set_tool(Tool::Pen);
     draw(&mut s, &mut d, |_| 0.5);
     s.set_tool(Tool::Select);
@@ -257,7 +316,15 @@ fn highlighter_strokes_are_flagged_fixed_width_and_keep_the_flag_when_recoloured
     assert_eq!(s.group().len(), 2);
     s.set_ink_color(&mut d, 5);
     let l = s.active_layer(&d).unwrap();
-    let mut flags: Vec<_> = (0..2).map(|i| d.stroke(l, i).unwrap().iter().map(|w| unpack(*w).1).collect::<Vec<_>>()).collect();
+    let mut flags: Vec<_> = (0..2)
+        .map(|i| {
+            d.stroke(l, i)
+                .unwrap()
+                .iter()
+                .map(|w| unpack(*w).1)
+                .collect::<Vec<_>>()
+        })
+        .collect();
     flags.sort();
     assert!(flags[0].iter().all(|c| *c == 5) && flags[1].iter().all(|c| *c == 5 | HIGHLIGHT));
 }

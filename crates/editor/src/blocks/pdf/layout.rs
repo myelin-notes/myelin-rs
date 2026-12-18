@@ -6,7 +6,8 @@ const BASE_MAX_PX: f32 = 1024.0;
 /// Pages stacked vertically, left-aligned, in PDF points.
 pub fn natural_size(pages: &[[f32; 2]]) -> [f32; 2] {
     let w = pages.iter().map(|p| p[0]).fold(0.0, f32::max);
-    let h = pages.iter().map(|p| p[1]).sum::<f32>() + GAP * pages.len().saturating_sub(1) as f32;
+    let h =
+        pages.iter().map(|p| p[1]).sum::<f32>() + GAP * pages.len().saturating_sub(1) as f32;
     [w, h]
 }
 
@@ -29,11 +30,17 @@ pub fn page_rects(pages: &[[f32; 2]], rect: [f32; 4]) -> Vec<[f32; 4]> {
         .collect()
 }
 
-pub fn visible_pages(rects: &[[f32; 4]], min: [f32; 2], max: [f32; 2]) -> impl Iterator<Item = usize> + '_ {
+pub fn visible_pages(
+    rects: &[[f32; 4]],
+    min: [f32; 2],
+    max: [f32; 2],
+) -> impl Iterator<Item = usize> + '_ {
     rects
         .iter()
         .enumerate()
-        .filter(move |(_, r)| r[0] <= max[0] && r[1] <= max[1] && r[0] + r[2] >= min[0] && r[1] + r[3] >= min[1])
+        .filter(move |(_, r)| {
+            r[0] <= max[0] && r[1] <= max[1] && r[0] + r[2] >= min[0] && r[1] + r[3] >= min[1]
+        })
         .map(|(i, _)| i)
 }
 
@@ -71,7 +78,11 @@ impl Tile {
 
     /// The tile `levels` buckets coarser that contains this one.
     pub fn ancestor(&self, levels: i32) -> Tile {
-        Tile { bucket: self.bucket - levels, tx: self.tx >> levels, ty: self.ty >> levels }
+        Tile {
+            bucket: self.bucket - levels,
+            tx: self.tx >> levels,
+            ty: self.ty >> levels,
+        }
     }
 }
 
@@ -99,7 +110,12 @@ pub fn tiles(size: [f32; 2], vis: [f32; 4], bucket: i32) -> Vec<Tile> {
 /// UVs of `region` (page-space) within a texture of `tex` texels whose top-left is `origin` at `density` px/pt.
 pub fn sub_uv(origin: [f32; 2], density: f32, tex: [u32; 2], region: [f32; 4]) -> [f32; 4] {
     let u = |v: f32, o: f32, n: u32| (v - o) * density / n as f32;
-    [u(region[0], origin[0], tex[0]), u(region[1], origin[1], tex[1]), u(region[2], origin[0], tex[0]), u(region[3], origin[1], tex[1])]
+    [
+        u(region[0], origin[0], tex[0]),
+        u(region[1], origin[1], tex[1]),
+        u(region[2], origin[0], tex[0]),
+        u(region[3], origin[1], tex[1]),
+    ]
 }
 
 /// The `size` texel region at `at` of an RGBA8 image `width` texels wide.
@@ -117,7 +133,9 @@ pub fn crop(rgba: &[u8], width: u32, at: [u32; 2], size: [u32; 2]) -> Vec<u8> {
 pub fn downsample(rgba: &[u8], from: [u32; 2], to: [u32; 2]) -> Vec<u8> {
     let span = |i: u32, a: u32, b: u32| {
         let lo = (i as u64 * a as u64 / b as u64) as usize;
-        lo..(((i as u64 + 1) * a as u64 / b as u64) as usize).max(lo + 1).min(a as usize)
+        lo..(((i as u64 + 1) * a as u64 / b as u64) as usize)
+            .max(lo + 1)
+            .min(a as usize)
     };
     let mut out = Vec::with_capacity(to[0] as usize * to[1] as usize * 4);
     for y in 0..to[1] {
@@ -126,7 +144,8 @@ pub fn downsample(rgba: &[u8], from: [u32; 2], to: [u32; 2]) -> Vec<u8> {
             let xs = span(x, from[0], to[0]);
             let mut sum = [0u32; 4];
             for sy in ys.clone() {
-                let row = &rgba[(sy * from[0] as usize + xs.start) * 4..(sy * from[0] as usize + xs.end) * 4];
+                let row = &rgba[(sy * from[0] as usize + xs.start) * 4
+                    ..(sy * from[0] as usize + xs.end) * 4];
                 for p in row.as_chunks::<4>().0 {
                     for c in 0..4 {
                         sum[c] += p[c] as u32;

@@ -19,10 +19,19 @@ pub struct Chunk {
 }
 
 pub fn lod_level(zoom: f32) -> usize {
-    (0..LEVELS).rev().find(|&k| zoom <= SWITCH_ZOOM[k]).unwrap_or(0)
+    (0..LEVELS)
+        .rev()
+        .find(|&k| zoom <= SWITCH_ZOOM[k])
+        .unwrap_or(0)
 }
 
-pub fn visible_ranges(chunks: &[Chunk], k: usize, min: [f32; 2], max: [f32; 2], out: &mut Vec<Range<u32>>) {
+pub fn visible_ranges(
+    chunks: &[Chunk],
+    k: usize,
+    min: [f32; 2],
+    max: [f32; 2],
+    out: &mut Vec<Range<u32>>,
+) {
     out.clear();
     for c in chunks {
         if c.max[0] < min[0] || c.min[0] > max[0] || c.max[1] < min[1] || c.min[1] > max[1] {
@@ -89,14 +98,28 @@ impl DragPlan {
     }
 
     /// Hides the layer's dragged strokes from `ranges` and lists the translated ones in `moved`, merging neighbours into runs.
-    pub fn layer(&mut self, doc: &Document, layer: LayerId, ink: &Ink, drags: &[StrokeDrag], ranges: &mut Vec<Range<u32>>, moved: &mut Vec<Range<u32>>) {
+    pub fn layer(
+        &mut self,
+        doc: &Document,
+        layer: LayerId,
+        ink: &Ink,
+        drags: &[StrokeDrag],
+        ranges: &mut Vec<Range<u32>>,
+        moved: &mut Vec<Range<u32>>,
+    ) {
         moved.clear();
         self.holes.clear();
         for d in drags.iter().filter(|d| d.layer == layer) {
-            let Some(hole) = ink.stroke_range(d.index as usize, self.lod) else { continue };
+            let Some(hole) = ink.stroke_range(d.index as usize, self.lod) else {
+                continue;
+            };
             self.holes.push(hole.clone());
             let t = d.shift();
-            if d.rect[2] == d.base[2] && d.rect[3] == d.base[3] && (t[0] - self.by[0]).abs() < 1e-3 && (t[1] - self.by[1]).abs() < 1e-3 {
+            if d.rect[2] == d.base[2]
+                && d.rect[3] == d.base[3]
+                && (t[0] - self.by[0]).abs() < 1e-3
+                && (t[1] - self.by[1]).abs() < 1e-3
+            {
                 moved.push(hole);
             } else if let Some(l0) = doc.stroke(layer, d.index) {
                 mapped_records(&l0, stroke::remap(d.base, d.rect), &mut self.preview);
@@ -104,7 +127,11 @@ impl DragPlan {
         }
         exclude(ranges, &mut self.holes);
         moved.sort_unstable_by_key(|r| r.start);
-        moved.dedup_by(|next, prev| (prev.end == next.start).then(|| prev.end = next.end).is_some());
+        moved.dedup_by(|next, prev| {
+            (prev.end == next.start)
+                .then(|| prev.end = next.end)
+                .is_some()
+        });
     }
 
     pub fn finish(&mut self) {
@@ -129,7 +156,10 @@ pub struct LevelMove {
 /// A packed record moved by `by`, as `pack` would give for the moved point.
 pub fn shift(w: [u32; 2], by: [i32; 2]) -> [u32; 2] {
     const LIM: i32 = 1 << 21;
-    let f = |v: u32, d: i32| (v & !0x3f_ffff) | ((((v << 10) as i32 >> 10) + d).clamp(-LIM, LIM - 1) as u32 & 0x3f_ffff);
+    let f = |v: u32, d: i32| {
+        (v & !0x3f_ffff)
+            | ((((v << 10) as i32 >> 10) + d).clamp(-LIM, LIM - 1) as u32 & 0x3f_ffff)
+    };
     [f(w[0], by[0]), f(w[1], by[1])]
 }
 
@@ -203,11 +233,18 @@ impl Lods {
         self.bounds(s.pts[0].iter().copied());
         for k in 1..LEVELS {
             self.levels[k - 1].clear();
-            self.levels[k - 1].extend(s.pts[k].iter().enumerate().map(|(i, p)| pack(*p, color, i > 0)));
+            self.levels[k - 1].extend(
+                s.pts[k]
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| pack(*p, color, i > 0)),
+            );
         }
         // Each level is checked, as simplifying can fold a stroke that wasn't.
         let highlight = is_highlight(l0[0]);
-        self.overlaps = std::array::from_fn(|k| highlight && self_overlaps(if k == 0 { l0 } else { &self.levels[k - 1] }));
+        self.overlaps = std::array::from_fn(|k| {
+            highlight && self_overlaps(if k == 0 { l0 } else { &self.levels[k - 1] })
+        });
     }
 }
 
@@ -223,9 +260,14 @@ impl Ink {
     /// Brings the ink up to date with `layer`, rebuilding when its epoch changed; GPU state built from the old ink is stale then.
     pub fn sync(&mut self, doc: &Document, layer: &Layer) {
         if self.epoch != layer.epoch() {
-            *self = Ink { epoch: layer.epoch(), ..Ink::default() };
+            *self = Ink {
+                epoch: layer.epoch(),
+                ..Ink::default()
+            };
         }
-        let mut moved = layer.moved()[self.moved.min(layer.moved().len())..].iter().peekable();
+        let mut moved = layer.moved()[self.moved.min(layer.moved().len())..]
+            .iter()
+            .peekable();
         let mut sources: HashMap<u32, MoveSource> = HashMap::new();
         for (p, &i) in layer.removed().iter().enumerate().skip(self.removed) {
             while moved.next_if(|m| m.removal < p).is_some() {}
@@ -241,12 +283,20 @@ impl Ink {
         if layer.strokes() > self.seen {
             let strokes = doc.strokes(layer.id, self.seen as usize);
             let mut valid = strokes.iter().map(Vec::as_slice);
-            let entries: Vec<_> = layer.stroke_bounds()[self.seen as usize..].iter().map(|b| if b[0].is_nan() { None } else { valid.next() }).collect();
+            let entries: Vec<_> = layer.stroke_bounds()[self.seen as usize..]
+                .iter()
+                .map(|b| if b[0].is_nan() { None } else { valid.next() })
+                .collect();
             // ponytail: a move is matched to its new entry by index and L0 length; another edit landing in the same frame could shift
             // the index onto a same-length stroke and show it with the moved one's coarser levels until the next rebuild.
             let mut run = 0;
             for (j, e) in entries.iter().enumerate() {
-                let src = e.and_then(|l0| sources.get(&(self.seen + j as u32)).filter(|s| s.ranges[0].len() == l0.len()).map(|s| (l0, s)));
+                let src = e.and_then(|l0| {
+                    sources
+                        .get(&(self.seen + j as u32))
+                        .filter(|s| s.ranges[0].len() == l0.len())
+                        .map(|s| (l0, s))
+                });
                 if let Some((l0, src)) = src {
                     self.extend(&entries[run..j]);
                     self.push_moved(l0, src);
@@ -264,17 +314,28 @@ impl Ink {
 
     fn source(&self, doc_index: usize, m: &MovedStroke) -> Option<MoveSource> {
         self.stroke_range(doc_index, 0)?;
-        let ranges: [Range<u32>; LEVELS] = std::array::from_fn(|k| self.stroke_range(doc_index, k).unwrap_or(0..0));
+        let ranges: [Range<u32>; LEVELS] =
+            std::array::from_fn(|k| self.stroke_range(doc_index, k).unwrap_or(0..0));
         let staged = std::array::from_fn(|k| {
             if k == 0 {
                 return None;
             }
             let at = ranges[k].start.checked_sub(self.base[k])? as usize;
-            Some(self.staged[k][at..at + ranges[k].len()].iter().map(|w| shift(*w, m.by)).collect())
+            Some(
+                self.staged[k][at..at + ranges[k].len()]
+                    .iter()
+                    .map(|w| shift(*w, m.by))
+                    .collect(),
+            )
         });
         // A translation can't change whether a stroke covers itself.
         let overlaps = std::array::from_fn(|k| self.highlights[k].covers(&ranges[k]));
-        Some(MoveSource { by: m.by, ranges, staged, overlaps })
+        Some(MoveSource {
+            by: m.by,
+            ranges,
+            staged,
+            overlaps,
+        })
     }
 
     /// Re-adds a moved stroke without rebuilding its levels: staged ones are shifted copies, uploaded ones are queued as `LevelMove`s.
@@ -290,7 +351,13 @@ impl Ink {
                 None => {
                     let (r, dst) = (&src.ranges[k], self.total(k));
                     out.resize(r.len(), [0; 2]);
-                    self.queue_move(LevelMove { k, src: r.start, dst, len: r.len() as u32, by: src.by });
+                    self.queue_move(LevelMove {
+                        k,
+                        src: r.start,
+                        dst,
+                        len: r.len() as u32,
+                        by: src.by,
+                    });
                 }
             }
         }
@@ -300,8 +367,16 @@ impl Ink {
 
     // Neighbouring strokes moved together continue the run before them at their level.
     fn queue_move(&mut self, m: LevelMove) {
-        match self.moves.iter_mut().rev().take(LEVELS).find(|c| c.k == m.k) {
-            Some(c) if c.by == m.by && c.src + c.len == m.src && c.dst + c.len == m.dst => c.len += m.len,
+        match self
+            .moves
+            .iter_mut()
+            .rev()
+            .take(LEVELS)
+            .find(|c| c.k == m.k)
+        {
+            Some(c) if c.by == m.by && c.src + c.len == m.src && c.dst + c.len == m.dst => {
+                c.len += m.len
+            }
             _ => self.moves.push(m),
         }
     }
@@ -371,7 +446,11 @@ impl Ink {
             None => false,
         };
         if !open {
-            self.chunks.push(Chunk { min, max, ranges: at.map(|a| a..a) });
+            self.chunks.push(Chunk {
+                min,
+                max,
+                ranges: at.map(|a| a..a),
+            });
         }
         let chunk = self.chunks.last_mut().unwrap();
         for a in 0..2 {
@@ -401,19 +480,29 @@ impl Ink {
     pub fn stroke_range(&self, doc_index: usize, k: usize) -> Option<Range<u32>> {
         let s = *self.index.get(doc_index)? as usize;
         let start = self.starts.get(s)?[k];
-        Some(start..self.starts.get(s + 1).map_or_else(|| self.total(k), |n| n[k]))
+        Some(
+            start
+                ..self
+                    .starts
+                    .get(s + 1)
+                    .map_or_else(|| self.total(k), |n| n[k]),
+        )
     }
 
     /// Zeroed records have cont = false, so the shader draws nothing for segments ending in them and neighbours are unaffected.
     // ponytail: tombstoned records keep their GPU memory until the next full rebuild; compact when waste passes a threshold.
     pub fn remove(&mut self, doc_index: usize) {
-        let ranges: Vec<_> = (0..LEVELS).filter_map(|k| Some((k, self.stroke_range(doc_index, k)?))).collect();
+        let ranges: Vec<_> = (0..LEVELS)
+            .filter_map(|k| Some((k, self.stroke_range(doc_index, k)?)))
+            .collect();
         if doc_index < self.index.len() {
             self.index.remove(doc_index);
         }
         for (k, r) in ranges {
             match r.start.checked_sub(self.base[k]) {
-                Some(s) => self.staged[k][s as usize..(s + r.len() as u32) as usize].fill([0; 2]),
+                Some(s) => {
+                    self.staged[k][s as usize..(s + r.len() as u32) as usize].fill([0; 2])
+                }
                 None => self.clear(k, r),
             }
         }
@@ -452,7 +541,12 @@ impl Ink {
 }
 
 /// Ends with two zero records: the shader reads i+1 and i+2. `dashed` is the pen size when dashing.
-pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, color: u8, dashed: Option<f32>, out: &mut Vec<[u32; 2]>) {
+pub fn live_records<'a>(
+    points: impl Iterator<Item = &'a P3>,
+    color: u8,
+    dashed: Option<f32>,
+    out: &mut Vec<[u32; 2]>,
+) {
     out.clear();
     let mut pts: Vec<P3> = points.copied().collect();
     dedupe(&mut pts);
@@ -474,18 +568,29 @@ pub fn live_records<'a>(points: impl Iterator<Item = &'a P3>, color: u8, dashed:
 /// zoom 4). Otherwise the band only meets itself where parts at least πr apart along it (a U-turn at radius r) come within 2r.
 // ponytail: the fringe is 1 unit at zoom 1; zoomed out it is wider, so near-limit turns may double-blend a faint fringe. Radius is the stroke's widest, exact for the fixed-width highlighter.
 pub fn self_overlaps(records: &[[u32; 2]]) -> bool {
-    let pts: Vec<[f32; 2]> = records.iter().map(|w| unpack(*w).0).map(|p| [p[0], p[1]]).collect();
+    let pts: Vec<[f32; 2]> = records
+        .iter()
+        .map(|w| unpack(*w).0)
+        .map(|p| [p[0], p[1]])
+        .collect();
     let r = records.iter().fold(0.0f32, |m, w| m.max(unpack(*w).0[2]));
     if pts.len() < 3 || r <= 0.0 {
         return false;
     }
     let cont = |i: usize| unpack(records[i]).2;
-    let (add, sub, mul) = (|a: [f32; 2], b: [f32; 2]| [a[0] + b[0], a[1] + b[1]], |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]], |a: [f32; 2], k: f32| [a[0] * k, a[1] * k]);
+    let (add, sub, mul) = (
+        |a: [f32; 2], b: [f32; 2]| [a[0] + b[0], a[1] + b[1]],
+        |a: [f32; 2], b: [f32; 2]| [a[0] - b[0], a[1] - b[1]],
+        |a: [f32; 2], k: f32| [a[0] * k, a[1] * k],
+    );
     let dist = |a: [f32; 2], b: [f32; 2]| (a[0] - b[0]).hypot(a[1] - b[1]);
     // Same tangent as ink.wgsl's `cr_tangent`.
     let tangent = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
         let (da, dc) = (dist(a, b).sqrt().max(1e-3), dist(b, c).sqrt().max(1e-3));
-        add(sub(mul(sub(b, a), 1.0 / da), mul(sub(c, a), 1.0 / (da + dc))), mul(sub(c, b), 1.0 / dc))
+        add(
+            sub(mul(sub(b, a), 1.0 / da), mul(sub(c, a), 1.0 / (da + dc))),
+            mul(sub(c, b), 1.0 / dc),
+        )
     };
     let limit = r + 1.0;
     let mut folded = 0.0f32;
@@ -494,17 +599,43 @@ pub fn self_overlaps(records: &[[u32; 2]]) -> bool {
             continue;
         }
         let (p1, p2) = (pts[i], pts[i + 1]);
-        let p0 = if i > 0 && cont(i) { pts[i - 1] } else { sub(mul(p1, 2.0), p2) };
-        let p3 = if i + 2 < pts.len() && cont(i + 2) { pts[i + 2] } else { sub(mul(p2, 2.0), p1) };
+        let p0 = if i > 0 && cont(i) {
+            pts[i - 1]
+        } else {
+            sub(mul(p1, 2.0), p2)
+        };
+        let p3 = if i + 2 < pts.len() && cont(i + 2) {
+            pts[i + 2]
+        } else {
+            sub(mul(p2, 2.0), p1)
+        };
         let d1 = dist(p1, p2).sqrt();
         let (m1, m2) = (mul(tangent(p0, p1, p2), d1), mul(tangent(p1, p2, p3), d1));
         // Turn between tangents at k/16, so a reversal concentrated at a point isn't stepped over; radius = chord / turn.
         const SAMPLES: usize = 16;
-        let weigh = |w: [f32; 4]| add(add(mul(p1, w[0]), mul(m1, w[1])), add(mul(p2, w[2]), mul(m2, w[3])));
+        let weigh = |w: [f32; 4]| {
+            add(
+                add(mul(p1, w[0]), mul(m1, w[1])),
+                add(mul(p2, w[2]), mul(m2, w[3])),
+            )
+        };
         let at = |t: f32| {
             let (t2, t3) = (t * t, t * t * t);
-            let pos = weigh([2.0 * t3 - 3.0 * t2 + 1.0, t3 - 2.0 * t2 + t, 3.0 * t2 - 2.0 * t3, t3 - t2]);
-            (pos, weigh([6.0 * t2 - 6.0 * t, 3.0 * t2 - 4.0 * t + 1.0, 6.0 * t - 6.0 * t2, 3.0 * t2 - 2.0 * t]))
+            let pos = weigh([
+                2.0 * t3 - 3.0 * t2 + 1.0,
+                t3 - 2.0 * t2 + t,
+                3.0 * t2 - 2.0 * t3,
+                t3 - t2,
+            ]);
+            (
+                pos,
+                weigh([
+                    6.0 * t2 - 6.0 * t,
+                    3.0 * t2 - 4.0 * t + 1.0,
+                    6.0 * t - 6.0 * t2,
+                    3.0 * t2 - 2.0 * t,
+                ]),
+            )
         };
         let (mut pos, mut tan) = at(0.0);
         for k in 1..=SAMPLES {
@@ -512,7 +643,9 @@ pub fn self_overlaps(records: &[[u32; 2]]) -> bool {
             if d == [0.0; 2] {
                 continue;
             }
-            let turn = (tan[0] * d[1] - tan[1] * d[0]).atan2(tan[0] * d[0] + tan[1] * d[1]).abs();
+            let turn = (tan[0] * d[1] - tan[1] * d[0])
+                .atan2(tan[0] * d[0] + tan[1] * d[1])
+                .abs();
             let radius = dist(pos, p) / turn;
             if radius < limit {
                 folded += 0.5 * (limit - radius).powi(2) * turn;
@@ -530,13 +663,18 @@ pub fn self_overlaps(records: &[[u32; 2]]) -> bool {
         arc[i] = arc[i - 1] + dist(pts[i - 1], pts[i]);
     }
     let reach = 2.1 * r;
-    let mut segs: Vec<(f32, usize)> = (0..pts.len() - 1).filter(|&i| cont(i + 1)).map(|i| (pts[i][0].min(pts[i + 1][0]), i)).collect();
+    let mut segs: Vec<(f32, usize)> = (0..pts.len() - 1)
+        .filter(|&i| cont(i + 1))
+        .map(|i| (pts[i][0].min(pts[i + 1][0]), i))
+        .collect();
     segs.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
     for (n, &(_, i)) in segs.iter().enumerate() {
         let max_x = pts[i][0].max(pts[i + 1][0]) + reach;
         for &(_, j) in segs[n + 1..].iter().take_while(|s| s.0 <= max_x) {
             let (lo, hi) = (i.min(j), i.max(j));
-            if arc[hi] - arc[lo + 1] >= std::f32::consts::PI * r && segment_distance([pts[lo], pts[lo + 1]], [pts[hi], pts[hi + 1]]) < reach {
+            if arc[hi] - arc[lo + 1] >= std::f32::consts::PI * r
+                && segment_distance([pts[lo], pts[lo + 1]], [pts[hi], pts[hi + 1]]) < reach
+            {
                 return true;
             }
         }
@@ -545,18 +683,29 @@ pub fn self_overlaps(records: &[[u32; 2]]) -> bool {
 }
 
 fn segment_distance(p: [[f32; 2]; 2], q: [[f32; 2]; 2]) -> f32 {
-    let orient = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
-    let crosses = |p: [[f32; 2]; 2], q: [[f32; 2]; 2]| orient(p[0], p[1], q[0]) * orient(p[0], p[1], q[1]) < 0.0;
+    let orient = |a: [f32; 2], b: [f32; 2], c: [f32; 2]| {
+        (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+    };
+    let crosses = |p: [[f32; 2]; 2], q: [[f32; 2]; 2]| {
+        orient(p[0], p[1], q[0]) * orient(p[0], p[1], q[1]) < 0.0
+    };
     if crosses(p, q) && crosses(q, p) {
         return 0.0;
     }
     let to_segment = |x: [f32; 2], [a, b]: [[f32; 2]; 2]| {
         let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
         let len2 = dx * dx + dy * dy;
-        let t = if len2 > 0.0 { (((x[0] - a[0]) * dx + (x[1] - a[1]) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+        let t = if len2 > 0.0 {
+            (((x[0] - a[0]) * dx + (x[1] - a[1]) * dy) / len2).clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
         (x[0] - a[0] - t * dx).hypot(x[1] - a[1] - t * dy)
     };
-    to_segment(p[0], q).min(to_segment(p[1], q)).min(to_segment(q[0], p)).min(to_segment(q[1], p))
+    to_segment(p[0], q)
+        .min(to_segment(p[1], q))
+        .min(to_segment(q[0], p))
+        .min(to_segment(q[1], p))
 }
 
 fn is_highlight(w: [u32; 2]) -> bool {
@@ -577,7 +726,12 @@ impl Highlights {
         match self.runs.last_mut() {
             Some(last) if last.end == r.start && apart => {
                 last.end = r.end;
-                self.union = [u[0].min(b[0]), u[1].min(b[1]), u[2].max(b[2]), u[3].max(b[3])];
+                self.union = [
+                    u[0].min(b[0]),
+                    u[1].min(b[1]),
+                    u[2].max(b[2]),
+                    u[3].max(b[3]),
+                ];
             }
             _ => {
                 self.runs.push(r);
@@ -590,7 +744,10 @@ impl Highlights {
         self.runs.clear();
         let mut i = 0;
         while i < records.len() {
-            let n = 1 + records[i + 1..].iter().take_while(|w| unpack(**w).2).count();
+            let n = 1 + records[i + 1..]
+                .iter()
+                .take_while(|w| unpack(**w).2)
+                .count();
             if is_highlight(records[i]) {
                 self.push(i as u32..(i + n) as u32, stroke::bounds(&records[i..i + n]));
             }
@@ -599,12 +756,18 @@ impl Highlights {
     }
 
     pub fn covers(&self, r: &Range<u32>) -> bool {
-        self.runs.get(self.runs.partition_point(|b| b.end <= r.start)).is_some_and(|b| b.start <= r.start && r.end <= b.end)
+        self.runs
+            .get(self.runs.partition_point(|b| b.end <= r.start))
+            .is_some_and(|b| b.start <= r.start && r.end <= b.end)
     }
 
     /// The consecutive pieces of `range` in order, each flagged true when it is a batch clipped to `range`.
     pub fn split(&self, range: Range<u32>) -> impl Iterator<Item = (Range<u32>, bool)> + '_ {
-        let runs = if range.is_empty() { &[][..] } else { &self.runs[self.runs.partition_point(|h| h.end <= range.start)..] };
+        let runs = if range.is_empty() {
+            &[][..]
+        } else {
+            &self.runs[self.runs.partition_point(|h| h.end <= range.start)..]
+        };
         let mut batches = runs.iter().take_while(move |h| h.start < range.end);
         let (mut at, end) = (range.start, range.end);
         let mut queued = None;

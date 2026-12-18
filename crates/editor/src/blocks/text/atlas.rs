@@ -16,7 +16,10 @@ pub fn bucket_px(k: i32) -> f32 {
 
 /// The closest bucket to `want` that `has` accepts, preferring the sharper one on ties.
 pub fn nearest(want: i32, has: impl Fn(i32) -> bool) -> Option<i32> {
-    (1..=MAX_K - MIN_K).flat_map(|d| [want + d, want - d]).filter(|k| (MIN_K..=MAX_K).contains(k)).find(|k| has(*k))
+    (1..=MAX_K - MIN_K)
+        .flat_map(|d| [want + d, want - d])
+        .filter(|k| (MIN_K..=MAX_K).contains(k))
+        .find(|k| has(*k))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -44,7 +47,12 @@ pub struct Atlas {
 
 impl Atlas {
     pub fn new(size: u32) -> Self {
-        Self { alloc: AtlasAllocator::new(size2(size as i32, size as i32)), slots: HashMap::new(), size, generation: 0 }
+        Self {
+            alloc: AtlasAllocator::new(size2(size as i32, size as i32)),
+            slots: HashMap::new(),
+            size,
+            generation: 0,
+        }
     }
 
     pub fn size(&self) -> u32 {
@@ -60,7 +68,12 @@ impl Atlas {
     }
 
     /// Reserves room for a bitmap; the flag says the atlas was cleared to make space.
-    pub fn insert(&mut self, key: GlyphKey, origin: [i32; 2], [w, h]: [u32; 2]) -> (Slot, bool) {
+    pub fn insert(
+        &mut self,
+        key: GlyphKey,
+        origin: [i32; 2],
+        [w, h]: [u32; 2],
+    ) -> (Slot, bool) {
         let mut reset = false;
         let mut rect = None;
         if w > 0 && h > 0 {
@@ -75,7 +88,14 @@ impl Atlas {
                 reset = true;
                 alloc = self.alloc.allocate(want);
             }
-            rect = alloc.map(|a| [a.rectangle.min.x as u32 + 1, a.rectangle.min.y as u32 + 1, w, h]);
+            rect = alloc.map(|a| {
+                [
+                    a.rectangle.min.x as u32 + 1,
+                    a.rectangle.min.y as u32 + 1,
+                    w,
+                    h,
+                ]
+            });
         }
         let slot = Slot { rect, origin };
         self.slots.insert(key, slot);

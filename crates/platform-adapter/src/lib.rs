@@ -9,9 +9,9 @@ pub mod lifecycle;
 pub mod pen;
 pub mod pencil;
 pub mod store;
+mod subscriber;
 pub mod tablet;
 pub mod touch;
-mod subscriber;
 pub mod web_auth;
 
 // `test`: android/convert.rs is pure and its tests run on the host.
@@ -33,7 +33,8 @@ pub fn application() -> gpui::Application {
 /// The OS "reduce motion" accessibility setting; Android has no such flag, so it means animations are turned off.
 pub fn reduce_motion() -> bool {
     #[cfg(target_os = "macos")]
-    return objc2_app_kit::NSWorkspace::sharedWorkspace().accessibilityDisplayShouldReduceMotion();
+    return objc2_app_kit::NSWorkspace::sharedWorkspace()
+        .accessibilityDisplayShouldReduceMotion();
     #[cfg(target_os = "ios")]
     return objc2_ui_kit::UIAccessibilityIsReduceMotionEnabled();
     #[cfg(target_os = "android")]
@@ -50,10 +51,19 @@ pub fn app_data_dir() -> Option<std::path::PathBuf> {
     return var_os("MOBL_DATA_DIR").map(PathBuf::from);
     // The iOS sandbox sets HOME to the app container.
     #[cfg(any(target_os = "macos", target_os = "ios"))]
-    return var_os("HOME").map(|h| PathBuf::from(h).join("Library/Application Support").join(ID));
+    return var_os("HOME").map(|h| {
+        PathBuf::from(h)
+            .join("Library/Application Support")
+            .join(ID)
+    });
     #[cfg(target_os = "windows")]
     return var_os("APPDATA").map(|d| PathBuf::from(d).join(ID));
-    #[cfg(not(any(target_os = "android", target_os = "macos", target_os = "ios", target_os = "windows")))]
+    #[cfg(not(any(
+        target_os = "android",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "windows"
+    )))]
     return var_os("HOME").map(|h| PathBuf::from(h).join(".local/share").join(ID));
 }
 

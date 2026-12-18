@@ -6,7 +6,7 @@ use crate::{
     gpu,
     ink::Highlights,
     palette::Palette,
-    textures::{self, TextureKey, TextureCache},
+    textures::{self, TextureCache, TextureKey},
 };
 
 #[repr(C)]
@@ -32,8 +32,13 @@ pub(crate) struct QuadInst {
 }
 
 pub(crate) fn quad_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 3] = wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
-    wgpu::VertexBufferLayout { array_stride: size_of::<QuadInst>() as u64, step_mode: wgpu::VertexStepMode::Instance, attributes: &ATTRS }
+    const ATTRS: [wgpu::VertexAttribute; 3] =
+        wgpu::vertex_attr_array![0 => Float32x4, 1 => Float32x4, 2 => Float32x4];
+    wgpu::VertexBufferLayout {
+        array_stride: size_of::<QuadInst>() as u64,
+        step_mode: wgpu::VertexStepMode::Instance,
+        attributes: &ATTRS,
+    }
 }
 
 /// A world-space triangle-list vertex; `color` is premultiplied, target-space.
@@ -45,8 +50,13 @@ pub(crate) struct FillVertex {
 }
 
 fn fill_vertex_layout() -> wgpu::VertexBufferLayout<'static> {
-    const ATTRS: [wgpu::VertexAttribute; 2] = wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
-    wgpu::VertexBufferLayout { array_stride: size_of::<FillVertex>() as u64, step_mode: wgpu::VertexStepMode::Vertex, attributes: &ATTRS }
+    const ATTRS: [wgpu::VertexAttribute; 2] =
+        wgpu::vertex_attr_array![0 => Float32x2, 1 => Float32x4];
+    wgpu::VertexBufferLayout {
+        array_stride: size_of::<FillVertex>() as u64,
+        step_mode: wgpu::VertexStepMode::Vertex,
+        attributes: &ATTRS,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,26 +83,64 @@ pub struct Quad {
 
 impl Quad {
     pub fn solid(rect: [f32; 4], color: [f32; 4]) -> Self {
-        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: color, src: QuadSrc::Solid }
+        Self {
+            rect,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            tint: color,
+            src: QuadSrc::Solid,
+        }
     }
 
     pub fn textured(rect: [f32; 4], tex: TextureKey, alpha: f32) -> Self {
-        Self { rect, uv: [0.0, 0.0, 1.0, 1.0], tint: [alpha; 4], src: QuadSrc::Texture(tex) }
+        Self {
+            rect,
+            uv: [0.0, 0.0, 1.0, 1.0],
+            tint: [alpha; 4],
+            src: QuadSrc::Texture(tex),
+        }
     }
 
     pub fn rounded(rect: [f32; 4], radius: f32, color: [f32; 4]) -> Self {
         let r = radius.min(rect[2] / 2.0).min(rect[3] / 2.0);
-        Self { rect, uv: [rect[2] / 2.0, rect[3] / 2.0, r, 0.0], tint: color, src: QuadSrc::Round }
+        Self {
+            rect,
+            uv: [rect[2] / 2.0, rect[3] / 2.0, r, 0.0],
+            tint: color,
+            src: QuadSrc::Round,
+        }
     }
 
     /// A CSS box shadow of `rect`: `blur` is the CSS blur radius, `spread` may be negative.
-    pub fn shadow(rect: [f32; 4], radius: f32, offset: [f32; 2], blur: f32, spread: f32, color: [f32; 4]) -> Self {
-        let (hw, hh) = ((rect[2] / 2.0 + spread).max(0.0), (rect[3] / 2.0 + spread).max(0.0));
+    pub fn shadow(
+        rect: [f32; 4],
+        radius: f32,
+        offset: [f32; 2],
+        blur: f32,
+        spread: f32,
+        color: [f32; 4],
+    ) -> Self {
+        let (hw, hh) = (
+            (rect[2] / 2.0 + spread).max(0.0),
+            (rect[3] / 2.0 + spread).max(0.0),
+        );
         let sigma = blur / 2.0;
         let pad = 3.0 * sigma;
-        let (cx, cy) = (rect[0] + rect[2] / 2.0 + offset[0], rect[1] + rect[3] / 2.0 + offset[1]);
+        let (cx, cy) = (
+            rect[0] + rect[2] / 2.0 + offset[0],
+            rect[1] + rect[3] / 2.0 + offset[1],
+        );
         let r = (radius + spread).clamp(0.0, hw.min(hh));
-        Self { rect: [cx - hw - pad, cy - hh - pad, 2.0 * (hw + pad), 2.0 * (hh + pad)], uv: [hw, hh, r, sigma], tint: color, src: QuadSrc::Round }
+        Self {
+            rect: [
+                cx - hw - pad,
+                cy - hh - pad,
+                2.0 * (hw + pad),
+                2.0 * (hh + pad),
+            ],
+            uv: [hw, hh, r, sigma],
+            tint: color,
+            src: QuadSrc::Round,
+        }
     }
 }
 
@@ -169,7 +217,11 @@ pub struct Renderer {
 }
 
 pub fn srgb_to_linear(c: f32) -> f32 {
-    if c <= 0.04045 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+    if c <= 0.04045 {
+        c / 12.92
+    } else {
+        ((c + 0.055) / 1.055).powf(2.4)
+    }
 }
 
 pub fn target_color(rgba: [f32; 4], srgb: bool) -> [f32; 4] {
@@ -177,14 +229,24 @@ pub fn target_color(rgba: [f32; 4], srgb: bool) -> [f32; 4] {
     [f(rgba[0]), f(rgba[1]), f(rgba[2]), rgba[3]]
 }
 
-fn live_buffer(device: &wgpu::Device, layout: &wgpu::BindGroupLayout, cap: u64) -> LiveStrokeBuffer {
+fn live_buffer(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    cap: u64,
+) -> LiveStrokeBuffer {
     let buf = gpu::points_buffer(device, cap, wgpu::BufferUsages::COPY_DST);
     let bind_group = gpu::points_bind_group(device, layout, &buf.buf);
     LiveStrokeBuffer { buf, bind_group }
 }
 
 /// Uploads `records` and returns how many instances to draw (the two trailing zero records are not).
-fn fill(slot: &mut LiveStrokeBuffer, device: &wgpu::Device, queue: &wgpu::Queue, layout: &wgpu::BindGroupLayout, records: &[[u32; 2]]) -> u32 {
+fn fill(
+    slot: &mut LiveStrokeBuffer,
+    device: &wgpu::Device,
+    queue: &wgpu::Queue,
+    layout: &wgpu::BindGroupLayout,
+    records: &[[u32; 2]],
+) -> u32 {
     let n = records.len().saturating_sub(2) as u32;
     if n > 0 {
         let bytes = bytemuck::cast_slice(records);
@@ -197,10 +259,17 @@ fn fill(slot: &mut LiveStrokeBuffer, device: &wgpu::Device, queue: &wgpu::Queue,
 }
 
 impl Renderer {
-    pub fn new(device: &wgpu::Device, queue: &wgpu::Queue, format: wgpu::TextureFormat) -> Self {
+    pub fn new(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        format: wgpu::TextureFormat,
+    ) -> Self {
         let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("ink"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(include_str!("globals.wgsl"), include_str!("ink.wgsl")))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(
+                include_str!("globals.wgsl"),
+                include_str!("ink.wgsl")
+            ))),
         });
         let uniform_buf = |label| {
             device.create_buffer(&wgpu::BufferDescriptor {
@@ -210,27 +279,57 @@ impl Renderer {
                 mapped_at_creation: false,
             })
         };
-        let (uniforms, moved_uniforms) = (uniform_buf("ink-uniforms"), uniform_buf("ink-moved-uniforms"));
+        let (uniforms, moved_uniforms) = (
+            uniform_buf("ink-uniforms"),
+            uniform_buf("ink-moved-uniforms"),
+        );
         let palette = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("ink-palette"),
             size: 256 * 16,
             usage: wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
             mapped_at_creation: false,
         });
-        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry { binding, visibility, ty, count: None };
-        let buffer = |ty| wgpu::BindingType::Buffer { ty, has_dynamic_offset: false, min_binding_size: None };
-        let globals_layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ink-globals-layout"),
-            entries: &[
-                entry(0, wgpu::ShaderStages::VERTEX_FRAGMENT, buffer(wgpu::BufferBindingType::Uniform)),
-                entry(1, wgpu::ShaderStages::VERTEX, buffer(wgpu::BufferBindingType::Storage { read_only: true })),
-            ],
-        });
+        let entry = |binding, visibility, ty| wgpu::BindGroupLayoutEntry {
+            binding,
+            visibility,
+            ty,
+            count: None,
+        };
+        let buffer = |ty| wgpu::BindingType::Buffer {
+            ty,
+            has_dynamic_offset: false,
+            min_binding_size: None,
+        };
+        let globals_layout =
+            device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+                label: Some("ink-globals-layout"),
+                entries: &[
+                    entry(
+                        0,
+                        wgpu::ShaderStages::VERTEX_FRAGMENT,
+                        buffer(wgpu::BufferBindingType::Uniform),
+                    ),
+                    entry(
+                        1,
+                        wgpu::ShaderStages::VERTEX,
+                        buffer(wgpu::BufferBindingType::Storage { read_only: true }),
+                    ),
+                ],
+            });
         let globals_for = |u: &wgpu::Buffer| {
             device.create_bind_group(&wgpu::BindGroupDescriptor {
                 label: Some("ink-globals"),
                 layout: &globals_layout,
-                entries: &[wgpu::BindGroupEntry { binding: 0, resource: u.as_entire_binding() }, wgpu::BindGroupEntry { binding: 1, resource: palette.as_entire_binding() }],
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: u.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: palette.as_entire_binding(),
+                    },
+                ],
             })
         };
         let (globals, moved_globals) = (globals_for(&uniforms), globals_for(&moved_uniforms));
@@ -246,35 +345,72 @@ impl Renderer {
             "ink_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
-        let blend = |(src_factor, dst_factor, operation)| wgpu::BlendComponent { src_factor, dst_factor, operation };
+        let blend = |(src_factor, dst_factor, operation)| wgpu::BlendComponent {
+            src_factor,
+            dst_factor,
+            operation,
+        };
         let (cover, paint) = {
             use wgpu::{BlendFactor as F, BlendOperation as O};
             (
-                wgpu::BlendState { color: blend((F::Zero, F::One, O::Add)), alpha: blend((F::One, F::One, O::Min)) },
-                wgpu::BlendState { color: blend((F::OneMinusDstAlpha, F::DstAlpha, O::Add)), alpha: blend((F::One, F::Zero, O::Add)) },
+                wgpu::BlendState {
+                    color: blend((F::Zero, F::One, O::Add)),
+                    alpha: blend((F::One, F::One, O::Min)),
+                },
+                wgpu::BlendState {
+                    color: blend((F::OneMinusDstAlpha, F::DstAlpha, O::Add)),
+                    alpha: blend((F::One, F::Zero, O::Add)),
+                },
             )
         };
-        let highlight_pipelines = [("hl_cover", "ink_vs", "hl_cover_fs", cover, wgpu::ColorWrites::ALPHA), ("hl_box", "hl_box_vs", "hl_box_fs", paint, wgpu::ColorWrites::ALL)]
-            .map(|(label, vs, fs, blend, mask)| {
-                gpu::blend_pipeline(
-                    device,
-                    format,
-                    label,
-                    &shader,
-                    &[Some(&globals_layout), Some(&points_layout)],
-                    &[],
-                    vs,
-                    fs,
-                    wgpu::PrimitiveTopology::TriangleStrip,
-                    blend,
-                    mask,
-                )
-            });
-        let grid_pipeline =
-            gpu::pipeline(device, format, "grid", &shader, &[Some(&globals_layout)], &[], "grid_vs", "grid_fs", wgpu::PrimitiveTopology::TriangleList);
+        let highlight_pipelines = [
+            (
+                "hl_cover",
+                "ink_vs",
+                "hl_cover_fs",
+                cover,
+                wgpu::ColorWrites::ALPHA,
+            ),
+            (
+                "hl_box",
+                "hl_box_vs",
+                "hl_box_fs",
+                paint,
+                wgpu::ColorWrites::ALL,
+            ),
+        ]
+        .map(|(label, vs, fs, blend, mask)| {
+            gpu::blend_pipeline(
+                device,
+                format,
+                label,
+                &shader,
+                &[Some(&globals_layout), Some(&points_layout)],
+                &[],
+                vs,
+                fs,
+                wgpu::PrimitiveTopology::TriangleStrip,
+                blend,
+                mask,
+            )
+        });
+        let grid_pipeline = gpu::pipeline(
+            device,
+            format,
+            "grid",
+            &shader,
+            &[Some(&globals_layout)],
+            &[],
+            "grid_vs",
+            "grid_fs",
+            wgpu::PrimitiveTopology::TriangleList,
+        );
         let quad_shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
             label: Some("quad"),
-            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(include_str!("globals.wgsl"), include_str!("quad.wgsl")))),
+            source: wgpu::ShaderSource::Wgsl(Cow::Borrowed(concat!(
+                include_str!("globals.wgsl"),
+                include_str!("quad.wgsl")
+            ))),
         });
         let quad_layout = textures::quad_layout(device);
         let quad_pipeline = gpu::pipeline(
@@ -321,12 +457,21 @@ impl Renderer {
             "fill_fs",
             wgpu::PrimitiveTopology::TriangleList,
         );
-        let fill_buf = gpu::GrowBuffer::new(device, "fills", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, 1024 * size_of::<FillVertex>() as u64);
+        let fill_buf = gpu::GrowBuffer::new(
+            device,
+            "fills",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            1024 * size_of::<FillVertex>() as u64,
+        );
         let white_tex = device.create_texture_with_data(
             queue,
             &wgpu::TextureDescriptor {
                 label: Some("white"),
-                size: wgpu::Extent3d { width: 1, height: 1, depth_or_array_layers: 1 },
+                size: wgpu::Extent3d {
+                    width: 1,
+                    height: 1,
+                    depth_or_array_layers: 1,
+                },
                 mip_level_count: 1,
                 sample_count: 1,
                 dimension: wgpu::TextureDimension::D2,
@@ -338,8 +483,18 @@ impl Renderer {
             &[255; 4],
         );
         let sampler = device.create_sampler(&Default::default());
-        let white = textures::texture_bind_group(device, &quad_layout, &white_tex.create_view(&Default::default()), &sampler);
-        let quad_buf = gpu::GrowBuffer::new(device, "quads", wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST, 256 * size_of::<QuadInst>() as u64);
+        let white = textures::texture_bind_group(
+            device,
+            &quad_layout,
+            &white_tex.create_view(&Default::default()),
+            &sampler,
+        );
+        let quad_buf = gpu::GrowBuffer::new(
+            device,
+            "quads",
+            wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+            256 * size_of::<QuadInst>() as u64,
+        );
         let live = live_buffer(device, &points_layout, 1024);
         let preview = live_buffer(device, &points_layout, 1024);
         let anchored = live_buffer(device, &points_layout, 1024);
@@ -384,21 +539,45 @@ impl Renderer {
         &self.points_layout
     }
 
-    pub fn set_palette(&mut self, queue: &wgpu::Queue, palette: &Palette, ink: [u8; 3], srgb: bool) {
-        if self.uploaded.as_ref().is_some_and(|(p, i)| p == palette && *i == ink) {
+    pub fn set_palette(
+        &mut self,
+        queue: &wgpu::Queue,
+        palette: &Palette,
+        ink: [u8; 3],
+        srgb: bool,
+    ) {
+        if self
+            .uploaded
+            .as_ref()
+            .is_some_and(|(p, i)| p == palette && *i == ink)
+        {
             return;
         }
         self.uploaded = Some((palette.clone(), ink));
         let resolved = palette.table(ink);
         let table: [[f32; 4]; 256] = std::array::from_fn(|i| {
             let ([r, g, b], a) = resolved[i];
-            target_color([f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0, a], srgb)
+            target_color(
+                [
+                    f32::from(r) / 255.0,
+                    f32::from(g) / 255.0,
+                    f32::from(b) / 255.0,
+                    a,
+                ],
+                srgb,
+            )
         });
         self.colors = table;
         queue.write_buffer(&self.palette, 0, bytemuck::cast_slice(&table));
     }
 
-    pub fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, view: &wgpu::TextureView, f: &Frame) -> u32 {
+    pub fn draw(
+        &mut self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        view: &wgpu::TextureView,
+        f: &Frame,
+    ) -> u32 {
         let px_per_unit = f.zoom * f.scale;
         let n_max = ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16);
         let (grid_step, grid_minor_alpha) = grid_level(f.zoom);
@@ -419,14 +598,33 @@ impl Renderer {
             queue.write_buffer(&self.moved_uniforms, 0, bytemuck::bytes_of(&u));
         }
         let live_points = fill(&mut self.live, device, queue, &self.points_layout, f.live);
-        let preview_points = fill(&mut self.preview, device, queue, &self.points_layout, f.preview);
-        let anchored_points = fill(&mut self.anchored, device, queue, &self.points_layout, f.anchored);
-        for (records, out) in [f.live, f.preview, f.anchored].into_iter().zip(&mut self.highlight_runs) {
+        let preview_points = fill(
+            &mut self.preview,
+            device,
+            queue,
+            &self.points_layout,
+            f.preview,
+        );
+        let anchored_points = fill(
+            &mut self.anchored,
+            device,
+            queue,
+            &self.points_layout,
+            f.anchored,
+        );
+        for (records, out) in [f.live, f.preview, f.anchored]
+            .into_iter()
+            .zip(&mut self.highlight_runs)
+        {
             out.rebuild(records);
         }
 
         self.quad_scratch.clear();
-        self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst { rect: q.rect, uv: q.uv, tint: q.tint }));
+        self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst {
+            rect: q.rect,
+            uv: q.uv,
+            tint: q.tint,
+        }));
         let bytes = bytemuck::cast_slice(&self.quad_scratch);
         self.quad_buf.reserve(device, queue, bytes.len() as u64, 0);
         queue.write_buffer(&self.quad_buf.buf, 0, bytes);
@@ -438,7 +636,9 @@ impl Renderer {
         }
 
         let verts = 2 * (n_max + 3);
-        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("background") });
+        let mut enc = device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
+            label: Some("background"),
+        });
         let mut instances = live_points + preview_points + anchored_points;
         {
             let [r, g, b, a] = f.background.map(f64::from);
@@ -468,7 +668,10 @@ impl Renderer {
                     let mut i = layer.quads.start;
                     while i < layer.quads.end {
                         let src = f.quads[i].src;
-                        let n = f.quads[i..layer.quads.end].iter().take_while(|q| q.src == src).count();
+                        let n = f.quads[i..layer.quads.end]
+                            .iter()
+                            .take_while(|q| q.src == src)
+                            .count();
                         let bg = match src {
                             QuadSrc::Solid | QuadSrc::Round => Some(&self.white),
                             QuadSrc::Texture(k) => f.textures.bind_group(k),
@@ -482,7 +685,13 @@ impl Renderer {
                             };
                             if bound != Some(pipeline) {
                                 bound = Some(pipeline);
-                                pass.set_pipeline([&self.quad_pipeline, &self.glyph_pipeline, &self.round_pipeline][pipeline]);
+                                pass.set_pipeline(
+                                    [
+                                        &self.quad_pipeline,
+                                        &self.glyph_pipeline,
+                                        &self.round_pipeline,
+                                    ][pipeline],
+                                );
                             }
                             pass.set_bind_group(1, bg, &[]);
                             pass.draw(0..4, i as u32..(i + n) as u32);
@@ -537,7 +746,13 @@ impl Renderer {
     }
 
     /// Draws `range` with the ink pipeline bound, giving each highlighter batch in it the cover and box passes so it never blends over itself.
-    fn draw_strokes(&self, pass: &mut wgpu::RenderPass, verts: u32, range: Range<u32>, highlights: &Highlights) {
+    fn draw_strokes(
+        &self,
+        pass: &mut wgpu::RenderPass,
+        verts: u32,
+        range: Range<u32>,
+        highlights: &Highlights,
+    ) {
         let [cover, paint] = &self.highlight_pipelines;
         for (r, batch) in highlights.split(range) {
             if !batch {
@@ -581,40 +796,80 @@ mod tests {
                 memory_budget_thresholds: wgpu::MemoryBudgetThresholds::default(),
                 display: None,
             });
-            let adapter = instance.request_adapter(&wgpu::RequestAdapterOptions::default()).await.ok()?;
-            adapter.request_device(&wgpu::DeviceDescriptor::default()).await.ok()
+            let adapter = instance
+                .request_adapter(&wgpu::RequestAdapterOptions::default())
+                .await
+                .ok()?;
+            adapter
+                .request_device(&wgpu::DeviceDescriptor::default())
+                .await
+                .ok()
         })
     }
 
     /// Green channel of `strokes` drawn as highlights on white: as live ink, which always takes the highlight passes, or as
     /// a layer with no highlight batches, which draws them like pen ink. Asserts the target is left opaque, as the passes must leave it.
-    fn render(device: &wgpu::Device, queue: &wgpu::Queue, [w, h]: [u32; 2], strokes: &[Vec<P3>], passes: bool, zoom: f32) -> Vec<u8> {
+    fn render(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        [w, h]: [u32; 2],
+        strokes: &[Vec<P3>],
+        passes: bool,
+        zoom: f32,
+    ) -> Vec<u8> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut r = Renderer::new(device, queue, format);
         r.set_palette(queue, &Palette::default(), [0; 3], false);
-        let mut records: Vec<[u32; 2]> = strokes.iter().flat_map(|s| pack_stroke(s, 1 | HIGHLIGHT)).collect();
+        let mut records: Vec<[u32; 2]> = strokes
+            .iter()
+            .flat_map(|s| pack_stroke(s, 1 | HIGHLIGHT))
+            .collect();
         let n = records.len() as u32;
         records.extend([[0; 2]; 2]);
-        let points = gpu::points_buffer(device, records.len() as u64, wgpu::BufferUsages::COPY_DST);
+        let points =
+            gpu::points_buffer(device, records.len() as u64, wgpu::BufferUsages::COPY_DST);
         queue.write_buffer(&points.buf, 0, bytemuck::cast_slice(&records));
         let bind_group = gpu::points_bind_group(device, r.points_layout(), &points.buf);
         let target = device.create_texture(&wgpu::TextureDescriptor {
             label: None,
-            size: wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
             format,
-            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC | wgpu::TextureUsages::TEXTURE_BINDING,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT
+                | wgpu::TextureUsages::COPY_SRC
+                | wgpu::TextureUsages::TEXTURE_BINDING,
             view_formats: &[],
         });
         let view = target.create_view(&Default::default());
         let (wake, _rx) = futures::channel::mpsc::unbounded();
-        let executor = gpui::BackgroundExecutor::new(std::sync::Arc::new(gpui::TestDispatcher::new(0)));
-        let cache = TextureCache::new(device, textures::quad_layout(device), false, executor, wake);
-        let atlas = textures::texture_bind_group(device, r.quad_layout(), &view, &device.create_sampler(&Default::default()));
+        let executor =
+            gpui::BackgroundExecutor::new(std::sync::Arc::new(gpui::TestDispatcher::new(0)));
+        let cache =
+            TextureCache::new(device, textures::quad_layout(device), false, executor, wake);
+        let atlas = textures::texture_bind_group(
+            device,
+            r.quad_layout(),
+            &view,
+            &device.create_sampler(&Default::default()),
+        );
         let range = 0..n;
-        let layer = LayerDraw { quads: 0..0, bind_group: &bind_group, ranges: std::slice::from_ref(&range), highlights: &Highlights::default(), moved: &[], anchored: 0..0, fills: 0..0, live: false, preview: false };
+        let layer = LayerDraw {
+            quads: 0..0,
+            bind_group: &bind_group,
+            ranges: std::slice::from_ref(&range),
+            highlights: &Highlights::default(),
+            moved: &[],
+            anchored: 0..0,
+            fills: 0..0,
+            live: false,
+            preview: false,
+        };
         let frame = Frame {
             offset: [0.0; 2],
             zoom,
@@ -622,7 +877,11 @@ mod tests {
             viewport_px: [w as f32, h as f32],
             background: [1.0; 4],
             grid_color: [0.0; 4],
-            layers: if passes { &[] } else { std::slice::from_ref(&layer) },
+            layers: if passes {
+                &[]
+            } else {
+                std::slice::from_ref(&layer)
+            },
             live: if passes { &records } else { &[] },
             preview: &[],
             moved_by: [0.0; 2],
@@ -634,21 +893,42 @@ mod tests {
         };
         r.draw(device, queue, &view, &frame);
         let row = (w * 4).next_multiple_of(256);
-        let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: u64::from(row * h), usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ, mapped_at_creation: false });
+        let buf = device.create_buffer(&wgpu::BufferDescriptor {
+            label: None,
+            size: u64::from(row * h),
+            usage: wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ,
+            mapped_at_creation: false,
+        });
         let mut enc = device.create_command_encoder(&Default::default());
         enc.copy_texture_to_buffer(
             target.as_image_copy(),
-            wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferInfo {
+                buffer: &buf,
+                layout: wgpu::TexelCopyBufferLayout {
+                    offset: 0,
+                    bytes_per_row: Some(row),
+                    rows_per_image: None,
+                },
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
         queue.submit([enc.finish()]);
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
         let px = buf.slice(..).get_mapped_range();
         let at = |y: u32, x: u32, c: u32| px[(y * row + x * 4 + c) as usize];
-        let clear = (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).find(|&(y, x)| at(y, x, 3) != 255);
+        let clear = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (y, x)))
+            .find(|&(y, x)| at(y, x, 3) != 255);
         assert_eq!(clear, None, "pixel left translucent");
-        (0..h).flat_map(|y| (0..w).map(move |x| (y, x))).map(|(y, x)| at(y, x, 1)).collect()
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (y, x)))
+            .map(|(y, x)| at(y, x, 1))
+            .collect()
     }
 
     fn pts(xy: &[[f32; 2]], r: f32) -> Vec<P3> {
@@ -657,21 +937,60 @@ mod tests {
 
     #[test]
     fn a_highlight_stroke_never_darkens_where_it_overlaps_itself_but_separate_strokes_stack() {
-        let Some((device, queue)) = device() else { return };
+        let Some((device, queue)) = device() else {
+            return;
+        };
         let size = [64, 16];
         let row = |img: Vec<u8>| img[8 * 64..9 * 64].to_vec();
-        let once = row(render(&device, &queue, size, &[pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0)], true, 1.0));
-        let back_and_forth = row(render(&device, &queue, size, &[pts(&[[8.0, 8.0], [56.0, 8.0], [20.0, 8.5], [44.0, 7.5]], 4.0)], true, 1.0));
-        let twice = row(render(&device, &queue, size, &[pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0), pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0)], true, 1.0));
+        let once = row(render(
+            &device,
+            &queue,
+            size,
+            &[pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0)],
+            true,
+            1.0,
+        ));
+        let back_and_forth = row(render(
+            &device,
+            &queue,
+            size,
+            &[pts(
+                &[[8.0, 8.0], [56.0, 8.0], [20.0, 8.5], [44.0, 7.5]],
+                4.0,
+            )],
+            true,
+            1.0,
+        ));
+        let twice = row(render(
+            &device,
+            &queue,
+            size,
+            &[
+                pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0),
+                pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0),
+            ],
+            true,
+            1.0,
+        ));
         assert!(once[32] < 220, "stroke drawn: {once:?}");
-        assert_eq!(back_and_forth[8..56], once[8..56], "{back_and_forth:?} vs {once:?}");
+        assert_eq!(
+            back_and_forth[8..56],
+            once[8..56],
+            "{back_and_forth:?} vs {once:?}"
+        );
         assert!(twice[32] < once[32] - 20, "{twice:?}");
         // Loops past one box, and its radius swells past 30 between each pair of 30-wide points, one pair straddling the
         // top; `render` checks the boxes cover it all.
         let swell: Vec<P3> = (0..20)
             .map(|i| (15.0 + 30.0 * i as f32).to_radians())
             .enumerate()
-            .map(|(i, a)| [80.0 + 20.0 * a.cos(), 80.0 + 20.0 * a.sin(), if i % 4 < 2 { 1.0 } else { 30.0 }])
+            .map(|(i, a)| {
+                [
+                    80.0 + 20.0 * a.cos(),
+                    80.0 + 20.0 * a.sin(),
+                    if i % 4 < 2 { 1.0 } else { 30.0 },
+                ]
+            })
             .collect();
         render(&device, &queue, [160, 160], &[swell], true, 1.0);
     }
@@ -679,30 +998,72 @@ mod tests {
     // Guards `ink::self_overlaps` against the shader: it flags a stroke exactly when skipping the passes would show.
     #[test]
     fn strokes_skip_the_highlight_passes_exactly_when_that_draws_the_same() {
-        let Some((device, queue)) = device() else { return };
+        let Some((device, queue)) = device() else {
+            return;
+        };
         let r = 18.0;
-        let arc = |radius: f32, turn: f32, n: usize| (0..=n).map(|i| i as f32 / n as f32 * turn).map(|a| [120.0 + radius * a.cos(), 120.0 + radius * a.sin()]).collect::<Vec<_>>();
-        let zigzag = |amp: f32, step: f32| (0..60).map(|i| [30.0 + i as f32 * step, 120.0 + if i % 2 == 0 { amp } else { -amp }]).collect::<Vec<_>>();
+        let arc = |radius: f32, turn: f32, n: usize| {
+            (0..=n)
+                .map(|i| i as f32 / n as f32 * turn)
+                .map(|a| [120.0 + radius * a.cos(), 120.0 + radius * a.sin()])
+                .collect::<Vec<_>>()
+        };
+        let zigzag = |amp: f32, step: f32| {
+            (0..60)
+                .map(|i| {
+                    [
+                        30.0 + i as f32 * step,
+                        120.0 + if i % 2 == 0 { amp } else { -amp },
+                    ]
+                })
+                .collect::<Vec<_>>()
+        };
         let pi = std::f32::consts::PI;
         let cases = [
             ("wide U-turn", arc(1.5 * r, pi, 40), false),
             ("U-turn near the limit", arc(1.3 * r, pi, 40), false),
-            ("long-legged corner", vec![[40.0, 60.0], [160.0, 60.0], [160.0, 200.0]], false),
+            (
+                "long-legged corner",
+                vec![[40.0, 60.0], [160.0, 60.0], [160.0, 200.0]],
+                false,
+            ),
             ("U-turn at r", arc(r, pi, 40), true),
             ("tight U-turn", arc(0.5 * r, pi, 40), true),
-            ("dense samples whose rounding wiggles", arc(1.5 * r, pi, 200), true),
+            (
+                "dense samples whose rounding wiggles",
+                arc(1.5 * r, pi, 200),
+                true,
+            ),
             ("fine zigzag", zigzag(0.3, 1.5), true),
-            ("back and forth", vec![[20.0, 120.0], [220.0, 120.0], [20.0, 125.0]], true),
+            (
+                "back and forth",
+                vec![[20.0, 120.0], [220.0, 120.0], [20.0, 125.0]],
+                true,
+            ),
             ("loop crossing itself", arc(2.5 * r, 2.2 * pi, 80), true),
-            ("parallel legs just apart", vec![[20.0, 60.0], [200.0, 60.0], [200.0, 60.0 + 2.3 * r], [20.0, 60.0 + 2.3 * r]], false),
+            (
+                "parallel legs just apart",
+                vec![
+                    [20.0, 60.0],
+                    [200.0, 60.0],
+                    [200.0, 60.0 + 2.3 * r],
+                    [20.0, 60.0 + 2.3 * r],
+                ],
+                false,
+            ),
         ];
         for (name, xy, folds) in cases {
             let s = pts(&xy, r);
-            assert_eq!(crate::ink::self_overlaps(&pack_stroke(&s, HIGHLIGHT)), folds, "{name}");
+            assert_eq!(
+                crate::ink::self_overlaps(&pack_stroke(&s, HIGHLIGHT)),
+                folds,
+                "{name}"
+            );
             let shows = [1.0, 4.0].into_iter().any(|zoom| {
                 let size = [(240.0 * zoom) as u32; 2];
                 let with = render(&device, &queue, size, std::slice::from_ref(&s), true, zoom);
-                let without = render(&device, &queue, size, std::slice::from_ref(&s), false, zoom);
+                let without =
+                    render(&device, &queue, size, std::slice::from_ref(&s), false, zoom);
                 with.iter().zip(&without).any(|(a, b)| a.abs_diff(*b) > 2)
             });
             assert_eq!(shows, folds, "{name}");

@@ -1,11 +1,15 @@
-use myelin_core::block::BlockId;
 use editor::blocks::text::{
     atlas::{Atlas, GlyphKey, MAX_K, MIN_K, bucket, bucket_px, nearest},
     cache::Cache,
 };
+use myelin_core::block::BlockId;
 
 fn key(glyph: u32) -> GlyphKey {
-    GlyphKey { font: 0, glyph, bucket: 16 }
+    GlyphKey {
+        font: 0,
+        glyph,
+        bucket: 16,
+    }
 }
 
 #[test]
@@ -54,7 +58,10 @@ fn empty_and_oversized_bitmaps_get_no_rect() {
 #[test]
 fn layout_recomputes_only_when_inputs_change() {
     let mut c = Cache::default();
-    let id = BlockId { counter: 0, client: 1 };
+    let id = BlockId {
+        counter: 0,
+        client: 1,
+    };
     let mut runs = 0;
     let mut get = |c: &mut Cache<u32>, text: &str, size, w| {
         c.get(id, text, size, w, || {
@@ -74,7 +81,9 @@ fn layout_recomputes_only_when_inputs_change() {
 #[test]
 fn eviction_keeps_recently_used() {
     let mut c = Cache::default();
-    let ids: Vec<BlockId> = (0..10).map(|counter| BlockId { counter, client: 1 }).collect();
+    let ids: Vec<BlockId> = (0..10)
+        .map(|counter| BlockId { counter, client: 1 })
+        .collect();
     for id in ids.iter().copied() {
         c.get(id, "t", 1.0, 1.0, || ());
     }

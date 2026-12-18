@@ -22,23 +22,44 @@ fn map(txn: &impl ReadTxn, m: &MapRef, key: &str) -> Option<MapRef> {
 
 /// Index in the `columns` array of the first entry equal to `id`.
 fn column_index(txn: &impl ReadTxn, cols: &ArrayRef, id: &str) -> Option<u32> {
-    cols.iter(txn).position(|v| matches!(v, Out::Any(Any::String(s)) if &*s == id)).map(|i| i as u32)
+    cols.iter(txn)
+        .position(|v| matches!(v, Out::Any(Any::String(s)) if &*s == id))
+        .map(|i| i as u32)
 }
 
 impl Document {
     /// Inserts an empty table of `body_rows` rows below the header as node `index`.
-    pub fn insert_table(&mut self, page: BlockId, index: usize, body_rows: usize, cols: usize) -> Option<usize> {
-        self.insert_node(page, index, NodeData::new(Kind::Table(Table::blank(body_rows, cols))))
+    pub fn insert_table(
+        &mut self,
+        page: BlockId,
+        index: usize,
+        body_rows: usize,
+        cols: usize,
+    ) -> Option<usize> {
+        self.insert_node(
+            page,
+            index,
+            NodeData::new(Kind::Table(Table::blank(body_rows, cols))),
+        )
     }
 
     /// Replaces `range` of a cell's text. `row` 0 is the header; `col` is a column id.
-    pub fn edit_table_cell(&mut self, page: BlockId, node: usize, row: usize, col: &str, range: Range<usize>, with: &str) -> Option<()> {
+    pub fn edit_table_cell(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        col: &str,
+        range: Range<usize>,
+        with: &str,
+    ) -> Option<()> {
         let with = with.replace(['\n', '\r', OBJECT], " ");
         self.edit_table_node(page, node, |txn, m, t| {
             let ci = t.columns.iter().position(|c| c == col)?;
             t.cell(row, ci)?.get(range.clone())?;
             let holder = if row == 0 {
-                map(txn, m, "header").unwrap_or_else(|| m.insert(txn, "header", MapPrelim::default()))
+                map(txn, m, "header")
+                    .unwrap_or_else(|| m.insert(txn, "header", MapPrelim::default()))
             } else {
                 map_in(txn, &array(txn, m, "rows")?, row - 1)?
             };
@@ -76,13 +97,23 @@ impl Document {
     }
 
     // shortcut: a moved row is recreated, so edits to its cells made concurrently with the move are lost; upgrade with a yrs move when it lands.
-    pub fn table_move_row(&mut self, page: BlockId, node: usize, from: usize, to: usize) -> Option<()> {
+    pub fn table_move_row(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        from: usize,
+        to: usize,
+    ) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, t| {
             let row = t.rows.get(from)?;
             (to < t.rows.len()).then_some(())?;
             let rows = array(txn, m, "rows")?;
             rows.remove(txn, from as u32);
-            rows.insert(txn, to as u32, row_prelim(&t.columns, row.iter().map(String::as_str)));
+            rows.insert(
+                txn,
+                to as u32,
+                row_prelim(&t.columns, row.iter().map(String::as_str)),
+            );
             Some(())
         })
     }
@@ -98,7 +129,9 @@ impl Document {
             };
             cols.insert(txn, at, cid.as_str());
             let empty = || TextPrelim::new("");
-            map(txn, m, "header").unwrap_or_else(|| m.insert(txn, "header", MapPrelim::default())).insert(txn, cid.as_str(), empty());
+            map(txn, m, "header")
+                .unwrap_or_else(|| m.insert(txn, "header", MapPrelim::default()))
+                .insert(txn, cid.as_str(), empty());
             if let Some(rows) = array(txn, m, "rows") {
                 for r in rows.iter(txn).collect::<Vec<_>>() {
                     if let Out::YMap(r) = r {
@@ -121,7 +154,13 @@ impl Document {
         })
     }
 
-    pub fn table_move_col(&mut self, page: BlockId, node: usize, col: &str, to: usize) -> Option<()> {
+    pub fn table_move_col(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        col: &str,
+        to: usize,
+    ) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, t| {
             (to < t.columns.len() && t.columns.iter().any(|c| c == col)).then_some(())?;
             let cols = array(txn, m, "columns")?;
@@ -137,7 +176,13 @@ impl Document {
         })
     }
 
-    pub fn table_set_align(&mut self, page: BlockId, node: usize, col: &str, align: Align) -> Option<()> {
+    pub fn table_set_align(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        col: &str,
+        align: Align,
+    ) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, t| {
             t.columns.iter().any(|c| c == col).then_some(())?;
             set_align(txn, m, col, align);

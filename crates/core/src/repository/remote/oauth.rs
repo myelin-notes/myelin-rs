@@ -5,8 +5,8 @@ use sha2::{Digest, Sha256};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use super::{
-    github::{AGENT, H_ACCEPT, H_AGENT, H_TYPE, JSON},
     Error, HttpClient, Method, Request, Result, TokenProvider,
+    github::{AGENT, H_ACCEPT, H_AGENT, H_TYPE, JSON},
 };
 
 pub const AUTHORIZE_URL: &str = "https://github.com/login/oauth/authorize";
@@ -71,7 +71,9 @@ pub struct Session {
 }
 
 pub fn now_ms() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_millis() as u64)
 }
 
 pub fn pkce_challenge(verifier: &str) -> String {
@@ -99,7 +101,12 @@ fn decode(s: &str) -> String {
     let b = s.as_bytes();
     let (mut out, mut i) = (Vec::new(), 0);
     while i < b.len() {
-        let hex = (b[i] == b'%').then(|| b.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())).flatten();
+        let hex = (b[i] == b'%')
+            .then(|| {
+                b.get(i + 1..i + 3)
+                    .and_then(|h| u8::from_str_radix(std::str::from_utf8(h).ok()?, 16).ok())
+            })
+            .flatten();
         match (b[i], hex) {
             (_, Some(v)) => (out.push(v), i += 3),
             (b'+', _) => (out.push(b' '), i += 1),
@@ -110,12 +117,24 @@ fn decode(s: &str) -> String {
 }
 
 fn form(entries: &[(&str, &str)]) -> String {
-    entries.iter().map(|(k, v)| format!("{}={}", encode(k), encode(v))).collect::<Vec<_>>().join("&")
+    entries
+        .iter()
+        .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+        .collect::<Vec<_>>()
+        .join("&")
 }
 
 /// The URL to open and the session that must come back with the redirect.
-pub fn authorize(config: &ClientConfig, redirect_uri: &str, random: &mut impl FnMut(&mut [u8])) -> (String, Session) {
-    let session = Session { verifier: token(random), state: token(random), redirect_uri: redirect_uri.into() };
+pub fn authorize(
+    config: &ClientConfig,
+    redirect_uri: &str,
+    random: &mut impl FnMut(&mut [u8]),
+) -> (String, Session) {
+    let session = Session {
+        verifier: token(random),
+        state: token(random),
+        redirect_uri: redirect_uri.into(),
+    };
     let query = form(&[
         (CLIENT_ID, &config.client_id),
         (REDIRECT_URI, redirect_uri),
@@ -129,20 +148,35 @@ pub fn authorize(config: &ClientConfig, redirect_uri: &str, random: &mut impl Fn
 
 /// The authorization code, once the redirect proves it answers this session's request.
 pub fn parse_redirect(url: &str, expected_state: &str) -> Result<String> {
-    let query = url.split_once('?').map_or("", |(_, q)| q.split('#').next().unwrap_or(""));
-    let get = |key: &str| query.split('&').filter_map(|p| p.split_once('=')).find(|(k, _)| *k == key).map(|(_, v)| decode(v));
+    let query = url
+        .split_once('?')
+        .map_or("", |(_, q)| q.split('#').next().unwrap_or(""));
+    let get = |key: &str| {
+        query
+            .split('&')
+            .filter_map(|p| p.split_once('='))
+            .find(|(k, _)| *k == key)
+            .map(|(_, v)| decode(v))
+    };
     if let Some(e) = get(ERROR) {
         return Err(failed(&e, get(ERROR_DESCRIPTION).as_deref()));
     }
     // A foreign state means the redirect isn't answering our request, so its code isn't ours to redeem.
     if get(STATE).as_deref() != Some(expected_state) {
-        return Err(Error::Invalid("GitHub authorization state did not match. Start sign-in again.".into()));
+        return Err(Error::Invalid(
+            "GitHub authorization state did not match. Start sign-in again.".into(),
+        ));
     }
-    get(CODE).filter(|c| !c.is_empty()).ok_or_else(|| Error::Invalid("GitHub authorization returned no code.".into()))
+    get(CODE)
+        .filter(|c| !c.is_empty())
+        .ok_or_else(|| Error::Invalid("GitHub authorization returned no code.".into()))
 }
 
 fn failed(error: &str, description: Option<&str>) -> Error {
-    let detail = description.map(str::trim).filter(|d| !d.is_empty()).unwrap_or("GitHub authorization failed.");
+    let detail = description
+        .map(str::trim)
+        .filter(|d| !d.is_empty())
+        .unwrap_or("GitHub authorization failed.");
     Error::Invalid(format!("GitHub authorization failed: {error} ({detail})"))
 }
 
@@ -157,11 +191,23 @@ struct TokenResponse {
 }
 
 async fn post(http: &impl HttpClient, entries: &[(&str, &str)]) -> Result<TokenResponse> {
-    let headers = [(H_ACCEPT, JSON), (H_TYPE, FORM), (H_AGENT, AGENT)].map(|(k, v)| (k.to_owned(), v.to_owned())).into();
-    let r = http.send(Request { method: Method::Post, url: TOKEN_URL.into(), headers, body: form(entries).into_bytes() }).await?;
+    let headers = [(H_ACCEPT, JSON), (H_TYPE, FORM), (H_AGENT, AGENT)]
+        .map(|(k, v)| (k.to_owned(), v.to_owned()))
+        .into();
+    let r = http
+        .send(Request {
+            method: Method::Post,
+            url: TOKEN_URL.into(),
+            headers,
+            body: form(entries).into_bytes(),
+        })
+        .await?;
     match serde_json::from_slice::<TokenResponse>(&r.body) {
         Ok(t) if (200..300).contains(&r.status) || t.error.is_some() => Ok(t),
-        _ => Err(Error::Http { status: r.status, message: "GitHub token request failed".into() }),
+        _ => Err(Error::Http {
+            status: r.status,
+            message: "GitHub token request failed".into(),
+        }),
     }
 }
 
@@ -172,13 +218,28 @@ fn credentials(t: TokenResponse, now: u64) -> Result<GitHubCredentials> {
         }
         return Err(failed(&e, t.error_description.as_deref()));
     }
-    let access_token = t.access_token.map(|a| a.trim().to_owned()).filter(|a| !a.is_empty());
-    let access_token = access_token.ok_or_else(|| Error::Invalid("GitHub returned an empty access token.".into()))?;
+    let access_token = t
+        .access_token
+        .map(|a| a.trim().to_owned())
+        .filter(|a| !a.is_empty());
+    let access_token = access_token
+        .ok_or_else(|| Error::Invalid("GitHub returned an empty access token.".into()))?;
     let at = |secs: Option<u64>| secs.map(|s| now + s * 1000);
-    Ok(GitHubCredentials { access_token, refresh_token: t.refresh_token, expires_at: at(t.expires_in), refresh_expires_at: at(t.refresh_token_expires_in) })
+    Ok(GitHubCredentials {
+        access_token,
+        refresh_token: t.refresh_token,
+        expires_at: at(t.expires_in),
+        refresh_expires_at: at(t.refresh_token_expires_in),
+    })
 }
 
-pub async fn exchange_code(http: &impl HttpClient, config: &ClientConfig, session: &Session, code: &str, now: u64) -> Result<GitHubCredentials> {
+pub async fn exchange_code(
+    http: &impl HttpClient,
+    config: &ClientConfig,
+    session: &Session,
+    code: &str,
+    now: u64,
+) -> Result<GitHubCredentials> {
     let entries = [
         (CLIENT_ID, config.client_id.as_str()),
         (CLIENT_SECRET, &config.client_secret),
@@ -190,12 +251,28 @@ pub async fn exchange_code(http: &impl HttpClient, config: &ClientConfig, sessio
 }
 
 /// `Error::Auth` when there is no usable refresh token, so the caller prompts for a new sign-in.
-pub async fn refresh_credentials(http: &impl HttpClient, config: &ClientConfig, current: &GitHubCredentials, now: u64) -> Result<GitHubCredentials> {
-    let refresh = current.refresh_token.as_deref().filter(|_| current.refresh_expires_at.is_none_or(|t| t > now)).ok_or(Error::Auth)?;
-    let entries = [(CLIENT_ID, config.client_id.as_str()), (CLIENT_SECRET, &config.client_secret), (GRANT, REFRESH_GRANT), (REFRESH_GRANT, refresh)];
+pub async fn refresh_credentials(
+    http: &impl HttpClient,
+    config: &ClientConfig,
+    current: &GitHubCredentials,
+    now: u64,
+) -> Result<GitHubCredentials> {
+    let refresh = current
+        .refresh_token
+        .as_deref()
+        .filter(|_| current.refresh_expires_at.is_none_or(|t| t > now))
+        .ok_or(Error::Auth)?;
+    let entries = [
+        (CLIENT_ID, config.client_id.as_str()),
+        (CLIENT_SECRET, &config.client_secret),
+        (GRANT, REFRESH_GRANT),
+        (REFRESH_GRANT, refresh),
+    ];
     let next = credentials(post(http, &entries).await?, now)?;
     if next.refresh_token.is_none() {
-        return Err(Error::Invalid("GitHub token refresh returned an incomplete token pair.".into()));
+        return Err(Error::Invalid(
+            "GitHub token refresh returned an incomplete token pair.".into(),
+        ));
     }
     Ok(next)
 }
@@ -222,8 +299,20 @@ pub struct OAuthTokens<H, S> {
 }
 
 impl<H, S> OAuthTokens<H, S> {
-    pub fn new(http: H, store: S, config: ClientConfig, now: fn() -> u64, credentials: GitHubCredentials) -> Self {
-        Self { http, store, config, now, current: Mutex::new(credentials) }
+    pub fn new(
+        http: H,
+        store: S,
+        config: ClientConfig,
+        now: fn() -> u64,
+        credentials: GitHubCredentials,
+    ) -> Self {
+        Self {
+            http,
+            store,
+            config,
+            now,
+            current: Mutex::new(credentials),
+        }
     }
 }
 
@@ -233,7 +322,11 @@ fn expiring(c: &GitHubCredentials, now: u64) -> bool {
 
 impl<H: HttpClient, S: CredentialStore> OAuthTokens<H, S> {
     // Runs under the lock so concurrent callers wait here and then find the fresh token.
-    async fn renew(&self, current: &mut GitHubCredentials, rejected: Option<&str>) -> Result<String> {
+    async fn renew(
+        &self,
+        current: &mut GitHubCredentials,
+        rejected: Option<&str>,
+    ) -> Result<String> {
         let now = (self.now)();
         // Another window may have signed in or refreshed since we last looked.
         if let Some(stored) = self.store.load()?.filter(|s| s != current) {

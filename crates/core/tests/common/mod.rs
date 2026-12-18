@@ -15,9 +15,16 @@ pub fn page(d: &Document, id: BlockId) -> Page {
 pub fn new_page(paras: &[&str]) -> (Document, BlockId) {
     let mut d = Document::new();
     let l = d.add_layer();
-    let id = d.add_block(l, [0.0, 0.0, 794.0, 1123.0], BlockKind::Page(Page::preset(Preset::A4))).unwrap();
+    let id = d
+        .add_block(
+            l,
+            [0.0, 0.0, 794.0, 1123.0],
+            BlockKind::Page(Page::preset(Preset::A4)),
+        )
+        .unwrap();
     for (i, p) in paras.iter().enumerate() {
-        d.insert_node(id, i, NodeData::plain(Kind::Para, p)).unwrap();
+        d.insert_node(id, i, NodeData::plain(Kind::Para, p))
+            .unwrap();
     }
     (d, id)
 }
@@ -43,13 +50,22 @@ pub fn texts(d: &Document, id: BlockId) -> Vec<String> {
 pub type Shape = Vec<(Kind, String, Vec<(usize, Marks)>)>;
 
 pub fn shape(d: &Document, id: BlockId) -> Shape {
-    d.nodes(id).iter().map(|n| (n.kind.clone(), n.text.clone(), n.marks.clone())).collect()
+    d.nodes(id)
+        .iter()
+        .map(|n| (n.kind.clone(), n.text.clone(), n.marks.clone()))
+        .collect()
 }
 
 pub fn bold() -> Marks {
-    Marks { bold: true, ..Marks::default() }
+    Marks {
+        bold: true,
+        ..Marks::default()
+    }
 }
 
 pub fn italic() -> Marks {
-    Marks { italic: true, ..Marks::default() }
+    Marks {
+        italic: true,
+        ..Marks::default()
+    }
 }

@@ -6,14 +6,19 @@ use myelin_core::{
 use yrs::{Any, ArrayPrelim, Doc, In, Map, MapPrelim, ReadTxn, StateVector, Transact};
 
 fn stroke(x: f32, color: u8) -> Vec<[u32; 2]> {
-    let mut pts: Vec<_> = (0..40).map(|i| [x + i as f32 * 3.0, (i as f32 * 0.4).sin() * 20.0, 2.0]).collect();
+    let mut pts: Vec<_> = (0..40)
+        .map(|i| [x + i as f32 * 3.0, (i as f32 * 0.4).sin() * 20.0, 2.0])
+        .collect();
     simplify(&mut pts, color)
 }
 
 type Snapshot = Vec<(String, bool, Vec<Vec<[u32; 2]>>)>;
 
 fn snapshot(d: &Document) -> Snapshot {
-    d.layers().iter().map(|l| (l.id.to_string(), l.visible, d.strokes(l.id, 0))).collect()
+    d.layers()
+        .iter()
+        .map(|l| (l.id.to_string(), l.visible, d.strokes(l.id, 0)))
+        .collect()
 }
 
 #[test]
@@ -64,7 +69,18 @@ type Cache = Vec<(LayerId, u64, bool, Vec<[u32; 4]>, Vec<Block>)>;
 
 fn cache(d: &Document) -> Cache {
     let bits = |b: &[f32; 4]| b.map(f32::to_bits);
-    d.layers().iter().map(|l| (l.id, l.order.to_bits(), l.visible, l.stroke_bounds().iter().map(bits).collect(), d.blocks(l.id).to_vec())).collect()
+    d.layers()
+        .iter()
+        .map(|l| {
+            (
+                l.id,
+                l.order.to_bits(),
+                l.visible,
+                l.stroke_bounds().iter().map(bits).collect(),
+                d.blocks(l.id).to_vec(),
+            )
+        })
+        .collect()
 }
 
 fn sync(from: &Document, to: &mut Document) {
@@ -73,7 +89,11 @@ fn sync(from: &Document, to: &mut Document) {
 }
 
 fn text(s: &str) -> BlockKind {
-    BlockKind::Text { text: s.into(), size: 20.0, color: 0 }
+    BlockKind::Text {
+        text: s.into(),
+        size: 20.0,
+        color: 0,
+    }
 }
 
 #[test]
@@ -83,7 +103,8 @@ fn remote_updates_patch_caches_incrementally() {
     a.add_stroke(l1, &stroke(0.0, 1));
     a.add_stroke(l1, &stroke(100.0, 2));
     let mut b = Document::load(&a.encode()).unwrap();
-    let layer_epoch = |d: &Document, id| d.layers().iter().find(|l| l.id == id).unwrap().epoch();
+    let layer_epoch =
+        |d: &Document, id| d.layers().iter().find(|l| l.id == id).unwrap().epoch();
     let (epoch, e1) = (b.epoch(), layer_epoch(&b, l1));
 
     a.add_stroke(l1, &stroke(200.0, 3));
@@ -148,11 +169,17 @@ fn malformed_input_never_panics() {
             In::from(Any::Buffer(bytemuck::cast_slice::<_, u8>(&valid).into())),
             In::from(Any::from("not a buffer")),
         ]);
-        layers.insert(&mut txn, "a-1", MapPrelim::from_iter([("strokes", In::from(strokes))]));
+        layers.insert(
+            &mut txn,
+            "a-1",
+            MapPrelim::from_iter([("strokes", In::from(strokes))]),
+        );
         layers.insert(&mut txn, "x", MapPrelim::default());
         layers.insert(&mut txn, "y", Any::from(5.0));
     }
-    let bytes = ydoc.transact().encode_state_as_update_v1(&StateVector::default());
+    let bytes = ydoc
+        .transact()
+        .encode_state_as_update_v1(&StateVector::default());
     let d = Document::load(&bytes).unwrap();
     let id = "a-1".parse().unwrap();
     assert_eq!(d.layers().len(), 1);

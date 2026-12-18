@@ -2,7 +2,7 @@ use std::{collections::HashMap, sync::Arc};
 
 use base64::Engine as _;
 use gpui::{Image, ImageFormat, RenderImage, SvgRenderer};
-use myelin_core::code::{RICH_MIMES, RunItem, Table, TABLE_MIME};
+use myelin_core::code::{RICH_MIMES, RunItem, TABLE_MIME, Table};
 use serde_json::Value;
 
 use super::{
@@ -22,8 +22,13 @@ const SVG_RASTER: f32 = 2.0;
 
 /// The MIME type an item renders as, or `None` when it renders as its text.
 pub fn mime(item: &RunItem) -> Option<&'static str> {
-    let RunItem::Display { data, .. } = item else { return None };
-    RICH_MIMES.into_iter().filter(|m| supported() || *m != "text/html").find(|m| data.get(*m).is_some_and(|v| !v.is_null()))
+    let RunItem::Display { data, .. } = item else {
+        return None;
+    };
+    RICH_MIMES
+        .into_iter()
+        .filter(|m| supported() || *m != "text/html")
+        .find(|m| data.get(*m).is_some_and(|v| !v.is_null()))
 }
 
 pub struct TableView {
@@ -39,9 +44,20 @@ pub struct TableView {
 impl TableView {
     /// `adv` is the monospace advance at the output font size.
     pub fn new(table: Table, adv: f32) -> Self {
-        let widths = (0..table.columns.len()).map(|c| table.col_chars(c) as f32 * adv * TABLE_FONT / super::card::FONT + CELL_PAD).collect();
+        let widths = (0..table.columns.len())
+            .map(|c| {
+                table.col_chars(c) as f32 * adv * TABLE_FONT / super::card::FONT + CELL_PAD
+            })
+            .collect();
         let order = table.order(None);
-        Self { table, sort: None, order, widths, scroll: [0.0; 2], max: [0.0; 2] }
+        Self {
+            table,
+            sort: None,
+            order,
+            widths,
+            scroll: [0.0; 2],
+            max: [0.0; 2],
+        }
     }
 
     pub fn width(&self) -> f32 {
@@ -63,7 +79,8 @@ impl TableView {
     }
 
     pub fn body_h(&self) -> f32 {
-        self.table.rows.len() as f32 * TABLE_ROW_H + if self.note() { TABLE_NOTE_H } else { 0.0 }
+        self.table.rows.len() as f32 * TABLE_ROW_H
+            + if self.note() { TABLE_NOTE_H } else { 0.0 }
     }
 
     pub fn height(&self) -> f32 {
@@ -73,38 +90,69 @@ impl TableView {
 
 pub enum Media {
     /// `width` is the CSS width at 1x, and `ratio` height over width.
-    Image { img: Arc<RenderImage>, width: f32, ratio: f32 },
+    Image {
+        img: Arc<RenderImage>,
+        width: f32,
+        ratio: f32,
+    },
     Table(TableView),
     Html,
     Bad,
 }
 
 pub fn image_width(meta: Option<f64>, natural: f32) -> f32 {
-    meta.filter(|w| w.is_finite() && *w > 0.0).map_or(natural, |w| w as f32)
+    meta.filter(|w| w.is_finite() && *w > 0.0)
+        .map_or(natural, |w| w as f32)
 }
 
 impl Media {
     pub fn build(item: &RunItem, mime: &str, adv: f32, svg: &SvgRenderer) -> Self {
-        let RunItem::Display { data, metadata } = item else { return Self::Bad };
+        let RunItem::Display { data, metadata } = item else {
+            return Self::Bad;
+        };
         match mime {
-            TABLE_MIME => Table::from_item(item).map_or(Self::Bad, |t| Self::Table(TableView::new(t, adv))),
+            TABLE_MIME => Table::from_item(item)
+                .map_or(Self::Bad, |t| Self::Table(TableView::new(t, adv))),
             "text/html" => Self::Html,
             _ => {
-                let Some(text) = data.get(mime).and_then(Value::as_str) else { return Self::Bad };
-                let decoded = if mime == "image/svg+xml" {
-                    svg.render_single_frame(text.as_bytes(), 1.0).ok().map(|i| (i, SVG_RASTER))
-                } else {
-                    let format = if mime == "image/png" { ImageFormat::Png } else { ImageFormat::Jpeg };
-                    base64::engine::general_purpose::STANDARD.decode(text.trim()).ok().and_then(|b| Image::from_bytes(format, b).to_image_data(svg.clone()).ok()).map(|i| (i, 1.0))
+                let Some(text) = data.get(mime).and_then(Value::as_str) else {
+                    return Self::Bad;
                 };
-                let Some((img, scale)) = decoded else { return Self::Bad };
+                let decoded = if mime == "image/svg+xml" {
+                    svg.render_single_frame(text.as_bytes(), 1.0)
+                        .ok()
+                        .map(|i| (i, SVG_RASTER))
+                } else {
+                    let format = if mime == "image/png" {
+                        ImageFormat::Png
+                    } else {
+                        ImageFormat::Jpeg
+                    };
+                    base64::engine::general_purpose::STANDARD
+                        .decode(text.trim())
+                        .ok()
+                        .and_then(|b| {
+                            Image::from_bytes(format, b).to_image_data(svg.clone()).ok()
+                        })
+                        .map(|i| (i, 1.0))
+                };
+                let Some((img, scale)) = decoded else {
+                    return Self::Bad;
+                };
                 let px = img.size(0);
                 let (w, h) = (px.width.0 as f32 / scale, px.height.0 as f32 / scale);
                 if w <= 0.0 || h <= 0.0 {
                     return Self::Bad;
                 }
-                let meta = metadata.get(mime).and_then(|m| m.get("width")).and_then(Value::as_f64);
-                Self::Image { img, width: image_width(meta, w), ratio: h / w }
+                let meta = metadata
+                    .get(mime)
+                    .and_then(|m| m.get("width"))
+                    .and_then(Value::as_f64);
+                Self::Image {
+                    img,
+                    width: image_width(meta, w),
+                    ratio: h / w,
+                }
             }
         }
     }
@@ -133,12 +181,29 @@ pub struct Layout {
 
 /// Stacks the output in a column `avail` wide; rich items keep a 4px margin that collapses against their neighbours'.
 /// `media` is keyed by `seq0` plus the item's index, and `html_h` gives a frame's height by the same index.
-pub fn layout(items: &[RunItem], rows: &[Row], dropped: bool, avail: f32, seq0: u64, media: &HashMap<u64, Media>, html_h: impl Fn(usize) -> f32) -> Layout {
-    let mut l = Layout { units: Vec::new(), height: 0.0, width: 0.0 };
+pub fn layout(
+    items: &[RunItem],
+    rows: &[Row],
+    dropped: bool,
+    avail: f32,
+    seq0: u64,
+    media: &HashMap<u64, Media>,
+    html_h: impl Fn(usize) -> f32,
+) -> Layout {
+    let mut l = Layout {
+        units: Vec::new(),
+        height: 0.0,
+        width: 0.0,
+    };
     let mut prev: f32 = 0.0;
     let mut place = |l: &mut Layout, w: f32, h: f32, margin: f32, kind: Kind| {
         l.height += prev.max(margin);
-        l.units.push(Unit { y: l.height, w, h, kind });
+        l.units.push(Unit {
+            y: l.height,
+            w,
+            h,
+            kind,
+        });
         l.height += h;
         prev = margin;
     };
@@ -156,13 +221,25 @@ pub fn layout(items: &[RunItem], rows: &[Row], dropped: bool, avail: f32, seq0: 
         }
         let m = media.get(&(seq0 + i as u64));
         let (shown, h, natural) = match m {
-            Some(Media::Image { width, ratio, .. }) => (width.min(avail), width.min(avail) * ratio, *width),
+            Some(Media::Image { width, ratio, .. }) => {
+                (width.min(avail), width.min(avail) * ratio, *width)
+            }
             Some(Media::Table(t)) => (avail, t.height(), t.width() + 2.0),
             Some(Media::Html) => (avail, html_h(i) + 2.0, FIT_WIDTH),
             _ => (avail, LINE_H, 0.0),
         };
         l.width = l.width.max(natural);
-        place(&mut l, shown, h, if matches!(m, Some(Media::Bad) | None) { 0.0 } else { MARGIN }, Kind::Item(i));
+        place(
+            &mut l,
+            shown,
+            h,
+            if matches!(m, Some(Media::Bad) | None) {
+                0.0
+            } else {
+                MARGIN
+            },
+            Kind::Item(i),
+        );
     }
     l.height += prev;
     l

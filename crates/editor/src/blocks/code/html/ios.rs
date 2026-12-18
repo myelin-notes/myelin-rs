@@ -27,7 +27,8 @@ impl Host {
         let view = web.webview();
         let parent = view.superview()?;
         let host = Self::alloc(view.mtm()).set_ivars(RefCell::default());
-        let host: Retained<Self> = unsafe { msg_send![super(host), initWithFrame: view.frame()] };
+        let host: Retained<Self> =
+            unsafe { msg_send![super(host), initWithFrame: view.frame()] };
         host.setHidden(true);
         host.setClipsToBounds(true);
         parent.addSubview(&host);

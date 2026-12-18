@@ -1,6 +1,8 @@
 use std::{ffi::c_void, ptr::NonNull, time::Duration};
 
-use dispatch2::{DispatchQueue, DispatchQueueGlobalPriority, DispatchTime, GlobalQueueIdentifier};
+use dispatch2::{
+    DispatchQueue, DispatchQueueGlobalPriority, DispatchTime, GlobalQueueIdentifier,
+};
 use gpui::{PlatformDispatcher, Priority, RunnableVariant};
 use objc2::MainThreadMarker;
 

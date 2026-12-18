@@ -35,13 +35,24 @@ fn tiles_cover_only_the_visible_part_of_the_page_and_clip_at_edges() {
     // 2 px/pt: 512 pt tiles.
     let all = tiles(size, [-100.0, -100.0, 5000.0, 5000.0], 1);
     assert_eq!(all.len(), 4);
-    let edge = Tile { bucket: 1, tx: 1, ty: 1 };
+    let edge = Tile {
+        bucket: 1,
+        tx: 1,
+        ty: 1,
+    };
     assert!(all.contains(&edge));
     assert_eq!(edge.pts(size), [512.0, 512.0, 600.0, 800.0]);
     assert_eq!(edge.px(size), [176, 576]);
 
     let one = tiles(size, [10.0, 10.0, 512.0, 100.0], 1);
-    assert_eq!(one, [Tile { bucket: 1, tx: 0, ty: 0 }]);
+    assert_eq!(
+        one,
+        [Tile {
+            bucket: 1,
+            tx: 0,
+            ty: 0
+        }]
+    );
     assert!(tiles(size, [700.0, 0.0, 900.0, 100.0], 1).is_empty());
 }
 
@@ -58,9 +69,20 @@ fn no_tiles_when_the_base_texture_is_sharp_enough() {
 #[test]
 fn ancestor_uv_addresses_the_same_region() {
     let size = [3000.0, 3000.0];
-    let t = Tile { bucket: 2, tx: 5, ty: 3 };
+    let t = Tile {
+        bucket: 2,
+        tx: 5,
+        ty: 3,
+    };
     let a = t.ancestor(2);
-    assert_eq!(a, Tile { bucket: 0, tx: 1, ty: 0 });
+    assert_eq!(
+        a,
+        Tile {
+            bucket: 0,
+            tx: 1,
+            ty: 0
+        }
+    );
     let (ap, tp) = (a.pts(size), t.pts(size));
     let uv = sub_uv([ap[0], ap[1]], density(a.bucket), a.px(size), tp);
     // The child is 256 pt inside a 1024 pt ancestor.
@@ -99,15 +121,34 @@ fn crop_takes_the_tile_region_from_a_larger_render() {
     // 4x3 image where every texel's channels hold its own index.
     let img: Vec<u8> = (0..12u8).flat_map(|i| [i; 4]).collect();
     let tile = crop(&img, 4, [1, 1], [2, 2]);
-    assert_eq!(tile.as_chunks::<4>().0.iter().map(|p| p[0]).collect::<Vec<_>>(), [5, 6, 9, 10]);
+    assert_eq!(
+        tile.as_chunks::<4>()
+            .0
+            .iter()
+            .map(|p| p[0])
+            .collect::<Vec<_>>(),
+        [5, 6, 9, 10]
+    );
 }
 
 #[test]
 fn downsample_averages_each_source_block() {
     let px = |v: u8| [v, v, v, 255];
-    let img: Vec<u8> = [0, 100, 50, 50, 200, 0, 50, 50].into_iter().flat_map(px).collect();
-    assert_eq!(downsample(&img, [4, 2], [2, 1]), [75, 75, 75, 255, 50, 50, 50, 255]);
+    let img: Vec<u8> = [0, 100, 50, 50, 200, 0, 50, 50]
+        .into_iter()
+        .flat_map(px)
+        .collect();
+    assert_eq!(
+        downsample(&img, [4, 2], [2, 1]),
+        [75, 75, 75, 255, 50, 50, 50, 255]
+    );
     // An uneven ratio still covers every source texel, so a flat image stays flat.
     let flat: Vec<u8> = std::iter::repeat_n(px(80), 7 * 5).flatten().collect();
-    assert!(downsample(&flat, [7, 5], [3, 2]).as_chunks::<4>().0.iter().all(|p| *p == px(80)));
+    assert!(
+        downsample(&flat, [7, 5], [3, 2])
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|p| *p == px(80))
+    );
 }

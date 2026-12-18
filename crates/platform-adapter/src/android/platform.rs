@@ -11,10 +11,10 @@ use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::{
     Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, Bounds, ClipboardItem,
-    CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, HapticFeedbackStyle, Keymap,
-    Menu, MenuItem, PathPromptOptions, Pixels, Platform, PlatformDisplay, PlatformKeyboardLayout,
-    PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point, PromptButton, Task,
-    ThermalState, WindowAppearance, WindowParams,
+    CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, HapticFeedbackStyle,
+    Keymap, Menu, MenuItem, PathPromptOptions, Pixels, Platform, PlatformDisplay,
+    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point,
+    PromptButton, Task, ThermalState, WindowAppearance, WindowParams,
 };
 use gpui_parley::ParleyTextSystem;
 use gpui_render::SwashGlyphRasterizer;
@@ -328,7 +328,12 @@ impl Platform for AndroidPlatform {
         }
     }
 
-    fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+    fn write_credentials(
+        &self,
+        url: &str,
+        username: &str,
+        password: &[u8],
+    ) -> Task<Result<()>> {
         let args = json!({ "url": url, "username": username, "password": password });
         self.foreground_executor
             .spawn(bridge::call("credentials.write", args))
@@ -340,7 +345,8 @@ impl Platform for AndroidPlatform {
             username: String,
             password: Vec<u8>,
         }
-        let call = bridge::call::<Option<Credentials>>("credentials.read", json!({ "url": url }));
+        let call =
+            bridge::call::<Option<Credentials>>("credentials.read", json!({ "url": url }));
         self.foreground_executor
             .spawn(async move { Ok(call.await?.map(|found| (found.username, found.password))) })
     }

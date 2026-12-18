@@ -5,12 +5,17 @@ use std::{
     net::TcpStream,
 };
 
-use client::sync::loopback::{callback_target, Loopback};
+use client::sync::loopback::{Loopback, callback_target};
 use futures::executor::block_on;
 use myelin_core::repository::remote::oauth::parse_redirect;
 
 fn get(redirect_uri: &str, target: &str) -> String {
-    let addr = redirect_uri.trim_start_matches("http://").split('/').next().unwrap().to_owned();
+    let addr = redirect_uri
+        .trim_start_matches("http://")
+        .split('/')
+        .next()
+        .unwrap()
+        .to_owned();
     let mut stream = TcpStream::connect(addr).unwrap();
     write!(stream, "GET {target} HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
     let mut response = String::new();
@@ -20,7 +25,10 @@ fn get(redirect_uri: &str, target: &str) -> String {
 
 #[test]
 fn only_the_oauth_redirect_counts() {
-    assert_eq!(callback_target("GET /oauth/callback?code=a&state=b HTTP/1.1"), Some("/oauth/callback?code=a&state=b"));
+    assert_eq!(
+        callback_target("GET /oauth/callback?code=a&state=b HTTP/1.1"),
+        Some("/oauth/callback?code=a&state=b")
+    );
     assert!(callback_target("GET /oauth/callback?error=access_denied HTTP/1.1").is_some());
     for line in [
         "GET /favicon.ico HTTP/1.1",

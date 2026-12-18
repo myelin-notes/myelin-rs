@@ -8,15 +8,15 @@ use std::{
 use gpui::{AnyElement, Entity, IntoElement, ParentElement, Styled, div, px};
 use gpui_elements::editable_text::{EditableTextState, text_input};
 use myelin_core::{
-    doc::Document,
     block::{BlockId, BlockKind},
+    doc::Document,
 };
 use ratex_layout::{LayoutOptions, layout as layout_box, to_display_list, validate_layout};
 use ratex_parser::parser::parse;
 use ratex_svg::{SvgOptions, render_to_svg};
 use ratex_types::{color::Color, display_item::DisplayList, math_style::MathStyle};
 
-use super::{RendererInit, PrepareCtx};
+use super::{PrepareCtx, RendererInit};
 use crate::{
     render::Quad,
     session::Session,
@@ -50,7 +50,12 @@ pub(crate) fn formula(src: &str, display: bool) -> Option<Arc<Formula>> {
     let mut h = DefaultHasher::new();
     (src, display).hash(&mut h);
     let key = h.finish();
-    if let Some(f) = CACHE.lock().unwrap_or_else(|e| e.into_inner()).get_or_insert_with(HashMap::new).get(&key) {
+    if let Some(f) = CACHE
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .get_or_insert_with(HashMap::new)
+        .get(&key)
+    {
         return f.clone();
     }
     let f = layout(src, display);
@@ -70,19 +75,33 @@ fn layout(src: &str, display: bool) -> Option<Arc<Formula>> {
     // Input is untrusted; a parser or layout panic must not take the app down.
     let list = catch_unwind(AssertUnwindSafe(|| {
         let ast = parse(src).ok()?;
-        let opts = LayoutOptions::default().with_style(if display { MathStyle::Display } else { MathStyle::Text }).with_color(Color::WHITE);
+        let opts = LayoutOptions::default()
+            .with_style(if display {
+                MathStyle::Display
+            } else {
+                MathStyle::Text
+            })
+            .with_color(Color::WHITE);
         let lbox = layout_box(&ast, &opts);
         validate_layout(&lbox).ok()?;
         Some(to_display_list(&lbox))
     }))
     .ok()??;
-    let size = [list.width as f32 * EM, (list.height + list.depth) as f32 * EM];
+    let size = [
+        list.width as f32 * EM,
+        (list.height + list.depth) as f32 * EM,
+    ];
     if !size.iter().all(|s| s.is_finite() && *s > 0.0 && *s < 1e5) {
         return None;
     }
     let mut h = DefaultHasher::new();
     ("latex", src, display).hash(&mut h);
-    Some(Arc::new(Formula { key: h.finish(), size, ascent: list.height as f32 * EM, list: Arc::new(list) }))
+    Some(Arc::new(Formula {
+        key: h.finish(),
+        size,
+        ascent: list.height as f32 * EM,
+        list: Arc::new(list),
+    }))
 }
 
 /// Highest bucket at or below the ideal one whose raster fits the size caps.
@@ -106,24 +125,44 @@ pub(crate) fn rasterize(list: &DisplayList, bucket: i32) -> Option<Raster> {
     if w.max(h) as f32 > MAX_SIDE {
         return None;
     }
-    let opts = SvgOptions { font_size: f64::from(EM), padding: 0.0, embed_glyphs: true, ..Default::default() };
+    let opts = SvgOptions {
+        font_size: f64::from(EM),
+        padding: 0.0,
+        embed_glyphs: true,
+        ..Default::default()
+    };
     let svg = catch_unwind(AssertUnwindSafe(|| render_to_svg(list, &opts))).ok()?;
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
-    let t = resvg::tiny_skia::Transform::from_scale(w as f32 / tree.size().width(), h as f32 / tree.size().height());
+    let t = resvg::tiny_skia::Transform::from_scale(
+        w as f32 / tree.size().width(),
+        h as f32 / tree.size().height(),
+    );
     resvg::render(&tree, t, &mut pixmap.as_mut());
-    Some(Raster { width: w, height: h, rgba: pixmap.take() })
+    Some(Raster {
+        width: w,
+        height: h,
+        rgba: pixmap.take(),
+    })
 }
 
 /// The rect after the source changes: the new natural size times the block's current scale.
 fn rescaled(rect: [f32; 4], old: Option<[f32; 2]>, new: [f32; 2]) -> [f32; 4] {
     let scale = old.map_or(1.0, |o| rect[2] / o[0]);
-    let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+    let scale = if scale.is_finite() && scale > 0.0 {
+        scale
+    } else {
+        1.0
+    };
     [rect[0], rect[1], new[0] * scale, new[1] * scale]
 }
 
 /// The rect after editing to `new`, rescaled from `size` (the last source that laid out); `None` if `new` doesn't lay out.
-pub(crate) fn edited_rect(rect: [f32; 4], size: &mut Option<[f32; 2]>, new: &str) -> Option<[f32; 4]> {
+pub(crate) fn edited_rect(
+    rect: [f32; 4],
+    size: &mut Option<[f32; 2]>,
+    new: &str,
+) -> Option<[f32; 4]> {
     let new = layout(new, true)?.size;
     Some(rescaled(rect, size.replace(new), new))
 }
@@ -143,7 +182,9 @@ pub struct LatexRenderer {
 
 impl LatexRenderer {
     pub fn new(_init: &RendererInit) -> Self {
-        Self { known: HashMap::new() }
+        Self {
+            known: HashMap::new(),
+        }
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
@@ -151,9 +192,15 @@ impl LatexRenderer {
         if self.known.len() > MAX_KNOWN {
             self.known.clear();
         }
-        let side_cap = ctx.device.limits().max_texture_dimension_2d.min(MAX_SIDE as u32) as f32;
+        let side_cap = ctx
+            .device
+            .limits()
+            .max_texture_dimension_2d
+            .min(MAX_SIDE as u32) as f32;
         for item in ctx.blocks {
-            let BlockKind::Latex { src, color } = &item.el.kind else { continue };
+            let BlockKind::Latex { src, color } = &item.el.kind else {
+                continue;
+            };
             let known = match self.known.get_mut(&item.el.id) {
                 Some(k) if k.src == *src => k,
                 Some(k) => {
@@ -161,27 +208,51 @@ impl LatexRenderer {
                     k.formula = layout(src, true);
                     k
                 }
-                None => self.known.entry(item.el.id).or_insert(CachedFormula { src: src.clone(), formula: layout(src, true) }),
+                None => self.known.entry(item.el.id).or_insert(CachedFormula {
+                    src: src.clone(),
+                    formula: layout(src, true),
+                }),
             };
             let faint = ctx.color(*color).map(|c| c * 0.1);
             let Some(f) = &known.formula else {
                 // Empty source is a neutral box, anything else that failed to lay out is reddish.
-                let fill = if src.trim().is_empty() { faint } else { [0.18, 0.02, 0.02, 0.2] };
+                let fill = if src.trim().is_empty() {
+                    faint
+                } else {
+                    [0.18, 0.02, 0.02, 0.2]
+                };
                 ctx.quads.push(Quad::solid(item.rect, fill));
                 continue;
             };
-            let b = fit_bucket(f.size, ctx.px_per_unit() * item.rect[2] / f.size[0], side_cap);
+            let b = fit_bucket(
+                f.size,
+                ctx.px_per_unit() * item.rect[2] / f.size[0],
+                side_cap,
+            );
             let list = f.list.clone();
             ctx.textures.request(f.key, b, move || rasterize(&list, b));
             ctx.quads.push(match ctx.textures.best(f.key, b) {
-                Some(e) => Quad { tint: ctx.color(*color), ..Quad::textured(item.rect, e.key, 1.0) },
+                Some(e) => Quad {
+                    tint: ctx.color(*color),
+                    ..Quad::textured(item.rect, e.key, 1.0)
+                },
                 None => Quad::solid(item.rect, faint),
             });
         }
     }
 
-    pub fn editor(&self, id: BlockId, state: &Entity<EditableTextState>, doc: &Document, session: &Session, th: &ui::Theme, cx: &gpui::App) -> Option<AnyElement> {
-        let (_, e) = doc.find_block(id).filter(|(_, e)| matches!(e.kind, BlockKind::Latex { .. }))?;
+    pub fn editor(
+        &self,
+        id: BlockId,
+        state: &Entity<EditableTextState>,
+        doc: &Document,
+        session: &Session,
+        th: &ui::Theme,
+        cx: &gpui::App,
+    ) -> Option<AnyElement> {
+        let (_, e) = doc
+            .find_block(id)
+            .filter(|(_, e)| matches!(e.kind, BlockKind::Latex { .. }))?;
         let r = session.block_rect(e);
         let (o, z) = (session.camera.offset, session.camera.zoom);
         Some(
@@ -193,7 +264,13 @@ impl LatexRenderer {
                 .p_1()
                 .text_color(th.tokens.palette.fg)
                 .text_sm()
-                .child(text_input("latex-src").state(state.downgrade()).placeholder(ui::t!(cx, canvas.insert.latex.label)).caret_color(th.recipes.field.caret).w_full())
+                .child(
+                    text_input("latex-src")
+                        .state(state.downgrade())
+                        .placeholder(ui::t!(cx, canvas.insert.latex.label))
+                        .caret_color(th.recipes.field.caret)
+                        .w_full(),
+                )
                 .into_any_element(),
         )
     }

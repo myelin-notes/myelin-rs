@@ -1,4 +1,8 @@
-use std::{collections::{BTreeSet, HashMap}, fmt::{Display, Write}, sync::Arc};
+use std::{
+    collections::{BTreeSet, HashMap},
+    fmt::{Display, Write},
+    sync::Arc,
+};
 
 use gpui::{App, Global, SharedString};
 
@@ -24,21 +28,35 @@ pub struct PluralKey(&'static str);
 
 pub enum Message {
     Plain(SharedString),
-    Plural { one: Option<SharedString>, other: SharedString },
+    Plural {
+        one: Option<SharedString>,
+        other: SharedString,
+    },
 }
 
 impl Message {
     pub fn placeholders(&self) -> BTreeSet<&str> {
         let texts: Vec<&str> = match self {
             Message::Plain(s) => vec![s.as_ref()],
-            Message::Plural { one, other } => one.iter().map(SharedString::as_ref).chain([other.as_ref()]).collect(),
+            Message::Plural { one, other } => one
+                .iter()
+                .map(SharedString::as_ref)
+                .chain([other.as_ref()])
+                .collect(),
         };
-        texts.into_iter().flat_map(|t| placeholder_names(t)).collect()
+        texts
+            .into_iter()
+            .flat_map(|t| placeholder_names(t))
+            .collect()
     }
 }
 
 fn placeholder_names(text: &str) -> impl Iterator<Item = &str> {
-    text.split('{').skip(1).filter_map(|s| s.split_once('}')).map(|(n, _)| n).filter(|n| is_name(n))
+    text.split('{')
+        .skip(1)
+        .filter_map(|s| s.split_once('}'))
+        .map(|(n, _)| n)
+        .filter(|n| is_name(n))
 }
 
 fn is_name(n: &str) -> bool {
@@ -55,15 +73,27 @@ impl Messages {
                 serde_json::Value::String(s) => {
                     out.insert(prefix.to_owned(), Message::Plain(s.into()));
                 }
-                serde_json::Value::Object(mut o) if matches!(o.get("other"), Some(serde_json::Value::String(_))) => {
-                    let text = |v: Option<serde_json::Value>| v.and_then(|v| v.as_str().map(|s| SharedString::from(s.to_owned())));
+                serde_json::Value::Object(mut o)
+                    if matches!(o.get("other"), Some(serde_json::Value::String(_))) =>
+                {
+                    let text = |v: Option<serde_json::Value>| {
+                        v.and_then(|v| v.as_str().map(|s| SharedString::from(s.to_owned())))
+                    };
                     let one = text(o.remove("one"));
                     let other = text(o.remove("other")).unwrap_or_default();
                     out.insert(prefix.to_owned(), Message::Plural { one, other });
                 }
                 serde_json::Value::Object(o) => {
                     for (k, v) in o {
-                        flatten(out, &if prefix.is_empty() { k } else { format!("{prefix}.{k}") }, v);
+                        flatten(
+                            out,
+                            &if prefix.is_empty() {
+                                k
+                            } else {
+                                format!("{prefix}.{k}")
+                            },
+                            v,
+                        );
                     }
                 }
                 _ => {}
@@ -90,9 +120,20 @@ pub fn resolve_locale(tag: &str) -> &'static str {
     }
     let base = tag.split('-').next().unwrap_or_default();
     if base == "zh" {
-        return if ["hant", "tw", "hk", "mo"].iter().any(|t| tag.split('-').any(|p| p == *t)) { "en" } else { "zh-hans" };
+        return if ["hant", "tw", "hk", "mo"]
+            .iter()
+            .any(|t| tag.split('-').any(|p| p == *t))
+        {
+            "en"
+        } else {
+            "zh-hans"
+        };
     }
-    LOCALES.iter().find(|id| **id == base).copied().unwrap_or("en")
+    LOCALES
+        .iter()
+        .find(|id| **id == base)
+        .copied()
+        .unwrap_or("en")
 }
 
 fn is_one(locale: &str, n: u64) -> bool {
@@ -111,11 +152,24 @@ pub struct Translator {
 
 impl Translator {
     /// `fallback` is English; pass `None` when `active` already is English.
-    pub fn new(locale: &'static str, active: Arc<Messages>, fallback: Option<Arc<Messages>>) -> Self {
-        Self { locale, active, fallback }
+    pub fn new(
+        locale: &'static str,
+        active: Arc<Messages>,
+        fallback: Option<Arc<Messages>>,
+    ) -> Self {
+        Self {
+            locale,
+            active,
+            fallback,
+        }
     }
 
-    pub fn text(&self, key: &str, count: Option<u64>, args: &[(&str, &dyn Display)]) -> SharedString {
+    pub fn text(
+        &self,
+        key: &str,
+        count: Option<u64>,
+        args: &[(&str, &dyn Display)],
+    ) -> SharedString {
         match self.pick(key, count) {
             Some(text) if args.is_empty() => text.clone(),
             Some(text) => interpolate(text, args).into(),
@@ -124,7 +178,10 @@ impl Translator {
     }
 
     fn pick(&self, key: &str, count: Option<u64>) -> Option<&SharedString> {
-        let tables = [(Some(&self.active), self.locale), (self.fallback.as_ref(), "en")];
+        let tables = [
+            (Some(&self.active), self.locale),
+            (self.fallback.as_ref(), "en"),
+        ];
         for (table, locale) in tables {
             match table?.get(key) {
                 Some(Message::Plain(s)) => return Some(s),
@@ -149,7 +206,11 @@ fn interpolate(text: &str, args: &[(&str, &dyn Display)]) -> String {
     while let Some(i) = rest.find('{') {
         out.push_str(&rest[..i]);
         rest = &rest[i..];
-        match rest[1..].split_once('}').map(|(n, _)| n).filter(|n| is_name(n)) {
+        match rest[1..]
+            .split_once('}')
+            .map(|(n, _)| n)
+            .filter(|n| is_name(n))
+        {
             Some(name) => {
                 match args.iter().find(|(k, _)| *k == name) {
                     Some((_, v)) => write!(out, "{v}").unwrap(),
@@ -172,7 +233,9 @@ impl Global for Current {}
 
 fn load(cx: &App, id: &str) -> Option<Arc<Messages>> {
     let bytes = cx.assets().load(format!("locales/{id}.json"))?;
-    Messages::parse(std::str::from_utf8(&bytes).ok()?).ok().map(Arc::new)
+    Messages::parse(std::str::from_utf8(&bytes).ok()?)
+        .ok()
+        .map(Arc::new)
 }
 
 pub fn init(cx: &mut App) {
@@ -186,7 +249,9 @@ pub fn set_locale(cx: &mut App, tag: &str) {
         Some(Current(t)) => t.fallback.clone(),
         None => None,
     };
-    let english = english.or_else(|| load(cx, "en")).expect("bundled en catalog");
+    let english = english
+        .or_else(|| load(cx, "en"))
+        .expect("bundled en catalog");
     let translator = if locale == "en" {
         Translator::new("en", english, None)
     } else {

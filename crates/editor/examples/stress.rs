@@ -11,14 +11,18 @@ use std::{
     time::Instant,
 };
 
+use editor::pen::{Pen, StrokeBuilder};
 use hayro::{
-    RenderCache, RenderSettings, render_into,
+    RenderCache, RenderSettings,
     hayro_interpret::{InterpreterSettings, util::TransformExt},
     hayro_syntax::Pdf,
     kurbo::Affine,
-    vello_cpu::{self, Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit, color::palette::css::WHITE},
+    render_into,
+    vello_cpu::{
+        self, Pixmap, RasterizerSettings, RenderContext, Resources, TargetInit,
+        color::palette::css::WHITE,
+    },
 };
-use editor::pen::{Pen, StrokeBuilder};
 use myelin_core::{
     camera::Camera,
     doc::{Document, ElementHandle, LayerId},
@@ -36,7 +40,7 @@ mod ink;
 #[path = "../src/blocks/pdf/parse.rs"]
 mod parse;
 
-use ink::{Ink, lod_level, live_records, visible_ranges};
+use ink::{Ink, live_records, lod_level, visible_ranges};
 
 static CUR: AtomicUsize = AtomicUsize::new(0);
 static PEAK: AtomicUsize = AtomicUsize::new(0);
@@ -86,9 +90,10 @@ fn dump(path: &str, n: u32) {
             }
         }
     });
-    std::fs::File::create(path).and_then(|mut f| f.write_all(&out)).expect("write fixture");
+    std::fs::File::create(path)
+        .and_then(|mut f| f.write_all(&out))
+        .expect("write fixture");
 }
-
 
 struct Rng(u64);
 
@@ -192,31 +197,53 @@ fn ingest(raw: &[Raw]) -> (Document, LayerId, usize) {
 }
 
 fn wave(n: usize) -> Vec<P3> {
-    (0..n).map(|i| [i as f32 * 1.5, 30.0 * (i as f32 * 0.05).sin(), 1.5]).collect()
+    (0..n)
+        .map(|i| [i as f32 * 1.5, 30.0 * (i as f32 * 0.05).sin(), 1.5])
+        .collect()
 }
 
 fn content(doc: &Document) -> ([f32; 2], [f32; 2]) {
     let mut b = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
     for l in doc.layers() {
         for s in l.stroke_bounds().iter().filter(|s| s[0].is_finite()) {
-            b = [b[0].min(s[0]), b[1].min(s[1]), b[2].max(s[2]), b[3].max(s[3])];
+            b = [
+                b[0].min(s[0]),
+                b[1].min(s[1]),
+                b[2].max(s[2]),
+                b[3].max(s[3]),
+            ];
         }
     }
     ([b[0], b[1]], [b[2], b[3]])
 }
 
 fn handle(layer: LayerId, doc: &Document, rng: &mut Rng) -> ElementHandle {
-    ElementHandle::Stroke { layer, index: rng.below(doc.layers()[0].strokes() as usize) as u32 }
+    ElementHandle::Stroke {
+        layer,
+        index: rng.below(doc.layers()[0].strokes() as usize) as u32,
+    }
 }
 
 fn bench_size(raw: &[Raw]) {
     let n = raw.len();
     let t = Instant::now();
     let (doc, layer, stored) = ingest(raw);
-    emit("ingest", n, ms(t), "total ms", &format!(",\"stored_points\":{stored}"));
+    emit(
+        "ingest",
+        n,
+        ms(t),
+        "total ms",
+        &format!(",\"stored_points\":{stored}"),
+    );
     let t = Instant::now();
     let bytes = black_box(doc.encode());
-    emit("encode", n, ms(t), "total ms", &format!(",\"bytes\":{}", bytes.len()));
+    emit(
+        "encode",
+        n,
+        ms(t),
+        "total ms",
+        &format!(",\"bytes\":{}", bytes.len()),
+    );
     drop(doc);
 
     let before = CUR.load(Relaxed);
@@ -233,17 +260,32 @@ fn bench_size(raw: &[Raw]) {
         n,
         load_doc + build_ink_ms,
         "total ms",
-        &format!(",\"load_doc_ms\":{load_doc:.3},\"build_ink_ms\":{build_ink_ms:.3},\"heap_bytes\":{heap},\"peak_bytes\":{peak}"),
+        &format!(
+            ",\"load_doc_ms\":{load_doc:.3},\"build_ink_ms\":{build_ink_ms:.3},\"heap_bytes\":{heap},\"peak_bytes\":{peak}"
+        ),
     );
 
     let mut rng = Rng(0x9E3779B97F4A7C15);
     let (min, max) = content(&doc);
     let mut hits = 0;
     let mut v = sample(10_000, |_| {
-        let p = [min[0] + rng.unit() * (max[0] - min[0]), min[1] + rng.unit() * (max[1] - min[1])];
+        let p = [
+            min[0] + rng.unit() * (max[0] - min[0]),
+            min[1] + rng.unit() * (max[1] - min[1]),
+        ];
         hits += black_box(doc.hit(p, 4.0, true, |_| true)).is_some() as usize;
     });
-    emit("hit", n, median(&mut v), "median ms/op", &format!(",\"p95_ms\":{:.7},\"hit_rate\":{:.4}", quantile(&mut v, 0.95), hits as f64 / 10_000.0));
+    emit(
+        "hit",
+        n,
+        median(&mut v),
+        "median ms/op",
+        &format!(
+            ",\"p95_ms\":{:.7},\"hit_rate\":{:.4}",
+            quantile(&mut v, 0.95),
+            hits as f64 / 10_000.0
+        ),
+    );
 
     let mut frame = Vec::<Range<u32>>::new();
     for zoom in [1.0f32, 0.25, 0.1] {
@@ -254,12 +296,24 @@ fn bench_size(raw: &[Raw]) {
         let mut pts = 0u64;
         let mut v = sample(1000, |i| {
             let t = i as f32 / 999.0;
-            cam.offset = [-(min[0] + t * (max[0] - min[0] - view[0]).max(0.0)), -(min[1] + t * (max[1] - min[1] - view[1]).max(0.0))];
+            cam.offset = [
+                -(min[0] + t * (max[0] - min[0] - view[0]).max(0.0)),
+                -(min[1] + t * (max[1] - min[1] - view[1]).max(0.0)),
+            ];
             let (lo, hi) = cam.visible([1920.0, 1080.0]);
             visible_ranges(&ink.chunks, k, lo, hi, &mut frame);
             pts += frame.iter().map(|r| (r.end - r.start) as u64).sum::<u64>();
         });
-        emit("cull", n, median(&mut v), "median ms/frame", &format!(",\"zoom\":{zoom},\"lod\":{k},\"avg_visible_points\":{:.0}", pts as f64 / 1000.0));
+        emit(
+            "cull",
+            n,
+            median(&mut v),
+            "median ms/frame",
+            &format!(
+                ",\"zoom\":{zoom},\"lod\":{k},\"avg_visible_points\":{:.0}",
+                pts as f64 / 1000.0
+            ),
+        );
     }
 
     let mut doc = Document::load(&bytes).expect("load");
@@ -270,8 +324,24 @@ fn bench_size(raw: &[Raw]) {
             black_box(doc.set_rect(&h, f(b)));
         })
     };
-    emit("move", n, median(&mut moved(&mut doc, &mut rng, |b| [b[0] + 10.0, b[1] + 5.0, b[2], b[3]])), "median ms/op", "");
-    emit("resize", n, median(&mut moved(&mut doc, &mut rng, |b| [b[0], b[1], b[2] * 1.1, b[3] * 1.1])), "median ms/op", "");
+    emit(
+        "move",
+        n,
+        median(&mut moved(&mut doc, &mut rng, |b| {
+            [b[0] + 10.0, b[1] + 5.0, b[2], b[3]]
+        })),
+        "median ms/op",
+        "",
+    );
+    emit(
+        "resize",
+        n,
+        median(&mut moved(&mut doc, &mut rng, |b| {
+            [b[0], b[1], b[2] * 1.1, b[3] * 1.1]
+        })),
+        "median ms/op",
+        "",
+    );
 
     let mut doc = Document::load(&bytes).expect("load");
     let layer = doc.layers()[0].id;
@@ -299,7 +369,12 @@ fn bench_size(raw: &[Raw]) {
         black_box(build_ink(&a));
         rebuild.push(ms(t));
     });
-    let extra = format!(",\"update\":\"full\",\"encode_ms\":{:.3},\"apply_ms\":{:.3},\"rebuild_ms\":{:.3}", median(&mut enc), median(&mut apply), median(&mut rebuild));
+    let extra = format!(
+        ",\"update\":\"full\",\"encode_ms\":{:.3},\"apply_ms\":{:.3},\"rebuild_ms\":{:.3}",
+        median(&mut enc),
+        median(&mut apply),
+        median(&mut rebuild)
+    );
     emit("remote_append", n, median(&mut v), "median ms/op", &extra);
 }
 
@@ -325,10 +400,28 @@ fn live_stroke(n: usize) {
     let (l0, _) = builder.finish().unwrap();
     doc.add_stroke(layer, &l0);
     let commit = ms(t);
-    emit("live_sample", n, median(&mut samples), "median ms/sample", "");
+    emit(
+        "live_sample",
+        n,
+        median(&mut samples),
+        "median ms/sample",
+        "",
+    );
     let last = frames.len() - 50;
-    emit("live_frame", n, median(&mut frames.clone()), "median ms/frame", &format!(",\"last50_ms\":{:.7}", median(&mut frames[last..])));
-    emit("live_commit", n, commit, "total ms", &format!(",\"stored_points\":{}", l0.len()));
+    emit(
+        "live_frame",
+        n,
+        median(&mut frames.clone()),
+        "median ms/frame",
+        &format!(",\"last50_ms\":{:.7}", median(&mut frames[last..])),
+    );
+    emit(
+        "live_commit",
+        n,
+        commit,
+        "total ms",
+        &format!(",\"stored_points\":{}", l0.len()),
+    );
 }
 
 const FORMULAS: [&str; 10] = [
@@ -349,7 +442,9 @@ const EM: f32 = 16.0;
 fn layout(src: &str) -> Option<DisplayList> {
     catch_unwind(AssertUnwindSafe(|| {
         let ast = parse(src).ok()?;
-        let opts = LayoutOptions::default().with_style(MathStyle::Display).with_color(Color::WHITE);
+        let opts = LayoutOptions::default()
+            .with_style(MathStyle::Display)
+            .with_color(Color::WHITE);
         let lbox = layout_box(&ast, &opts);
         validate_layout(&lbox).ok()?;
         Some(to_display_list(&lbox))
@@ -361,11 +456,19 @@ fn rasterize(list: &DisplayList, bucket: i32) -> Option<Vec<u8>> {
     let s = 2f32.powi(bucket);
     let w = ((list.width as f32 * EM * s).ceil() as u32).max(1);
     let h = (((list.height + list.depth) as f32 * EM * s).ceil() as u32).max(1);
-    let opts = SvgOptions { font_size: f64::from(EM), padding: 0.0, embed_glyphs: true, ..Default::default() };
+    let opts = SvgOptions {
+        font_size: f64::from(EM),
+        padding: 0.0,
+        embed_glyphs: true,
+        ..Default::default()
+    };
     let svg = catch_unwind(AssertUnwindSafe(|| render_to_svg(list, &opts))).ok()?;
     let tree = usvg::Tree::from_str(&svg, &usvg::Options::default()).ok()?;
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
-    let t = resvg::tiny_skia::Transform::from_scale(w as f32 / tree.size().width(), h as f32 / tree.size().height());
+    let t = resvg::tiny_skia::Transform::from_scale(
+        w as f32 / tree.size().width(),
+        h as f32 / tree.size().height(),
+    );
     resvg::render(&tree, t, &mut pixmap.as_mut());
     Some(pixmap.take())
 }
@@ -383,8 +486,20 @@ fn latex() {
         ras += median(&mut sample(200, |_| drop(black_box(rasterize(&list, 1)))));
     }
     let extra = format!(",\"formulas\":{ok},\"errors\":{errors:?}");
-    emit("latex_layout", 0, lay / ok as f64, "mean over formulas of median ms/op", &extra);
-    emit("latex_raster", 0, ras / ok as f64, "mean over formulas of median ms/op", &extra);
+    emit(
+        "latex_layout",
+        0,
+        lay / ok as f64,
+        "mean over formulas of median ms/op",
+        &extra,
+    );
+    emit(
+        "latex_raster",
+        0,
+        ras / ok as f64,
+        "mean over formulas of median ms/op",
+        &extra,
+    );
 }
 
 fn render(pdf: &Pdf, page: usize, density: f32, px: [u32; 2]) -> Option<Vec<u8>> {
@@ -392,12 +507,34 @@ fn render(pdf: &Pdf, page: usize, density: f32, px: [u32; 2]) -> Option<Vec<u8>>
     catch_unwind(AssertUnwindSafe(|| {
         let page = pdf.pages().get(page)?;
         let cache = RenderCache::new();
-        let mut ctx = RenderContext::new_with(w, h, vello_cpu::RenderSettings { num_threads: 0, ..Default::default() });
+        let mut ctx = RenderContext::new_with(
+            w,
+            h,
+            vello_cpu::RenderSettings {
+                num_threads: 0,
+                ..Default::default()
+            },
+        );
         let mut pixmap = Pixmap::new(w, h);
-        let transform = Affine::scale(f64::from(density)) * page.initial_transform(true).to_kurbo();
-        render_into(page, &cache, &InterpreterSettings::default(), &RenderSettings::default(), &mut ctx, transform);
+        let transform =
+            Affine::scale(f64::from(density)) * page.initial_transform(true).to_kurbo();
+        render_into(
+            page,
+            &cache,
+            &InterpreterSettings::default(),
+            &RenderSettings::default(),
+            &mut ctx,
+            transform,
+        );
         ctx.flush();
-        ctx.render_with(&mut pixmap, &mut Resources::default(), RasterizerSettings { target_init: TargetInit::Clear(WHITE), ..Default::default() });
+        ctx.render_with(
+            &mut pixmap,
+            &mut Resources::default(),
+            RasterizerSettings {
+                target_init: TargetInit::Clear(WHITE),
+                ..Default::default()
+            },
+        );
         Some(pixmap.data_as_u8_slice().to_vec())
     }))
     .ok()
@@ -406,30 +543,55 @@ fn render(pdf: &Pdf, page: usize, density: f32, px: [u32; 2]) -> Option<Vec<u8>>
 
 fn pdf(dir: &str) {
     for name in ["slides", "doc"] {
-        let bytes: Arc<[u8]> = std::fs::read(format!("{dir}/{name}.pdf")).expect("read pdf").into();
+        let bytes: Arc<[u8]> = std::fs::read(format!("{dir}/{name}.pdf"))
+            .expect("read pdf")
+            .into();
         let mut sizes = Vec::new();
-        let mut open = sample(20, |_| sizes = black_box(parse::page_sizes(&bytes)).expect("pdf"));
+        let mut open = sample(20, |_| {
+            sizes = black_box(parse::page_sizes(&bytes)).expect("pdf")
+        });
         let pages = format!(",\"pages\":{}", sizes.len());
-        emit(&format!("pdf_open_{name}"), 0, median(&mut open), "median ms/op", &pages);
+        emit(
+            &format!("pdf_open_{name}"),
+            0,
+            median(&mut open),
+            "median ms/op",
+            &pages,
+        );
         let doc = Pdf::new(Arc::new(bytes)).expect("pdf");
         let per_page: Vec<f64> = sizes
             .iter()
             .enumerate()
             .map(|(i, s)| {
                 let px = [(s[0] * 2.0).ceil() as u32, (s[1] * 2.0).ceil() as u32];
-                median(&mut sample(10, |_| drop(black_box(render(&doc, i, 2.0, px)))))
+                median(&mut sample(10, |_| {
+                    drop(black_box(render(&doc, i, 2.0, px)))
+                }))
             })
             .collect();
         let mean = per_page.iter().sum::<f64>() / per_page.len() as f64;
-        let extra = format!("{pages},\"mean_page_ms\":{mean:.3},\"per_page_ms\":{per_page:.2?}");
-        emit(&format!("pdf_raster_{name}"), 0, per_page[0], "page 0 median ms/op", &extra);
+        let extra =
+            format!("{pages},\"mean_page_ms\":{mean:.3},\"per_page_ms\":{per_page:.2?}");
+        emit(
+            &format!("pdf_raster_{name}"),
+            0,
+            per_page[0],
+            "page 0 median ms/op",
+            &extra,
+        );
     }
 }
 
 fn run(fixture: &str, pdf_dir: &str, sizes: &[usize]) {
-    let commit = std::process::Command::new("git").args(["rev-parse", "--short", "HEAD"]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    let commit = std::process::Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_default();
     let threads = std::thread::available_parallelism().map_or(0, |n| n.get());
-    println!("{{\"bench\":\"meta\",\"impl\":\"rust\",\"threads\":{threads},\"commit\":\"{commit}\"}}");
+    println!(
+        "{{\"bench\":\"meta\",\"impl\":\"rust\",\"threads\":{threads},\"commit\":\"{commit}\"}}"
+    );
     let all = read_fixture(fixture);
     for &n in sizes {
         bench_size(&all[..n.min(all.len())]);

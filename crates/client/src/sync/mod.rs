@@ -3,8 +3,8 @@
 
 mod auth;
 mod http;
-mod tokens;
 pub mod loopback;
+mod tokens;
 
 use std::{
     future::Future,
@@ -14,28 +14,30 @@ use std::{
 };
 
 use futures::{
+    FutureExt, StreamExt,
     channel::{mpsc, oneshot},
-    future::{abortable, AbortHandle},
-    select_biased, FutureExt, StreamExt,
+    future::{AbortHandle, abortable},
+    select_biased,
 };
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 pub use myelin_core::repository::remote::{Account, Branch, Repo};
 use myelin_core::repository::{
-    remote::{
-        begin, branches, exchange, finish,
-        oauth::{self, now_ms, ClientConfig, CredentialStore, OAuthTokens},
-        org_repos, orgs, user, user_repos, Error, GitHub, HttpClient, Remote, SyncOutcome,
-    },
     FsStorage, Repository, RepositoryConfig,
+    remote::{
+        Error, GitHub, HttpClient, Remote, SyncOutcome, begin, branches, exchange, finish,
+        oauth::{self, ClientConfig, CredentialStore, OAuthTokens, now_ms},
+        org_repos, orgs, user, user_repos,
+    },
 };
 
 use auth::Browser;
+use http::Http;
 pub use http::images;
 pub(crate) use http::install_provider;
-use http::Http;
 use tokens::TokenStore;
 
-const SIGN_IN_REQUIRED: &str = "GitHub access expired or was revoked. Sign in again from Settings to resume sync.";
+const SIGN_IN_REQUIRED: &str =
+    "GitHub access expired or was revoked. Sign in again from Settings to resume sync.";
 const NOT_CONFIGURED: &str = "GitHub sign-in is not configured in this build.";
 const ATTEMPTS: usize = 3;
 const INTERVAL: Duration = Duration::from_secs(30);
@@ -112,7 +114,10 @@ enum Msg {
 pub struct Main(mpsc::UnboundedSender<Msg>);
 
 impl Main {
-    pub async fn run<R: Send + 'static>(&self, f: impl FnOnce(&mut App) -> R + Send + 'static) -> myelin_core::repository::remote::Result<R> {
+    pub async fn run<R: Send + 'static>(
+        &self,
+        f: impl FnOnce(&mut App) -> R + Send + 'static,
+    ) -> myelin_core::repository::remote::Result<R> {
         let (tx, rx) = oneshot::channel();
         let job: Job = Box::new(move |cx| drop(tx.send(f(cx))));
         let closed = || Error::Network("The app is shutting down.".into());
@@ -147,11 +152,17 @@ struct Reporter {
 
 impl Reporter {
     fn send(&self) {
-        let _ = self.main.0.unbounded_send(Msg::Update(self.epoch, Update::Status(self.status.clone())));
+        let _ = self
+            .main
+            .0
+            .unbounded_send(Msg::Update(self.epoch, Update::Status(self.status.clone())));
     }
 
     fn refreshed(&self) {
-        let _ = self.main.0.unbounded_send(Msg::Update(self.epoch, Update::Refreshed));
+        let _ = self
+            .main
+            .0
+            .unbounded_send(Msg::Update(self.epoch, Update::Refreshed));
     }
 
     fn stop(&mut self, error: Option<String>) {
@@ -163,8 +174,14 @@ impl Reporter {
 }
 
 fn client_config() -> Option<ClientConfig> {
-    let (client_id, client_secret) = (ui::env::GITHUB_CLIENT_ID.trim(), ui::env::GITHUB_CLIENT_SECRET.trim());
-    (!client_id.is_empty() && !client_secret.is_empty()).then(|| ClientConfig { client_id: client_id.into(), client_secret: client_secret.into() })
+    let (client_id, client_secret) = (
+        ui::env::GITHUB_CLIENT_ID.trim(),
+        ui::env::GITHUB_CLIENT_SECRET.trim(),
+    );
+    (!client_id.is_empty() && !client_secret.is_empty()).then(|| ClientConfig {
+        client_id: client_id.into(),
+        client_secret: client_secret.into(),
+    })
 }
 
 fn message(e: &Error) -> String {
@@ -174,7 +191,10 @@ fn message(e: &Error) -> String {
     }
 }
 
-async fn sync_once(repo: &Mutex<Repository<FsStorage>>, remote: &impl Remote) -> myelin_core::repository::remote::Result<SyncOutcome> {
+async fn sync_once(
+    repo: &Mutex<Repository<FsStorage>>,
+    remote: &impl Remote,
+) -> myelin_core::repository::remote::Result<SyncOutcome> {
     for _ in 0..ATTEMPTS {
         let begun = begin(&mut repo.lock().unwrap())?;
         match exchange(remote, begun).await {
@@ -186,7 +206,12 @@ async fn sync_once(repo: &Mutex<Repository<FsStorage>>, remote: &impl Remote) ->
 }
 
 /// Whether the sign-in was lost, which ends the session.
-async fn cycle(env: &Env, report: &mut Reporter, repo: &Mutex<Repository<FsStorage>>, remote: &impl Remote) -> bool {
+async fn cycle(
+    env: &Env,
+    report: &mut Reporter,
+    repo: &Mutex<Repository<FsStorage>>,
+    remote: &impl Remote,
+) -> bool {
     let mut run = Box::pin(sync_once(repo, remote).fuse());
     let mut slow = Box::pin(env.http.sleep(SLOW).fuse());
     let result = select_biased! {
@@ -220,7 +245,13 @@ async fn cycle(env: &Env, report: &mut Reporter, repo: &Mutex<Repository<FsStora
     lost
 }
 
-async fn session(env: &Env, report: &mut Reporter, repo: &Mutex<Repository<FsStorage>>, remote: &impl Remote, wake: &mut mpsc::Receiver<Wake>) -> bool {
+async fn session(
+    env: &Env,
+    report: &mut Reporter,
+    repo: &Mutex<Repository<FsStorage>>,
+    remote: &impl Remote,
+    wake: &mut mpsc::Receiver<Wake>,
+) -> bool {
     let has_local = {
         let r = repo.lock().unwrap();
         !r.nodes().is_empty() || r.is_dirty() || r.sync_state().head_revision.is_some()
@@ -261,24 +292,41 @@ async fn session(env: &Env, report: &mut Reporter, repo: &Mutex<Repository<FsSto
 }
 
 async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>) {
-    let mut report = Reporter { main: env.main.clone(), epoch: env.epoch, status: RepositoryStatus::new(config.clone()) };
+    let mut report = Reporter {
+        main: env.main.clone(),
+        epoch: env.epoch,
+        status: RepositoryStatus::new(config.clone()),
+    };
     report.send();
     let Some(dir) = env.root.as_ref().map(|r| r.join(config.storage_dir())) else {
         return report.stop(Some("No app data directory is available.".into()));
     };
     let github = matches!(config, RepositoryConfig::GitHub { .. });
-    let opened = if github { Repository::open_tracked(FsStorage(dir)) } else { Repository::open(FsStorage(dir)) };
+    let opened = if github {
+        Repository::open_tracked(FsStorage(dir))
+    } else {
+        Repository::open(FsStorage(dir))
+    };
     let repo = match opened {
         Ok(r) => Arc::new(Mutex::new(r)),
         Err(e) => return report.stop(Some(format!("Could not open the repository: {e}"))),
     };
-    let _ = env.main.0.unbounded_send(Msg::Update(env.epoch, Update::Repository(repo.clone())));
+    let _ = env
+        .main
+        .0
+        .unbounded_send(Msg::Update(env.epoch, Update::Repository(repo.clone())));
     {
         let r = repo.lock().unwrap();
         report.status.pending_remote_writes = r.outbox().len();
         report.status.last_remote_sync_at = r.sync_state().last_remote_sync_at;
     }
-    let RepositoryConfig::GitHub { owner, repo: name, branch, credential_id } = config.normalized() else {
+    let RepositoryConfig::GitHub {
+        owner,
+        repo: name,
+        branch,
+        credential_id,
+    } = config.normalized()
+    else {
         report.status.initializing = false;
         return report.send();
     };
@@ -286,9 +334,16 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
         let Some(client) = client_config() else {
             return report.stop(Some(NOT_CONFIGURED.into()));
         };
-        let store = TokenStore { main: env.main.clone(), credential_id: credential_id.clone() };
+        let store = TokenStore {
+            main: env.main.clone(),
+            credential_id: credential_id.clone(),
+        };
         // Errors here read as not signed in, like the legacy readiness check.
-        let credentials = if config.is_complete() { store.load().ok().flatten() } else { None };
+        let credentials = if config.is_complete() {
+            store.load().ok().flatten()
+        } else {
+            None
+        };
         let Some(credentials) = credentials else {
             report.status.initializing = false;
             report.status.online = false;
@@ -373,7 +428,12 @@ impl RepositorySync {
         }
         match update {
             Update::Repository(r) => self.repository = Some(r),
-            Update::Status(s) => self.status = RepositoryStatus { refresh_pending: self.status.refresh_pending, ..s },
+            Update::Status(s) => {
+                self.status = RepositoryStatus {
+                    refresh_pending: self.status.refresh_pending,
+                    ..s
+                }
+            }
             Update::Refreshed => self.status.refresh_pending = false,
         }
         cx.notify();
@@ -383,10 +443,20 @@ impl RepositorySync {
         self.epoch += 1;
         self.repository = None;
         self.status = RepositoryStatus::new(self.status.config.clone());
-        let env = Env { http: self.http.clone(), main: self.main.clone(), epoch: self.epoch, root: self.root.clone() };
+        let env = Env {
+            http: self.http.clone(),
+            main: self.main.clone(),
+            epoch: self.epoch,
+            root: self.root.clone(),
+        };
         let (tx, rx) = mpsc::channel(1);
-        let task = cx.background_executor().spawn(work(env, self.status.config.clone(), rx));
-        self.worker = Some(Worker { _task: task, wake: tx });
+        let task = cx
+            .background_executor()
+            .spawn(work(env, self.status.config.clone(), rx));
+        self.worker = Some(Worker {
+            _task: task,
+            wake: tx,
+        });
         cx.notify();
     }
 
@@ -429,13 +499,18 @@ impl RepositorySync {
         }
         self.status.refresh_pending = true;
         cx.notify();
-        let wait = self.last_manual.map_or(Duration::ZERO, |t| MANUAL_COOLDOWN.saturating_sub(t.elapsed()));
+        let wait = self.last_manual.map_or(Duration::ZERO, |t| {
+            MANUAL_COOLDOWN.saturating_sub(t.elapsed())
+        });
         let epoch = self.epoch;
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(wait).await;
             this.update(cx, |s, cx| {
                 s.last_manual = Some(Instant::now());
-                let queued = s.epoch == epoch && s.worker.as_mut().is_some_and(|w| w.wake.try_send(Wake::Manual).is_ok());
+                let queued = s.epoch == epoch
+                    && s.worker
+                        .as_mut()
+                        .is_some_and(|w| w.wake.try_send(Wake::Manual).is_ok());
                 if !queued {
                     s.status.refresh_pending = false;
                     cx.notify();
@@ -452,16 +527,23 @@ impl RepositorySync {
     }
 
     fn credential_id(&self) -> String {
-        self.status.config.credential_id().unwrap_or_else(|| "default".into())
+        self.status
+            .config
+            .credential_id()
+            .unwrap_or_else(|| "default".into())
     }
 
     fn token_store(&self) -> TokenStore {
-        TokenStore { main: self.main.clone(), credential_id: self.credential_id() }
+        TokenStore {
+            main: self.main.clone(),
+            credential_id: self.credential_id(),
+        }
     }
 
     pub fn token_present(&self, cx: &App) -> Task<bool> {
         let store = self.token_store();
-        cx.background_executor().spawn(async move { store.load().ok().flatten().is_some() })
+        cx.background_executor()
+            .spawn(async move { store.load().ok().flatten().is_some() })
     }
 
     /// Opens the browser and waits for the redirect. Completing it stores the credentials and restarts sync.
@@ -470,14 +552,22 @@ impl RepositorySync {
         let Some(client) = client_config() else {
             return Task::ready(SignInResult::Failed(NOT_CONFIGURED.into()));
         };
-        let title = ui::t!(cx, settings.repository.auth.browserCallback.title, provider = "GitHub").to_string();
-        let page_message = ui::t!(cx, settings.repository.auth.browserCallback.message).to_string();
+        let title = ui::t!(
+            cx,
+            settings.repository.auth.browserCallback.title,
+            provider = "GitHub"
+        )
+        .to_string();
+        let page_message =
+            ui::t!(cx, settings.repository.auth.browserCallback.message).to_string();
         let (main, http, store) = (self.main.clone(), self.http.clone(), self.token_store());
         let executor = cx.background_executor().clone();
         let (flow, abort) = abortable(async move {
             let browser = Browser::start(main, executor, &title, &page_message)?;
-            let mut random = |b: &mut [u8]| getrandom::fill(b).expect("the OS random source is available");
-            let credentials = oauth::sign_in(&http, &browser, &client, &mut random, now_ms()).await?;
+            let mut random =
+                |b: &mut [u8]| getrandom::fill(b).expect("the OS random source is available");
+            let credentials =
+                oauth::sign_in(&http, &browser, &client, &mut random, now_ms()).await?;
             store.save(&credentials)
         });
         self.sign_in = Some(abort);
@@ -520,7 +610,10 @@ impl RepositorySync {
     }
 
     // Builds its own token provider from the stored credentials; concurrent refreshes reconcile through the credential store.
-    fn api<T: Send + 'static, F: Future<Output = myelin_core::repository::remote::Result<T>> + Send>(
+    fn api<
+        T: Send + 'static,
+        F: Future<Output = myelin_core::repository::remote::Result<T>> + Send,
+    >(
         &self,
         cx: &App,
         call: impl FnOnce(Http, OAuthTokens<Http, TokenStore>) -> F + Send + 'static,
@@ -531,7 +624,11 @@ impl RepositorySync {
             let run = async {
                 let credentials = store.load()?.ok_or(Error::Auth)?;
                 let client = client.ok_or_else(|| Error::Invalid(NOT_CONFIGURED.into()))?;
-                call(http.clone(), OAuthTokens::new(http, store, client, now_ms, credentials)).await
+                call(
+                    http.clone(),
+                    OAuthTokens::new(http, store, client, now_ms, credentials),
+                )
+                .await
             };
             run.await.map_err(|e| message(&e))
         })
@@ -539,24 +636,39 @@ impl RepositorySync {
 
     pub fn owners(&self, cx: &App) -> Task<Result<Owners, String>> {
         self.api(cx, |http, tokens| async move {
-            let (me, orgs) = futures::future::join(user(&http, &tokens), orgs(&http, &tokens)).await;
-            Ok(Owners { user: me?, orgs: orgs.unwrap_or_default() })
+            let (me, orgs) =
+                futures::future::join(user(&http, &tokens), orgs(&http, &tokens)).await;
+            Ok(Owners {
+                user: me?,
+                orgs: orgs.unwrap_or_default(),
+            })
         })
     }
 
     /// The signed-in user's own repositories, most recently pushed first.
     pub fn user_repos(&self, cx: &App) -> Task<Result<Vec<Repo>, String>> {
-        self.api(cx, |http, tokens| async move { user_repos(&http, &tokens).await })
+        self.api(cx, |http, tokens| async move {
+            user_repos(&http, &tokens).await
+        })
     }
 
     pub fn org_repos(&self, org: &str, cx: &App) -> Task<Result<Vec<Repo>, String>> {
         let org = org.to_owned();
-        self.api(cx, move |http, tokens| async move { org_repos(&http, &tokens, &org).await })
+        self.api(cx, move |http, tokens| async move {
+            org_repos(&http, &tokens, &org).await
+        })
     }
 
-    pub fn branches(&self, owner: &str, repo: &str, cx: &App) -> Task<Result<Vec<Branch>, String>> {
+    pub fn branches(
+        &self,
+        owner: &str,
+        repo: &str,
+        cx: &App,
+    ) -> Task<Result<Vec<Branch>, String>> {
         let (owner, repo) = (owner.to_owned(), repo.to_owned());
-        self.api(cx, move |http, tokens| async move { branches(&http, &tokens, &owner, &repo).await })
+        self.api(cx, move |http, tokens| async move {
+            branches(&http, &tokens, &owner, &repo).await
+        })
     }
 }
 

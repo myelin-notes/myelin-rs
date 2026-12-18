@@ -66,7 +66,11 @@ fn code_lang(n: &Node) -> Option<Lang> {
 /// Org-mode style: the bodies of every same-language code node up to and including `target`, in order.
 pub fn concat(nodes: &[Node], target: usize) -> Option<(Lang, String)> {
     let lang = code_lang(nodes.get(target)?)?;
-    let bodies: Vec<&str> = nodes[..=target].iter().filter(|n| code_lang(n) == Some(lang)).map(|n| n.text.as_str()).collect();
+    let bodies: Vec<&str> = nodes[..=target]
+        .iter()
+        .filter(|n| code_lang(n) == Some(lang))
+        .map(|n| n.text.as_str())
+        .collect();
     Some((lang, bodies.join("\n")))
 }
 
@@ -80,8 +84,14 @@ pub enum Stream {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "lowercase")]
 pub enum RunItem {
-    Line { stream: Stream, text: String },
-    Display { data: Map<String, Value>, metadata: Map<String, Value> },
+    Line {
+        stream: Stream,
+        text: String,
+    },
+    Display {
+        data: Map<String, Value>,
+        metadata: Map<String, Value>,
+    },
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -104,28 +114,50 @@ pub struct RunOutput {
 }
 
 pub const TABLE_MIME: &str = "application/vnd.dataresource+json";
-pub const RICH_MIMES: [&str; 5] = [TABLE_MIME, "text/html", "image/png", "image/jpeg", "image/svg+xml"];
+pub const RICH_MIMES: [&str; 5] = [
+    TABLE_MIME,
+    "text/html",
+    "image/png",
+    "image/jpeg",
+    "image/svg+xml",
+];
 
 /// The richest MIME type a display renders as, or `None` when it renders as plain text.
 pub fn rich_mime(item: &RunItem) -> Option<&'static str> {
-    let RunItem::Display { data, .. } = item else { return None };
-    RICH_MIMES.into_iter().find(|m| data.get(*m).is_some_and(|v| !v.is_null()))
+    let RunItem::Display { data, .. } = item else {
+        return None;
+    };
+    RICH_MIMES
+        .into_iter()
+        .find(|m| data.get(*m).is_some_and(|v| !v.is_null()))
 }
 
 /// Drops the MIME representations that are never rendered, which can be megabytes each.
 pub fn trim_for_storage(item: &RunItem) -> RunItem {
-    let RunItem::Display { data, metadata } = item else { return item.clone() };
+    let RunItem::Display { data, metadata } = item else {
+        return item.clone();
+    };
     let mime = rich_mime(item).unwrap_or("text/plain");
     RunItem::Display {
-        data: Map::from_iter([(mime.to_owned(), data.get(mime).cloned().unwrap_or(Value::Null))]),
-        metadata: metadata.get(mime).map(|v| Map::from_iter([(mime.to_owned(), v.clone())])).unwrap_or_default(),
+        data: Map::from_iter([(
+            mime.to_owned(),
+            data.get(mime).cloned().unwrap_or(Value::Null),
+        )]),
+        metadata: metadata
+            .get(mime)
+            .map(|v| Map::from_iter([(mime.to_owned(), v.clone())]))
+            .unwrap_or_default(),
     }
 }
 
 /// A display line's `{data, metadata}` bundle; `None` when it isn't one.
 pub fn parse_display(bundle: &str) -> Option<RunItem> {
-    let Value::Object(mut b) = serde_json::from_str(bundle).ok()? else { return None };
-    let Some(Value::Object(data)) = b.remove("data") else { return None };
+    let Value::Object(mut b) = serde_json::from_str(bundle).ok()? else {
+        return None;
+    };
+    let Some(Value::Object(data)) = b.remove("data") else {
+        return None;
+    };
     let metadata = match b.remove("metadata") {
         Some(Value::Object(m)) => m,
         None | Some(Value::Null) => Map::new(),
@@ -156,31 +188,74 @@ pub struct Table {
 
 fn cell(v: Option<&Value>) -> Cell {
     match v {
-        None | Some(Value::Null) => Cell { text: "NaN".into(), num: None, missing: true },
-        Some(Value::String(s)) => Cell { text: s.clone(), num: None, missing: false },
-        Some(Value::Number(n)) => Cell { text: n.as_f64().map_or_else(|| n.to_string(), |f| f.to_string()), num: n.as_f64(), missing: false },
-        Some(v) => Cell { text: v.to_string(), num: None, missing: false },
+        None | Some(Value::Null) => Cell {
+            text: "NaN".into(),
+            num: None,
+            missing: true,
+        },
+        Some(Value::String(s)) => Cell {
+            text: s.clone(),
+            num: None,
+            missing: false,
+        },
+        Some(Value::Number(n)) => Cell {
+            text: n.as_f64().map_or_else(|| n.to_string(), |f| f.to_string()),
+            num: n.as_f64(),
+            missing: false,
+        },
+        Some(v) => Cell {
+            text: v.to_string(),
+            num: None,
+            missing: false,
+        },
     }
 }
 
 impl Table {
     /// The table a display item renders as, or `None` when its bundle isn't a well-formed dataresource.
     pub fn from_item(item: &RunItem) -> Option<Self> {
-        let RunItem::Display { data, metadata } = item else { return None };
+        let RunItem::Display { data, metadata } = item else {
+            return None;
+        };
         let table = data.get(TABLE_MIME)?;
         let fields = table.pointer("/schema/fields")?.as_array()?;
-        let index: Vec<&str> = table.pointer("/schema/primaryKey").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).collect()).unwrap_or_default();
+        let index: Vec<&str> = table
+            .pointer("/schema/primaryKey")
+            .and_then(Value::as_array)
+            .map(|a| a.iter().filter_map(Value::as_str).collect())
+            .unwrap_or_default();
         let columns: Vec<Column> = fields
             .iter()
             .map(|f| {
                 let name = f.get("name")?.as_str()?.to_owned();
-                let numeric = matches!(f.get("type").and_then(Value::as_str), Some("integer" | "number"));
-                Some(Column { index: index.contains(&name.as_str()), name, numeric })
+                let numeric = matches!(
+                    f.get("type").and_then(Value::as_str),
+                    Some("integer" | "number")
+                );
+                Some(Column {
+                    index: index.contains(&name.as_str()),
+                    name,
+                    numeric,
+                })
             })
             .collect::<Option<_>>()?;
-        let rows: Vec<Vec<Cell>> = table.get("data")?.as_array()?.iter().map(|r| columns.iter().map(|c| cell(r.get(&c.name))).collect()).collect();
-        let total = metadata.get(TABLE_MIME).and_then(|m| m.get("totalRows")).and_then(Value::as_u64).map_or(0, |n| n as usize).max(rows.len());
-        Some(Self { columns, rows, total })
+        let rows: Vec<Vec<Cell>> = table
+            .get("data")?
+            .as_array()?
+            .iter()
+            .map(|r| columns.iter().map(|c| cell(r.get(&c.name))).collect())
+            .collect();
+        let total = metadata
+            .get(TABLE_MIME)
+            .and_then(|m| m.get("totalRows"))
+            .and_then(Value::as_u64)
+            .map_or(0, |n| n as usize)
+            .max(rows.len());
+        Some(Self {
+            columns,
+            rows,
+            total,
+        })
     }
 
     /// Row indices in display order: ascending, descending, or as sent. Missing values sort after present ones, before them when descending.
@@ -207,7 +282,10 @@ impl Table {
     /// The widest line in a column, header included, in characters.
     pub fn col_chars(&self, col: usize) -> usize {
         let head = self.columns[col].name.chars().count() + 2;
-        self.rows.iter().map(|r| r[col].text.chars().count()).fold(head, usize::max)
+        self.rows
+            .iter()
+            .map(|r| r[col].text.chars().count())
+            .fold(head, usize::max)
     }
 }
 
@@ -235,7 +313,10 @@ pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
                 }
             }
             (Some(x), Some(y)) => {
-                let (x, y) = (x.to_lowercase().next().unwrap_or(x), y.to_lowercase().next().unwrap_or(y));
+                let (x, y) = (
+                    x.to_lowercase().next().unwrap_or(x),
+                    y.to_lowercase().next().unwrap_or(y),
+                );
                 a.next();
                 b.next();
                 if x != y {

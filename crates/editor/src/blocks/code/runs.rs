@@ -41,7 +41,14 @@ pub struct Card {
 
 impl Default for Card {
     fn default() -> Self {
-        Self { scroll: 0.0, max_scroll: 0.0, follow: true, content: None, media: HashMap::new(), output_id: None }
+        Self {
+            scroll: 0.0,
+            max_scroll: 0.0,
+            follow: true,
+            content: None,
+            media: HashMap::new(),
+            output_id: None,
+        }
     }
 }
 
@@ -58,7 +65,15 @@ pub struct Runs {
 impl Default for Runs {
     fn default() -> Self {
         let now = Instant::now();
-        Self { store: Store::default(), cards: HashMap::new(), frames: Frames::default(), task: None, dirty: false, last_notify: now, t0: now }
+        Self {
+            store: Store::default(),
+            cards: HashMap::new(),
+            frames: Frames::default(),
+            task: None,
+            dirty: false,
+            last_notify: now,
+            t0: now,
+        }
     }
 }
 
@@ -79,19 +94,29 @@ impl Runs {
     pub fn layout_cards(&self, doc: &Document, session: &mut Session) -> bool {
         let mut next = HashMap::new();
         for b in doc.layers().iter().flat_map(|l| doc.blocks(l.id)) {
-            let BlockKind::CodeOutput { source, sizing } = &b.kind else { continue };
+            let BlockKind::CodeOutput { source, sizing } = &b.kind else {
+                continue;
+            };
             let mut rect = b.rect;
-            if let OutputSource::Live { frame, node, placement: OutputPlacement::Attached } = source
+            if let OutputSource::Live {
+                frame,
+                node,
+                placement: OutputPlacement::Attached,
+            } = source
                 && let Some((fr, bx)) = code_box(doc, session, *frame, *node)
             {
                 // Group previews already translate the card along with the page.
-                if session.group_moving() && session.group().contains(&ElementHandle::Block(b.id)) {
+                if session.group_moving()
+                    && session.group().contains(&ElementHandle::Block(b.id))
+                {
                     rect = session.output_rects.get(&b.id).copied().unwrap_or(rect);
                 } else {
                     [rect[0], rect[1]] = card::attached_pos(fr, bx[1]);
                 }
             }
-            if *sizing == Sizing::Automatic && let Some(content) = self.cards.get(&b.id).and_then(|c| c.content) {
+            if *sizing == Sizing::Automatic
+                && let Some(content) = self.cards.get(&b.id).and_then(|c| c.content)
+            {
                 let prev = session.output_rects.get(&b.id).unwrap_or(&b.rect);
                 let cur = [prev[2], prev[3]];
                 let running = source.node().is_some_and(|node| self.running(node));
@@ -117,7 +142,12 @@ impl Runs {
 }
 
 /// A page's rect and, in world space, the box of the code node `node` in it.
-pub fn code_box(doc: &Document, session: &Session, frame: BlockId, node: Id) -> Option<([f32; 4], [f32; 4])> {
+pub fn code_box(
+    doc: &Document,
+    session: &Session,
+    frame: BlockId,
+    node: Id,
+) -> Option<([f32; 4], [f32; 4])> {
     let (_, fb) = doc.find_block(frame)?;
     let fr = session.block_rect(fb);
     let b = session.flow.laid_of(doc, frame)?.code_box_of(node)?;
@@ -134,8 +164,16 @@ impl CanvasView {
             return;
         }
         let nodes = self.doc.nodes(frame);
-        let Some((lang, source)) = nodes.iter().position(|n| n.id == node).and_then(|i| code::concat(nodes, i)) else { return };
-        let Some((_, b)) = code_box(&self.doc, &self.session, frame, node) else { return };
+        let Some((lang, source)) = nodes
+            .iter()
+            .position(|n| n.id == node)
+            .and_then(|i| code::concat(nodes, i))
+        else {
+            return;
+        };
+        let Some((_, b)) = code_box(&self.doc, &self.session, frame, node) else {
+            return;
+        };
         card::ensure_card(&mut self.doc, frame, node, b[1]);
         self.runs.store.execute(node, lang, &source);
         self.poll_runs(cx);
@@ -171,15 +209,32 @@ impl CanvasView {
 
     /// Whether the selected card can detach, and if so whether it is disabled; `None` when there is nothing to detach.
     pub(crate) fn detach_ui(&self) -> Option<bool> {
-        let Some(ElementHandle::Block(id)) = self.session.selected.as_ref().filter(|_| self.session.group().is_empty()) else { return None };
+        let Some(ElementHandle::Block(id)) = self
+            .session
+            .selected
+            .as_ref()
+            .filter(|_| self.session.group().is_empty())
+        else {
+            return None;
+        };
         let (_, b) = self.doc.find_block(*id)?;
-        let BlockKind::CodeOutput { source: OutputSource::Live { node: n, .. }, .. } = b.kind else { return None };
+        let BlockKind::CodeOutput {
+            source: OutputSource::Live { node: n, .. },
+            ..
+        } = b.kind
+        else {
+            return None;
+        };
         self.runs.store.get(n).map(|s| s.running())
     }
 
     pub(crate) fn detach_card(&mut self) {
-        let Some(ElementHandle::Block(id)) = self.session.selected.clone() else { return };
-        let Some((_, b)) = self.doc.find_block(id) else { return };
+        let Some(ElementHandle::Block(id)) = self.session.selected.clone() else {
+            return;
+        };
+        let Some((_, b)) = self.doc.find_block(id) else {
+            return;
+        };
         let rect = self.session.block_rect(b);
         if card::detach(&mut self.doc, &self.runs.store, id, rect) {
             self.session.output_rects.remove(&id);

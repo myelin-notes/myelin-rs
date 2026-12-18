@@ -1,12 +1,12 @@
 use std::collections::HashMap;
 
 use myelin_core::{
-    block::{sha256_hex, BlockKind},
+    block::{BlockKind, sha256_hex},
     doc::Document,
     repository::{
-        manifest::{Entry, Manifest},
-        sync::{plan, replay, Plan, SnapFile, Snapshot},
         Captured, IdSource, MemStorage, Node, NodeKind, Op, OpKind, Repository, SyncState,
+        manifest::{Entry, Manifest},
+        sync::{Plan, SnapFile, Snapshot, plan, replay},
     },
 };
 
@@ -41,7 +41,10 @@ fn remote(entries: Vec<Entry>, files: &[(&str, Vec<u8>)]) -> Snapshot {
         manifest,
         records: HashMap::new(),
         marker: true,
-        files: files.iter().map(|(k, v)| (k.to_string(), SnapFile::Bytes(v.clone()))).collect(),
+        files: files
+            .iter()
+            .map(|(k, v)| (k.to_string(), SnapFile::Bytes(v.clone())))
+            .collect(),
         sync: SyncState::default(),
         corrupt: Vec::new(),
     }
@@ -80,16 +83,36 @@ fn bytes_of(p: &Plan, id: &str) -> Vec<u8> {
 #[test]
 fn delete_cascades_and_removes_files() {
     let mut r = repo();
-    for n in [node("f", None, NodeKind::Folder), node("c", Some("f"), NodeKind::File)] {
+    for n in [
+        node("f", None, NodeKind::Folder),
+        node("c", Some("f"), NodeKind::File),
+    ] {
         r.put_node(&n).unwrap();
     }
     r.delete("f").unwrap();
     let c = r.capture().unwrap();
-    let rev = c.outbox.iter().find(|o| o.kind == OpKind::DeleteNode).unwrap().queue_revision.clone();
-    let rem = remote(vec![live(node("f", None, NodeKind::Folder)), live(node("c", Some("f"), NodeKind::File)), live(node("other", Some("c"), NodeKind::File))], &[("c", vec![1])]);
+    let rev = c
+        .outbox
+        .iter()
+        .find(|o| o.kind == OpKind::DeleteNode)
+        .unwrap()
+        .queue_revision
+        .clone();
+    let rem = remote(
+        vec![
+            live(node("f", None, NodeKind::Folder)),
+            live(node("c", Some("f"), NodeKind::File)),
+            live(node("other", Some("c"), NodeKind::File)),
+        ],
+        &[("c", vec![1])],
+    );
     let p = run(&c, rem);
     for id in ["f", "c", "other"] {
-        assert_eq!(p.snapshot.manifest.deletion_id(id), Some(rev.as_str()), "{id}");
+        assert_eq!(
+            p.snapshot.manifest.deletion_id(id),
+            Some(rev.as_str()),
+            "{id}"
+        );
     }
     assert!(p.deletions.contains(&"files/c.myelin".to_string()));
     assert!(!p.snapshot.files.contains_key("c"));
@@ -101,21 +124,41 @@ fn deleted_id_is_not_resurrected_without_a_matching_restore() {
     r.put_node(&node("a", None, NodeKind::File)).unwrap();
     r.save_document("a", &base_doc(), 5).unwrap();
     let c = r.capture().unwrap();
-    let rev = c.outbox.iter().find(|o| matches!(o.kind, OpKind::PushNote { .. })).unwrap().queue_revision.clone();
+    let rev = c
+        .outbox
+        .iter()
+        .find(|o| matches!(o.kind, OpKind::PushNote { .. }))
+        .unwrap()
+        .queue_revision
+        .clone();
     let rem = remote(vec![Entry::deleted("a", "gone")], &[]);
     let p = run(&c, rem);
     assert_eq!(p.snapshot.manifest.deletion_id("a"), Some("gone"));
-    let copy = p.snapshot.manifest.node(&format!("conflict-{rev}")).unwrap();
+    let copy = p
+        .snapshot
+        .manifest
+        .node(&format!("conflict-{rev}"))
+        .unwrap();
     assert_eq!(copy.name, "a (Recovered deleted file)");
     assert_eq!(bytes_of(&p, &copy.id), c.files["a"]);
-    assert!(p.additions.contains_key(&format!("files/conflict-{rev}.myelin")));
+    assert!(
+        p.additions
+            .contains_key(&format!("files/conflict-{rev}.myelin"))
+    );
 }
 
 #[test]
 fn restore_citing_the_tombstone_is_accepted() {
     let mut local = Manifest::default();
-    local.entries.insert("a".into(), Entry::live(node("a", None, NodeKind::File), Some("gone".into())));
-    let ops = [Op { kind: OpKind::UpsertNode, node_id: Some("a".into()), queue_revision: "q".into() }];
+    local.entries.insert(
+        "a".into(),
+        Entry::live(node("a", None, NodeKind::File), Some("gone".into())),
+    );
+    let ops = [Op {
+        kind: OpKind::UpsertNode,
+        node_id: Some("a".into()),
+        queue_revision: "q".into(),
+    }];
     let mut m = remote(vec![Entry::deleted("a", "gone")], &[]).manifest;
     replay(&mut m, &local, &ops).unwrap();
     assert!(m.node("a").is_some());
@@ -125,7 +168,14 @@ fn restore_citing_the_tombstone_is_accepted() {
 }
 
 fn push(id: &str, rev: &str, base: Option<&str>) -> Op {
-    Op { kind: OpKind::PushNote { base_file_revision: base.map(Into::into), replace_file: false }, node_id: Some(id.into()), queue_revision: rev.into() }
+    Op {
+        kind: OpKind::PushNote {
+            base_file_revision: base.map(Into::into),
+            replace_file: false,
+        },
+        node_id: Some(id.into()),
+        queue_revision: rev.into(),
+    }
 }
 
 fn opaque_capture(local: &[u8], base: Option<&str>) -> Captured {
@@ -135,21 +185,31 @@ fn opaque_capture(local: &[u8], base: Option<&str>) -> Captured {
     n.modified_at = 1_700_000_000_000;
     let mut manifest = Manifest::default();
     manifest.entries.insert("p".into(), live(n));
-    Captured { manifest, outbox: vec![push("p", "q1", base)], files: HashMap::from([("p".into(), local.to_vec())]) }
+    Captured {
+        manifest,
+        outbox: vec![push("p", "q1", base)],
+        files: HashMap::from([("p".into(), local.to_vec())]),
+    }
 }
 
 #[test]
 fn diverged_non_canvas_file_becomes_a_conflicted_copy() {
     let mut orig = node("p", None, NodeKind::File);
     orig.file_type = Some("png".into());
-    let p = run(&opaque_capture(b"mine", Some(&sha256_hex(b"old"))), remote(vec![live(orig.clone())], &[("p", b"theirs".to_vec())]));
+    let p = run(
+        &opaque_capture(b"mine", Some(&sha256_hex(b"old"))),
+        remote(vec![live(orig.clone())], &[("p", b"theirs".to_vec())]),
+    );
     assert_eq!(bytes_of(&p, "p"), b"theirs");
     assert_eq!(p.snapshot.manifest.node("p"), Some(&orig));
     let copy = p.snapshot.manifest.node("conflict-q1").unwrap();
     assert_eq!(copy.name, "picture (Conflicted copy 202311142213).png");
     assert_eq!(p.additions["files/conflict-q1.png"], b"mine");
     assert!(!p.additions.contains_key("files/p.png"));
-    let fast = run(&opaque_capture(b"mine", Some(&sha256_hex(b"theirs"))), remote(vec![live(orig)], &[("p", b"theirs".to_vec())]));
+    let fast = run(
+        &opaque_capture(b"mine", Some(&sha256_hex(b"theirs"))),
+        remote(vec![live(orig)], &[("p", b"theirs".to_vec())]),
+    );
     assert_eq!(fast.additions["files/p.png"], b"mine");
 }
 
@@ -159,9 +219,13 @@ fn concurrent_canvas_edits_merge() {
     let theirs = doc_with_stroke(&base, 10);
     let mut r = repo();
     r.put_node(&node("a", None, NodeKind::File)).unwrap();
-    r.save_document("a", &doc_with_stroke(&base, 50), 2).unwrap();
+    r.save_document("a", &doc_with_stroke(&base, 50), 2)
+        .unwrap();
     let c = r.capture().unwrap();
-    let rem = remote(vec![live(node("a", None, NodeKind::File))], &[("a", theirs.encode())]);
+    let rem = remote(
+        vec![live(node("a", None, NodeKind::File))],
+        &[("a", theirs.encode())],
+    );
     let p = run(&c, rem);
     assert_eq!(stroke_count(&bytes_of(&p, "a")), 2);
     assert_eq!(p.additions["files/a.myelin"], bytes_of(&p, "a"));
@@ -174,7 +238,15 @@ fn media_is_uploaded_once_with_its_document() {
     let mut d = base_doc();
     let l = d.layers()[0].id;
     let blob = d.blobs.insert(b"pdf".to_vec().into());
-    d.add_block(l, [0.0; 4], BlockKind::Pdf { blob: blob.clone(), pages: vec![[1.0, 1.0]] }).unwrap();
+    d.add_block(
+        l,
+        [0.0; 4],
+        BlockKind::Pdf {
+            blob: blob.clone(),
+            pages: vec![[1.0, 1.0]],
+        },
+    )
+    .unwrap();
     r.save_document("a", &d, 2).unwrap();
     let c = r.capture().unwrap();
     let rem = remote(vec![live(node("a", None, NodeKind::File))], &[]);
@@ -187,8 +259,18 @@ fn media_is_uploaded_once_with_its_document() {
 #[test]
 fn folder_ancestry_cycle_is_an_error() {
     let mut local = Manifest::default();
-    local.entries.insert("a".into(), live(node("a", Some("a"), NodeKind::Folder)));
-    let c = Captured { manifest: local, outbox: vec![Op { kind: OpKind::UpsertNode, node_id: Some("a".into()), queue_revision: "q".into() }], files: HashMap::new() };
+    local
+        .entries
+        .insert("a".into(), live(node("a", Some("a"), NodeKind::Folder)));
+    let c = Captured {
+        manifest: local,
+        outbox: vec![Op {
+            kind: OpKind::UpsertNode,
+            node_id: Some("a".into()),
+            queue_revision: "q".into(),
+        }],
+        files: HashMap::new(),
+    };
     assert!(plan(&c, remote(vec![], &[]), || "g".into()).is_err());
 }
 
@@ -199,10 +281,17 @@ fn generation_changes_only_when_something_does() {
     let first = run(&r.capture().unwrap(), remote(vec![], &[]));
     let generation = || first.snapshot.manifest.settings.extra["generation"].clone();
     assert_eq!(generation(), "gen");
-    let empty = Captured { manifest: Manifest::default(), outbox: vec![], files: HashMap::new() };
+    let empty = Captured {
+        manifest: Manifest::default(),
+        outbox: vec![],
+        files: HashMap::new(),
+    };
     let again = plan(&empty, first.snapshot.clone(), || "new".into()).unwrap();
     assert!(again.additions.is_empty() && again.deletions.is_empty());
-    assert_eq!(again.snapshot.manifest.settings.extra["generation"], generation());
+    assert_eq!(
+        again.snapshot.manifest.settings.extra["generation"],
+        generation()
+    );
 }
 
 #[test]
@@ -210,19 +299,40 @@ fn apply_merges_remote_state_and_keeps_edits_made_during_the_sync() {
     let base = base_doc();
     let mut r = repo();
     r.put_node(&node("a", None, NodeKind::File)).unwrap();
-    r.save_document("a", &doc_with_stroke(&base, 50), 2).unwrap();
+    r.save_document("a", &doc_with_stroke(&base, 50), 2)
+        .unwrap();
     r.put_node(&node("gone", None, NodeKind::File)).unwrap();
     r.save_document("gone", &base, 2).unwrap();
-    let synced: Vec<_> = r.outbox().iter().filter(|o| o.node_id.as_deref() == Some("gone")).map(|o| o.queue_revision.clone()).collect();
+    let synced: Vec<_> = r
+        .outbox()
+        .iter()
+        .filter(|o| o.node_id.as_deref() == Some("gone"))
+        .map(|o| o.queue_revision.clone())
+        .collect();
     r.ack(&synced).unwrap();
     let c = r.capture().unwrap();
     let rem = remote(
-        vec![live(node("a", None, NodeKind::File)), live(node("new", None, NodeKind::File)), Entry::deleted("gone", "d")],
-        &[("a", doc_with_stroke(&base, 10).encode()), ("new", base.encode())],
+        vec![
+            live(node("a", None, NodeKind::File)),
+            live(node("new", None, NodeKind::File)),
+            Entry::deleted("gone", "d"),
+        ],
+        &[
+            ("a", doc_with_stroke(&base, 10).encode()),
+            ("new", base.encode()),
+        ],
     );
     let p = run(&c, rem);
-    r.save_document("a", &doc_with_stroke(&Document::load(&c.files["a"]).unwrap(), 90), 3).unwrap();
-    let sync = SyncState { head_revision: Some("h".into()), ..SyncState::default() };
+    r.save_document(
+        "a",
+        &doc_with_stroke(&Document::load(&c.files["a"]).unwrap(), 90),
+        3,
+    )
+    .unwrap();
+    let sync = SyncState {
+        head_revision: Some("h".into()),
+        ..SyncState::default()
+    };
     let ch = r.apply_plan(&c, p, sync).unwrap();
     assert!(ch.changed.contains(&"new".to_string()));
     assert_eq!(r.sync_state().head_revision.as_deref(), Some("h"));
@@ -231,8 +341,19 @@ fn apply_merges_remote_state_and_keeps_edits_made_during_the_sync() {
     assert!(r.load_document("new").is_ok());
     // "gone" is tombstoned remotely, so another device removed it.
     assert!(r.get("gone").is_none() && ch.deleted.contains(&"gone".to_string()));
-    let kept: Vec<_> = r.outbox().iter().map(|o| (o.node_id.clone().unwrap(), o.kind.clone())).collect();
-    assert!(kept.iter().any(|(id, k)| id == "a" && matches!(k, OpKind::PushNote { base_file_revision: Some(_), .. })));
+    let kept: Vec<_> = r
+        .outbox()
+        .iter()
+        .map(|o| (o.node_id.clone().unwrap(), o.kind.clone()))
+        .collect();
+    assert!(kept.iter().any(|(id, k)| id == "a"
+        && matches!(
+            k,
+            OpKind::PushNote {
+                base_file_revision: Some(_),
+                ..
+            }
+        )));
     assert!(kept.iter().all(|(id, _)| id == "a"));
 }
 
@@ -243,11 +364,26 @@ fn apply_recovers_an_edit_queued_after_capture_on_a_remotely_deleted_file() {
     r.save_document("a", &base_doc(), 2).unwrap();
     let c = r.capture().unwrap();
     let p = run(&c, remote(vec![Entry::deleted("a", "gone")], &[]));
-    r.save_document("a", &doc_with_stroke(&base_doc(), 1), 3).unwrap();
+    r.save_document("a", &doc_with_stroke(&base_doc(), 1), 3)
+        .unwrap();
     r.apply_plan(&c, p, SyncState::default()).unwrap();
     assert!(r.get("a").is_none());
-    let rec = r.nodes().into_iter().find(|n| n.name.ends_with("(Recovered deleted file)")).unwrap().id.clone();
+    let rec = r
+        .nodes()
+        .into_iter()
+        .find(|n| n.name.ends_with("(Recovered deleted file)"))
+        .unwrap()
+        .id
+        .clone();
     assert!(r.load_document(&rec).is_ok());
-    assert!(r.outbox().iter().all(|o| o.node_id.as_deref() == Some(rec.as_str())));
-    assert!(r.outbox().iter().any(|o| matches!(o.kind, OpKind::PushNote { .. })));
+    assert!(
+        r.outbox()
+            .iter()
+            .all(|o| o.node_id.as_deref() == Some(rec.as_str()))
+    );
+    assert!(
+        r.outbox()
+            .iter()
+            .any(|o| matches!(o.kind, OpKind::PushNote { .. }))
+    );
 }

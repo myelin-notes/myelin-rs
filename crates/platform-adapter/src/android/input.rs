@@ -5,9 +5,9 @@
 use std::{ops::Range, time::Duration};
 
 use gpui::{
-    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    Pixels, PlatformInput, PlatformInputHandler, Point, ScrollDelta, ScrollWheelEvent, TouchEvent,
-    TouchPhase, point, px,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, Pixels, PlatformInput, PlatformInputHandler, Point, ScrollDelta,
+    ScrollWheelEvent, TouchEvent, TouchPhase, point, px,
 };
 
 use super::{
@@ -44,7 +44,8 @@ impl WindowInner {
         };
         let position = dp(p.x, p.y);
         let contact = if phase == TouchPhase::Started {
-            let route = touch::route(convert::is_stylus(p.tool), &self.hovered_hitboxes(position));
+            let route =
+                touch::route(convert::is_stylus(p.tool), &self.hovered_hitboxes(position));
             self.contacts.borrow_mut().start(p.id, route)
         } else {
             let Some(contact) = self.contacts.borrow().get(p.id) else {
@@ -90,7 +91,15 @@ impl WindowInner {
     }
 
     /// `kind`: 0 button down, 1 button up, 2 move or hover, 3 scroll (`dx`, `dy` in wheel lines).
-    pub(super) fn mouse(&self, kind: i32, x: f32, y: f32, buttons: i32, dx: f32, dy: f32) -> bool {
+    pub(super) fn mouse(
+        &self,
+        kind: i32,
+        x: f32,
+        y: f32,
+        buttons: i32,
+        dx: f32,
+        dy: f32,
+    ) -> bool {
         let position = dp(x, y);
         self.mouse_position.set(position);
         let modifiers = self.modifiers.get();
@@ -169,7 +178,10 @@ impl WindowInner {
 impl WindowInner {
     /// Runs `f` on the focused field's input handler. It is taken out while `f` runs, because
     /// gpui re-enters this window.
-    fn with_input_handler<R>(&self, f: impl FnOnce(&mut PlatformInputHandler) -> R) -> Option<R> {
+    fn with_input_handler<R>(
+        &self,
+        f: impl FnOnce(&mut PlatformInputHandler) -> R,
+    ) -> Option<R> {
         let mut handler = self.input_handler.take()?;
         let result = f(&mut handler);
         self.input_handler.borrow_mut().get_or_insert(handler);

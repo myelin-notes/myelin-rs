@@ -1,7 +1,7 @@
 use std::{
     ffi::c_void,
-    path::PathBuf,
     panic::{AssertUnwindSafe, catch_unwind},
+    path::PathBuf,
     sync::{
         Arc, Mutex, PoisonError, Weak,
         atomic::{AtomicBool, Ordering::Relaxed},
@@ -40,7 +40,14 @@ pub struct Windower<F> {
 impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
     /// `infer` returns raw segments with times relative to the window start.
     pub fn new(infer: F) -> Self {
-        Self { infer, buf: Vec::new(), advanced: 0, next_at: MIN_WINDOW, stalls: 0, out: Vec::new() }
+        Self {
+            infer,
+            buf: Vec::new(),
+            advanced: 0,
+            next_at: MIN_WINDOW,
+            stalls: 0,
+            out: Vec::new(),
+        }
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Result<(), String> {
@@ -60,7 +67,11 @@ impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
             return Ok(());
         }
         let segs = (self.infer)(&self.buf)?;
-        let emit = if force { segs.len() } else { segs.len().saturating_sub(1) };
+        let emit = if force {
+            segs.len()
+        } else {
+            segs.len().saturating_sub(1)
+        };
         if emit == 0 {
             if !force {
                 self.stalls += 1;
@@ -73,14 +84,26 @@ impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
         for s in &segs[..emit] {
             let text = s.text.trim();
             if !text.is_empty() {
-                self.out.push(Segment { start: s.start + offset, end: s.end + offset, text: text.into() });
+                self.out.push(Segment {
+                    start: s.start + offset,
+                    end: s.end + offset,
+                    text: text.into(),
+                });
             }
         }
-        let used = if end { len } else { ((segs[emit - 1].end.max(0.0) * RATE as f32) as usize).clamp(1, len) };
+        let used = if end {
+            len
+        } else {
+            ((segs[emit - 1].end.max(0.0) * RATE as f32) as usize).clamp(1, len)
+        };
         self.buf.drain(..used);
         self.advanced += used;
         self.stalls = 0;
-        self.next_at = if force { MIN_WINDOW } else { self.buf.len() + MIN_WINDOW };
+        self.next_at = if force {
+            MIN_WINDOW
+        } else {
+            self.buf.len() + MIN_WINDOW
+        };
         Ok(())
     }
 }
@@ -93,7 +116,10 @@ fn engine(model: Option<PathBuf>) -> Result<Arc<WhisperContext>, String> {
     whisper_rs::install_logging_hooks();
     let params = WhisperContextParameters::default();
     let c = match &model {
-        Some(path) => WhisperContext::new_with_params(path.to_str().ok_or("model path is not UTF-8")?, params),
+        Some(path) => WhisperContext::new_with_params(
+            path.to_str().ok_or("model path is not UTF-8")?,
+            params,
+        ),
         None => WhisperContext::new_from_buffer_with_params(MODEL, params),
     };
     let c = Arc::new(c.map_err(|e| e.to_string())?);
@@ -101,7 +127,11 @@ fn engine(model: Option<PathBuf>) -> Result<Arc<WhisperContext>, String> {
     Ok(c)
 }
 
-fn whisper(ctx: &WhisperContext, cancel: &AtomicBool, samples: &[f32]) -> Result<Vec<Segment>, String> {
+fn whisper(
+    ctx: &WhisperContext,
+    cancel: &AtomicBool,
+    samples: &[f32],
+) -> Result<Vec<Segment>, String> {
     // Greedy: this runs on a growing window many times per utterance, and beam search costs ~5x per pass.
     let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 2 });
     params.set_n_threads(std::thread::available_parallelism().map_or(1, |n| n.get()) as i32);
@@ -127,15 +157,29 @@ fn whisper(ctx: &WhisperContext, cancel: &AtomicBool, samples: &[f32]) -> Result
         .map(|seg| {
             let cs = |t: i64| t.max(0) as f32 / 100.0;
             // Token times skip the silence that segment times include; segment times are the fallback.
-            let spans = (0..seg.n_tokens()).filter_map(|i| seg.get_token(i)).filter_map(|t| {
-                let d = t.token_data();
-                let special = t.to_str().is_ok_and(|s| s.starts_with("[_") && s.ends_with("_]"));
-                (!special && (d.t0 > 0 || d.t1 > 0)).then_some((cs(d.t0), cs(d.t1)))
-            });
-            let (start, end) = spans.fold(None, |a: Option<(f32, f32)>, (s, e)| Some(a.map_or((s, e), |(a, b)| (a.min(s), b.max(e)))))
+            let spans = (0..seg.n_tokens())
+                .filter_map(|i| seg.get_token(i))
+                .filter_map(|t| {
+                    let d = t.token_data();
+                    let special = t
+                        .to_str()
+                        .is_ok_and(|s| s.starts_with("[_") && s.ends_with("_]"));
+                    (!special && (d.t0 > 0 || d.t1 > 0)).then_some((cs(d.t0), cs(d.t1)))
+                });
+            let (start, end) = spans
+                .fold(None, |a: Option<(f32, f32)>, (s, e)| {
+                    Some(a.map_or((s, e), |(a, b)| (a.min(s), b.max(e))))
+                })
                 .filter(|(s, e)| e >= s)
                 .unwrap_or((cs(seg.start_timestamp()), cs(seg.end_timestamp())));
-            Segment { start, end, text: seg.to_str_lossy().map(|t| t.into_owned()).unwrap_or_default() }
+            Segment {
+                start,
+                end,
+                text: seg
+                    .to_str_lossy()
+                    .map(|t| t.into_owned())
+                    .unwrap_or_default(),
+            }
         })
         .collect())
 }
@@ -161,11 +205,20 @@ impl Job {
         let cancel = Arc::new(AtomicBool::new(false));
         let flag = cancel.clone();
         // Falls back to the bundled model if the selected file was deleted since it was chosen.
-        let model = SELECTED.lock().unwrap_or_else(PoisonError::into_inner).clone().filter(|p| p.is_file());
+        let model = SELECTED
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
+            .filter(|p| p.is_file());
         std::thread::spawn(move || {
-            let outcome = catch_unwind(AssertUnwindSafe(|| work(&rx, &flag, model))).unwrap_or_else(|p| {
-                Err(p.downcast_ref::<&str>().map(|s| (*s).to_owned()).or_else(|| p.downcast_ref::<String>().cloned()).unwrap_or_else(|| "worker panicked".into()))
-            });
+            let outcome = catch_unwind(AssertUnwindSafe(|| work(&rx, &flag, model)))
+                .unwrap_or_else(|p| {
+                    Err(p
+                        .downcast_ref::<&str>()
+                        .map(|s| (*s).to_owned())
+                        .or_else(|| p.downcast_ref::<String>().cloned())
+                        .unwrap_or_else(|| "worker panicked".into()))
+                });
             if !flag.load(Relaxed) {
                 let _ = done_tx.send(outcome);
             }

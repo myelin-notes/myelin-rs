@@ -34,24 +34,39 @@ pub type Pictures = HashMap<ObjKind, Picture>;
 
 /// What a page needs drawn as pictures; image bytes are resolved up front because blobs live in the document.
 pub enum Job {
-    Math { src: String, display: bool },
+    Math {
+        src: String,
+        display: bool,
+    },
     Mermaid(String),
-    Image { src: String, bytes: Option<Arc<[u8]>> },
+    Image {
+        src: String,
+        bytes: Option<Arc<[u8]>>,
+    },
 }
 
 pub fn jobs(paras: &[Para], blob: impl Fn(&str) -> Option<Arc<[u8]>>) -> Vec<Job> {
     let mut out = Vec::new();
     for p in paras {
-        out.extend(p.objects.iter().map(|o| Job::Math { src: o.latex.clone(), display: false }));
+        out.extend(p.objects.iter().map(|o| Job::Math {
+            src: o.latex.clone(),
+            display: false,
+        }));
         match &p.widget {
-            Some(Widget::Math(src)) => out.push(Job::Math { src: src.clone(), display: true }),
+            Some(Widget::Math(src)) => out.push(Job::Math {
+                src: src.clone(),
+                display: true,
+            }),
             Some(Widget::Mermaid(src)) => out.push(Job::Mermaid(src.clone())),
             Some(Widget::Figure { src, .. }) => {
                 let bytes = match widget::source(src) {
                     Some(Source::Blob(id)) => blob(id),
                     _ => None,
                 };
-                out.push(Job::Image { src: src.clone(), bytes });
+                out.push(Job::Image {
+                    src: src.clone(),
+                    bytes,
+                });
             }
             None => {}
         }
@@ -61,7 +76,9 @@ pub fn jobs(paras: &[Para], blob: impl Fn(&str) -> Option<Arc<[u8]>>) -> Vec<Job
 
 fn png(rgba: &[u8], w: u32, h: u32) -> Option<Vec<u8>> {
     let mut out = Vec::new();
-    PngEncoder::new(&mut out).write_image(rgba, w, h, ExtendedColorType::Rgba8).ok()?;
+    PngEncoder::new(&mut out)
+        .write_image(rgba, w, h, ExtendedColorType::Rgba8)
+        .ok()?;
     Some(out)
 }
 
@@ -82,18 +99,36 @@ pub fn prepare(jobs: Vec<Job>, sizes: &Sizes) -> Pictures {
     for job in jobs {
         match job {
             Job::Math { src, display } => {
-                let Some(f) = latex::formula(&src, display) else { continue };
+                let Some(f) = latex::formula(&src, display) else {
+                    continue;
+                };
                 let b = latex::fit_bucket(f.size, RASTER * 1.5, 4096.0);
-                let Some(r) = latex::rasterize(&f.list, b) else { continue };
+                let Some(r) = latex::rasterize(&f.list, b) else {
+                    continue;
+                };
                 // The raster is white premultiplied by its alpha; paper wants dark ink under the same alpha.
-                let rgba: Vec<u8> = r.rgba.as_chunks::<4>().0.iter().flat_map(|p| [26, 26, 26, p[3]]).collect();
-                out.extend(png(&rgba, r.width, r.height).map(|p| (ObjKind::Math { src, display }, Picture::Png(p))));
+                let rgba: Vec<u8> = r
+                    .rgba
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .flat_map(|p| [26, 26, 26, p[3]])
+                    .collect();
+                out.extend(
+                    png(&rgba, r.width, r.height)
+                        .map(|p| (ObjKind::Math { src, display }, Picture::Png(p))),
+                );
             }
             Job::Mermaid(src) => {
-                let Some(r) = widget::render_mermaid(&src, false, 1, sizes) else { continue };
+                let Some(r) = widget::render_mermaid(&src, false, 1, sizes) else {
+                    continue;
+                };
                 let mut rgba = r.rgba;
                 unpremultiply(&mut rgba);
-                out.extend(png(&rgba, r.width, r.height).map(|p| (ObjKind::Mermaid(src), Picture::Png(p))));
+                out.extend(
+                    png(&rgba, r.width, r.height)
+                        .map(|p| (ObjKind::Mermaid(src), Picture::Png(p))),
+                );
             }
             Job::Image { src, bytes } => {
                 let bytes = bytes.or_else(|| match widget::source(&src) {
@@ -101,7 +136,11 @@ pub fn prepare(jobs: Vec<Job>, sizes: &Sizes) -> Pictures {
                     _ => None,
                 });
                 let Some(bytes) = bytes else { continue };
-                let Some(r) = widget::decode_image(&bytes, widget::key("image", &src, false), sizes) else { continue };
+                let Some(r) =
+                    widget::decode_image(&bytes, widget::key("image", &src, false), sizes)
+                else {
+                    continue;
+                };
                 let pic = if image::guess_format(&bytes).ok() == Some(ImageFormat::Jpeg) {
                     Some(Picture::Jpeg(bytes))
                 } else {
@@ -123,35 +162,106 @@ struct Fonts(HashMap<(bool, bool, bool), Option<Font>>);
 
 impl Fonts {
     fn get(&mut self, mono: bool, bold: bool, italic: bool) -> Option<Font> {
-        self.0.entry((mono, bold, italic)).or_insert_with(|| face(mono, bold, italic)).clone()
+        self.0
+            .entry((mono, bold, italic))
+            .or_insert_with(|| face(mono, bold, italic))
+            .clone()
     }
 }
 
 fn face(mono: bool, bold: bool, italic: bool) -> Option<Font> {
-    let sans = [".SF NS", "Helvetica Neue", "Segoe UI", "Roboto", "Arial", "Noto Sans", "DejaVu Sans", "Liberation Sans"].map(Family::Name);
-    let fixed = ["Menlo", "Consolas", "DejaVu Sans Mono", "Liberation Mono", "Noto Sans Mono"].map(Family::Name);
+    let sans = [
+        ".SF NS",
+        "Helvetica Neue",
+        "Segoe UI",
+        "Roboto",
+        "Arial",
+        "Noto Sans",
+        "DejaVu Sans",
+        "Liberation Sans",
+    ]
+    .map(Family::Name);
+    let fixed = [
+        "Menlo",
+        "Consolas",
+        "DejaVu Sans Mono",
+        "Liberation Mono",
+        "Noto Sans Mono",
+    ]
+    .map(Family::Name);
     let mut families: Vec<Family> = if mono { fixed.to_vec() } else { sans.to_vec() };
-    families.push(if mono { Family::Monospace } else { Family::SansSerif });
+    families.push(if mono {
+        Family::Monospace
+    } else {
+        Family::SansSerif
+    });
     let weight = if bold { 700.0 } else { 400.0 };
-    let query = Query { families: &families, weight: Weight(weight as u16), stretch: Stretch::Normal, style: if italic { FontStyle::Italic } else { FontStyle::Normal } };
+    let query = Query {
+        families: &families,
+        weight: Weight(weight as u16),
+        stretch: Stretch::Normal,
+        style: if italic {
+            FontStyle::Italic
+        } else {
+            FontStyle::Normal
+        },
+    };
     let db = widget::fonts();
     let id = db.query(&query)?;
-    db.with_face_data(id, |data, index| Font::new_variable(Data::from(data.to_vec()), index, &[(Tag::new(b"wght"), weight)]))?
+    db.with_face_data(id, |data, index| {
+        Font::new_variable(
+            Data::from(data.to_vec()),
+            index,
+            &[(Tag::new(b"wght"), weight)],
+        )
+    })?
 }
 
 fn fill(color: [u8; 3], alpha: f32) -> Fill {
-    Fill { paint: rgb::Color::new(color[0], color[1], color[2]).into(), opacity: NormalizedF32::new(alpha.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE), rule: Default::default() }
+    Fill {
+        paint: rgb::Color::new(color[0], color[1], color[2]).into(),
+        opacity: NormalizedF32::new(alpha.clamp(0.0, 1.0)).unwrap_or(NormalizedF32::ONE),
+        rule: Default::default(),
+    }
 }
 
-fn draw(surface: &mut Surface, fonts: &mut Fonts, pictures: &HashMap<ObjKind, Image>, item: &Item) {
+fn draw(
+    surface: &mut Surface,
+    fonts: &mut Fonts,
+    pictures: &HashMap<ObjKind, Image>,
+    item: &Item,
+) {
     match item {
-        Item::Text { x, y, text, size, mono, bold, italic, color } => {
-            let Some(font) = fonts.get(*mono, *bold, *italic) else { return };
+        Item::Text {
+            x,
+            y,
+            text,
+            size,
+            mono,
+            bold,
+            italic,
+            color,
+        } => {
+            let Some(font) = fonts.get(*mono, *bold, *italic) else {
+                return;
+            };
             surface.set_stroke(None);
             surface.set_fill(Some(fill(*color, 1.0)));
-            surface.draw_text(Point::from_xy(*x, *y), font, *size, text, false, TextDirection::Auto);
+            surface.draw_text(
+                Point::from_xy(*x, *y),
+                font,
+                *size,
+                text,
+                false,
+                TextDirection::Auto,
+            );
         }
-        Item::Rect { rect: [x, y, w, h], radius, color, alpha } => {
+        Item::Rect {
+            rect: [x, y, w, h],
+            radius,
+            color,
+            alpha,
+        } => {
             let (r, mut pb) = (radius.min(w / 2.0).min(h / 2.0), PathBuilder::new());
             let (x1, y1) = (x + w, y + h);
             pb.move_to(x + r, *y);
@@ -173,7 +283,11 @@ fn draw(surface: &mut Surface, fonts: &mut Fonts, pictures: &HashMap<ObjKind, Im
         Item::Fill { pts, color, alpha } => {
             let mut pb = PathBuilder::new();
             for (i, p) in pts.iter().enumerate() {
-                if i == 0 { pb.move_to(p[0], p[1]) } else { pb.line_to(p[0], p[1]) }
+                if i == 0 {
+                    pb.move_to(p[0], p[1])
+                } else {
+                    pb.line_to(p[0], p[1])
+                }
             }
             pb.close();
             if let Some(path) = pb.finish() {
@@ -182,8 +296,13 @@ fn draw(surface: &mut Surface, fonts: &mut Fonts, pictures: &HashMap<ObjKind, Im
                 surface.draw_path(&path);
             }
         }
-        Item::Picture { rect: [x, y, w, h], kind } => {
-            let (Some(image), Some(size)) = (pictures.get(kind), Size::from_wh(*w, *h)) else { return };
+        Item::Picture {
+            rect: [x, y, w, h],
+            kind,
+        } => {
+            let (Some(image), Some(size)) = (pictures.get(kind), Size::from_wh(*w, *h)) else {
+                return;
+            };
             surface.push_transform(&Transform::from_translate(*x, *y));
             surface.draw_image(image.clone(), size);
             surface.pop();
@@ -215,5 +334,6 @@ pub fn render(sheets: &[Sheet], pictures: &Pictures) -> Result<Vec<u8>, String> 
         surface.finish();
         page.finish();
     }
-    doc.finish().map_err(|e| format!("failed to write the PDF: {e:?}"))
+    doc.finish()
+        .map_err(|e| format!("failed to write the PDF: {e:?}"))
 }

@@ -4,7 +4,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable, KeyDownEvent, MouseButton, MouseDownEvent, Role, SharedString, Subscription, WeakEntity, Window, div, prelude::*, px, svg,
+    AnyElement, App, ClickEvent, Context, ElementId, Entity, Focusable, KeyDownEvent,
+    MouseButton, MouseDownEvent, Role, SharedString, Subscription, WeakEntity, Window, div,
+    prelude::*, px, svg,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
@@ -90,7 +92,10 @@ fn edit_page(doc: &mut Document, id: BlockId, f: impl FnOnce(&mut Page)) {
     }
 }
 
-fn input_state(cx: &mut Context<CanvasView>, text: &str) -> (Entity<EditableTextState>, Subscription) {
+fn input_state(
+    cx: &mut Context<CanvasView>,
+    text: &str,
+) -> (Entity<EditableTextState>, Subscription) {
     let state = cx.new(|cx| EditableTextState::new(StringStorage::from(text), cx));
     let observe = cx.observe(&state, |_, _, cx| cx.notify());
     (state, observe)
@@ -102,7 +107,11 @@ fn focus(state: &Entity<EditableTextState>, window: &mut Window, cx: &mut Contex
 }
 
 /// A handler that runs `f` on the shared state and the canvas view, then redraws.
-fn on<E, F>(st: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, f: F) -> impl Fn(&E, &mut Window, &mut App) + 'static
+fn on<E, F>(
+    st: &Rc<RefCell<State>>,
+    me: &WeakEntity<CanvasView>,
+    f: F,
+) -> impl Fn(&E, &mut Window, &mut App) + 'static
 where
     F: Fn(&mut State, &mut CanvasView, &mut Window, &mut Context<CanvasView>) + 'static,
 {
@@ -141,7 +150,13 @@ impl Chrome {
     }
 
     /// The chrome elements for this frame, and an export the user asked for.
-    pub fn view(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> (Option<AnyElement>, Option<(BlockId, Format)>) {
+    pub fn view(
+        &mut self,
+        doc: &mut Document,
+        session: &mut Session,
+        window: &mut Window,
+        cx: &mut Context<CanvasView>,
+    ) -> (Option<AnyElement>, Option<(BlockId, Format)>) {
         let st_rc = self.st.clone();
         let me = cx.entity().downgrade();
         let th = Theme::get(cx);
@@ -160,7 +175,11 @@ impl Chrome {
                 }
             }
         }
-        if st.setup.as_ref().is_some_and(|d| page_of(doc, d.id).is_none()) {
+        if st
+            .setup
+            .as_ref()
+            .is_some_and(|d| page_of(doc, d.id).is_none())
+        {
             st.setup = None;
         }
         if st.menu.is_some_and(|id| page_of(doc, id).is_none()) {
@@ -169,7 +188,11 @@ impl Chrome {
 
         if st.find.open && st.input.is_none() {
             let (state, _observe) = input_state(cx, &st.find.query);
-            st.input = Some(FindInput { state, focus: true, _observe });
+            st.input = Some(FindInput {
+                state,
+                focus: true,
+                _observe,
+            });
         }
         if !st.find.open {
             st.input = None;
@@ -195,18 +218,37 @@ impl Chrome {
         let mut setup: Option<AnyElement> = None;
         for layer in doc.layers().iter().filter(|l| l.visible) {
             for b in doc.blocks(layer.id) {
-                let BlockKind::Page(p) = &b.kind else { continue };
+                let BlockKind::Page(p) = &b.kind else {
+                    continue;
+                };
                 let r = session.block_rect(b);
                 let (x, y, w) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z);
                 let (hw, hh) = (w.max(160.0), LABEL_H * s);
-                if x > vp.width.as_f32() || x + hw < 0.0 || y < 0.0 || y - LABEL_UP * s > vp.height.as_f32() {
+                if x > vp.width.as_f32()
+                    || x + hw < 0.0
+                    || y < 0.0
+                    || y - LABEL_UP * s > vp.height.as_f32()
+                {
                     // An open menu or panel stays with its frame even when the header is off screen.
                     if st.menu != Some(b.id) && st.setup.as_ref().is_none_or(|d| d.id != b.id) {
                         continue;
                     }
                 }
                 any = true;
-                out = out.child(header(st, &st_rc, &me, &th, p, Head { id: b.id, at: [x, y - LABEL_UP * s], size: [hw, hh], s }, cx));
+                out = out.child(header(
+                    st,
+                    &st_rc,
+                    &me,
+                    &th,
+                    p,
+                    Head {
+                        id: b.id,
+                        at: [x, y - LABEL_UP * s],
+                        size: [hw, hh],
+                        s,
+                    },
+                    cx,
+                ));
                 if st.menu == Some(b.id) {
                     menu = Some(menu_panel(&st_rc, &me, &th, b.id, p, [x, y + 4.0], cx));
                 }
@@ -220,12 +262,32 @@ impl Chrome {
             && let Some((_, b)) = doc.find_block(f.block)
         {
             let r = session.block_rect(b);
-            out = out.child(div().absolute().left(px((r[0] + o[0]) * z - 3.0)).top(px((r[1] + o[1]) * z - 3.0)).w(px(r[2] * z + 6.0)).h(px(r[3] * z + 6.0)).border_2().border_color(th.tokens.palette.accent).rounded_md());
+            out = out.child(
+                div()
+                    .absolute()
+                    .left(px((r[0] + o[0]) * z - 3.0))
+                    .top(px((r[1] + o[1]) * z - 3.0))
+                    .w(px(r[2] * z + 6.0))
+                    .h(px(r[3] * z + 6.0))
+                    .border_2()
+                    .border_color(th.tokens.palette.accent)
+                    .rounded_md(),
+            );
             any = true;
         }
         if menu.is_some() || setup.is_some() {
-            let close = on(&st_rc, &me, |st: &mut State, _, _, _| (st.menu, st.setup) = (None, None));
-            out = out.child(div().absolute().size_full().occlude().on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, c| close(e, w, c)));
+            let close = on(&st_rc, &me, |st: &mut State, _, _, _| {
+                (st.menu, st.setup) = (None, None)
+            });
+            out = out.child(
+                div()
+                    .absolute()
+                    .size_full()
+                    .occlude()
+                    .on_mouse_down(MouseButton::Left, move |e: &MouseDownEvent, w, c| {
+                        close(e, w, c)
+                    }),
+            );
         }
         out = out.children(menu).children(setup);
         if let Some(bar) = find_bar(st, &st_rc, &me, &th, cx) {
@@ -242,12 +304,19 @@ impl Chrome {
 
 /// Moves the camera to the current hit; until its page has a layout, to the top of its frame.
 fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) {
-    let Some(found) = st.find.current().cloned() else { return (st.find.jump = false) };
-    let Some((_, b)) = doc.find_block(found.block) else { return (st.find.jump = false) };
+    let Some(found) = st.find.current().cloned() else {
+        return (st.find.jump = false);
+    };
+    let Some((_, b)) = doc.find_block(found.block) else {
+        return (st.find.jump = false);
+    };
     let r = session.block_rect(b);
     let vp = window.viewport_size();
     let vp = [vp.width.as_f32(), vp.height.as_f32()];
-    let hit = session.flow.laid_of(doc, found.block).and_then(|l| found.at.rects(&l).into_iter().next());
+    let hit = session
+        .flow
+        .laid_of(doc, found.block)
+        .and_then(|l| found.at.rects(&l).into_iter().next());
     let at = match (&found.at, hit) {
         (At::Block, _) => Some([r[0] + r[2] / 2.0, r[1] + r[3] / 2.0]),
         (_, Some((_, h))) => Some([r[0] + h[0] + h[2] / 2.0, r[1] + h[1] + h[3] / 2.0]),
@@ -256,7 +325,9 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
     st.tries += 1;
     match at {
         Some(p) => session.camera.center_on(p, vp),
-        None if st.tries < 60 => return session.camera.center_on([r[0] + r[2] / 2.0, r[1]], vp),
+        None if st.tries < 60 => {
+            return session.camera.center_on([r[0] + r[2] / 2.0, r[1]], vp);
+        }
         None => {}
     }
     (st.find.jump, st.tries) = (false, 0);
@@ -270,7 +341,15 @@ struct Head {
     s: f32,
 }
 
-fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, p: &Page, head: Head, cx: &App) -> AnyElement {
+fn header(
+    st: &State,
+    st_rc: &Rc<RefCell<State>>,
+    me: &WeakEntity<CanvasView>,
+    th: &Theme,
+    p: &Page,
+    head: Head,
+    cx: &App,
+) -> AnyElement {
     let Head { id, at, size, s } = head;
     let n = id.counter as usize;
     let muted = th.tokens.palette.muted;
@@ -290,12 +369,17 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, t
                     }
                     let _ = me2.update(cx, |_, vcx| window.blur(vcx));
                 })
-                .child(text_input(("rename", n)).state(r.state.downgrade()).caret_color(th.tokens.palette.fg).w_full().border_b_1().border_color(th.tokens.palette.fg))
+                .child(
+                    text_input(("rename", n))
+                        .state(r.state.downgrade())
+                        .caret_color(th.tokens.palette.fg)
+                        .w_full()
+                        .border_b_1()
+                        .border_color(th.tokens.palette.fg),
+                )
                 .into_any_element()
         }
-        None => {
-            div().truncate().child(p.name.clone()).into_any_element()
-        }
+        None => div().truncate().child(p.name.clone()).into_any_element(),
     };
     let (fg, hover) = (th.tokens.palette.fg, th.tokens.palette.hover);
     // Enter, Space, Down and Up open the menu from its button; only then does focus move into it.
@@ -309,29 +393,53 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, t
     };
     let (by_key, by_pointer, by_arrow) = (toggle(true), toggle(false), toggle(true));
     let menu_id = ElementId::from(("page-menu", n));
-    let menu_btn = ui::focusable(ui::named(div(), Role::Button, menu_id.clone(), ui::t!(cx, canvas.frame.openMenu)).track_focus(&ui::focus_handle(&menu_id, cx)), th)
-        .flex_none()
-        .size(px(MENU_BTN * s))
-        .rounded(px(6.0 * s))
-        .flex()
-        .items_center()
-        .justify_center()
-        .occlude()
-        .cursor_pointer()
-        .text_color(muted)
-        .hover_style(move |h| h.bg(hover).text_color(fg))
-        .child(svg().path(icons::ELLIPSIS).size(px(14.0 * s)).flex_none().text_color(muted))
-        .on_key_down({
-            let st = st_rc.clone();
-            move |e: &KeyDownEvent, window, cx| {
-                let plain = !e.keystroke.modifiers.modified();
-                if plain && matches!(e.keystroke.key.as_str(), "down" | "up") && st.borrow().menu != Some(id) {
-                    cx.stop_propagation();
-                    by_arrow(&(), window, cx);
-                }
+    let menu_btn = ui::focusable(
+        ui::named(
+            div(),
+            Role::Button,
+            menu_id.clone(),
+            ui::t!(cx, canvas.frame.openMenu),
+        )
+        .track_focus(&ui::focus_handle(&menu_id, cx)),
+        th,
+    )
+    .flex_none()
+    .size(px(MENU_BTN * s))
+    .rounded(px(6.0 * s))
+    .flex()
+    .items_center()
+    .justify_center()
+    .occlude()
+    .cursor_pointer()
+    .text_color(muted)
+    .hover_style(move |h| h.bg(hover).text_color(fg))
+    .child(
+        svg()
+            .path(icons::ELLIPSIS)
+            .size(px(14.0 * s))
+            .flex_none()
+            .text_color(muted),
+    )
+    .on_key_down({
+        let st = st_rc.clone();
+        move |e: &KeyDownEvent, window, cx| {
+            let plain = !e.keystroke.modifiers.modified();
+            if plain
+                && matches!(e.keystroke.key.as_str(), "down" | "up")
+                && st.borrow().menu != Some(id)
+            {
+                cx.stop_propagation();
+                by_arrow(&(), window, cx);
             }
-        })
-        .on_click(move |e: &ClickEvent, window, cx| if e.is_keyboard() { by_key(&(), window, cx) } else { by_pointer(&(), window, cx) });
+        }
+    })
+    .on_click(move |e: &ClickEvent, window, cx| {
+        if e.is_keyboard() {
+            by_key(&(), window, cx)
+        } else {
+            by_pointer(&(), window, cx)
+        }
+    });
     div()
         .absolute()
         .left(px(at[0]))
@@ -350,21 +458,54 @@ fn header(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, t
 }
 
 fn page_panel(th: &Theme) -> gpui::Div {
-    ui::controls::panel(th).gap_1().p_2().text_color(th.tokens.palette.fg).text_size(th.tokens.text.small)
+    ui::controls::panel(th)
+        .gap_1()
+        .p_2()
+        .text_color(th.tokens.palette.fg)
+        .text_size(th.tokens.text.small)
 }
 
-fn start_rename(st: &mut State, doc: &Document, id: BlockId, window: &mut Window, cx: &mut Context<CanvasView>) {
+fn start_rename(
+    st: &mut State,
+    doc: &Document,
+    id: BlockId,
+    window: &mut Window,
+    cx: &mut Context<CanvasView>,
+) {
     let Some(p) = page_of(doc, id) else { return };
     let (state, _observe) = input_state(cx, &p.name);
     focus(&state, window, cx);
     state.update(cx, |s, cx| s.select_document(cx));
-    st.rename = Some(Rename { id, state, was_focused: false, cancel: false, _observe });
+    st.rename = Some(Rename {
+        id,
+        state,
+        was_focused: false,
+        cancel: false,
+        _observe,
+    });
 }
 
-fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, id: BlockId, p: &Page, at: [f32; 2], cx: &App) -> AnyElement {
+fn menu_panel(
+    st_rc: &Rc<RefCell<State>>,
+    me: &WeakEntity<CanvasView>,
+    th: &Theme,
+    id: BlockId,
+    p: &Page,
+    at: [f32; 2],
+    cx: &App,
+) -> AnyElement {
     let trigger = ElementId::from(("page-menu", id.counter as usize));
     let mut entries: Vec<(ElementId, SharedString)> = Vec::new();
-    let mut item = |n: usize, label: SharedString, checked: bool, f: fn(&mut State, &mut CanvasView, BlockId, &mut Window, &mut Context<CanvasView>)| {
+    let mut item = |n: usize,
+                    label: SharedString,
+                    checked: bool,
+                    f: fn(
+        &mut State,
+        &mut CanvasView,
+        BlockId,
+        &mut Window,
+        &mut Context<CanvasView>,
+    )| {
         let item_id = ElementId::from(("menu", n));
         entries.push((item_id.clone(), label.clone()));
         let trigger = trigger.clone();
@@ -379,47 +520,108 @@ fn menu_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Them
                 f(st, view, id, window, cx);
             }))
     };
-    let mut m = ui::menu(th).id(MENU_ID).text_color(th.tokens.palette.fg).text_size(th.tokens.text.small).absolute().left(px(at[0])).top(px(at[1])).w(px(MENU_W));
-    m = m.child(item(0, ui::t!(cx, canvas.frame.rename), false, |st, view, id, w, cx| start_rename(st, &view.doc, id, w, cx)));
-    m = m.child(item(1, ui::t!(cx, canvas.frame.pages), p.layout == Layout::Vertical, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Vertical)));
-    m = m.child(item(2, ui::t!(cx, canvas.frame.continuous), p.layout == Layout::Continuous, |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous)));
+    let mut m = ui::menu(th)
+        .id(MENU_ID)
+        .text_color(th.tokens.palette.fg)
+        .text_size(th.tokens.text.small)
+        .absolute()
+        .left(px(at[0]))
+        .top(px(at[1]))
+        .w(px(MENU_W));
+    m = m.child(item(
+        0,
+        ui::t!(cx, canvas.frame.rename),
+        false,
+        |st, view, id, w, cx| start_rename(st, &view.doc, id, w, cx),
+    ));
+    m = m.child(item(
+        1,
+        ui::t!(cx, canvas.frame.pages),
+        p.layout == Layout::Vertical,
+        |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Vertical),
+    ));
+    m = m.child(item(
+        2,
+        ui::t!(cx, canvas.frame.continuous),
+        p.layout == Layout::Continuous,
+        |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous),
+    ));
     if p.layout == Layout::Vertical {
-        m = m.child(item(3, ui::t!(cx, canvas.frame.pageSetupMenu), false, |st, view, id, _, cx| open_setup(st, &view.doc, id, cx)));
+        m = m.child(item(
+            3,
+            ui::t!(cx, canvas.frame.pageSetupMenu),
+            false,
+            |st, view, id, _, cx| open_setup(st, &view.doc, id, cx),
+        ));
     }
     #[cfg(not(target_family = "wasm"))]
     {
-        m = m.child(item(4, ui::t!(cx, canvas.frame.exportPdf), false, |st, _, id, _, _| st.export = Some((id, Format::Pdf))));
-        m = m.child(item(5, ui::t!(cx, canvas.frame.exportMarkdown), false, |st, _, id, _, _| st.export = Some((id, Format::Markdown))));
+        m = m.child(item(
+            4,
+            ui::t!(cx, canvas.frame.exportPdf),
+            false,
+            |st, _, id, _, _| st.export = Some((id, Format::Pdf)),
+        ));
+        m = m.child(item(
+            5,
+            ui::t!(cx, canvas.frame.exportMarkdown),
+            false,
+            |st, _, id, _, _| st.export = Some((id, Format::Markdown)),
+        ));
     }
     let close = on(st_rc, me, move |st: &mut State, _, window, cx| {
         st.menu = None;
         ui::focus(&trigger, window, cx);
     });
-    ui::menu_nav(m, MENU_ID.into(), entries, cx, move |window, cx| close(&(), window, cx)).into_any_element()
+    ui::menu_nav(m, MENU_ID.into(), entries, cx, move |window, cx| {
+        close(&(), window, cx)
+    })
+    .into_any_element()
 }
 
 fn open_setup(st: &mut State, doc: &Document, id: BlockId, cx: &mut Context<CanvasView>) {
     let Some(p) = page_of(doc, id) else { return };
     let (margin, _observe) = input_state(cx, &inches(p.margin));
-    st.setup = Some(Draft { id, preset: p.preset, numbers: p.page_numbers, margin, _observe });
+    st.setup = Some(Draft {
+        id,
+        preset: p.preset,
+        numbers: p.page_numbers,
+        margin,
+        _observe,
+    });
 }
 
-fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, d: &Draft, p: &Page, at: [f32; 2], cx: &App) -> AnyElement {
+fn setup_panel(
+    st_rc: &Rc<RefCell<State>>,
+    me: &WeakEntity<CanvasView>,
+    th: &Theme,
+    d: &Draft,
+    p: &Page,
+    at: [f32; 2],
+    cx: &App,
+) -> AnyElement {
     let id = d.id;
     let margin = d.margin.read(cx).as_str().trim().parse::<f32>().ok();
-    let valid = margin.and_then(|m| p.setup(d.preset, m, d.numbers)).is_some();
+    let valid = margin
+        .and_then(|m| p.setup(d.preset, m, d.numbers))
+        .is_some();
     let pick = |n: usize, label: SharedString, preset: Option<Preset>| {
-        button(("size", n), label, d.preset == preset, th)
-            .on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
+        button(("size", n), label, d.preset == preset, th).on_click(on(
+            st_rc,
+            me,
+            move |st: &mut State, view, _, cx| {
                 let Some(d) = st.setup.as_mut() else { return };
                 // Leaving a custom size for paper starts from the paper margin, as in the TS app.
                 if d.preset.is_none()
-                    && let Some(m) = page_of(&view.doc, id).filter(|p| preset.is_some() && p.preset.is_none()).map(|p| p.margin_for(preset))
+                    && let Some(m) = page_of(&view.doc, id)
+                        .filter(|p| preset.is_some() && p.preset.is_none())
+                        .map(|p| p.margin_for(preset))
                 {
                     d.margin.update(cx, |s, cx| s.emplace(&inches(m), cx));
                 }
                 d.preset = preset;
-            }))
+            },
+        ))
     };
     let close = on::<(), _>(st_rc, me, |st: &mut State, _, _, _| st.setup = None);
     page_panel(th)
@@ -434,18 +636,49 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &The
             }
         })
         .child(ui::t!(cx, canvas.frame.pageSizeHeading))
-        .child(div().flex().gap_1().child(pick(0, ui::t!(cx, canvas.frame.letterSize), Some(Preset::Letter))).child(pick(1, ui::t!(cx, canvas.frame.a4Size), Some(Preset::A4))).child(pick(2, ui::t!(cx, canvas.frame.customSize), None)))
+        .child(
+            div()
+                .flex()
+                .gap_1()
+                .child(pick(
+                    0,
+                    ui::t!(cx, canvas.frame.letterSize),
+                    Some(Preset::Letter),
+                ))
+                .child(pick(1, ui::t!(cx, canvas.frame.a4Size), Some(Preset::A4)))
+                .child(pick(2, ui::t!(cx, canvas.frame.customSize), None)),
+        )
         .child(
             div()
                 .flex()
                 .items_center()
                 .gap_2()
                 .child(ui::t!(cx, canvas.frame.pageMargins))
-                .child(Theme::surface(div(), &th.recipes.field.surface.rest).w(px(70.0)).px_1().child(text_input("setup-margin").state(d.margin.downgrade()).caret_color(th.tokens.palette.fg).w_full()))
+                .child(
+                    Theme::surface(div(), &th.recipes.field.surface.rest)
+                        .w(px(70.0))
+                        .px_1()
+                        .child(
+                            text_input("setup-margin")
+                                .state(d.margin.downgrade())
+                                .caret_color(th.tokens.palette.fg)
+                                .w_full(),
+                        ),
+                )
                 .child(ui::t!(cx, canvas.frame.inchesUnit)),
         )
         .child(
-            button("setup-numbers", if d.numbers { ui::t!(cx, canvas.frame.pageNumbersOn) } else { ui::t!(cx, canvas.frame.pageNumbersOff) }, false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| {
+            button(
+                "setup-numbers",
+                if d.numbers {
+                    ui::t!(cx, canvas.frame.pageNumbersOn)
+                } else {
+                    ui::t!(cx, canvas.frame.pageNumbersOff)
+                },
+                false,
+                th,
+            )
+            .on_click(on(st_rc, me, |st: &mut State, _, _, _| {
                 if let Some(d) = st.setup.as_mut() {
                     d.numbers = !d.numbers;
                 }
@@ -455,28 +688,48 @@ fn setup_panel(st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &The
             div()
                 .flex()
                 .gap_1()
-                .child(button("setup-cancel", ui::t!(cx, common.cancel), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.setup = None)))
                 .child(
-                    button("setup-done", ui::t!(cx, common.done), false, th).when(!valid, |b| b.opacity(0.4)).on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
-                        let Some(d) = st.setup.as_ref() else { return };
-                        let (preset, numbers) = (d.preset, d.numbers);
-                        let m = d.margin.read(cx).as_str().trim().parse::<f32>().ok();
-                        let (Some(m), Some(page), Some((_, b))) = (m, page_of(&view.doc, id), view.doc.find_block(id)) else { return };
-                        let Some((page, width)) = page.setup(preset, m, numbers) else { return };
-                        let mut rect = b.rect;
-                        view.doc.set_kind(id, BlockKind::Page(page));
-                        if let Some(w) = width {
-                            rect[2] = w;
-                            view.doc.set_rect(&ElementHandle::Block(id), rect);
-                        }
-                        st.setup = None;
-                    })),
+                    button("setup-cancel", ui::t!(cx, common.cancel), false, th).on_click(on(
+                        st_rc,
+                        me,
+                        |st: &mut State, _, _, _| st.setup = None,
+                    )),
+                )
+                .child(
+                    button("setup-done", ui::t!(cx, common.done), false, th)
+                        .when(!valid, |b| b.opacity(0.4))
+                        .on_click(on(st_rc, me, move |st: &mut State, view, _, cx| {
+                            let Some(d) = st.setup.as_ref() else { return };
+                            let (preset, numbers) = (d.preset, d.numbers);
+                            let m = d.margin.read(cx).as_str().trim().parse::<f32>().ok();
+                            let (Some(m), Some(page), Some((_, b))) =
+                                (m, page_of(&view.doc, id), view.doc.find_block(id))
+                            else {
+                                return;
+                            };
+                            let Some((page, width)) = page.setup(preset, m, numbers) else {
+                                return;
+                            };
+                            let mut rect = b.rect;
+                            view.doc.set_kind(id, BlockKind::Page(page));
+                            if let Some(w) = width {
+                                rect[2] = w;
+                                view.doc.set_rect(&ElementHandle::Block(id), rect);
+                            }
+                            st.setup = None;
+                        })),
                 ),
         )
         .into_any_element()
 }
 
-fn find_bar(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>, th: &Theme, cx: &App) -> Option<AnyElement> {
+fn find_bar(
+    st: &State,
+    st_rc: &Rc<RefCell<State>>,
+    me: &WeakEntity<CanvasView>,
+    th: &Theme,
+    cx: &App,
+) -> Option<AnyElement> {
     let input = st.input.as_ref()?;
     let f = &st.find;
     let count = if f.query.trim().is_empty() {
@@ -487,25 +740,58 @@ fn find_bar(st: &State, st_rc: &Rc<RefCell<State>>, me: &WeakEntity<CanvasView>,
         format!("{} / {}", f.cur + 1, f.hits.len())
     };
     let (enter, esc) = ((st_rc.clone(), me.clone()), (st_rc.clone(), me.clone()));
-    let bar = page_panel(th)
-        .w_auto()
-        .flex_row()
-        .items_center()
-        .gap_2()
-        .capture_action(move |_: &Enter, _, cx| {
-            cx.stop_propagation();
-            enter.0.borrow_mut().find.step(false);
-            let _ = enter.1.update(cx, |_, vcx| vcx.notify());
-        })
-        .capture_action(move |_: &Escape, _, cx| {
-            cx.stop_propagation();
-            esc.0.borrow_mut().find.close();
-            let _ = esc.1.update(cx, |_, vcx| vcx.notify());
-        })
-        .child(Theme::surface(div(), &th.recipes.field.surface.rest).w(px(200.0)).px_1().child(text_input("find-query").state(input.state.downgrade()).placeholder(ui::t!(cx, canvas.search.find)).caret_color(th.tokens.palette.fg).w_full()))
-        .child(div().min_w(px(64.0)).child(count))
-        .child(button("find-prev", ui::t!(cx, canvas.search.prevShort), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(true))))
-        .child(button("find-next", ui::t!(cx, canvas.search.nextShort), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(false))))
-        .child(button("find-close", ui::t!(cx, common.close), false, th).on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.close())));
-    Some(div().absolute().bottom(px(16.0)).w_full().flex().justify_center().child(bar).into_any_element())
+    let bar =
+        page_panel(th)
+            .w_auto()
+            .flex_row()
+            .items_center()
+            .gap_2()
+            .capture_action(move |_: &Enter, _, cx| {
+                cx.stop_propagation();
+                enter.0.borrow_mut().find.step(false);
+                let _ = enter.1.update(cx, |_, vcx| vcx.notify());
+            })
+            .capture_action(move |_: &Escape, _, cx| {
+                cx.stop_propagation();
+                esc.0.borrow_mut().find.close();
+                let _ = esc.1.update(cx, |_, vcx| vcx.notify());
+            })
+            .child(
+                Theme::surface(div(), &th.recipes.field.surface.rest)
+                    .w(px(200.0))
+                    .px_1()
+                    .child(
+                        text_input("find-query")
+                            .state(input.state.downgrade())
+                            .placeholder(ui::t!(cx, canvas.search.find))
+                            .caret_color(th.tokens.palette.fg)
+                            .w_full(),
+                    ),
+            )
+            .child(div().min_w(px(64.0)).child(count))
+            .child(
+                button("find-prev", ui::t!(cx, canvas.search.prevShort), false, th)
+                    .on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(true))),
+            )
+            .child(
+                button("find-next", ui::t!(cx, canvas.search.nextShort), false, th)
+                    .on_click(on(st_rc, me, |st: &mut State, _, _, _| st.find.step(false))),
+            )
+            .child(
+                button("find-close", ui::t!(cx, common.close), false, th).on_click(on(
+                    st_rc,
+                    me,
+                    |st: &mut State, _, _, _| st.find.close(),
+                )),
+            );
+    Some(
+        div()
+            .absolute()
+            .bottom(px(16.0))
+            .w_full()
+            .flex()
+            .justify_center()
+            .child(bar)
+            .into_any_element(),
+    )
 }

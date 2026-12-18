@@ -1,12 +1,15 @@
 use std::sync::{
-    atomic::{AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicUsize, Ordering},
 };
 
 use myelin_core::{
     block::{BlockKind, sha256_hex},
     doc::Document,
-    repository::{storage::Op as Write, FsStorage, MemStorage, Node, NodeKind, Op, OpKind, Repository, SettingKind, Storage, MEDIA_TTL_MS},
+    repository::{
+        FsStorage, MEDIA_TTL_MS, MemStorage, Node, NodeKind, Op, OpKind, Repository,
+        SettingKind, Storage, storage::Op as Write,
+    },
 };
 
 const DAY: u64 = 24 * 60 * 60 * 1000;
@@ -19,17 +22,33 @@ fn doc_with_pdf(bytes: &[u8]) -> (Document, String) {
     let mut d = Document::new();
     let l = d.add_layer();
     let blob = d.blobs.insert(bytes.to_vec().into());
-    d.add_block(l, [0.0, 0.0, 10.0, 10.0], BlockKind::Pdf { blob: blob.clone(), pages: vec![[1.0, 1.0]] }).unwrap();
+    d.add_block(
+        l,
+        [0.0, 0.0, 10.0, 10.0],
+        BlockKind::Pdf {
+            blob: blob.clone(),
+            pages: vec![[1.0, 1.0]],
+        },
+    )
+    .unwrap();
     (d, blob.to_string())
 }
 
 struct Shared(Arc<MemStorage>);
 
 impl Storage for Shared {
-    fn read(&self, k: &str) -> std::io::Result<Option<Vec<u8>>> { self.0.read(k) }
-    fn write(&self, k: &str, b: &[u8]) -> std::io::Result<()> { self.0.write(k, b) }
-    fn delete(&self, k: &str) -> std::io::Result<()> { self.0.delete(k) }
-    fn list(&self, p: &str) -> std::io::Result<Vec<String>> { self.0.list(p) }
+    fn read(&self, k: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.read(k)
+    }
+    fn write(&self, k: &str, b: &[u8]) -> std::io::Result<()> {
+        self.0.write(k, b)
+    }
+    fn delete(&self, k: &str) -> std::io::Result<()> {
+        self.0.delete(k)
+    }
+    fn list(&self, p: &str) -> std::io::Result<Vec<String>> {
+        self.0.list(p)
+    }
 }
 
 // Fails every write or delete once the budget is spent, like a crash between journal steps.
@@ -52,10 +71,20 @@ impl Crashy {
 }
 
 impl Storage for Crashy {
-    fn read(&self, k: &str) -> std::io::Result<Option<Vec<u8>>> { self.0.read(k) }
-    fn write(&self, k: &str, b: &[u8]) -> std::io::Result<()> { self.spend()?; self.0.write(k, b) }
-    fn delete(&self, k: &str) -> std::io::Result<()> { self.spend()?; self.0.delete(k) }
-    fn list(&self, p: &str) -> std::io::Result<Vec<String>> { self.0.list(p) }
+    fn read(&self, k: &str) -> std::io::Result<Option<Vec<u8>>> {
+        self.0.read(k)
+    }
+    fn write(&self, k: &str, b: &[u8]) -> std::io::Result<()> {
+        self.spend()?;
+        self.0.write(k, b)
+    }
+    fn delete(&self, k: &str) -> std::io::Result<()> {
+        self.spend()?;
+        self.0.delete(k)
+    }
+    fn list(&self, p: &str) -> std::io::Result<Vec<String>> {
+        self.0.list(p)
+    }
 }
 
 fn ids() -> myelin_core::repository::IdSource {
@@ -80,7 +109,11 @@ fn journal_crash_recovers_the_whole_batch() {
     inner.write("c", b"old").unwrap();
     let (s, budget) = Crashy::new(&inner);
     budget.store(2, Ordering::SeqCst);
-    let batch = [Write::Put("a".into(), b"1".to_vec()), Write::Put("b".into(), b"2".to_vec()), Write::Delete("c".into())];
+    let batch = [
+        Write::Put("a".into(), b"1".to_vec()),
+        Write::Put("b".into(), b"2".to_vec()),
+        Write::Delete("c".into()),
+    ];
     assert!(s.apply(&batch).is_err());
     assert!(inner.read("b").unwrap().is_none(), "crashed mid-batch");
     Shared(inner.clone()).recover().unwrap();
@@ -97,7 +130,10 @@ fn change_and_outbox_commit_together_across_a_crash() {
     let mut r = Repository::open_with(s, true, ids()).unwrap();
     budget.store(2, Ordering::SeqCst);
     assert!(r.put_node(&file("a")).is_err());
-    assert!(r.get("a").is_none() && !r.is_dirty(), "memory unchanged after a failed commit");
+    assert!(
+        r.get("a").is_none() && !r.is_dirty(),
+        "memory unchanged after a failed commit"
+    );
     let r = tracked(&inner);
     assert!(r.get("a").is_some());
     assert_eq!(kinds(&r), vec![OpKind::UpsertNode]);
@@ -106,33 +142,75 @@ fn change_and_outbox_commit_together_across_a_crash() {
 #[test]
 fn coalescing_bumps_revision_and_replace_clears_base() {
     let s = Arc::new(MemStorage::default());
-    let seeded = Op { kind: OpKind::PushNote { base_file_revision: Some("b1".into()), replace_file: false }, node_id: Some("a".into()), queue_revision: "old".into() };
-    s.write("outbox.json", &serde_json::to_vec(&[seeded]).unwrap()).unwrap();
+    let seeded = Op {
+        kind: OpKind::PushNote {
+            base_file_revision: Some("b1".into()),
+            replace_file: false,
+        },
+        node_id: Some("a".into()),
+        queue_revision: "old".into(),
+    };
+    s.write("outbox.json", &serde_json::to_vec(&[seeded]).unwrap())
+        .unwrap();
     let mut r = tracked(&s);
     r.put_node(&file("a")).unwrap();
     r.save_document("a", &Document::new(), 2).unwrap();
-    let pushes: Vec<_> = r.outbox().iter().filter(|o| matches!(o.kind, OpKind::PushNote { .. })).collect();
+    let pushes: Vec<_> = r
+        .outbox()
+        .iter()
+        .filter(|o| matches!(o.kind, OpKind::PushNote { .. }))
+        .collect();
     assert_eq!(pushes.len(), 1);
     assert_ne!(pushes[0].queue_revision, "old");
-    assert!(matches!(&pushes[0].kind, OpKind::PushNote { base_file_revision: Some(_), replace_file: false }), "plain re-queue keeps the base");
+    assert!(
+        matches!(
+            &pushes[0].kind,
+            OpKind::PushNote {
+                base_file_revision: Some(_),
+                replace_file: false
+            }
+        ),
+        "plain re-queue keeps the base"
+    );
     let (d, _) = doc_with_pdf(b"x");
     r.save_document("a", &d, 3).unwrap();
     r.capture_version("a", 4).unwrap();
     r.save_document("a", &Document::new(), 5).unwrap();
     let v = r.versions("a")[0].id.clone();
     r.restore_version("a", &v, 6).unwrap();
-    let push = r.outbox().iter().find(|o| o.node_id.as_deref() == Some("a") && matches!(o.kind, OpKind::PushNote { .. })).unwrap();
-    assert_eq!(push.kind, OpKind::PushNote { base_file_revision: None, replace_file: true });
-    assert_eq!(r.outbox().iter().filter(|o| o.node_id.as_deref() == Some("a") && o.kind == OpKind::UpsertNode).count(), 1);
+    let push = r
+        .outbox()
+        .iter()
+        .find(|o| {
+            o.node_id.as_deref() == Some("a") && matches!(o.kind, OpKind::PushNote { .. })
+        })
+        .unwrap();
+    assert_eq!(
+        push.kind,
+        OpKind::PushNote {
+            base_file_revision: None,
+            replace_file: true
+        }
+    );
+    assert_eq!(
+        r.outbox()
+            .iter()
+            .filter(|o| o.node_id.as_deref() == Some("a") && o.kind == OpKind::UpsertNode)
+            .count(),
+        1
+    );
 }
 
 #[test]
 fn settings_ops_coalesce_per_kind() {
     let s = Arc::new(MemStorage::default());
     let mut r = tracked(&s);
-    r.set_setting(SettingKind::Colors, serde_json::json!({})).unwrap();
-    r.set_setting(SettingKind::Colors, serde_json::json!({"pen": ["#fff"]})).unwrap();
-    r.set_setting(SettingKind::LiveSecret, serde_json::json!("k")).unwrap();
+    r.set_setting(SettingKind::Colors, serde_json::json!({}))
+        .unwrap();
+    r.set_setting(SettingKind::Colors, serde_json::json!({"pen": ["#fff"]}))
+        .unwrap();
+    r.set_setting(SettingKind::LiveSecret, serde_json::json!("k"))
+        .unwrap();
     assert_eq!(r.outbox().len(), 2);
     assert_eq!(tracked(&s).settings().live_secret.as_deref(), Some("k"));
 }
@@ -145,11 +223,19 @@ fn ack_keeps_ops_requeued_after_capture() {
     r.put_node(&file("b")).unwrap();
     let cap = r.capture().unwrap();
     r.put_node(&file("a")).unwrap();
-    let revs: Vec<_> = cap.outbox.iter().map(|o| o.queue_revision.clone()).collect();
+    let revs: Vec<_> = cap
+        .outbox
+        .iter()
+        .map(|o| o.queue_revision.clone())
+        .collect();
     r.ack(&revs).unwrap();
     assert_eq!(r.outbox().len(), 1);
     assert_eq!(r.outbox()[0].node_id.as_deref(), Some("a"));
-    let revs: Vec<_> = r.outbox().iter().map(|o| o.queue_revision.clone()).collect();
+    let revs: Vec<_> = r
+        .outbox()
+        .iter()
+        .map(|o| o.queue_revision.clone())
+        .collect();
     r.ack(&revs).unwrap();
     assert!(!r.is_dirty() && tracked(&s).outbox().is_empty());
 }
@@ -182,7 +268,11 @@ fn sync_state_commits_with_the_ack() {
     let s = Arc::new(MemStorage::default());
     let mut r = tracked(&s);
     r.put_node(&file("a")).unwrap();
-    let revs: Vec<_> = r.outbox().iter().map(|o| o.queue_revision.clone()).collect();
+    let revs: Vec<_> = r
+        .outbox()
+        .iter()
+        .map(|o| o.queue_revision.clone())
+        .collect();
     let mut st = r.sync_state().clone();
     st.head_revision = Some("h1".into());
     r.finish_sync(&revs, Some(st)).unwrap();
@@ -197,7 +287,13 @@ fn tombstone_yields_only_to_a_restore_citing_its_deletion_id() {
     let mut r = tracked(&s);
     r.put_node(&file("a")).unwrap();
     r.delete("a").unwrap();
-    let del = r.outbox().iter().find(|o| o.kind == OpKind::DeleteNode).unwrap().queue_revision.clone();
+    let del = r
+        .outbox()
+        .iter()
+        .find(|o| o.kind == OpKind::DeleteNode)
+        .unwrap()
+        .queue_revision
+        .clone();
     assert!(r.put_node(&file("a")).is_err());
     assert!(r.restore_node(&file("a"), "other").is_err());
     assert!(r.save_document("a", &Document::new(), 6).is_err());
@@ -205,7 +301,9 @@ fn tombstone_yields_only_to_a_restore_citing_its_deletion_id() {
     r.restore_node(&file("a"), &del).unwrap();
     let r = tracked(&s);
     assert!(r.get("a").is_some());
-    assert!(matches!(&r.capture().unwrap().manifest.entries["a"], myelin_core::repository::Entry::Live { restored_from: Some(d), .. } if *d == del));
+    assert!(
+        matches!(&r.capture().unwrap().manifest.entries["a"], myelin_core::repository::Entry::Live { restored_from: Some(d), .. } if *d == del)
+    );
 }
 
 #[test]
@@ -223,11 +321,19 @@ fn deleting_a_folder_tombstones_descendants_with_one_revision() {
         r.put_node(n).unwrap();
     }
     r.delete("f").unwrap();
-    let del = r.outbox().iter().find(|o| o.kind == OpKind::DeleteNode).unwrap().queue_revision.clone();
+    let del = r
+        .outbox()
+        .iter()
+        .find(|o| o.kind == OpKind::DeleteNode)
+        .unwrap()
+        .queue_revision
+        .clone();
     let r = tracked(&s);
     let ents = r.capture().unwrap().manifest.entries;
     for id in ["f", "m", "l"] {
-        assert!(matches!(&ents[id], myelin_core::repository::Entry::Deleted { deletion_id, .. } if *deletion_id == del));
+        assert!(
+            matches!(&ents[id], myelin_core::repository::Entry::Deleted { deletion_id, .. } if *deletion_id == del)
+        );
     }
     assert_eq!(r.nodes().len(), 1);
 }
@@ -237,16 +343,20 @@ fn unknown_fields_survive_a_round_trip() {
     let s = Arc::new(MemStorage::default());
     let raw = br#"{"version":1,"node":{"id":"a","name":"a","type":"file","tags":[],"createdAt":1,"modifiedAt":1,"futureField":{"x":1}},"links":[]}"#;
     s.write("files/a.meta.json", raw).unwrap();
-    s.write("repository.json", br#"{"version":1,"newSetting":[1]}"#).unwrap();
+    s.write("repository.json", br#"{"version":1,"newSetting":[1]}"#)
+        .unwrap();
     let mut r = tracked(&s);
     let mut n = r.get("a").unwrap().clone();
     n.name = "renamed".into();
     r.put_node(&n).unwrap();
-    r.set_setting(SettingKind::PenPresets, serde_json::json!([])).unwrap();
-    let meta: serde_json::Value = serde_json::from_slice(&s.read("files/a.meta.json").unwrap().unwrap()).unwrap();
+    r.set_setting(SettingKind::PenPresets, serde_json::json!([]))
+        .unwrap();
+    let meta: serde_json::Value =
+        serde_json::from_slice(&s.read("files/a.meta.json").unwrap().unwrap()).unwrap();
     assert_eq!(meta["node"]["futureField"]["x"], 1);
     assert_eq!(meta["node"]["name"], "renamed");
-    let set: serde_json::Value = serde_json::from_slice(&s.read("repository.json").unwrap().unwrap()).unwrap();
+    let set: serde_json::Value =
+        serde_json::from_slice(&s.read("repository.json").unwrap().unwrap()).unwrap();
     assert_eq!(set["newSetting"], serde_json::json!([1]));
 }
 
@@ -262,9 +372,17 @@ fn same_bytes_share_one_blob_and_one_file() {
     r.put_node(&file("b")).unwrap();
     r.save_document("a", &a, 2).unwrap();
     r.save_document("b", &b, 2).unwrap();
-    let media = s.list("files/").unwrap().iter().filter(|k| k.ends_with(".media")).count();
+    let media = s
+        .list("files/")
+        .unwrap()
+        .iter()
+        .filter(|k| k.ends_with(".media"))
+        .count();
     assert_eq!(media, 1);
-    assert_eq!(&*r.load_document("b").unwrap().blobs.get(&idb).unwrap(), b"same");
+    assert_eq!(
+        &*r.load_document("b").unwrap().blobs.get(&idb).unwrap(),
+        b"same"
+    );
 }
 
 #[test]
@@ -279,7 +397,10 @@ fn cleanup_after_30_days_keeps_referenced_media() {
     r.save_document("g", &Document::new(), 1).unwrap();
     assert!(r.cleanup_media(DAY).unwrap().is_empty());
     assert!(r.cleanup_media(DAY + MEDIA_TTL_MS - 1).unwrap().is_empty());
-    assert_eq!(r.cleanup_media(DAY + MEDIA_TTL_MS).unwrap(), vec![gone_id.clone()]);
+    assert_eq!(
+        r.cleanup_media(DAY + MEDIA_TTL_MS).unwrap(),
+        vec![gone_id.clone()]
+    );
     assert!(r.read_media(&gone_id).unwrap().is_none());
     assert!(r.read_media(&kept_id).unwrap().is_some());
     assert!(r.get(&gone_id).is_none());
@@ -292,12 +413,19 @@ fn version_capture_restore_round_trip() {
     let (mut d, _) = doc_with_pdf(b"x");
     r.save_document("a", &d, 1).unwrap();
     let v1 = r.capture_version("a", 10).unwrap().unwrap();
-    assert!(r.capture_version("a", 11).unwrap().is_none(), "unchanged bytes are not captured twice");
+    assert!(
+        r.capture_version("a", 11).unwrap().is_none(),
+        "unchanged bytes are not captured twice"
+    );
     d.add_layer();
     r.save_document("a", &d, 12).unwrap();
     r.restore_version("a", &v1.id, 20).unwrap();
     assert_eq!(r.load_document("a").unwrap().layers().len(), 1);
-    assert_eq!(r.versions("a").len(), 2, "restore keeps the replaced content");
+    assert_eq!(
+        r.versions("a").len(),
+        2,
+        "restore keeps the replaced content"
+    );
     assert_eq!(r.nodes().len(), 1, "versions and media stay hidden");
 }
 

@@ -1,6 +1,6 @@
 use myelin_core::repository::remote::{
-    oauth::{CredentialStore, GitHubCredentials},
     Error, Result,
+    oauth::{CredentialStore, GitHubCredentials},
 };
 
 use super::Main;
@@ -14,7 +14,10 @@ pub struct TokenStore {
 }
 
 fn failed(e: impl ToString) -> Error {
-    Error::Network(format!("Credential storage is unavailable: {}", e.to_string()))
+    Error::Network(format!(
+        "Credential storage is unavailable: {}",
+        e.to_string()
+    ))
 }
 
 fn parse(bytes: &[u8]) -> Result<Option<GitHubCredentials>> {
@@ -24,7 +27,12 @@ fn parse(bytes: &[u8]) -> Result<Option<GitHubCredentials>> {
     let credentials = if text.starts_with('{') {
         serde_json::from_str(text)?
     } else {
-        GitHubCredentials { access_token: text.to_owned(), refresh_token: None, expires_at: None, refresh_expires_at: None }
+        GitHubCredentials {
+            access_token: text.to_owned(),
+            refresh_token: None,
+            expires_at: None,
+            refresh_expires_at: None,
+        }
     };
     Ok(Some(credentials).filter(|c| !c.access_token.is_empty()))
 }
@@ -33,8 +41,19 @@ fn parse(bytes: &[u8]) -> Result<Option<GitHubCredentials>> {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl TokenStore {
     fn path(&self) -> Result<std::path::PathBuf> {
-        let dir = platform_adapter::app_data_dir().ok_or_else(|| failed("no app data directory"))?;
-        let id: String = self.credential_id.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }).collect();
+        let dir =
+            platform_adapter::app_data_dir().ok_or_else(|| failed("no app data directory"))?;
+        let id: String = self
+            .credential_id
+            .chars()
+            .map(|c| {
+                if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                    c
+                } else {
+                    '_'
+                }
+            })
+            .collect();
         Ok(dir.join("credentials").join(format!("github-{id}.json")))
     }
 }
@@ -42,7 +61,11 @@ impl TokenStore {
 #[cfg(not(any(target_os = "ios", target_os = "android")))]
 impl CredentialStore for TokenStore {
     fn save(&self, credentials: &GitHubCredentials) -> Result<()> {
-        myelin_core::repository::storage::write_atomic(&self.path()?, &serde_json::to_vec(credentials)?).map_err(failed)
+        myelin_core::repository::storage::write_atomic(
+            &self.path()?,
+            &serde_json::to_vec(credentials)?,
+        )
+        .map_err(failed)
     }
 
     fn load(&self) -> Result<Option<GitHubCredentials>> {
@@ -68,7 +91,10 @@ impl CredentialStore for TokenStore {
     fn save(&self, credentials: &GitHubCredentials) -> Result<()> {
         use futures::executor::block_on;
         let (url, bytes) = (self.url(), serde_json::to_vec(credentials)?);
-        let task = block_on(self.main.run(move |cx| cx.write_credentials(&url, "github", &bytes)))?;
+        let task = block_on(
+            self.main
+                .run(move |cx| cx.write_credentials(&url, "github", &bytes)),
+        )?;
         block_on(task).map_err(failed)
     }
 
@@ -76,7 +102,9 @@ impl CredentialStore for TokenStore {
         use futures::executor::block_on;
         let url = self.url();
         let task = block_on(self.main.run(move |cx| cx.read_credentials(&url)))?;
-        let Some((_, bytes)) = block_on(task).map_err(failed)? else { return Ok(None) };
+        let Some((_, bytes)) = block_on(task).map_err(failed)? else {
+            return Ok(None);
+        };
         parse(&bytes)
     }
 

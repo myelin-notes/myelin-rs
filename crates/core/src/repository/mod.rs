@@ -12,16 +12,16 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{block::sha256_hex, doc::Document};
 pub use config::RepositoryConfig;
+use manifest::{DIR, SETTINGS_KEY, meta_key};
 pub use manifest::{Entry, Manifest, Node, NodeKind, Settings};
-use manifest::{meta_key, DIR, SETTINGS_KEY};
 pub use outbox::{Op, OpKind, SettingKind};
-use storage::{read_json, Op as Write};
 pub use storage::{FsStorage, MemStorage, Storage};
+use storage::{Op as Write, read_json};
 
 pub const MEDIA_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 const VERSION_ROOT: &str = "version-history-root";
@@ -48,11 +48,13 @@ const BYTE_LEN: &str = "byteLength";
 fn refs(bytes: &[u8]) -> HashSet<String> {
     let mut out = HashSet::new();
     for run in bytes.split(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        out.extend(run.windows(64).map(|w| String::from_utf8_lossy(w).into_owned()));
+        out.extend(
+            run.windows(64)
+                .map(|w| String::from_utf8_lossy(w).into_owned()),
+        );
     }
     out
 }
-
 
 fn err(kind: io::ErrorKind, msg: &str) -> io::Error {
     io::Error::new(kind, msg.to_string())
@@ -67,7 +69,10 @@ fn media(id: &str) -> String {
 }
 
 fn push() -> OpKind {
-    OpKind::PushNote { base_file_revision: None, replace_file: false }
+    OpKind::PushNote {
+        base_file_revision: None,
+        replace_file: false,
+    }
 }
 
 pub type IdSource = Box<dyn FnMut() -> String + Send>;
@@ -75,7 +80,9 @@ pub type IdSource = Box<dyn FnMut() -> String + Send>;
 fn default_ids() -> IdSource {
     static N: AtomicU64 = AtomicU64::new(0);
     Box::new(|| {
-        let t = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let t = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
         sha256_hex(format!("{t}:{}", N.fetch_add(1, Ordering::Relaxed)).as_bytes())
     })
 }
@@ -133,13 +140,23 @@ impl<S: Storage> Repository<S> {
             init.push(Write::Put(MANIFEST.into(), MARKER.to_vec()));
         }
         if s.read(SETTINGS_KEY)?.is_none() {
-            init.push(Write::Put(SETTINGS_KEY.into(), serde_json::to_vec(&Settings::default())?));
+            init.push(Write::Put(
+                SETTINGS_KEY.into(),
+                serde_json::to_vec(&Settings::default())?,
+            ));
         }
         s.apply(&init)?;
         let manifest = Manifest::load(&s)?;
         let outbox = read_json(&s, OUTBOX)?.unwrap_or_default();
         let sync = read_json(&s, SYNC)?.unwrap_or_default();
-        Ok(Self { s, manifest, outbox, sync, tracked, ids })
+        Ok(Self {
+            s,
+            manifest,
+            outbox,
+            sync,
+            tracked,
+            ids,
+        })
     }
 
     pub fn settings(&self) -> &Settings {
@@ -169,7 +186,8 @@ impl<S: Storage> Repository<S> {
 
     fn commit(&mut self, mut c: Change) -> io::Result<()> {
         for (id, e) in &c.entries {
-            c.writes.push(Write::Put(meta_key(id), serde_json::to_vec(e)?));
+            c.writes
+                .push(Write::Put(meta_key(id), serde_json::to_vec(e)?));
         }
         let mut outbox = None;
         if !c.queue.is_empty() {
@@ -177,11 +195,13 @@ impl<S: Storage> Repository<S> {
             for (kind, id, rev) in c.queue {
                 outbox::queue(&mut o, kind, id, rev);
             }
-            c.writes.push(Write::Put(OUTBOX.into(), serde_json::to_vec(&o)?));
+            c.writes
+                .push(Write::Put(OUTBOX.into(), serde_json::to_vec(&o)?));
             outbox = Some(o);
         }
         if let Some(st) = &c.settings {
-            c.writes.push(Write::Put(SETTINGS_KEY.into(), serde_json::to_vec(st)?));
+            c.writes
+                .push(Write::Put(SETTINGS_KEY.into(), serde_json::to_vec(st)?));
         }
         self.s.apply(&c.writes)?;
         self.manifest.entries.extend(c.entries);
@@ -208,8 +228,17 @@ impl<S: Storage> Repository<S> {
         self.finish_sync(revisions, None)
     }
 
-    pub fn finish_sync(&mut self, revisions: &[String], sync: Option<SyncState>) -> io::Result<()> {
-        let kept: Vec<Op> = self.outbox.iter().filter(|o| !revisions.contains(&o.queue_revision)).cloned().collect();
+    pub fn finish_sync(
+        &mut self,
+        revisions: &[String],
+        sync: Option<SyncState>,
+    ) -> io::Result<()> {
+        let kept: Vec<Op> = self
+            .outbox
+            .iter()
+            .filter(|o| !revisions.contains(&o.queue_revision))
+            .cloned()
+            .collect();
         let mut batch = Vec::new();
         if kept.len() != self.outbox.len() {
             batch.push(Write::Put(OUTBOX.into(), serde_json::to_vec(&kept)?));
@@ -228,7 +257,9 @@ impl<S: Storage> Repository<S> {
     pub fn capture(&self) -> io::Result<Captured> {
         let mut files = HashMap::new();
         for op in &self.outbox {
-            let (OpKind::PushNote { .. }, Some(id)) = (&op.kind, &op.node_id) else { continue };
+            let (OpKind::PushNote { .. }, Some(id)) = (&op.kind, &op.node_id) else {
+                continue;
+            };
             if self.manifest.node(id).is_none() {
                 continue;
             }
@@ -236,7 +267,11 @@ impl<S: Storage> Repository<S> {
                 files.insert(id.clone(), b);
             }
         }
-        Ok(Captured { manifest: self.manifest.clone(), outbox: self.outbox.clone(), files })
+        Ok(Captured {
+            manifest: self.manifest.clone(),
+            outbox: self.outbox.clone(),
+            files,
+        })
     }
 
     /// `None` for missing and deleted nodes.
@@ -245,19 +280,34 @@ impl<S: Storage> Repository<S> {
     }
 
     fn live(&self, id: &str) -> io::Result<Node> {
-        self.get(id).cloned().ok_or_else(|| err(io::ErrorKind::NotFound, "no such node"))
+        self.get(id)
+            .cloned()
+            .ok_or_else(|| err(io::ErrorKind::NotFound, "no such node"))
     }
 
     // A tombstone yields only to a restore citing its deletion id.
     fn entry_for(&self, node: &Node, restore: Option<&str>) -> io::Result<Entry> {
-        if node.id.is_empty() || !node.id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_') {
+        if node.id.is_empty()
+            || !node
+                .id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
             return Err(err(io::ErrorKind::InvalidInput, "bad node id"));
         }
         let mut extra = Default::default();
         let restored_from = match self.manifest.entries.get(&node.id) {
-            Some(Entry::Deleted { deletion_id, .. }) if restore == Some(deletion_id) => Some(deletion_id.clone()),
-            Some(Entry::Deleted { .. }) => return Err(err(io::ErrorKind::AlreadyExists, "node was deleted")),
-            Some(Entry::Live { restored_from, extra: x, .. }) => {
+            Some(Entry::Deleted { deletion_id, .. }) if restore == Some(deletion_id) => {
+                Some(deletion_id.clone())
+            }
+            Some(Entry::Deleted { .. }) => {
+                return Err(err(io::ErrorKind::AlreadyExists, "node was deleted"));
+            }
+            Some(Entry::Live {
+                restored_from,
+                extra: x,
+                ..
+            }) => {
                 extra = x.clone();
                 restored_from.clone()
             }
@@ -280,14 +330,18 @@ impl<S: Storage> Repository<S> {
 
     fn write_node(&mut self, node: &Node, restore: Option<&str>) -> io::Result<()> {
         let mut c = Change::default();
-        c.entries.push((node.id.clone(), self.entry_for(node, restore)?));
+        c.entries
+            .push((node.id.clone(), self.entry_for(node, restore)?));
         self.queue(&mut c, OpKind::UpsertNode, Some(&node.id));
         self.commit(c)
     }
 
     /// Live nodes without a `system` marker.
     pub fn nodes(&self) -> Vec<&Node> {
-        self.manifest.live().filter(|n| n.system.is_none()).collect()
+        self.manifest
+            .live()
+            .filter(|n| n.system.is_none())
+            .collect()
     }
 
     fn delete_into(&mut self, c: &mut Change, id: &str) {
@@ -328,8 +382,12 @@ impl<S: Storage> Repository<S> {
 
     pub fn load_document(&self, id: &str) -> io::Result<Document> {
         self.live(id)?;
-        let bytes = self.s.read(&content(id))?.ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
-        let mut doc = Document::load(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
+        let bytes = self
+            .s
+            .read(&content(id))?
+            .ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
+        let mut doc = Document::load(&bytes)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
         for r in refs(&bytes) {
             // ponytail: missing or corrupt media is skipped, leaving the element broken; no repair path yet.
             if let Some(b) = self.read_media(&r).ok().flatten() {
@@ -348,7 +406,8 @@ impl<S: Storage> Repository<S> {
         node.file_type = Some(TYPE_MEDIA.into());
         node.system = Some(json!({ KIND: KIND_MEDIA }));
         let restore = self.manifest.deletion_id(id).map(str::to_owned);
-        c.entries.push((id.into(), self.entry_for(&node, restore.as_deref())?));
+        c.entries
+            .push((id.into(), self.entry_for(&node, restore.as_deref())?));
         c.writes.push(Write::Put(media(id), bytes.to_vec()));
         self.queue(c, push(), Some(id));
         self.queue(c, OpKind::UpsertNode, Some(id));
@@ -356,7 +415,9 @@ impl<S: Storage> Repository<S> {
     }
 
     pub fn read_media(&self, id: &str) -> io::Result<Option<std::sync::Arc<[u8]>>> {
-        let Some(b) = self.s.read(&media(id))? else { return Ok(None) };
+        let Some(b) = self.s.read(&media(id))? else {
+            return Ok(None);
+        };
         if sha256_hex(&b) != id {
             return Err(err(io::ErrorKind::InvalidData, "media hash mismatch"));
         }
@@ -372,7 +433,12 @@ impl<S: Storage> Repository<S> {
             }
         }
         let mut since: HashMap<String, u64> = read_json(&self.s, UNUSED)?.unwrap_or_default();
-        let candidates: Vec<String> = self.manifest.live().filter(|n| n.system(KIND) == Some(&json!(KIND_MEDIA)) && !used.contains(&n.id)).map(|n| n.id.clone()).collect();
+        let candidates: Vec<String> = self
+            .manifest
+            .live()
+            .filter(|n| n.system(KIND) == Some(&json!(KIND_MEDIA)) && !used.contains(&n.id))
+            .map(|n| n.id.clone())
+            .collect();
         let mut c = Change::default();
         let mut removed = Vec::new();
         let mut keep = HashMap::new();
@@ -385,15 +451,26 @@ impl<S: Storage> Repository<S> {
                 keep.insert(id, t);
             }
         }
-        c.writes.push(Write::Put(UNUSED.into(), serde_json::to_vec(&keep)?));
+        c.writes
+            .push(Write::Put(UNUSED.into(), serde_json::to_vec(&keep)?));
         self.commit(c)?;
         Ok(removed)
     }
 
     /// Newest first.
     pub fn versions(&self, id: &str) -> Vec<Node> {
-        let mut v: Vec<_> = self.manifest.live().filter(|n| n.system(KIND) == Some(&json!(KIND_VERSION)) && n.system(SRC_ID) == Some(&json!(id))).cloned().collect();
-        v.sort_by_key(|n| std::cmp::Reverse((n.system(CAPTURED).and_then(Value::as_u64), n.id.clone())));
+        let mut v: Vec<_> = self
+            .manifest
+            .live()
+            .filter(|n| {
+                n.system(KIND) == Some(&json!(KIND_VERSION))
+                    && n.system(SRC_ID) == Some(&json!(id))
+            })
+            .cloned()
+            .collect();
+        v.sort_by_key(|n| {
+            std::cmp::Reverse((n.system(CAPTURED).and_then(Value::as_u64), n.id.clone()))
+        });
         v
     }
 
@@ -407,22 +484,32 @@ impl<S: Storage> Repository<S> {
 
     fn capture_into(&mut self, c: &mut Change, id: &str, now: u64) -> io::Result<Option<Node>> {
         let src = self.live(id)?;
-        let bytes = self.s.read(&content(id))?.ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
+        let bytes = self
+            .s
+            .read(&content(id))?
+            .ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
         let rev = sha256_hex(&bytes);
-        if self.versions(id).first().is_some_and(|v| v.system(SRC_REV) == Some(&json!(rev))) {
+        if self
+            .versions(id)
+            .first()
+            .is_some_and(|v| v.system(SRC_REV) == Some(&json!(rev)))
+        {
             return Ok(None);
         }
         if self.get(VERSION_ROOT).is_none() {
             let mut root = Node::new(VERSION_ROOT, VERSION_ROOT_NAME, NodeKind::Folder, now);
             root.system = Some(json!({ KIND: KIND_ROOT }));
-            c.entries.push((VERSION_ROOT.into(), self.entry_for(&root, None)?));
+            c.entries
+                .push((VERSION_ROOT.into(), self.entry_for(&root, None)?));
             self.queue(c, OpKind::UpsertNode, Some(VERSION_ROOT));
         }
         let vid = sha256_hex(format!("{id}:{rev}:{now}").as_bytes());
         let mut v = Node::new(&vid, &src.name, NodeKind::File, now);
         v.file_type = Some(TYPE_DOC.into());
         v.parent_id = Some(VERSION_ROOT.into());
-        v.system = Some(json!({ KIND: KIND_VERSION, SRC_ID: id, SRC_REV: rev, CAPTURED: now, BYTE_LEN: bytes.len() }));
+        v.system = Some(
+            json!({ KIND: KIND_VERSION, SRC_ID: id, SRC_REV: rev, CAPTURED: now, BYTE_LEN: bytes.len() }),
+        );
         c.writes.push(Write::Put(content(&vid), bytes));
         c.entries.push((vid.clone(), self.entry_for(&v, None)?));
         self.queue(c, push(), Some(&vid));
@@ -435,9 +522,15 @@ impl<S: Storage> Repository<S> {
         let mut node = self.live(id)?;
         let v = self.live(version)?;
         if v.system(SRC_ID) != Some(&json!(id)) {
-            return Err(err(io::ErrorKind::InvalidInput, "version belongs to another file"));
+            return Err(err(
+                io::ErrorKind::InvalidInput,
+                "version belongs to another file",
+            ));
         }
-        let bytes = self.s.read(&content(version))?.ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
+        let bytes = self
+            .s
+            .read(&content(version))?
+            .ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
         if v.system(SRC_REV) != Some(&json!(sha256_hex(&bytes))) {
             return Err(err(io::ErrorKind::InvalidData, "version hash mismatch"));
         }
@@ -446,7 +539,14 @@ impl<S: Storage> Repository<S> {
         c.writes.push(Write::Put(content(id), bytes));
         node.modified_at = now;
         c.entries.push((id.into(), self.entry_for(&node, None)?));
-        self.queue(&mut c, OpKind::PushNote { base_file_revision: None, replace_file: true }, Some(id));
+        self.queue(
+            &mut c,
+            OpKind::PushNote {
+                base_file_revision: None,
+                replace_file: true,
+            },
+            Some(id),
+        );
         self.queue(&mut c, OpKind::UpsertNode, Some(id));
         self.commit(c)
     }

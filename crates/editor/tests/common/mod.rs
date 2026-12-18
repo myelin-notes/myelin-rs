@@ -5,7 +5,9 @@ use std::{rc::Rc, sync::Arc};
 use editor::blocks::page::{
     flow::Flow,
     input::PageEdit,
-    layout::{Geometry, Glyph, Laid, Measure, ShapeCache, ShapedLine, ShapedRun, Shaper, layout_gaps},
+    layout::{
+        Geometry, Glyph, Laid, Measure, ShapeCache, ShapedLine, ShapedRun, Shaper, layout_gaps,
+    },
     para::{Style, Widget},
 };
 use myelin_core::{
@@ -14,20 +16,33 @@ use myelin_core::{
     node::{Kind, Marks, Node, NodeData, Pos},
 };
 
-pub const G: Geometry = Geometry { width: 200.0, page_h: 200.0, margin: 20.0, continuous: false };
+pub const G: Geometry = Geometry {
+    width: 200.0,
+    page_h: 200.0,
+    margin: 20.0,
+    continuous: false,
+};
 
 /// Eight wide per character at size 16 (inline objects take their own advance), greedy wrap at any character; mermaid and images measure fixed sizes.
 pub struct Mono;
 
 impl Shaper for Mono {
-    fn shape(&self, text: &str, runs: &[(usize, Style)], size: f32, line_h: f32, width: f32) -> Vec<ShapedLine> {
+    fn shape(
+        &self,
+        text: &str,
+        runs: &[(usize, Style)],
+        size: f32,
+        line_h: f32,
+        width: f32,
+    ) -> Vec<ShapedLine> {
         let style_at = |at: usize| {
             let mut end = 0;
-            runs.iter().find(|(n, _)| {
-                end += n;
-                at < end
-            })
-            .map_or(Style::default(), |r| r.1)
+            runs.iter()
+                .find(|(n, _)| {
+                    end += n;
+                    at < end
+                })
+                .map_or(Style::default(), |r| r.1)
         };
         let adv = |at: usize| match style_at(at).obj {
             0 => size / 2.0,
@@ -51,8 +66,24 @@ impl Shaper for Mono {
                 x += adv(start + i);
             }
             stops.push((end, x));
-            let glyphs = stops[..stops.len() - 1].iter().map(|s| Glyph { id: 1, pos: [s.1, line_h * 0.8] }).collect();
-            lines.push(ShapedLine { text: start..end, width: x, runs: vec![ShapedRun { font: 0, style: Style::default(), text: start..end, glyphs }], stops });
+            let glyphs = stops[..stops.len() - 1]
+                .iter()
+                .map(|s| Glyph {
+                    id: 1,
+                    pos: [s.1, line_h * 0.8],
+                })
+                .collect();
+            lines.push(ShapedLine {
+                text: start..end,
+                width: x,
+                runs: vec![ShapedRun {
+                    font: 0,
+                    style: Style::default(),
+                    text: start..end,
+                    glyphs,
+                }],
+                stops,
+            });
             start = end + usize::from(text[end..].starts_with('\n'));
         }
         lines
@@ -72,16 +103,39 @@ impl Shaper for Mono {
 }
 
 pub fn node(i: u32, kind: Kind, text: &str) -> Node {
-    let marks = if text.is_empty() { Vec::new() } else { vec![(text.len(), Marks::default())] };
-    Node { id: Id { counter: i, client: 1 }, kind, text: text.into(), marks, objects: Vec::new(), rev: 1, style: Vec::new() }
+    let marks = if text.is_empty() {
+        Vec::new()
+    } else {
+        vec![(text.len(), Marks::default())]
+    };
+    Node {
+        id: Id {
+            counter: i,
+            client: 1,
+        },
+        kind,
+        text: text.into(),
+        marks,
+        objects: Vec::new(),
+        rev: 1,
+        style: Vec::new(),
+    }
 }
 
 pub fn nodes(items: &[(Kind, &str)]) -> Vec<Node> {
-    items.iter().enumerate().map(|(i, (k, t))| node(i as u32, k.clone(), t)).collect()
+    items
+        .iter()
+        .enumerate()
+        .map(|(i, (k, t))| node(i as u32, k.clone(), t))
+        .collect()
 }
 
 pub fn paras(texts: &[&str]) -> Vec<Node> {
-    texts.iter().enumerate().map(|(i, t)| node(i as u32, Kind::Para, t)).collect()
+    texts
+        .iter()
+        .enumerate()
+        .map(|(i, t)| node(i as u32, Kind::Para, t))
+        .collect()
 }
 
 pub fn layout(nodes: &[Node], g: &Geometry, shaper: &dyn Shaper) -> Laid {
@@ -91,8 +145,14 @@ pub fn layout(nodes: &[Node], g: &Geometry, shaper: &dyn Shaper) -> Laid {
 pub fn new_page(items: &[(Kind, &str)]) -> (Document, BlockId) {
     let mut d = Document::new();
     let l = d.add_layer();
-    let page = Page { page_h: G.page_h, margin: G.margin, ..Page::preset(Preset::A4) };
-    let id = d.add_block(l, [0.0, 0.0, G.width, 0.0], BlockKind::Page(page)).unwrap();
+    let page = Page {
+        page_h: G.page_h,
+        margin: G.margin,
+        ..Page::preset(Preset::A4)
+    };
+    let id = d
+        .add_block(l, [0.0, 0.0, G.width, 0.0], BlockKind::Page(page))
+        .unwrap();
     for (i, (k, t)) in items.iter().enumerate() {
         d.insert_node(id, i, NodeData::plain(k.clone(), t)).unwrap();
     }
@@ -139,11 +199,19 @@ impl Rig {
     }
 
     pub fn texts(&self) -> Vec<String> {
-        self.doc.nodes(self.id).iter().map(|n| n.text.clone()).collect()
+        self.doc
+            .nodes(self.id)
+            .iter()
+            .map(|n| n.text.clone())
+            .collect()
     }
 
     pub fn kinds(&self) -> Vec<Kind> {
-        self.doc.nodes(self.id).iter().map(|n| n.kind.clone()).collect()
+        self.doc
+            .nodes(self.id)
+            .iter()
+            .map(|n| n.kind.clone())
+            .collect()
     }
 
     pub fn undo(&mut self) {
@@ -157,7 +225,8 @@ impl Rig {
     }
 
     pub fn at(&mut self, node: usize, at: usize) {
-        self.ed.select(&mut self.doc, Pos { node, at }, Pos { node, at });
+        self.ed
+            .select(&mut self.doc, Pos { node, at }, Pos { node, at });
         self.relayout();
     }
 

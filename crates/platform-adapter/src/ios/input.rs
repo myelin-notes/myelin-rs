@@ -93,7 +93,8 @@ impl WindowState {
             phase,
             position: position(touch.preciseLocationInView(view)),
             // Pencil always reports force; full pressure if some stylus doesn't.
-            pressure: normalized_force(touch.force(), touch.maximumPossibleForce()).unwrap_or(1.0),
+            pressure: normalized_force(touch.force(), touch.maximumPossibleForce())
+                .unwrap_or(1.0),
             altitude: touch.altitudeAngle() as f32,
             azimuth: azimuth(touch.azimuthAngleInView(view)),
             eraser: false,
@@ -114,7 +115,8 @@ impl WindowState {
             None => pen::SAMPLES.emit(sample(touch, phase, false)),
         }
         if matches!(phase, TouchPhase::Started | TouchPhase::Moved)
-            && let Some(predicted) = event.and_then(|event| event.predictedTouchesForTouch(touch))
+            && let Some(predicted) =
+                event.and_then(|event| event.predictedTouchesForTouch(touch))
         {
             for touch in predicted.to_vec() {
                 pen::SAMPLES.emit(sample(&touch, TouchPhase::Moved, true));

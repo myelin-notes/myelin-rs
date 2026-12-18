@@ -7,7 +7,12 @@ pub fn page_sizes(bytes: &Arc<[u8]>) -> Result<Vec<[f32; 2]>, String> {
     let bytes = bytes.clone();
     catch_unwind(move || {
         let pdf = Pdf::new(Arc::new(bytes)).map_err(|e| format!("{e:?}"))?;
-        let sizes: Vec<[f32; 2]> = pdf.pages().iter().map(|p| p.render_dimensions()).map(|(w, h)| [w, h]).collect();
+        let sizes: Vec<[f32; 2]> = pdf
+            .pages()
+            .iter()
+            .map(|p| p.render_dimensions())
+            .map(|(w, h)| [w, h])
+            .collect();
         if sizes.is_empty() {
             return Err("no pages".into());
         }

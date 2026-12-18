@@ -2,8 +2,8 @@ use std::{
     io::{self, Read, Write},
     net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream},
     sync::{
-        atomic::{AtomicBool, Ordering},
         Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
     },
     thread,
     time::Duration,
@@ -28,12 +28,20 @@ pub fn callback_target(request_line: &str) -> Option<&str> {
     let mut parts = request_line.split(' ');
     let (method, target) = (parts.next()?, parts.next()?);
     let (path, query) = target.split_once('?')?;
-    let carries = |k: &str| query.split('&').any(|p| p.split_once('=').map_or(p, |(key, _)| key) == k);
-    (method == "GET" && path == CALLBACK_PATH && (carries("code") || carries("error"))).then_some(target)
+    let carries = |k: &str| {
+        query
+            .split('&')
+            .any(|p| p.split_once('=').map_or(p, |(key, _)| key) == k)
+    };
+    (method == "GET" && path == CALLBACK_PATH && (carries("code") || carries("error")))
+        .then_some(target)
 }
 
 fn escape(s: &str) -> String {
-    s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;")
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
 }
 
 fn page(title: &str, message: &str) -> String {
@@ -48,8 +56,13 @@ fn page(title: &str, message: &str) -> String {
 }
 
 fn reply(stream: &mut TcpStream, status: &str, body: &str) {
-    let head = format!("HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
-    let _ = stream.write_all(head.as_bytes()).and_then(|_| stream.write_all(body.as_bytes()));
+    let head = format!(
+        "HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+        body.len()
+    );
+    let _ = stream
+        .write_all(head.as_bytes())
+        .and_then(|_| stream.write_all(body.as_bytes()));
 }
 
 fn serve(stream: &mut TcpStream, page: &str) -> Option<String> {
@@ -64,7 +77,11 @@ fn serve(stream: &mut TcpStream, page: &str) -> Option<String> {
         }
     }
     let text = String::from_utf8_lossy(&buf);
-    let target = text.lines().next().and_then(callback_target).map(str::to_owned);
+    let target = text
+        .lines()
+        .next()
+        .and_then(callback_target)
+        .map(str::to_owned);
     match &target {
         Some(_) => reply(stream, "200 OK", page),
         None => reply(stream, "404 Not Found", ""),
@@ -92,7 +109,11 @@ impl Loopback {
                 }
             }
         });
-        Ok(Self { addr, stop, received: Mutex::new(Some(rx)) })
+        Ok(Self {
+            addr,
+            stop,
+            received: Mutex::new(Some(rx)),
+        })
     }
 
     pub fn redirect_uri(&self) -> String {

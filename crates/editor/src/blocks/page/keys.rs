@@ -12,11 +12,17 @@ use super::input::node_end;
 const UNIT: &str = "  ";
 
 pub fn prev_grapheme(text: &str, at: usize) -> usize {
-    text[..at].grapheme_indices(true).next_back().map_or(0, |(i, _)| i)
+    text[..at]
+        .grapheme_indices(true)
+        .next_back()
+        .map_or(0, |(i, _)| i)
 }
 
 pub fn next_grapheme(text: &str, at: usize) -> usize {
-    text[at..].graphemes(true).next().map_or(at, |g| at + g.len())
+    text[at..]
+        .graphemes(true)
+        .next()
+        .map_or(at, |g| at + g.len())
 }
 
 fn is_word(s: &str) -> bool {
@@ -24,12 +30,17 @@ fn is_word(s: &str) -> bool {
 }
 
 pub fn prev_word(text: &str, at: usize) -> usize {
-    let mut segs = text[..at].split_word_bound_indices().rev().skip_while(|(_, s)| !is_word(s));
+    let mut segs = text[..at]
+        .split_word_bound_indices()
+        .rev()
+        .skip_while(|(_, s)| !is_word(s));
     segs.next().map_or(0, |(i, _)| i)
 }
 
 pub fn next_word(text: &str, at: usize) -> usize {
-    let mut segs = text[at..].split_word_bound_indices().skip_while(|(_, s)| !is_word(s));
+    let mut segs = text[at..]
+        .split_word_bound_indices()
+        .skip_while(|(_, s)| !is_word(s));
     segs.next().map_or(text.len(), |(i, s)| at + i + s.len())
 }
 
@@ -91,8 +102,17 @@ impl Mark {
 /// Whether every character of the rich text in `from..to` satisfies `on` (false for a range with none).
 pub fn all_marked(nodes: &[Node], from: Pos, to: Pos, on: impl Fn(&Marks) -> bool) -> bool {
     let mut any = false;
-    for (i, n) in nodes.iter().enumerate().take(to.node + 1).skip(from.node).filter(|(_, n)| n.kind.is_rich()) {
-        let (s, e) = (if i == from.node { from.at } else { 0 }, if i == to.node { to.at } else { n.text.len() });
+    for (i, n) in nodes
+        .iter()
+        .enumerate()
+        .take(to.node + 1)
+        .skip(from.node)
+        .filter(|(_, n)| n.kind.is_rich())
+    {
+        let (s, e) = (
+            if i == from.node { from.at } else { 0 },
+            if i == to.node { to.at } else { n.text.len() },
+        );
         let mut at = 0;
         for (len, m) in &n.marks {
             if at.max(s) < (at + len).min(e) {
@@ -109,20 +129,32 @@ pub fn all_marked(nodes: &[Node], from: Pos, to: Pos, on: impl Fn(&Marks) -> boo
 
 /// A fence's opening line: three backticks and an optional language.
 pub fn fence_lang(line: &str) -> Option<&str> {
-    line.strip_prefix("```").filter(|l| !l.contains(char::is_whitespace) && !l.contains('`'))
+    line.strip_prefix("```")
+        .filter(|l| !l.contains(char::is_whitespace) && !l.contains('`'))
 }
 
 /// Whether the quote at `i` is a line of a callout, which `Quote { callout: None }` nodes that follow it are.
 pub fn in_callout(nodes: &[Node], i: usize) -> bool {
-    nodes[..i].iter().rev().take_while(|n| matches!(n.kind, Kind::Quote { .. })).any(|n| matches!(n.kind, Kind::Quote { callout: Some(_) }))
+    nodes[..i]
+        .iter()
+        .rev()
+        .take_while(|n| matches!(n.kind, Kind::Quote { .. }))
+        .any(|n| matches!(n.kind, Kind::Quote { callout: Some(_) }))
 }
 
 /// The paragraph after `node`, made when there is none, with the caret at its start.
 pub fn exit_after(doc: &mut Document, id: BlockId, node: usize) -> Option<Pos> {
-    if doc.nodes(id).get(node + 1).is_none_or(|n| n.kind != Kind::Para) {
+    if doc
+        .nodes(id)
+        .get(node + 1)
+        .is_none_or(|n| n.kind != Kind::Para)
+    {
         doc.insert_node(id, node + 1, NodeData::new(Kind::Para))?;
     }
-    Some(Pos { node: node + 1, at: 0 })
+    Some(Pos {
+        node: node + 1,
+        at: 0,
+    })
 }
 
 pub enum CodeEnter {
@@ -149,15 +181,31 @@ pub fn code_enter(text: &str, sel: Range<usize>) -> CodeEnter {
 }
 
 /// Indents or outdents the lines of a code body that `sel` touches; the text and selection after it, `None` when nothing changes.
-pub fn code_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<(String, Range<usize>)> {
+pub fn code_tab(
+    text: &str,
+    sel: Range<usize>,
+    outdent: bool,
+) -> Option<(String, Range<usize>)> {
     let first = text[..sel.start].rfind('\n').map_or(0, |i| i + 1);
-    let end = if sel.is_empty() { sel.end } else { sel.end - usize::from(text[..sel.end].ends_with('\n')) };
+    let end = if sel.is_empty() {
+        sel.end
+    } else {
+        sel.end - usize::from(text[..sel.end].ends_with('\n'))
+    };
     let mut starts = vec![first];
-    starts.extend(text[first..end].match_indices('\n').map(|(i, _)| first + i + 1));
+    starts.extend(
+        text[first..end]
+            .match_indices('\n')
+            .map(|(i, _)| first + i + 1),
+    );
     let (mut out, mut at, mut edits) = (String::new(), 0, Vec::new());
     for s in starts {
         out.push_str(&text[at..s]);
-        let n = text[s..].bytes().take_while(|c| *c == b' ').count().min(UNIT.len());
+        let n = text[s..]
+            .bytes()
+            .take_while(|c| *c == b' ')
+            .count()
+            .min(UNIT.len());
         if !outdent {
             out.push_str(UNIT);
             edits.push((s, UNIT.len() as isize, true));
@@ -171,7 +219,16 @@ pub fn code_tab(text: &str, sel: Range<usize>, outdent: bool) -> Option<(String,
     }
     out.push_str(&text[at..]);
     let map = |p: usize| {
-        let d: isize = edits.iter().map(|&(s, n, ins)| if ins { if s <= p { n } else { 0 } } else { -(n.min(p.saturating_sub(s) as isize)) }).sum();
+        let d: isize = edits
+            .iter()
+            .map(|&(s, n, ins)| {
+                if ins {
+                    if s <= p { n } else { 0 }
+                } else {
+                    -(n.min(p.saturating_sub(s) as isize))
+                }
+            })
+            .sum();
         (p as isize + d) as usize
     };
     Some((out, map(sel.start)..map(sel.end)))
@@ -198,7 +255,12 @@ fn to_para(doc: &mut Document, id: BlockId, node: usize) -> Option<Pos> {
 pub fn enter(doc: &mut Document, id: BlockId, at: Pos, soft: bool) -> Option<Pos> {
     let nodes = doc.nodes(id);
     let n = nodes.get(at.node)?;
-    let (node, kind, text, callout) = (at.node, n.kind.clone(), n.text.clone(), in_callout(nodes, at.node));
+    let (node, kind, text, callout) = (
+        at.node,
+        n.kind.clone(),
+        n.text.clone(),
+        in_callout(nodes, at.node),
+    );
     let len = text.len();
     match kind {
         Kind::Code { .. } if soft => exit_after(doc, id, node),
@@ -223,7 +285,9 @@ pub fn enter(doc: &mut Document, id: BlockId, at: Pos, soft: bool) -> Option<Pos
                 }
                 t => match fence_lang(t) {
                     Some("mermaid") => Kind::Mermaid,
-                    Some(lang) => Kind::Code { lang: lang.to_owned() },
+                    Some(lang) => Kind::Code {
+                        lang: lang.to_owned(),
+                    },
                     None => return doc.split(id, at),
                 },
             };
@@ -232,17 +296,31 @@ pub fn enter(doc: &mut Document, id: BlockId, at: Pos, soft: bool) -> Option<Pos
             Some(Pos { node, at: 0 })
         }
         Kind::Para => doc.split(id, at),
-        Kind::Bullet { .. } | Kind::Ordered { .. } | Kind::Task { .. } if len == 0 => to_para(doc, id, node),
+        Kind::Bullet { .. } | Kind::Ordered { .. } | Kind::Task { .. } if len == 0 => {
+            to_para(doc, id, node)
+        }
         Kind::Quote { callout: None } if len == 0 => to_para(doc, id, node),
-        Kind::Task { level, .. } => doc.split_as(id, at, Kind::Task { level, checked: false }),
+        Kind::Task { level, .. } => doc.split_as(
+            id,
+            at,
+            Kind::Task {
+                level,
+                checked: false,
+            },
+        ),
         Kind::Bullet { .. } | Kind::Ordered { .. } => doc.split(id, at),
         Kind::Heading(_) | Kind::Quote { .. } if at.at == 0 && len > 0 => {
             doc.insert_node(id, node, NodeData::new(Kind::Para))?;
-            Some(Pos { node: node + 1, at: 0 })
+            Some(Pos {
+                node: node + 1,
+                at: 0,
+            })
         }
         Kind::Heading(_) if at.at == len => doc.split_as(id, at, Kind::Para),
         Kind::Heading(l) => doc.split_as(id, at, Kind::Heading(l)),
-        Kind::Quote { callout: c } if c.is_some() || callout || at.at < len => doc.split_as(id, at, Kind::Quote { callout: None }),
+        Kind::Quote { callout: c } if c.is_some() || callout || at.at < len => {
+            doc.split_as(id, at, Kind::Quote { callout: None })
+        }
         _ => doc.split_as(id, at, Kind::Para),
     }
 }
@@ -255,8 +333,14 @@ pub fn remove_atom(doc: &mut Document, id: BlockId, node: usize, forward: bool) 
         doc.insert_node(id, 0, NodeData::new(Kind::Para))?;
         return Some(Pos { node: 0, at: 0 });
     }
-    let before = node.checked_sub(1).filter(|_| !forward || node >= nodes.len()).map(|i| node_end(nodes, i));
-    Some(before.unwrap_or(Pos { node: node.min(nodes.len() - 1), at: 0 }))
+    let before = node
+        .checked_sub(1)
+        .filter(|_| !forward || node >= nodes.len())
+        .map(|i| node_end(nodes, i));
+    Some(before.unwrap_or(Pos {
+        node: node.min(nodes.len() - 1),
+        at: 0,
+    }))
 }
 
 /// Backspace at the start of a text node: it becomes a plain paragraph, a plain paragraph joins the node before it.
@@ -270,11 +354,17 @@ pub fn backspace_start(doc: &mut Document, id: BlockId, node: usize) -> Option<P
     match &prev.kind {
         Kind::Break => {
             doc.remove_node(id, node - 1)?;
-            Some(Pos { node: node - 1, at: 0 })
+            Some(Pos {
+                node: node - 1,
+                at: 0,
+            })
         }
         k if !k.is_text() && n.text.is_empty() => {
             doc.remove_node(id, node)?;
-            Some(Pos { node: node - 1, at: 0 })
+            Some(Pos {
+                node: node - 1,
+                at: 0,
+            })
         }
         k if k.is_rich() => doc.join_prev(id, node),
         _ => Some(node_end(nodes, node - 1)),
@@ -285,34 +375,76 @@ pub fn backspace_start(doc: &mut Document, id: BlockId, node: usize) -> Option<P
 pub fn delete_end(doc: &mut Document, id: BlockId, node: usize) -> Option<Pos> {
     let nodes = doc.nodes(id);
     let (n, next) = (nodes.get(node)?, nodes.get(node + 1)?);
-    let here = Pos { node, at: n.text.len() };
+    let here = Pos {
+        node,
+        at: n.text.len(),
+    };
     match (&n.kind, &next.kind) {
         (Kind::Code { .. }, _) => None,
         (_, k) if !k.is_text() => doc.remove_node(id, node + 1).map(|()| here),
-        (k, nk) if k.is_rich() && nk.is_rich() => doc.delete(id, here, Pos { node: node + 1, at: 0 }),
+        (k, nk) if k.is_rich() && nk.is_rich() => doc.delete(
+            id,
+            here,
+            Pos {
+                node: node + 1,
+                at: 0,
+            },
+        ),
         _ => None,
     }
 }
 
 fn level_of(k: &Kind, outdent: bool) -> Option<Kind> {
-    let step = |l: u8| if outdent { l.checked_sub(1) } else { Some(l + 1).filter(|l| *l <= MAX_LEVEL) };
+    let step = |l: u8| {
+        if outdent {
+            l.checked_sub(1)
+        } else {
+            Some(l + 1).filter(|l| *l <= MAX_LEVEL)
+        }
+    };
     Some(match *k {
-        Kind::Bullet { level } => Kind::Bullet { level: step(level)? },
-        Kind::Ordered { level } => Kind::Ordered { level: step(level)? },
-        Kind::Task { level, checked } => Kind::Task { level: step(level)?, checked },
+        Kind::Bullet { level } => Kind::Bullet {
+            level: step(level)?,
+        },
+        Kind::Ordered { level } => Kind::Ordered {
+            level: step(level)?,
+        },
+        Kind::Task { level, checked } => Kind::Task {
+            level: step(level)?,
+            checked,
+        },
         _ => return None,
     })
 }
 
 /// Indents or outdents the list items in `from..to`, or the lines of the code body they are in. The selection after it; `None` when nothing changed.
-pub fn tab(doc: &mut Document, id: BlockId, from: Pos, to: Pos, outdent: bool) -> Option<(Pos, Pos)> {
+pub fn tab(
+    doc: &mut Document,
+    id: BlockId,
+    from: Pos,
+    to: Pos,
+    outdent: bool,
+) -> Option<(Pos, Pos)> {
     let nodes = doc.nodes(id);
-    if from.node == to.node && let Kind::Code { .. } = nodes.get(from.node)?.kind {
+    if from.node == to.node
+        && let Kind::Code { .. } = nodes.get(from.node)?.kind
+    {
         let (text, sel) = code_tab(&nodes[from.node].text, from.at..to.at, outdent)?;
         doc.set_node_text(id, from.node, &text)?;
-        return Some((Pos { node: from.node, at: sel.start }, Pos { node: from.node, at: sel.end }));
+        return Some((
+            Pos {
+                node: from.node,
+                at: sel.start,
+            },
+            Pos {
+                node: from.node,
+                at: sel.end,
+            },
+        ));
     }
-    let changes: Vec<_> = (from.node..=to.node.min(nodes.len().saturating_sub(1))).filter_map(|i| Some((i, level_of(&nodes[i].kind, outdent)?))).collect();
+    let changes: Vec<_> = (from.node..=to.node.min(nodes.len().saturating_sub(1)))
+        .filter_map(|i| Some((i, level_of(&nodes[i].kind, outdent)?)))
+        .collect();
     if changes.is_empty() {
         return None;
     }

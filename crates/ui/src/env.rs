@@ -3,7 +3,9 @@
 use std::sync::LazyLock;
 
 /// Debug builds only: lay out as a tablet regardless of device.
-pub static FORCE_TABLET_LAYOUT: LazyLock<bool> = LazyLock::new(|| cfg!(debug_assertions) && std::env::var_os("MYELIN_FORCE_TABLET_LAYOUT").is_some());
+pub static FORCE_TABLET_LAYOUT: LazyLock<bool> = LazyLock::new(|| {
+    cfg!(debug_assertions) && std::env::var_os("MYELIN_FORCE_TABLET_LAYOUT").is_some()
+});
 
 pub const GITHUB_CLIENT_ID: &str = match option_env!("MYELIN_GITHUB_CLIENT_ID") {
     Some(id) => id,

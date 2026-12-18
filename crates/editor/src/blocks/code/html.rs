@@ -45,15 +45,20 @@ pub type Key = (BlockId, super::store::OutputId, u64);
 
 pub use frame::Frames;
 
-#[cfg(target_os = "linux")]
-mod linux;
-#[cfg(target_os = "ios")]
-mod ios;
-#[cfg(any(target_os = "macos", target_os = "windows", target_os = "ios", target_os = "linux"))]
-mod native;
 #[cfg(target_family = "wasm")]
 #[path = "html/web.rs"]
 mod embedded;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(target_os = "linux")]
+mod linux;
+#[cfg(any(
+    target_os = "macos",
+    target_os = "windows",
+    target_os = "ios",
+    target_os = "linux"
+))]
+mod native;
 
 #[cfg(target_os = "android")]
 #[path = "html/android.rs"]
@@ -64,8 +69,14 @@ fn document(html: &str) -> String {
     // Keep even closing script tags inside the JSON string until the sandbox writes the result.
     let data = serde_json::to_string(html).unwrap().replace('<', "\\u003c");
     include_str!("output_frame.html")
-        .replace("/*policy*/", &format!(r#"`<meta http-equiv="Content-Security-Policy" content="{CSP}">` +"#))
-        .replace("window.ipc.postMessage(JSON.stringify({ type: 'ready' }));", &format!("window.__render({data});"))
+        .replace(
+            "/*policy*/",
+            &format!(r#"`<meta http-equiv="Content-Security-Policy" content="{CSP}">` +"#),
+        )
+        .replace(
+            "window.ipc.postMessage(JSON.stringify({ type: 'ready' }));",
+            &format!("window.__render({data});"),
+        )
 }
 
 struct Layout<'a> {
@@ -83,16 +94,23 @@ const CSP: &str = "default-src 'none'; script-src 'unsafe-inline' 'unsafe-eval' 
         connect-src https:; worker-src blob:";
 
 mod frame {
-    use std::{cell::{Cell, RefCell}, collections::{HashMap, HashSet, hash_map::Entry}, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::{HashMap, HashSet, hash_map::Entry},
+        rc::Rc,
+    };
 
-    use futures::{StreamExt as _, channel::mpsc::{UnboundedSender, unbounded}};
-    use gpui::{Context, Task, Window};
-    use super::{INITIAL_HEIGHT, Key, Msg};
-    use crate::view::CanvasView;
     #[cfg(any(target_os = "android", target_family = "wasm"))]
     use super::embedded::View;
     #[cfg(not(any(target_os = "android", target_family = "wasm")))]
     use super::native::View;
+    use super::{INITIAL_HEIGHT, Key, Msg};
+    use crate::view::CanvasView;
+    use futures::{
+        StreamExt as _,
+        channel::mpsc::{UnboundedSender, unbounded},
+    };
+    use gpui::{Context, Task, Window};
 
     struct Frame {
         view: View,
@@ -108,12 +126,24 @@ mod frame {
     }
 
     impl Frame {
-        fn new(window: &Window, key: Key, html: &str, tx: UnboundedSender<(Key, Msg)>) -> Option<Self> {
+        fn new(
+            window: &Window,
+            key: Key,
+            html: &str,
+            tx: UnboundedSender<(Key, Msg)>,
+        ) -> Option<Self> {
             let view = View::new(window, key, html, tx)?;
             Some(Self {
-                view, height: INITIAL_HEIGHT, visible: false,
-                bounds: None, zoom: 1.0, clip: 0, scale: 1.0,
-                placement: None, above: Vec::new(), mask: Vec::new(),
+                view,
+                height: INITIAL_HEIGHT,
+                visible: false,
+                bounds: None,
+                zoom: 1.0,
+                clip: 0,
+                scale: 1.0,
+                placement: None,
+                above: Vec::new(),
+                mask: Vec::new(),
             })
         }
 
@@ -134,34 +164,60 @@ mod frame {
             }
         }
 
-        fn place(&mut self, overlays: &[gpui::Hitbox], tooltip: Option<gpui::Bounds<gpui::Pixels>>, scale: f32) {
-            let Some((bounds, zoom, clip)) = self.placement else { return self.hide() };
+        fn place(
+            &mut self,
+            overlays: &[gpui::Hitbox],
+            tooltip: Option<gpui::Bounds<gpui::Pixels>>,
+            scale: f32,
+        ) {
+            let Some((bounds, zoom, clip)) = self.placement else {
+                return self.hide();
+            };
             let b = bounds.map(|v| v.round() as i32);
             let cards = self.above.len();
-            let blockers = overlays.iter().filter(|hit| hit.behavior.blocks_mouse()).map(|hit| hit.bounds.intersect(&hit.content_mask.bounds));
+            let blockers = overlays
+                .iter()
+                .filter(|hit| hit.behavior.blocks_mouse())
+                .map(|hit| hit.bounds.intersect(&hit.content_mask.bounds));
             for r in blockers.chain(tooltip) {
                 if r.size.width > gpui::px(0.) && r.size.height > gpui::px(0.) {
-                    self.above.push([r.origin.x.as_f32(), r.origin.y.as_f32(), r.size.width.as_f32(), r.size.height.as_f32()]);
+                    self.above.push([
+                        r.origin.x.as_f32(),
+                        r.origin.y.as_f32(),
+                        r.size.width.as_f32(),
+                        r.size.height.as_f32(),
+                    ]);
                 }
             }
             let mut visible = super::visible_parts(b, &self.above);
             self.above.truncate(cards);
-            if visible.is_empty() { return self.hide(); }
+            if visible.is_empty() {
+                return self.hide();
+            }
             // An empty native mask restores unrestricted drawing and input.
             if visible == [[0, 0, b[2], b[3]]] {
                 visible.clear();
             }
             let moved = self.bounds != Some(b) || self.scale != scale;
-            let resized = self.bounds.is_none_or(|old| old[2..] != b[2..]) || self.scale != scale;
+            let resized =
+                self.bounds.is_none_or(|old| old[2..] != b[2..]) || self.scale != scale;
             let masked = self.mask != visible || (resized && !visible.is_empty());
             let zoomed = (self.zoom - zoom).abs() > 1e-3;
             let clip = clip.round() as i32;
             if !self.visible || moved || masked || zoomed || self.clip != clip {
-                let layout = super::Layout { bounds: b, scale, zoom, clip, mask: &visible };
+                let layout = super::Layout {
+                    bounds: b,
+                    scale,
+                    zoom,
+                    clip,
+                    mask: &visible,
+                };
                 #[cfg(any(target_family = "wasm", target_os = "android"))]
                 let placed = self.view.place(layout);
                 #[cfg(not(any(target_family = "wasm", target_os = "android")))]
-                let placed = self.view.place(layout, moved, masked, zoomed, !self.visible);
+                let placed = self
+                    .view
+                    .place(layout, moved, masked, zoomed, !self.visible);
                 if !placed {
                     return self.hide();
                 }
@@ -189,7 +245,9 @@ mod frame {
 
     impl Frames {
         pub fn height(&self, k: Key) -> f32 {
-            self.map.get(&k).map_or(INITIAL_HEIGHT, |f| f.borrow().height)
+            self.map
+                .get(&k)
+                .map_or(INITIAL_HEIGHT, |f| f.borrow().height)
         }
 
         pub fn on_msg(&mut self, k: Key, m: Msg) {
@@ -203,7 +261,16 @@ mod frame {
         }
 
         /// Places the frame at window px bounds with `clip` CSS px of its top cut off (`None` when out of view), `zoom` times its CSS size.
-        pub fn show(&mut self, window: &mut Window, k: Key, html: &str, placed: Option<([f32; 4], f32)>, zoom: f32, above: impl Iterator<Item = [f32; 4]>, cx: &mut Context<CanvasView>) {
+        pub fn show(
+            &mut self,
+            window: &mut Window,
+            k: Key,
+            html: &str,
+            placed: Option<([f32; 4], f32)>,
+            zoom: f32,
+            above: impl Iterator<Item = [f32; 4]>,
+            cx: &mut Context<CanvasView>,
+        ) {
             let frame = match self.map.entry(k) {
                 Entry::Occupied(entry) => entry.into_mut(),
                 Entry::Vacant(_) if placed.is_none() => return,
@@ -212,29 +279,42 @@ mod frame {
                         let (tx, mut rx) = unbounded();
                         self.task = Some(cx.spawn(async move |this, cx| {
                             while let Some((k, m)) = rx.next().await {
-                                if this.update(cx, |v, cx| {
-                                    v.runs.frames.on_msg(k, m);
-                                    cx.notify();
-                                }).is_err() {
+                                if this
+                                    .update(cx, |v, cx| {
+                                        v.runs.frames.on_msg(k, m);
+                                        cx.notify();
+                                    })
+                                    .is_err()
+                                {
                                     break;
                                 }
                             }
                         }));
                         tx
                     });
-                    let Some(f) = Frame::new(window, k, html, tx.clone()) else { return };
+                    let Some(f) = Frame::new(window, k, html, tx.clone()) else {
+                        return;
+                    };
                     #[cfg(target_os = "linux")]
-                    self.pump.get_or_insert_with(|| cx.spawn(async |_, cx| {
-                        loop {
-                            cx.background_executor().timer(std::time::Duration::from_millis(16)).await;
-                            while gtk::events_pending() { gtk::main_iteration_do(false); }
-                        }
-                    }));
+                    self.pump.get_or_insert_with(|| {
+                        cx.spawn(async |_, cx| {
+                            loop {
+                                cx.background_executor()
+                                    .timer(std::time::Duration::from_millis(16))
+                                    .await;
+                                while gtk::events_pending() {
+                                    gtk::main_iteration_do(false);
+                                }
+                            }
+                        })
+                    });
                     let frame = Rc::new(RefCell::new(f));
                     let weak = Rc::downgrade(&frame);
                     let marker = self.marker.clone();
                     window.observe_hitboxes(move |hits, tooltip, scale| {
-                        let Some(frame) = weak.upgrade() else { return false };
+                        let Some(frame) = weak.upgrade() else {
+                            return false;
+                        };
                         let mut frame = frame.borrow_mut();
                         if let Some(i) = hits.iter().position(|h| Some(h.id) == marker.get()) {
                             frame.place(&hits[i + 1..], tooltip, scale);
@@ -265,7 +345,9 @@ mod frame {
             }
             self.shown.clear();
             #[cfg(target_os = "linux")]
-            if self.map.is_empty() { self.pump = None; }
+            if self.map.is_empty() {
+                self.pump = None;
+            }
         }
     }
 }
@@ -292,12 +374,16 @@ fn visible_parts([x, y, w, h]: [i32; 4], above: &[[f32; 4]]) -> Vec<[i32; 4]> {
                 next.push([a, c, dw, dh]);
                 continue;
             }
-            next.extend([
-                [a, c, dw, y0 - c],
-                [a, y1, dw, bottom - y1],
-                [a, y0, x0 - a, y1 - y0],
-                [x1, y0, right - x1, y1 - y0],
-            ].into_iter().filter(|p| p[2] > 0 && p[3] > 0));
+            next.extend(
+                [
+                    [a, c, dw, y0 - c],
+                    [a, y1, dw, bottom - y1],
+                    [a, y0, x0 - a, y1 - y0],
+                    [x1, y0, right - x1, y1 - y0],
+                ]
+                .into_iter()
+                .filter(|p| p[2] > 0 && p[3] > 0),
+            );
         }
         parts = next;
     }
@@ -311,8 +397,14 @@ fn overlapping_cards_leave_only_exposed_plot_regions() {
     let parts = visible_parts(frame, &above);
     for y in 0..60 {
         for x in 0..80 {
-            let count = parts.iter().filter(|&&[l, t, w, h]| x >= l && x < l + w && y >= t && y < t + h).count();
-            assert_eq!(count, usize::from(!(x >= 20 && y < 40 || (10..50).contains(&x) && y >= 30)));
+            let count = parts
+                .iter()
+                .filter(|&&[l, t, w, h]| x >= l && x < l + w && y >= t && y < t + h)
+                .count();
+            assert_eq!(
+                count,
+                usize::from(!(x >= 20 && y < 40 || (10..50).contains(&x) && y >= 30))
+            );
         }
     }
     assert!(visible_parts(frame, &[[90., 190., 100., 100.]]).is_empty());

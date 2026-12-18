@@ -52,7 +52,11 @@ pub fn paginate(items: &[Item], content_h: f32, paged: bool) -> Flow {
             continue;
         }
         let top = if y > 0.0 { y + it.gap } else { 0.0 };
-        let moves = paged && y > 0.0 && (force || top + it.lines[0] > content_h || (it.keep_next && !run_fits(items, i, top, content_h)));
+        let moves = paged
+            && y > 0.0
+            && (force
+                || top + it.lines[0] > content_h
+                || (it.keep_next && !run_fits(items, i, top, content_h)));
         if moves {
             page += 1;
             y = 0.0;
@@ -77,5 +81,9 @@ pub fn paginate(items: &[Item], content_h: f32, paged: bool) -> Flow {
         }
         at.push(lines);
     }
-    Flow { at, pages: page + 1, end: y }
+    Flow {
+        at,
+        pages: page + 1,
+        end: y,
+    }
 }

@@ -9,9 +9,12 @@ use futures::executor::block_on;
 use myelin_core::{
     block::sha256_hex,
     repository::{
-        remote::{begin, blob_sha, exchange, finish, sync, Error, GitHub, HttpClient, Method, Remote, Request, Response, Result, TokenProvider},
-        sync::{Plan, Snapshot},
         IdSource, MemStorage, Node, NodeKind, Repository, SettingKind, SyncState,
+        remote::{
+            Error, GitHub, HttpClient, Method, Remote, Request, Response, Result,
+            TokenProvider, begin, blob_sha, exchange, finish, sync,
+        },
+        sync::{Plan, Snapshot},
     },
 };
 
@@ -54,7 +57,10 @@ impl Hub {
     }
 
     fn files(&self) -> BTreeMap<String, String> {
-        self.head.as_ref().map(|h| self.trees[&self.commits[h].0].clone()).unwrap_or_default()
+        self.head
+            .as_ref()
+            .map(|h| self.trees[&self.commits[h].0].clone())
+            .unwrap_or_default()
     }
 
     fn put(&mut self, path: &str, bytes: &[u8]) -> String {
@@ -75,13 +81,17 @@ impl Hub {
     }
 
     fn tarball(&self, head: &str) -> Vec<u8> {
-        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast()));
+        let mut b = tar::Builder::new(flate2::write::GzEncoder::new(
+            Vec::new(),
+            flate2::Compression::fast(),
+        ));
         for (path, sha) in self.files() {
             let bytes = &self.blobs[&sha];
             let mut h = tar::Header::new_gnu();
             h.set_size(bytes.len() as u64);
             h.set_mode(0o644);
-            b.append_data(&mut h, format!("o-r-{head}/{path}"), bytes.as_slice()).unwrap();
+            b.append_data(&mut h, format!("o-r-{head}/{path}"), bytes.as_slice())
+                .unwrap();
         }
         b.into_inner().unwrap().finish().unwrap()
     }
@@ -117,7 +127,11 @@ fn unb64(s: &str) -> Vec<u8> {
 struct Fake(Rc<RefCell<Hub>>);
 
 fn reply(status: u16, body: serde_json::Value) -> Result<Response> {
-    Ok(Response { status, headers: vec![], body: serde_json::to_vec(&body).unwrap() })
+    Ok(Response {
+        status,
+        headers: vec![],
+        body: serde_json::to_vec(&body).unwrap(),
+    })
 }
 
 impl HttpClient for Fake {
@@ -128,16 +142,29 @@ impl HttpClient for Fake {
     async fn send(&self, r: Request) -> Result<Response> {
         let mut h = self.0.borrow_mut();
         if r.url.starts_with("https://codeload.github.com/") {
-            h.codeload_auth.push(r.headers.iter().any(|(k, _)| k == "Authorization"));
+            h.codeload_auth
+                .push(r.headers.iter().any(|(k, _)| k == "Authorization"));
             let head = h.head.clone().unwrap();
-            return Ok(Response { status: 200, headers: vec![], body: h.tarball(&head) });
+            return Ok(Response {
+                status: 200,
+                headers: vec![],
+                body: h.tarball(&head),
+            });
         }
-        let auth = r.headers.iter().find(|(k, _)| k == "Authorization").map(|(_, v)| v.as_str());
+        let auth = r
+            .headers
+            .iter()
+            .find(|(k, _)| k == "Authorization")
+            .map(|(_, v)| v.as_str());
         if auth != Some(&format!("Bearer {GOOD}")) {
             return reply(401, serde_json::json!({"message": "Bad credentials"}));
         }
         if let Some((status, headers)) = h.limits.pop_front() {
-            return Ok(Response { status, headers, body: b"{}".to_vec() });
+            return Ok(Response {
+                status,
+                headers,
+                body: b"{}".to_vec(),
+            });
         }
         let rest = r.url.strip_prefix(PREFIX).unwrap();
         h.log.push(format!("{:?} {rest}", r.method));
@@ -148,21 +175,39 @@ impl HttpClient for Fake {
                 Some(c) => reply(200, serde_json::json!({"commit": {"sha": c}})),
                 None => reply(404, serde_json::json!({"message": "Branch not found"})),
             },
-            (Method::Get, "branches") => reply(200, serde_json::json!(h.head.iter().map(|_| 1).collect::<Vec<_>>())),
+            (Method::Get, "branches") => reply(
+                200,
+                serde_json::json!(h.head.iter().map(|_| 1).collect::<Vec<_>>()),
+            ),
             (Method::Put, "contents/README.md") => {
                 let c = h.put("README.md", b"# r\n");
                 reply(201, serde_json::json!({"commit": {"sha": c}}))
             }
-            (Method::Get, p) if p.starts_with("git/commits/") => reply(200, serde_json::json!({"tree": {"sha": h.commits[&p[12..]].0}})),
+            (Method::Get, p) if p.starts_with("git/commits/") => reply(
+                200,
+                serde_json::json!({"tree": {"sha": h.commits[&p[12..]].0}}),
+            ),
             (Method::Get, p) if p.starts_with("git/trees/") => {
                 let t: Vec<_> = h.trees[&p[10..]].iter().map(|(k, v)| serde_json::json!({"path": k, "type": "blob", "mode": "100644", "sha": v})).collect();
-                reply(200, serde_json::json!({"truncated": h.truncated, "tree": t}))
+                reply(
+                    200,
+                    serde_json::json!({"truncated": h.truncated, "tree": t}),
+                )
             }
             (Method::Get, p) if p.starts_with("tarball/") => {
-                let location = format!("https://codeload.github.com/o/r/legacy.tar.gz/{}", &p[8..]);
-                Ok(Response { status: 302, headers: vec![("Location".into(), location)], body: vec![] })
+                let location =
+                    format!("https://codeload.github.com/o/r/legacy.tar.gz/{}", &p[8..]);
+                Ok(Response {
+                    status: 302,
+                    headers: vec![("Location".into(), location)],
+                    body: vec![],
+                })
             }
-            (Method::Get, p) if p.starts_with("git/blobs/") => Ok(Response { status: 200, headers: vec![], body: h.blobs[&p[10..]].clone() }),
+            (Method::Get, p) if p.starts_with("git/blobs/") => Ok(Response {
+                status: 200,
+                headers: vec![],
+                body: h.blobs[&p[10..]].clone(),
+            }),
             (Method::Post, "git/blobs") => {
                 let sha = h.blob(unb64(body["content"].as_str().unwrap()));
                 reply(201, serde_json::json!({"sha": sha}))
@@ -184,7 +229,8 @@ impl HttpClient for Fake {
             (Method::Post, "git/commits") => {
                 let id = h.id();
                 let parent = body["parents"][0].as_str().map(str::to_owned);
-                h.commits.insert(id.clone(), (body["tree"].as_str().unwrap().into(), parent));
+                h.commits
+                    .insert(id.clone(), (body["tree"].as_str().unwrap().into(), parent));
                 reply(201, serde_json::json!({"sha": id}))
             }
             (Method::Patch, "git/refs/heads/main") => {
@@ -193,14 +239,23 @@ impl HttpClient for Fake {
                 }
                 let sha = body["sha"].as_str().unwrap();
                 if h.commits[sha].1 != h.head {
-                    return reply(422, serde_json::json!({"message": "Update is not a fast forward"}));
+                    return reply(
+                        422,
+                        serde_json::json!({"message": "Update is not a fast forward"}),
+                    );
                 }
                 h.head = Some(sha.into());
                 reply(200, serde_json::json!({}))
             }
             (Method::Get, p) if p.starts_with("compare/") => {
                 let (a, b) = p[8..].split_once("...").unwrap();
-                let status = if a == b { "identical" } else if h.descends(a, b) { "ahead" } else { "diverged" };
+                let status = if a == b {
+                    "identical"
+                } else if h.descends(a, b) {
+                    "ahead"
+                } else {
+                    "diverged"
+                };
                 reply(200, serde_json::json!({"status": status}))
             }
             _ => panic!("unrouted {:?} {rest}", r.method),
@@ -216,7 +271,11 @@ struct Tokens {
 
 impl Tokens {
     fn new(current: &str, next: &'static str) -> Self {
-        Self { current: current.to_owned().into(), next, refreshes: Cell::new(0) }
+        Self {
+            current: current.to_owned().into(),
+            next,
+            refreshes: Cell::new(0),
+        }
     }
 }
 
@@ -248,7 +307,10 @@ struct Device {
 }
 
 fn device(p: &'static str) -> Device {
-    Device { repo: Repository::open_with(MemStorage::default(), true, ids(p)).unwrap(), tokens: Tokens::new(GOOD, GOOD) }
+    Device {
+        repo: Repository::open_with(MemStorage::default(), true, ids(p)).unwrap(),
+        tokens: Tokens::new(GOOD, GOOD),
+    }
 }
 
 impl Device {
@@ -259,7 +321,9 @@ impl Device {
 
     fn note(&mut self, id: &str, strokes: usize) {
         if self.repo.get(id).is_none() {
-            self.repo.put_node(&Node::new(id, id, NodeKind::File, 1)).unwrap();
+            self.repo
+                .put_node(&Node::new(id, id, NodeKind::File, 1))
+                .unwrap();
         }
         let mut d = self.repo.load_document(id).unwrap_or_default();
         if d.layers().is_empty() {
@@ -315,7 +379,16 @@ fn first_sync_initializes_an_empty_remote() {
     a.note("n", 1);
     a.sync(&hub).unwrap();
     let files: Vec<_> = hub.0.borrow().files().into_keys().collect();
-    assert_eq!(files, ["README.md", "files/n.meta.json", "files/n.myelin", "manifest.json", "repository.json"]);
+    assert_eq!(
+        files,
+        [
+            "README.md",
+            "files/n.meta.json",
+            "files/n.myelin",
+            "manifest.json",
+            "repository.json"
+        ]
+    );
 }
 
 #[test]
@@ -331,7 +404,10 @@ fn head_moving_before_the_ref_update_retries_on_the_new_head() {
     assert!(a.sync(&hub).unwrap().uploaded);
     let files = hub.0.borrow().files();
     assert!(files.contains_key("other.txt"));
-    assert_eq!(files["files/n.myelin"], blob_sha(&a.repo.load_document("n").unwrap().encode()));
+    assert_eq!(
+        files["files/n.myelin"],
+        blob_sha(&a.repo.load_document("n").unwrap().encode())
+    );
     assert!(a.repo.outbox().is_empty());
 }
 
@@ -349,7 +425,10 @@ fn a_401_refreshes_the_token_once_and_retries() {
     b.note("m", 1);
     assert!(matches!(b.sync(&hub), Err(Error::Auth)));
     assert_eq!(b.tokens.refreshes.get(), 1);
-    assert!(!b.repo.outbox().is_empty(), "nothing is dropped on auth failure");
+    assert!(
+        !b.repo.outbox().is_empty(),
+        "nothing is dropped on auth failure"
+    );
 }
 
 #[test]
@@ -382,13 +461,21 @@ impl Remote for Stuck {
         Ok("0".repeat(40))
     }
 
-    async fn download_snapshot(&self, _: &SyncState, _: &HashSet<String>, _: &HashMap<String, Vec<u8>>) -> Result<Snapshot> {
+    async fn download_snapshot(
+        &self,
+        _: &SyncState,
+        _: &HashSet<String>,
+        _: &HashMap<String, Vec<u8>>,
+    ) -> Result<Snapshot> {
         Ok(Snapshot {
             manifest: Default::default(),
             records: HashMap::new(),
             marker: true,
             files: HashMap::new(),
-            sync: SyncState { head_revision: Some("0".repeat(40)), ..SyncState::default() },
+            sync: SyncState {
+                head_revision: Some("0".repeat(40)),
+                ..SyncState::default()
+            },
             corrupt: Vec::new(),
         })
     }
@@ -403,15 +490,23 @@ impl Remote for Stuck {
 fn a_head_that_keeps_moving_gives_up_without_losing_the_queue() {
     let mut a = device("a");
     a.note("n", 1);
-    let remote = Stuck { uploads: Cell::new(0) };
-    assert!(matches!(block_on(sync(&mut a.repo, &remote)), Err(Error::HeadMoved)));
+    let remote = Stuck {
+        uploads: Cell::new(0),
+    };
+    assert!(matches!(
+        block_on(sync(&mut a.repo, &remote)),
+        Err(Error::HeadMoved)
+    ));
     assert_eq!(remote.uploads.get(), 3);
     assert!(!a.repo.outbox().is_empty());
 }
 
 #[test]
 fn blob_sha_matches_git() {
-    assert_eq!(blob_sha(b"hello\n"), "ce013625030ba8dba906f756967f9e9ca394464a");
+    assert_eq!(
+        blob_sha(b"hello\n"),
+        "ce013625030ba8dba906f756967f9e9ca394464a"
+    );
     assert_eq!(blob_sha(b""), "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391");
 }
 
@@ -429,10 +524,16 @@ fn an_edit_between_exchange_and_finish_stays_queued_and_uploads_next_sync() {
     assert!(finish(&mut a.repo, x).unwrap().uploaded);
     assert!(!a.repo.outbox().is_empty());
     assert_eq!(a.strokes("n"), 3);
-    assert_ne!(hub.0.borrow().files()["files/n.myelin"], blob_sha(&a.repo.load_document("n").unwrap().encode()));
+    assert_ne!(
+        hub.0.borrow().files()["files/n.myelin"],
+        blob_sha(&a.repo.load_document("n").unwrap().encode())
+    );
 
     assert!(a.sync(&hub).unwrap().uploaded);
-    assert_eq!(hub.0.borrow().files()["files/n.myelin"], blob_sha(&a.repo.load_document("n").unwrap().encode()));
+    assert_eq!(
+        hub.0.borrow().files()["files/n.myelin"],
+        blob_sha(&a.repo.load_document("n").unwrap().encode())
+    );
     assert!(a.repo.outbox().is_empty());
 }
 
@@ -466,12 +567,17 @@ fn a_corrupt_record_is_repaired_from_the_local_copy() {
 fn corrupt_remote_settings_never_overwrite_local_ones() {
     let hub = Fake::default();
     let mut a = device("a");
-    a.repo.set_setting(SettingKind::TagRegistry, serde_json::json!(["x"])).unwrap();
+    a.repo
+        .set_setting(SettingKind::TagRegistry, serde_json::json!(["x"]))
+        .unwrap();
     a.note("n", 1);
     a.sync(&hub).unwrap();
     hub.0.borrow_mut().put("repository.json", b"garbage");
     a.sync(&hub).unwrap();
-    assert_eq!(hub.0.borrow().json("repository.json")["tagRegistry"], serde_json::json!(["x"]));
+    assert_eq!(
+        hub.0.borrow().json("repository.json")["tagRegistry"],
+        serde_json::json!(["x"])
+    );
     assert_eq!(a.repo.settings().tag_registry, serde_json::json!(["x"]));
 }
 
@@ -484,14 +590,19 @@ fn unknown_sidecar_fields_survive_a_rename() {
     let mut rec = hub.0.borrow().json("files/n.meta.json");
     rec["links"] = serde_json::json!(["l"]);
     rec["legacy"] = serde_json::json!(1);
-    hub.0.borrow_mut().put("files/n.meta.json", &serde_json::to_vec(&rec).unwrap());
+    hub.0
+        .borrow_mut()
+        .put("files/n.meta.json", &serde_json::to_vec(&rec).unwrap());
     a.sync(&hub).unwrap();
     let mut node = a.repo.get("n").unwrap().clone();
     node.name = "renamed".into();
     a.repo.put_node(&node).unwrap();
     a.sync(&hub).unwrap();
     let rec = hub.0.borrow().json("files/n.meta.json");
-    assert_eq!((&rec["node"]["name"], &rec["links"], &rec["legacy"]), (&"renamed".into(), &serde_json::json!(["l"]), &1.into()));
+    assert_eq!(
+        (&rec["node"]["name"], &rec["links"], &rec["legacy"]),
+        (&"renamed".into(), &serde_json::json!(["l"]), &1.into())
+    );
 }
 
 #[test]
@@ -505,17 +616,38 @@ fn a_later_sync_fetches_only_the_record_that_changed() {
     b.sync(&hub).unwrap();
     let mut rec = hub.0.borrow().json("files/m.meta.json");
     rec["node"]["name"] = "moved".into();
-    hub.0.borrow_mut().put("files/m.meta.json", &serde_json::to_vec(&rec).unwrap());
+    hub.0
+        .borrow_mut()
+        .put("files/m.meta.json", &serde_json::to_vec(&rec).unwrap());
     let new = hub.0.borrow().files()["files/m.meta.json"].clone();
     let marker = hub.0.borrow().files()["manifest.json"].clone();
     hub.0.borrow_mut().log.clear();
     b.sync(&hub).unwrap();
-    let blobs: Vec<_> = hub.0.borrow().log.iter().filter(|l| l.contains("git/blobs/")).cloned().collect();
-    assert_eq!(blobs, [format!("Get git/blobs/{marker}"), format!("Get git/blobs/{new}")]);
+    let blobs: Vec<_> = hub
+        .0
+        .borrow()
+        .log
+        .iter()
+        .filter(|l| l.contains("git/blobs/"))
+        .cloned()
+        .collect();
+    assert_eq!(
+        blobs,
+        [
+            format!("Get git/blobs/{marker}"),
+            format!("Get git/blobs/{new}")
+        ]
+    );
 }
 
 fn limit(status: u16, headers: &[(&str, String)]) -> (u16, Vec<(String, String)>) {
-    (status, headers.iter().map(|(k, v)| (k.to_string(), v.clone())).collect())
+    (
+        status,
+        headers
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.clone()))
+            .collect(),
+    )
 }
 
 #[test]
@@ -524,12 +656,25 @@ fn a_rate_limit_waits_the_advertised_time_once_and_retries() {
     let tokens = Tokens::new(GOOD, GOOD);
     let gh = GitHub::new(hub.clone(), &tokens, "o", "r", "main").unwrap();
     hub.0.borrow_mut().put("a", b"x");
-    hub.0.borrow_mut().limits.push_back(limit(429, &[("retry-after", "1".into())]));
+    hub.0
+        .borrow_mut()
+        .limits
+        .push_back(limit(429, &[("retry-after", "1".into())]));
     block_on(gh.head()).unwrap();
     assert_eq!(hub.0.borrow().sleeps, [Duration::from_secs(1)]);
 
-    let reset = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_secs() + 3600;
-    hub.0.borrow_mut().limits.push_back(limit(403, &[("x-ratelimit-remaining", "0".into()), ("x-ratelimit-reset", reset.to_string())]));
+    let reset = web_time::SystemTime::now()
+        .duration_since(web_time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs()
+        + 3600;
+    hub.0.borrow_mut().limits.push_back(limit(
+        403,
+        &[
+            ("x-ratelimit-remaining", "0".into()),
+            ("x-ratelimit-reset", reset.to_string()),
+        ],
+    ));
     assert!(matches!(block_on(gh.head()), Err(Error::RateLimited(Some(s))) if s > 60));
     assert_eq!(hub.0.borrow().sleeps.len(), 1);
 }
@@ -559,5 +704,8 @@ fn a_truncated_tree_falls_back_to_an_unauthenticated_tarball() {
     assert_eq!(b.strokes("n"), 2);
     let h = hub.0.borrow();
     assert_eq!(h.codeload_auth, [false]);
-    assert!(h.log.iter().any(|l| l.starts_with("Get tarball/")) && !h.log.iter().any(|l| l.contains("git/blobs/")));
+    assert!(
+        h.log.iter().any(|l| l.starts_with("Get tarball/"))
+            && !h.log.iter().any(|l| l.contains("git/blobs/"))
+    );
 }

@@ -41,15 +41,28 @@ impl Device for Fake {
     type Job = FakeJob;
     const TRANSCRIBES: bool = true;
 
-    fn input(&self, buf: Arc<Mutex<Vec<f32>>>, _: Arc<AtomicBool>) -> Result<Input<Rc<()>>, String> {
+    fn input(
+        &self,
+        buf: Arc<Mutex<Vec<f32>>>,
+        _: Arc<AtomicBool>,
+    ) -> Result<Input<Rc<()>>, String> {
         let stream = Rc::new(());
         let mut w = self.0.borrow_mut();
         w.mic = Some(buf);
         w.streams.push(Rc::downgrade(&stream));
-        Ok(Input { stream, rate: 16_000, channels: 1 })
+        Ok(Input {
+            stream,
+            rate: 16_000,
+            channels: 1,
+        })
     }
 
-    fn output(&self, _: Arc<[i16]>, _: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Rc<()>, String> {
+    fn output(
+        &self,
+        _: Arc<[i16]>,
+        _: Arc<AtomicUsize>,
+        done: Arc<AtomicBool>,
+    ) -> Result<Rc<()>, String> {
         let stream = Rc::new(());
         let mut w = self.0.borrow_mut();
         w.done = Some(done);
@@ -66,7 +79,16 @@ fn setup() -> (Fake, AudioIo<Fake>, Document, BlockId) {
     let fake = Fake::default();
     let mut doc = Document::new();
     let layer = doc.add_layer();
-    let id = doc.add_block(layer, [0.0, 0.0, 280.0, 64.0], BlockKind::Audio { blob: None, transcript: Vec::new() }).unwrap();
+    let id = doc
+        .add_block(
+            layer,
+            [0.0, 0.0, 280.0, 64.0],
+            BlockKind::Audio {
+                blob: None,
+                transcript: Vec::new(),
+            },
+        )
+        .unwrap();
     (fake.clone(), AudioIo::new(fake), doc, id)
 }
 
@@ -79,12 +101,26 @@ fn kind(doc: &Document, id: BlockId) -> (Option<Arc<str>>, Vec<Segment>) {
 
 fn button(io: &AudioIo<Fake>, doc: &Document, id: BlockId) -> Option<Button> {
     let (blob, transcript) = kind(doc, id);
-    io.face(doc.client_id(), id, blob.as_deref(), &transcript, &doc.blobs).button
+    io.face(
+        doc.client_id(),
+        id,
+        blob.as_deref(),
+        &transcript,
+        &doc.blobs,
+    )
+    .button
 }
 
 fn record_a_second(fake: &Fake, io: &mut AudioIo<Fake>, doc: &mut Document, id: BlockId) {
     io.toggle(doc, id);
-    fake.0.borrow().mic.as_ref().unwrap().lock().unwrap().extend(std::iter::repeat_n(0.25, 16_000));
+    fake.0
+        .borrow()
+        .mic
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n(0.25, 16_000));
     io.toggle(doc, id);
 }
 
@@ -94,11 +130,21 @@ fn recording_stops_into_a_blob_and_then_plays_and_pauses() {
     assert_eq!(button(&io, &doc, id), Some(Button::Record));
     io.toggle(&mut doc, id);
     assert_eq!(button(&io, &doc, id), Some(Button::Stop));
-    fake.0.borrow().mic.as_ref().unwrap().lock().unwrap().extend(std::iter::repeat_n(0.25, 16_000));
+    fake.0
+        .borrow()
+        .mic
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .extend(std::iter::repeat_n(0.25, 16_000));
     io.toggle(&mut doc, id);
     assert!(kind(&doc, id).0.is_some());
     assert_eq!(button(&io, &doc, id), Some(Button::Play));
-    assert!(fake.0.borrow().streams[0].upgrade().is_none(), "the mic closes on stop");
+    assert!(
+        fake.0.borrow().streams[0].upgrade().is_none(),
+        "the mic closes on stop"
+    );
 
     io.toggle(&mut doc, id);
     assert_eq!(button(&io, &doc, id), Some(Button::Pause));
@@ -111,7 +157,14 @@ fn recording_stops_into_a_blob_and_then_plays_and_pauses() {
 fn a_double_click_is_not_a_recording() {
     let (fake, mut io, mut doc, id) = setup();
     io.toggle(&mut doc, id);
-    fake.0.borrow().mic.as_ref().unwrap().lock().unwrap().extend([0.5; 100]);
+    fake.0
+        .borrow()
+        .mic
+        .as_ref()
+        .unwrap()
+        .lock()
+        .unwrap()
+        .extend([0.5; 100]);
     io.toggle(&mut doc, id);
     assert_eq!(kind(&doc, id).0, None);
     assert_eq!(button(&io, &doc, id), Some(Button::Record));
@@ -158,7 +211,11 @@ fn a_finished_job_writes_its_transcript_onto_the_block() {
     record_a_second(&fake, &mut io, &mut doc, id);
     io.sync(&mut doc);
     assert!(io.animating(), "the job is pending");
-    let seg = Segment { start: 0.0, end: 1.0, text: "hello".into() };
+    let seg = Segment {
+        start: 0.0,
+        end: 1.0,
+        text: "hello".into(),
+    };
     *fake.0.borrow().outcome.borrow_mut() = Some(Ok(vec![seg.clone()]));
     io.sync(&mut doc);
     assert_eq!(kind(&doc, id).1, vec![seg]);
@@ -169,8 +226,18 @@ fn a_finished_job_writes_its_transcript_onto_the_block() {
 fn a_job_for_a_replaced_clip_is_discarded() {
     let (fake, mut io, mut doc, id) = setup();
     record_a_second(&fake, &mut io, &mut doc, id);
-    doc.set_kind(id, BlockKind::Audio { blob: None, transcript: Vec::new() });
-    *fake.0.borrow().outcome.borrow_mut() = Some(Ok(vec![Segment { start: 0.0, end: 1.0, text: "stale".into() }]));
+    doc.set_kind(
+        id,
+        BlockKind::Audio {
+            blob: None,
+            transcript: Vec::new(),
+        },
+    );
+    *fake.0.borrow().outcome.borrow_mut() = Some(Ok(vec![Segment {
+        start: 0.0,
+        end: 1.0,
+        text: "stale".into(),
+    }]));
     io.sync(&mut doc);
     assert_eq!(kind(&doc, id), (None, Vec::new()));
     assert!(!io.animating());

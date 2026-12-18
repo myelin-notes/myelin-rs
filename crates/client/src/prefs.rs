@@ -20,7 +20,9 @@ impl Prefs {
     }
 
     pub fn set(&mut self, key: &str, value: impl Serialize) {
-        let Ok(value) = serde_json::to_value(value) else { return };
+        let Ok(value) = serde_json::to_value(value) else {
+            return;
+        };
         self.map.insert(key.to_owned(), value);
         self.save();
     }
@@ -46,7 +48,10 @@ impl Prefs {
             Some(dir) => Self::open(dir.join("prefs.json")),
             None => {
                 log::warn!("no app data directory; prefs won't persist");
-                Self { map: Map::new(), path: None }
+                Self {
+                    map: Map::new(),
+                    path: None,
+                }
             }
         }
     }
@@ -60,13 +65,19 @@ impl Prefs {
             }),
             Err(_) => Map::new(),
         };
-        Self { map, path: Some(path) }
+        Self {
+            map,
+            path: Some(path),
+        }
     }
 
     fn save(&self) {
         let Some(path) = &self.path else { return };
         let write = || -> std::io::Result<()> {
-            myelin_core::repository::storage::write_atomic(path, &serde_json::to_vec_pretty(&self.map)?)
+            myelin_core::repository::storage::write_atomic(
+                path,
+                &serde_json::to_vec_pretty(&self.map)?,
+            )
         };
         if let Err(e) = write() {
             log::warn!("saving prefs failed: {e}");
@@ -80,7 +91,9 @@ impl Prefs {
 
     pub fn load() -> Self {
         let raw = storage().and_then(|s| s.get_item(Self::KEY).ok().flatten());
-        Self { map: raw.as_deref().and_then(parse).unwrap_or_default() }
+        Self {
+            map: raw.as_deref().and_then(parse).unwrap_or_default(),
+        }
     }
 
     fn save(&self) {

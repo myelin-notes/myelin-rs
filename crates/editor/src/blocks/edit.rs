@@ -16,17 +16,34 @@ struct Live {
 pub struct Edit(Option<Live>);
 
 impl Edit {
-    pub fn frame(&mut self, doc: &mut Document, session: &mut Session, window: &mut Window, cx: &mut Context<CanvasView>) -> Option<(BlockId, Entity<EditableTextState>)> {
-        let want = session.editing().filter(|id| doc.find_block(*id).is_some_and(|(_, e)| Session::edit_text(&e.kind).is_some()));
+    pub fn frame(
+        &mut self,
+        doc: &mut Document,
+        session: &mut Session,
+        window: &mut Window,
+        cx: &mut Context<CanvasView>,
+    ) -> Option<(BlockId, Entity<EditableTextState>)> {
+        let want = session.editing().filter(|id| {
+            doc.find_block(*id)
+                .is_some_and(|(_, e)| Session::edit_text(&e.kind).is_some())
+        });
         if self.0.as_ref().map(|l| l.id) != want {
             self.0 = None;
             if let Some(id) = want {
                 let text = Session::edit_text(&doc.find_block(id)?.1.kind)?;
-                let (len, state) = (text.len(), cx.new(|cx| EditableTextState::new(StringStorage::from(text), cx)));
+                let (len, state) = (
+                    text.len(),
+                    cx.new(|cx| EditableTextState::new(StringStorage::from(text), cx)),
+                );
                 let _observe = cx.observe(&state, |_, _, cx| cx.notify());
                 state.update(cx, |s, cx| s.move_to(len, cx));
                 window.focus(&state.read(cx).focus_handle(cx), cx);
-                self.0 = Some(Live { id, state, was_focused: false, _observe });
+                self.0 = Some(Live {
+                    id,
+                    state,
+                    was_focused: false,
+                    _observe,
+                });
                 cx.notify();
             }
         }

@@ -33,7 +33,11 @@ pub fn highlight(lang: &str, src: &str) -> Spans {
         return s.clone();
     }
     drop(cache);
-    let spans = Arc::new(if src.len() > MAX_LEN { vec![(src.len(), 0)] } else { tokenize(&lang.to_ascii_lowercase(), src) });
+    let spans = Arc::new(if src.len() > MAX_LEN {
+        vec![(src.len(), 0)]
+    } else {
+        tokenize(&lang.to_ascii_lowercase(), src)
+    });
     let mut cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     let map = cache.get_or_insert_with(HashMap::new);
     if map.len() >= MAX_ENTRIES {
@@ -119,20 +123,161 @@ enum Family {
 }
 
 fn family(lang: &str) -> (Family, &'static [&'static str]) {
-    const RUST: &[&str] = &["as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum", "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move", "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait", "type", "unsafe", "use", "where", "while"];
-    const JS: &[&str] = &["async", "await", "break", "case", "catch", "class", "const", "continue", "default", "delete", "do", "else", "enum", "export", "extends", "finally", "for", "from", "function", "if", "implements", "import", "in", "instanceof", "interface", "let", "new", "of", "private", "public", "return", "static", "super", "switch", "this", "throw", "try", "type", "typeof", "var", "void", "while", "yield"];
-    const PY: &[&str] = &["and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del", "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in", "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while", "with", "yield"];
-    const GO: &[&str] = &["break", "case", "chan", "const", "continue", "default", "defer", "else", "for", "func", "go", "if", "import", "interface", "map", "package", "range", "return", "select", "struct", "switch", "type", "var"];
-    const JAVA: &[&str] = &["abstract", "auto", "break", "case", "catch", "class", "const", "continue", "default", "do", "else", "enum", "extends", "final", "finally", "for", "goto", "if", "implements", "import", "inline", "interface", "namespace", "new", "operator", "override", "package", "private", "protected", "public", "return", "sizeof", "static", "struct", "super", "switch", "template", "this", "throw", "throws", "try", "typedef", "typename", "union", "using", "virtual", "void", "volatile", "while"];
-    const SH: &[&str] = &["case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if", "in", "local", "return", "then", "until", "while"];
-    const SQL: &[&str] = &["add", "alter", "and", "as", "asc", "by", "case", "create", "delete", "desc", "distinct", "drop", "else", "end", "from", "group", "having", "in", "index", "inner", "insert", "into", "is", "join", "left", "like", "limit", "not", "on", "or", "order", "outer", "right", "select", "set", "table", "then", "union", "update", "values", "when", "where"];
+    const RUST: &[&str] = &[
+        "as", "async", "await", "break", "const", "continue", "crate", "dyn", "else", "enum",
+        "extern", "fn", "for", "if", "impl", "in", "let", "loop", "match", "mod", "move",
+        "mut", "pub", "ref", "return", "self", "Self", "static", "struct", "super", "trait",
+        "type", "unsafe", "use", "where", "while",
+    ];
+    const JS: &[&str] = &[
+        "async",
+        "await",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "const",
+        "continue",
+        "default",
+        "delete",
+        "do",
+        "else",
+        "enum",
+        "export",
+        "extends",
+        "finally",
+        "for",
+        "from",
+        "function",
+        "if",
+        "implements",
+        "import",
+        "in",
+        "instanceof",
+        "interface",
+        "let",
+        "new",
+        "of",
+        "private",
+        "public",
+        "return",
+        "static",
+        "super",
+        "switch",
+        "this",
+        "throw",
+        "try",
+        "type",
+        "typeof",
+        "var",
+        "void",
+        "while",
+        "yield",
+    ];
+    const PY: &[&str] = &[
+        "and", "as", "assert", "async", "await", "break", "class", "continue", "def", "del",
+        "elif", "else", "except", "finally", "for", "from", "global", "if", "import", "in",
+        "is", "lambda", "nonlocal", "not", "or", "pass", "raise", "return", "try", "while",
+        "with", "yield",
+    ];
+    const GO: &[&str] = &[
+        "break",
+        "case",
+        "chan",
+        "const",
+        "continue",
+        "default",
+        "defer",
+        "else",
+        "for",
+        "func",
+        "go",
+        "if",
+        "import",
+        "interface",
+        "map",
+        "package",
+        "range",
+        "return",
+        "select",
+        "struct",
+        "switch",
+        "type",
+        "var",
+    ];
+    const JAVA: &[&str] = &[
+        "abstract",
+        "auto",
+        "break",
+        "case",
+        "catch",
+        "class",
+        "const",
+        "continue",
+        "default",
+        "do",
+        "else",
+        "enum",
+        "extends",
+        "final",
+        "finally",
+        "for",
+        "goto",
+        "if",
+        "implements",
+        "import",
+        "inline",
+        "interface",
+        "namespace",
+        "new",
+        "operator",
+        "override",
+        "package",
+        "private",
+        "protected",
+        "public",
+        "return",
+        "sizeof",
+        "static",
+        "struct",
+        "super",
+        "switch",
+        "template",
+        "this",
+        "throw",
+        "throws",
+        "try",
+        "typedef",
+        "typename",
+        "union",
+        "using",
+        "virtual",
+        "void",
+        "volatile",
+        "while",
+    ];
+    const SH: &[&str] = &[
+        "case", "do", "done", "elif", "else", "esac", "export", "fi", "for", "function", "if",
+        "in", "local", "return", "then", "until", "while",
+    ];
+    const SQL: &[&str] = &[
+        "add", "alter", "and", "as", "asc", "by", "case", "create", "delete", "desc",
+        "distinct", "drop", "else", "end", "from", "group", "having", "in", "index", "inner",
+        "insert", "into", "is", "join", "left", "like", "limit", "not", "on", "or", "order",
+        "outer", "right", "select", "set", "table", "then", "union", "update", "values",
+        "when", "where",
+    ];
     match lang {
         "rust" | "rs" => (Family::C, RUST),
-        "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "mjs" | "cjs" | "dart" | "php" => (Family::C, JS),
+        "js" | "javascript" | "jsx" | "ts" | "typescript" | "tsx" | "mjs" | "cjs" | "dart"
+        | "php" => (Family::C, JS),
         "go" | "golang" => (Family::C, GO),
-        "c" | "h" | "cpp" | "c++" | "cc" | "hpp" | "java" | "cs" | "c#" | "csharp" | "kotlin" | "kt" | "swift" | "scala" | "objc" => (Family::C, JAVA),
+        "c" | "h" | "cpp" | "c++" | "cc" | "hpp" | "java" | "cs" | "c#" | "csharp"
+        | "kotlin" | "kt" | "swift" | "scala" | "objc" => (Family::C, JAVA),
         "css" | "scss" | "less" => (Family::C, &[]),
-        "python" | "py" | "ruby" | "rb" | "toml" | "yaml" | "yml" | "r" | "perl" => (Family::Hash, PY),
+        "python" | "py" | "ruby" | "rb" | "toml" | "yaml" | "yml" | "r" | "perl" => {
+            (Family::Hash, PY)
+        }
         "sh" | "bash" | "zsh" | "shell" | "fish" => (Family::Hash, SH),
         "sql" | "lua" | "haskell" | "hs" => (Family::Dash, SQL),
         "html" | "xml" | "svg" | "vue" | "svelte" => (Family::Markup, &[]),
@@ -160,7 +305,8 @@ fn tokenize(lang: &str, src: &str) -> Vec<(usize, u8)> {
     while i < n {
         let c = b[i];
         let rest = &src[i..];
-        let end_of = |p: &str, from: usize| src[from..].find(p).map_or(n, |k| from + k + p.len());
+        let end_of =
+            |p: &str, from: usize| src[from..].find(p).map_or(n, |k| from + k + p.len());
         let line_end = |from: usize| src[from..].find('\n').map_or(n, |k| from + k);
         let comment_end = match fam {
             Family::C if starts(i, "//") => Some(line_end(i)),
@@ -215,22 +361,46 @@ fn tokenize(lang: &str, src: &str) -> Vec<(usize, u8)> {
             continue;
         }
         if c.is_ascii_digit() {
-            let e = i + rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_')).count();
+            let e = i + rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_'))
+                .count();
             push(e - i, CONSTANT);
             i = e;
             continue;
         }
         if c.is_ascii_alphabetic() || c == b'_' || c == b'$' {
-            let len = rest.bytes().take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$')).count();
+            let len = rest
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'$'))
+                .count();
             let word = &rest[..len];
-            let next = rest[len..].trim_start_matches([' ', '\t']).as_bytes().first().copied();
-            let kw = |w: &str| keywords.iter().any(|k| if sql { k.eq_ignore_ascii_case(w) } else { *k == w });
+            let next = rest[len..]
+                .trim_start_matches([' ', '\t'])
+                .as_bytes()
+                .first()
+                .copied();
+            let kw = |w: &str| {
+                keywords.iter().any(|k| {
+                    if sql {
+                        k.eq_ignore_ascii_case(w)
+                    } else {
+                        *k == w
+                    }
+                })
+            };
             let class = match word {
-                "true" | "false" | "null" | "None" | "True" | "False" | "nil" | "undefined" | "NULL" => CONSTANT,
+                "true" | "false" | "null" | "None" | "True" | "False" | "nil" | "undefined"
+                | "NULL" => CONSTANT,
                 w if kw(w) => KEYWORD,
                 _ if fam == Family::Json => 0,
                 _ if next == Some(b'(') && !sql => FUNCTION,
-                w if w.as_bytes()[0].is_ascii_uppercase() && w.len() > 1 && w.bytes().any(|b| b.is_ascii_lowercase()) => TYPE,
+                w if w.as_bytes()[0].is_ascii_uppercase()
+                    && w.len() > 1
+                    && w.bytes().any(|b| b.is_ascii_lowercase()) =>
+                {
+                    TYPE
+                }
                 _ => 0,
             };
             push(len, class);

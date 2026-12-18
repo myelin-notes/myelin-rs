@@ -37,14 +37,22 @@ pub struct EraserSettings {
 
 impl Default for EraserSettings {
     fn default() -> Self {
-        Self { mode: EraserMode::Stroke, radius: 20.0, grow: true }
+        Self {
+            mode: EraserMode::Stroke,
+            radius: 20.0,
+            grow: true,
+        }
     }
 }
 
 /// The eraser's size multiplier after the pointer moved `dist` screen px in `dt_ms`.
 pub fn scrub(boost: f32, dist: f32, dt_ms: f32) -> f32 {
     let dt = dt_ms.max(1.0);
-    if dist / dt > SCRUB_SPEED { (boost + dist * SCRUB_GROWTH_PER_PX).min(SCRUB_MAX_BOOST) } else { 1.0 + (boost - 1.0) * (-dt / SCRUB_SHRINK_MS).exp() }
+    if dist / dt > SCRUB_SPEED {
+        (boost + dist * SCRUB_GROWTH_PER_PX).min(SCRUB_MAX_BOOST)
+    } else {
+        1.0 + (boost - 1.0) * (-dt / SCRUB_SHRINK_MS).exp()
+    }
 }
 
 pub(super) struct Erasing {
@@ -58,7 +66,13 @@ pub(super) struct Erasing {
 
 impl Default for Erasing {
     fn default() -> Self {
-        Self { boost: 1.0, last: None, contact: None, hover: None, queue: Vec::new() }
+        Self {
+            boost: 1.0,
+            last: None,
+            contact: None,
+            hover: None,
+            queue: Vec::new(),
+        }
     }
 }
 
@@ -83,19 +97,28 @@ fn near(b: &[f32; 4], c: [f32; 2], r: f32) -> bool {
 }
 
 fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
-    let layers: Vec<LayerId> = doc.layers().iter().filter(|l| l.visible).map(|l| l.id).collect();
+    let layers: Vec<LayerId> = doc
+        .layers()
+        .iter()
+        .filter(|l| l.visible)
+        .map(|l| l.id)
+        .collect();
     for layer in layers {
         let mut removed = BTreeSet::new();
         let mut added: Vec<Vec<[u32; 2]>> = Vec::new();
         let mut gone: Vec<BlockId> = Vec::new();
         for &(c, r) in circles {
-            let Some(l) = doc.layers().iter().find(|l| l.id == layer) else { return };
+            let Some(l) = doc.layers().iter().find(|l| l.id == layer) else {
+                return;
+            };
             for (i, b) in l.stroke_bounds().iter().enumerate() {
                 let i = i as u32;
                 if removed.contains(&i) || !near(b, c, r) {
                     continue;
                 }
-                let Some(l0) = doc.stroke(layer, i) else { continue };
+                let Some(l0) = doc.stroke(layer, i) else {
+                    continue;
+                };
                 match mode {
                     EraserMode::Stroke => {
                         if stroke::hits(&l0, c, r) {
@@ -113,20 +136,41 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
             // Fragments cut by an earlier circle of this batch are not in the document yet.
             added = std::mem::take(&mut added)
                 .into_iter()
-                .flat_map(|f| match near(&stroke::bounds(&f), c, r).then(|| stroke::erase_runs(&f, c, r)).flatten() {
-                    Some(runs) => runs,
-                    None => vec![f],
+                .flat_map(|f| {
+                    match near(&stroke::bounds(&f), c, r)
+                        .then(|| stroke::erase_runs(&f, c, r))
+                        .flatten()
+                    {
+                        Some(runs) => runs,
+                        None => vec![f],
+                    }
                 })
                 .collect();
             for b in doc.blocks(layer) {
-                let BlockKind::Shape { shape, color, size, dashed, .. } = &b.kind else { continue };
+                let BlockKind::Shape {
+                    shape,
+                    color,
+                    size,
+                    dashed,
+                    ..
+                } = &b.kind
+                else {
+                    continue;
+                };
                 if gone.contains(&b.id) || !b.contains(c, r) {
                     continue;
                 }
                 gone.push(b.id);
                 if mode == EraserMode::Precise {
                     let mut records = Vec::new();
-                    shape_block::outline(shape, b.rect, *size, *dashed, u8::try_from(*color).unwrap_or(0), &mut records);
+                    shape_block::outline(
+                        shape,
+                        b.rect,
+                        *size,
+                        *dashed,
+                        u8::try_from(*color).unwrap_or(0),
+                        &mut records,
+                    );
                     match stroke::erase_runs(&records, c, r) {
                         Some(runs) => added.extend(runs),
                         None => added.push(records),
@@ -144,7 +188,12 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
 }
 
 /// Ink hung in the layer's pages: points are relative to the page and the ink's origin, so circles are moved into that space.
-fn erase_ink(doc: &mut Document, layer: LayerId, circles: &[([f32; 2], f32)], mode: EraserMode) {
+fn erase_ink(
+    doc: &mut Document,
+    layer: LayerId,
+    circles: &[([f32; 2], f32)],
+    mode: EraserMode,
+) {
     struct Cut {
         page: BlockId,
         id: Id,
@@ -153,7 +202,9 @@ fn erase_ink(doc: &mut Document, layer: LayerId, circles: &[([f32; 2], f32)], mo
     }
     let mut cuts: Vec<Cut> = Vec::new();
     for b in doc.blocks(layer) {
-        let BlockKind::Page(p) = &b.kind else { continue };
+        let BlockKind::Page(p) = &b.kind else {
+            continue;
+        };
         for ink in &p.ink {
             let o = doc.origin(ink.id);
             let at = [b.rect[0] + o[0], b.rect[1] + o[1]];
@@ -162,16 +213,33 @@ fn erase_ink(doc: &mut Document, layer: LayerId, circles: &[([f32; 2], f32)], mo
                 let c = [c[0] - at[0], c[1] - at[1]];
                 match &mut cut {
                     None if near(&ink.bounds, c, r) => match mode {
-                        EraserMode::Stroke if stroke::hits(&ink.points, c, r) => cut = Some(Cut { page: b.id, id: ink.id, at, frags: Vec::new() }),
+                        EraserMode::Stroke if stroke::hits(&ink.points, c, r) => {
+                            cut = Some(Cut {
+                                page: b.id,
+                                id: ink.id,
+                                at,
+                                frags: Vec::new(),
+                            })
+                        }
                         EraserMode::Precise => {
                             if let Some(frags) = stroke::erase_runs(&ink.points, c, r) {
-                                cut = Some(Cut { page: b.id, id: ink.id, at, frags });
+                                cut = Some(Cut {
+                                    page: b.id,
+                                    id: ink.id,
+                                    at,
+                                    frags,
+                                });
                             }
                         }
                         EraserMode::Stroke => {}
                     },
                     Some(cut) => {
-                        cut.frags = std::mem::take(&mut cut.frags).into_iter().flat_map(|f| stroke::erase_runs(&f, c, r).unwrap_or_else(|| vec![f])).collect();
+                        cut.frags = std::mem::take(&mut cut.frags)
+                            .into_iter()
+                            .flat_map(|f| {
+                                stroke::erase_runs(&f, c, r).unwrap_or_else(|| vec![f])
+                            })
+                            .collect();
                     }
                     None => {}
                 }
@@ -180,7 +248,9 @@ fn erase_ink(doc: &mut Document, layer: LayerId, circles: &[([f32; 2], f32)], mo
         }
     }
     for cut in cuts {
-        let Some(ink) = doc.ink(cut.page, cut.id) else { continue };
+        let Some(ink) = doc.ink(cut.page, cut.id) else {
+            continue;
+        };
         let place = ink.place.clone();
         let (node, origin) = (doc.page_resolve(cut.page, &place.pos), doc.origin(cut.id));
         doc.remove_ink(cut.page, cut.id);
@@ -193,7 +263,14 @@ fn erase_ink(doc: &mut Document, layer: LayerId, circles: &[([f32; 2], f32)], mo
                     stroke::pack([p[0] + cut.at[0], p[1] + cut.at[1], p[2]], color, cont)
                 })
                 .collect();
-            doc.add_anchored_stroke(cut.page, &world, node, origin, place.makes_space, place.space_before);
+            doc.add_anchored_stroke(
+                cut.page,
+                &world,
+                node,
+                origin,
+                place.makes_space,
+                place.space_before,
+            );
         }
     }
 }
@@ -241,16 +318,31 @@ impl Session {
 
     fn queue_erase(&mut self, pos: [f32; 2]) {
         let radius = self.eraser.radius * self.erasing.boost / self.camera.zoom;
-        self.erasing.queue.push((self.camera.screen_to_world(pos), radius));
+        self.erasing
+            .queue
+            .push((self.camera.screen_to_world(pos), radius));
     }
 
     fn in_flight(&self) -> bool {
-        self.live.is_some() || self.snapped.is_some() || !self.sel.is_idle() || self.erasing.contact.is_some()
+        self.live.is_some()
+            || self.snapped.is_some()
+            || !self.sel.is_idle()
+            || self.erasing.contact.is_some()
     }
 
     /// A pen sample, with the hardware eraser state it carried.
     #[allow(clippy::too_many_arguments)]
-    pub fn pen_input(&mut self, doc: &mut Document, id: u64, phase: Phase, eraser: bool, pos: [f32; 2], pressure: f32, predicted: bool, at: Instant) {
+    pub fn pen_input(
+        &mut self,
+        doc: &mut Document,
+        id: u64,
+        phase: Phase,
+        eraser: bool,
+        pos: [f32; 2],
+        pressure: f32,
+        predicted: bool,
+        at: Instant,
+    ) {
         if predicted {
             return self.pointer_at(doc, id, phase, pos, pressure, predicted, at);
         }
@@ -275,13 +367,29 @@ impl Session {
     }
 
     /// A mouse sample; `tablet_eraser` is the native eraser state of a tablet pen that reports as a mouse.
-    pub fn mouse_input(&mut self, doc: &mut Document, id: u64, phase: Phase, tablet_eraser: bool, pos: [f32; 2], at: Instant) {
+    pub fn mouse_input(
+        &mut self,
+        doc: &mut Document,
+        id: u64,
+        phase: Phase,
+        tablet_eraser: bool,
+        pos: [f32; 2],
+        at: Instant,
+    ) {
         let sync = |s: &mut Self, doc: &mut Document| {
             if tablet_eraser == s.hardware.held || (s.in_flight() && !s.pen_barrel_immediate) {
                 return;
             }
             s.hardware.held = tablet_eraser;
-            s.apply_eraser(doc, tablet_eraser, id, pos, 0.5, matches!(phase, Phase::Started | Phase::Moved), at);
+            s.apply_eraser(
+                doc,
+                tablet_eraser,
+                id,
+                pos,
+                0.5,
+                matches!(phase, Phase::Started | Phase::Moved),
+                at,
+            );
         };
         if matches!(phase, Phase::Started | Phase::Moved) {
             sync(self, doc);
@@ -293,8 +401,18 @@ impl Session {
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn sync_pen_eraser(&mut self, doc: &mut Document, eraser: bool, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, at: Instant) {
-        let contact = phase == Phase::Started || (phase == Phase::Moved && self.hardware.pen_down);
+    fn sync_pen_eraser(
+        &mut self,
+        doc: &mut Document,
+        eraser: bool,
+        id: u64,
+        phase: Phase,
+        pos: [f32; 2],
+        pressure: f32,
+        at: Instant,
+    ) {
+        let contact =
+            phase == Phase::Started || (phase == Phase::Moved && self.hardware.pen_down);
         let lifted = self.hardware.pen_down && !contact;
         if contact {
             self.hardware.held = eraser;
@@ -306,13 +424,24 @@ impl Session {
 
     /// Swaps the active tool to the eraser, or back; a stroke in flight ends and restarts under the new tool while the pen is down.
     #[allow(clippy::too_many_arguments)]
-    fn apply_eraser(&mut self, doc: &mut Document, applied: bool, id: u64, pos: [f32; 2], pressure: f32, contact: bool, at: Instant) {
+    fn apply_eraser(
+        &mut self,
+        doc: &mut Document,
+        applied: bool,
+        id: u64,
+        pos: [f32; 2],
+        pressure: f32,
+        contact: bool,
+        at: Instant,
+    ) {
         if applied == self.hardware.applied {
             return;
         }
         self.hardware.applied = applied;
         let saved = self.hardware.saved;
-        if (applied && (saved.is_some() || self.tool == Tool::Eraser)) || (!applied && saved.is_none()) {
+        if (applied && (saved.is_some() || self.tool == Tool::Eraser))
+            || (!applied && saved.is_none())
+        {
             return;
         }
         let in_flight = self.in_flight();
@@ -333,7 +462,11 @@ impl Session {
     /// Apple Pencil gesture: the eraser, or back to the tool before it.
     pub fn switch_eraser(&mut self) {
         let back = self.previous.unwrap_or(Tool::Pen);
-        self.set_tool(if self.selected_tool() == Tool::Eraser { back } else { Tool::Eraser });
+        self.set_tool(if self.selected_tool() == Tool::Eraser {
+            back
+        } else {
+            Tool::Eraser
+        });
     }
 
     pub fn switch_previous(&mut self) {

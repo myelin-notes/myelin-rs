@@ -8,7 +8,8 @@ use std::{
 use crate::touch::Route;
 use gpui::{
     Autocapitalize, Capslock, HapticFeedbackStyle, Keystroke, Modifiers, MouseButton,
-    TextInputAction, TextInputConfiguration, ThermalState, TouchId, TouchPhase, WindowAppearance,
+    TextInputAction, TextInputConfiguration, ThermalState, TouchId, TouchPhase,
+    WindowAppearance,
 };
 
 /// `Configuration.uiMode`: the `UI_MODE_NIGHT_MASK` bits, `UI_MODE_NIGHT_YES` = 0x20.
@@ -183,7 +184,8 @@ pub(crate) fn keystroke(code: i32, meta: i32, chars: u32, base: u32) -> Option<K
             // As on macOS: shift-a stays "shift-a", but shift-1 becomes "!" with no shift.
             let key = match chars {
                 Some(chars)
-                    if modifiers.shift && !unmodified.chars().all(|c| c.is_ascii_lowercase()) =>
+                    if modifiers.shift
+                        && !unmodified.chars().all(|c| c.is_ascii_lowercase()) =>
                 {
                     modifiers.shift = false;
                     chars.to_string()

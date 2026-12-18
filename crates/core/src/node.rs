@@ -1,6 +1,9 @@
 use std::{collections::HashMap, sync::Arc};
 
-use yrs::{Any, Array, ArrayRef, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextRef, TransactionMut, types::Attrs, In, TextPrelim};
+use yrs::{
+    Any, Array, ArrayRef, In, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextPrelim, TextRef,
+    TransactionMut, types::Attrs,
+};
 
 use crate::{
     block::{Id, number, string},
@@ -39,7 +42,10 @@ impl MarkEdit {
             Self::Strike(b) => flag("strike", b),
             Self::Underline(b) => flag("underline", b),
             Self::Code(b) => flag("code", b),
-            Self::Link(l) => ("link", l.as_ref().map_or(Any::Null, |u| Any::String(u.clone()))),
+            Self::Link(l) => (
+                "link",
+                l.as_ref().map_or(Any::Null, |u| Any::String(u.clone())),
+            ),
         }
     }
 
@@ -69,14 +75,29 @@ pub struct Pos {
 pub enum Kind {
     Para,
     Heading(u8),
-    Quote { callout: Option<String> },
-    Bullet { level: u8 },
-    Ordered { level: u8 },
-    Task { level: u8, checked: bool },
-    Code { lang: String },
+    Quote {
+        callout: Option<String>,
+    },
+    Bullet {
+        level: u8,
+    },
+    Ordered {
+        level: u8,
+    },
+    Task {
+        level: u8,
+        checked: bool,
+    },
+    Code {
+        lang: String,
+    },
     Math,
     Mermaid,
-    Figure { src: String, alt: String, caption: String },
+    Figure {
+        src: String,
+        alt: String,
+        caption: String,
+    },
     Rule,
     Break,
     Table(Table),
@@ -87,12 +108,23 @@ pub const MAX_LEVEL: u8 = 4;
 impl Kind {
     /// Kinds that own a yrs text.
     pub fn is_text(&self) -> bool {
-        !matches!(self, Self::Figure { .. } | Self::Rule | Self::Break | Self::Table(_))
+        !matches!(
+            self,
+            Self::Figure { .. } | Self::Rule | Self::Break | Self::Table(_)
+        )
     }
 
     /// Kinds whose text carries marks and formulas.
     pub fn is_rich(&self) -> bool {
-        matches!(self, Self::Para | Self::Heading(_) | Self::Quote { .. } | Self::Bullet { .. } | Self::Ordered { .. } | Self::Task { .. })
+        matches!(
+            self,
+            Self::Para
+                | Self::Heading(_)
+                | Self::Quote { .. }
+                | Self::Bullet { .. }
+                | Self::Ordered { .. }
+                | Self::Task { .. }
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -116,7 +148,9 @@ impl Kind {
     pub(crate) fn clamped(mut self) -> Self {
         match &mut self {
             Self::Heading(l) => *l = (*l).clamp(1, 6),
-            Self::Bullet { level } | Self::Ordered { level } | Self::Task { level, .. } => *level = (*level).min(MAX_LEVEL),
+            Self::Bullet { level } | Self::Ordered { level } | Self::Task { level, .. } => {
+                *level = (*level).min(MAX_LEVEL)
+            }
             _ => {}
         }
         self
@@ -161,26 +195,40 @@ pub struct Numbering([u32; MAX_LEVEL as usize + 1]);
 impl Numbering {
     /// The item's number for an ordered node, 0 for anything else.
     pub fn step(&mut self, k: &Kind) -> u32 {
-        let (Kind::Bullet { level } | Kind::Ordered { level } | Kind::Task { level, .. }) = k else {
+        let (Kind::Bullet { level } | Kind::Ordered { level } | Kind::Task { level, .. }) = k
+        else {
             self.0 = Default::default();
             return 0;
         };
         let l = usize::from((*level).min(MAX_LEVEL));
         self.0[l + 1..].fill(0);
-        self.0[l] = if matches!(k, Kind::Ordered { .. }) { self.0[l] + 1 } else { 0 };
+        self.0[l] = if matches!(k, Kind::Ordered { .. }) {
+            self.0[l] + 1
+        } else {
+            0
+        };
         self.0[l]
     }
 }
 
 impl NodeData {
     pub fn new(kind: Kind) -> Self {
-        Self { kind, text: String::new(), marks: Vec::new(), objects: Vec::new() }
+        Self {
+            kind,
+            text: String::new(),
+            marks: Vec::new(),
+            objects: Vec::new(),
+        }
     }
 
     pub fn plain(kind: Kind, text: &str) -> Self {
         let mut d = Self::new(kind);
         d.text = text.to_owned();
-        d.marks = if text.is_empty() { Vec::new() } else { vec![(text.len(), Marks::default())] };
+        d.marks = if text.is_empty() {
+            Vec::new()
+        } else {
+            vec![(text.len(), Marks::default())]
+        };
         d
     }
 
@@ -191,7 +239,10 @@ impl NodeData {
 
     /// The content in `from..to` with the same kind.
     pub fn slice(&self, from: usize, to: usize) -> Self {
-        let (from, to) = (from.min(self.text.len()), to.min(self.text.len()).max(from.min(self.text.len())));
+        let (from, to) = (
+            from.min(self.text.len()),
+            to.min(self.text.len()).max(from.min(self.text.len())),
+        );
         let mut marks = Vec::new();
         let mut at = 0;
         for (n, m) in self.runs() {
@@ -201,8 +252,18 @@ impl NodeData {
             }
             at += n;
         }
-        let objects = self.objects.iter().filter(|(o, _)| (from..to).contains(o)).map(|(o, l)| (o - from, l.clone())).collect();
-        Self { kind: self.kind.clone(), text: self.text[from..to].to_owned(), marks, objects }
+        let objects = self
+            .objects
+            .iter()
+            .filter(|(o, _)| (from..to).contains(o))
+            .map(|(o, l)| (o - from, l.clone()))
+            .collect();
+        Self {
+            kind: self.kind.clone(),
+            text: self.text[from..to].to_owned(),
+            marks,
+            objects,
+        }
     }
 
     pub fn append(&mut self, other: &Self) {
@@ -213,7 +274,8 @@ impl NodeData {
         }
         self.marks = runs;
         self.text.push_str(&other.text);
-        self.objects.extend(other.objects.iter().map(|(o, l)| (o + base, l.clone())));
+        self.objects
+            .extend(other.objects.iter().map(|(o, l)| (o + base, l.clone())));
     }
 
     /// The content as another kind's text: formulas flatten to `$latex$` and marks drop going plain, newlines become spaces going rich.
@@ -252,11 +314,22 @@ pub struct Node {
 
 impl Node {
     pub fn data(&self) -> NodeData {
-        NodeData { kind: self.kind.clone(), text: self.text.clone(), marks: self.marks.clone(), objects: self.objects.clone() }
+        NodeData {
+            kind: self.kind.clone(),
+            text: self.text.clone(),
+            marks: self.marks.clone(),
+            objects: self.objects.clone(),
+        }
     }
 
     pub(crate) fn same_content(&self, o: &Self) -> bool {
-        Self { rev: 0, ..self.clone() } == Self { rev: 0, ..o.clone() }
+        Self {
+            rev: 0,
+            ..self.clone()
+        } == Self {
+            rev: 0,
+            ..o.clone()
+        }
     }
 }
 
@@ -269,12 +342,25 @@ fn read_marks(a: &Attrs) -> Marks {
         Some(Any::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => None,
     };
-    Marks { bold: flag(a, "bold"), italic: flag(a, "italic"), strike: flag(a, "strike"), underline: flag(a, "underline"), code: flag(a, "code"), link }
+    Marks {
+        bold: flag(a, "bold"),
+        italic: flag(a, "italic"),
+        strike: flag(a, "strike"),
+        underline: flag(a, "underline"),
+        code: flag(a, "code"),
+        link,
+    }
 }
 
 pub(crate) fn mark_attrs(m: &Marks) -> Attrs {
     let mut a = Attrs::new();
-    for (k, on) in [("bold", m.bold), ("italic", m.italic), ("strike", m.strike), ("underline", m.underline), ("code", m.code)] {
+    for (k, on) in [
+        ("bold", m.bold),
+        ("italic", m.italic),
+        ("strike", m.strike),
+        ("underline", m.underline),
+        ("code", m.code),
+    ] {
         if on {
             a.insert(k.into(), Any::Bool(true));
         }
@@ -290,10 +376,23 @@ type Content = (String, Vec<(usize, Marks)>, Vec<(usize, String)>);
 fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
     let (mut s, mut marks, mut objects) = (String::new(), Vec::new(), Vec::new());
     for d in t.diff(txn, |_| ()) {
-        let m = if rich { d.attributes.as_deref().map(read_marks).unwrap_or_default() } else { Marks::default() };
+        let m = if rich {
+            d.attributes.as_deref().map(read_marks).unwrap_or_default()
+        } else {
+            Marks::default()
+        };
         match d.insert {
             Out::Any(Any::String(c)) => {
-                let c: String = c.chars().map(|c| if c == OBJECT || (rich && c == '\n') { ' ' } else { c }).collect();
+                let c: String = c
+                    .chars()
+                    .map(|c| {
+                        if c == OBJECT || (rich && c == '\n') {
+                            ' '
+                        } else {
+                            c
+                        }
+                    })
+                    .collect();
                 s.push_str(&c);
                 push_run(&mut marks, c.len(), m);
             }
@@ -318,11 +417,16 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
 }
 
 pub(crate) fn read_props(txn: &impl ReadTxn, v: Option<Out>) -> Props {
-    let Some(Out::YMap(m)) = v else { return Vec::new() };
+    let Some(Out::YMap(m)) = v else {
+        return Vec::new();
+    };
     let mut out: Props = m
         .iter(txn)
         .filter_map(|(k, v)| match v {
-            Out::Any(Any::Number(n)) => n.as_f64().filter(|n| n.is_finite()).map(|n| (k.to_string(), Prop::Num(n))),
+            Out::Any(Any::Number(n)) => n
+                .as_f64()
+                .filter(|n| n.is_finite())
+                .map(|n| (k.to_string(), Prop::Num(n))),
             Out::Any(Any::String(s)) => Some((k.to_string(), Prop::Str(s.to_string()))),
             Out::Any(Any::Bool(b)) => Some((k.to_string(), Prop::Bool(b))),
             _ => None,
@@ -345,7 +449,9 @@ pub(crate) fn props_prelim(p: &Props) -> MapPrelim {
 }
 
 fn level(m: &MapRef, txn: &impl ReadTxn, max: u8, default: u8) -> u8 {
-    number(m.get(txn, "level")).filter(|n| n.is_finite()).map_or(default, |n| (n as i64).clamp(0, max as i64) as u8)
+    number(m.get(txn, "level"))
+        .filter(|n| n.is_finite())
+        .map_or(default, |n| (n as i64).clamp(0, max as i64) as u8)
 }
 
 /// Remote data is untrusted: anything malformed yields `None`.
@@ -356,26 +462,49 @@ pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
     let kind = match string(m.get(txn, "kind"))?.as_str() {
         "p" => Kind::Para,
         "h" => Kind::Heading(level(&m, txn, 6, 1).max(1)),
-        "quote" => Kind::Quote { callout: Some(s("callout")).filter(|c| !c.is_empty()) },
-        "bullet" => Kind::Bullet { level: level(&m, txn, MAX_LEVEL, 0) },
-        "ordered" => Kind::Ordered { level: level(&m, txn, MAX_LEVEL, 0) },
-        "task" => Kind::Task { level: level(&m, txn, MAX_LEVEL, 0), checked: matches!(m.get(txn, "checked"), Some(Out::Any(Any::Bool(true)))) },
+        "quote" => Kind::Quote {
+            callout: Some(s("callout")).filter(|c| !c.is_empty()),
+        },
+        "bullet" => Kind::Bullet {
+            level: level(&m, txn, MAX_LEVEL, 0),
+        },
+        "ordered" => Kind::Ordered {
+            level: level(&m, txn, MAX_LEVEL, 0),
+        },
+        "task" => Kind::Task {
+            level: level(&m, txn, MAX_LEVEL, 0),
+            checked: matches!(m.get(txn, "checked"), Some(Out::Any(Any::Bool(true)))),
+        },
         "code" => Kind::Code { lang: s("lang") },
         "math" => Kind::Math,
         "mermaid" => Kind::Mermaid,
-        "figure" => Kind::Figure { src: s("src"), alt: s("alt"), caption: s("caption") },
+        "figure" => Kind::Figure {
+            src: s("src"),
+            alt: s("alt"),
+            caption: s("caption"),
+        },
         "rule" => Kind::Rule,
         "break" => Kind::Break,
         "table" => Kind::Table(table::read_table(txn, &m)),
         _ => return None,
     };
     let (text, marks, objects) = if kind.is_text() {
-        let Some(Out::YText(t)) = m.get(txn, "text") else { return None };
+        let Some(Out::YText(t)) = m.get(txn, "text") else {
+            return None;
+        };
         read_text(txn, &t, kind.is_rich())
     } else {
         Default::default()
     };
-    Some(Node { id, kind, text, marks, objects, rev: 0, style: read_props(txn, m.get(txn, "style")) })
+    Some(Node {
+        id,
+        kind,
+        text,
+        marks,
+        objects,
+        rev: 0,
+        style: read_props(txn, m.get(txn, "style")),
+    })
 }
 
 /// The nodes of a page and the array indices of the entries that were skipped.
@@ -390,7 +519,9 @@ pub(crate) fn read_nodes(txn: &impl ReadTxn, arr: &ArrayRef) -> (Vec<Node>, Vec<
     (nodes, skipped)
 }
 
-pub(crate) const FIELD_KEYS: [&str; 7] = ["level", "checked", "callout", "lang", "src", "alt", "caption"];
+pub(crate) const FIELD_KEYS: [&str; 7] = [
+    "level", "checked", "callout", "lang", "src", "alt", "caption",
+];
 
 pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
     let n = |v: u8| Any::from(f64::from(v));
@@ -399,9 +530,15 @@ pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
         Kind::Heading(l) => f.push(("level", n(*l))),
         Kind::Quote { callout: Some(c) } => f.push(("callout", Any::from(c.as_str()))),
         Kind::Bullet { level } | Kind::Ordered { level } => f.push(("level", n(*level))),
-        Kind::Task { level, checked } => f.extend([("level", n(*level)), ("checked", Any::from(*checked))]),
+        Kind::Task { level, checked } => {
+            f.extend([("level", n(*level)), ("checked", Any::from(*checked))])
+        }
         Kind::Code { lang } if !lang.is_empty() => f.push(("lang", Any::from(lang.as_str()))),
-        Kind::Figure { src, alt, caption } => f.extend([("src", Any::from(src.as_str())), ("alt", Any::from(alt.as_str())), ("caption", Any::from(caption.as_str()))]),
+        Kind::Figure { src, alt, caption } => f.extend([
+            ("src", Any::from(src.as_str())),
+            ("alt", Any::from(alt.as_str())),
+            ("caption", Any::from(caption.as_str())),
+        ]),
         _ => {}
     }
     f
@@ -423,7 +560,10 @@ pub(crate) fn set_kind_fields(txn: &mut TransactionMut, m: &MapRef, kind: &Kind)
 }
 
 pub(crate) fn embed(latex: &str) -> Any {
-    Any::Map(Arc::new(HashMap::from([("latex".to_string(), Any::from(latex))])))
+    Any::Map(Arc::new(HashMap::from([(
+        "latex".to_string(),
+        Any::from(latex),
+    )])))
 }
 
 /// Inserts `d` into `t` at byte `at`, each run with exactly its own marks.
@@ -441,7 +581,9 @@ pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &N
                 idx += (o - cur) as u32;
             }
             match d.objects.iter().find(|(p, _)| *p == o) {
-                Some((_, latex)) => drop(t.insert_embed_with_attributes(txn, idx, embed(latex), attrs.clone())),
+                Some((_, latex)) => {
+                    drop(t.insert_embed_with_attributes(txn, idx, embed(latex), attrs.clone()))
+                }
                 None => t.insert_with_attributes(txn, idx, " ", attrs.clone()),
             }
             idx += 1;
@@ -456,7 +598,14 @@ pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &N
 }
 
 /// Inserts a node at `index`; table column ids must already be set. Returns its map.
-pub(crate) fn insert_node(txn: &mut TransactionMut, arr: &ArrayRef, index: u32, id: Id, d: &NodeData, style: &Props) -> MapRef {
+pub(crate) fn insert_node(
+    txn: &mut TransactionMut,
+    arr: &ArrayRef,
+    index: u32,
+    id: Id,
+    d: &NodeData,
+    style: &Props,
+) -> MapRef {
     let mut p = match &d.kind {
         Kind::Table(t) => table::prelim(t, &t.columns),
         _ => MapPrelim::default(),

@@ -16,7 +16,9 @@ pub fn callout_marker(text: &str) -> Option<(&str, usize)> {
     let n = rest.find(']')?;
     let name = &rest[..n];
     let mut chars = name.chars();
-    if !chars.next()?.is_ascii_alphabetic() || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') {
+    if !chars.next()?.is_ascii_alphabetic()
+        || !chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
         return None;
     }
     let fold = usize::from(matches!(rest.as_bytes().get(n + 1), Some(b'+' | b'-')));
@@ -25,7 +27,11 @@ pub fn callout_marker(text: &str) -> Option<(&str, usize)> {
 
 enum Solo {
     Math(String),
-    Image { src: String, alt: String, caption: String },
+    Image {
+        src: String,
+        alt: String,
+        caption: String,
+    },
 }
 
 struct Cur {
@@ -68,40 +74,69 @@ struct Builder {
 }
 
 fn sanitize(s: &str) -> String {
-    s.chars().map(|c| if matches!(c, '\n' | '\r' | OBJECT) { ' ' } else { c }).collect()
+    s.chars()
+        .map(|c| {
+            if matches!(c, '\n' | '\r' | OBJECT) {
+                ' '
+            } else {
+                c
+            }
+        })
+        .collect()
 }
 
 impl Builder {
     fn marks(&self) -> Marks {
-        Marks { bold: self.bold > 0, italic: self.italic > 0, strike: self.strike > 0, underline: self.underline > 0, code: false, link: self.links.last().cloned() }
+        Marks {
+            bold: self.bold > 0,
+            italic: self.italic > 0,
+            strike: self.strike > 0,
+            underline: self.underline > 0,
+            code: false,
+            link: self.links.last().cloned(),
+        }
     }
 
     fn open(&mut self, kind: Kind) {
         self.flush(false);
-        self.cur = Some(Cur { d: NodeData::new(kind), solo: None });
+        self.cur = Some(Cur {
+            d: NodeData::new(kind),
+            solo: None,
+        });
     }
 
     fn ensure(&mut self) {
         if self.cur.is_none() {
-            let kind = self.item.take().unwrap_or(if self.quote > 0 { Kind::Quote { callout: None } } else { Kind::Para });
+            let kind = self.item.take().unwrap_or(if self.quote > 0 {
+                Kind::Quote { callout: None }
+            } else {
+                Kind::Para
+            });
             self.open(kind);
         }
     }
 
     fn flush(&mut self, keep: bool) {
-        let Some(Cur { mut d, solo }) = self.cur.take() else { return };
+        let Some(Cur { mut d, solo }) = self.cur.take() else {
+            return;
+        };
         match solo {
             Some(Solo::Math(l)) => self.out.push(NodeData::plain(Kind::Math, &l)),
-            Some(Solo::Image { src, alt, caption }) => self.out.push(NodeData::new(Kind::Figure { src, alt, caption })),
+            Some(Solo::Image { src, alt, caption }) => self
+                .out
+                .push(NodeData::new(Kind::Figure { src, alt, caption })),
             None if d.text.is_empty() && !keep => {}
             None => {
-                if matches!(d.kind, Kind::Quote { .. }) && std::mem::take(&mut self.quote_first)
+                if matches!(d.kind, Kind::Quote { .. })
+                    && std::mem::take(&mut self.quote_first)
                     && let Some((name, n)) = callout_marker(&d.text)
                 {
                     let name = name.to_ascii_lowercase();
                     let rest = d.text[n..].trim_start().len();
                     d = d.slice(d.text.len() - rest, d.text.len());
-                    d.kind = Kind::Quote { callout: Some(name) };
+                    d.kind = Kind::Quote {
+                        callout: Some(name),
+                    };
                 }
                 self.out.push(d);
             }
@@ -119,7 +154,8 @@ impl Builder {
         self.ensure();
         let m = self.marks();
         let c = self.cur.as_mut().unwrap();
-        c.d.objects.push((c.d.text.len(), sanitize(latex.trim()).trim().to_owned()));
+        c.d.objects
+            .push((c.d.text.len(), sanitize(latex.trim()).trim().to_owned()));
         c.d.text.push(OBJECT);
         push_run(&mut c.d.marks, 1, m);
     }
@@ -149,7 +185,10 @@ impl Builder {
             self.unsolo();
             self.ensure();
             let s = sanitize(s);
-            let m = Marks { code, ..self.marks() };
+            let m = Marks {
+                code,
+                ..self.marks()
+            };
             let c = self.cur.as_mut().unwrap();
             c.d.text.push_str(&s);
             push_run(&mut c.d.marks, s.len(), m);
@@ -157,7 +196,10 @@ impl Builder {
     }
 
     fn solo_ok(&self) -> bool {
-        self.cell.is_none() && self.cur.as_ref().is_some_and(|c| c.d.kind == Kind::Para && c.d.text.is_empty() && c.solo.is_none())
+        self.cell.is_none()
+            && self.cur.as_ref().is_some_and(|c| {
+                c.d.kind == Kind::Para && c.d.text.is_empty() && c.solo.is_none()
+            })
     }
 
     fn table_end(&mut self) {
@@ -176,7 +218,13 @@ impl Builder {
                 _ => Align::None,
             })
             .collect();
-        let table = Table { columns: vec![String::new(); n], align, header: fix(t.header), rows: t.rows.into_iter().map(fix).collect(), col_style: vec![Vec::new(); n] };
+        let table = Table {
+            columns: vec![String::new(); n],
+            align,
+            header: fix(t.header),
+            rows: t.rows.into_iter().map(fix).collect(),
+            col_style: vec![Vec::new(); n],
+        };
         self.out.push(NodeData::new(Kind::Table(table)));
     }
 
@@ -193,11 +241,17 @@ impl Builder {
                 Tag::CodeBlock(k) => {
                     self.flush(false);
                     let kind = match k {
-                        CodeBlockKind::Fenced(info) => match info.split_whitespace().next().unwrap_or("") {
-                            "mermaid" => Kind::Mermaid,
-                            lang => Kind::Code { lang: lang.to_owned() },
+                        CodeBlockKind::Fenced(info) => {
+                            match info.split_whitespace().next().unwrap_or("") {
+                                "mermaid" => Kind::Mermaid,
+                                lang => Kind::Code {
+                                    lang: lang.to_owned(),
+                                },
+                            }
+                        }
+                        CodeBlockKind::Indented => Kind::Code {
+                            lang: String::new(),
                         },
-                        CodeBlockKind::Indented => Kind::Code { lang: String::new() },
                     };
                     self.code = Some((kind, String::new()));
                 }
@@ -208,21 +262,37 @@ impl Builder {
                 }
                 Tag::Item => {
                     self.flush(false);
-                    let level = (self.lists.len().saturating_sub(1) as u8).min(crate::node::MAX_LEVEL);
-                    self.item = Some(if self.lists.last() == Some(&true) { Kind::Ordered { level } } else { Kind::Bullet { level } });
+                    let level =
+                        (self.lists.len().saturating_sub(1) as u8).min(crate::node::MAX_LEVEL);
+                    self.item = Some(if self.lists.last() == Some(&true) {
+                        Kind::Ordered { level }
+                    } else {
+                        Kind::Bullet { level }
+                    });
                 }
                 Tag::HtmlBlock => {
                     self.flush(false);
                     self.html = Some(String::new());
                 }
-                Tag::Image { dest_url, title, .. } => self.img = Some(Img { src: dest_url.to_string(), alt: String::new(), caption: title.to_string() }),
+                Tag::Image {
+                    dest_url, title, ..
+                } => {
+                    self.img = Some(Img {
+                        src: dest_url.to_string(),
+                        alt: String::new(),
+                        caption: title.to_string(),
+                    })
+                }
                 Tag::Emphasis => self.italic += 1,
                 Tag::Strong => self.bold += 1,
                 Tag::Strikethrough => self.strike += 1,
                 Tag::Link { dest_url, .. } => self.links.push(dest_url.as_ref().into()),
                 Tag::Table(aligns) => {
                     self.flush(false);
-                    self.table = Some(Tb { aligns, ..Tb::default() });
+                    self.table = Some(Tb {
+                        aligns,
+                        ..Tb::default()
+                    });
                 }
                 Tag::TableCell => self.cell = Some(String::new()),
                 _ => {}
@@ -258,11 +328,14 @@ impl Builder {
                     }
                 }
                 TagEnd::Image => {
-                    let Some(Img { src, alt, caption }) = self.img.take() else { return };
+                    let Some(Img { src, alt, caption }) = self.img.take() else {
+                        return;
+                    };
                     if let Some(c) = &mut self.cell {
                         c.push_str(&alt);
                     } else if self.solo_ok() {
-                        self.cur.as_mut().unwrap().solo = Some(Solo::Image { src, alt, caption });
+                        self.cur.as_mut().unwrap().solo =
+                            Some(Solo::Image { src, alt, caption });
                     } else {
                         self.alt_text(&src, &alt);
                     }
@@ -336,7 +409,10 @@ impl Builder {
 }
 
 pub fn parse(md: &str) -> Vec<NodeData> {
-    let opts = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TABLES | Options::ENABLE_MATH | Options::ENABLE_TASKLISTS;
+    let opts = Options::ENABLE_STRIKETHROUGH
+        | Options::ENABLE_TABLES
+        | Options::ENABLE_MATH
+        | Options::ENABLE_TASKLISTS;
     let mut b = Builder::default();
     for ev in Parser::new_ext(md, opts) {
         b.event(ev);
@@ -348,11 +424,17 @@ pub fn parse(md: &str) -> Vec<NodeData> {
 
 fn esc(s: &str, table: bool) -> String {
     let cs: Vec<char> = s.chars().collect();
-    let word = |j: Option<usize>| j.and_then(|j| cs.get(j)).is_some_and(|c| c.is_alphanumeric());
+    let word = |j: Option<usize>| {
+        j.and_then(|j| cs.get(j))
+            .is_some_and(|c| c.is_alphanumeric())
+    };
     let mut o = String::new();
     for (i, &c) in cs.iter().enumerate() {
         let intra = c == '_' && word(i.checked_sub(1)) && word(Some(i + 1));
-        if matches!(c, '\\' | '`' | '*' | '[' | ']' | '<' | '$' | '~' | '&') || (c == '_' && !intra) || (table && c == '|') {
+        if matches!(c, '\\' | '`' | '*' | '[' | ']' | '<' | '$' | '~' | '&')
+            || (c == '_' && !intra)
+            || (table && c == '|')
+        {
             o.push('\\');
         }
         o.push(c);
@@ -370,7 +452,11 @@ fn escape_start(s: &mut String) {
 }
 
 fn dest(u: &str) -> String {
-    if u.is_empty() || u.contains([' ', '(', ')', '<', '>']) { format!("<{}>", u.replace('<', "%3C").replace('>', "%3E")) } else { u.to_owned() }
+    if u.is_empty() || u.contains([' ', '(', ')', '<', '>']) {
+        format!("<{}>", u.replace('<', "%3C").replace('>', "%3E"))
+    } else {
+        u.to_owned()
+    }
 }
 
 #[derive(Clone, PartialEq)]
@@ -388,7 +474,13 @@ fn keys(m: &Marks) -> Vec<Key> {
     if let Some(l) = &m.link {
         k.push(Key::Link(l.clone()));
     }
-    for (on, key) in [(m.bold, Key::Bold), (m.italic, Key::Italic), (m.strike, Key::Strike), (m.underline, Key::Underline), (m.code, Key::Code)] {
+    for (on, key) in [
+        (m.bold, Key::Bold),
+        (m.italic, Key::Italic),
+        (m.strike, Key::Strike),
+        (m.underline, Key::Underline),
+        (m.code, Key::Code),
+    ] {
         if on {
             k.push(key);
         }
@@ -409,7 +501,11 @@ fn inline(d: &NodeData, table: bool) -> String {
             continue;
         }
         let target = keys(&m);
-        let common = stack.iter().zip(&target).take_while(|(a, b)| a.0 == **b).count();
+        let common = stack
+            .iter()
+            .zip(&target)
+            .take_while(|(a, b)| a.0 == **b)
+            .count();
         while stack.len() > common {
             out.push_str(&stack.pop().unwrap().1);
         }
@@ -432,7 +528,11 @@ fn inline(d: &NodeData, table: bool) -> String {
                 Key::Code => {
                     let ticks = body.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1;
                     let fence = "`".repeat(ticks);
-                    let pad = if body.starts_with('`') || body.ends_with('`') { " " } else { "" };
+                    let pad = if body.starts_with('`') || body.ends_with('`') {
+                        " "
+                    } else {
+                        ""
+                    };
                     (format!("{fence}{pad}"), format!("{pad}{fence}"))
                 }
             };
@@ -464,7 +564,13 @@ fn inline(d: &NodeData, table: bool) -> String {
 }
 
 fn fence(text: &str, info: &str) -> String {
-    let ticks = text.split(|c| c != '`').map(str::len).max().unwrap_or(0).max(2) + 1;
+    let ticks = text
+        .split(|c| c != '`')
+        .map(str::len)
+        .max()
+        .unwrap_or(0)
+        .max(2)
+        + 1;
     let f = "`".repeat(ticks);
     format!("{f}{info}\n{text}\n{f}")
 }
@@ -484,7 +590,10 @@ fn gfm(t: &Table) -> String {
         }
         .to_owned()
     });
-    let mut out = vec![line(t.header.iter().map(cell).collect()), line(delim.collect())];
+    let mut out = vec![
+        line(t.header.iter().map(cell).collect()),
+        line(delim.collect()),
+    ];
     out.extend(t.rows.iter().map(|r| line(r.iter().map(cell).collect())));
     out.join("\n")
 }
@@ -507,7 +616,8 @@ fn separator(prev: &NodeData, cur: &NodeData) -> &'static str {
 
 /// The inverse of `parse`; empty paragraphs are left out since markdown cannot hold them.
 pub fn write(nodes: &[NodeData]) -> String {
-    let (mut out, mut nums, mut prev) = (String::new(), Numbering::default(), None::<&NodeData>);
+    let (mut out, mut nums, mut prev) =
+        (String::new(), Numbering::default(), None::<&NodeData>);
     for d in nodes {
         let number = nums.step(&d.kind);
         let s = match &d.kind {
@@ -517,19 +627,27 @@ pub fn write(nodes: &[NodeData]) -> String {
                 escape_start(&mut s);
                 s
             }
-            Kind::Heading(l) => format!("{} {}", "#".repeat(*l as usize), inline(d, false)).trim_end().to_owned(),
+            Kind::Heading(l) => format!("{} {}", "#".repeat(*l as usize), inline(d, false))
+                .trim_end()
+                .to_owned(),
             Kind::Quote { callout } => {
-                let tag = callout.as_ref().map_or(String::new(), |c| format!("[!{c}] "));
+                let tag = callout
+                    .as_ref()
+                    .map_or(String::new(), |c| format!("[!{c}] "));
                 format!("> {tag}{}", inline(d, false)).trim_end().to_owned()
             }
             Kind::Bullet { level } | Kind::Ordered { level } | Kind::Task { level, .. } => {
                 let l = *level as usize;
                 let marker = match &d.kind {
                     Kind::Ordered { .. } => format!("{number}. "),
-                    Kind::Task { checked, .. } => format!("- [{}] ", if *checked { 'x' } else { ' ' }),
+                    Kind::Task { checked, .. } => {
+                        format!("- [{}] ", if *checked { 'x' } else { ' ' })
+                    }
                     _ => "- ".to_owned(),
                 };
-                format!("{}{marker}{}", "    ".repeat(l), inline(d, false)).trim_end().to_owned()
+                format!("{}{marker}{}", "    ".repeat(l), inline(d, false))
+                    .trim_end()
+                    .to_owned()
             }
             Kind::Code { lang } => fence(&d.text, lang),
             // `$$` inside the source would end the block early, so it is written as a code block instead.
@@ -537,7 +655,14 @@ pub fn write(nodes: &[NodeData]) -> String {
             Kind::Math => format!("$$\n{}\n$$", d.text),
             Kind::Mermaid => fence(&d.text, "mermaid"),
             Kind::Figure { src, alt, caption } => {
-                let title = if caption.is_empty() { String::new() } else { format!(" \"{}\"", caption.replace('\\', "\\\\").replace('"', "\\\"")) };
+                let title = if caption.is_empty() {
+                    String::new()
+                } else {
+                    format!(
+                        " \"{}\"",
+                        caption.replace('\\', "\\\\").replace('"', "\\\"")
+                    )
+                };
                 format!("![{}]({}{title})", esc(alt, false), dest(src))
             }
             Kind::Rule => "---".into(),
@@ -564,8 +689,17 @@ impl Page {
             return Vec::new();
         }
         let mut data = Vec::new();
-        for (i, n) in self.nodes.iter().enumerate().take(to.node + 1).skip(from.node) {
-            let (s, e) = (if i == from.node { from.at } else { 0 }, if i == to.node { to.at } else { n.text.len() });
+        for (i, n) in self
+            .nodes
+            .iter()
+            .enumerate()
+            .take(to.node + 1)
+            .skip(from.node)
+        {
+            let (s, e) = (
+                if i == from.node { from.at } else { 0 },
+                if i == to.node { to.at } else { n.text.len() },
+            );
             if !n.kind.is_text() {
                 if i == from.node || i < to.node {
                     data.push(n.data());

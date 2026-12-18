@@ -1,4 +1,7 @@
-use gpui::{Animated, AnyElement, App, ElementId, Motion, Stateful, Div, Styled, Window, div, point, prelude::*, px};
+use gpui::{
+    Animated, AnyElement, App, Div, ElementId, Motion, Stateful, Styled, Window, div, point,
+    prelude::*, px,
+};
 
 use crate::Theme;
 
@@ -34,7 +37,9 @@ impl EnterAnimation {
     fn apply<E: Styled>(self, el: E, t: f32) -> E {
         let k = 1.0 - t;
         match self {
-            EnterAnimation::Pop => el.translate(point(px(0.), px(-4.0 * k))).scale(1.0 - 0.02 * k),
+            EnterAnimation::Pop => el
+                .translate(point(px(0.), px(-4.0 * k)))
+                .scale(1.0 - 0.02 * k),
             EnterAnimation::Rise => el.translate(point(px(0.), px(8.0 * k))),
             EnterAnimation::Slide(dx) => el.translate(point(px(dx * k), px(0.))),
             EnterAnimation::Fade => el,
@@ -73,22 +78,57 @@ fn sample(id: ElementId, open: bool, motion: Motion, window: &mut Window, cx: &A
     if s.is_active {
         window.request_animation_frame();
     }
-    Sample { value: s.value, active: s.is_active }
+    Sample {
+        value: s.value,
+        active: s.is_active,
+    }
 }
 
 /// Animates `el` in when it first mounts; it has no exit, like the artifact's menus and panels.
-pub fn enter<E: Styled>(el: E, id: impl Into<ElementId>, kind: EnterAnimation, th: &Theme, window: &mut Window, cx: &App) -> E {
+pub fn enter<E: Styled>(
+    el: E,
+    id: impl Into<ElementId>,
+    kind: EnterAnimation,
+    th: &Theme,
+    window: &mut Window,
+    cx: &App,
+) -> E {
     let s = sample(id.into(), true, kind.motion(th), window, cx);
     kind.apply(el.opacity(s.value), s.value)
 }
 
 /// Keeps `build`'s element mounted while it fades out, and returns `None` once settled closed. Decided at build time; frames are requested only while animating.
-pub fn presence(id: impl Into<ElementId>, open: bool, th: &Theme, window: &mut Window, cx: &App, build: impl FnOnce(PresenceState) -> AnyElement) -> Option<Stateful<Div>> {
+pub fn presence(
+    id: impl Into<ElementId>,
+    open: bool,
+    th: &Theme,
+    window: &mut Window,
+    cx: &App,
+    build: impl FnOnce(PresenceState) -> AnyElement,
+) -> Option<Stateful<Div>> {
     let id = id.into();
-    let s = sample(id.clone(), open, th.tokens.motion.smooth.clone(), window, cx);
+    let s = sample(
+        id.clone(),
+        open,
+        th.tokens.motion.smooth.clone(),
+        window,
+        cx,
+    );
     if !open && !s.active && s.value <= 0.0 {
         return None;
     }
     // ponytail: pointer events still reach an exiting child; callers disable its actions via `PresenceState::live`.
-    Some(div().id(id.clone()).absolute().size_full().accessibility_id(format!("{id}")).opacity(s.value).when(!open, |d| d.aria_hidden()).child(build(PresenceState { live: open, t: s.value })))
+    Some(
+        div()
+            .id(id.clone())
+            .absolute()
+            .size_full()
+            .accessibility_id(format!("{id}"))
+            .opacity(s.value)
+            .when(!open, |d| d.aria_hidden())
+            .child(build(PresenceState {
+                live: open,
+                t: s.value,
+            })),
+    )
 }

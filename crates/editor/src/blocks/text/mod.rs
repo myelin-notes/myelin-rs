@@ -5,20 +5,19 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ColorExt, Entity, rgb_to_hsla, Font, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement, ParentElement, PreparedRasterStyle, Rgba, RasterizedGlyphFormat,
-    RenderGlyphParams, SharedString, Styled, TextRun, WindowTextSystem, black, div, font, px, relative,
+    AnyElement, ColorExt, Entity, Font, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement,
+    ParentElement, PreparedRasterStyle, RasterizedGlyphFormat, RenderGlyphParams, Rgba,
+    SharedString, Styled, TextRun, WindowTextSystem, black, div, font, px, relative,
+    rgb_to_hsla,
 };
-use gpui_elements::editable_text::{
-    EditableTextState,
-    text_area,
-};
+use gpui_elements::editable_text::{EditableTextState, text_area};
 use gpui_wgpu::wgpu;
 use myelin_core::{
-    doc::Document,
     block::{BlockId, BlockKind},
+    doc::Document,
 };
 
-use super::{RendererInit, PrepareCtx};
+use super::{PrepareCtx, RendererInit};
 use crate::{
     render::{Quad, QuadSrc},
     session::Session,
@@ -79,11 +78,31 @@ pub struct TextRenderer {
 fn shape(system: &WindowTextSystem, font: &Font, text: &str, size: f32, w: f32) -> Layout {
     let line_height = size * LINE_HEIGHT;
     if text.is_empty() {
-        return Layout { glyphs: Vec::new(), height: line_height };
+        return Layout {
+            glyphs: Vec::new(),
+            height: line_height,
+        };
     }
-    let run = TextRun { len: text.len(), font: font.clone(), color: black(), background_color: None, underline: None, strikethrough: None, letter_spacing: None };
-    let Ok(shaped) = system.shape_text(SharedString::from(text.to_owned()), px(size), &[run], Some(px(w.max(1.0))), None) else {
-        return Layout { glyphs: Vec::new(), height: line_height };
+    let run = TextRun {
+        len: text.len(),
+        font: font.clone(),
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        letter_spacing: None,
+    };
+    let Ok(shaped) = system.shape_text(
+        SharedString::from(text.to_owned()),
+        px(size),
+        &[run],
+        Some(px(w.max(1.0))),
+        None,
+    ) else {
+        return Layout {
+            glyphs: Vec::new(),
+            height: line_height,
+        };
     };
     let (ascent, descent) = (shaped.ascent().as_f32(), shaped.descent().as_f32());
     let top = (line_height - ascent - descent) / 2.0 + ascent;
@@ -99,10 +118,19 @@ fn shape(system: &WindowTextSystem, font: &Font, text: &str, size: f32, w: f32) 
             }));
         }
     }
-    Layout { glyphs, height: shaped.line_count().max(1) as f32 * line_height }
+    Layout {
+        glyphs,
+        height: shaped.line_count().max(1) as f32 * line_height,
+    }
 }
 
-fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Texture, queue: &wgpu::Queue, key: GlyphKey) -> (Slot, bool) {
+fn rasterize(
+    system: &WindowTextSystem,
+    atlas: &mut Atlas,
+    texture: &wgpu::Texture,
+    queue: &wgpu::Queue,
+    key: GlyphKey,
+) -> (Slot, bool) {
     let params = RenderGlyphParams {
         font_id: FontId(key.font),
         glyph_id: GlyphId(key.glyph),
@@ -115,13 +143,30 @@ fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Textu
         Ok(g) if g.format == RasterizedGlyphFormat::AlphaMask => g,
         _ => return atlas.insert(key, [0, 0], [0, 0]),
     };
-    let (slot, reset) = atlas.insert(key, [g.bounds.origin.x.0, g.bounds.origin.y.0], [g.size.width.0 as u32, g.size.height.0 as u32]);
+    let (slot, reset) = atlas.insert(
+        key,
+        [g.bounds.origin.x.0, g.bounds.origin.y.0],
+        [g.size.width.0 as u32, g.size.height.0 as u32],
+    );
     if let Some([x, y, w, h]) = slot.rect {
         queue.write_texture(
-            wgpu::TexelCopyTextureInfo { texture, mip_level: 0, origin: wgpu::Origin3d { x, y, z: 0 }, aspect: wgpu::TextureAspect::All },
+            wgpu::TexelCopyTextureInfo {
+                texture,
+                mip_level: 0,
+                origin: wgpu::Origin3d { x, y, z: 0 },
+                aspect: wgpu::TextureAspect::All,
+            },
             &g.pixels,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(w), rows_per_image: None },
-            wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(w),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
         );
     }
     (slot, reset)
@@ -131,7 +176,15 @@ fn rasterize(system: &WindowTextSystem, atlas: &mut Atlas, texture: &wgpu::Textu
 pub fn to_hsla([r, g, b, a]: [f32; 4], srgb: bool) -> Hsla {
     let un = |c: f32| {
         let c = if a > 0.0 { c / a } else { 0.0 };
-        if srgb { if c <= 0.003_130_8 { c * 12.92 } else { 1.055 * c.powf(1.0 / 2.4) - 0.055 } } else { c }
+        if srgb {
+            if c <= 0.003_130_8 {
+                c * 12.92
+            } else {
+                1.055 * c.powf(1.0 / 2.4) - 0.055
+            }
+        } else {
+            c
+        }
     };
     rgb_to_hsla(Rgba::new(un(r), un(g), un(b), a))
 }
@@ -144,20 +197,40 @@ impl Glyphs {
 
     /// A quad for glyph `id` at baseline origin `pos` (world units), rasterizing it within the frame budget. The flag says it is missing or a stand-in from another bucket `k`, so the caller should build again next frame.
     #[allow(clippy::too_many_arguments)]
-    pub fn quad(&mut self, queue: &wgpu::Queue, font: usize, id: u32, size: f32, k: i32, pos: [f32; 2], tint: [f32; 4]) -> (Option<Quad>, bool) {
-        let key = GlyphKey { font, glyph: id, bucket: k };
+    pub fn quad(
+        &mut self,
+        queue: &wgpu::Queue,
+        font: usize,
+        id: u32,
+        size: f32,
+        k: i32,
+        pos: [f32; 2],
+        tint: [f32; 4],
+    ) -> (Option<Quad>, bool) {
+        let key = GlyphKey {
+            font,
+            glyph: id,
+            bucket: k,
+        };
         let mut incomplete = false;
         let found = match self.atlas.get(&key) {
             Some(slot) => Some((slot, k)),
             None if self.budget > 0 => {
                 self.budget -= 1;
-                let (slot, reset) = rasterize(&self.system, &mut self.atlas, &self.texture, queue, key);
+                let (slot, reset) =
+                    rasterize(&self.system, &mut self.atlas, &self.texture, queue, key);
                 incomplete |= reset;
                 Some((slot, k))
             }
             None => {
                 incomplete = true;
-                nearest(k, |j| self.atlas.contains(&GlyphKey { bucket: j, ..key })).and_then(|j| self.atlas.get(&GlyphKey { bucket: j, ..key }).map(|s| (s, j)))
+                nearest(k, |j| self.atlas.contains(&GlyphKey { bucket: j, ..key })).and_then(
+                    |j| {
+                        self.atlas
+                            .get(&GlyphKey { bucket: j, ..key })
+                            .map(|s| (s, j))
+                    },
+                )
             }
         };
         let atlas_px = self.atlas.size() as f32;
@@ -165,8 +238,18 @@ impl Glyphs {
             let r = slot.rect?;
             let s = bucket_px(used) / size;
             Some(Quad {
-                rect: [pos[0] + slot.origin[0] as f32 / s, pos[1] + slot.origin[1] as f32 / s, r[2] as f32 / s, r[3] as f32 / s],
-                uv: [r[0] as f32 / atlas_px, r[1] as f32 / atlas_px, (r[0] + r[2]) as f32 / atlas_px, (r[1] + r[3]) as f32 / atlas_px],
+                rect: [
+                    pos[0] + slot.origin[0] as f32 / s,
+                    pos[1] + slot.origin[1] as f32 / s,
+                    r[2] as f32 / s,
+                    r[3] as f32 / s,
+                ],
+                uv: [
+                    r[0] as f32 / atlas_px,
+                    r[1] as f32 / atlas_px,
+                    (r[0] + r[2]) as f32 / atlas_px,
+                    (r[1] + r[3]) as f32 / atlas_px,
+                ],
                 tint,
                 src: QuadSrc::Glyph,
             })
@@ -181,7 +264,11 @@ impl TextRenderer {
         let size = ATLAS_SIZE.min(device.limits().max_texture_dimension_2d);
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("glyph-atlas"),
-            size: wgpu::Extent3d { width: size, height: size, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -194,9 +281,20 @@ impl TextRenderer {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let atlas_bg = textures::texture_bind_group(device, init.quad_layout, &texture.create_view(&Default::default()), &sampler);
+        let atlas_bg = textures::texture_bind_group(
+            device,
+            init.quad_layout,
+            &texture.create_view(&Default::default()),
+            &sampler,
+        );
         Self {
-            glyphs: Glyphs { atlas_bg, texture, atlas: Atlas::new(size), system: init.text_system.clone(), budget: RASTER_BUDGET },
+            glyphs: Glyphs {
+                atlas_bg,
+                texture,
+                atlas: Atlas::new(size),
+                system: init.text_system.clone(),
+                budget: RASTER_BUDGET,
+            },
             font: font(FAMILY),
             layouts: Cache::default(),
             built: HashMap::new(),
@@ -214,15 +312,31 @@ impl TextRenderer {
     pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
         self.palette = std::array::from_fn(|i| ctx.color(i as u32));
         let ppu = ctx.px_per_unit();
-                for it in ctx.blocks {
-            let BlockKind::Text { text, size, color } = &it.el.kind else { continue };
+        for it in ctx.blocks {
+            let BlockKind::Text { text, size, color } = &it.el.kind else {
+                continue;
+            };
             let editing = ctx.editing == Some(it.el.id);
             let k = bucket(size * ppu);
             let tint = ctx.color(*color);
             let mut hasher = DefaultHasher::new();
-            (&it.el.id, text, size.to_bits(), it.rect.map(f32::to_bits), k, tint.map(f32::to_bits), self.glyphs.atlas.generation, editing).hash(&mut hasher);
+            (
+                &it.el.id,
+                text,
+                size.to_bits(),
+                it.rect.map(f32::to_bits),
+                k,
+                tint.map(f32::to_bits),
+                self.glyphs.atlas.generation,
+                editing,
+            )
+                .hash(&mut hasher);
             let sig = hasher.finish();
-            if let Some(b) = self.built.get_mut(&it.el.id).filter(|b| b.sig == sig && !b.incomplete) {
+            if let Some(b) = self
+                .built
+                .get_mut(&it.el.id)
+                .filter(|b| b.sig == sig && !b.incomplete)
+            {
                 b.used = true;
                 ctx.quads.extend_from_slice(&b.quads);
                 continue;
@@ -231,32 +345,69 @@ impl TextRenderer {
             let [x, y, w, _] = it.rect;
             let system = &self.glyphs.system;
             let font = &self.font;
-            let (layout, _) = self.layouts.get(it.el.id, text, *size, w, || shape(system, font, text, *size, w));
+            let (layout, _) = self.layouts.get(it.el.id, text, *size, w, || {
+                shape(system, font, text, *size, w)
+            });
             if (layout.height - it.rect[3]).abs() > 0.01 {
                 self.heights.push((it.el.id, layout.height));
             }
             let mut quads = Vec::new();
             let mut incomplete = false;
             for g in layout.glyphs.iter().filter(|_| !editing) {
-                let (quad, partial) = self.glyphs.quad(ctx.queue, g.font, g.id, *size, k, [x + g.pos[0], y + g.pos[1]], tint);
+                let (quad, partial) = self.glyphs.quad(
+                    ctx.queue,
+                    g.font,
+                    g.id,
+                    *size,
+                    k,
+                    [x + g.pos[0], y + g.pos[1]],
+                    tint,
+                );
                 incomplete |= partial;
                 quads.extend(quad);
             }
             ctx.quads.extend_from_slice(&quads);
             self.pending |= incomplete;
-            self.built.insert(it.el.id, Built { sig, incomplete, used: true, quads });
+            self.built.insert(
+                it.el.id,
+                Built {
+                    sig,
+                    incomplete,
+                    used: true,
+                    quads,
+                },
+            );
         }
     }
 
     /// Glyph quads for a single-line label in another block, in a `size`-tall line at `at`; glyphs past `w` are dropped.
     #[allow(clippy::too_many_arguments)]
-    pub fn label(&mut self, ctx: &mut PrepareCtx, id: BlockId, text: &str, size: f32, w: f32, at: [f32; 2], tint: [f32; 4]) {
+    pub fn label(
+        &mut self,
+        ctx: &mut PrepareCtx,
+        id: BlockId,
+        text: &str,
+        size: f32,
+        w: f32,
+        at: [f32; 2],
+        tint: [f32; 4],
+    ) {
         let k = bucket(size * ctx.px_per_unit());
         let top = at[1] - (LINE_HEIGHT - 1.0) / 2.0 * size;
         let (system, font) = (&self.glyphs.system, &self.font);
-        let (layout, _) = self.layouts.get(id, text, size, f32::MAX, || shape(system, font, text, size, f32::MAX));
+        let (layout, _) = self.layouts.get(id, text, size, f32::MAX, || {
+            shape(system, font, text, size, f32::MAX)
+        });
         for g in layout.glyphs.iter().filter(|g| g.pos[0] < w) {
-            let (quad, partial) = self.glyphs.quad(ctx.queue, g.font, g.id, size, k, [at[0] + g.pos[0], top + g.pos[1]], tint);
+            let (quad, partial) = self.glyphs.quad(
+                ctx.queue,
+                g.font,
+                g.id,
+                size,
+                k,
+                [at[0] + g.pos[0], top + g.pos[1]],
+                tint,
+            );
             self.pending |= partial;
             ctx.quads.extend(quad);
         }
@@ -269,7 +420,13 @@ impl TextRenderer {
     }
 
     fn ink(&self, idx: u32) -> Hsla {
-        to_hsla(self.palette.get(idx as usize).copied().unwrap_or(self.palette[0]), self.srgb)
+        to_hsla(
+            self.palette
+                .get(idx as usize)
+                .copied()
+                .unwrap_or(self.palette[0]),
+            self.srgb,
+        )
     }
 
     pub fn take_heights(&mut self) -> std::vec::Drain<'_, (BlockId, f32)> {
@@ -280,9 +437,17 @@ impl TextRenderer {
         std::mem::take(&mut self.pending)
     }
 
-    pub fn editor(&self, id: BlockId, state: &Entity<EditableTextState>, doc: &Document, session: &Session) -> Option<AnyElement> {
+    pub fn editor(
+        &self,
+        id: BlockId,
+        state: &Entity<EditableTextState>,
+        doc: &Document,
+        session: &Session,
+    ) -> Option<AnyElement> {
         let (_, el) = doc.find_block(id)?;
-        let BlockKind::Text { size, color, .. } = el.kind else { return None };
+        let BlockKind::Text { size, color, .. } = el.kind else {
+            return None;
+        };
         let rect = session.block_rect(el);
         let key = SharedString::from(format!("text-edit-{id}"));
 

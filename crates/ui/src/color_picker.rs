@@ -1,12 +1,16 @@
 use std::rc::Rc;
 
-use gpui::{div, hsla, linear_color_stop, linear_gradient, prelude::*, px, relative, white, App, Context, Div, ElementId, Entity, Focusable, Hsla, Render, Role, SharedString, Subscription, Window};
-use gpui_elements::editable_text::{text_input, EditableTextState, StringStorage};
+use gpui::{
+    App, Context, Div, ElementId, Entity, Focusable, Hsla, Render, Role, SharedString,
+    Subscription, Window, div, hsla, linear_color_stop, linear_gradient, prelude::*, px,
+    relative, white,
+};
+use gpui_elements::editable_text::{EditableTextState, StringStorage, text_input};
 
 use crate::{
-    controls::slider_value,
-    track::{on_set_value, pointer_track, Track},
     Layout, Theme,
+    controls::slider_value,
+    track::{Track, on_set_value, pointer_track},
 };
 
 const AREA_HEIGHT: f32 = 128.;
@@ -55,7 +59,15 @@ fn solid(hsv: [f32; 3]) -> Hsla {
 }
 
 fn thumb(fill: Hsla) -> Div {
-    div().absolute().size(px(THUMB)).ml(px(-THUMB / 2.)).mt(px(-THUMB / 2.)).rounded_full().bg(fill).border_2().border_color(white())
+    div()
+        .absolute()
+        .size(px(THUMB))
+        .ml(px(-THUMB / 2.))
+        .mt(px(-THUMB / 2.))
+        .rounded_full()
+        .bg(fill)
+        .border_2()
+        .border_color(white())
 }
 
 fn sub_id(id: &ElementId, part: &str) -> ElementId {
@@ -63,32 +75,57 @@ fn sub_id(id: &ElementId, part: &str) -> ElementId {
 }
 
 /// A saturation/value square over a hue bar; `hsv` is hue in degrees, then saturation and value in 0..=1.
-fn sv_and_hue(id: &ElementId, hsv: [f32; 3], th: &Theme, cx: &App, on_change: impl Fn([f32; 3], &mut Window, &mut App) + 'static) -> Div {
+fn sv_and_hue(
+    id: &ElementId,
+    hsv: [f32; 3],
+    th: &Theme,
+    cx: &App,
+    on_change: impl Fn([f32; 3], &mut Window, &mut App) + 'static,
+) -> Div {
     let [h, s, v] = hsv;
     let on_change = Rc::new(on_change);
 
     let area_id = sub_id(id, "area");
     let area_track = Track::default();
     let by_area = on_change.clone();
-    let area = crate::named(div(), Role::Slider, area_id.clone(), crate::t!(cx, colorPicker.saturation));
-    let area = pointer_track(area, area_id, &area_track, move |[x, y], w, cx| by_area([h, x, 1. - y], w, cx))
-        .relative()
-        .w_full()
-        .h(px(AREA_HEIGHT))
-        .rounded(px(8.))
-        .overflow_hidden()
-        .cursor_pointer()
-        .bg(linear_gradient(90., linear_color_stop(white(), 0.), linear_color_stop(solid([h, 1., 1.]), 1.)))
-        .child(div().absolute().size_full().bg(linear_gradient(180., linear_color_stop(hsla(0., 0., 0., 0.), 0.), linear_color_stop(hsla(0., 0., 0., 1.), 1.))))
-        .child(area_track.measure())
-        .child(thumb(solid(hsv)).left(relative(s)).top(relative(1. - v)));
+    let area = crate::named(
+        div(),
+        Role::Slider,
+        area_id.clone(),
+        crate::t!(cx, colorPicker.saturation),
+    );
+    let area = pointer_track(area, area_id, &area_track, move |[x, y], w, cx| {
+        by_area([h, x, 1. - y], w, cx)
+    })
+    .relative()
+    .w_full()
+    .h(px(AREA_HEIGHT))
+    .rounded(px(8.))
+    .overflow_hidden()
+    .cursor_pointer()
+    .bg(linear_gradient(
+        90.,
+        linear_color_stop(white(), 0.),
+        linear_color_stop(solid([h, 1., 1.]), 1.),
+    ))
+    .child(div().absolute().size_full().bg(linear_gradient(
+        180.,
+        linear_color_stop(hsla(0., 0., 0., 0.), 0.),
+        linear_color_stop(hsla(0., 0., 0., 1.), 1.),
+    )))
+    .child(area_track.measure())
+    .child(thumb(solid(hsv)).left(relative(s)).top(relative(1. - v)));
 
     let hue_id = sub_id(id, "hue");
     let hue_track = Track::default();
     let (by_bar, by_a11y) = (on_change.clone(), on_change);
     let sectors = (0..6).map(|i| {
         let at = |k: u32| solid([k as f32 * 60., 1., 1.]);
-        div().flex_1().h_full().bg(linear_gradient(90., linear_color_stop(at(i), 0.), linear_color_stop(at(i + 1), 1.)))
+        div().flex_1().h_full().bg(linear_gradient(
+            90.,
+            linear_color_stop(at(i), 0.),
+            linear_color_stop(at(i + 1), 1.),
+        ))
     });
     let track = div()
         .absolute()
@@ -97,13 +134,50 @@ fn sv_and_hue(id: &ElementId, hsv: [f32; 3], th: &Theme, cx: &App, on_change: im
         .top_0()
         .bottom_0()
         .child(hue_track.measure())
-        .child(div().absolute().top(px((THUMB - 10.) / 2.)).w_full().h(px(10.)).flex().rounded_full().overflow_hidden().children(sectors))
-        .child(thumb(solid([h, 1., 1.])).left(relative(h / 360.)).top(px(THUMB / 2.)));
-    let bar = crate::named(div(), Role::Slider, hue_id.clone(), crate::t!(cx, colorPicker.hue)).aria_numeric_value(f64::from(h)).aria_min_numeric_value(0.).aria_max_numeric_value(360.);
-    let bar = on_set_value(bar, move |deg, w, cx| by_a11y([(deg as f32).clamp(0., 360.), s, v], w, cx));
-    let bar = pointer_track(bar, hue_id, &hue_track, move |[x, _], w, cx| by_bar([slider_value(x, 0., 1., 0., 360., 0.), s, v], w, cx));
+        .child(
+            div()
+                .absolute()
+                .top(px((THUMB - 10.) / 2.))
+                .w_full()
+                .h(px(10.))
+                .flex()
+                .rounded_full()
+                .overflow_hidden()
+                .children(sectors),
+        )
+        .child(
+            thumb(solid([h, 1., 1.]))
+                .left(relative(h / 360.))
+                .top(px(THUMB / 2.)),
+        );
+    let bar = crate::named(
+        div(),
+        Role::Slider,
+        hue_id.clone(),
+        crate::t!(cx, colorPicker.hue),
+    )
+    .aria_numeric_value(f64::from(h))
+    .aria_min_numeric_value(0.)
+    .aria_max_numeric_value(360.);
+    let bar = on_set_value(bar, move |deg, w, cx| {
+        by_a11y([(deg as f32).clamp(0., 360.), s, v], w, cx)
+    });
+    let bar = pointer_track(bar, hue_id, &hue_track, move |[x, _], w, cx| {
+        by_bar([slider_value(x, 0., 1., 0., 360., 0.), s, v], w, cx)
+    });
 
-    div().flex().flex_col().gap(th.tokens.space.sm).child(area).child(bar.relative().w_full().h(px(THUMB)).cursor_pointer().child(track))
+    div()
+        .flex()
+        .flex_col()
+        .gap(th.tokens.space.sm)
+        .child(area)
+        .child(
+            bar.relative()
+                .w_full()
+                .h(px(THUMB))
+                .cursor_pointer()
+                .child(track),
+        )
 }
 
 /// A colour chooser: saturation/value square, hue bar and hex field kept in sync; read the result with `rgb`.
@@ -123,19 +197,28 @@ impl ColorPicker {
         let id = id.into();
         cx.new(|cx| {
             let seen = to_hex(hsv_to_rgb(hsv));
-            let text = cx.new(|cx| EditableTextState::new(StringStorage::from(seen.as_str()), cx));
+            let text =
+                cx.new(|cx| EditableTextState::new(StringStorage::from(seen.as_str()), cx));
             let observe = cx.observe(&text, |this: &mut Self, text, cx| {
                 let typed = text.read(cx).as_str().to_owned();
                 if this.seen == typed {
                     return;
                 }
                 this.seen.clone_from(&typed);
-                if let Some(rgb) = parse_hex(&typed).filter(|rgb| *rgb != hsv_to_rgb(this.hsv)) {
+                if let Some(rgb) = parse_hex(&typed).filter(|rgb| *rgb != hsv_to_rgb(this.hsv))
+                {
                     this.hsv = rgb_to_hsv(rgb);
                 }
                 cx.notify();
             });
-            Self { id, hsv, text, seen, focus_pending: true, _observe: observe }
+            Self {
+                id,
+                hsv,
+                text,
+                seen,
+                focus_pending: true,
+                _observe: observe,
+            }
         })
     }
 
@@ -168,11 +251,41 @@ impl Render for ColorPicker {
             let handle = self.text.read(cx).focus_handle(cx);
             window.on_next_frame(move |window, cx| window.focus(&handle, cx));
         }
-        let picker = sv_and_hue(&self.id, self.hsv, &th, cx, move |hsv, w, cx| me.update(cx, |this, cx| this.set(hsv, w, cx)));
-        let preview = crate::controls::swatch(sub_id(&self.id, "preview"), crate::t!(cx, canvas.toolOptions.newColorPreview), solid(self.hsv), false, &th, layout);
-        let field =
-            Theme::surface(div(), &th.recipes.field.surface.rest).flex_1().px_1().child(text_input(sub_id(&self.id, "hex")).state(self.text.downgrade()).caret_color(th.tokens.palette.fg).w_full());
-        let hex = div().flex().items_center().gap(th.tokens.space.sm).child(th.text(div(), &th.recipes.text.muted).child(crate::t!(cx, colorPicker.hex))).child(field).child(preview);
-        div().flex().flex_col().gap(th.tokens.space.md).child(picker).child(hex)
+        let picker = sv_and_hue(&self.id, self.hsv, &th, cx, move |hsv, w, cx| {
+            me.update(cx, |this, cx| this.set(hsv, w, cx))
+        });
+        let preview = crate::controls::swatch(
+            sub_id(&self.id, "preview"),
+            crate::t!(cx, canvas.toolOptions.newColorPreview),
+            solid(self.hsv),
+            false,
+            &th,
+            layout,
+        );
+        let field = Theme::surface(div(), &th.recipes.field.surface.rest)
+            .flex_1()
+            .px_1()
+            .child(
+                text_input(sub_id(&self.id, "hex"))
+                    .state(self.text.downgrade())
+                    .caret_color(th.tokens.palette.fg)
+                    .w_full(),
+            );
+        let hex = div()
+            .flex()
+            .items_center()
+            .gap(th.tokens.space.sm)
+            .child(
+                th.text(div(), &th.recipes.text.muted)
+                    .child(crate::t!(cx, colorPicker.hex)),
+            )
+            .child(field)
+            .child(preview);
+        div()
+            .flex()
+            .flex_col()
+            .gap(th.tokens.space.md)
+            .child(picker)
+            .child(hex)
     }
 }

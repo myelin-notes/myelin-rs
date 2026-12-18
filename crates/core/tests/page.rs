@@ -6,7 +6,9 @@ use myelin_core::{
     doc::{Autoformat, Document},
     node::{Kind, MarkEdit, Marks, NodeData, Pos},
 };
-use yrs::{Any, ArrayPrelim, Doc, In, Map, MapPrelim, ReadTxn, StateVector, TextPrelim, Transact};
+use yrs::{
+    Any, ArrayPrelim, Doc, In, Map, MapPrelim, ReadTxn, StateVector, TextPrelim, Transact,
+};
 
 fn p(node: usize, at: usize) -> Pos {
     Pos { node, at }
@@ -15,7 +17,8 @@ fn p(node: usize, at: usize) -> Pos {
 #[test]
 fn split_join_and_delete_across_nodes_keep_marks() {
     let (mut d, id) = new_page(&["hello world"]);
-    d.set_marks(id, p(0, 6), p(0, 11), &MarkEdit::Bold(true)).unwrap();
+    d.set_marks(id, p(0, 6), p(0, 11), &MarkEdit::Bold(true))
+        .unwrap();
     let caret = d.split(id, p(0, 8)).unwrap();
     assert_eq!(caret, p(1, 0));
     assert_eq!(texts(&d, id), ["hello wo", "rld"]);
@@ -37,22 +40,45 @@ fn split_of_a_heading_makes_a_paragraph_and_the_kind_wins_on_delete() {
     let (mut d, id) = new_page(&["title", "body"]);
     d.set_node_kind(id, 0, Kind::Heading(2)).unwrap();
     d.split(id, p(0, 2)).unwrap();
-    assert_eq!(d.nodes(id).iter().map(|n| n.kind.clone()).collect::<Vec<_>>(), [Kind::Heading(2), Kind::Para, Kind::Para]);
+    assert_eq!(
+        d.nodes(id)
+            .iter()
+            .map(|n| n.kind.clone())
+            .collect::<Vec<_>>(),
+        [Kind::Heading(2), Kind::Para, Kind::Para]
+    );
     d.delete(id, p(0, 1), p(2, 2)).unwrap();
-    assert_eq!((texts(&d, id), d.nodes(id)[0].kind.clone()), (vec!["tdy".to_string()], Kind::Heading(2)));
+    assert_eq!(
+        (texts(&d, id), d.nodes(id)[0].kind.clone()),
+        (vec!["tdy".to_string()], Kind::Heading(2))
+    );
 }
 
 #[test]
 fn inserted_marks_do_not_leak_from_neighbours() {
     let (mut d, id) = new_page(&["ab"]);
-    d.set_marks(id, p(0, 0), p(0, 2), &MarkEdit::Bold(true)).unwrap();
+    d.set_marks(id, p(0, 0), p(0, 2), &MarkEdit::Bold(true))
+        .unwrap();
     d.insert(id, p(0, 2), "x", &Marks::default()).unwrap();
     d.insert(id, p(0, 1), "y", &Marks::default()).unwrap();
     d.insert(id, p(0, 0), "z", &italic()).unwrap();
     let n = &d.nodes(id)[0];
     assert_eq!(n.text, "zaybx");
-    let runs: Vec<_> = n.marks.iter().map(|(l, m)| (*l, m.bold, m.italic)).collect();
-    assert_eq!(runs, [(1, false, true), (1, true, false), (1, false, false), (1, true, false), (1, false, false)]);
+    let runs: Vec<_> = n
+        .marks
+        .iter()
+        .map(|(l, m)| (*l, m.bold, m.italic))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (1, false, true),
+            (1, true, false),
+            (1, false, false),
+            (1, true, false),
+            (1, false, false)
+        ]
+    );
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(loaded.nodes(id)[0].marks, n.marks);
 }
@@ -60,12 +86,26 @@ fn inserted_marks_do_not_leak_from_neighbours() {
 #[test]
 fn concurrent_overlapping_formats_and_a_split_converge() {
     let (mut a, mut b, id) = pair(&["hello world again"]);
-    a.set_marks(id, p(0, 0), p(0, 8), &MarkEdit::Bold(true)).unwrap();
-    b.set_marks(id, p(0, 5), p(0, 11), &MarkEdit::Italic(true)).unwrap();
+    a.set_marks(id, p(0, 0), p(0, 8), &MarkEdit::Bold(true))
+        .unwrap();
+    b.set_marks(id, p(0, 5), p(0, 11), &MarkEdit::Italic(true))
+        .unwrap();
     sync(&mut a, &mut b);
     assert_eq!(shape(&a, id), shape(&b, id));
-    let runs: Vec<_> = a.nodes(id)[0].marks.iter().map(|(l, m)| (*l, m.bold, m.italic)).collect();
-    assert_eq!(runs, [(5, true, false), (3, true, true), (3, false, true), (6, false, false)]);
+    let runs: Vec<_> = a.nodes(id)[0]
+        .marks
+        .iter()
+        .map(|(l, m)| (*l, m.bold, m.italic))
+        .collect();
+    assert_eq!(
+        runs,
+        [
+            (5, true, false),
+            (3, true, true),
+            (3, false, true),
+            (6, false, false)
+        ]
+    );
 
     a.split(id, p(0, 6)).unwrap();
     b.insert(id, p(0, 2), "X", &Marks::default()).unwrap();
@@ -83,9 +123,15 @@ fn autoformat_is_one_undo_step_and_the_typed_char_another() {
     d.insert(id, p(0, 1), " ", &Marks::default()).unwrap();
     let r = d.autoformat(id, p(0, 1), ' ').unwrap();
     assert_eq!((r.kind, r.caret), (Some(Kind::Heading(1)), p(0, 0)));
-    assert_eq!((d.nodes(id)[0].kind.clone(), d.nodes(id)[0].text.as_str()), (Kind::Heading(1), ""));
+    assert_eq!(
+        (d.nodes(id)[0].kind.clone(), d.nodes(id)[0].text.as_str()),
+        (Kind::Heading(1), "")
+    );
     assert!(d.page_undo(id, false));
-    assert_eq!((d.nodes(id)[0].kind.clone(), d.nodes(id)[0].text.as_str()), (Kind::Para, "# "));
+    assert_eq!(
+        (d.nodes(id)[0].kind.clone(), d.nodes(id)[0].text.as_str()),
+        (Kind::Para, "# ")
+    );
     assert!(d.page_undo(id, false));
     assert_eq!(d.nodes(id)[0].text, "#");
     assert!(d.page_undo(id, true) && d.page_undo(id, true));
@@ -96,21 +142,32 @@ fn autoformat_is_one_undo_step_and_the_typed_char_another() {
     d.insert(id, p(0, 7), "*", &Marks::default()).unwrap();
     let r = d.autoformat(id, p(0, 7), '*').unwrap();
     assert_eq!((r.kind, r.caret), (None, p(0, 4)));
-    assert_eq!((d.nodes(id)[0].text.as_str(), d.nodes(id)[0].marks.clone()), ("bold", vec![(4, bold())]));
+    assert_eq!(
+        (d.nodes(id)[0].text.as_str(), d.nodes(id)[0].marks.clone()),
+        ("bold", vec![(4, bold())])
+    );
     assert!(d.page_undo(id, false));
     let n = &d.nodes(id)[0];
-    assert_eq!((n.text.as_str(), n.marks.clone()), ("**bold**", vec![(8, Marks::default())]));
+    assert_eq!(
+        (n.text.as_str(), n.marks.clone()),
+        ("**bold**", vec![(8, Marks::default())])
+    );
     assert!(d.page_undo(id, false));
     assert_eq!(d.nodes(id)[0].text, "**bold*");
 }
 
-fn typed(text: &str, kind: Kind, c: char) -> (Document, myelin_core::block::BlockId, Option<Autoformat>) {
+fn typed(
+    text: &str,
+    kind: Kind,
+    c: char,
+) -> (Document, myelin_core::block::BlockId, Option<Autoformat>) {
     let (mut d, id) = new_page(&[&text[..text.len() - c.len_utf8()]]);
     if kind != Kind::Para {
         d.set_node_kind(id, 0, kind).unwrap();
     }
     let at = text.len() - c.len_utf8();
-    d.insert(id, p(0, at), &c.to_string(), &Marks::default()).unwrap();
+    d.insert(id, p(0, at), &c.to_string(), &Marks::default())
+        .unwrap();
     let r = d.autoformat(id, p(0, at), c);
     (d, id, r)
 }
@@ -127,12 +184,28 @@ fn input_rules_trigger_only_where_they_should() {
     ] {
         let (d, id, r) = typed(src, Kind::Para, ' ');
         assert_eq!(r.unwrap().kind, Some(want.clone()), "{src}");
-        assert_eq!((d.nodes(id)[0].kind.clone(), d.nodes(id)[0].text.as_str()), (want, ""));
+        assert_eq!(
+            (d.nodes(id)[0].kind.clone(), d.nodes(id)[0].text.as_str()),
+            (want, "")
+        );
     }
     let (d, id, r) = typed("[x] ", Kind::Bullet { level: 2 }, ' ');
-    assert_eq!(r.unwrap().kind, Some(Kind::Task { level: 2, checked: true }));
+    assert_eq!(
+        r.unwrap().kind,
+        Some(Kind::Task {
+            level: 2,
+            checked: true
+        })
+    );
     assert_eq!(d.nodes(id)[0].text, "");
-    for (src, kind) in [("####### ", Kind::Para), ("a# ", Kind::Para), ("#x ", Kind::Para), ("# ", Kind::Heading(1)), ("- ", Kind::Quote { callout: None }), ("[ ] ", Kind::Para)] {
+    for (src, kind) in [
+        ("####### ", Kind::Para),
+        ("a# ", Kind::Para),
+        ("#x ", Kind::Para),
+        ("# ", Kind::Heading(1)),
+        ("- ", Kind::Quote { callout: None }),
+        ("[ ] ", Kind::Para),
+    ] {
         let (d, id, r) = typed(src, kind, ' ');
         assert!(r.is_none(), "{src}");
         assert_eq!(d.nodes(id)[0].text, src);
@@ -226,7 +299,8 @@ fn undo_reverts_only_local_steps() {
 #[test]
 fn undo_restores_a_removed_node_with_its_formatting() {
     let (mut d, id) = new_page(&["keep", "bold me"]);
-    d.set_marks(id, p(1, 0), p(1, 4), &MarkEdit::Bold(true)).unwrap();
+    d.set_marks(id, p(1, 0), p(1, 4), &MarkEdit::Bold(true))
+        .unwrap();
     d.page_undo_boundary(id);
     d.remove_node(id, 1).unwrap();
     assert!(d.page_undo(id, false));
@@ -241,9 +315,13 @@ fn nodes_insert_move_remove_convert_and_round_trip() {
     d.move_node(id, 2, 0).unwrap();
     d.move_node(id, 0, 1).unwrap();
     assert_eq!(texts(&d, id), ["b", "a", "c"]);
-    d.set_node_style(id, 1, "w", Some(myelin_core::node::Prop::Num(2.0))).unwrap();
+    d.set_node_style(id, 1, "w", Some(myelin_core::node::Prop::Num(2.0)))
+        .unwrap();
     d.move_node(id, 1, 0).unwrap();
-    assert_eq!(d.nodes(id)[0].style, [("w".to_string(), myelin_core::node::Prop::Num(2.0))]);
+    assert_eq!(
+        d.nodes(id)[0].style,
+        [("w".to_string(), myelin_core::node::Prop::Num(2.0))]
+    );
     d.remove_node(id, 2).unwrap();
     assert_eq!(d.insert_node(id, 9, NodeData::new(Kind::Rule)), None);
 
@@ -251,28 +329,62 @@ fn nodes_insert_move_remove_convert_and_round_trip() {
     assert_eq!((at, d.nodes(id)[0].text.as_str()), (p(0, 2), "a\u{1}"));
     d.set_object(id, 0, 1, "y").unwrap();
     assert_eq!(d.nodes(id)[0].objects, [(1, "y".to_string())]);
-    d.set_node_kind(id, 0, Kind::Code { lang: "rs".into() }).unwrap();
+    d.set_node_kind(id, 0, Kind::Code { lang: "rs".into() })
+        .unwrap();
     let n = &d.nodes(id)[0];
-    assert_eq!((n.text.as_str(), n.objects.len(), n.marks.len()), ("a$y$", 0, 0));
+    assert_eq!(
+        (n.text.as_str(), n.objects.len(), n.marks.len()),
+        ("a$y$", 0, 0)
+    );
     d.set_node_text(id, 0, "fn main() {}\nlet a$y$;").unwrap();
-    d.set_node_kind(id, 0, Kind::Figure { src: "s".into(), alt: "a".into(), caption: "c".into() }).unwrap();
+    d.set_node_kind(
+        id,
+        0,
+        Kind::Figure {
+            src: "s".into(),
+            alt: "a".into(),
+            caption: "c".into(),
+        },
+    )
+    .unwrap();
     d.set_figure(id, 0, "s2", "a2", "c2").unwrap();
     d.set_node_kind(id, 0, Kind::Para).unwrap();
     assert_eq!(d.nodes(id)[0].text, "");
-    assert_eq!(d.insert(id, p(0, 0), "x\ny", &Marks::default()), Some(p(0, 3)));
+    assert_eq!(
+        d.insert(id, p(0, 0), "x\ny", &Marks::default()),
+        Some(p(0, 3))
+    );
     assert_eq!(d.nodes(id)[0].text, "x y");
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(shape(&loaded, id), shape(&d, id));
-    assert_eq!(page(&loaded, id).nodes.iter().map(|n| n.id).collect::<Vec<_>>(), page(&d, id).nodes.iter().map(|n| n.id).collect::<Vec<_>>());
+    assert_eq!(
+        page(&loaded, id)
+            .nodes
+            .iter()
+            .map(|n| n.id)
+            .collect::<Vec<_>>(),
+        page(&d, id).nodes.iter().map(|n| n.id).collect::<Vec<_>>()
+    );
 }
 
 #[test]
 fn code_text_keeps_newlines_and_set_node_text_edits_only_the_difference() {
     let (mut a, id) = new_page(&[]);
-    a.insert_node(id, 0, NodeData::plain(Kind::Code { lang: String::new() }, "let a = 1;\nlet b = 2;")).unwrap();
+    a.insert_node(
+        id,
+        0,
+        NodeData::plain(
+            Kind::Code {
+                lang: String::new(),
+            },
+            "let a = 1;\nlet b = 2;",
+        ),
+    )
+    .unwrap();
     let mut b = Document::load(&a.encode()).unwrap();
     a.set_node_text(id, 0, "let a = 10;\nlet b = 2;").unwrap();
-    b.set_node_text(id, 0, "let a = 1;\nlet b = 2; // c").unwrap();
+    b.set_node_text(id, 0, "let a = 1;\nlet b = 2; // c")
+        .unwrap();
     sync(&mut a, &mut b);
     assert_eq!(texts(&a, id), ["let a = 10;\nlet b = 2; // c"]);
     assert_eq!(texts(&a, id), texts(&b, id));
@@ -286,10 +398,26 @@ fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
         let mut txn = yd.transact_mut();
         let layer = root.insert(&mut txn, "a-1", MapPrelim::default());
         let blocks = layer.insert(&mut txn, "blocks", MapPrelim::default());
-        let fields = [("kind", "page".into()), ("x", 0.0.into()), ("y", 0.0.into()), ("w", 5.0.into()), ("h", 5.0.into()), ("page_h", 880.0.into())];
-        let block = blocks.insert(&mut txn, "a-0", MapPrelim::from_iter(fields.map(|(k, v): (&str, Any)| (k.to_string(), In::from(v)))));
+        let fields = [
+            ("kind", "page".into()),
+            ("x", 0.0.into()),
+            ("y", 0.0.into()),
+            ("w", 5.0.into()),
+            ("h", 5.0.into()),
+            ("page_h", 880.0.into()),
+        ];
+        let block = blocks.insert(
+            &mut txn,
+            "a-0",
+            MapPrelim::from_iter(
+                fields.map(|(k, v): (&str, Any)| (k.to_string(), In::from(v))),
+            ),
+        );
         let node = |id: &str, kind: &str, text: Option<&str>| {
-            let mut f = vec![("id".to_string(), In::from(Any::from(id))), ("kind".to_string(), In::from(Any::from(kind)))];
+            let mut f = vec![
+                ("id".to_string(), In::from(Any::from(id))),
+                ("kind".to_string(), In::from(Any::from(kind))),
+            ];
             if let Some(t) = text {
                 f.push(("text".to_string(), In::from(TextPrelim::new(t))));
             }
@@ -309,7 +437,11 @@ fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
         );
         let _ = nodes;
     }
-    let mut d = Document::load(&yd.transact().encode_state_as_update_v1(&StateVector::default())).unwrap();
+    let mut d = Document::load(
+        &yd.transact()
+            .encode_state_as_update_v1(&StateVector::default()),
+    )
+    .unwrap();
     let id = "a-0".parse().unwrap();
     assert_eq!(texts(&d, id), ["first", "second"]);
     let a = d.page_anchor(id, 1, true).unwrap();
@@ -326,10 +458,24 @@ fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
 fn page_settings_round_trip_and_set_kind_keeps_nodes() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let settings = Page { layout: Layout::Continuous, page_numbers: true, name: "Notes".into(), ..Page::preset(Preset::A4) };
-    let id = d.add_block(l, [1.0, 2.0, 794.0, 500.0], BlockKind::Page(settings)).unwrap();
-    d.insert_node(id, 0, NodeData::plain(Kind::Para, "héllo")).unwrap();
-    d.set_kind(id, BlockKind::Page(Page { margin: 10.0, ..Page::custom() }));
+    let settings = Page {
+        layout: Layout::Continuous,
+        page_numbers: true,
+        name: "Notes".into(),
+        ..Page::preset(Preset::A4)
+    };
+    let id = d
+        .add_block(l, [1.0, 2.0, 794.0, 500.0], BlockKind::Page(settings))
+        .unwrap();
+    d.insert_node(id, 0, NodeData::plain(Kind::Para, "héllo"))
+        .unwrap();
+    d.set_kind(
+        id,
+        BlockKind::Page(Page {
+            margin: 10.0,
+            ..Page::custom()
+        }),
+    );
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(page(&loaded, id).margin, 10.0);
     assert_eq!(texts(&loaded, id), ["héllo"]);
@@ -338,11 +484,21 @@ fn page_settings_round_trip_and_set_kind_keeps_nodes() {
 
 #[test]
 fn setup_applies_paper_and_validates_margin() {
-    let custom = Page { margin: 30.0, page_h: 500.0, ..Page::custom() };
+    let custom = Page {
+        margin: 30.0,
+        page_h: 500.0,
+        ..Page::custom()
+    };
     let (p, w) = custom.setup(Some(Preset::A4), 0.5, true).unwrap();
-    assert_eq!((p.preset, p.page_h, p.margin, p.page_numbers, w), (Some(Preset::A4), 1123.0, 48.0, true, Some(794.0)));
+    assert_eq!(
+        (p.preset, p.page_h, p.margin, p.page_numbers, w),
+        (Some(Preset::A4), 1123.0, 48.0, true, Some(794.0))
+    );
     let (kept, w) = p.setup(None, 2.0, false).unwrap();
-    assert_eq!((kept.preset, kept.page_h, kept.margin, w), (None, 1123.0, 192.0, None));
+    assert_eq!(
+        (kept.preset, kept.page_h, kept.margin, w),
+        (None, 1123.0, 192.0, None)
+    );
     for bad in [-0.1, 2.01, f32::NAN, f32::INFINITY] {
         assert!(custom.setup(None, bad, false).is_none(), "{bad}");
     }

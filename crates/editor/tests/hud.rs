@@ -5,7 +5,9 @@ use ui::testing::{Harness, Role, run};
 const SIZES: [(f32, f32); 3] = [(390., 844.), (820., 1180.), (1440., 900.)];
 
 fn open(w: f32, h: f32) -> Harness {
-    Harness::open(w, h, editor::bind_text_input_keys, |window, cx| cx.new(|cx| Editor::new(window, cx)))
+    Harness::open(w, h, editor::bind_text_input_keys, |window, cx| {
+        cx.new(|cx| Editor::new(window, cx))
+    })
 }
 
 fn open_pen_panel(ui: &mut Harness) {
@@ -17,7 +19,11 @@ fn open_pen_panel(ui: &mut Harness) {
 fn selecting_a_tool_marks_only_it() {
     let mut ui = open(1440., 900.);
     ui.click("tool-2");
-    let selected: Vec<_> = ui.ids("tool-").into_iter().filter(|id| ui.get(id).selected == Some(true)).collect();
+    let selected: Vec<_> = ui
+        .ids("tool-")
+        .into_iter()
+        .filter(|id| ui.get(id).selected == Some(true))
+        .collect();
     assert_eq!(selected, ["tool-2"]);
 }
 
@@ -25,14 +31,20 @@ fn second_pen_click_toggles_the_panel() {
     let mut ui = open(1440., 900.);
     ui.click("tool-1");
     ui.click("tool-0");
-    assert!(ui.find("pen-size").is_none(), "first click only selects the pen");
+    assert!(
+        ui.find("pen-size").is_none(),
+        "first click only selects the pen"
+    );
     ui.click("tool-0");
     assert!(ui.find("pen-size").is_some());
     ui.click("tool-0");
     assert!(ui.find("pen-size").is_none());
     ui.click("tool-0");
     ui.click("tool-1");
-    assert!(ui.find("pen-size").is_none(), "switching tools closes the panel");
+    assert!(
+        ui.find("pen-size").is_none(),
+        "switching tools closes the panel"
+    );
 }
 
 fn a_press_on_the_canvas_closes_the_options() {
@@ -45,11 +57,20 @@ fn a_press_on_the_canvas_closes_the_options() {
 fn select_panel_switches_between_rectangle_and_lasso() {
     let mut ui = open(1440., 900.);
     ui.click("tool-1");
-    assert!(ui.find("select-lasso").is_none(), "first click only selects the tool");
+    assert!(
+        ui.find("select-lasso").is_none(),
+        "first click only selects the tool"
+    );
     ui.click("tool-1");
     assert_eq!(ui.get("select-rect").selected, Some(true));
     ui.click("select-lasso");
-    assert_eq!((ui.get("select-rect").selected, ui.get("select-lasso").selected), (Some(false), Some(true)));
+    assert_eq!(
+        (
+            ui.get("select-rect").selected,
+            ui.get("select-lasso").selected
+        ),
+        (Some(false), Some(true))
+    );
 }
 
 fn select_panel_looks_the_same() {
@@ -59,9 +80,16 @@ fn select_panel_looks_the_same() {
     ui.click("select-lasso");
     ui.advance(std::time::Duration::from_millis(600));
     // Anchored on the rail's select button, so a rail that moves doesn't blank the shot.
-    let (tool, seg) = (ui.get("tool-1").bounds.expect("select tool"), ui.get("select-rect").bounds.expect("segment"));
+    let (tool, seg) = (
+        ui.get("tool-1").bounds.expect("select tool"),
+        ui.get("select-rect").bounds.expect("segment"),
+    );
     let at = gpui::point(tool.origin.x - gpui::px(24.), seg.origin.y - gpui::px(56.));
-    ui.golden(env!("CARGO_MANIFEST_DIR"), "select-panel", gpui::Bounds::new(at, gpui::size(gpui::px(340.), gpui::px(150.))));
+    ui.golden(
+        env!("CARGO_MANIFEST_DIR"),
+        "select-panel",
+        gpui::Bounds::new(at, gpui::size(gpui::px(340.), gpui::px(150.))),
+    );
 }
 
 fn pen_size_slider_writes_through() {
@@ -75,29 +103,54 @@ fn picking_a_color_selects_one_swatch() {
     let mut ui = open(1440., 900.);
     open_pen_panel(&mut ui);
     ui.click("pen-color-2");
-    let on: Vec<_> = ui.ids("pen-color-").into_iter().filter(|id| ui.get(id).selected == Some(true)).collect();
+    let on: Vec<_> = ui
+        .ids("pen-color-")
+        .into_iter()
+        .filter(|id| ui.get(id).selected == Some(true))
+        .collect();
     assert_eq!(on, ["pen-color-2"]);
 }
 
 fn custom_color_can_be_added_and_removed() {
     let mut ui = open(1440., 900.);
     open_pen_panel(&mut ui);
-    let before = ui.tree().iter().filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color "))).count();
+    let before = ui
+        .tree()
+        .iter()
+        .filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color ")))
+        .count();
     ui.click("pen-color-add");
     ui.click("pen-color-commit");
-    let after = ui.tree().iter().filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color "))).count();
+    let after = ui
+        .tree()
+        .iter()
+        .filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color ")))
+        .count();
     assert_eq!(after, before + 1);
-    let remove = ui.ids("pen-color-wrap-").into_iter().find(|i| i.ends_with(".remove")).expect("a removable swatch");
+    let remove = ui
+        .ids("pen-color-wrap-")
+        .into_iter()
+        .find(|i| i.ends_with(".remove"))
+        .expect("a removable swatch");
     ui.hover(&remove.replace("-wrap", "").replace(".remove", ""));
     ui.click(&remove);
-    let gone = ui.tree().iter().filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color "))).count();
+    let gone = ui
+        .tree()
+        .iter()
+        .filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color ")))
+        .count();
     assert_eq!(gone, before);
 }
 
 fn picked_hue_is_what_gets_added() {
     let mut ui = open(1440., 900.);
     open_pen_panel(&mut ui);
-    let count = |ui: &mut Harness| ui.tree().iter().filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color "))).count();
+    let count = |ui: &mut Harness| {
+        ui.tree()
+            .iter()
+            .filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color ")))
+            .count()
+    };
     let before = count(&mut ui);
     ui.click("pen-color-add");
     ui.click("pen-color-cancel");
@@ -114,15 +167,38 @@ fn controls_fit_the_window_and_dont_overlap() {
     for (w, h) in SIZES {
         let mut ui = open(w, h);
         open_pen_panel(&mut ui);
-        let nodes: Vec<_> = ui.tree().into_iter().filter(|n| matches!(n.role, Role::Button | Role::Slider | Role::Switch | Role::RadioButton)).filter_map(|n| Some((n.id?, n.bounds?))).collect();
-        assert!(nodes.len() > 10, "{w}x{h}: only {} controls found", nodes.len());
+        let nodes: Vec<_> = ui
+            .tree()
+            .into_iter()
+            .filter(|n| {
+                matches!(
+                    n.role,
+                    Role::Button | Role::Slider | Role::Switch | Role::RadioButton
+                )
+            })
+            .filter_map(|n| Some((n.id?, n.bounds?)))
+            .collect();
+        assert!(
+            nodes.len() > 10,
+            "{w}x{h}: only {} controls found",
+            nodes.len()
+        );
         for (id, b) in &nodes {
-            assert!(b.left().as_f32() >= 0. && b.top().as_f32() >= 0. && b.right().as_f32() <= w && b.bottom().as_f32() <= h, "{w}x{h}: `{id}` leaves the window: {b:?}");
+            assert!(
+                b.left().as_f32() >= 0.
+                    && b.top().as_f32() >= 0.
+                    && b.right().as_f32() <= w
+                    && b.bottom().as_f32() <= h,
+                "{w}x{h}: `{id}` leaves the window: {b:?}"
+            );
         }
         for (i, (a, ab)) in nodes.iter().enumerate() {
             for (b, bb) in &nodes[i + 1..] {
                 let nested = a.starts_with(b.as_str()) || b.starts_with(a.as_str());
-                assert!(nested || ab.intersect(bb).is_empty(), "{w}x{h}: `{a}` overlaps `{b}`");
+                assert!(
+                    nested || ab.intersect(bb).is_empty(),
+                    "{w}x{h}: `{a}` overlaps `{b}`"
+                );
             }
         }
     }
@@ -133,11 +209,20 @@ fn pen_panel_looks_the_same() {
     open_pen_panel(&mut ui);
     ui.advance(std::time::Duration::from_millis(600));
     // The stats strip along the bottom prints a live fps, so only the rail and panel are compared.
-    ui.golden(env!("CARGO_MANIFEST_DIR"), "pen-panel", gpui::Bounds::new(gpui::point(gpui::px(0.), gpui::px(200.)), gpui::size(gpui::px(340.), gpui::px(340.))));
+    ui.golden(
+        env!("CARGO_MANIFEST_DIR"),
+        "pen-panel",
+        gpui::Bounds::new(
+            gpui::point(gpui::px(0.), gpui::px(200.)),
+            gpui::size(gpui::px(340.), gpui::px(340.)),
+        ),
+    );
 }
 
 fn focused(ui: &mut Harness) -> Option<gpui::FocusHandle> {
-    ui.cx.update_window(ui.window, |_, window, cx| window.focused(cx)).expect("window")
+    ui.cx
+        .update_window(ui.window, |_, window, cx| window.focused(cx))
+        .expect("window")
 }
 
 fn clicking_a_tool_keeps_the_canvas_focused() {
@@ -146,13 +231,20 @@ fn clicking_a_tool_keeps_the_canvas_focused() {
     assert!(canvas.is_some());
     ui.click("tool-2");
     ui.click("tool-0");
-    assert!(focused(&mut ui) == canvas, "a pointer press on the rail must not take the canvas's keys");
+    assert!(
+        focused(&mut ui) == canvas,
+        "a pointer press on the rail must not take the canvas's keys"
+    );
 }
 
 fn keyboard_reaches_and_activates_the_rail() {
     let mut ui = open(1440., 900.);
     ui.press("tab");
-    assert_eq!(ui.focused().as_deref(), Some("insert"), "Tab from the canvas enters the HUD");
+    assert_eq!(
+        ui.focused().as_deref(),
+        Some("insert"),
+        "Tab from the canvas enters the HUD"
+    );
     ui.focus("tool-2");
     ui.press("enter");
     assert_eq!(ui.get("tool-2").selected, Some(true));
@@ -167,7 +259,10 @@ fn the_insert_menu_opens_walks_chooses_and_closes_by_key() {
     let canvas = focused(&mut ui);
     ui.click("insert");
     assert!(ui.find("insert-audio").is_some());
-    assert!(focused(&mut ui) == canvas, "a pointer open leaves the canvas its keys");
+    assert!(
+        focused(&mut ui) == canvas,
+        "a pointer open leaves the canvas its keys"
+    );
     ui.click("insert");
     assert!(ui.find("insert-audio").is_none());
 
@@ -184,7 +279,11 @@ fn the_insert_menu_opens_walks_chooses_and_closes_by_key() {
     assert_eq!(ui.focused().as_deref(), Some("insert-audio"));
     ui.press("enter");
     assert!(ui.find("insert-audio").is_none());
-    assert_eq!(ui.focused().as_deref(), Some("insert"), "choosing returns to the button");
+    assert_eq!(
+        ui.focused().as_deref(),
+        Some("insert"),
+        "choosing returns to the button"
+    );
 }
 
 fn layer_rows_are_a_radio_group_over_the_active_layer() {
@@ -196,7 +295,10 @@ fn layer_rows_are_a_radio_group_over_the_active_layer() {
     ui.focus("layer-1");
     ui.press("down");
     assert_eq!(ui.focused().as_deref(), Some("layer-0"));
-    assert_eq!((ui.get("layer-0").selected, ui.get("layer-1").selected), (Some(true), Some(false)));
+    assert_eq!(
+        (ui.get("layer-0").selected, ui.get("layer-1").selected),
+        (Some(true), Some(false))
+    );
     ui.press("escape");
     assert!(ui.find("add-layer").is_none());
 }
@@ -211,22 +313,49 @@ fn every_popover_control_takes_touches() {
             e
         });
         let ed = editor.expect("editor");
-        for (tool, again) in [("tool-1", true), ("tool-0", true), ("tool-6", true), ("insert", false), ("layers-toggle", false)] {
+        for (tool, again) in [
+            ("tool-1", true),
+            ("tool-0", true),
+            ("tool-6", true),
+            ("insert", false),
+            ("layers-toggle", false),
+        ] {
             ui.click(tool);
             if again {
                 ui.click(tool);
             }
             ui.advance(std::time::Duration::from_millis(600));
-            for n in ui.tree().into_iter().filter(|n| matches!(n.role, Role::Button | Role::Slider | Role::Switch | Role::RadioButton | Role::MenuItem)) {
-                let (Some(id), Some(b)) = (n.id, n.bounds) else { continue };
+            for n in ui.tree().into_iter().filter(|n| {
+                matches!(
+                    n.role,
+                    Role::Button
+                        | Role::Slider
+                        | Role::Switch
+                        | Role::RadioButton
+                        | Role::MenuItem
+                )
+            }) {
+                let (Some(id), Some(b)) = (n.id, n.bounds) else {
+                    continue;
+                };
                 let c = [b.center().x.as_f32(), b.center().y.as_f32()];
-                let routed = ui.cx.update_window(ui.window, |_, window, cx| ed.read(cx).on_hud(window, cx, c)).expect("window");
+                let routed = ui
+                    .cx
+                    .update_window(ui.window, |_, window, cx| ed.read(cx).on_hud(window, cx, c))
+                    .expect("window");
                 assert!(routed, "{w}x{h}: a touch on `{id}` would go to the canvas");
             }
             ui.click(tool);
         }
         let mid = [w / 2.0, h / 2.0];
-        assert!(!ui.cx.update_window(ui.window, |_, window, cx| ed.read(cx).on_hud(window, cx, mid)).expect("window"), "{w}x{h}: open canvas must still draw");
+        assert!(
+            !ui.cx
+                .update_window(ui.window, |_, window, cx| ed
+                    .read(cx)
+                    .on_hud(window, cx, mid))
+                .expect("window"),
+            "{w}x{h}: open canvas must still draw"
+        );
     }
 }
 
@@ -236,37 +365,96 @@ fn a_touch_drag_slides_a_slider() {
     let b = ui.get("pen-size").bounds.expect("slider");
     let y = b.center().y;
     let touch = |ui: &mut Harness, phase, x: gpui::Pixels| {
-        let e = gpui::TouchEvent { id: gpui::TouchId(1), phase, position: gpui::point(x, y), predicted_position: None, force: None };
-        ui.cx.update_window(ui.window, |_, window, cx| window.dispatch_event(gpui::PlatformInput::Touch(e), cx)).expect("window");
+        let e = gpui::TouchEvent {
+            id: gpui::TouchId(1),
+            phase,
+            position: gpui::point(x, y),
+            predicted_position: None,
+            force: None,
+        };
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.dispatch_event(gpui::PlatformInput::Touch(e), cx)
+            })
+            .expect("window");
         ui.frame();
     };
     touch(&mut ui, gpui::TouchPhase::Started, b.left() + gpui::px(4.));
     let low = ui.get("pen-size").value.expect("value");
     for k in 1..=10 {
-        touch(&mut ui, gpui::TouchPhase::Moved, b.left() + b.size.width * (k as f32 / 10.));
+        touch(
+            &mut ui,
+            gpui::TouchPhase::Moved,
+            b.left() + b.size.width * (k as f32 / 10.),
+        );
     }
     touch(&mut ui, gpui::TouchPhase::Ended, b.right());
-    assert!(ui.get("pen-size").value.expect("value") > low + 10., "dragging the size slider by touch must move it");
+    assert!(
+        ui.get("pen-size").value.expect("value") > low + 10.,
+        "dragging the size slider by touch must move it"
+    );
 }
 
 fn main() {
     run(&[
-        ("selecting_a_tool_marks_only_it", selecting_a_tool_marks_only_it),
-        ("clicking_a_tool_keeps_the_canvas_focused", clicking_a_tool_keeps_the_canvas_focused),
-        ("keyboard_reaches_and_activates_the_rail", keyboard_reaches_and_activates_the_rail),
-        ("the_insert_menu_opens_walks_chooses_and_closes_by_key", the_insert_menu_opens_walks_chooses_and_closes_by_key),
-        ("layer_rows_are_a_radio_group_over_the_active_layer", layer_rows_are_a_radio_group_over_the_active_layer),
-        ("second_pen_click_toggles_the_panel", second_pen_click_toggles_the_panel),
-        ("a_press_on_the_canvas_closes_the_options", a_press_on_the_canvas_closes_the_options),
-        ("every_popover_control_takes_touches", every_popover_control_takes_touches),
+        (
+            "selecting_a_tool_marks_only_it",
+            selecting_a_tool_marks_only_it,
+        ),
+        (
+            "clicking_a_tool_keeps_the_canvas_focused",
+            clicking_a_tool_keeps_the_canvas_focused,
+        ),
+        (
+            "keyboard_reaches_and_activates_the_rail",
+            keyboard_reaches_and_activates_the_rail,
+        ),
+        (
+            "the_insert_menu_opens_walks_chooses_and_closes_by_key",
+            the_insert_menu_opens_walks_chooses_and_closes_by_key,
+        ),
+        (
+            "layer_rows_are_a_radio_group_over_the_active_layer",
+            layer_rows_are_a_radio_group_over_the_active_layer,
+        ),
+        (
+            "second_pen_click_toggles_the_panel",
+            second_pen_click_toggles_the_panel,
+        ),
+        (
+            "a_press_on_the_canvas_closes_the_options",
+            a_press_on_the_canvas_closes_the_options,
+        ),
+        (
+            "every_popover_control_takes_touches",
+            every_popover_control_takes_touches,
+        ),
         ("a_touch_drag_slides_a_slider", a_touch_drag_slides_a_slider),
-        ("select_panel_switches_between_rectangle_and_lasso", select_panel_switches_between_rectangle_and_lasso),
+        (
+            "select_panel_switches_between_rectangle_and_lasso",
+            select_panel_switches_between_rectangle_and_lasso,
+        ),
         ("select_panel_looks_the_same", select_panel_looks_the_same),
-        ("pen_size_slider_writes_through", pen_size_slider_writes_through),
-        ("picking_a_color_selects_one_swatch", picking_a_color_selects_one_swatch),
-        ("custom_color_can_be_added_and_removed", custom_color_can_be_added_and_removed),
-        ("picked_hue_is_what_gets_added", picked_hue_is_what_gets_added),
+        (
+            "pen_size_slider_writes_through",
+            pen_size_slider_writes_through,
+        ),
+        (
+            "picking_a_color_selects_one_swatch",
+            picking_a_color_selects_one_swatch,
+        ),
+        (
+            "custom_color_can_be_added_and_removed",
+            custom_color_can_be_added_and_removed,
+        ),
+        (
+            "picked_hue_is_what_gets_added",
+            picked_hue_is_what_gets_added,
+        ),
         ("pen_panel_looks_the_same", pen_panel_looks_the_same),
-        ("controls_fit_the_window_and_dont_overlap", controls_fit_the_window_and_dont_overlap),
+        (
+            "controls_fit_the_window_and_dont_overlap",
+            controls_fit_the_window_and_dont_overlap,
+        ),
     ]);
 }

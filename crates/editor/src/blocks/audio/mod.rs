@@ -1,6 +1,10 @@
 use std::collections::HashMap;
 
-use gpui::{Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, Hsla, Role, SharedString, Stateful, Transformation, Window, div, prelude::*, px, radians, relative, svg};
+use gpui::{
+    Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, Hsla, Role,
+    SharedString, Stateful, Transformation, Window, div, prelude::*, px, radians, relative,
+    svg,
+};
 use myelin_core::{
     block::{BlobId, BlockId, BlockKind},
     doc::{Document, ElementHandle},
@@ -15,8 +19,8 @@ use crate::{
     view::CanvasView,
 };
 
-pub mod dsp;
 mod device;
+pub mod dsp;
 #[cfg(not(target_family = "wasm"))]
 mod native;
 mod state;
@@ -64,20 +68,38 @@ fn tint(c: Hsla, alpha: f32, srgb: bool) -> [f32; 4] {
 
 impl Default for AudioRenderer {
     fn default() -> Self {
-        Self { peaks: HashMap::new(), start: Instant::now() }
+        Self {
+            peaks: HashMap::new(),
+            start: Instant::now(),
+        }
     }
 }
 
 impl AudioRenderer {
     #[allow(clippy::too_many_arguments)]
-    pub fn prepare(&mut self, ctx: &mut PrepareCtx, text: &mut TextRenderer, io: &AudioIo, client: u64, th: &Theme, srgb: bool, cx: &App) {
+    pub fn prepare(
+        &mut self,
+        ctx: &mut PrepareCtx,
+        text: &mut TextRenderer,
+        io: &AudioIo,
+        client: u64,
+        th: &Theme,
+        srgb: bool,
+        cx: &App,
+    ) {
         let p = &th.tokens.palette;
         for item in ctx.blocks {
-            let BlockKind::Audio { blob, transcript } = &item.el.kind else { continue };
+            let BlockKind::Audio { blob, transcript } = &item.el.kind else {
+                continue;
+            };
             let r = item.rect;
             let s = r[2] / NATURAL[0];
             let face = io.face(client, item.el.id, blob.as_deref(), transcript, ctx.blobs);
-            let body_w = if face.captions.is_some() { CAPTIONS_BODY_W } else { BODY_W };
+            let body_w = if face.captions.is_some() {
+                CAPTIONS_BODY_W
+            } else {
+                BODY_W
+            };
             ctx.frame_shadow(r, srgb);
             ctx.quads.push(Quad::rounded(r, FRAME_RADIUS, ctx.card));
             if let Some(b) = face.button {
@@ -85,14 +107,32 @@ impl AudioRenderer {
                     Button::Stop => p.destructive,
                     _ => p.deep,
                 };
-                ctx.quads.push(Quad::rounded([r[0] + BUTTON_AT[0] * s, r[1] + BUTTON_AT[1] * s, BUTTON * s, BUTTON * s], BUTTON * s / 2.0, tint(fill, 1.0, srgb)));
+                ctx.quads.push(Quad::rounded(
+                    [
+                        r[0] + BUTTON_AT[0] * s,
+                        r[1] + BUTTON_AT[1] * s,
+                        BUTTON * s,
+                        BUTTON * s,
+                    ],
+                    BUTTON * s / 2.0,
+                    tint(fill, 1.0, srgb),
+                ));
             }
             let (x0, y0, h) = (r[0] + BODY_AT[0] * s, r[1] + BODY_AT[1] * s, WAVE_H * s);
             let track = tint(p.off, 0.5, srgb);
             let mut bar = |i: usize, n: usize, height: f32, color: [f32; 4]| {
                 let gap = (body_w - n as f32 * BAR_W) / (n - 1) as f32;
                 let bh = height.max(MIN_BAR * s);
-                ctx.quads.push(Quad::rounded([x0 + i as f32 * (BAR_W + gap) * s, y0 + (h - bh) / 2.0, BAR_W * s, bh], s, color));
+                ctx.quads.push(Quad::rounded(
+                    [
+                        x0 + i as f32 * (BAR_W + gap) * s,
+                        y0 + (h - bh) / 2.0,
+                        BAR_W * s,
+                        bh,
+                    ],
+                    s,
+                    color,
+                ));
             };
             match face.bars {
                 Bars::Flat => (0..dsp::BARS).for_each(|i| bar(i, dsp::BARS, 0.0, track)),
@@ -100,14 +140,24 @@ impl AudioRenderer {
                     let t = self.start.elapsed().as_secs_f32();
                     for i in 0..RECORDING_BARS {
                         let amp = 0.3 + 0.4 * (i as f32 * 0.2).sin().abs();
-                        let v = 0.5 + amp * (t * (1.5 + (i % 5) as f32 * 0.3) + i as f32 * 0.4).sin();
-                        bar(i, RECORDING_BARS, v * h * 0.85, tint(p.destructive, 0.5 + 0.5 * v, srgb));
+                        let v = 0.5
+                            + amp * (t * (1.5 + (i % 5) as f32 * 0.3) + i as f32 * 0.4).sin();
+                        bar(
+                            i,
+                            RECORDING_BARS,
+                            v * h * 0.85,
+                            tint(p.destructive, 0.5 + 0.5 * v, srgb),
+                        );
                     }
                 }
                 Bars::Peaks { progress } => {
                     let blob = blob.as_ref().expect("peaks imply a blob");
                     let peaks = &mut self.peaks.entry(blob.clone()).or_insert_with(|| {
-                        let pcm = ctx.blobs.get(blob).map(|b| dsp::decode(&b)).unwrap_or_default();
+                        let pcm = ctx
+                            .blobs
+                            .get(blob)
+                            .map(|b| dsp::decode(&b))
+                            .unwrap_or_default();
                         (dsp::peaks(&pcm, dsp::BARS), true)
                     });
                     peaks.1 = true;
@@ -115,19 +165,46 @@ impl AudioRenderer {
                     let gap = (body_w - dsp::BARS as f32 * BAR_W) / (dsp::BARS - 1) as f32;
                     for (i, peak) in peaks.0.iter().copied().enumerate() {
                         let end = i as f32 * (BAR_W + gap) + BAR_W;
-                        bar(i, dsp::BARS, peak * h * 0.85, if end < body_w * progress { played } else { track });
+                        bar(
+                            i,
+                            dsp::BARS,
+                            peak * h * 0.85,
+                            if end < body_w * progress {
+                                played
+                            } else {
+                                track
+                            },
+                        );
                     }
                 }
             }
             let (label, color) = match face.status {
                 Status::Tap => (ui::t!(cx, canvas.audioPlayer.tapToRecord), p.muted),
-                Status::Waiting => (ui::t!(cx, canvas.audioPlayer.waitingForRecording), p.muted),
-                Status::Error => (ui::t!(cx, canvas.audioPlayer.micUnavailable), p.destructive_text),
+                Status::Waiting => {
+                    (ui::t!(cx, canvas.audioPlayer.waitingForRecording), p.muted)
+                }
+                Status::Error => (
+                    ui::t!(cx, canvas.audioPlayer.micUnavailable),
+                    p.destructive_text,
+                ),
                 Status::Time(t) => (t.into(), p.muted),
-                Status::Notice(Notice::NoSpeech) => (ui::t!(cx, canvas.audioPlayer.noSpeechDetected), p.muted),
-                Status::Notice(Notice::Failed) => (ui::t!(cx, canvas.audioPlayer.transcriptionFailed), p.destructive_text),
+                Status::Notice(Notice::NoSpeech) => {
+                    (ui::t!(cx, canvas.audioPlayer.noSpeechDetected), p.muted)
+                }
+                Status::Notice(Notice::Failed) => (
+                    ui::t!(cx, canvas.audioPlayer.transcriptionFailed),
+                    p.destructive_text,
+                ),
             };
-            text.label(ctx, item.el.id, &label, TIME_H * s, body_w * s, [x0, r[1] + TIME_AT * s], tint(color, 1.0, srgb));
+            text.label(
+                ctx,
+                item.el.id,
+                &label,
+                TIME_H * s,
+                body_w * s,
+                [x0, r[1] + TIME_AT * s],
+                tint(color, 1.0, srgb),
+            );
         }
     }
 
@@ -137,27 +214,53 @@ impl AudioRenderer {
 }
 
 /// The buttons and transcript, drawn as real controls over the GPU card; the rest of the card stays click-through.
-pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window, cx: &mut Context<CanvasView>) -> Option<AnyElement> {
+pub fn overlay(
+    io: &AudioIo,
+    doc: &Document,
+    session: &Session,
+    window: &Window,
+    cx: &mut Context<CanvasView>,
+) -> Option<AnyElement> {
     let th = Theme::get(cx);
     let p = &th.tokens.palette;
     let (o, z) = (session.camera.offset, session.camera.zoom);
     let vp = window.viewport_size();
     let mut out = div().absolute().size_full();
     let mut any = false;
-    let blocks: Vec<_> = doc.layers().iter().filter(|l| l.visible).flat_map(|l| doc.blocks(l.id)).map(|b| (b, session.block_rect(b))).collect();
+    let blocks: Vec<_> = doc
+        .layers()
+        .iter()
+        .filter(|l| l.visible)
+        .flat_map(|l| doc.blocks(l.id))
+        .map(|b| (b, session.block_rect(b)))
+        .collect();
     for (i, &(b, r)) in blocks.iter().enumerate() {
-        let BlockKind::Audio { blob, transcript } = &b.kind else { continue };
+        let BlockKind::Audio { blob, transcript } = &b.kind else {
+            continue;
+        };
         // Controls float above the GPU canvas, so hide any that a block drawn later covers.
         let covered = |at: [f32; 2], size: f32| {
             let k = r[2] / NATURAL[0];
             let (x0, y0, side) = (r[0] + at[0] * k, r[1] + at[1] * k, size * k);
-            blocks[i + 1..].iter().any(|(_, q)| x0 < q[0] + q[2] && q[0] < x0 + side && y0 < q[1] + q[3] && q[1] < y0 + side)
+            blocks[i + 1..].iter().any(|(_, q)| {
+                x0 < q[0] + q[2] && q[0] < x0 + side && y0 < q[1] + q[3] && q[1] < y0 + side
+            })
         };
         let (x, y, s) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] / NATURAL[0] * z);
-        if x > vp.width.as_f32() || y > vp.height.as_f32() || x + r[2] * z < 0.0 || y + r[3] * z < 0.0 {
+        if x > vp.width.as_f32()
+            || y > vp.height.as_f32()
+            || x + r[2] * z < 0.0
+            || y + r[3] * z < 0.0
+        {
             continue;
         }
-        let face = io.face(doc.client_id(), b.id, blob.as_deref(), transcript, &doc.blobs);
+        let face = io.face(
+            doc.client_id(),
+            b.id,
+            blob.as_deref(),
+            transcript,
+            &doc.blobs,
+        );
         let id = b.id;
         if let Some(button) = face.button.filter(|_| !covered(BUTTON_AT, BUTTON)) {
             let (icon, label) = match button {
@@ -167,27 +270,48 @@ pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window,
                 Button::Play => (icons::PLAY, ui::t!(cx, canvas.audioPlayer.playAudio)),
                 Button::Pause => (icons::PAUSE, ui::t!(cx, canvas.audioPlayer.pauseAudio)),
             };
-            let button_el =
-                ui::named(div(), Role::Button, gpui::SharedString::from(format!("audio-{id}")), label)
-                    .absolute()
-                    .left(px(x + BUTTON_AT[0] * s))
-                    .top(px(y + BUTTON_AT[1] * s))
-                    .size(px(BUTTON * s))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .occlude()
-                    .cursor_pointer()
-                    .child(svg().path(icon).size(px(16.0 * s)).flex_none().text_color(p.on_deep))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.audio.toggle(&mut this.doc, id);
-                        cx.notify();
-                    }));
+            let button_el = ui::named(
+                div(),
+                Role::Button,
+                gpui::SharedString::from(format!("audio-{id}")),
+                label,
+            )
+            .absolute()
+            .left(px(x + BUTTON_AT[0] * s))
+            .top(px(y + BUTTON_AT[1] * s))
+            .size(px(BUTTON * s))
+            .rounded_full()
+            .flex()
+            .items_center()
+            .justify_center()
+            .occlude()
+            .cursor_pointer()
+            .child(
+                svg()
+                    .path(icon)
+                    .size(px(16.0 * s))
+                    .flex_none()
+                    .text_color(p.on_deep),
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.audio.toggle(&mut this.doc, id);
+                cx.notify();
+            }));
             out = out.child(button_el);
         }
-        if let Some(c) = face.captions.filter(|_| !covered(CAPTIONS_AT, CAPTIONS_SIZE)) {
-            out = out.child(captions_button(c, id, (x, y, s), p.muted, p.fg, p.hover, cx));
+        if let Some(c) = face
+            .captions
+            .filter(|_| !covered(CAPTIONS_AT, CAPTIONS_SIZE))
+        {
+            out = out.child(captions_button(
+                c,
+                id,
+                (x, y, s),
+                p.muted,
+                p.fg,
+                p.hover,
+                cx,
+            ));
         }
         if let Some(panel) = io.panel(id).filter(|_| !transcript.is_empty()) {
             let active = dsp::active_segment(transcript, io.position(id));
@@ -199,16 +323,21 @@ pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window,
             let rows = transcript.iter().enumerate().map(|(i, seg)| {
                 let time = dsp::format_time(seg.start);
                 let start = seg.start;
-                let seek = ui::named(div(), Role::Button, SharedString::from(format!("audio-seek-{id}-{i}")), ui::t!(cx, canvas.audioPlayer.playFrom, time = time))
-                    .flex_none()
-                    .text_color(p.muted)
-                    .cursor_pointer()
-                    .hover_style(|d| d.text_color(p.fg))
-                    .child(time)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.audio.seek(&this.doc, id, start);
-                        cx.notify();
-                    }));
+                let seek = ui::named(
+                    div(),
+                    Role::Button,
+                    SharedString::from(format!("audio-seek-{id}-{i}")),
+                    ui::t!(cx, canvas.audioPlayer.playFrom, time = time),
+                )
+                .flex_none()
+                .text_color(p.muted)
+                .cursor_pointer()
+                .hover_style(|d| d.text_color(p.fg))
+                .child(time)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.audio.seek(&this.doc, id, start);
+                    cx.notify();
+                }));
                 div()
                     .flex()
                     .gap(px(8.0 * s))
@@ -220,27 +349,40 @@ pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window,
                     .child(seek)
                     .child(div().min_w_0().child(seg.text.clone()))
             });
-            let panel_el = ui::named(div(), Role::List, SharedString::from(format!("audio-transcript-{id}")), ui::t!(cx, canvas.audioPlayer.showTranscript))
-                .absolute()
-                .left(px(x))
-                .top(px(y + (NATURAL[1] + PANEL_GAP) * s))
-                .w(px(NATURAL[0] * s))
-                .max_h(px(PANEL_MAX_H * s))
-                .overflow_y_scroll()
-                .track_scroll(&panel.scroll)
-                .py(px(10.0 * s))
-                .px(px(12.0 * s))
-                .bg(p.card)
-                .border(px(s))
-                .border_color(p.border_strong)
-                .rounded(px(10.0 * s))
-                .shadow(vec![BoxShadow::new(px(0.0), px(8.0 * s), gpui::hsla(0.0, 0.0, 0.0, if th.dark { 0.4 } else { 0.18 })).blur_radius(px(24.0 * s)).spread_radius(px(-8.0 * s))])
-                .text_size(px(PANEL_TEXT * s))
-                .line_height(relative(1.5))
-                .text_color(p.fg)
-                .occlude()
-                .on_scroll_wheel(cx.listener(move |this, _, _, _| this.audio.unfollow(id)))
-                .children(rows);
+            let panel_el = ui::named(
+                div(),
+                Role::List,
+                SharedString::from(format!("audio-transcript-{id}")),
+                ui::t!(cx, canvas.audioPlayer.showTranscript),
+            )
+            .absolute()
+            .left(px(x))
+            .top(px(y + (NATURAL[1] + PANEL_GAP) * s))
+            .w(px(NATURAL[0] * s))
+            .max_h(px(PANEL_MAX_H * s))
+            .overflow_y_scroll()
+            .track_scroll(&panel.scroll)
+            .py(px(10.0 * s))
+            .px(px(12.0 * s))
+            .bg(p.card)
+            .border(px(s))
+            .border_color(p.border_strong)
+            .rounded(px(10.0 * s))
+            .shadow(vec![
+                BoxShadow::new(
+                    px(0.0),
+                    px(8.0 * s),
+                    gpui::hsla(0.0, 0.0, 0.0, if th.dark { 0.4 } else { 0.18 }),
+                )
+                .blur_radius(px(24.0 * s))
+                .spread_radius(px(-8.0 * s)),
+            ])
+            .text_size(px(PANEL_TEXT * s))
+            .line_height(relative(1.5))
+            .text_color(p.fg)
+            .occlude()
+            .on_scroll_wheel(cx.listener(move |this, _, _, _| this.audio.unfollow(id)))
+            .children(rows);
             out = out.child(panel_el);
         }
         any = true;
@@ -252,42 +394,81 @@ pub fn overlay(io: &AudioIo, doc: &Document, session: &Session, window: &Window,
 pub fn insert(view: &mut CanvasView, viewport: [f32; 2]) {
     let (doc, s) = (&mut view.doc, &mut view.session);
     let (min, max) = s.camera.visible(viewport);
-    let at = [(min[0] + max[0] - NATURAL[0]) / 2.0, (min[1] + max[1] - NATURAL[1]) / 2.0];
+    let at = [
+        (min[0] + max[0] - NATURAL[0]) / 2.0,
+        (min[1] + max[1] - NATURAL[1]) / 2.0,
+    ];
     let layer = s.active_layer(doc).unwrap_or_else(|| doc.add_layer());
     s.set_active_layer(doc, layer);
-    if let Some(id) = doc.add_block(layer, [at[0], at[1], NATURAL[0], NATURAL[1]], BlockKind::Audio { blob: None, transcript: Vec::new() }) {
+    if let Some(id) = doc.add_block(
+        layer,
+        [at[0], at[1], NATURAL[0], NATURAL[1]],
+        BlockKind::Audio {
+            blob: None,
+            transcript: Vec::new(),
+        },
+    ) {
         s.set_tool(Tool::Select);
         s.selected = Some(ElementHandle::Block(id));
     }
 }
 
-fn captions_button(c: Captions, id: BlockId, (x, y, s): (f32, f32, f32), muted: Hsla, fg: Hsla, hover: Hsla, cx: &mut Context<CanvasView>) -> Stateful<Div> {
+fn captions_button(
+    c: Captions,
+    id: BlockId,
+    (x, y, s): (f32, f32, f32),
+    muted: Hsla,
+    fg: Hsla,
+    hover: Hsla,
+    cx: &mut Context<CanvasView>,
+) -> Stateful<Div> {
     let (icon, label) = match c {
         Captions::Transcribe => (icons::CAPTIONS, ui::t!(cx, canvas.audioPlayer.transcribe)),
         Captions::Busy => (icons::LOADER, ui::t!(cx, canvas.audioPlayer.transcribing)),
-        Captions::Show => (icons::CAPTIONS, ui::t!(cx, canvas.audioPlayer.showTranscript)),
-        Captions::Hide => (icons::CAPTIONS, ui::t!(cx, canvas.audioPlayer.hideTranscript)),
+        Captions::Show => (
+            icons::CAPTIONS,
+            ui::t!(cx, canvas.audioPlayer.showTranscript),
+        ),
+        Captions::Hide => (
+            icons::CAPTIONS,
+            ui::t!(cx, canvas.audioPlayer.hideTranscript),
+        ),
     };
-    let glyph = svg().path(icon).size(px(14.0 * s)).flex_none().text_color(if c == Captions::Hide { fg } else { muted });
+    let glyph = svg()
+        .path(icon)
+        .size(px(14.0 * s))
+        .flex_none()
+        .text_color(if c == Captions::Hide { fg } else { muted });
     let glyph = match c {
         Captions::Busy => glyph
-            .with_animation(SharedString::from(format!("audio-spin-{id}")), Animation::new(std::time::Duration::from_secs(1)).repeat(), |g, t| {
-                g.with_transformation(Transformation::rotate(radians(t * std::f32::consts::TAU)))
-            })
+            .with_animation(
+                SharedString::from(format!("audio-spin-{id}")),
+                Animation::new(std::time::Duration::from_secs(1)).repeat(),
+                |g, t| {
+                    g.with_transformation(Transformation::rotate(radians(
+                        t * std::f32::consts::TAU,
+                    )))
+                },
+            )
             .into_any_element(),
         _ => glyph.into_any_element(),
     };
-    let el = ui::named(div(), Role::Button, SharedString::from(format!("audio-captions-{id}")), label)
-        .absolute()
-        .left(px(x + CAPTIONS_AT[0] * s))
-        .top(px(y + CAPTIONS_AT[1] * s))
-        .size(px(CAPTIONS_SIZE * s))
-        .rounded(px(6.0 * s))
-        .flex()
-        .items_center()
-        .justify_center()
-        .occlude()
-        .child(glyph);
+    let el = ui::named(
+        div(),
+        Role::Button,
+        SharedString::from(format!("audio-captions-{id}")),
+        label,
+    )
+    .absolute()
+    .left(px(x + CAPTIONS_AT[0] * s))
+    .top(px(y + CAPTIONS_AT[1] * s))
+    .size(px(CAPTIONS_SIZE * s))
+    .rounded(px(6.0 * s))
+    .flex()
+    .items_center()
+    .justify_center()
+    .occlude()
+    .child(glyph);
     match c {
         Captions::Busy => el,
         _ => el

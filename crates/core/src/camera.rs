@@ -33,7 +33,10 @@ impl Default for Camera {
 
 impl Camera {
     pub fn screen_to_world(&self, s: [f32; 2]) -> [f32; 2] {
-        [s[0] / self.zoom - self.offset[0], s[1] / self.zoom - self.offset[1]]
+        [
+            s[0] / self.zoom - self.offset[0],
+            s[1] / self.zoom - self.offset[1],
+        ]
     }
 
     pub fn zoom_around(&mut self, screen: [f32; 2], zoom: f32) {
@@ -54,9 +57,14 @@ impl Camera {
     pub fn pan_by(&mut self, d: [f32; 2], now: Instant) {
         self.pan = [self.pan[0] + d[0], self.pan[1] + d[1]];
         self.samples.push((self.pan, now));
-        let first_live = self.samples.iter().position(|s| now.duration_since(s.1) <= SAMPLE_WINDOW);
+        let first_live = self
+            .samples
+            .iter()
+            .position(|s| now.duration_since(s.1) <= SAMPLE_WINDOW);
         // Keep one sample older than the window so two samples always bound it.
-        let drop = first_live.unwrap_or(self.samples.len() - 1).saturating_sub(1);
+        let drop = first_live
+            .unwrap_or(self.samples.len() - 1)
+            .saturating_sub(1);
         self.samples.drain(..drop);
         self.offset[0] += d[0] / self.zoom;
         self.offset[1] += d[1] / self.zoom;
@@ -65,7 +73,9 @@ impl Camera {
     pub fn end_pan(&mut self, now: Instant) {
         let (first, last) = (self.samples.first().copied(), self.samples.last().copied());
         self.samples.clear();
-        let (Some(first), Some(last)) = (first, last) else { return };
+        let (Some(first), Some(last)) = (first, last) else {
+            return;
+        };
         if now.duration_since(last.1) > SAMPLE_WINDOW {
             return;
         }
@@ -93,7 +103,9 @@ impl Camera {
     }
 
     pub fn tick(&mut self, now: Instant) {
-        let (Some(v), Some(last)) = (self.velocity, self.last_tick) else { return };
+        let (Some(v), Some(last)) = (self.velocity, self.last_tick) else {
+            return;
+        };
         let ms = (now.saturating_duration_since(last).as_secs_f32() * 1000.0).min(32.0);
         self.last_tick = Some(now);
         self.offset[0] += v[0] * ms / self.zoom;
@@ -106,7 +118,10 @@ impl Camera {
     /// Puts `world` at the centre of a viewport of `size`, keeping the zoom.
     pub fn center_on(&mut self, world: [f32; 2], size: [f32; 2]) {
         self.velocity = None;
-        self.offset = [size[0] / 2.0 / self.zoom - world[0], size[1] / 2.0 / self.zoom - world[1]];
+        self.offset = [
+            size[0] / 2.0 / self.zoom - world[0],
+            size[1] / 2.0 / self.zoom - world[1],
+        ];
     }
 
     pub fn visible(&self, size: [f32; 2]) -> ([f32; 2], [f32; 2]) {

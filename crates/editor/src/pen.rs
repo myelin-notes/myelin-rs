@@ -16,7 +16,13 @@ pub struct Pen {
 
 impl Default for Pen {
     fn default() -> Self {
-        Self { width: STROKE_WIDTH, pressure: true, streamline_px: 3.0, dashed: false, color: 0 }
+        Self {
+            width: STROKE_WIDTH,
+            pressure: true,
+            streamline_px: 3.0,
+            dashed: false,
+            color: 0,
+        }
     }
 }
 
@@ -54,9 +60,15 @@ impl StrokeBuilder {
         };
         let step = (world[0] - prev_in[0]).hypot(world[1] - prev_in[1]) * zoom;
         let t = 1.0 - (-step / self.pen.streamline_px.max(1e-6)).exp();
-        let p = prev.map_or(world, |p| [p[0] + (world[0] - p[0]) * t, p[1] + (world[1] - p[1]) * t]);
+        let p = prev.map_or(world, |p| {
+            [p[0] + (world[0] - p[0]) * t, p[1] + (world[1] - p[1]) * t]
+        });
         let mut ema = self.ema;
-        let r = radius(self.pen.width, &mut ema, if self.pen.pressure { pressure } else { 0.5 });
+        let r = radius(
+            self.pen.width,
+            &mut ema,
+            if self.pen.pressure { pressure } else { 0.5 },
+        );
         if predicted {
             self.tail_input = world;
             self.tail.push([p[0], p[1], r]);
@@ -74,7 +86,10 @@ impl StrokeBuilder {
     }
 
     pub fn points(&self) -> impl Iterator<Item = &P3> {
-        self.settled.iter().chain(self.simp.get(1..).unwrap_or(&[])).chain(&self.tail)
+        self.settled
+            .iter()
+            .chain(self.simp.get(1..).unwrap_or(&[]))
+            .chain(&self.tail)
     }
 
     /// Packed records in the pen's style plus the first and last points; `None` if no input arrived.
@@ -118,7 +133,12 @@ impl StrokeBuilder {
     fn settle_to(&mut self, k: usize) {
         self.settled.extend_from_slice(&self.simp[1..=k]);
         // rdp keeps copies of window points in order, so the first match is the kept one.
-        let at = self.window.iter().skip(1).position(|w| *w == self.simp[k]).map_or(0, |i| i + 1);
+        let at = self
+            .window
+            .iter()
+            .skip(1)
+            .position(|w| *w == self.simp[k])
+            .map_or(0, |i| i + 1);
         self.window.drain(..at);
         self.resimplify();
     }

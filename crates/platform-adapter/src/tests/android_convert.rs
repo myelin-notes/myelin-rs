@@ -32,7 +32,8 @@ fn contacts_never_reuse_ids() {
 #[test]
 fn keystrokes() {
     let key = |code, meta, chars: char, base: char| {
-        keystroke(code, meta, chars as u32, base as u32).map(|k| (k.key, k.modifiers, k.key_char))
+        keystroke(code, meta, chars as u32, base as u32)
+            .map(|k| (k.key, k.modifiers, k.key_char))
     };
     let expect = |key: &str, meta, key_char: Option<&str>| {
         Some((key.to_string(), modifiers(meta), key_char.map(String::from)))
@@ -57,4 +58,3 @@ fn keystrokes() {
     assert_eq!(key(132, 0, '\0', '\0'), expect("f2", 0, None));
     assert_eq!(key(24, 0, '\0', '\0'), None); // KEYCODE_VOLUME_UP
 }
-

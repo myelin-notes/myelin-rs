@@ -3,17 +3,22 @@ use myelin_core::code::Stream;
 pub mod card;
 pub mod html;
 pub mod media;
-pub mod runs;
-pub mod ui;
 #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
 pub mod runner;
+pub mod runs;
 pub mod store;
+pub mod ui;
 
 #[derive(Clone)]
 pub enum RawItem {
-    Line { stream: Stream, text: String },
+    Line {
+        stream: Stream,
+        text: String,
+    },
     /// A MIME bundle as JSON text.
-    Display { bundle: String },
+    Display {
+        bundle: String,
+    },
 }
 
 impl RawItem {

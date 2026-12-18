@@ -18,24 +18,55 @@ pub(crate) struct PointDrag {
 }
 
 impl PointDrag {
-    pub fn grab(id: BlockId, shape: Shape, rect: [f32; 4], world: [f32; 2], reach: f32) -> Option<Self> {
+    pub fn grab(
+        id: BlockId,
+        shape: Shape,
+        rect: [f32; 4],
+        world: [f32; 2],
+        reach: f32,
+    ) -> Option<Self> {
         let dist = |p: &[f32; 2]| (world[0] - p[0]).hypot(world[1] - p[1]);
         let points = shape.vertices(rect);
-        let (index, _) = points.iter().enumerate().filter(|(_, p)| dist(p) <= reach).min_by(|a, b| dist(a.1).total_cmp(&dist(b.1)))?;
-        Some(Self { id, index, base: (shape, rect), to: (shape, rect), snapped: false })
+        let (index, _) = points
+            .iter()
+            .enumerate()
+            .filter(|(_, p)| dist(p) <= reach)
+            .min_by(|a, b| dist(a.1).total_cmp(&dist(b.1)))?;
+        Some(Self {
+            id,
+            index,
+            base: (shape, rect),
+            to: (shape, rect),
+            snapped: false,
+        })
     }
 
     /// Continues the pen's hold-to-snap stroke by dragging the shape's handle nearest `pen`.
     pub fn snap(id: BlockId, shape: Shape, rect: [f32; 4], pen: [f32; 2]) -> Self {
-        let handles = if shape.is_box() { Shape::box_corners(rect).to_vec() } else { shape.vertices(rect) };
+        let handles = if shape.is_box() {
+            Shape::box_corners(rect).to_vec()
+        } else {
+            shape.vertices(rect)
+        };
         let dist = |p: &[f32; 2]| (pen[0] - p[0]).hypot(pen[1] - p[1]);
-        let index = (0..handles.len()).min_by(|&a, &b| dist(&handles[a]).total_cmp(&dist(&handles[b]))).unwrap_or(0);
-        Self { id, index, base: (shape, rect), to: (shape, rect), snapped: shape.is_box() }
+        let index = (0..handles.len())
+            .min_by(|&a, &b| dist(&handles[a]).total_cmp(&dist(&handles[b])))
+            .unwrap_or(0);
+        Self {
+            id,
+            index,
+            base: (shape, rect),
+            to: (shape, rect),
+            snapped: shape.is_box(),
+        }
     }
 
     pub fn to(&mut self, world: [f32; 2]) {
         if self.snapped {
-            self.to = (self.base.0, Shape::drag_corner(self.base.1, self.index, world));
+            self.to = (
+                self.base.0,
+                Shape::drag_corner(self.base.1, self.index, world),
+            );
         } else if let Some(to) = self.base.0.move_vertex(self.base.1, self.index, world) {
             self.to = to;
         }
@@ -50,16 +81,31 @@ impl PointDrag {
 }
 
 pub fn of(doc: &Document, e: &ElementHandle) -> Option<Shape> {
-    let ElementHandle::Block(id) = e else { return None };
+    let ElementHandle::Block(id) = e else {
+        return None;
+    };
     match doc.find_block(*id) {
-        Some((_, Block { kind: BlockKind::Shape { shape, .. }, .. })) => Some(*shape),
+        Some((
+            _,
+            Block {
+                kind: BlockKind::Shape { shape, .. },
+                ..
+            },
+        )) => Some(*shape),
         _ => None,
     }
 }
 
 /// Rewrites a shape block's geometry and fill, leaving its pen settings.
 pub fn update(doc: &mut Document, id: BlockId, f: impl FnOnce(&mut Shape, &mut bool)) {
-    if let Some((_, Block { kind: kind @ BlockKind::Shape { .. }, .. })) = doc.find_block(id) {
+    if let Some((
+        _,
+        Block {
+            kind: kind @ BlockKind::Shape { .. },
+            ..
+        },
+    )) = doc.find_block(id)
+    {
         let mut kind = kind.clone();
         if let BlockKind::Shape { shape, filled, .. } = &mut kind {
             f(shape, filled);
@@ -69,10 +115,31 @@ pub fn update(doc: &mut Document, id: BlockId, f: impl FnOnce(&mut Shape, &mut b
 }
 
 /// Draws a shape block into the ink stage, so it layers with the ink and follows the live geometry of any drag.
-pub(crate) fn draw(b: &Block, (shape, rect): (Shape, [f32; 4]), (emin, emax): ([f32; 2], [f32; 2]), colors: &[[f32; 4]; 256], scratch: &mut Vec<[f32; 2]>, anchored: &mut Vec<[u32; 2]>, fills: &mut Vec<FillVertex>) {
-    let BlockKind::Shape { color, size, dashed, filled, .. } = &b.kind else { return };
+pub(crate) fn draw(
+    b: &Block,
+    (shape, rect): (Shape, [f32; 4]),
+    (emin, emax): ([f32; 2], [f32; 2]),
+    colors: &[[f32; 4]; 256],
+    scratch: &mut Vec<[f32; 2]>,
+    anchored: &mut Vec<[u32; 2]>,
+    fills: &mut Vec<FillVertex>,
+) {
+    let BlockKind::Shape {
+        color,
+        size,
+        dashed,
+        filled,
+        ..
+    } = &b.kind
+    else {
+        return;
+    };
     let r = size / 2.0;
-    if rect[0] - r > emax[0] || rect[1] - r > emax[1] || rect[0] + rect[2] + r < emin[0] || rect[1] + rect[3] + r < emin[1] {
+    if rect[0] - r > emax[0]
+        || rect[1] - r > emax[1]
+        || rect[0] + rect[2] + r < emin[0]
+        || rect[1] + rect[3] + r < emin[1]
+    {
         return;
     }
     let idx = u8::try_from(*color).unwrap_or(0);
@@ -86,8 +153,19 @@ pub(crate) fn draw(b: &Block, (shape, rect): (Shape, [f32; 4]), (emin, emax): ([
 }
 
 /// Ink records for the outline of `shape` at `rect`: the stroke engine draws it, round-capped and dashed like a pen stroke.
-pub fn outline(shape: &Shape, rect: [f32; 4], size: f32, dashed: bool, color: u8, out: &mut Vec<[u32; 2]>) {
-    let mut pts: Vec<P3> = shape.path(rect).into_iter().map(|[x, y]| [x, y, size / 2.0]).collect();
+pub fn outline(
+    shape: &Shape,
+    rect: [f32; 4],
+    size: f32,
+    dashed: bool,
+    color: u8,
+    out: &mut Vec<[u32; 2]>,
+) {
+    let mut pts: Vec<P3> = shape
+        .path(rect)
+        .into_iter()
+        .map(|[x, y]| [x, y, size / 2.0])
+        .collect();
     if shape.closed() {
         pts.push(pts[0]);
     }
@@ -133,7 +211,12 @@ fn cross(a: [f32; 2], b: [f32; 2], c: [f32; 2]) -> f32 {
 // shortcut: O(n²) and gives up on self-intersecting outlines (leaves them partly unfilled); fine for quads, use a real tessellator for larger polygons.
 fn ear_clip(poly: &[[f32; 2]], out: &mut Vec<[f32; 2]>) {
     let mut idx: Vec<usize> = (0..poly.len()).collect();
-    let area: f32 = (0..poly.len()).map(|i| poly[i][0] * poly[(i + 1) % poly.len()][1] - poly[(i + 1) % poly.len()][0] * poly[i][1]).sum();
+    let area: f32 = (0..poly.len())
+        .map(|i| {
+            poly[i][0] * poly[(i + 1) % poly.len()][1]
+                - poly[(i + 1) % poly.len()][0] * poly[i][1]
+        })
+        .sum();
     if area < 0.0 {
         idx.reverse();
     }
@@ -145,11 +228,17 @@ fn ear_clip(poly: &[[f32; 2]], out: &mut Vec<[f32; 2]>) {
             cross(pa, pb, pc) > 0.0
                 && !idx.iter().filter(|&&j| ![a, b, c].contains(&j)).any(|&j| {
                     let p = poly[j];
-                    cross(pa, pb, p) >= 0.0 && cross(pb, pc, p) >= 0.0 && cross(pc, pa, p) >= 0.0
+                    cross(pa, pb, p) >= 0.0
+                        && cross(pb, pc, p) >= 0.0
+                        && cross(pc, pa, p) >= 0.0
                 })
         });
         let Some(i) = ear else { return };
-        out.extend([poly[idx[(i + m - 1) % m]], poly[idx[i]], poly[idx[(i + 1) % m]]]);
+        out.extend([
+            poly[idx[(i + m - 1) % m]],
+            poly[idx[i]],
+            poly[idx[(i + 1) % m]],
+        ]);
         idx.remove(i);
     }
     if idx.len() == 3 {

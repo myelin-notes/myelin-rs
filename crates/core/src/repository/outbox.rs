@@ -15,7 +15,10 @@ pub enum SettingKind {
 pub enum OpKind {
     UpsertNode,
     DeleteNode,
-    PushNote { base_file_revision: Option<String>, replace_file: bool },
+    PushNote {
+        base_file_revision: Option<String>,
+        replace_file: bool,
+    },
     SyncSetting(SettingKind),
 }
 
@@ -35,11 +38,27 @@ fn same(a: &OpKind, b: &OpKind) -> bool {
 }
 
 pub fn queue(ops: &mut Vec<Op>, kind: OpKind, node_id: Option<String>, queue_revision: String) {
-    let Some(old) = ops.iter_mut().find(|o| o.node_id == node_id && same(&o.kind, &kind)) else {
-        return ops.push(Op { kind, node_id, queue_revision });
+    let Some(old) = ops
+        .iter_mut()
+        .find(|o| o.node_id == node_id && same(&o.kind, &kind))
+    else {
+        return ops.push(Op {
+            kind,
+            node_id,
+            queue_revision,
+        });
     };
     old.queue_revision = queue_revision;
-    if let (OpKind::PushNote { base_file_revision, replace_file }, OpKind::PushNote { replace_file: true, .. }) = (&mut old.kind, &kind) {
+    if let (
+        OpKind::PushNote {
+            base_file_revision,
+            replace_file,
+        },
+        OpKind::PushNote {
+            replace_file: true, ..
+        },
+    ) = (&mut old.kind, &kind)
+    {
         *replace_file = true;
         *base_file_revision = None;
     }

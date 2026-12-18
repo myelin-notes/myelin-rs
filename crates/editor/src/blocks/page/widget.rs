@@ -22,7 +22,11 @@ pub struct Sizes(Arc<Mutex<HashMap<u64, [f32; 2]>>>);
 
 impl Sizes {
     pub fn get(&self, key: u64) -> Option<[f32; 2]> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&key).copied()
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .copied()
     }
 
     /// Grows as jobs finish, so a layout that read an earlier map can tell it is stale.
@@ -55,7 +59,11 @@ pub enum Source<'a> {
 pub fn source(src: &str) -> Option<Source<'_>> {
     match src.strip_prefix("blob:") {
         Some(id) => Some(Source::Blob(id)),
-        None if cfg!(not(target_family = "wasm")) && std::path::Path::new(src).is_absolute() => Some(Source::File(src)),
+        None if cfg!(not(target_family = "wasm"))
+            && std::path::Path::new(src).is_absolute() =>
+        {
+            Some(Source::File(src))
+        }
         None => None,
     }
 }
@@ -74,7 +82,11 @@ fn mix(a: [u8; 3], b: [u8; 3], t: f32) -> String {
 
 // ponytail: only the theme's neutral colours are mapped; diagram types with their own palettes (pie, git) keep the renderer's.
 fn theme(dark: bool) -> Theme {
-    let (ink, paper) = if dark { ([0xe6; 3], [0x1c; 3]) } else { ([0x1a; 3], [0xf7; 3]) };
+    let (ink, paper) = if dark {
+        ([0xe6; 3], [0x1c; 3])
+    } else {
+        ([0x1a; 3], [0xf7; 3])
+    };
     let mut t = Theme::modern();
     let node = mix(paper, ink, 0.06);
     let border = mix(paper, ink, 0.45);
@@ -119,8 +131,22 @@ pub(crate) fn fonts() -> Arc<usvg::fontdb::Database> {
 
 /// Renders the diagram at `2^bucket` pixels per natural unit (lowered to fit the size caps) and records its natural size.
 pub fn render_mermaid(src: &str, dark: bool, bucket: i32, sizes: &Sizes) -> Option<Raster> {
-    let svg = render_with_options(src, RenderOptions { theme: theme(dark), ..RenderOptions::default() }).ok()?;
-    let tree = usvg::Tree::from_str(&svg, &usvg::Options { fontdb: fonts(), ..Default::default() }).ok()?;
+    let svg = render_with_options(
+        src,
+        RenderOptions {
+            theme: theme(dark),
+            ..RenderOptions::default()
+        },
+    )
+    .ok()?;
+    let tree = usvg::Tree::from_str(
+        &svg,
+        &usvg::Options {
+            fontdb: fonts(),
+            ..Default::default()
+        },
+    )
+    .ok()?;
     let nat = [tree.size().width(), tree.size().height()];
     if !nat.iter().all(|v| v.is_finite() && *v > 0.0) {
         return None;
@@ -135,10 +161,21 @@ pub fn render_mermaid(src: &str, dark: bool, bucket: i32, sizes: &Sizes) -> Opti
         b -= 1;
     }
     let s = 2f32.powi(b);
-    let (w, h) = (((nat[0] * s).ceil() as u32).max(1), ((nat[1] * s).ceil() as u32).max(1));
+    let (w, h) = (
+        ((nat[0] * s).ceil() as u32).max(1),
+        ((nat[1] * s).ceil() as u32).max(1),
+    );
     let mut pixmap = resvg::tiny_skia::Pixmap::new(w, h)?;
-    resvg::render(&tree, resvg::tiny_skia::Transform::from_scale(w as f32 / nat[0], h as f32 / nat[1]), &mut pixmap.as_mut());
-    Some(Raster { width: w, height: h, rgba: pixmap.take() })
+    resvg::render(
+        &tree,
+        resvg::tiny_skia::Transform::from_scale(w as f32 / nat[0], h as f32 / nat[1]),
+        &mut pixmap.as_mut(),
+    );
+    Some(Raster {
+        width: w,
+        height: h,
+        rgba: pixmap.take(),
+    })
 }
 
 /// Decodes and shrinks an image to at most `MAX_IMAGE_SIDE`, and records its pixel size.
@@ -149,12 +186,21 @@ pub fn decode_image(bytes: &[u8], key: u64, sizes: &Sizes) -> Option<Raster> {
 }
 
 fn premultiplied(img: &DynamicImage) -> Raster {
-    let mut rgba = if img.width().max(img.height()) > MAX_IMAGE_SIDE { img.resize(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE, FilterType::Triangle).into_rgba8() } else { img.to_rgba8() };
+    let mut rgba = if img.width().max(img.height()) > MAX_IMAGE_SIDE {
+        img.resize(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE, FilterType::Triangle)
+            .into_rgba8()
+    } else {
+        img.to_rgba8()
+    };
     for px in rgba.pixels_mut() {
         let a = u16::from(px.0[3]);
         for c in &mut px.0[..3] {
             *c = ((u16::from(*c) * a + 127) / 255) as u8;
         }
     }
-    Raster { width: rgba.width(), height: rgba.height(), rgba: rgba.into_raw() }
+    Raster {
+        width: rgba.width(),
+        height: rgba.height(),
+        rgba: rgba.into_raw(),
+    }
 }

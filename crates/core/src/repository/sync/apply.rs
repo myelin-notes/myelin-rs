@@ -1,10 +1,12 @@
 use std::{collections::HashSet, io};
 
-use super::{bad, file_key, kind, merge, revision, set_live, Kind, Plan, CONFLICT, RECOVERED};
+use super::{CONFLICT, Kind, Plan, RECOVERED, bad, file_key, kind, merge, revision, set_live};
 use crate::repository::{
-    manifest::{meta_key, Entry, NodeKind, DIR, SETTINGS_KEY},
+    Captured, DOC_EXT, OUTBOX, Repository, SYNC, Storage, SyncState,
+    manifest::{DIR, Entry, NodeKind, SETTINGS_KEY, meta_key},
     outbox::{self, Op, OpKind},
-    refs, storage::Op as Write, Captured, Repository, Storage, SyncState, DOC_EXT, OUTBOX, SYNC,
+    refs,
+    storage::Op as Write,
 };
 
 #[derive(Debug, Default)]
@@ -14,53 +16,115 @@ pub struct Changes {
 }
 
 fn pushes(ops: &[Op], id: &str) -> bool {
-    ops.iter().any(|o| o.node_id.as_deref() == Some(id) && matches!(o.kind, OpKind::PushNote { .. }))
+    ops.iter()
+        .any(|o| o.node_id.as_deref() == Some(id) && matches!(o.kind, OpKind::PushNote { .. }))
 }
 
 fn replaces(ops: &[Op], id: &str) -> bool {
-    ops.iter().any(|o| o.node_id.as_deref() == Some(id) && matches!(o.kind, OpKind::PushNote { replace_file: true, .. }))
+    ops.iter().any(|o| {
+        o.node_id.as_deref() == Some(id)
+            && matches!(
+                o.kind,
+                OpKind::PushNote {
+                    replace_file: true,
+                    ..
+                }
+            )
+    })
 }
 
 impl<S: Storage> Repository<S> {
     /// Folds an uploaded (or freshly downloaded) plan into local state in one batch; `captured` is what the plan was built from.
-    pub fn apply_plan(&mut self, captured: &Captured, mut plan: Plan, mut sync: SyncState) -> io::Result<Changes> {
+    pub fn apply_plan(
+        &mut self,
+        captured: &Captured,
+        mut plan: Plan,
+        mut sync: SyncState,
+    ) -> io::Result<Changes> {
         let mut outbox: Vec<Op> = self
             .outbox
             .iter()
-            .filter(|o| !captured.outbox.iter().any(|c| c.queue_revision == o.queue_revision && c.node_id == o.node_id))
+            .filter(|o| {
+                !captured
+                    .outbox
+                    .iter()
+                    .any(|c| c.queue_revision == o.queue_revision && c.node_id == o.node_id)
+            })
             .cloned()
             .collect();
         let mut recovered = Vec::new();
         for op in outbox.clone() {
-            let (OpKind::PushNote { .. }, Some(id)) = (&op.kind, &op.node_id) else { continue };
-            let Some(local) = self.manifest.node(id).filter(|n| kind(n) != Kind::Media) else { continue };
+            let (OpKind::PushNote { .. }, Some(id)) = (&op.kind, &op.node_id) else {
+                continue;
+            };
+            let Some(local) = self.manifest.node(id).filter(|n| kind(n) != Kind::Media) else {
+                continue;
+            };
             if plan.snapshot.manifest.deletion_id(id).is_none() {
                 continue;
             }
-            let queued = captured.outbox.iter().find(|o| o.node_id.as_ref() == Some(id) && matches!(o.kind, OpKind::PushNote { .. })).unwrap_or(&op);
+            let queued = captured
+                .outbox
+                .iter()
+                .find(|o| {
+                    o.node_id.as_ref() == Some(id) && matches!(o.kind, OpKind::PushNote { .. })
+                })
+                .unwrap_or(&op);
             let rid = format!("{CONFLICT}{}", queued.queue_revision);
             let mut node = local.clone();
-            let bytes = self.s.read(&file_key(&node))?.ok_or_else(|| bad("Queued repository file is missing"))?;
-            let base = plan.snapshot.files.get(&rid).map(|f| f.read().map(|b| b.into_owned())).transpose()?.unwrap_or_default();
-            let bytes = if kind(&node) == Kind::Doc { merge(&base, &bytes)? } else { bytes };
+            let bytes = self
+                .s
+                .read(&file_key(&node))?
+                .ok_or_else(|| bad("Queued repository file is missing"))?;
+            let base = plan
+                .snapshot
+                .files
+                .get(&rid)
+                .map(|f| f.read().map(|b| b.into_owned()))
+                .transpose()?
+                .unwrap_or_default();
+            let bytes = if kind(&node) == Kind::Doc {
+                merge(&base, &bytes)?
+            } else {
+                bytes
+            };
             node.id = rid.clone();
             node.name.push_str(RECOVERED);
-            if node.parent_id.as_deref().is_some_and(|p| plan.snapshot.manifest.node(p).is_none()) {
+            if node
+                .parent_id
+                .as_deref()
+                .is_some_and(|p| plan.snapshot.manifest.node(p).is_none())
+            {
                 node.parent_id = None;
             }
             set_live(&mut plan.snapshot.manifest, &rid, node, None);
-            plan.snapshot.files.insert(rid.clone(), super::SnapFile::Bytes(bytes));
+            plan.snapshot
+                .files
+                .insert(rid.clone(), super::SnapFile::Bytes(bytes));
             outbox.retain(|o| o.node_id.as_ref() != Some(id));
             recovered.push((rid, revision(&base)));
         }
         super::replay(&mut plan.snapshot.manifest, &self.manifest, &outbox)?;
         for op in &mut outbox {
-            let (OpKind::PushNote { base_file_revision, .. }, Some(id)) = (&mut op.kind, &op.node_id) else { continue };
-            if let (true, Some(f)) = (pushes(&captured.outbox, id), plan.snapshot.files.get(id)) {
+            let (
+                OpKind::PushNote {
+                    base_file_revision, ..
+                },
+                Some(id),
+            ) = (&mut op.kind, &op.node_id)
+            else {
+                continue;
+            };
+            if let (true, Some(f)) = (pushes(&captured.outbox, id), plan.snapshot.files.get(id))
+            {
                 *base_file_revision = revision(&f.read()?);
             }
         }
-        let remaining: HashSet<&str> = outbox.iter().filter(|o| matches!(o.kind, OpKind::PushNote { .. })).filter_map(|o| o.node_id.as_deref()).collect();
+        let remaining: HashSet<&str> = outbox
+            .iter()
+            .filter(|o| matches!(o.kind, OpKind::PushNote { .. }))
+            .filter_map(|o| o.node_id.as_deref())
+            .collect();
         let next = &plan.snapshot.manifest;
         let mut changes = Changes::default();
         let mut writes = Vec::new();
@@ -78,7 +142,9 @@ impl<S: Storage> Repository<S> {
                 Some(old) => self.s.read(&file_key(old))?.unwrap_or_default(),
                 None => Vec::new(),
             };
-            let Some(downloaded) = plan.snapshot.files.get(id) else { continue };
+            let Some(downloaded) = plan.snapshot.files.get(id) else {
+                continue;
+            };
             let downloaded = downloaded.read()?;
             let bytes = if kind(n) == Kind::Doc {
                 if replaces(&outbox, id) {
@@ -138,11 +204,17 @@ impl<S: Storage> Repository<S> {
                 writes.push(Write::Delete(file_key(n)));
             }
         }
-        let push = || OpKind::PushNote { base_file_revision: None, replace_file: false };
+        let push = || OpKind::PushNote {
+            base_file_revision: None,
+            replace_file: false,
+        };
         let kept: HashSet<String> = keep.iter().map(|n| n.id.clone()).collect();
         for mut n in keep {
             let id = n.id.clone();
-            if n.parent_id.as_deref().is_some_and(|p| plan.snapshot.manifest.node(p).is_none() && !kept.contains(p)) {
+            if n.parent_id
+                .as_deref()
+                .is_some_and(|p| plan.snapshot.manifest.node(p).is_none() && !kept.contains(p))
+            {
                 n.parent_id = None;
             }
             let from = plan.snapshot.manifest.deletion_id(&id).map(str::to_owned);
@@ -154,7 +226,15 @@ impl<S: Storage> Repository<S> {
             outbox::queue(&mut outbox, OpKind::UpsertNode, Some(id), (self.ids)());
         }
         for (rid, base) in recovered {
-            outbox::queue(&mut outbox, OpKind::PushNote { base_file_revision: base, replace_file: false }, Some(rid.clone()), (self.ids)());
+            outbox::queue(
+                &mut outbox,
+                OpKind::PushNote {
+                    base_file_revision: base,
+                    replace_file: false,
+                },
+                Some(rid.clone()),
+                (self.ids)(),
+            );
             outbox::queue(&mut outbox, OpKind::UpsertNode, Some(rid), (self.ids)());
         }
         let manifest = plan.snapshot.manifest;
@@ -166,11 +246,19 @@ impl<S: Storage> Repository<S> {
                 }
             }
         }
-        for id in self.manifest.entries.keys().filter(|id| !manifest.entries.contains_key(*id)) {
+        for id in self
+            .manifest
+            .entries
+            .keys()
+            .filter(|id| !manifest.entries.contains_key(*id))
+        {
             writes.push(Write::Delete(meta_key(id)));
         }
         if manifest.settings != self.manifest.settings {
-            writes.push(Write::Put(SETTINGS_KEY.into(), serde_json::to_vec(&manifest.settings)?));
+            writes.push(Write::Put(
+                SETTINGS_KEY.into(),
+                serde_json::to_vec(&manifest.settings)?,
+            ));
         }
         if outbox != self.outbox {
             writes.push(Write::Put(OUTBOX.into(), serde_json::to_vec(&outbox)?));

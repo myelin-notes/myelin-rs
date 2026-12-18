@@ -1,7 +1,7 @@
 use editor::session::{Handle, Phase, Session, Tool};
 use myelin_core::{
-    doc::{Document, LayerId, ElementHandle},
     block::BlockKind,
+    doc::{Document, ElementHandle, LayerId},
     stroke::{simplify, unpack},
 };
 use web_time::Instant;
@@ -12,11 +12,18 @@ fn line(x: f32, y: f32, color: u8) -> Vec<[u32; 2]> {
 }
 
 fn text(s: &str) -> BlockKind {
-    BlockKind::Text { text: s.into(), size: 24.0, color: 2 }
+    BlockKind::Text {
+        text: s.into(),
+        size: 24.0,
+        color: 2,
+    }
 }
 
 fn latex() -> BlockKind {
-    BlockKind::Latex { src: "x^2".into(), color: 0 }
+    BlockKind::Latex {
+        src: "x^2".into(),
+        color: 0,
+    }
 }
 
 fn stroke_sel(layer: LayerId, index: u32) -> Option<ElementHandle> {
@@ -145,8 +152,13 @@ fn stroke_drag_is_transient_then_commits_and_reselects() {
 
     drag(&mut s, &mut d, [50.0, 0.0], [70.0, 30.0]);
     let before = d.encode();
-    let base = d.bounds(&ElementHandle::Stroke { layer: l, index: 0 }).unwrap();
-    assert_eq!(s.stroke_drags(&d).first().map(|d| (d.index, d.rect)), Some((0, [base[0] + 20.0, base[1] + 30.0, base[2], base[3]])));
+    let base = d
+        .bounds(&ElementHandle::Stroke { layer: l, index: 0 })
+        .unwrap();
+    assert_eq!(
+        s.stroke_drags(&d).first().map(|d| (d.index, d.rect)),
+        Some((0, [base[0] + 20.0, base[1] + 30.0, base[2], base[3]]))
+    );
     assert_eq!(d.encode(), before);
     p(&mut s, &mut d, 1, Phase::Ended, [70.0, 30.0]);
 
@@ -154,7 +166,10 @@ fn stroke_drag_is_transient_then_commits_and_reselects() {
     assert_eq!(d.layers()[0].removed(), [0]);
     assert_eq!(s.selected, stroke_sel(l, 1));
     let b = d.layers()[0].stroke_bounds()[1];
-    assert_eq!(s.selected_rect(&d).unwrap().1, [b[0], b[1], b[2] - b[0], b[3] - b[1]]);
+    assert_eq!(
+        s.selected_rect(&d).unwrap().1,
+        [b[0], b[1], b[2] - b[0], b[3] - b[1]]
+    );
 
     let moved = d.stroke(l, 1);
     drag(&mut s, &mut d, [70.0, 30.0], [900.0, 900.0]);
@@ -185,9 +200,14 @@ fn delete_selected_removes_stroke_or_block() {
     tap(&mut s, &mut d, [50.0, 100.0]);
     s.delete_selected(&mut d);
     assert_eq!(s.selected, None);
-    assert_eq!((d.layers()[0].strokes(), d.layers()[0].removed()), (2, &[1][..]));
+    assert_eq!(
+        (d.layers()[0].strokes(), d.layers()[0].removed()),
+        (2, &[1][..])
+    );
 
-    let e = d.add_block(l, [500.0, 500.0, 50.0, 50.0], text("a")).unwrap();
+    let e = d
+        .add_block(l, [500.0, 500.0, 50.0, 50.0], text("a"))
+        .unwrap();
     tap(&mut s, &mut d, [510.0, 510.0]);
     assert_eq!(s.selected, Some(ElementHandle::Block(e)));
     s.delete_selected(&mut d);
@@ -214,7 +234,9 @@ fn remote_update_invalidates_stroke_selection() {
 fn block_drag_is_transient_until_release() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
-    let id = d.add_block(l, [10.0, 10.0, 100.0, 50.0], text("a")).unwrap();
+    let id = d
+        .add_block(l, [10.0, 10.0, 100.0, 50.0], text("a"))
+        .unwrap();
     let before = d.encode();
     drag(&mut s, &mut d, [20.0, 20.0], [70.0, 45.0]);
     let e = d.find_block(id).unwrap().1;
@@ -235,7 +257,10 @@ fn resize_handle_scales_by_kind() {
     let l = d.add_layer();
     let t = d.add_block(l, [0.0, 0.0, 100.0, 40.0], text("a")).unwrap();
     let x = d.add_block(l, [500.0, 0.0, 100.0, 40.0], latex()).unwrap();
-    for (id, grab, to) in [(&t, [100.0, 20.0], [150.0, 90.0]), (&x, [600.0, 40.0], [700.0, 50.0])] {
+    for (id, grab, to) in [
+        (&t, [100.0, 20.0], [150.0, 90.0]),
+        (&x, [600.0, 40.0], [700.0, 50.0]),
+    ] {
         tap(&mut s, &mut d, [grab[0] - 20.0, grab[1] - 10.0]);
         assert_eq!(s.selected, Some(ElementHandle::Block(*id)));
         drag(&mut s, &mut d, grab, to);
@@ -258,7 +283,11 @@ fn stroke_handle_drag_scales_and_commits_once() {
     let corner = [x + w, y + bh];
     let to = [corner[0] + w, corner[1] + bh];
     drag(&mut s, &mut d, corner, to);
-    let (base, rect) = s.stroke_drags(&d).first().map(|d| (d.base, d.rect)).unwrap();
+    let (base, rect) = s
+        .stroke_drags(&d)
+        .first()
+        .map(|d| (d.base, d.rect))
+        .unwrap();
     assert_eq!((base, rect[2] / base[2]), ([x, y, w, bh], 2.0));
     assert!(d.layers()[0].removed().is_empty());
     p(&mut s, &mut d, 1, Phase::Ended, to);
@@ -285,8 +314,17 @@ fn stroke_resize_stops_where_radius_would_clip() {
     let r = d.bounds(&h).unwrap();
     let scale = r[2] / w;
     assert!(scale > 30.0 && scale < 32.0, "{scale}");
-    let r_max = d.stroke(l, 0).unwrap().iter().map(|p| unpack(*p).0[2]).fold(0.0, f32::max);
-    assert!((r_max - 2.0 * scale).abs() < 0.1, "radius clipped: {r_max} vs {}", 2.0 * scale);
+    let r_max = d
+        .stroke(l, 0)
+        .unwrap()
+        .iter()
+        .map(|p| unpack(*p).0[2])
+        .fold(0.0, f32::max);
+    assert!(
+        (r_max - 2.0 * scale).abs() < 0.1,
+        "radius clipped: {r_max} vs {}",
+        2.0 * scale
+    );
 }
 
 #[test]
@@ -309,7 +347,14 @@ fn text_tool_taps_create_and_reuse_but_drags_do_not() {
 fn ending_or_switching_edit_removes_only_empty_blocks() {
     for (tool, empty, full) in [
         (Tool::Text, text("  "), text("hi")),
-        (Tool::Latex, BlockKind::Latex { src: " ".into(), color: 0 }, latex()),
+        (
+            Tool::Latex,
+            BlockKind::Latex {
+                src: " ".into(),
+                color: 0,
+            },
+            latex(),
+        ),
     ] {
         let (mut d, mut s) = setup(tool);
         let l = d.add_layer();
@@ -359,7 +404,10 @@ fn tapping_a_page_frame_hands_the_tapped_point_to_its_editor_once() {
     s.set_editing(&mut d, None);
     s.take_edit_at();
     tap(&mut s, &mut d, [300.0, 220.0]);
-    assert_eq!((s.editing().is_some(), s.take_edit_at(), s.take_edit_at()), (true, Some([300.0, 220.0]), None));
+    assert_eq!(
+        (s.editing().is_some(), s.take_edit_at(), s.take_edit_at()),
+        (true, Some([300.0, 220.0]), None)
+    );
 }
 
 #[test]
@@ -367,12 +415,19 @@ fn selection_toolbar_steps_aside_only_while_a_page_is_edited() {
     for tool in [Tool::Text, Tool::Page] {
         let (mut d, mut s) = setup(tool);
         tap(&mut s, &mut d, [100.0, 100.0]);
-        assert_eq!(s.toolbar_rect(&d).is_some(), tool == Tool::Text, "{tool:?} while editing");
+        assert_eq!(
+            s.toolbar_rect(&d).is_some(),
+            tool == Tool::Text,
+            "{tool:?} while editing"
+        );
     }
     let (mut d, mut s) = setup(Tool::Page);
     tap(&mut s, &mut d, [100.0, 100.0]);
     s.set_editing(&mut d, None);
-    assert!(s.toolbar_rect(&d).is_some(), "a selected page outside its edit");
+    assert!(
+        s.toolbar_rect(&d).is_some(),
+        "a selected page outside its edit"
+    );
 }
 
 #[test]
@@ -385,20 +440,41 @@ fn page_frames_resize_only_when_not_a_vertical_preset() {
         p(s, d, 1, Phase::Moved, [150.0, 130.0]);
         p(s, d, 1, Phase::Ended, [150.0, 130.0]);
     };
-    let a4 = |layout| Page { layout, ..Page::preset(Preset::A4) };
-    let fixed = d.add_block(l, [0.0, 0.0, 100.0, 100.0], BlockKind::Page(a4(Layout::Vertical))).unwrap();
+    let a4 = |layout| Page {
+        layout,
+        ..Page::preset(Preset::A4)
+    };
+    let fixed = d
+        .add_block(
+            l,
+            [0.0, 0.0, 100.0, 100.0],
+            BlockKind::Page(a4(Layout::Vertical)),
+        )
+        .unwrap();
     // Select the frame, then grab its bottom-right corner.
     tap(&mut s, &mut d, [50.0, 50.0]);
     drag(&mut s, &mut d);
     // The corner drag moves the frame instead of resizing it.
-    assert_eq!(d.find_block(fixed).unwrap().1.rect, [50.0, 30.0, 100.0, 100.0]);
+    assert_eq!(
+        d.find_block(fixed).unwrap().1.rect,
+        [50.0, 30.0, 100.0, 100.0]
+    );
 
-    let strip = d.add_block(l, [200.0, 0.0, 100.0, 100.0], BlockKind::Page(a4(Layout::Continuous))).unwrap();
+    let strip = d
+        .add_block(
+            l,
+            [200.0, 0.0, 100.0, 100.0],
+            BlockKind::Page(a4(Layout::Continuous)),
+        )
+        .unwrap();
     tap(&mut s, &mut d, [250.0, 50.0]);
     p(&mut s, &mut d, 1, Phase::Started, [300.0, 50.0]);
     p(&mut s, &mut d, 1, Phase::Moved, [350.0, 110.0]);
     p(&mut s, &mut d, 1, Phase::Ended, [350.0, 110.0]);
-    assert_eq!(d.find_block(strip).unwrap().1.rect, [200.0, 0.0, 150.0, 100.0]);
+    assert_eq!(
+        d.find_block(strip).unwrap().1.rect,
+        [200.0, 0.0, 150.0, 100.0]
+    );
     assert_eq!(page_kind(&d, strip).preset, None);
 }
 
@@ -406,8 +482,12 @@ fn page_frames_resize_only_when_not_a_vertical_preset() {
 fn opposite_edge_stays_put_whichever_handle_is_dragged() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
-    let t = d.add_block(l, [100.0, 100.0, 100.0, 40.0], text("a")).unwrap();
-    let x = d.add_block(l, [500.0, 500.0, 100.0, 40.0], latex()).unwrap();
+    let t = d
+        .add_block(l, [100.0, 100.0, 100.0, 40.0], text("a"))
+        .unwrap();
+    let x = d
+        .add_block(l, [500.0, 500.0, 100.0, 40.0], latex())
+        .unwrap();
     let rect = |d: &Document, id| d.find_block(id).unwrap().1.rect;
 
     // Text stretches from its left side; the right edge stays at 200 and the width stops at the minimum.
@@ -436,7 +516,16 @@ fn handles_follow_the_selection() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
     assert!(s.handles(&d).is_empty());
-    let fixed = d.add_block(l, [0.0, 0.0, 100.0, 100.0], BlockKind::Page(Page { layout: Layout::Vertical, ..Page::preset(Preset::A4) })).unwrap();
+    let fixed = d
+        .add_block(
+            l,
+            [0.0, 0.0, 100.0, 100.0],
+            BlockKind::Page(Page {
+                layout: Layout::Vertical,
+                ..Page::preset(Preset::A4)
+            }),
+        )
+        .unwrap();
     tap(&mut s, &mut d, [50.0, 50.0]);
     assert_eq!(s.selected, Some(ElementHandle::Block(fixed)));
     assert!(s.handles(&d).is_empty());
@@ -452,14 +541,18 @@ fn fit_content_frames_everything_and_respects_the_zoom_lock() {
     assert_eq!((s.camera.zoom, s.camera.offset), (1.0, [0.0, 0.0]));
 
     let l = d.add_layer();
-    d.add_block(l, [1000.0, 2000.0, 1000.0, 500.0], latex()).unwrap();
+    d.add_block(l, [1000.0, 2000.0, 1000.0, 500.0], latex())
+        .unwrap();
     d.add_block(l, [-1000.0, 0.0, 10.0, 10.0], latex()).unwrap();
     s.fit_content(&d, [800.0, 600.0]);
     // 3000 x 2500 world units into 704 x 504 px.
     let z = 504.0 / 2500.0;
     assert!((s.camera.zoom - z).abs() < 1e-5, "{}", s.camera.zoom);
     let centre = s.camera.screen_to_world([400.0, 300.0]);
-    assert!((centre[0] - 500.0).abs() < 1e-2 && (centre[1] - 1250.0).abs() < 1e-2, "{centre:?}");
+    assert!(
+        (centre[0] - 500.0).abs() < 1e-2 && (centre[1] - 1250.0).abs() < 1e-2,
+        "{centre:?}"
+    );
 
     s.zoom_locked = true;
     s.scroll([0.0, 120.0], [400.0, 300.0], true);
@@ -516,11 +609,23 @@ fn toggle_visible_flips_and_restores() {
 fn select_tool_enters_edit_on_double_click_or_a_still_click_on_the_selected_box() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
-    let page = d.add_block(l, [0.0, 0.0, 680.0, 880.0], BlockKind::Page(myelin_core::block::Page::custom())).unwrap();
-    let t = d.add_block(l, [100.0, 100.0, 240.0, 32.0], text("hi")).unwrap();
+    let page = d
+        .add_block(
+            l,
+            [0.0, 0.0, 680.0, 880.0],
+            BlockKind::Page(myelin_core::block::Page::custom()),
+        )
+        .unwrap();
+    let t = d
+        .add_block(l, [100.0, 100.0, 240.0, 32.0], text("hi"))
+        .unwrap();
 
     tap(&mut s, &mut d, [110.0, 110.0]);
-    assert_eq!((s.selected.clone(), s.editing()), (Some(ElementHandle::Block(t)), None), "first click only selects");
+    assert_eq!(
+        (s.selected.clone(), s.editing()),
+        (Some(ElementHandle::Block(t)), None),
+        "first click only selects"
+    );
     p(&mut s, &mut d, 1, Phase::Started, [110.0, 110.0]);
     p(&mut s, &mut d, 1, Phase::Moved, [150.0, 110.0]);
     p(&mut s, &mut d, 1, Phase::Ended, [150.0, 110.0]);
@@ -531,5 +636,12 @@ fn select_tool_enters_edit_on_double_click_or_a_still_click_on_the_selected_box(
     tap(&mut s, &mut d, [400.0, 600.0]);
     assert_eq!(s.editing(), None, "clicking away ends the edit");
     s.edit_at(&mut d, [400.0, 600.0]);
-    assert_eq!((s.selected.clone(), s.editing(), s.take_edit_at()), (Some(ElementHandle::Block(page)), Some(page), Some([400.0, 600.0])));
+    assert_eq!(
+        (s.selected.clone(), s.editing(), s.take_edit_at()),
+        (
+            Some(ElementHandle::Block(page)),
+            Some(page),
+            Some([400.0, 600.0])
+        )
+    );
 }

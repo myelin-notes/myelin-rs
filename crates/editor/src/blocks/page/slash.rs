@@ -31,12 +31,27 @@ pub struct Item {
 impl Item {
     /// Applies to a whole node, so only at the start of its text.
     fn block(&self) -> bool {
-        matches!(self.action, Action::Kind(_) | Action::Table | Action::PageBreak | Action::Image)
+        matches!(
+            self.action,
+            Action::Kind(_) | Action::Table | Action::PageBreak | Action::Image
+        )
     }
 }
 
-fn item(title: &'static str, label: Key, detail: &'static str, keywords: &'static [&'static str], action: Action) -> Item {
-    Item { title, label, detail, keywords, action }
+fn item(
+    title: &'static str,
+    label: Key,
+    detail: &'static str,
+    keywords: &'static [&'static str],
+    action: Action,
+) -> Item {
+    Item {
+        title,
+        label,
+        detail,
+        keywords,
+        action,
+    }
 }
 
 pub fn items() -> &'static [Item] {
@@ -46,31 +61,179 @@ pub fn items() -> &'static [Item] {
 
 // Embed and note link are left out until the app has something to embed or link to.
 fn build() -> Vec<Item> {
-    let (quote, callout) = (Kind::Quote { callout: None }, Kind::Quote { callout: Some("note".into()) });
+    let (quote, callout) = (
+        Kind::Quote { callout: None },
+        Kind::Quote {
+            callout: Some("note".into()),
+        },
+    );
     vec![
-        item("Heading 1", k::heading1::title, "#", &["heading", "h1", "title", "#"], Action::Kind(Kind::Heading(1))),
-        item("Heading 2", k::heading2::title, "##", &["heading", "h2", "section", "##"], Action::Kind(Kind::Heading(2))),
-        item("Heading 3", k::heading3::title, "###", &["heading", "h3", "subheading", "###"], Action::Kind(Kind::Heading(3))),
-        item("Quote", k::quote::title, ">", &["quote", "blockquote", ">"], Action::Kind(quote)),
-        item("Callout", k::callout::title, "> [!note]", &["callout", "note", "info", "aside", "[!note]"], Action::Kind(callout)),
-        item("Bullet list", k::bulletList::title, "-", &["bullet", "list", "unordered", "-", "*"], Action::Kind(Kind::Bullet { level: 0 })),
-        item("Numbered list", k::numberedList::title, "1.", &["numbered", "ordered", "list", "1."], Action::Kind(Kind::Ordered { level: 0 })),
-        item("Checklist", k::todo::title, "- [ ]", &["todo", "task", "check", "checklist", "[]"], Action::Kind(Kind::Task { level: 0, checked: false })),
-        item("Paragraph", k::paragraph::title, "", &["paragraph", "text", "body", "plain"], Action::Kind(Kind::Para)),
-        item("Table", k::table::title, "2x2", &["table", "grid", "rows", "columns"], Action::Table),
-        item("Page break", k::pageBreak::title, "", &["page break", "new page", "break"], Action::PageBreak),
-        item("Code block", k::codeBlock::title, "```", &["code", "code block", "fence", "```"], Action::Kind(Kind::Code { lang: String::new() })),
-        item("Diagram", k::diagram::title, "```mermaid", &["diagram", "mermaid", "flowchart", "chart", "graph"], Action::Kind(Kind::Mermaid)),
-        item("Math block", k::mathBlock::title, "$$", &["math", "equation", "latex", "formula", "$$"], Action::Kind(Kind::Math)),
-        item("Bold", k::bold::title, "**", &["bold", "strong", "**"], Action::Mark(Mark::Bold)),
-        item("Italic", k::italic::title, "*", &["italic", "emphasis", "em", "*"], Action::Mark(Mark::Italic)),
-        item("Image", k::image::title, "![]()", &["image", "img", "photo", "picture", "figure", "![]()"], Action::Image),
-        item("Link", k::link::title, "[]()", &["link", "url", "hyperlink", "[]()"], Action::Link),
-        item("Inline code", k::inlineCode::title, "`", &["code", "inline", "`"], Action::Mark(Mark::Code)),
-        item("Today", k::today::title, "", &["date", "today", "now", "current"], Action::Date(0, false)),
-        item("Tomorrow", k::tomorrow::title, "", &["date", "tomorrow", "next"], Action::Date(1, false)),
-        item("Yesterday", k::yesterday::title, "", &["date", "yesterday", "previous", "last"], Action::Date(-1, false)),
-        item("Now", k::now::title, "", &["date", "time", "now", "timestamp", "current"], Action::Date(0, true)),
+        item(
+            "Heading 1",
+            k::heading1::title,
+            "#",
+            &["heading", "h1", "title", "#"],
+            Action::Kind(Kind::Heading(1)),
+        ),
+        item(
+            "Heading 2",
+            k::heading2::title,
+            "##",
+            &["heading", "h2", "section", "##"],
+            Action::Kind(Kind::Heading(2)),
+        ),
+        item(
+            "Heading 3",
+            k::heading3::title,
+            "###",
+            &["heading", "h3", "subheading", "###"],
+            Action::Kind(Kind::Heading(3)),
+        ),
+        item(
+            "Quote",
+            k::quote::title,
+            ">",
+            &["quote", "blockquote", ">"],
+            Action::Kind(quote),
+        ),
+        item(
+            "Callout",
+            k::callout::title,
+            "> [!note]",
+            &["callout", "note", "info", "aside", "[!note]"],
+            Action::Kind(callout),
+        ),
+        item(
+            "Bullet list",
+            k::bulletList::title,
+            "-",
+            &["bullet", "list", "unordered", "-", "*"],
+            Action::Kind(Kind::Bullet { level: 0 }),
+        ),
+        item(
+            "Numbered list",
+            k::numberedList::title,
+            "1.",
+            &["numbered", "ordered", "list", "1."],
+            Action::Kind(Kind::Ordered { level: 0 }),
+        ),
+        item(
+            "Checklist",
+            k::todo::title,
+            "- [ ]",
+            &["todo", "task", "check", "checklist", "[]"],
+            Action::Kind(Kind::Task {
+                level: 0,
+                checked: false,
+            }),
+        ),
+        item(
+            "Paragraph",
+            k::paragraph::title,
+            "",
+            &["paragraph", "text", "body", "plain"],
+            Action::Kind(Kind::Para),
+        ),
+        item(
+            "Table",
+            k::table::title,
+            "2x2",
+            &["table", "grid", "rows", "columns"],
+            Action::Table,
+        ),
+        item(
+            "Page break",
+            k::pageBreak::title,
+            "",
+            &["page break", "new page", "break"],
+            Action::PageBreak,
+        ),
+        item(
+            "Code block",
+            k::codeBlock::title,
+            "```",
+            &["code", "code block", "fence", "```"],
+            Action::Kind(Kind::Code {
+                lang: String::new(),
+            }),
+        ),
+        item(
+            "Diagram",
+            k::diagram::title,
+            "```mermaid",
+            &["diagram", "mermaid", "flowchart", "chart", "graph"],
+            Action::Kind(Kind::Mermaid),
+        ),
+        item(
+            "Math block",
+            k::mathBlock::title,
+            "$$",
+            &["math", "equation", "latex", "formula", "$$"],
+            Action::Kind(Kind::Math),
+        ),
+        item(
+            "Bold",
+            k::bold::title,
+            "**",
+            &["bold", "strong", "**"],
+            Action::Mark(Mark::Bold),
+        ),
+        item(
+            "Italic",
+            k::italic::title,
+            "*",
+            &["italic", "emphasis", "em", "*"],
+            Action::Mark(Mark::Italic),
+        ),
+        item(
+            "Image",
+            k::image::title,
+            "![]()",
+            &["image", "img", "photo", "picture", "figure", "![]()"],
+            Action::Image,
+        ),
+        item(
+            "Link",
+            k::link::title,
+            "[]()",
+            &["link", "url", "hyperlink", "[]()"],
+            Action::Link,
+        ),
+        item(
+            "Inline code",
+            k::inlineCode::title,
+            "`",
+            &["code", "inline", "`"],
+            Action::Mark(Mark::Code),
+        ),
+        item(
+            "Today",
+            k::today::title,
+            "",
+            &["date", "today", "now", "current"],
+            Action::Date(0, false),
+        ),
+        item(
+            "Tomorrow",
+            k::tomorrow::title,
+            "",
+            &["date", "tomorrow", "next"],
+            Action::Date(1, false),
+        ),
+        item(
+            "Yesterday",
+            k::yesterday::title,
+            "",
+            &["date", "yesterday", "previous", "last"],
+            Action::Date(-1, false),
+        ),
+        item(
+            "Now",
+            k::now::title,
+            "",
+            &["date", "time", "now", "timestamp", "current"],
+            Action::Date(0, true),
+        ),
     ]
 }
 
@@ -91,14 +254,29 @@ pub fn find(node: usize, n: &Node, caret: usize) -> Option<Active> {
     let before = &n.text[..caret];
     let slash = before.rfind('/')?;
     let query = &before[slash + 1..];
-    if !(slash == 0 || before[..slash].ends_with(char::is_whitespace)) || query.contains(char::is_whitespace) {
+    if !(slash == 0 || before[..slash].ends_with(char::is_whitespace))
+        || query.contains(char::is_whitespace)
+    {
         return None;
     }
-    Some(Active { node, range: slash..caret, query: query.to_lowercase(), block: slash == 0 })
+    Some(Active {
+        node,
+        range: slash..caret,
+        query: query.to_lowercase(),
+        block: slash == 0,
+    })
 }
 
 pub fn filter<'a>(items: &'a [Item], a: &Active) -> Vec<&'a Item> {
-    items.iter().filter(|i| (a.block || !i.block()) && (a.query.is_empty() || i.title.to_lowercase().contains(&a.query) || i.keywords.iter().any(|k| k.contains(&a.query)))).collect()
+    items
+        .iter()
+        .filter(|i| {
+            (a.block || !i.block())
+                && (a.query.is_empty()
+                    || i.title.to_lowercase().contains(&a.query)
+                    || i.keywords.iter().any(|k| k.contains(&a.query)))
+        })
+        .collect()
 }
 
 /// Days since the epoch to (year, month, day), proleptic Gregorian.
@@ -116,13 +294,36 @@ fn civil(days: i64) -> (i64, u32, u32) {
 
 // ponytail: dates are English and UTC; use the platform locale and zone when one is exposed.
 pub fn date_text(unix_secs: i64, offset_days: i64, time: bool) -> String {
-    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    const MONTHS: [&str; 12] = [
+        "January",
+        "February",
+        "March",
+        "April",
+        "May",
+        "June",
+        "July",
+        "August",
+        "September",
+        "October",
+        "November",
+        "December",
+    ];
     let (y, m, d) = civil(unix_secs.div_euclid(86_400) + offset_days);
     let day = format!("{} {d}, {y}", MONTHS[m as usize - 1]);
     let s = unix_secs.rem_euclid(86_400);
-    if time { format!("{day} at {:02}:{:02} UTC", s / 3600, s % 3600 / 60) } else { day }
+    if time {
+        format!("{day} at {:02}:{:02} UTC", s / 3600, s % 3600 / 60)
+    } else {
+        day
+    }
 }
 
 pub fn now_text(days: i64, time: bool) -> String {
-    date_text(SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64), days, time)
+    date_text(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs() as i64),
+        days,
+        time,
+    )
 }

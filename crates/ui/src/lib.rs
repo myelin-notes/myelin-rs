@@ -2,47 +2,77 @@ pub mod color_picker;
 pub mod controls;
 pub mod env;
 mod focus;
-pub mod i18n;
 mod hud;
+pub mod i18n;
 mod layout;
 mod presence;
-mod toast;
 pub mod scrollbar;
-mod track;
-pub mod theme;
 #[cfg(feature = "test-support")]
 pub mod testing;
+pub mod theme;
+mod toast;
+mod track;
 
-pub use focus::{OnSelect, focus, focus_handle, focusable, menu_nav, menu_step, radio, radio_step};
+pub use focus::{
+    OnSelect, focus, focus_handle, focusable, menu_nav, menu_step, radio, radio_step,
+};
 pub use hud::*;
 pub use layout::{FormFactor, Layout};
 pub use presence::{EnterAnimation, PresenceState, enter, presence};
-pub use toast::{toast, toast_action, toast_error, toasts};
 pub use theme::{ButtonVariant, Theme};
+pub use toast::{toast, toast_action, toast_error, toasts};
 
 use gpui::{Div, ElementId, Role, SharedString, Stateful, div, prelude::*};
 
 /// Gives an interactive element its id, accessibility role and label; tests and screen readers find controls through these.
-pub fn named(el: Div, role: Role, id: impl Into<ElementId>, label: impl Into<SharedString>) -> Stateful<Div> {
+pub fn named(
+    el: Div,
+    role: Role,
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+) -> Stateful<Div> {
     let id = id.into();
-    el.id(id.clone()).role(role).accessibility_id(format!("{id}")).aria_label(label)
+    el.id(id.clone())
+        .role(role)
+        .accessibility_id(format!("{id}"))
+        .aria_label(label)
 }
 
-pub fn button(id: impl Into<ElementId>, label: impl Into<SharedString>, selected: bool, th: &Theme) -> Stateful<Div> {
+pub fn button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    selected: bool,
+    th: &Theme,
+) -> Stateful<Div> {
     button_with_icon(id, label, None, selected, th)
 }
 
-pub fn button_with_icon(id: impl Into<ElementId>, label: impl Into<SharedString>, glyph: Option<&'static str>, selected: bool, th: &Theme) -> Stateful<Div> {
+pub fn button_with_icon(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    glyph: Option<&'static str>,
+    selected: bool,
+    th: &Theme,
+) -> Stateful<Div> {
     let v = th.recipes.button.variant(ButtonVariant::Outline);
     let label: SharedString = label.into();
     let (hover, active, tint) = (v.hover.clone(), v.active.clone(), v.rest.text.color);
-    focusable(Theme::fade(th.look(named(div(), Role::Button, id, label.clone()), if selected { &v.selected } else { &v.rest }), &th.tokens.motion.snappy), th)
-        .px_2()
-        .py_1()
-        .cursor_pointer()
-        .hover_style(move |s| Theme::state(s, &hover))
-        .active_style(move |s| Theme::state(s, &active).scale(0.97))
-        .when(glyph.is_some(), |b| b.flex().items_center().gap_1p5())
-        .children(glyph.map(|g| icon(g, th.tokens.space.icon_sm, tint)))
-        .child(label)
+    focusable(
+        Theme::fade(
+            th.look(
+                named(div(), Role::Button, id, label.clone()),
+                if selected { &v.selected } else { &v.rest },
+            ),
+            &th.tokens.motion.snappy,
+        ),
+        th,
+    )
+    .px_2()
+    .py_1()
+    .cursor_pointer()
+    .hover_style(move |s| Theme::state(s, &hover))
+    .active_style(move |s| Theme::state(s, &active).scale(0.97))
+    .when(glyph.is_some(), |b| b.flex().items_center().gap_1p5())
+    .children(glyph.map(|g| icon(g, th.tokens.space.icon_sm, tint)))
+    .child(label)
 }

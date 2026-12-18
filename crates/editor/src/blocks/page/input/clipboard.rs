@@ -8,8 +8,14 @@ fn plain(nodes: &[NodeData]) -> String {
     nodes
         .iter()
         .map(|n| match &n.kind {
-            Kind::Table(t) => std::iter::once(&t.header).chain(&t.rows).map(|row| row.join("\t")).collect::<Vec<_>>().join("\n"),
-            Kind::Figure { alt, caption, .. } => if caption.is_empty() { alt } else { caption }.clone(),
+            Kind::Table(t) => std::iter::once(&t.header)
+                .chain(&t.rows)
+                .map(|row| row.join("\t"))
+                .collect::<Vec<_>>()
+                .join("\n"),
+            Kind::Figure { alt, caption, .. } => {
+                if caption.is_empty() { alt } else { caption }.clone()
+            }
             _ => {
                 let mut text = String::new();
                 let mut start = 0;
@@ -36,7 +42,12 @@ fn decode(metadata: &str, text: &str) -> Option<Vec<NodeData>> {
                 return None;
             }
         }
-        if !n.text.match_indices(OBJECT).map(|(i, _)| i).eq(n.objects.iter().map(|(i, _)| *i)) {
+        if !n
+            .text
+            .match_indices(OBJECT)
+            .map(|(i, _)| i)
+            .eq(n.objects.iter().map(|(i, _)| *i))
+        {
             return None;
         }
     }
@@ -58,7 +69,10 @@ impl PageEdit {
             return None;
         }
         let metadata = serde_json::to_string(&nodes).ok()?;
-        Some(ClipboardItem::new_string_with_metadata(plain(&nodes), format!("{PREFIX}{metadata}")))
+        Some(ClipboardItem::new_string_with_metadata(
+            plain(&nodes),
+            format!("{PREFIX}{metadata}"),
+        ))
     }
 
     pub fn paste(&mut self, doc: &mut Document, s: &str) {
@@ -73,7 +87,11 @@ impl PageEdit {
 
     fn paste_content(&mut self, doc: &mut Document, s: &str, nodes: Option<Vec<NodeData>>) {
         let (lo, hi) = self.sel();
-        let raw = lo.node == hi.node && doc.nodes(self.id).get(lo.node).is_some_and(|n| matches!(n.kind, Kind::Code { .. }));
+        let raw = lo.node == hi.node
+            && doc
+                .nodes(self.id)
+                .get(lo.node)
+                .is_some_and(|n| matches!(n.kind, Kind::Code { .. }));
         if s.is_empty() && (nodes.is_none() || raw || self.cell.is_some()) {
             return;
         }
@@ -88,7 +106,12 @@ impl PageEdit {
                 let at = if lo == hi { lo } else { d.delete(id, lo, hi)? };
                 return d.insert(id, at, s, &Marks::default());
             }
-            let nodes = nodes.unwrap_or_else(|| s.replace("\r\n", "\n").split(['\r', '\n']).map(|line| NodeData::plain(Kind::Para, line)).collect());
+            let nodes = nodes.unwrap_or_else(|| {
+                s.replace("\r\n", "\n")
+                    .split(['\r', '\n'])
+                    .map(|line| NodeData::plain(Kind::Para, line))
+                    .collect()
+            });
             d.paste_nodes(id, lo, hi, nodes)
         });
     }

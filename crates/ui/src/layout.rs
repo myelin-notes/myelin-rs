@@ -35,7 +35,11 @@ impl Layout {
                     f32::from(s.width.min(s.height))
                 },
             );
-            if edge < TABLET_MIN_EDGE { FormFactor::Phone } else { FormFactor::Tablet }
+            if edge < TABLET_MIN_EDGE {
+                FormFactor::Phone
+            } else {
+                FormFactor::Tablet
+            }
         } else if *crate::env::FORCE_TABLET_LAYOUT {
             FormFactor::Tablet
         } else if f32::from(window.viewport_size().width) < SMALL_DESKTOP_BELOW {
@@ -50,7 +54,9 @@ impl Layout {
     }
 
     pub fn get(cx: &App) -> Layout {
-        cx.try_global::<Layout>().copied().unwrap_or(Layout { form_factor: FormFactor::Desktop })
+        cx.try_global::<Layout>().copied().unwrap_or(Layout {
+            form_factor: FormFactor::Desktop,
+        })
     }
 
     pub fn comfortable(self) -> bool {

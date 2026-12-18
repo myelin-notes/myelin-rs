@@ -21,10 +21,31 @@ const NUMBER_GRAY: [u8; 3] = [90, 94, 98];
 /// A page's drawing, in points from the sheet's top-left.
 pub enum Item {
     /// `y` is the baseline and `size` the font size, both in points.
-    Text { x: f32, y: f32, text: String, size: f32, mono: bool, bold: bool, italic: bool, color: [u8; 3] },
-    Rect { rect: [f32; 4], radius: f32, color: [u8; 3], alpha: f32 },
-    Fill { pts: Vec<[f32; 2]>, color: [u8; 3], alpha: f32 },
-    Picture { rect: [f32; 4], kind: ObjKind },
+    Text {
+        x: f32,
+        y: f32,
+        text: String,
+        size: f32,
+        mono: bool,
+        bold: bool,
+        italic: bool,
+        color: [u8; 3],
+    },
+    Rect {
+        rect: [f32; 4],
+        radius: f32,
+        color: [u8; 3],
+        alpha: f32,
+    },
+    Fill {
+        pts: Vec<[f32; 2]>,
+        color: [u8; 3],
+        alpha: f32,
+    },
+    Picture {
+        rect: [f32; 4],
+        kind: ObjKind,
+    },
 }
 
 pub struct Sheet {
@@ -42,16 +63,33 @@ pub struct Anchored<'a> {
 /// A canvas element over a frame, in frame coordinates.
 pub enum Overlay {
     /// `origin` shifts the packed points into frame coordinates; `bounds` is x0, y0, x1, y1 there.
-    Ink { points: Vec<[u32; 2]>, origin: [f32; 2], bounds: [f32; 4] },
-    Text { rect: [f32; 4], text: String, size: f32, color: u32 },
-    Latex { rect: [f32; 4], src: String },
+    Ink {
+        points: Vec<[u32; 2]>,
+        origin: [f32; 2],
+        bounds: [f32; 4],
+    },
+    Text {
+        rect: [f32; 4],
+        text: String,
+        size: f32,
+        color: u32,
+    },
+    Latex {
+        rect: [f32; 4],
+        src: String,
+    },
 }
 
 impl Overlay {
     fn bounds(&self) -> [f32; 4] {
         match self {
             Self::Ink { bounds, .. } => *bounds,
-            Self::Text { rect: [x, y, w, h], .. } | Self::Latex { rect: [x, y, w, h], .. } => [*x, *y, x + w, y + h],
+            Self::Text {
+                rect: [x, y, w, h], ..
+            }
+            | Self::Latex {
+                rect: [x, y, w, h], ..
+            } => [*x, *y, x + w, y + h],
         }
     }
 }
@@ -59,7 +97,9 @@ impl Overlay {
 /// What lies over a frame: strokes, text and LaTeX blocks of visible layers that touch it, in layer order, strokes under blocks.
 // ponytail: other page frames and PDF blocks are skipped (the TS app drew neither); rasterize a PDF block's overlap if wanted.
 pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
-    let Some((_, f)) = doc.find_block(frame) else { return Vec::new() };
+    let Some((_, f)) = doc.find_block(frame) else {
+        return Vec::new();
+    };
     let [fx, fy, fw, fh] = f.rect;
     let hit = |b: [f32; 4]| b[0] < fx + fw && b[2] > fx && b[1] < fy + fh && b[3] > fy;
     let mut out = Vec::new();
@@ -68,7 +108,11 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
         for b in l.stroke_bounds().iter().filter(|b| !b[0].is_nan()) {
             let Some(points) = strokes.next() else { break };
             if hit(*b) {
-                out.push(Overlay::Ink { points, origin: [-fx, -fy], bounds: [b[0] - fx, b[1] - fy, b[2] - fx, b[3] - fy] });
+                out.push(Overlay::Ink {
+                    points,
+                    origin: [-fx, -fy],
+                    bounds: [b[0] - fx, b[1] - fy, b[2] - fx, b[3] - fy],
+                });
             }
         }
         for e in doc.blocks(l.id) {
@@ -78,8 +122,20 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
             }
             let rect = [x - fx, y - fy, w, h];
             match &e.kind {
-                BlockKind::Text { text, size, color } if !text.trim().is_empty() => out.push(Overlay::Text { rect, text: text.clone(), size: *size, color: *color }),
-                BlockKind::Latex { src, .. } if !src.trim().is_empty() => out.push(Overlay::Latex { rect, src: src.clone() }),
+                BlockKind::Text { text, size, color } if !text.trim().is_empty() => {
+                    out.push(Overlay::Text {
+                        rect,
+                        text: text.clone(),
+                        size: *size,
+                        color: *color,
+                    })
+                }
+                BlockKind::Latex { src, .. } if !src.trim().is_empty() => {
+                    out.push(Overlay::Latex {
+                        rect,
+                        src: src.clone(),
+                    })
+                }
                 _ => {}
             }
         }
@@ -88,47 +144,113 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
 }
 
 pub fn file_stem(name: &str) -> String {
-    let s: String = name.chars().map(|c| if c.is_control() || "/\\:*?\"<>|".contains(c) { '-' } else { c }).collect();
+    let s: String = name
+        .chars()
+        .map(|c| {
+            if c.is_control() || "/\\:*?\"<>|".contains(c) {
+                '-'
+            } else {
+                c
+            }
+        })
+        .collect();
     Page::clean_name(&s)
 }
 
 /// The sheets of an exported frame: one per page in vertical layout, one tall sheet in continuous layout.
-pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], palette: &Palette, shaper: &dyn Shaper) -> Vec<Sheet> {
+pub fn sheets(
+    laid: &Laid,
+    g: &Geometry,
+    ink: &[Anchored],
+    over: &[Overlay],
+    palette: &Palette,
+    shaper: &dyn Shaper,
+) -> Vec<Sheet> {
     let n = if g.continuous { 1 } else { laid.pages as usize };
-    let step = if g.continuous { 0.0 } else { g.page_h + Page::GAP };
+    let step = if g.continuous {
+        0.0
+    } else {
+        g.page_h + Page::GAP
+    };
     let height = if g.continuous { laid.height } else { g.page_h };
-    let mut out: Vec<Sheet> = (0..n).map(|_| Sheet { size: [g.width * PT, height * PT], items: Vec::new() }).collect();
+    let mut out: Vec<Sheet> = (0..n)
+        .map(|_| Sheet {
+            size: [g.width * PT, height * PT],
+            items: Vec::new(),
+        })
+        .collect();
     let at = |band: u32| (band as usize).min(n - 1) * usize::from(!g.continuous);
     let pt = |band: u32, x: f32, y: f32| [x * PT, (y - at(band) as f32 * step) * PT];
     for d in &laid.decos {
-        let color = if d.link { LINK } else { tint_rgb(d.tint, false).map_or(INK, |c| c.map(|v| v.round() as u8)) };
+        let color = if d.link {
+            LINK
+        } else {
+            tint_rgb(d.tint, false).map_or(INK, |c| c.map(|v| v.round() as u8))
+        };
         let [x, y] = pt(d.band, d.rect[0], d.rect[1]);
-        out[at(d.band)].items.push(Item::Rect { rect: [x, y, d.rect[2] * PT, d.rect[3] * PT], radius: d.radius * PT, color, alpha: d.alpha });
+        out[at(d.band)].items.push(Item::Rect {
+            rect: [x, y, d.rect[2] * PT, d.rect[3] * PT],
+            radius: d.radius * PT,
+            color,
+            alpha: d.alpha,
+        });
     }
     for o in laid.objects.iter().filter(|o| o.kind != ObjKind::Missing) {
         let [x, y] = pt(o.band, o.rect[0], o.rect[1]);
-        out[at(o.band)].items.push(Item::Picture { rect: [x, y, o.rect[2] * PT, o.rect[3] * PT], kind: o.kind.clone() });
+        out[at(o.band)].items.push(Item::Picture {
+            rect: [x, y, o.rect[2] * PT, o.rect[3] * PT],
+            kind: o.kind.clone(),
+        });
     }
     let numbers = laid.numbers.iter().map(|l| (l, Some(NUMBER_GRAY)));
-    for (l, color) in laid.lines.iter().chain(laid.cells.iter().map(|c| &c.line)).map(|l| (l, None)).chain(numbers) {
-        text_items(l, color, |x, y| pt(l.band, x, y), &mut out[at(l.band)].items);
+    for (l, color) in laid
+        .lines
+        .iter()
+        .chain(laid.cells.iter().map(|c| &c.line))
+        .map(|l| (l, None))
+        .chain(numbers)
+    {
+        text_items(
+            l,
+            color,
+            |x, y| pt(l.band, x, y),
+            &mut out[at(l.band)].items,
+        );
     }
-    let fill = |out: &mut [Sheet], points: &[[u32; 2]], origin: [f32; 2], [top, bottom]: [f32; 2]| {
-        let poly: Vec<[f32; 2]> = outline(points).into_iter().map(|p| [origin[0] + p[0], origin[1] + p[1]]).collect();
-        let index = stroke::unpack(points[0]).1;
-        let (color, alpha) = palette.resolve(index, INK);
-        for (i, sheet) in out.iter_mut().enumerate() {
-            let y0 = i as f32 * step;
-            if bottom >= y0 && top <= y0 + height {
-                sheet.items.push(Item::Fill { pts: poly.iter().map(|p| [p[0] * PT, (p[1] - y0) * PT]).collect(), color, alpha });
+    let fill =
+        |out: &mut [Sheet], points: &[[u32; 2]], origin: [f32; 2], [top, bottom]: [f32; 2]| {
+            let poly: Vec<[f32; 2]> = outline(points)
+                .into_iter()
+                .map(|p| [origin[0] + p[0], origin[1] + p[1]])
+                .collect();
+            let index = stroke::unpack(points[0]).1;
+            let (color, alpha) = palette.resolve(index, INK);
+            for (i, sheet) in out.iter_mut().enumerate() {
+                let y0 = i as f32 * step;
+                if bottom >= y0 && top <= y0 + height {
+                    sheet.items.push(Item::Fill {
+                        pts: poly.iter().map(|p| [p[0] * PT, (p[1] - y0) * PT]).collect(),
+                        color,
+                        alpha,
+                    });
+                }
             }
-        }
-    };
+        };
     for a in ink {
-        fill(&mut out, &a.ink.points, a.origin, [a.origin[1] + a.ink.bounds[1], a.origin[1] + a.ink.bounds[3]]);
+        fill(
+            &mut out,
+            &a.ink.points,
+            a.origin,
+            [a.origin[1] + a.ink.bounds[1], a.origin[1] + a.ink.bounds[3]],
+        );
     }
     for o in over {
-        if let Overlay::Ink { points, origin, bounds } = o {
+        if let Overlay::Ink {
+            points,
+            origin,
+            bounds,
+        } = o
+        {
             fill(&mut out, points, *origin, [bounds[1], bounds[3]]);
             continue;
         }
@@ -141,21 +263,62 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], pal
             let pt = |x: f32, y: f32| [x * PT, (y - top) * PT];
             match o {
                 Overlay::Ink { .. } => {}
-                Overlay::Text { rect, text, size, color } => {
+                Overlay::Text {
+                    rect,
+                    text,
+                    size,
+                    color,
+                } => {
                     let lh = size * 1.25;
-                    for (n, l) in shaper.shape(text, &[], *size, lh, rect[2]).into_iter().enumerate() {
+                    for (n, l) in shaper
+                        .shape(text, &[], *size, lh, rect[2])
+                        .into_iter()
+                        .enumerate()
+                    {
                         let y = rect[1] + n as f32 * lh;
                         if y + lh <= top || y >= top + height {
                             continue;
                         }
-                        let runs = l.runs.into_iter().map(|r| Run { font: r.font, size: *size, style: Style::default(), text: text[r.text].to_owned(), glyphs: r.glyphs }).collect();
-                        let line = Line { band: 0, pos: [rect[0], y], h: lh, span: 0..0, runs, para: 0, stops: Vec::new() };
-                        text_items(&line, Some(palette.rgb(*color as u8, INK)), pt, &mut sheet.items);
+                        let runs = l
+                            .runs
+                            .into_iter()
+                            .map(|r| Run {
+                                font: r.font,
+                                size: *size,
+                                style: Style::default(),
+                                text: text[r.text].to_owned(),
+                                glyphs: r.glyphs,
+                            })
+                            .collect();
+                        let line = Line {
+                            band: 0,
+                            pos: [rect[0], y],
+                            h: lh,
+                            span: 0..0,
+                            runs,
+                            para: 0,
+                            stops: Vec::new(),
+                        };
+                        text_items(
+                            &line,
+                            Some(palette.rgb(*color as u8, INK)),
+                            pt,
+                            &mut sheet.items,
+                        );
                     }
                 }
-                Overlay::Latex { rect: [x, y, w, h], src } => {
+                Overlay::Latex {
+                    rect: [x, y, w, h],
+                    src,
+                } => {
                     let [px, py] = pt(*x, *y);
-                    sheet.items.push(Item::Picture { rect: [px, py, w * PT, h * PT], kind: ObjKind::Math { src: src.clone(), display: true } });
+                    sheet.items.push(Item::Picture {
+                        rect: [px, py, w * PT, h * PT],
+                        kind: ObjKind::Math {
+                            src: src.clone(),
+                            display: true,
+                        },
+                    });
                 }
             }
         }
@@ -164,18 +327,34 @@ pub fn sheets(laid: &Laid, g: &Geometry, ink: &[Anchored], over: &[Overlay], pal
 }
 
 /// One text item per word, each at its own glyph position, so a substitute font's advances drift by at most a word; a run whose glyphs are not one per character goes whole.
-fn text_items(l: &Line, color: Option<[u8; 3]>, pt: impl Fn(f32, f32) -> [f32; 2], out: &mut Vec<Item>) {
+fn text_items(
+    l: &Line,
+    color: Option<[u8; 3]>,
+    pt: impl Fn(f32, f32) -> [f32; 2],
+    out: &mut Vec<Item>,
+) {
     for r in &l.runs {
         if r.glyphs.is_empty() || r.style.obj != 0 || r.text.trim().is_empty() {
             continue;
         }
         let color = color.unwrap_or_else(|| {
-            tint_rgb(r.style.tint, false).map_or(if r.style.link { LINK } else { INK }, |c| c.map(|v| v.round() as u8))
+            tint_rgb(r.style.tint, false).map_or(if r.style.link { LINK } else { INK }, |c| {
+                c.map(|v| v.round() as u8)
+            })
         });
         let mut push = |glyph: usize, text: &str| {
             let g = &r.glyphs[glyph];
             let [x, y] = pt(l.pos[0] + g.pos[0], l.pos[1] + g.pos[1]);
-            out.push(Item::Text { x, y, text: text.to_owned(), size: r.size * PT, mono: r.style.mono, bold: r.style.bold, italic: r.style.italic, color });
+            out.push(Item::Text {
+                x,
+                y,
+                text: text.to_owned(),
+                size: r.size * PT,
+                mono: r.style.mono,
+                bold: r.style.bold,
+                italic: r.style.italic,
+                color,
+            });
         };
         if r.glyphs.len() != r.text.chars().count() {
             push(0, &r.text);
@@ -205,15 +384,23 @@ pub fn outline(points: &[[u32; 2]]) -> Vec<[f32; 2]> {
     let mut p: Vec<[f32; 3]> = Vec::with_capacity(points.len());
     for w in points {
         let q = stroke::unpack(*w).0;
-        if p.last().is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 1e-3) {
+        if p.last()
+            .is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 1e-3)
+        {
             p.push(q);
         }
     }
-    let Some(&first) = p.first() else { return Vec::new() };
+    let Some(&first) = p.first() else {
+        return Vec::new();
+    };
     let rad = |r: f32| r.max(0.25);
     let arc = |c: [f32; 3], from: f32, out: &mut Vec<[f32; 2]>| {
         let n = CAP_STEPS * if p.len() == 1 { 2 } else { 1 };
-        let span = if p.len() == 1 { 2.0 * std::f32::consts::PI } else { std::f32::consts::PI };
+        let span = if p.len() == 1 {
+            2.0 * std::f32::consts::PI
+        } else {
+            std::f32::consts::PI
+        };
         out.extend((0..=n).map(|i| {
             let a = from - span * i as f32 / n as f32;
             [c[0] + rad(c[2]) * a.cos(), c[1] + rad(c[2]) * a.sin()]
@@ -231,7 +418,12 @@ pub fn outline(points: &[[u32; 2]]) -> Vec<[f32; 2]> {
             (b[1] - a[1]).atan2(b[0] - a[0]) + std::f32::consts::FRAC_PI_2
         })
         .collect();
-    let side = |i: usize, sign: f32| [p[i][0] + sign * rad(p[i][2]) * theta[i].cos(), p[i][1] + sign * rad(p[i][2]) * theta[i].sin()];
+    let side = |i: usize, sign: f32| {
+        [
+            p[i][0] + sign * rad(p[i][2]) * theta[i].cos(),
+            p[i][1] + sign * rad(p[i][2]) * theta[i].sin(),
+        ]
+    };
     let mut out: Vec<[f32; 2]> = (0..p.len()).map(|i| side(i, 1.0)).collect();
     let last = p.len() - 1;
     arc(p[last], theta[last], &mut out);

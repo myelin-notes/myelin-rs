@@ -1,4 +1,6 @@
-use editor::blocks::audio::dsp::{Downsampler, active_segment, decode, downsample, duration, encode, format_time, peaks};
+use editor::blocks::audio::dsp::{
+    Downsampler, active_segment, decode, downsample, duration, encode, format_time, peaks,
+};
 use myelin_core::block::Segment;
 
 #[test]
@@ -37,7 +39,9 @@ fn pcm_round_trips_and_times_format() {
 fn reference(input: &[f32], channels: usize, in_rate: u32) -> Vec<i16> {
     let frames = input.len() / channels;
     let ratio = f64::from(in_rate) / 16_000.0;
-    let mono = |f: usize| input[f * channels..(f + 1) * channels].iter().sum::<f32>() / channels as f32;
+    let mono = |f: usize| {
+        input[f * channels..(f + 1) * channels].iter().sum::<f32>() / channels as f32
+    };
     (0..(frames as f64 / ratio) as usize)
         .map(|i| {
             let start = (i as f64 * ratio) as usize;
@@ -55,23 +59,41 @@ fn streaming_downsampler_matches_one_shot_for_any_chunking() {
         seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
         (seed >> 8) as f32 / (1 << 23) as f32 - 1.0
     };
-    for (channels, rate) in [(1, 16_000), (1, 48_000), (2, 44_100), (2, 48_000), (1, 8_000), (3, 22_050)] {
+    for (channels, rate) in [
+        (1, 16_000),
+        (1, 48_000),
+        (2, 44_100),
+        (2, 48_000),
+        (1, 8_000),
+        (3, 22_050),
+    ] {
         let input: Vec<f32> = (0..channels * 20_011).map(|_| noise()).collect();
         let whole = reference(&input, channels, rate);
         let one = downsample(&input, channels, rate);
         assert_eq!(one.len(), whole.len(), "{channels}ch {rate}Hz length");
-        assert_eq!(one.iter().zip(&whole).position(|(a, b)| a != b), None, "{channels}ch {rate}Hz one-shot");
+        assert_eq!(
+            one.iter().zip(&whole).position(|(a, b)| a != b),
+            None,
+            "{channels}ch {rate}Hz one-shot"
+        );
         for chunk in [1, 7, 333, 4096, 100_000] {
             let mut d = Downsampler::new(channels, rate);
             let streamed: Vec<i16> = input.chunks(chunk).flat_map(|c| d.push(c)).collect();
-            assert_eq!(streamed, whole, "{channels}ch {rate}Hz in chunks of {chunk}");
+            assert_eq!(
+                streamed, whole,
+                "{channels}ch {rate}Hz in chunks of {chunk}"
+            );
         }
     }
 }
 
 #[test]
 fn active_segment_is_start_inclusive_end_exclusive() {
-    let seg = |start, end| Segment { start, end, text: String::new() };
+    let seg = |start, end| Segment {
+        start,
+        end,
+        text: String::new(),
+    };
     let t = [seg(1.0, 2.0), seg(2.0, 3.0), seg(4.0, 5.0)];
     assert_eq!(active_segment(&t, 0.5), None);
     assert_eq!(active_segment(&t, 1.0), Some(0));

@@ -1,7 +1,11 @@
 use std::{cell::Cell, rc::Rc};
 use web_time::{Duration, Instant};
 
-use gpui::{accesskit::ActionData, canvas, prelude::*, AccessibleAction, App, Bounds, Div, ElementId, Empty, MouseButton, Pixels, Role, ScrollHandle, SharedString, Stateful, Window, div, point, px};
+use gpui::{
+    AccessibleAction, App, Bounds, Div, ElementId, Empty, MouseButton, Pixels, Role,
+    ScrollHandle, SharedString, Stateful, Window, accesskit::ActionData, canvas, div, point,
+    prelude::*, px,
+};
 
 use crate::Theme;
 
@@ -33,20 +37,39 @@ pub fn thumb(track: f32, viewport: f32, max: f32, scroll: f32) -> Option<(f32, f
 
 pub fn scroll_for(top: f32, track: f32, len: f32, max: f32) -> f32 {
     let travel = track - len;
-    if travel <= 0. { 0. } else { (top / travel).clamp(0., 1.) * max }
+    if travel <= 0. {
+        0.
+    } else {
+        (top / travel).clamp(0., 1.) * max
+    }
 }
 
 /// An overlay scrollbar for `handle`'s container; put it in a `relative` parent beside the scroller. Returns nothing while the content fits.
-pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handle: &ScrollHandle, th: &Theme, window: &mut Window, cx: &App) -> Option<Stateful<Div>> {
+pub fn scrollbar(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    handle: &ScrollHandle,
+    th: &Theme,
+    window: &mut Window,
+    cx: &App,
+) -> Option<Stateful<Div>> {
     let id: ElementId = id.into();
-    let st = window.with_global_id(id.clone(), |gid, window| window.with_element_state(gid, |s: Option<Rc<State>>, _| {
-        let s = s.unwrap_or_default();
-        (s.clone(), s)
-    }));
-    let (viewport, max, scroll) = (handle.bounds().size.height.as_f32(), handle.max_offset().y.as_f32(), -handle.offset().y.as_f32());
+    let st = window.with_global_id(id.clone(), |gid, window| {
+        window.with_element_state(gid, |s: Option<Rc<State>>, _| {
+            let s = s.unwrap_or_default();
+            (s.clone(), s)
+        })
+    });
+    let (viewport, max, scroll) = (
+        handle.bounds().size.height.as_f32(),
+        handle.max_offset().y.as_f32(),
+        -handle.offset().y.as_f32(),
+    );
     let auto_hide = cx.should_auto_hide_scrollbars();
     let now = cx.background_executor().now();
-    let moving = (scroll - st.seen.replace(scroll)).abs() > 0.5 || st.hover.get() || st.grab.get().is_some();
+    let moving = (scroll - st.seen.replace(scroll)).abs() > 0.5
+        || st.hover.get()
+        || st.grab.get().is_some();
     if moving {
         st.active_at.set(Some(now));
     }
@@ -55,7 +78,13 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
         (true, None) => 0.,
         (true, Some(at)) => {
             let idle = now.saturating_duration_since(at);
-            if idle < HOLD { 1. } else if cx.reduce_motion() { 0. } else { 1. - (idle - HOLD).as_secs_f32() / FADE.as_secs_f32() }
+            if idle < HOLD {
+                1.
+            } else if cx.reduce_motion() {
+                0.
+            } else {
+                1. - (idle - HOLD).as_secs_f32() / FADE.as_secs_f32()
+            }
         }
     }
     .clamp(0., 1.);
@@ -64,7 +93,12 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
     }
 
     let track = st.bounds.get().size.height.as_f32();
-    let (top, len) = thumb(if track > 0. { track } else { viewport }, viewport, max, scroll)?;
+    let (top, len) = thumb(
+        if track > 0. { track } else { viewport },
+        viewport,
+        max,
+        scroll,
+    )?;
     let on_scroll = {
         let handle = handle.clone();
         move |to: f32, window: &mut Window| {
@@ -75,7 +109,10 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
 
     let (down, drag, hover) = (st.clone(), st.clone(), st.clone());
     let (by_a11y, set) = (on_scroll.clone(), on_scroll.clone());
-    let el = crate::named(div(), Role::ScrollBar, id.clone(), label).aria_numeric_value(f64::from(scroll / max)).aria_min_numeric_value(0.).aria_max_numeric_value(1.);
+    let el = crate::named(div(), Role::ScrollBar, id.clone(), label)
+        .aria_numeric_value(f64::from(scroll / max))
+        .aria_min_numeric_value(0.)
+        .aria_max_numeric_value(1.);
     let el = el.on_a11y_action(AccessibleAction::SetValue, move |data, w, _| {
         if let Some(ActionData::NumericValue(v)) = data {
             by_a11y((*v as f32).clamp(0., 1.) * max, w);
@@ -89,8 +126,21 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
             .bottom_0()
             .w(px(WIDTH))
             .opacity(alpha)
-            .child(canvas(move |b, _, _| st.bounds.set(b), |_, _, _, _| {}).absolute().size_full())
-            .child(div().absolute().top(px(top)).left(px(INSET)).w(px(WIDTH - 2. * INSET)).h(px(len)).rounded_full().bg(th.tokens.palette.border_strong))
+            .child(
+                canvas(move |b, _, _| st.bounds.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(
+                div()
+                    .absolute()
+                    .top(px(top))
+                    .left(px(INSET))
+                    .w(px(WIDTH - 2. * INSET))
+                    .h(px(len))
+                    .rounded_full()
+                    .bg(th.tokens.palette.border_strong),
+            )
             .on_hover(move |h, w, cx| {
                 hover.hover.set(*h);
                 hover.active_at.set(Some(cx.background_executor().now()));
@@ -99,7 +149,9 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
             .on_mouse_down(MouseButton::Left, move |e, w, _| {
                 let b = down.bounds.get();
                 let (track, y) = (b.size.height.as_f32(), (e.position.y - b.top()).as_f32());
-                let Some((t, len)) = thumb(track, viewport, max, scroll) else { return };
+                let Some((t, len)) = thumb(track, viewport, max, scroll) else {
+                    return;
+                };
                 if y >= t && y <= t + len {
                     down.grab.set(Some(y - t));
                 } else {
@@ -116,7 +168,15 @@ pub fn scrollbar(id: impl Into<ElementId>, label: impl Into<SharedString>, handl
                 let b = drag.bounds.get();
                 let track = b.size.height.as_f32();
                 if let Some((_, len)) = thumb(track, viewport, max, 0.) {
-                    on_scroll(scroll_for((e.event.position.y - b.top()).as_f32() - grab, track, len, max), w);
+                    on_scroll(
+                        scroll_for(
+                            (e.event.position.y - b.top()).as_f32() - grab,
+                            track,
+                            len,
+                            max,
+                        ),
+                        w,
+                    );
                 }
             }),
     )

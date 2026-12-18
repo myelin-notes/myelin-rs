@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 
 use myelin_core::{
-    recognize::recognize,
+    block::{Block, BlockId, BlockKind, Id, Layout, Page},
     camera::{Camera, MIN_ZOOM},
     doc::{Document, ElementHandle, LayerId},
-    block::{Block, BlockId, BlockKind, Id, Layout, Page},
+    recognize::recognize,
     shape::{self, Shape},
     stroke::{self, P3},
     synth,
@@ -15,7 +15,11 @@ mod eraser;
 mod selection;
 
 use crate::{
-    blocks::{caps, latex, page::flow::Flow, shape::{self as shape_block, PointDrag}},
+    blocks::{
+        caps, latex,
+        page::flow::Flow,
+        shape::{self as shape_block, PointDrag},
+    },
     palette::Palette,
     pen::{Pen, StrokeBuilder},
     ruler::{Ruler, Side},
@@ -70,13 +74,23 @@ fn own_id(e: &ElementHandle) -> Option<Id> {
 }
 
 /// The topmost page, other than `skip`, whose sheets `bounds` (x, y, w, h) touch, and the centre of the touch.
-fn page_overlap(doc: &Document, bounds: [f32; 4], skip: Option<BlockId>) -> Option<(BlockId, [f32; 2])> {
-    doc.layers().iter().rev().filter(|l| l.visible).find_map(|l| {
-        doc.blocks(l.id).iter().rev().find_map(|b| match &b.kind {
-            BlockKind::Page(p) if Some(b.id) != skip => p.overlap(b.rect, bounds).map(|at| (b.id, at)),
-            _ => None,
+fn page_overlap(
+    doc: &Document,
+    bounds: [f32; 4],
+    skip: Option<BlockId>,
+) -> Option<(BlockId, [f32; 2])> {
+    doc.layers()
+        .iter()
+        .rev()
+        .filter(|l| l.visible)
+        .find_map(|l| {
+            doc.blocks(l.id).iter().rev().find_map(|b| match &b.kind {
+                BlockKind::Page(p) if Some(b.id) != skip => {
+                    p.overlap(b.rect, bounds).map(|at| (b.id, at))
+                }
+                _ => None,
+            })
         })
-    })
 }
 
 const FIT_MARGIN_PX: f32 = 48.0;
@@ -124,7 +138,13 @@ static PEN: InkProfile = InkProfile {
     flag: 0,
     theme_ink: true,
     style_options: true,
-    defaults: PenSettings { color: 0, size: stroke::STROKE_WIDTH, dashed: false, pressure: true, stabilization: 5 },
+    defaults: PenSettings {
+        color: 0,
+        size: stroke::STROKE_WIDTH,
+        dashed: false,
+        pressure: true,
+        stabilization: 5,
+    },
 };
 
 static HIGHLIGHTER: InkProfile = InkProfile {
@@ -133,7 +153,13 @@ static HIGHLIGHTER: InkProfile = InkProfile {
     flag: stroke::HIGHLIGHT,
     theme_ink: false,
     style_options: false,
-    defaults: PenSettings { color: 3, size: 36.0, dashed: false, pressure: false, stabilization: 5 },
+    defaults: PenSettings {
+        color: 3,
+        size: 36.0,
+        dashed: false,
+        pressure: false,
+        stabilization: 5,
+    },
 };
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -210,11 +236,19 @@ impl Session {
     }
 
     pub fn ink(&self, tool: Tool) -> &PenSettings {
-        if tool == Tool::Highlighter { &self.highlighter.0 } else { &self.pen }
+        if tool == Tool::Highlighter {
+            &self.highlighter.0
+        } else {
+            &self.pen
+        }
     }
 
     fn ink_mut(&mut self) -> &mut PenSettings {
-        if self.tool == Tool::Highlighter { &mut self.highlighter.0 } else { &mut self.pen }
+        if self.tool == Tool::Highlighter {
+            &mut self.highlighter.0
+        } else {
+            &mut self.pen
+        }
     }
 
     pub fn select_color(&mut self, index: u8) {
@@ -230,7 +264,10 @@ impl Session {
 
     pub fn remove_color(&mut self, index: u8) {
         self.palette.remove(index);
-        for (s, profile) in [(&mut self.pen, &PEN), (&mut self.highlighter.0, &HIGHLIGHTER)] {
+        for (s, profile) in [
+            (&mut self.pen, &PEN),
+            (&mut self.highlighter.0, &HIGHLIGHTER),
+        ] {
             if s.color == index {
                 s.color = profile.defaults.color;
             }
@@ -243,7 +280,10 @@ impl Session {
     }
 
     pub fn set_stabilization(&mut self, v: f32) {
-        self.ink_mut().stabilization = (v.round() as u8).clamp(*PenSettings::STABILIZATION.start(), *PenSettings::STABILIZATION.end());
+        self.ink_mut().stabilization = (v.round() as u8).clamp(
+            *PenSettings::STABILIZATION.start(),
+            *PenSettings::STABILIZATION.end(),
+        );
     }
 
     pub fn toggle_zoom_lock(&mut self) {
@@ -257,7 +297,11 @@ impl Session {
     }
 
     pub fn animating(&self) -> bool {
-        self.live.is_some() || self.snapped.is_some() || !self.fingers.is_empty() || self.mouse_pan.is_some() || self.camera.inertia_running()
+        self.live.is_some()
+            || self.snapped.is_some()
+            || !self.fingers.is_empty()
+            || self.mouse_pan.is_some()
+            || self.camera.inertia_running()
     }
 
     pub fn tick(&mut self, doc: &mut Document, now: Instant) {
@@ -275,12 +319,22 @@ impl Session {
     fn snap_stroke(&mut self, doc: &mut Document) {
         let Some((id, b)) = &self.live else { return };
         let xy: Vec<[f32; 2]> = b.points().map(|p| [p[0], p[1]]).collect();
-        let Some((shape, rect)) = recognize(&xy) else { return };
+        let Some((shape, rect)) = recognize(&xy) else {
+            return;
+        };
         let pen = xy[xy.len() - 1];
         let (id, live) = (*id, b.pen());
         let layer = self.target_layer(doc);
-        let kind = BlockKind::Shape { shape, color: live.color.into(), size: live.width, dashed: live.dashed, filled: false };
-        let Some(block) = doc.add_block(layer, rect, kind) else { return };
+        let kind = BlockKind::Shape {
+            shape,
+            color: live.color.into(),
+            size: live.width,
+            dashed: live.dashed,
+            filled: false,
+        };
+        let Some(block) = doc.add_block(layer, rect, kind) else {
+            return;
+        };
         self.live = None;
         self.sel.gesture = Gesture::Vertex(PointDrag::snap(block, shape, rect, pen));
         self.snapped = Some(id);
@@ -299,10 +353,18 @@ impl Session {
             return;
         }
         self.camera.cancel_inertia();
-        self.ruled = self.ruler.edge_at(self.camera.screen_to_world(pos), self.camera.zoom);
+        self.ruled = self
+            .ruler
+            .edge_at(self.camera.screen_to_world(pos), self.camera.zoom);
         let s = self.ink(self.tool);
         let flag = self.tool.ink_profile().map_or(0, |p| p.flag);
-        let pen = Pen { width: s.size, pressure: s.pressure, streamline_px: s.stabilization as f32 * 0.6, dashed: s.dashed, color: s.color | flag };
+        let pen = Pen {
+            width: s.size,
+            pressure: s.pressure,
+            streamline_px: s.stabilization as f32 * 0.6,
+            dashed: s.dashed,
+            color: s.color | flag,
+        };
         self.live = Some((id, StrokeBuilder::new(pen, pressure)));
         self.stroke_point(id, pos, pressure, false);
     }
@@ -314,13 +376,19 @@ impl Session {
             let width = self.live.as_ref().map_or(0.0, |(_, b)| b.pen().width);
             world = self.ruler.project(world, side, width / 2.0);
         }
-        let Some((live, b)) = &mut self.live else { return };
+        let Some((live, b)) = &mut self.live else {
+            return;
+        };
         if *live == id {
             b.point(world, pressure, self.camera.zoom, predicted);
             // A ruled stroke is already a line, so holding still doesn't turn it into a shape.
             if !predicted && self.ruled.is_none() {
                 match &mut self.hold {
-                    Some((at, since)) if (at[0] - pos[0]).hypot(at[1] - pos[1]) > HOLD_SLOP_PX => (*at, *since) = (pos, None),
+                    Some((at, since))
+                        if (at[0] - pos[0]).hypot(at[1] - pos[1]) > HOLD_SLOP_PX =>
+                    {
+                        (*at, *since) = (pos, None)
+                    }
                     None => self.hold = Some((pos, None)),
                     _ => {}
                 }
@@ -333,7 +401,9 @@ impl Session {
             return;
         }
         self.hold = None;
-        let Some((_, b)) = self.live.take() else { return };
+        let Some((_, b)) = self.live.take() else {
+            return;
+        };
         if commit {
             if let Some((packed, ends)) = b.finish() {
                 // A stroke that starts or ends on a page hangs from its text.
@@ -351,7 +421,15 @@ impl Session {
         }
     }
 
-    fn pen(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+    fn pen(
+        &mut self,
+        doc: &mut Document,
+        id: u64,
+        phase: Phase,
+        pos: [f32; 2],
+        pressure: f32,
+        predicted: bool,
+    ) {
         if self.snapped == Some(id) {
             if predicted {
                 return;
@@ -397,7 +475,10 @@ impl Session {
         let Some(b) = self.fingers.get(1).map(|f| f.1) else {
             return Some(Pinch { mid: a, dist: 0.0 });
         };
-        Some(Pinch { mid: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0], dist: (a[0] - b[0]).hypot(a[1] - b[1]) })
+        Some(Pinch {
+            mid: [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0],
+            dist: (a[0] - b[0]).hypot(a[1] - b[1]),
+        })
     }
 
     fn reanchor(&mut self, now: Instant) {
@@ -405,7 +486,14 @@ impl Session {
         self.camera.begin_pan(now);
     }
 
-    pub fn touch(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], now: Instant) {
+    pub fn touch(
+        &mut self,
+        doc: &mut Document,
+        id: u64,
+        phase: Phase,
+        pos: [f32; 2],
+        now: Instant,
+    ) {
         let first = self.fingers.is_empty() && self.live.is_none();
         if self.ruler_pointer((true, id), phase, pos, first) {
             return;
@@ -413,8 +501,14 @@ impl Session {
         let ended = matches!(phase, Phase::Ended | Phase::Cancelled);
         let known = self.fingers.iter().position(|f| f.0 == id);
         self.finger_tap = match (phase, self.finger_tap) {
-            (Phase::Started, _) => (self.fingers.is_empty() && self.live.is_none()).then_some((id, pos)),
-            (Phase::Moved, Some((i, p))) if i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX => None,
+            (Phase::Started, _) => {
+                (self.fingers.is_empty() && self.live.is_none()).then_some((id, pos))
+            }
+            (Phase::Moved, Some((i, p)))
+                if i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX =>
+            {
+                None
+            }
             (Phase::Ended, Some((i, _))) if i == id => {
                 self.double_tap(doc, pos, now);
                 None
@@ -447,12 +541,14 @@ impl Session {
             }
             _ if ended => self.reanchor(now),
             _ => {
-                let (Some(cur), Some(prev)) = (self.finger_state(), self.last_pinch.as_ref()) else {
+                let (Some(cur), Some(prev)) = (self.finger_state(), self.last_pinch.as_ref())
+                else {
                     // Anchors were dropped under palm rejection: re-pinch without a jump.
                     self.reanchor(now);
                     return;
                 };
-                self.camera.pan_by([cur.mid[0] - prev.mid[0], cur.mid[1] - prev.mid[1]], now);
+                self.camera
+                    .pan_by([cur.mid[0] - prev.mid[0], cur.mid[1] - prev.mid[1]], now);
                 if cur.dist > 0.0 && prev.dist > 0.0 {
                     self.zoom_by(cur.mid, cur.dist / prev.dist);
                 }
@@ -468,7 +564,8 @@ impl Session {
 
     pub fn pan_to(&mut self, pos: [f32; 2], now: Instant) {
         if let Some(last) = self.mouse_pan {
-            self.camera.pan_by([pos[0] - last[0], pos[1] - last[1]], now);
+            self.camera
+                .pan_by([pos[0] - last[0], pos[1] - last[1]], now);
             self.mouse_pan = Some(pos);
         }
     }
@@ -497,25 +594,43 @@ impl Session {
 
     /// Frames everything visible in a viewport of `size` (screen px), or resets the camera when the document is empty.
     pub fn fit_content(&mut self, doc: &Document, size: [f32; 2]) {
-        let mut b = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
+        let mut b = [
+            f32::INFINITY,
+            f32::INFINITY,
+            f32::NEG_INFINITY,
+            f32::NEG_INFINITY,
+        ];
         let mut add = |r: [f32; 4]| {
             if r.iter().all(|v| v.is_finite()) {
-                b = [b[0].min(r[0]), b[1].min(r[1]), b[2].max(r[0] + r[2]), b[3].max(r[1] + r[3])];
+                b = [
+                    b[0].min(r[0]),
+                    b[1].min(r[1]),
+                    b[2].max(r[0] + r[2]),
+                    b[3].max(r[1] + r[3]),
+                ];
             }
         };
         for l in doc.layers().iter().filter(|l| l.visible) {
-            l.stroke_bounds().iter().for_each(|s| add([s[0], s[1], s[2] - s[0], s[3] - s[1]]));
-            doc.blocks(l.id).iter().for_each(|k| add(self.block_rect(k)));
+            l.stroke_bounds()
+                .iter()
+                .for_each(|s| add([s[0], s[1], s[2] - s[0], s[3] - s[1]]));
+            doc.blocks(l.id)
+                .iter()
+                .for_each(|k| add(self.block_rect(k)));
         }
         self.camera.cancel_inertia();
         if b[0] > b[2] {
             (self.camera.zoom, self.camera.offset) = (1.0, [0.0; 2]);
             return;
         }
-        let avail = [(size[0] - 2.0 * FIT_MARGIN_PX).max(1.0), (size[1] - 2.0 * FIT_MARGIN_PX).max(1.0)];
+        let avail = [
+            (size[0] - 2.0 * FIT_MARGIN_PX).max(1.0),
+            (size[1] - 2.0 * FIT_MARGIN_PX).max(1.0),
+        ];
         let zoom = (avail[0] / (b[2] - b[0]).max(1.0)).min(avail[1] / (b[3] - b[1]).max(1.0));
         self.camera.zoom = zoom.clamp(MIN_ZOOM, 1.0);
-        self.camera.center_on([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], size);
+        self.camera
+            .center_on([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], size);
     }
 
     pub fn pinch(&mut self, pos: [f32; 2], delta: f32) {
@@ -539,7 +654,19 @@ impl Session {
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
         let palette = std::mem::take(&mut self.palette);
-        *self = Self { camera, palette, tool: self.tool, pen: self.pen, highlighter: self.highlighter, eraser: self.eraser, pen_barrel_immediate: self.pen_barrel_immediate, select_mode: self.select_mode, tap_through_ink: self.tap_through_ink, zoom_locked: self.zoom_locked, ..Self::default() };
+        *self = Self {
+            camera,
+            palette,
+            tool: self.tool,
+            pen: self.pen,
+            highlighter: self.highlighter,
+            eraser: self.eraser,
+            pen_barrel_immediate: self.pen_barrel_immediate,
+            select_mode: self.select_mode,
+            tap_through_ink: self.tap_through_ink,
+            zoom_locked: self.zoom_locked,
+            ..Self::default()
+        };
     }
 
     /// The tool the user picked: a hardware eraser override doesn't count.
@@ -596,25 +723,38 @@ impl Session {
         match kind {
             BlockKind::Text { text, .. } => Some(text),
             BlockKind::Latex { src, .. } => Some(src),
-            BlockKind::Pdf { .. } | BlockKind::Audio { .. } | BlockKind::Page(_) | BlockKind::Shape { .. } | BlockKind::CodeOutput { .. } => None,
+            BlockKind::Pdf { .. }
+            | BlockKind::Audio { .. }
+            | BlockKind::Page(_)
+            | BlockKind::Shape { .. }
+            | BlockKind::CodeOutput { .. } => None,
         }
     }
 
     /// Writes the text typed into the block being edited, resizing a formula to its new natural size.
     pub fn commit_text(&mut self, doc: &mut Document, typed: &str) {
-        let Some((_, el)) = self.editing.and_then(|id| doc.find_block(id)) else { return };
+        let Some((_, el)) = self.editing.and_then(|id| doc.find_block(id)) else {
+            return;
+        };
         if Self::edit_text(&el.kind).is_none_or(|t| t == typed) {
             return;
         }
         let (id, rect, kind) = (el.id, el.rect, el.kind.clone());
         // shortcut: the box text is a plain last-writer-wins string; a yrs Text type would merge concurrent edits.
         let kind = match kind {
-            BlockKind::Text { size, color, .. } => BlockKind::Text { text: typed.to_owned(), size, color },
+            BlockKind::Text { size, color, .. } => BlockKind::Text {
+                text: typed.to_owned(),
+                size,
+                color,
+            },
             BlockKind::Latex { color, .. } => {
                 if let Some(r) = latex::edited_rect(rect, &mut self.edit_size, typed) {
                     doc.set_rect(&ElementHandle::Block(id), r);
                 }
-                BlockKind::Latex { src: typed.to_owned(), color }
+                BlockKind::Latex {
+                    src: typed.to_owned(),
+                    color,
+                }
             }
             k => k,
         };
@@ -623,7 +763,9 @@ impl Session {
 
     /// Fits a text block's height to its measured layout; true when it changed.
     pub fn fit_height(&self, doc: &mut Document, id: BlockId, h: f32) -> bool {
-        let Some((_, el)) = doc.find_block(id) else { return false };
+        let Some((_, el)) = doc.find_block(id) else {
+            return false;
+        };
         let mut rect = el.rect;
         if (rect[3] - h).abs() <= 0.01 {
             return false;
@@ -641,13 +783,33 @@ impl Session {
     /// The node index and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
     /// node under `at` (after the last one when `at` is below the text). `own` is the element's id: its current gap is not part of
     /// the layout it is being placed in, so a point inside the gap means the text after it, and positions below it move up by its height.
-    fn spot(&self, doc: &Document, page: BlockId, at: [f32; 2], space: bool, own: Option<Id>) -> Option<(usize, [f32; 2])> {
-        let (_, Block { kind: BlockKind::Page(p), rect, .. }) = doc.find_block(page)? else { return None };
+    fn spot(
+        &self,
+        doc: &Document,
+        page: BlockId,
+        at: [f32; 2],
+        space: bool,
+        own: Option<Id>,
+    ) -> Option<(usize, [f32; 2])> {
+        let (
+            _,
+            Block {
+                kind: BlockKind::Page(p),
+                rect,
+                ..
+            },
+        ) = doc.find_block(page)?
+        else {
+            return None;
+        };
         let slots = doc.page_slots(page);
         let laid = self.flow.laid(page, p, rect[2], &slots)?;
         let n = laid.paras.len();
         let own = own.and_then(|id| {
-            let k = slots.iter().filter(|s| s.gap.is_some()).position(|s| s.id == id)?;
+            let k = slots
+                .iter()
+                .filter(|s| s.gap.is_some())
+                .position(|s| s.id == id)?;
             let s = slots.iter().find(|s| s.id == id)?;
             Some((s.node.min(n), s.gap?, *laid.gaps.get(k)?))
         });
@@ -666,7 +828,14 @@ impl Session {
         Some((idx, [0.0, laid.node_top(idx) - shift(idx)]))
     }
 
-    fn attach(&self, doc: &mut Document, e: &ElementHandle, page: BlockId, at: [f32; 2], space: bool) -> Option<ElementHandle> {
+    fn attach(
+        &self,
+        doc: &mut Document,
+        e: &ElementHandle,
+        page: BlockId,
+        at: [f32; 2],
+        space: bool,
+    ) -> Option<ElementHandle> {
         let (node, origin) = self.spot(doc, page, at, space, own_id(e))?;
         doc.anchor(e, page, node, origin, space)
     }
@@ -674,9 +843,18 @@ impl Session {
     // ponytail: text reflows when the drag is released, not live under the pointer.
     /// After a move or resize an anchored element stays anchored where it touches its page and is released where it no longer does.
     fn rehang(&self, doc: &mut Document, e: ElementHandle) -> ElementHandle {
-        let Some((page, space)) = doc.anchored(&e) else { return e };
+        let Some((page, space)) = doc.anchored(&e) else {
+            return e;
+        };
         let touch = doc.bounds(&e).and_then(|b| match doc.find_block(page)? {
-            (_, Block { kind: BlockKind::Page(p), rect, .. }) => p.overlap(*rect, b),
+            (
+                _,
+                Block {
+                    kind: BlockKind::Page(p),
+                    rect,
+                    ..
+                },
+            ) => p.overlap(*rect, b),
             _ => None,
         });
         let moved = match touch {
@@ -686,17 +864,35 @@ impl Session {
         moved.unwrap_or(e)
     }
 
-    pub fn pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool) {
+    pub fn pointer(
+        &mut self,
+        doc: &mut Document,
+        id: u64,
+        phase: Phase,
+        pos: [f32; 2],
+        pressure: f32,
+        predicted: bool,
+    ) {
         self.pointer_at(doc, id, phase, pos, pressure, predicted, Instant::now());
     }
 
     /// `pointer` for a sample received at `at`, which the eraser's scrub speed is measured against.
     #[allow(clippy::too_many_arguments)]
-    pub fn pointer_at(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2], pressure: f32, predicted: bool, at: Instant) {
+    pub fn pointer_at(
+        &mut self,
+        doc: &mut Document,
+        id: u64,
+        phase: Phase,
+        pos: [f32; 2],
+        pressure: f32,
+        predicted: bool,
+        at: Instant,
+    ) {
         if predicted && self.ruler_owner == Some((false, id)) {
             return;
         }
-        let idle = !predicted && self.live.is_none() && self.snapped.is_none() && self.sel.is_idle();
+        let idle =
+            !predicted && self.live.is_none() && self.snapped.is_none() && self.sel.is_idle();
         if self.ruler_pointer((false, id), phase, pos, idle) {
             return;
         }
@@ -719,9 +915,19 @@ impl Session {
     }
 
     /// Routes a pointer that starts on the ruler, or already drags it, to the ruler; true when it took the sample.
-    fn ruler_pointer(&mut self, key: (bool, u64), phase: Phase, pos: [f32; 2], can_start: bool) -> bool {
+    fn ruler_pointer(
+        &mut self,
+        key: (bool, u64),
+        phase: Phase,
+        pos: [f32; 2],
+        can_start: bool,
+    ) -> bool {
         let world = self.camera.screen_to_world(pos);
-        if phase == Phase::Started && can_start && self.ruler_owner.is_none() && self.ruler.begin_drag(world, self.camera.zoom) {
+        if phase == Phase::Started
+            && can_start
+            && self.ruler_owner.is_none()
+            && self.ruler.begin_drag(world, self.camera.zoom)
+        {
             self.ruler_owner = Some(key);
             return true;
         }
@@ -753,7 +959,9 @@ impl Session {
         match phase {
             Phase::Started => self.tap = Some((id, pos)),
             Phase::Moved => {
-                if self.tap.is_some_and(|(i, p)| i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX) {
+                if self.tap.is_some_and(|(i, p)| {
+                    i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX
+                }) {
                     self.tap = None;
                 }
             }
@@ -770,12 +978,25 @@ impl Session {
                     _ => {
                         let layer = self.target_layer(doc);
                         let (size, kind) = match tool {
-                            Tool::Latex => ([140.0, 44.0], BlockKind::Latex { src: String::new(), color: 0 }),
+                            Tool::Latex => (
+                                [140.0, 44.0],
+                                BlockKind::Latex {
+                                    src: String::new(),
+                                    color: 0,
+                                },
+                            ),
                             Tool::Page => {
                                 let page = Page::custom();
                                 ([680.0, page.page_h], BlockKind::Page(page))
                             }
-                            _ => ([240.0, 32.0], BlockKind::Text { text: String::new(), size: 24.0, color: 0 }),
+                            _ => (
+                                [240.0, 32.0],
+                                BlockKind::Text {
+                                    text: String::new(),
+                                    size: 24.0,
+                                    color: 0,
+                                },
+                            ),
                         };
                         doc.add_block(layer, [world[0], world[1], size[0], size[1]], kind)
                     }

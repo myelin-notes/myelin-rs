@@ -39,7 +39,11 @@ pub const OBJECT_CHAR: &str = "\u{a0}";
 pub enum Widget {
     Math(String),
     Mermaid(String),
-    Figure { src: String, alt: String, caption: String },
+    Figure {
+        src: String,
+        alt: String,
+        caption: String,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
@@ -96,8 +100,20 @@ impl Para {
         let (size, line_h, top, bottom) = match role {
             Role::Body => (BODY_SIZE, LINE_H, 0.0, PARA_GAP),
             Role::Heading(l) => {
-                let (em, lh) = [(2.35, 42.0), (1.8, 32.0), (1.4, 25.0), (1.15, 28.0), (1.0, LINE_H), (1.0, LINE_H)][usize::from(l.clamp(1, 6)) - 1];
-                (BODY_SIZE * em, lh, 1.35 * BODY_SIZE * em, 0.5 * BODY_SIZE * em)
+                let (em, lh) = [
+                    (2.35, 42.0),
+                    (1.8, 32.0),
+                    (1.4, 25.0),
+                    (1.15, 28.0),
+                    (1.0, LINE_H),
+                    (1.0, LINE_H),
+                ][usize::from(l.clamp(1, 6)) - 1];
+                (
+                    BODY_SIZE * em,
+                    lh,
+                    1.35 * BODY_SIZE * em,
+                    0.5 * BODY_SIZE * em,
+                )
             }
             Role::Code => (12.5, 20.0, 6.0, 14.0),
             Role::Rule => (BODY_SIZE, 1.0, 1.15 * BODY_SIZE, 1.15 * BODY_SIZE),
@@ -105,7 +121,24 @@ impl Para {
             Role::Widget => (BODY_SIZE, LINE_H, 0.0, PARA_GAP),
             Role::Table => (BODY_SIZE, LINE_H, TABLE_GAP, TABLE_GAP),
         };
-        Self { id, rev, role, text: String::new(), runs: Vec::new(), marker: None, indent: 0.0, quote: 0, size, line_h, top, bottom, widget: None, objects: Vec::new(), callout: None, lang: None }
+        Self {
+            id,
+            rev,
+            role,
+            text: String::new(),
+            runs: Vec::new(),
+            marker: None,
+            indent: 0.0,
+            quote: 0,
+            size,
+            line_h,
+            top,
+            bottom,
+            widget: None,
+            objects: Vec::new(),
+            callout: None,
+            lang: None,
+        }
     }
 
     /// Plain text drawn as part of this node (a caption, a table cell) with its own size and style.
@@ -134,9 +167,19 @@ pub fn callout_kind(name: &str) -> u8 {
 }
 
 fn rich_runs(n: &Node, bold: bool, display: bool) -> Vec<(usize, Style)> {
-    let style = |m: &Marks| Style { bold: m.bold || bold, display, italic: m.italic, mono: m.code, strike: m.strike, link: m.link.is_some(), underline: m.underline, ..Style::default() };
+    let style = |m: &Marks| Style {
+        bold: m.bold || bold,
+        display,
+        italic: m.italic,
+        mono: m.code,
+        strike: m.strike,
+        link: m.link.is_some(),
+        underline: m.underline,
+        ..Style::default()
+    };
     let covered = cover(n.text.len(), &n.marks);
-    let (mut out, mut at, mut objects) = (Vec::new(), 0, n.objects.iter().map(|o| o.0).peekable());
+    let (mut out, mut at, mut objects) =
+        (Vec::new(), 0, n.objects.iter().map(|o| o.0).peekable());
     for (len, m) in covered {
         let (st, end) = (style(&m), at + len);
         let mut cur = at;
@@ -168,31 +211,64 @@ fn para(n: &Node, number: u32) -> Para {
     };
     match &n.kind {
         Kind::Para | Kind::Heading(_) => {}
-        Kind::Quote { callout } => (p.quote, p.indent, p.callout) = (1, INDENT, callout.as_deref().map(callout_kind)),
+        Kind::Quote { callout } => {
+            (p.quote, p.indent, p.callout) = (1, INDENT, callout.as_deref().map(callout_kind))
+        }
         Kind::Bullet { level } => list(&mut p, *level, "\u{2022}".into()),
         Kind::Ordered { level } => list(&mut p, *level, format!("{number}.")),
-        Kind::Task { level, checked } => list(&mut p, *level, if *checked { "\u{2611}" } else { "\u{2610}" }.into()),
+        Kind::Task { level, checked } => list(
+            &mut p,
+            *level,
+            if *checked { "\u{2611}" } else { "\u{2610}" }.into(),
+        ),
         Kind::Code { lang } => {
             p.text.clone_from(&n.text);
             (p.indent, p.lang) = (CODE_PAD, Some(lang.clone()).filter(|l| !l.is_empty()));
             for &(len, tint) in highlight(lang, &n.text).iter() {
-                push_run(&mut p.runs, len, Style { mono: true, tint, ..Style::default() });
+                push_run(
+                    &mut p.runs,
+                    len,
+                    Style {
+                        mono: true,
+                        tint,
+                        ..Style::default()
+                    },
+                );
             }
             return p;
         }
         Kind::Math => p.widget = Some(Widget::Math(n.text.clone())),
         Kind::Mermaid => p.widget = Some(Widget::Mermaid(n.text.clone())),
-        Kind::Figure { src, alt, caption } => p.widget = Some(Widget::Figure { src: src.clone(), alt: alt.clone(), caption: caption.clone() }),
+        Kind::Figure { src, alt, caption } => {
+            p.widget = Some(Widget::Figure {
+                src: src.clone(),
+                alt: alt.clone(),
+                caption: caption.clone(),
+            })
+        }
         Kind::Rule | Kind::Break | Kind::Table(_) => {}
     }
     if n.kind.is_rich() {
         p.text.clone_from(&n.text);
         let title = matches!(n.kind, Kind::Quote { callout: Some(_) });
-        p.runs = rich_runs(n, matches!(n.kind, Kind::Heading(l) if l > 1) || title, matches!(n.kind, Kind::Heading(1)));
+        p.runs = rich_runs(
+            n,
+            matches!(n.kind, Kind::Heading(l) if l > 1) || title,
+            matches!(n.kind, Kind::Heading(1)),
+        );
         if let Some(kind) = p.callout.filter(|_| title) {
-            p.runs.iter_mut().for_each(|r| r.1.tint = CALLOUT_TINT + kind);
+            p.runs
+                .iter_mut()
+                .for_each(|r| r.1.tint = CALLOUT_TINT + kind);
         }
-        p.objects = n.objects.iter().map(|(at, latex)| Inline { at: *at, latex: latex.clone() }).collect();
+        p.objects = n
+            .objects
+            .iter()
+            .map(|(at, latex)| Inline {
+                at: *at,
+                latex: latex.clone(),
+            })
+            .collect();
     }
     p
 }
@@ -205,14 +281,20 @@ pub fn paras(nodes: &[Node]) -> Vec<Para> {
         let mut p = para(n, nums.step(&n.kind));
         match n.kind {
             Kind::Quote { callout: Some(_) } => chain = p.callout,
-            Kind::Quote { callout: None } if i > 0 && matches!(nodes[i - 1].kind, Kind::Quote { .. }) => p.callout = chain,
+            Kind::Quote { callout: None }
+                if i > 0 && matches!(nodes[i - 1].kind, Kind::Quote { .. }) =>
+            {
+                p.callout = chain
+            }
             _ => chain = None,
         }
         out.push(p);
     }
     for i in 0..out.len() {
         let next = out.get(i + 1);
-        let continues = nodes.get(i + 1).is_some_and(|n| n.kind == Kind::Quote { callout: None });
+        let continues = nodes
+            .get(i + 1)
+            .is_some_and(|n| n.kind == Kind::Quote { callout: None });
         if out[i].marker.is_some() && next.is_none_or(|n| n.marker.is_none()) {
             out[i].bottom = PARA_GAP;
         } else if out[i].quote > 0 && continues {

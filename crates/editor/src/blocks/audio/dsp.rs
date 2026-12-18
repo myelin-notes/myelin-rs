@@ -14,7 +14,14 @@ pub struct Downsampler {
 
 impl Downsampler {
     pub fn new(channels: usize, in_rate: u32) -> Self {
-        Self { channels: channels.max(1), ratio: f64::from(in_rate) / f64::from(AUDIO_RATE), partial: Vec::new(), mono: Vec::new(), base: 0, next: 0 }
+        Self {
+            channels: channels.max(1),
+            ratio: f64::from(in_rate) / f64::from(AUDIO_RATE),
+            partial: Vec::new(),
+            mono: Vec::new(),
+            base: 0,
+            next: 0,
+        }
     }
 
     /// Feeds interleaved samples and returns the output samples they complete.
@@ -22,7 +29,11 @@ impl Downsampler {
         self.partial.extend_from_slice(input);
         let whole = self.partial.len() / self.channels * self.channels;
         let c = self.channels as f32;
-        self.mono.extend(self.partial[..whole].chunks_exact(self.channels).map(|f| f.iter().sum::<f32>() / c));
+        self.mono.extend(
+            self.partial[..whole]
+                .chunks_exact(self.channels)
+                .map(|f| f.iter().sum::<f32>() / c),
+        );
         self.partial.drain(..whole);
         let have = self.base + self.mono.len();
         let mut out = Vec::new();
@@ -33,7 +44,10 @@ impl Downsampler {
             if end > have || ((self.next + 1) as f64 * self.ratio) > have as f64 {
                 break;
             }
-            let avg = self.mono[start - self.base..end - self.base].iter().sum::<f32>() / (end - start) as f32;
+            let avg = self.mono[start - self.base..end - self.base]
+                .iter()
+                .sum::<f32>()
+                / (end - start) as f32;
             out.push((avg.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16);
             self.next += 1;
         }
@@ -53,14 +67,28 @@ pub fn encode(pcm: &[i16]) -> Vec<u8> {
 }
 
 pub fn decode(bytes: &[u8]) -> Vec<i16> {
-    bytes.as_chunks::<2>().0.iter().map(|b| i16::from_le_bytes(*b)).collect()
+    bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|b| i16::from_le_bytes(*b))
+        .collect()
 }
 
 /// Peak magnitude of each of `bars` equal slices, scaled so the loudest is 1: raw mic levels without gain control are too quiet to show.
 pub fn peaks(pcm: &[i16], bars: usize) -> Vec<f32> {
-    let raw: Vec<f32> = (0..bars).map(|i| pcm[i * pcm.len() / bars..(i + 1) * pcm.len() / bars].iter().map(|s| f32::from(s.unsigned_abs())).fold(0.0, f32::max)).collect();
+    let raw: Vec<f32> = (0..bars)
+        .map(|i| {
+            pcm[i * pcm.len() / bars..(i + 1) * pcm.len() / bars]
+                .iter()
+                .map(|s| f32::from(s.unsigned_abs()))
+                .fold(0.0, f32::max)
+        })
+        .collect();
     let top = raw.iter().copied().fold(0.0, f32::max);
-    raw.iter().map(|p| if top > 0.0 { p / top } else { 0.0 }).collect()
+    raw.iter()
+        .map(|p| if top > 0.0 { p / top } else { 0.0 })
+        .collect()
 }
 
 /// Seconds of audio in a stored blob.

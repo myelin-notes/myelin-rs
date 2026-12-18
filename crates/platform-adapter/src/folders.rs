@@ -39,14 +39,20 @@ pub async fn exists(folder: &str, path: &str) -> Result<bool> {
 }
 
 pub async fn read_file(folder: &str, path: &str) -> Result<Vec<u8>> {
-    let fd = crate::bridge::call("folders.openRead", json!({ "id": folder, "path": path })).await?;
+    let fd =
+        crate::bridge::call("folders.openRead", json!({ "id": folder, "path": path })).await?;
     let mut contents = Vec::new();
     take_fd(fd)?.read_to_end(&mut contents)?;
     Ok(contents)
 }
 
 /// Creates or truncates the file. `recursive` creates missing parent directories.
-pub async fn write_file(folder: &str, path: &str, contents: &[u8], recursive: bool) -> Result<()> {
+pub async fn write_file(
+    folder: &str,
+    path: &str,
+    contents: &[u8],
+    recursive: bool,
+) -> Result<()> {
     let fd = crate::bridge::call(
         "folders.openWrite",
         json!({ "id": folder, "path": path, "recursive": recursive }),

@@ -1,6 +1,6 @@
 use super::FontFamily;
-use gpui::{FontWeight, Hsla, Pixels, px};
 use super::tokens::Shadow;
+use gpui::{FontWeight, Hsla, Pixels, px};
 
 #[derive(Clone)]
 pub enum Fill {
@@ -24,7 +24,11 @@ pub struct Stroke {
 
 impl Stroke {
     pub fn solid(width: f32, color: Hsla) -> Self {
-        Self { width: px(width), style: LineStyle::Solid, color }
+        Self {
+            width: px(width),
+            style: LineStyle::Solid,
+            color,
+        }
     }
 
     pub fn none() -> Self {
@@ -42,7 +46,12 @@ pub struct Surface {
 
 impl Surface {
     pub fn new(fill: Fill, radius: Pixels) -> Self {
-        Self { fill, border: Stroke::none(), radius, shadows: Vec::new() }
+        Self {
+            fill,
+            border: Stroke::none(),
+            radius,
+            shadows: Vec::new(),
+        }
     }
 
     pub fn border(mut self, border: Stroke) -> Self {
@@ -74,7 +83,15 @@ pub struct TextStyle {
 
 impl TextStyle {
     pub fn new(family: FontFamily, size: Pixels, weight: FontWeight, color: Hsla) -> Self {
-        Self { family, size, weight, italic: false, upper: false, tracking: px(0.), color }
+        Self {
+            family,
+            size,
+            weight,
+            italic: false,
+            upper: false,
+            tracking: px(0.),
+            color,
+        }
     }
 
     pub fn color(mut self, color: Hsla) -> Self {
@@ -111,7 +128,14 @@ pub struct States<T> {
 
 impl<T: Clone> States<T> {
     pub fn all(v: T) -> Self {
-        Self { rest: v.clone(), hover: v.clone(), active: v.clone(), focus: v.clone(), disabled: v.clone(), selected: v }
+        Self {
+            rest: v.clone(),
+            hover: v.clone(),
+            active: v.clone(),
+            focus: v.clone(),
+            disabled: v.clone(),
+            selected: v,
+        }
     }
 }
 

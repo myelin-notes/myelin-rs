@@ -1,9 +1,12 @@
 use std::{collections::HashMap, io};
 
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{Map, Value, json};
 
-use super::{outbox::SettingKind, storage::{read_json, Storage}};
+use super::{
+    outbox::SettingKind,
+    storage::{Storage, read_json},
+};
 
 pub const DIR: &str = "files/";
 pub const SETTINGS_KEY: &str = "repository.json";
@@ -52,7 +55,19 @@ pub struct Node {
 
 impl Node {
     pub fn new(id: &str, name: &str, kind: NodeKind, now: u64) -> Self {
-        Self { id: id.into(), name: name.into(), kind, file_type: None, parent_id: None, tags: Vec::new(), created_at: now, modified_at: now, system: None, color: None, extra: Map::new() }
+        Self {
+            id: id.into(),
+            name: name.into(),
+            kind,
+            file_type: None,
+            parent_id: None,
+            tags: Vec::new(),
+            created_at: now,
+            modified_at: now,
+            system: None,
+            color: None,
+            extra: Map::new(),
+        }
     }
 
     pub fn system(&self, key: &str) -> Option<&Value> {
@@ -66,7 +81,12 @@ impl Node {
 #[allow(clippy::large_enum_variant)]
 pub enum Entry {
     #[serde(rename_all = "camelCase")]
-    Deleted { version: u32, id: String, deleted: bool, deletion_id: String },
+    Deleted {
+        version: u32,
+        id: String,
+        deleted: bool,
+        deletion_id: String,
+    },
     #[serde(rename_all = "camelCase")]
     Live {
         version: u32,
@@ -80,11 +100,21 @@ pub enum Entry {
 
 impl Entry {
     pub fn live(node: Node, restored_from: Option<String>) -> Self {
-        Self::Live { version: 1, node, restored_from, extra: Map::new() }
+        Self::Live {
+            version: 1,
+            node,
+            restored_from,
+            extra: Map::new(),
+        }
     }
 
     pub fn deleted(id: &str, deletion_id: &str) -> Self {
-        Self::Deleted { version: 1, id: id.into(), deleted: true, deletion_id: deletion_id.into() }
+        Self::Deleted {
+            version: 1,
+            id: id.into(),
+            deleted: true,
+            deletion_id: deletion_id.into(),
+        }
     }
 
     fn id(&self) -> &str {
@@ -157,10 +187,15 @@ pub struct Manifest {
 
 impl Manifest {
     pub fn load<S: Storage>(s: &S) -> io::Result<Self> {
-        let mut m = Self { settings: read_json(s, SETTINGS_KEY)?.unwrap_or_default(), ..Self::default() };
+        let mut m = Self {
+            settings: read_json(s, SETTINGS_KEY)?.unwrap_or_default(),
+            ..Self::default()
+        };
         for k in s.list(DIR)? {
             if k.ends_with(META_EXT) {
-                m.insert(read_json(s, &k)?.ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "metadata vanished"))?);
+                m.insert(read_json(s, &k)?.ok_or_else(|| {
+                    io::Error::new(io::ErrorKind::NotFound, "metadata vanished")
+                })?);
             }
         }
         Ok(m)

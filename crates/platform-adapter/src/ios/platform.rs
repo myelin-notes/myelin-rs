@@ -320,7 +320,12 @@ impl Platform for IosPlatform {
         }
     }
 
-    fn write_credentials(&self, url: &str, username: &str, password: &[u8]) -> Task<Result<()>> {
+    fn write_credentials(
+        &self,
+        url: &str,
+        username: &str,
+        password: &[u8],
+    ) -> Task<Result<()>> {
         let args = json!({ "url": url, "username": username, "password": password });
         native::spawn(bridge::call("credentials.write", args))
     }

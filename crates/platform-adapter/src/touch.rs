@@ -31,7 +31,13 @@ pub fn set_capture(hitbox: Option<HitboxId>) {
 /// Platform side: the route of a new contact from the hitboxes hovered where it starts; `stylus` is whether the tool is a pen.
 #[cfg_attr(not(any(target_os = "ios", target_os = "android")), allow(dead_code))]
 pub(crate) fn route(stylus: bool, hovered: &[HitboxId]) -> Route {
-    match (CAPTURE.lock().unwrap().is_some_and(|id| hovered.contains(&id)), stylus) {
+    match (
+        CAPTURE
+            .lock()
+            .unwrap()
+            .is_some_and(|id| hovered.contains(&id)),
+        stylus,
+    ) {
         (false, _) => Route::Gpui,
         (true, true) => Route::Pen,
         (true, false) => Route::Touch,

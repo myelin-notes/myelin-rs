@@ -34,7 +34,8 @@ impl Rng {
 
 /// `points` is reused between calls.
 pub fn generate(first: u32, n: u32, mut sink: impl FnMut(&mut Vec<P3>, u8)) {
-    let mut rng = Rng(0x9e37_79b9_7f4a_7c15 ^ (first as u64 + 1).wrapping_mul(0xd1b5_4a32_d192_ed03));
+    let mut rng =
+        Rng(0x9e37_79b9_7f4a_7c15 ^ (first as u64 + 1).wrapping_mul(0xd1b5_4a32_d192_ed03));
     let mut pts: Vec<P3> = Vec::with_capacity(160);
     let (mut line_x, mut line_y, mut word_left) = (0.0f32, 0.0f32, 0u32);
     let mut done = 0;

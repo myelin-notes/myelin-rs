@@ -12,8 +12,14 @@ fn pack_round_trip() {
     let (p, ..) = unpack(pack([1e9, -1e9, 500.0], 1, false));
     assert_eq!(p, [131072.0 - 1.0 / 16.0, -131072.0, 63.9375]);
     assert_eq!(pack([0.0; 3], 0, false), [0, 0]);
-    assert_eq!(unpack(pack([0.03, -0.03, 0.0], 0, false)).0, [0.0, -0.0, 0.0]);
-    assert_eq!(unpack(pack([0.04, -0.04, 0.0], 0, false)).0, [0.0625, -0.0625, 0.0]);
+    assert_eq!(
+        unpack(pack([0.03, -0.03, 0.0], 0, false)).0,
+        [0.0, -0.0, 0.0]
+    );
+    assert_eq!(
+        unpack(pack([0.04, -0.04, 0.0], 0, false)).0,
+        [0.0625, -0.0625, 0.0]
+    );
 }
 
 #[test]
@@ -40,7 +46,13 @@ fn rdp_keeps_endpoints_and_tolerance() {
 
 #[test]
 fn dedupe_drops_close_samples_keeps_end() {
-    let mut v: Vec<P3> = vec![[0.0, 0.0, 1.0], [0.01, 0.0, 1.0], [0.02, 0.0, 1.0], [5.0, 0.0, 1.0], [5.01, 0.0, 2.0]];
+    let mut v: Vec<P3> = vec![
+        [0.0, 0.0, 1.0],
+        [0.01, 0.0, 1.0],
+        [0.02, 0.0, 1.0],
+        [5.0, 0.0, 1.0],
+        [5.01, 0.0, 2.0],
+    ];
     dedupe(&mut v);
     assert_eq!(v, vec![[0.0, 0.0, 1.0], [5.01, 0.0, 2.0]]);
 }
@@ -56,9 +68,22 @@ fn dash_splits_by_arclength_with_cont_flags() {
 
 #[test]
 fn dash_bends_stay_connected_and_gaps_can_span_vertices() {
-    let d = dash(&[[0.0, 0.0, 1.0], [3.0, 0.0, 1.0], [3.0, 10.0, 1.0]], 5.0, 4.0);
+    let d = dash(
+        &[[0.0, 0.0, 1.0], [3.0, 0.0, 1.0], [3.0, 10.0, 1.0]],
+        5.0,
+        4.0,
+    );
     // First dash bends at the corner; the gap [5,9] runs to arclength 9, the second dash starts at y=6.
-    assert_eq!(d.iter().map(|(p, c)| (p[0], p[1], *c)).collect::<Vec<_>>(), [(0.0, 0.0, false), (3.0, 0.0, true), (3.0, 2.0, true), (3.0, 6.0, false), (3.0, 10.0, true)]);
+    assert_eq!(
+        d.iter().map(|(p, c)| (p[0], p[1], *c)).collect::<Vec<_>>(),
+        [
+            (0.0, 0.0, false),
+            (3.0, 0.0, true),
+            (3.0, 2.0, true),
+            (3.0, 6.0, false),
+            (3.0, 10.0, true)
+        ]
+    );
 }
 
 #[test]
@@ -79,7 +104,9 @@ fn hits_skip_dash_gaps() {
 }
 
 fn row(xs: &[(f32, bool)]) -> Vec<[u32; 2]> {
-    xs.iter().map(|&(x, cont)| pack([x, 0.0, 1.0], 2, cont)).collect()
+    xs.iter()
+        .map(|&(x, cont)| pack([x, 0.0, 1.0], 2, cont))
+        .collect()
 }
 
 fn xs(l0: &[[u32; 2]]) -> Vec<(f32, bool)> {
@@ -88,14 +115,34 @@ fn xs(l0: &[[u32; 2]]) -> Vec<(f32, bool)> {
 
 #[test]
 fn erase_runs_cuts_between_sparse_samples_and_respects_breaks() {
-    let runs_of = |l0: &[[u32; 2]], c, r| erase_runs(l0, c, r).map(|runs| runs.iter().map(|r| xs(r)).collect::<Vec<_>>());
+    let runs_of = |l0: &[[u32; 2]], c, r| {
+        erase_runs(l0, c, r).map(|runs| runs.iter().map(|r| xs(r)).collect::<Vec<_>>())
+    };
     let line = row(&[(0.0, false), (100.0, true)]);
     // No stored sample is inside, but the cut still lands near the circle's edge (radius 10 + point radius 1).
-    assert_eq!(runs_of(&line, [50.0, 0.0], 10.0), Some(vec![vec![(0.0, false), (38.0, true)], vec![(62.0, false), (100.0, true)]]));
+    assert_eq!(
+        runs_of(&line, [50.0, 0.0], 10.0),
+        Some(vec![
+            vec![(0.0, false), (38.0, true)],
+            vec![(62.0, false), (100.0, true)]
+        ])
+    );
     assert_eq!(runs_of(&line, [50.0, 200.0], 10.0), None);
     assert_eq!(runs_of(&line, [50.0, 0.0], 500.0), Some(vec![]));
 
     // A cont = false record starts a new run even where nothing was erased; collinear samples simplify away.
-    let dashed = row(&[(0.0, false), (10.0, true), (50.0, false), (60.0, true), (90.0, true)]);
-    assert_eq!(runs_of(&dashed, [90.0, 0.0], 1.0), Some(vec![vec![(0.0, false), (10.0, true)], vec![(50.0, false), (86.0, true)]]));
+    let dashed = row(&[
+        (0.0, false),
+        (10.0, true),
+        (50.0, false),
+        (60.0, true),
+        (90.0, true),
+    ]);
+    assert_eq!(
+        runs_of(&dashed, [90.0, 0.0], 1.0),
+        Some(vec![
+            vec![(0.0, false), (10.0, true)],
+            vec![(50.0, false), (86.0, true)]
+        ])
+    );
 }

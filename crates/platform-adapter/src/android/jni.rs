@@ -152,7 +152,9 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_key(
     repeat: jint,
 ) -> jboolean {
     current_window()
-        .is_some_and(|window| window.key(down != 0, code, meta, chars as u32, base as u32, repeat))
+        .is_some_and(|window| {
+            window.key(down != 0, code, meta, chars as u32, base as u32, repeat)
+        })
         .into()
 }
 
@@ -279,7 +281,8 @@ extern "system" fn Java_com_github_wintersteve25_mobl_MoblBridge_complete(
     err: JString,
 ) {
     let mut text = |string: &JString| {
-        (!string.is_null()).then(|| env.get_string(string).map(String::from).unwrap_or_default())
+        (!string.is_null())
+            .then(|| env.get_string(string).map(String::from).unwrap_or_default())
     };
     let result = match text(&err) {
         Some(err) => Err(err),

@@ -43,7 +43,11 @@ pub struct BucketStore<T> {
 
 impl<T> Default for BucketStore<T> {
     fn default() -> Self {
-        Self { map: HashMap::new(), frame: 0, bytes: 0 }
+        Self {
+            map: HashMap::new(),
+            frame: 0,
+            bytes: 0,
+        }
     }
 }
 
@@ -57,17 +61,30 @@ impl<T> BucketStore<T> {
         if let Some(i) = slots.iter().position(|s| s.0 == bucket) {
             self.bytes -= slots.swap_remove(i).1.bytes;
         }
-        slots.push((bucket, StoreEntry { value, bytes, used: Cell::new(self.frame) }));
+        slots.push((
+            bucket,
+            StoreEntry {
+                value,
+                bytes,
+                used: Cell::new(self.frame),
+            },
+        ));
         self.bytes += bytes;
     }
 
     pub fn contains(&self, (key, bucket): TextureKey) -> bool {
-        self.map.get(&key).is_some_and(|s| s.iter().any(|s| s.0 == bucket))
+        self.map
+            .get(&key)
+            .is_some_and(|s| s.iter().any(|s| s.0 == bucket))
     }
 
     /// Exact bucket, else the nearest one (ties go to the sharper). Marks it used this frame.
     pub fn best(&self, key: u64, bucket: i32) -> Option<(TextureKey, &T)> {
-        let (b, s) = self.map.get(&key)?.iter().min_by_key(|s| ((s.0 - bucket).abs(), -s.0))?;
+        let (b, s) = self
+            .map
+            .get(&key)?
+            .iter()
+            .min_by_key(|s| ((s.0 - bucket).abs(), -s.0))?;
         s.used.set(self.frame);
         Some(((key, *b), &s.value))
     }
@@ -94,7 +111,9 @@ impl<T> BucketStore<T> {
                 .flat_map(|(k, v)| v.iter().map(move |(b, s)| ((*k, *b), s.used.get())))
                 .filter(|(_, used)| *used != self.frame)
                 .min_by_key(|(_, used)| *used);
-            let Some(((key, bucket), _)) = oldest else { break };
+            let Some(((key, bucket), _)) = oldest else {
+                break;
+            };
             let slots = self.map.get_mut(&key).unwrap();
             let i = slots.iter().position(|s| s.0 == bucket).unwrap();
             self.bytes -= slots.swap_remove(i).1.bytes;
@@ -147,7 +166,11 @@ impl TextureCache {
             min_filter: wgpu::FilterMode::Linear,
             ..Default::default()
         });
-        let format = if srgb { wgpu::TextureFormat::Rgba8UnormSrgb } else { wgpu::TextureFormat::Rgba8Unorm };
+        let format = if srgb {
+            wgpu::TextureFormat::Rgba8UnormSrgb
+        } else {
+            wgpu::TextureFormat::Rgba8Unorm
+        };
         Self {
             store: BucketStore::default(),
             layout,
@@ -187,14 +210,15 @@ impl TextureCache {
                 Some((mut e, bytes)) => {
                     e.key = key;
                     self.store.insert(key, e, bytes)
-                },
+                }
                 None => {
                     self.failed.insert(key);
                 }
             }
         }
         let wanted = &self.wanted;
-        self.queue.retain(|(keys, _)| keys.iter().any(|k| wanted.contains(k)));
+        self.queue
+            .retain(|(keys, _)| keys.iter().any(|k| wanted.contains(k)));
         self.wanted.clear();
     }
 
@@ -202,14 +226,19 @@ impl TextureCache {
     pub fn end_frame(&mut self) {
         self.store.evict(BUDGET);
         while self.running < MAX_IN_FLIGHT {
-            let Some((keys, job)) = self.queue.pop() else { break };
+            let Some((keys, job)) = self.queue.pop() else {
+                break;
+            };
             self.in_flight.extend(&keys);
             self.running += 1;
             let (done, wake) = (self.done.clone(), self.wake.clone());
             self.executor
                 .spawn(async move {
                     let mut rasters = job().into_iter();
-                    let out = keys.into_iter().map(|k| (k, rasters.next().flatten())).collect();
+                    let out = keys
+                        .into_iter()
+                        .map(|k| (k, rasters.next().flatten()))
+                        .collect();
                     done.lock().unwrap().push(out);
                     let _ = wake.unbounded_send(());
                 })
@@ -218,15 +247,27 @@ impl TextureCache {
     }
 
     /// Queues `job` unless that exact texture exists, is in flight, is queued, or failed before.
-    pub fn request(&mut self, key: u64, bucket: i32, job: impl FnOnce() -> Option<Raster> + Send + 'static) {
+    pub fn request(
+        &mut self,
+        key: u64,
+        bucket: i32,
+        job: impl FnOnce() -> Option<Raster> + Send + 'static,
+    ) {
         self.request_group(&[(key, bucket)], move |_| vec![job()]);
     }
 
     /// One job for every texture in `keys` that is missing; it gets their indices in `keys` and returns their rasters in that order.
-    pub fn request_group(&mut self, keys: &[TextureKey], job: impl FnOnce(&[usize]) -> Vec<Option<Raster>> + Send + 'static) {
+    pub fn request_group(
+        &mut self,
+        keys: &[TextureKey],
+        job: impl FnOnce(&[usize]) -> Vec<Option<Raster>> + Send + 'static,
+    ) {
         self.wanted.extend(keys);
         let known = |k: &TextureKey| {
-            self.store.contains(*k) || self.in_flight.contains(k) || self.failed.contains(k) || self.queue.iter().any(|q| q.0.contains(k))
+            self.store.contains(*k)
+                || self.in_flight.contains(k)
+                || self.failed.contains(k)
+                || self.queue.iter().any(|q| q.0.contains(k))
         };
         let missing: Vec<usize> = (0..keys.len()).filter(|&i| !known(&keys[i])).collect();
         if missing.is_empty() {
@@ -242,17 +283,36 @@ impl TextureCache {
     }
 
     pub(crate) fn bind_group(&self, (key, bucket): TextureKey) -> Option<&wgpu::BindGroup> {
-        self.store.map.get(&key)?.iter().find(|s| s.0 == bucket).map(|s| &s.1.value.bind_group)
+        self.store
+            .map
+            .get(&key)?
+            .iter()
+            .find(|s| s.0 == bucket)
+            .map(|s| &s.1.value.bind_group)
     }
 
-    fn upload(&self, device: &wgpu::Device, queue: &wgpu::Queue, r: Raster) -> Option<(TextureEntry, u64)> {
+    fn upload(
+        &self,
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        r: Raster,
+    ) -> Option<(TextureEntry, u64)> {
         let max = device.limits().max_texture_dimension_2d;
-        if r.width == 0 || r.height == 0 || r.width > max || r.height > max || r.rgba.len() != r.width as usize * r.height as usize * 4 {
+        if r.width == 0
+            || r.height == 0
+            || r.width > max
+            || r.height > max
+            || r.rgba.len() != r.width as usize * r.height as usize * 4
+        {
             return None;
         }
         let texture = device.create_texture(&wgpu::TextureDescriptor {
             label: Some("block"),
-            size: wgpu::Extent3d { width: r.width, height: r.height, depth_or_array_layers: 1 },
+            size: wgpu::Extent3d {
+                width: r.width,
+                height: r.height,
+                depth_or_array_layers: 1,
+            },
             mip_level_count: 1,
             sample_count: 1,
             dimension: wgpu::TextureDimension::D2,
@@ -263,12 +323,28 @@ impl TextureCache {
         queue.write_texture(
             texture.as_image_copy(),
             &r.rgba,
-            wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(r.width * 4), rows_per_image: None },
-            wgpu::Extent3d { width: r.width, height: r.height, depth_or_array_layers: 1 },
+            wgpu::TexelCopyBufferLayout {
+                offset: 0,
+                bytes_per_row: Some(r.width * 4),
+                rows_per_image: None,
+            },
+            wgpu::Extent3d {
+                width: r.width,
+                height: r.height,
+                depth_or_array_layers: 1,
+            },
         );
         let view = texture.create_view(&Default::default());
         let bind_group = texture_bind_group(device, &self.layout, &view, &self.sampler);
-        Some((TextureEntry { key: (0, 0), width: r.width, height: r.height, bind_group }, u64::from(r.width) * u64::from(r.height) * 4))
+        Some((
+            TextureEntry {
+                key: (0, 0),
+                width: r.width,
+                height: r.height,
+                bind_group,
+            },
+            u64::from(r.width) * u64::from(r.height) * 4,
+        ))
     }
 }
 
@@ -306,8 +382,14 @@ pub fn texture_bind_group(
         label: Some("quad-texture"),
         layout,
         entries: &[
-            wgpu::BindGroupEntry { binding: 0, resource: wgpu::BindingResource::TextureView(view) },
-            wgpu::BindGroupEntry { binding: 1, resource: wgpu::BindingResource::Sampler(sampler) },
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: wgpu::BindingResource::TextureView(view),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: wgpu::BindingResource::Sampler(sampler),
+            },
         ],
     })
 }
