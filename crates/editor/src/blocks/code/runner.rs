@@ -191,59 +191,157 @@ pub fn start(language: &str, source: &str) -> Result<Run, String> {
     Ok(run)
 }
 
-fn run_to_completion(dir: &Path, plan: &RunPlan, cancel: &AtomicBool, buffer: &Arc<Mutex<RunBuffer>>) -> Result<Option<i32>, String> {
+fn run_to_completion(
+    dir: &Path,
+    plan: &RunPlan,
+    cancel: &AtomicBool,
+    buffer: &Arc<Mutex<RunBuffer>>,
+) -> Result<Option<i32>, String> {
     if !plan.build.is_empty() {
-        let Some(output) = try_build(dir, &plan.build)? else {
-            let names = plan.build.iter().map(|c| c.program.as_str()).collect::<Vec<_>>().join(", ");
-            return Err(format!("No compiler found — install one of: {names}."));
+        let Some(status) = run_stage(dir, &plan.build, true, cancel, buffer)? else {
+            return Ok(None);
         };
-        for line in String::from_utf8_lossy(&output.stderr).lines() {
-            lock(buffer).push(RawItem::Line { stream: Stream::Stderr, text: line.to_string() });
-        }
-        if !output.status.success() {
-            return Ok(output.status.code());
+        if !status.success() {
+            return Ok(status.code());
         }
     }
+    Ok(
+        run_stage(dir, std::slice::from_ref(&plan.run), false, cancel, buffer)?
+            .and_then(|status| status.code()),
+    )
+}
 
-    let mut child = Command::new(&plan.run.program)
-        .args(&plan.run.args)
-        .current_dir(dir)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|e| spawn_error(&plan.run.program, e))?;
+fn run_stage(
+    dir: &Path,
+    candidates: &[CommandSpec],
+    building: bool,
+    cancel: &AtomicBool,
+    buffer: &Arc<Mutex<RunBuffer>>,
+) -> Result<Option<std::process::ExitStatus>, String> {
+    for spec in candidates {
+        if cancel.load(Relaxed) {
+            return Ok(None);
+        }
+        let mut command = Command::new(&spec.program);
+        command
+            .args(&spec.args)
+            .current_dir(dir)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(unix)]
+        std::os::unix::process::CommandExt::process_group(&mut command, 0);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(
+            &mut command,
+            windows::Win32::System::Threading::CREATE_SUSPENDED.0,
+        );
+        let child = match command.spawn() {
+            Ok(child) => child,
+            Err(e) if building && e.kind() == ErrorKind::NotFound => continue,
+            Err(e) => return Err(spawn_error(&spec.program, e)),
+        };
+        return supervise(child, cancel, buffer).map(Some);
+    }
+    let names = candidates
+        .iter()
+        .map(|c| c.program.as_str())
+        .collect::<Vec<_>>()
+        .join(", ");
+    Err(format!("No compiler found — install one of: {names}."))
+}
+
+fn supervise(
+    mut child: std::process::Child,
+    cancel: &AtomicBool,
+    buffer: &Arc<Mutex<RunBuffer>>,
+) -> Result<std::process::ExitStatus, String> {
+    #[cfg(windows)]
+    let job = attach_job(&child).map_err(|error| {
+        let _ = child.kill();
+        let _ = child.wait();
+        format!("create process job: {error}")
+    })?;
     let out = child.stdout.take().expect("stdout piped");
     let err = child.stderr.take().expect("stderr piped");
     let (b1, b2) = (buffer.clone(), buffer.clone());
-    let readers = [thread::spawn(move || drain_reader(out, Stream::Stdout, &b1)), thread::spawn(move || drain_reader(err, Stream::Stderr, &b2))];
+    let readers = [
+        thread::spawn(move || drain_reader(out, Stream::Stdout, &b1)),
+        thread::spawn(move || drain_reader(err, Stream::Stderr, &b2)),
+    ];
 
-    let code = loop {
-        if let Some(status) = child.try_wait().map_err(|e| format!("poll process: {e}"))? {
-            break status.code();
+    let result = loop {
+        match child.try_wait() {
+            Ok(None) if !cancel.load(Relaxed) => thread::sleep(POLL_INTERVAL),
+            result => break result,
         }
-        if cancel.load(Relaxed) {
-            let _ = child.kill();
-            break child.wait().map_err(|e| format!("wait after kill: {e}"))?.code();
-        }
-        thread::sleep(POLL_INTERVAL);
     };
-    // A poll that sees Done must be able to trust that no more lines are coming.
-    for r in readers {
-        let _ = r.join();
+    // Even a successful command may leave descendants holding the pipes open.
+    #[cfg(unix)]
+    unsafe {
+        libc::killpg(child.id() as libc::pid_t, libc::SIGKILL);
     }
-    Ok(code)
+    #[cfg(windows)]
+    unsafe {
+        let _ = windows::Win32::System::JobObjects::TerminateJobObject(*job, 1);
+    }
+    let status = match result {
+        Ok(Some(status)) => Ok(status),
+        other => {
+            let _ = child.kill();
+            let waited = child.wait();
+            other.and(waited)
+        }
+    };
+    for reader in readers {
+        let _ = reader.join();
+    }
+    status.map_err(|e| format!("wait for process: {e}"))
 }
 
-fn try_build(dir: &Path, candidates: &[CommandSpec]) -> Result<Option<std::process::Output>, String> {
-    for spec in candidates {
-        match Command::new(&spec.program).args(&spec.args).current_dir(dir).output() {
-            Ok(output) => return Ok(Some(output)),
-            Err(e) if e.kind() == ErrorKind::NotFound => continue,
-            Err(e) => return Err(spawn_error(&spec.program, e)),
+// Spawn suspended so even short-lived launchers cannot create children outside the job.
+// std::process closes the primary thread handle, so locate it while the process is suspended.
+#[cfg(windows)]
+fn attach_job(
+    child: &std::process::Child,
+) -> windows::core::Result<windows::core::Owned<windows::Win32::Foundation::HANDLE>> {
+    use std::os::windows::io::AsRawHandle;
+    use windows::{
+        Win32::{
+            Foundation::HANDLE,
+            System::{
+                Diagnostics::ToolHelp::{
+                    CreateToolhelp32Snapshot, TH32CS_SNAPTHREAD, THREADENTRY32, Thread32First,
+                    Thread32Next,
+                },
+                JobObjects::{AssignProcessToJobObject, CreateJobObjectW},
+                Threading::{OpenThread, ResumeThread, THREAD_SUSPEND_RESUME},
+            },
+        },
+        core::{Owned, PCWSTR},
+    };
+    unsafe {
+        let job = Owned::new(CreateJobObjectW(None, PCWSTR::null())?);
+        AssignProcessToJobObject(*job, HANDLE(child.as_raw_handle()))?;
+        let snapshot = Owned::new(CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0)?);
+        let mut entry = THREADENTRY32 {
+            dwSize: size_of::<THREADENTRY32>() as u32,
+            ..Default::default()
+        };
+        Thread32First(*snapshot, &mut entry)?;
+        while entry.th32OwnerProcessID != child.id() {
+            Thread32Next(*snapshot, &mut entry)?;
         }
+        let thread = Owned::new(OpenThread(
+            THREAD_SUSPEND_RESUME,
+            false,
+            entry.th32ThreadID,
+        )?);
+        if ResumeThread(*thread) == u32::MAX {
+            return Err(windows::core::Error::from_thread());
+        }
+        Ok(job)
     }
-    Ok(None)
 }
 
 fn spawn_error(program: &str, error: std::io::Error) -> String {
@@ -315,4 +413,73 @@ fn finish_item(stream: Stream, pending: &mut Vec<u8>, truncated: &mut bool) -> R
     pending.clear();
     *truncated = false;
     item
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use std::time::Instant;
+
+    fn shell_plan(build: Vec<CommandSpec>, script: &str) -> RunPlan {
+        RunPlan {
+            source_filename: "main.sh",
+            support_files: vec![],
+            build,
+            run: spec("sh", &["-c", script]),
+        }
+    }
+
+    #[test]
+    fn compiler_streams_bounded_output_and_can_be_cancelled() {
+        let plan = shell_plan(
+            vec![spec(
+                "sh",
+                &["-c", "printf '%10000s\\n' x >&2; sleep 30; echo done"],
+            )],
+            "echo ran",
+        );
+        let buffer = Arc::default();
+        let cancel = AtomicBool::default();
+        thread::scope(|scope| {
+            let worker = scope.spawn(|| run_to_completion(Path::new("."), &plan, &cancel, &buffer));
+            let start = Instant::now();
+            while lock(&buffer).total == 0 && start.elapsed() < Duration::from_secs(3) {
+                thread::sleep(POLL_INTERVAL);
+            }
+            cancel.store(true, Relaxed);
+            assert_eq!(worker.join().unwrap().unwrap(), None);
+            assert!(start.elapsed() < Duration::from_secs(5));
+            assert!(
+                matches!(lock(&buffer).poll(0).items.as_slice(), [RawItem::Line { stream: Stream::Stderr, text }] if text.ends_with("[truncated]"))
+            );
+        });
+    }
+
+    #[test]
+    fn cancelled_stage_does_not_spawn() {
+        let plan = shell_plan(vec![], "echo ran");
+        let buffer = Arc::default();
+        assert_eq!(
+            run_to_completion(Path::new("."), &plan, &AtomicBool::new(true), &buffer).unwrap(),
+            None
+        );
+        assert_eq!(lock(&buffer).total, 0);
+    }
+
+    #[test]
+    fn background_child_cannot_hold_pipes_open_after_success() {
+        let plan = shell_plan(vec![], "sleep 30 & echo done");
+        let start = Instant::now();
+        assert_eq!(
+            run_to_completion(
+                Path::new("."),
+                &plan,
+                &AtomicBool::default(),
+                &Arc::default()
+            )
+            .unwrap(),
+            Some(0)
+        );
+        assert!(start.elapsed() < Duration::from_secs(3));
+    }
 }

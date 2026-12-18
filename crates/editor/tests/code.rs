@@ -337,7 +337,7 @@ mod runner {
         if !has("bash") {
             return;
         }
-        let run = start("bash", "exec sleep 30").unwrap();
+        let run = start("bash", "sleep 30; echo done").unwrap();
         std::thread::sleep(Duration::from_millis(200));
         let t = Instant::now();
         run.cancel();
