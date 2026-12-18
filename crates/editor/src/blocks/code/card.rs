@@ -1,6 +1,6 @@
 use myelin_core::{
     block::{BlockId, BlockKind, Id},
-    code::{ATTACH_GAP, DEFAULT_SIZE, DETACH_NUDGE, MAX_FIT, MIN_SIZE, RunItem, RunOutput, SPAWN_GAP, trim_for_storage},
+    code::{ATTACH_GAP, DEFAULT_SIZE, DETACH_NUDGE, MAX_FIT, MIN_SIZE, RunItem, SPAWN_GAP},
     doc::{Document, ElementHandle},
 };
 
@@ -44,8 +44,7 @@ pub fn detach(doc: &mut Document, store: &Store, card: BlockId, rect: [f32; 4]) 
     let BlockKind::CodeOutput { node: Some(node), detached, auto_size, .. } = b.kind else { return false };
     let Some(s) = store.get(node).filter(|s| !s.running()) else { return false };
     let nudge = if detached { 0.0 } else { DETACH_NUDGE };
-    let o = &s.output;
-    let saved = RunOutput { language: o.language, items: o.items.iter().map(trim_for_storage).collect(), dropped: o.dropped, result: o.result.clone() };
+    let saved = s.snapshot();
     // Moving first pins the card (and drops auto_size over the fitted size); the kind then restores the flags.
     doc.set_rect(&ElementHandle::Block(card), [rect[0] + nudge, rect[1] + nudge, rect[2], rect[3]]);
     doc.set_kind(card, BlockKind::CodeOutput { frame: None, node: None, detached: true, saved: Some(saved), auto_size });

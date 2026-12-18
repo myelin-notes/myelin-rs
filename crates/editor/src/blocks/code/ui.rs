@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::{collections::{HashMap, HashSet}, sync::Arc};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, BoxShadow, Bounds, Context, Hsla, LineCap, PaintQuad, PathBuilder, PathStyle, Role, ScrollWheelEvent, SharedString, StrokeOptions, Window, canvas, div, font, img, point, prelude::*, px, size,
@@ -13,7 +13,7 @@ use ui::Theme;
 use super::{
     card::{self, FONT, HEADER_H, LINE_H, PAD, item_text},
     media::{self, CELL_PAD, Kind, Media, TABLE_HEAD_H, TABLE_ROW_H, TABLE_NOTE_H, TableView},
-    runs::{Gate, code_box},
+    runs::{Card, Gate, code_box},
     store::{OutputId, Store},
 };
 use crate::{blocks::FRAME_RADIUS, session::Tool, view::CanvasView};
@@ -84,6 +84,27 @@ fn output<'a>(kind: &'a BlockKind, store: &'a Store) -> Option<(&'a RunOutput, b
         (None, Some(s)) => Some((&s.output, s.running(), OutputId::Live(s.generation))),
         _ => None,
     }
+}
+
+fn retain_media(card: &mut Card, id: OutputId, out: &RunOutput, freed: &mut Vec<Arc<gpui::RenderImage>>) {
+    let same = card.output_id.replace(id) == Some(id);
+    card.media.retain(|seq, media| {
+        let keep = same && seq.checked_sub(out.dropped).is_some_and(|i| i < out.items.len() as u64);
+        if !keep && let Media::Image { img, .. } = media {
+            freed.push(img.clone());
+        }
+        keep
+    });
+}
+
+fn retain_cards(cards: &mut HashMap<BlockId, Card>, live: &HashSet<BlockId>, freed: &mut Vec<Arc<gpui::RenderImage>>) {
+    cards.retain(|id, card| {
+        if live.contains(id) {
+            return true;
+        }
+        freed.extend(card.media.drain().filter_map(|(_, m)| if let Media::Image { img, .. } = m { Some(img) } else { None }));
+        false
+    });
 }
 
 fn group(n: usize) -> String {
@@ -218,7 +239,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
     };
     let phase = (v.runs.t0.elapsed().as_secs_f32() * DASH_SPEED) % (DASH[0] + DASH[1]);
     let svg = cx.svg_renderer();
-    let (mut hidden, mut present, mut html_todo, mut freed) = (HashSet::new(), HashSet::new(), Vec::new(), Vec::new());
+    let (mut live, mut html_todo, mut freed) = (HashSet::new(), Vec::new(), Vec::new());
     let (fg, err) = (p.fg, p.destructive_text);
     let look = Look { muted: p.muted, border: p.border, strong: p.border_strong, card: p.card, hover: p.hover };
     let mut splines: Vec<Spline> = Vec::new();
@@ -231,8 +252,11 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
             match &b.kind {
                 BlockKind::CodeOutput { frame, node, .. } => {
                     let Some((out, running, output_id)) = output(&b.kind, &v.runs.store) else { continue };
+                    live.insert(b.id);
                     if !seen(r) {
-                        hidden.insert((b.id, output_id));
+                        if let Some(c) = v.runs.cards.get_mut(&b.id) {
+                            retain_media(c, output_id, out, &mut freed);
+                        }
                         continue;
                     }
                     let selected = v.session.selected == Some(ElementHandle::Block(b.id));
@@ -245,16 +269,7 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                     let id = b.id;
                     let c = v.runs.cards.entry(id).or_default();
                     let (avail, seq0) = (r[2] - 2.0 - 2.0 * PAD[0], out.dropped);
-                    if c.output_id.replace(output_id) != Some(output_id) {
-                        freed.extend(c.media.drain().filter_map(|(_, m)| if let Media::Image { img, .. } = m { Some(img) } else { None }));
-                    }
-                    c.media.retain(|seq, m| {
-                        let keep = (seq0..seq0 + out.items.len() as u64).contains(seq);
-                        if let (false, Media::Image { img, .. }) = (keep, m) {
-                            freed.push(img.clone());
-                        }
-                        keep
-                    });
+                    retain_media(c, output_id, out, &mut freed);
                     for (i, it) in out.items.iter().enumerate() {
                         if let Some(m) = media::mime(it)
                             && !c.media.contains_key(&(seq0 + i as u64))
@@ -309,7 +324,6 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
                             }
                             Some(Media::Html) => {
                                 let key = (id, output_id, seq);
-                                present.insert(key);
                                 let bounds = seen_u.then(|| {
                                     let (x, y) = ((r[0] + o[0] + 1.0 + PAD[0]) * z + z, (r[1] + o[1] + 1.0 + HEADER_H + top) * z + z);
                                     let (w, h) = (u.w * z - 2.0 * z, u.h * z - 2.0 * z);
@@ -459,7 +473,10 @@ pub fn overlay(v: &mut CanvasView, window: &mut Window, th: &Theme, cx: &mut Con
     for (above, key, html, placed) in html_todo {
         v.runs.frames.show(window, key, html, placed, z, &card_bounds[above..], cx);
     }
-    v.runs.frames.sweep(|key| hidden.contains(&(key.0, key.1)) || present.contains(&key));
+    retain_cards(&mut v.runs.cards, &live, &mut freed);
+    v.runs.frames.sweep(|(id, output, seq)| {
+        v.runs.cards.get(&id).is_some_and(|c| c.output_id == Some(output) && matches!(c.media.get(&seq), Some(Media::Html)))
+    });
     for img in freed {
         cx.drop_image(img, Some(window));
     }
@@ -518,4 +535,29 @@ fn rerun_and_saved_snapshot_do_not_reuse_the_first_html_frame() {
     assert_ne!(first, second);
     assert_ne!(key(&snapshot, &store), first);
     assert_ne!(key(&snapshot, &store), second);
+}
+
+#[test]
+fn offscreen_eviction_and_card_removal_release_cached_media() {
+    let id = BlockId { client: 1, counter: 1 };
+    let output = OutputId::Live(1);
+    let mut card = Card { output_id: Some(output), ..Default::default() };
+    let image = || Media::Image { img: Arc::new(gpui::RenderImage::new(Vec::new())), width: 1.0, ratio: 1.0 };
+    card.media.extend([(0, Media::Html), (1, image()), (2, image())]);
+    let mut freed = Vec::new();
+    let out = RunOutput {
+        language: myelin_core::code::Lang::Python,
+        items: vec![RunItem::Display { data: Default::default(), metadata: Default::default() }],
+        dropped: 2,
+        result: None,
+    };
+    retain_media(&mut card, output, &out, &mut freed);
+    assert_eq!(card.media.len(), 1);
+    assert!(card.media.contains_key(&2));
+    assert_eq!(freed.len(), 1);
+
+    let mut cards = HashMap::from([(id, card)]);
+    retain_cards(&mut cards, &HashSet::new(), &mut freed);
+    assert!(cards.is_empty());
+    assert_eq!(freed.len(), 2);
 }
