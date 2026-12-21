@@ -302,3 +302,9 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] Canvas style is edited from the canvas and, for device defaults, from Settings. Each field resolves from the canvas, then the device, then Tauri's default, and can return to inherited. Device values use Tauri's preference keys. Style edits stay outside undo (D79).
 - [x] Line spacing is authored for a page frame and for selected blocks. Table cells wait for D70 and D80.
 - [ ] Canvas style still needs a repository save and reload of an imported tile, and a check of tile drawing on a real GPU.
+- [x] Converted ink loading, PDF projection, PDF and page deletion, and cut replay no longer grow quadratically. Preliminary medians on a shared machine: loading 10 pages of 1,000 converted strokes fell from 2.1 s to 0.12 s, and projecting 1,000 inks on a 100 page PDF from 68 ms to 1 ms.
+- [ ] Undoing a page deletion still scans every registered ink per restored record, and a sweep still splices a layer once per source. Final timings must run alone on a quiet machine.
+- [x] D71 is implemented. Core also refuses to remove the last visible page, as Tauri does.
+- [x] Images are added from a file, the clipboard or a drop, keep their original bytes, and can be cropped with undo. Missing media draws a placeholder.
+- [x] Flags are placed, labelled, anchored, listed and retyped. Definitions come from the repository, and changing one redraws the canvas without writing to it.
+- [ ] Repository flag type editing and bulk flag edits (D81), images pasted while a page is being edited, and rendering of images and flags on a real GPU.

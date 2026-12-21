@@ -379,3 +379,7 @@ A writes canvas style outside undo, as Tauri does. B keeps it in the four-root h
 ## D80 — Line spacing in table cells
 
 A stores spacing in the sparse per-cell records of D70. B stores it as formatting on the cell text. Selected A. Only cells with an override cost anything, empty cells can hold one, and concurrent text edits cannot lose it. D70 already adds the records, so this needs no further container.
+
+## D81 — Repository flag edits and locks
+
+Tauri's repository-wide flag edits remove, retype and rename flags without checking element locks. A adds one core operation limited to those three edits on flag blocks. B uses the normal calls and reports locked flags as skipped. Selected A for parity. Under B a deleted type would leave locked flags pointing at nothing. Both must open each affected canvas, so memory and speed are equal, and neither stores anything new. A costs one narrow write path that skips element locks. Edits made on the canvas still respect them.
