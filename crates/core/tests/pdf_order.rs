@@ -355,3 +355,23 @@ fn page_layout_is_sparse_validated_and_carries_anchored_blocks() {
     assert!(!doc.pdf_horizontal(pdf));
     assert_eq!(at(&doc), [10., 250., 20., 20.]);
 }
+
+#[test]
+fn concurrent_removal_of_every_page_leaves_the_first_original_usable() {
+    let (mut doc, pdf, [a, b, c]) = fixture();
+    let mut peer = Document::load(&doc.encode()).unwrap();
+    assert!(doc.remove_pdf_page(pdf, a) && doc.remove_pdf_page(pdf, b));
+    assert!(!doc.remove_pdf_page(pdf, c), "the last page stays");
+    assert!(peer.remove_pdf_page(pdf, c));
+    doc.apply_snapshot(&peer.encode()).unwrap();
+    peer.apply_snapshot(&doc.encode()).unwrap();
+    assert_eq!(order(&doc, pdf), [a]);
+    assert_eq!(order(&peer, pdf), [a]);
+
+    let blank = doc.insert_pdf_blank(pdf, 1, [100., 100.]).unwrap();
+    peer.apply_snapshot(&doc.encode()).unwrap();
+    let reloaded = Document::load(&doc.encode()).unwrap();
+    for replica in [&doc, &peer, &reloaded] {
+        assert_eq!(order(replica, pdf), [a, blank]);
+    }
+}

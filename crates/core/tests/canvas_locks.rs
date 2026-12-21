@@ -215,7 +215,7 @@ fn pdf_ink_property_history_uses_the_resolved_or_fallback_layer() {
                 [0., 0., 200., 200.],
                 BlockKind::Pdf {
                     blob,
-                    pages: vec![[200., 200.]],
+                    pages: vec![[200., 200.]; 2],
                 },
             )
             .unwrap();

@@ -243,6 +243,7 @@ impl PdfOrder {
             }
         }
         let mut pages = Vec::new();
+        let first = originals.first().copied();
         for original in originals {
             pages.extend(gaps.remove(&Some(original.id)).into_iter().flatten());
             if let Some(page) = live.remove(&original.id) {
@@ -250,6 +251,15 @@ impl PdfOrder {
             }
         }
         pages.extend(gaps.remove(&None).into_iter().flatten());
+        // Concurrent removals can take every page; the first original stands in.
+        if pages.is_empty()
+            && let Some(first) = first
+        {
+            pages.push(ProjectedPage {
+                page: first.into(),
+                marker: None,
+            });
+        }
         pages
     }
 
@@ -528,6 +538,10 @@ impl Document {
             .blanks
             .insert(&mut txn, page.to_string(), Any::Buffer(packed.into()));
         order.place(&mut txn, page, pages.get(index));
+        // A stand-in page would vanish once another page exists.
+        if let [only] = pages.as_slice() {
+            order.removed.remove(&mut txn, &only.page.id.to_string());
+        }
         drop(txn);
         self.project_pending();
         self.relocate();
@@ -598,6 +612,9 @@ impl Document {
             return false;
         };
         let pages = order.project(&txn, originals, generation);
+        if pages.len() <= 1 {
+            return false;
+        }
         let Some(entry) = pages.iter().find(|entry| entry.page.id == page) else {
             return false;
         };
