@@ -70,6 +70,82 @@ impl Marker {
     }
 }
 
+pub(crate) const TOKEN: &str = "placement";
+
+/// Records in order: each one's token picks its marker, and records without one follow in UUID order.
+pub(crate) fn ordered(
+    txn: &impl ReadTxn,
+    order: &ArrayRef,
+    records: &MapRef,
+) -> Vec<(Id, Option<u32>, MapRef)> {
+    let mut seen = HashSet::new();
+    let mut ordered = Vec::new();
+    for (at, value) in order.iter(txn).enumerate() {
+        let Some(marker) = Marker::read(at as u32, &value) else {
+            continue;
+        };
+        let Some(Out::YMap(record)) = records.get(txn, &marker.id.to_string()) else {
+            continue;
+        };
+        if record.get(txn, TOKEN) == Some(Out::Any(marker.token_bytes()))
+            && seen.insert(marker.id)
+        {
+            ordered.push((marker.id, Some(marker.at), record));
+        }
+    }
+    let placed = ordered.len();
+    if placed < records.len(txn) as usize {
+        for (key, value) in records.iter(txn) {
+            if let (Ok(id), Out::YMap(record)) = (key.parse::<Id>(), value)
+                && !seen.contains(&id)
+            {
+                ordered.push((id, None, record));
+            }
+        }
+        ordered[placed..].sort_unstable_by_key(|(id, _, _)| *id);
+    }
+    ordered
+}
+
+/// The array index of one record's effective marker.
+pub(crate) fn marker_at(
+    txn: &impl ReadTxn,
+    order: &ArrayRef,
+    records: &MapRef,
+    id: Id,
+) -> Option<u32> {
+    let Some(Out::YMap(record)) = records.get(txn, &id.to_string()) else {
+        return None;
+    };
+    let Some(Out::Any(Any::Buffer(token))) = record.get(txn, TOKEN) else {
+        return None;
+    };
+    order
+        .iter(txn)
+        .position(|value| {
+            matches!(&value, Out::Any(Any::Buffer(b))
+            if b.len() == 33 && b[0] == 1 && b[1..17] == *id.as_bytes() && b[17..] == *token)
+        })
+        .map(|at| at as u32)
+}
+
+/// Removes every observed marker of these records.
+pub(crate) fn remove_markers(txn: &mut TransactionMut, order: &ArrayRef, ids: &[Id]) {
+    let ids: HashSet<_> = ids.iter().collect();
+    let mut runs: Vec<Range<u32>> = Vec::new();
+    for (at, value) in (0..).zip(order.iter(txn)) {
+        if Marker::read(at, &value).is_some_and(|marker| ids.contains(&marker.id)) {
+            match runs.last_mut() {
+                Some(run) if run.end == at => run.end += 1,
+                _ => runs.push(at..at + 1),
+            }
+        }
+    }
+    for run in runs.into_iter().rev() {
+        order.remove_range(txn, run.start, run.end - run.start);
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Placements {
     pub(super) markers: Vec<Marker>,

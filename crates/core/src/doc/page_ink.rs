@@ -824,17 +824,12 @@ impl Document {
                 let Some(Out::YMap(record)) = blocks.get(txn, &block.id.to_string()) else {
                     continue;
                 };
-                let Some(Out::YArray(nodes)) = record.get(txn, "nodes") else {
-                    continue;
-                };
                 let batch = entries.len() > 1;
                 for (id, entry) in entries {
                     let AttachedInk::Text(place) = &entry.placement else {
                         continue;
                     };
-                    if !place.placement.pos.0.get_offset(txn).is_some_and(|offset| {
-                        std::ptr::eq(offset.branch.as_ref(), nodes.as_ref())
-                    }) {
+                    if !Self::anchor_resolves(txn, &record, &place.placement.pos) {
                         continue;
                     }
                     let Some(points) =

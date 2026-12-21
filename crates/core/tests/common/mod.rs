@@ -18,6 +18,45 @@ pub const KEYS: [&str; 10] = [
     "12345678-9abc-4def-8123-000000000009",
 ];
 
+/// The 33-byte order marker; the token doubles as the record's `placement`.
+pub fn marker(id: &str, token: u8) -> (yrs::Any, yrs::Any) {
+    let id: u128 = u128::from_str_radix(&id.replace('-', ""), 16).unwrap();
+    let token = [token; 16];
+    let mut bytes = vec![1];
+    bytes.extend(id.to_be_bytes());
+    bytes.extend(token);
+    (
+        yrs::Any::Buffer(bytes.into()),
+        yrs::Any::Buffer(token.as_slice().into()),
+    )
+}
+
+/// A hand-authored page's `nodes` records and `nodeOrder` markers.
+pub fn node_containers(
+    nodes: Vec<(&str, Vec<(String, yrs::In)>)>,
+) -> (yrs::MapPrelim, yrs::ArrayPrelim) {
+    let mut order = Vec::new();
+    let records: Vec<_> = nodes
+        .into_iter()
+        .enumerate()
+        .map(|(i, (id, mut fields))| {
+            if id.parse::<BlockId>().is_ok() {
+                let (marker, token) = marker(id, i as u8 + 1);
+                order.push(yrs::In::from(marker));
+                fields.push(("placement".into(), yrs::In::from(token)));
+            }
+            (
+                id.to_string(),
+                yrs::In::from(yrs::MapPrelim::from_iter(fields)),
+            )
+        })
+        .collect();
+    (
+        yrs::MapPrelim::from_iter(records),
+        order.into_iter().collect(),
+    )
+}
+
 pub fn page(d: &Document, id: BlockId) -> Page {
     match &d.find_block(id).unwrap().1.kind {
         BlockKind::Page(p) => p.clone(),

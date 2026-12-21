@@ -159,9 +159,9 @@ fn scaled_free_text_cycles_keep_owner_bytes_and_the_full_footprint() {
         sync(&mut canvas, &mut peer);
         assert_eq!(peer.bounds(&ink), Some(bounds));
         let text_wire = read_placement(&replica(&canvas), owner, id);
-        let len = u16::from_le_bytes([text_wire[60], text_wire[61]]) as usize;
+        let len = u16::from_le_bytes([text_wire[76], text_wire[77]]) as usize;
         assert_eq!(text_wire[2] & 4, 4);
-        assert_eq!(&text_wire[62 + len..], &[0, 0, 0x80, 0x3e]);
+        assert_eq!(&text_wire[78 + len..], &[0, 0, 0x80, 0x3e]);
 
         let ElementHandle::Stroke {
             layer: next,
@@ -263,6 +263,7 @@ fn text_scale_extension_follows_the_exact_sticky_index() {
         0xc0, // displacement (1, -2)
         0, 0, 0xc0, 0x40, 0, 0, 0, 0x41, // fallback (6, 8)
         0, 0, 0x80, 0x40, 83, 0, 0, 0, // gap and order
+        0, 0, 0, 0, 0, 0, 0x40, 0, 0x80, 0, 0, 0, 0, 0, 0, 3, // anchored node
         4, 0, 0, 42, 3, 0, // sticky length and yrs position
         0, 0, 0x80, 0x3e, // coefficient 1/4
     ];
@@ -272,16 +273,16 @@ fn text_scale_extension_follows_the_exact_sticky_index() {
 
     for value in [0., -1., 1., f32::INFINITY, f32::NAN] {
         let mut invalid = fixture;
-        invalid[66..].copy_from_slice(&value.to_le_bytes());
+        invalid[82..].copy_from_slice(&value.to_le_bytes());
         assert!(PageInkPlacement::decode(&invalid).is_none());
     }
     let mut wrong_length = fixture;
-    wrong_length[60] = 5;
+    wrong_length[76] = 5;
     assert!(PageInkPlacement::decode(&wrong_length).is_none());
     let mut unflagged = fixture;
     unflagged[2] = 3;
     assert!(PageInkPlacement::decode(&unflagged).is_none());
-    let legacy = &unflagged[..66];
+    let legacy = &unflagged[..82];
     let identity = PageInkPlacement::decode(legacy).unwrap();
     assert_eq!(identity.scale, 1.);
     assert_eq!(identity.encode().unwrap(), legacy);

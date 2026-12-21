@@ -76,20 +76,21 @@ An anchored block retains its own layer, visibility, stacking and lock through c
 
 Anchored block x and y encode displacement. Optional finite numeric `fallbackX` and `fallbackY` hold the last explicitly authored world origin. Both are written on attachment and explicit repositioning. A missing target uses that pair and retains the anchor. Older draft records without both values use their displacement provisionally. Derived reflow writes neither value. When locks permit, an observed deletion unlinks surviving dependents at their current world position in the same transaction. Explicit unlink removes the fallback keys.
 
-D21 and D25 approve a shared sparse affine convention with signed independent scaling, rotation in radians about local zero, then translation. Layout extents remain local and independent. Identity stays implicit. Packed free ink remains in local coordinates, with a GPU transform for display. Inverse-local hit testing and conservative world bounds are required. Collapsed zero-scale ink retains authored values and finite inspection bounds. Sparse block transform persistence is available. Ink affine persistence and rendering remain open. D24 and D26–D28 separately require one permanent geometry identity and sparse winning ink placements in the owning bucket. Page-born ink geometry lives independently of its original page block within that bucket. Free-stroke cross-layer moves now use that register. The page variant uses an atomic binary payload. Its codec is implemented. Page placement is authored and projected through the owner register. A sticky reference must resolve against the selected page’s node array. Free/page conversions preserve the original backing and arbitrate with routing through the same owner register.
+D21 and D25 approve a shared sparse affine convention with signed independent scaling, rotation in radians about local zero, then translation. Layout extents remain local and independent. Identity stays implicit. Packed free ink remains in local coordinates, with a GPU transform for display. Inverse-local hit testing and conservative world bounds are required. Collapsed zero-scale ink retains authored values and finite inspection bounds. Sparse block transform persistence is available. Ink affine persistence and rendering remain open. D24 and D26–D28 separately require one permanent geometry identity and sparse winning ink placements in the owning bucket. Page-born ink geometry lives independently of its original page block within that bucket. Free-stroke cross-layer moves now use that register. The page variant uses an atomic binary payload. Its codec is implemented. Page placement is authored and projected through the owner register. A page anchor resolves by node UUID as described under Page anchors. Free/page conversions preserve the original backing and arbitrate with routing through the same owner register.
 
 | Page placement bytes | Value |
 |---|---|
-| 0–3 | Tag 2, version 1, flags, reserved zero. Flag bit 0 reserves space, bit 1 denotes a previous page and bit 2 denotes a uniform scale after the sticky position. Other flags are zero. |
+| 0–3 | Tag 2, version 1, flags, reserved zero. Flag bit 0 reserves space, bit 1 denotes a previous page, bit 2 denotes a uniform scale after the position and bit 3 is a trailing boundary. Other flags are zero. |
 | 4–19 | Target page UUID in network byte order. |
 | 20–35 | Previous location UUID in network byte order. Flag bit 1 is clear for a previous layer. |
 | 36–43 | Two little-endian finite f32 values for local displacement. |
 | 44–51 | Two little-endian finite f32 values for the authored world fallback. |
 | 52–55 | Little-endian finite nonnegative f32 reserved distance before the ink. |
 | 56–59 | Little-endian u32 insertion order. |
-| 60–61 | Little-endian u16 length of the sticky position. |
-| 62 onward | Canonical yrs update-v1 sticky position bytes. Root positions are rejected. |
-| After the sticky position | Little-endian f32 uniform scale, present only with flag bit 2. Must be finite, positive and not one. Any other trailing bytes are rejected. |
+| 60–75 | Node UUID, or zero for no node. |
+| 76–77 | Little-endian u16 length of the position. |
+| 78 onward | Position, a canonical yrs update-v1 sticky index on the node's marker, or empty. |
+| After the position | Little-endian f32 uniform scale, present only with flag bit 2. Must be finite, positive and not one. Any other trailing bytes are rejected. |
 
 Version 1 allows no further fields or flags. Extensions require a new payload version with explicit reader and collaboration rules. The codec verifies the sticky encoding; projection must still verify that it resolves against the intended page nodes.
 
@@ -122,7 +123,7 @@ D13 materializes individual sibling placements when inserting inside a split sou
 
 Generate UUIDv4 with a random source. Accept non-nil UUIDs in canonical lowercase hyphenated text form, for example `00112233-4455-4677-8899-aabbccddeeff`. The corresponding binary form is `00 11 22 33 44 55 46 77 88 99 aa bb cc dd ee ff`. Client IDs remain internal to yrs. A UUID carries neither creator identity nor z-order. Audio recording eligibility currently tracks the creating session in memory.
 
-Layers, blocks including frames, anchored ink and newly inserted table columns use UUID strings. Page nodes carry an id field. Frame, code and node references use the same spelling. Content hashes remain separate from object identity. A future converter can preserve valid source UUIDs. No legacy parsing occurs at load time.
+Layers, blocks including frames, anchored ink and newly inserted table columns use UUID strings. Page nodes are keyed by UUID. Frame, code and node references use the same spelling. Content hashes remain separate from object identity. A future converter can preserve valid source UUIDs. No legacy parsing occurs at load time.
 
 Free stroke buffers currently start with 16 UUID bytes followed by packed samples. Anchored ink uses its map key for identity. Geometry edits, translation, recoloring, anchoring and release preserve the UUID. Array indices are transient handles. Moving, recoloring and resizing free strokes leave the base array and stacking order unchanged. Separate properties converge independently. Competing assignments to one property use the yrs map winner. A losing geometry assignment cannot create an additional array entry.
 
@@ -167,6 +168,18 @@ Image blocks retain a typed original blob, pixel dimensions, a fractional source
 
 Standalone text stores shared text and exposes byte-range edits and independent marks. Page shared text retains its inline embed positions and preserves JSON-compatible future payloads. Hard breaks, mentions and note links have typed forms. Frame and node line-spacing fields resolve through inheritance. Code-output provenance stores the source frame and node UUIDs independently of the output state. Saved output may contain opaque valid JSON.
 
+### Page nodes
+
+A page block holds `nodes`, a map from node UUID to a record, and `nodeOrder`, an array of 33-byte placement markers. Both are created with the block, and a block lacking either is not a page. A record holds a 16-byte `placement` token, `kind` and its fields, shared `text` for text kinds, optional `style`, and the table containers for tables. The key is the identity. Order is the first marker per node whose token equals the record's, followed by records with no effective marker in UUID order. A move removes observed markers, inserts a fresh one and replaces the token. Deletion removes the record and its observed markers, and a late marker cannot restore it. A kind change edits the record in place.
+
+An `ordered` record may hold `start`, an integer from 0 to 4294967295. Absent or invalid means 1, and writers omit 1. It counts only on the first item of a run. When a local edit makes an existing item with an unchanged level the first of its run, the same transaction stores the number it showed. A move leaves the start with the position.
+
+### Page anchors
+
+An anchor is a node UUID, a side and a position in `nodeOrder`. A leading boundary is immediately before the node, or the end of the page when there is no node. A trailing boundary is immediately after it, or the start of the page. With no node the position is empty. The position associates After for a leading boundary and Before for a trailing one.
+
+If the node exists, its index decides. Otherwise, if the position is empty or its item has not arrived, the anchor is unresolved: ink uses its fallback, and blocks use the start of the page. Otherwise a position in the current `nodeOrder` gives the number of effective markers before it, ignoring local redo links. Any other position gives the start of the page.
+
 ## Temporary page ink fallback
 
 Unresolved winning placements draw from their retained geometry at the authored world offset. Use the previous live layer or the current live layer of the previous page, then the surviving owner layer. Follow ordinary layer visibility and stacking. Within that layer, append a derived foreground run in UUID order and test hits in reverse. There are no durable fallback markers or geometry copies. When no eligible layer exists, retain the UUID for explicit reassignment. Remove fallback geometry when the sticky target resolves.
@@ -195,6 +208,6 @@ See [decisions](canvas-schema-decisions.md), [parity](canvas-schema-parity.md) a
 
 ### Typed block attachments
 
-The atomic anchorTarget field starts with kind and version bytes. Version 1 text (kind 1) stores a space flag, frame UUID, four little-endian f32 values for text-relative displacement and world fallback, an f32 reserved gap, a little-endian u16 length and a canonical yrs sticky index. PDF (kind 2) stores the frame UUID, page UUID, two page-point coordinates, positive reference scale and an authored world rectangle. Its seven floats are little-endian f32. Resolved page ordering and scale project position and dimensions in memory. A missing PDF or page uses the authored world rectangle. Blank and original PDF pages use the same target format. Registered page ink continues to use its separate permanent placement register.
+The atomic anchorTarget field starts with kind and version bytes. Version 1 text (kind 1) stores a space flag, frame UUID, four little-endian f32 values for text-relative displacement and world fallback, an f32 reserved gap, a 16-byte node UUID or zero, a little-endian u16 length and the position. Flag bit 0 reserves space and bit 1 marks a trailing boundary. PDF (kind 2) stores the frame UUID, page UUID, two page-point coordinates, positive reference scale and an authored world rectangle. Its seven floats are little-endian f32. Resolved page ordering and scale project position and dimensions in memory. A missing PDF or page uses the authored world rectangle. Blank and original PDF pages use the same target format. Registered page ink continues to use its separate permanent placement register.
 
 When a PDF page is missing, an explicit edit applies the world movement delta to the page-point origin at the stored reference scale and updates the authored fallback rectangle in one record. Restoring the page uses the updated origin and dimensions at the current PDF scale.

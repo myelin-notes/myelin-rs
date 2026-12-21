@@ -406,8 +406,9 @@ fn level_of(k: &Kind, outdent: bool) -> Option<Kind> {
         Kind::Bullet { level } => Kind::Bullet {
             level: step(level)?,
         },
-        Kind::Ordered { level } => Kind::Ordered {
+        Kind::Ordered { level, start } => Kind::Ordered {
             level: step(level)?,
+            start,
         },
         Kind::Task { level, checked } => Kind::Task {
             level: step(level)?,

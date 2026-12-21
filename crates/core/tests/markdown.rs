@@ -32,7 +32,7 @@ fn parse_covers_the_block_syntax() {
                 level: 1,
                 checked: true
             },
-            Kind::Ordered { level: 0 }
+            Kind::Ordered { level: 0, start: 1 }
         ]
     );
     assert_eq!(
@@ -180,8 +180,8 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
             },
             "c",
         ),
-        NodeData::plain(Kind::Ordered { level: 0 }, "one"),
-        NodeData::plain(Kind::Ordered { level: 0 }, "two"),
+        NodeData::plain(Kind::Ordered { level: 0, start: 1 }, "one"),
+        NodeData::plain(Kind::Ordered { level: 0, start: 1 }, "two"),
         NodeData::plain(
             Kind::Code { lang: "rs".into() },
             "let a = \"```\";\n\nfn b() {}",

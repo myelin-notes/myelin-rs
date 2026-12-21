@@ -99,7 +99,11 @@ fn a_command_retypes_the_node_and_clears_the_slash_as_one_undo_step() {
             },
         ),
         ("/bul", "Bullet list", Kind::Bullet { level: 0 }),
-        ("/num", "Numbered list", Kind::Ordered { level: 0 }),
+        (
+            "/num",
+            "Numbered list",
+            Kind::Ordered { level: 0, start: 1 },
+        ),
         (
             "/chec",
             "Checklist",

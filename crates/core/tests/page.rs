@@ -6,9 +6,7 @@ use myelin_core::{
     doc::{Autoformat, Document},
     node::{Kind, MarkEdit, Marks, NodeData, Pos},
 };
-use yrs::{
-    Any, ArrayPrelim, Doc, In, Map, MapPrelim, ReadTxn, StateVector, TextPrelim, Transact,
-};
+use yrs::{Any, Doc, In, Map, MapPrelim, ReadTxn, StateVector, TextPrelim, Transact};
 
 fn p(node: usize, at: usize) -> Pos {
     Pos { node, at }
@@ -179,8 +177,14 @@ fn input_rules_trigger_only_where_they_should() {
         ("> ", Kind::Quote { callout: None }),
         ("- ", Kind::Bullet { level: 0 }),
         ("  * ", Kind::Bullet { level: 1 }),
-        ("12. ", Kind::Ordered { level: 0 }),
-        ("3) ", Kind::Ordered { level: 0 }),
+        (
+            "12. ",
+            Kind::Ordered {
+                level: 0,
+                start: 12,
+            },
+        ),
+        ("3) ", Kind::Ordered { level: 0, start: 3 }),
     ] {
         let (d, id, r) = typed(src, Kind::Para, ' ');
         assert_eq!(r.unwrap().kind, Some(want.clone()), "{src}");
@@ -415,29 +419,23 @@ fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
                 fields.map(|(k, v): (&str, Any)| (k.to_string(), In::from(v))),
             ),
         );
-        let node = |id: &str, kind: &str, text: Option<&str>| {
-            let mut f = vec![
-                ("id".to_string(), In::from(Any::from(id))),
-                ("kind".to_string(), In::from(Any::from(kind))),
-            ];
+        let node = |id, kind: &str, text: Option<&str>| {
+            let mut f = vec![("kind".to_string(), In::from(Any::from(kind)))];
             if let Some(t) = text {
                 f.push(("text".to_string(), In::from(TextPrelim::new(t))));
             }
-            In::from(MapPrelim::from_iter(f))
+            (id, f)
         };
-        let nodes = block.insert(
-            &mut txn,
-            "nodes",
-            ArrayPrelim::from([
-                In::from(Any::from(3.0)),
-                node(KEYS[5], "p", Some("first")),
-                node("bad id", "p", Some("x")),
-                node(KEYS[6], "video", None),
-                node(KEYS[7], "p", None),
-                node(KEYS[8], "h", Some("second")),
-            ]),
-        );
-        let _ = nodes;
+        let (records, order) = node_containers(vec![
+            node(KEYS[5], "p", Some("first")),
+            node("bad id", "p", Some("x")),
+            node(KEYS[6], "video", None),
+            node(KEYS[7], "p", None),
+            node(KEYS[8], "h", Some("second")),
+        ]);
+        let records = block.insert(&mut txn, "nodes", records);
+        records.insert(&mut txn, KEYS[9], 3.0);
+        block.insert(&mut txn, "nodeOrder", order);
     }
     let mut d = Document::load(
         &[

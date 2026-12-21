@@ -7,6 +7,7 @@ use yrs::{
 
 use crate::{
     block::{Id, number, string},
+    doc::{Marker, TOKEN, ordered},
     table::{self, Table},
 };
 
@@ -83,6 +84,9 @@ pub enum Kind {
     },
     Ordered {
         level: u8,
+        /// The first number of a run; ignored on any other item.
+        #[serde(default = "one")]
+        start: u32,
     },
     Task {
         level: u8,
@@ -104,6 +108,10 @@ pub enum Kind {
 }
 
 pub const MAX_LEVEL: u8 = 4;
+
+fn one() -> u32 {
+    1
+}
 
 impl Kind {
     /// Kinds that own a yrs text.
@@ -148,7 +156,7 @@ impl Kind {
     pub(crate) fn clamped(mut self) -> Self {
         match &mut self {
             Self::Heading(l) => *l = (*l).clamp(1, 6),
-            Self::Bullet { level } | Self::Ordered { level } | Self::Task { level, .. } => {
+            Self::Bullet { level } | Self::Ordered { level, .. } | Self::Task { level, .. } => {
                 *level = (*level).min(MAX_LEVEL)
             }
             _ => {}
@@ -300,25 +308,32 @@ pub fn cover(len: usize, marks: &[(usize, Marks)]) -> Vec<(usize, Marks)> {
 }
 
 /// Numbers ordered list items by their run at each level; feed it every node in order.
-#[derive(Default)]
-pub struct Numbering([u32; MAX_LEVEL as usize + 1]);
+#[derive(Clone, Default)]
+pub struct Numbering([Option<u32>; MAX_LEVEL as usize + 1]);
 
 impl Numbering {
+    /// Whether `k` would be the first item of an ordered run.
+    pub fn starts_run(&self, k: &Kind) -> bool {
+        matches!(k, Kind::Ordered { level, .. } if self.0[usize::from((*level).min(MAX_LEVEL))].is_none())
+    }
+
     /// The item's number for an ordered node, 0 for anything else.
     pub fn step(&mut self, k: &Kind) -> u32 {
-        let (Kind::Bullet { level } | Kind::Ordered { level } | Kind::Task { level, .. }) = k
+        let (Kind::Bullet { level } | Kind::Ordered { level, .. } | Kind::Task { level, .. }) =
+            k
         else {
             self.0 = Default::default();
             return 0;
         };
         let l = usize::from((*level).min(MAX_LEVEL));
-        self.0[l + 1..].fill(0);
-        self.0[l] = if matches!(k, Kind::Ordered { .. }) {
-            self.0[l] + 1
-        } else {
-            0
+        self.0[l + 1..].fill(None);
+        self.0[l] = match k {
+            Kind::Ordered { start, .. } => {
+                Some(self.0[l].map_or(*start, |n| n.saturating_add(1)))
+            }
+            _ => None,
         };
-        self.0[l]
+        self.0[l].unwrap_or(0)
     }
 }
 
@@ -612,27 +627,35 @@ fn level(m: &MapRef, txn: &impl ReadTxn, max: u8, default: u8) -> u8 {
         .map_or(default, |n| (n as i64).clamp(0, max as i64) as u8)
 }
 
+/// The kind of a record without its text or table cells.
+pub(crate) fn read_list_kind(txn: &impl ReadTxn, m: &MapRef) -> Kind {
+    let level = || level(m, txn, MAX_LEVEL, 0);
+    match string(m.get(txn, "kind")).as_deref() {
+        Some("bullet") => Kind::Bullet { level: level() },
+        Some("ordered") => Kind::Ordered {
+            level: level(),
+            start: number(m.get(txn, "start"))
+                .filter(|n| n.fract() == 0. && (0. ..=f64::from(u32::MAX)).contains(n))
+                .map_or(1, |n| n as u32),
+        },
+        Some("task") => Kind::Task {
+            level: level(),
+            checked: matches!(m.get(txn, "checked"), Some(Out::Any(Any::Bool(true)))),
+        },
+        _ => Kind::Para,
+    }
+}
+
 /// Remote data is untrusted: anything malformed yields `None`.
-pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
-    let Out::YMap(m) = v else { return None };
-    let id: Id = string(m.get(txn, "id"))?.parse().ok()?;
+pub(crate) fn read_node(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Node> {
     let s = |k| string(m.get(txn, k)).unwrap_or_default();
     let kind = match string(m.get(txn, "kind"))?.as_str() {
         "p" => Kind::Para,
-        "h" => Kind::Heading(level(&m, txn, 6, 1).max(1)),
+        "h" => Kind::Heading(level(m, txn, 6, 1).max(1)),
         "quote" => Kind::Quote {
             callout: Some(s("callout")).filter(|c| !c.is_empty()),
         },
-        "bullet" => Kind::Bullet {
-            level: level(&m, txn, MAX_LEVEL, 0),
-        },
-        "ordered" => Kind::Ordered {
-            level: level(&m, txn, MAX_LEVEL, 0),
-        },
-        "task" => Kind::Task {
-            level: level(&m, txn, MAX_LEVEL, 0),
-            checked: matches!(m.get(txn, "checked"), Some(Out::Any(Any::Bool(true)))),
-        },
+        "bullet" | "ordered" | "task" => read_list_kind(txn, m),
         "code" => Kind::Code { lang: s("lang") },
         "math" => Kind::Math,
         "mermaid" => Kind::Mermaid,
@@ -648,7 +671,7 @@ pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
         },
         "rule" => Kind::Rule,
         "break" => Kind::Break,
-        "table" => Kind::Table(table::read_table(txn, &m)),
+        "table" => Kind::Table(table::read_table(txn, m)),
         _ => return None,
     };
     let (text, marks, objects, inline) = if kind.is_text() {
@@ -671,20 +694,16 @@ pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
     })
 }
 
-/// The nodes of a page and the array indices of the entries that were skipped.
-pub(crate) fn read_nodes(txn: &impl ReadTxn, arr: &ArrayRef) -> (Vec<Node>, Vec<u32>) {
-    let (mut nodes, mut skipped) = (Vec::new(), Vec::new());
-    for (i, v) in arr.iter(txn).enumerate() {
-        match read_node(txn, v) {
-            Some(n) => nodes.push(n),
-            None => skipped.push(i as u32),
-        }
-    }
-    (nodes, skipped)
+/// A page's nodes in order; unreadable records are left out.
+pub(crate) fn read_nodes(txn: &impl ReadTxn, order: &ArrayRef, records: &MapRef) -> Vec<Node> {
+    ordered(txn, order, records)
+        .into_iter()
+        .filter_map(|(id, _, record)| read_node(txn, id, &record))
+        .collect()
 }
 
-pub(crate) const FIELD_KEYS: [&str; 7] = [
-    "level", "checked", "callout", "lang", "src", "alt", "caption",
+pub(crate) const FIELD_KEYS: [&str; 8] = [
+    "level", "checked", "callout", "lang", "src", "alt", "caption", "start",
 ];
 
 pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
@@ -693,7 +712,13 @@ pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
     match k {
         Kind::Heading(l) => f.push(("level", n(*l))),
         Kind::Quote { callout: Some(c) } => f.push(("callout", Any::from(c.as_str()))),
-        Kind::Bullet { level } | Kind::Ordered { level } => f.push(("level", n(*level))),
+        Kind::Bullet { level } => f.push(("level", n(*level))),
+        Kind::Ordered { level, start } => {
+            f.push(("level", n(*level)));
+            if *start != 1 {
+                f.push(("start", Any::from(f64::from(*start))));
+            }
+        }
         Kind::Task { level, checked } => {
             f.extend([("level", n(*level)), ("checked", Any::from(*checked))])
         }
@@ -776,20 +801,11 @@ pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &N
     }
 }
 
-/// Inserts a node at `index`; table column ids must already be set. Returns its map.
-pub(crate) fn insert_node(
-    txn: &mut TransactionMut,
-    arr: &ArrayRef,
-    index: u32,
-    id: Id,
-    d: &NodeData,
-    style: &Props,
-) -> MapRef {
+fn prelim(d: &NodeData, style: &Props) -> MapPrelim {
     let mut p = match &d.kind {
         Kind::Table(t) => table::prelim(t, &t.columns),
         _ => MapPrelim::default(),
     };
-    p.insert("id".into(), In::from(Any::from(id.to_string())));
     for (k, v) in kind_fields(&d.kind) {
         p.insert(k.into(), In::from(v));
     }
@@ -799,7 +815,24 @@ pub(crate) fn insert_node(
     if !style.is_empty() {
         p.insert("style".into(), In::from(props_prelim(style)));
     }
-    let m = arr.insert(txn, index, p);
+    p
+}
+
+/// Adds a node record and its order marker at array index `at`; table column ids must already be set.
+pub(crate) fn insert_node(
+    txn: &mut TransactionMut,
+    order: &ArrayRef,
+    records: &MapRef,
+    at: u32,
+    id: Id,
+    d: &NodeData,
+    style: &Props,
+) {
+    let (marker, value) = Marker::new(at, id);
+    let mut p = prelim(d, style);
+    p.insert(TOKEN.into(), In::from(marker.token_bytes()));
+    let m = records.insert(txn, id.to_string(), p);
+    order.insert(txn, at, value);
     if let Kind::Table(table) = &d.kind {
         crate::table::restore_cell_marks(txn, &m, table);
     }
@@ -808,5 +841,25 @@ pub(crate) fn insert_node(
     {
         write_frag(txn, &t, 0, d);
     }
-    m
+}
+
+/// Changes a record's kind in place, keeping its id, position, style and unknown fields.
+pub(crate) fn set_kind(txn: &mut TransactionMut, m: &MapRef, old: &Kind, kind: &Kind) {
+    if let Kind::Table(_) = old {
+        for key in table::KEYS {
+            m.remove(txn, key);
+        }
+    }
+    set_kind_fields(txn, m, kind);
+    if !kind.is_text() {
+        m.remove(txn, "text");
+    } else if !old.is_text() {
+        m.insert(txn, "text", TextPrelim::new(""));
+    }
+    if let Kind::Table(t) = kind {
+        for (key, value) in std::mem::take(&mut *table::prelim(t, &t.columns)) {
+            m.insert(txn, key, value);
+        }
+        crate::table::restore_cell_marks(txn, m, t);
+    }
 }

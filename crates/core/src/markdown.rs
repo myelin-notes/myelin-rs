@@ -62,7 +62,8 @@ struct Builder {
     strike: u32,
     underline: u32,
     links: Vec<Arc<str>>,
-    lists: Vec<bool>,
+    /// One per open list: `Some` when ordered, holding the start its first item takes.
+    lists: Vec<Option<Option<u32>>>,
     item: Option<Kind>,
     quote: u32,
     quote_first: bool,
@@ -259,16 +260,18 @@ impl Builder {
                 Tag::List(start) => {
                     self.flush_item();
                     self.flush(false);
-                    self.lists.push(start.is_some());
+                    self.lists.push(start.map(|n| u32::try_from(n).ok()));
                 }
                 Tag::Item => {
                     self.flush(false);
                     let level =
                         (self.lists.len().saturating_sub(1) as u8).min(crate::node::MAX_LEVEL);
-                    self.item = Some(if self.lists.last() == Some(&true) {
-                        Kind::Ordered { level }
-                    } else {
-                        Kind::Bullet { level }
+                    self.item = Some(match self.lists.last_mut() {
+                        Some(Some(start)) => Kind::Ordered {
+                            level,
+                            start: start.take().unwrap_or(1),
+                        },
+                        _ => Kind::Bullet { level },
                     });
                 }
                 Tag::HtmlBlock => {
@@ -620,6 +623,10 @@ pub fn write(nodes: &[NodeData]) -> String {
     let (mut out, mut nums, mut prev) =
         (String::new(), Numbering::default(), None::<&NodeData>);
     for d in nodes {
+        // A nested list that does not begin at 1 cannot interrupt the item above it.
+        let detached = matches!(&d.kind, Kind::Ordered { start, level } if *start != 1
+            && nums.starts_run(&d.kind)
+            && matches!(prev.map(|p| &p.kind), Some(Kind::Ordered { level: above, .. }) if above < level));
         let number = nums.step(&d.kind);
         let s = match &d.kind {
             Kind::Para if d.text.is_empty() => continue,
@@ -637,7 +644,7 @@ pub fn write(nodes: &[NodeData]) -> String {
                     .map_or(String::new(), |c| format!("[!{c}] "));
                 format!("> {tag}{}", inline(d, false)).trim_end().to_owned()
             }
-            Kind::Bullet { level } | Kind::Ordered { level } | Kind::Task { level, .. } => {
+            Kind::Bullet { level } | Kind::Ordered { level, .. } | Kind::Task { level, .. } => {
                 let l = *level as usize;
                 let marker = match &d.kind {
                     Kind::Ordered { .. } => format!("{number}. "),
@@ -671,7 +678,7 @@ pub fn write(nodes: &[NodeData]) -> String {
             Kind::Table(t) => gfm(t),
         };
         if let Some(p) = prev {
-            out.push_str(separator(p, d));
+            out.push_str(if detached { "\n\n" } else { separator(p, d) });
         }
         out.push_str(&s);
         prev = Some(d);
@@ -689,6 +696,10 @@ impl Page {
         if from.node > to.node || to.node >= self.nodes.len() {
             return Vec::new();
         }
+        let mut numbers = Numbering::default();
+        for n in &self.nodes[..from.node] {
+            numbers.step(&n.kind);
+        }
         let mut data = Vec::new();
         for (i, n) in self
             .nodes
@@ -701,6 +712,7 @@ impl Page {
                 if i == from.node { from.at } else { 0 },
                 if i == to.node { to.at } else { n.text.len() },
             );
+            let kept = data.len();
             if !n.kind.is_text() {
                 if i == from.node || i < to.node {
                     data.push(n.data());
@@ -711,6 +723,16 @@ impl Page {
                 }
             } else {
                 return Vec::new();
+            }
+            // A copy that begins inside a run keeps the number it showed there.
+            let number = numbers.step(&n.kind);
+            if let Some(NodeData {
+                kind: Kind::Ordered { start, .. },
+                ..
+            }) = data.get_mut(kept)
+                && i == from.node
+            {
+                *start = number;
             }
         }
         data

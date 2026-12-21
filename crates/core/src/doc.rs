@@ -54,7 +54,7 @@ pub use copy::Clip;
 pub use history::HistoryResult;
 pub use page_ink::FallbackInk;
 pub use pdf::{PDF_PAGE_GAP, PdfFrame, PdfPage, PdfPageSource, pdf_page_rects, pdf_page_scale};
-pub(crate) use placement::Marker;
+pub(crate) use placement::{Marker, TOKEN, ordered};
 
 pub type LayerId = Id;
 
@@ -185,10 +185,11 @@ struct Pending {
     nodes: HashMap<(Arc<str>, Arc<str>), Dirty>,
 }
 
-/// Which of a page's nodes a remote update touched, by array index.
-enum Dirty {
-    All,
-    Some(BTreeSet<usize>),
+/// Which of a page's nodes a remote update touched; `order` means the sequence may differ too.
+#[derive(Default)]
+struct Dirty {
+    ids: HashSet<Id>,
+    order: bool,
 }
 
 impl Pending {
@@ -309,17 +310,23 @@ impl Pending {
                 (Event::Map(m), Some("blocks"), None) => self
                     .blocks
                     .extend(m.keys(txn).keys().map(|k| (layer.clone(), k.clone()))),
-                (_, Some("blocks"), Some(b)) if key(3).as_deref() == Some("nodes") => {
-                    let d = self
-                        .nodes
-                        .entry((layer, b))
-                        .or_insert_with(|| Dirty::Some(BTreeSet::new()));
-                    match (path.get(4), &mut *d) {
-                        (Some(PathSegment::Index(i)), Dirty::Some(set)) => {
-                            drop(set.insert(*i as usize))
+                (event, Some("blocks"), Some(b))
+                    if matches!(key(3).as_deref(), Some(block::NODES | block::NODE_ORDER)) =>
+                {
+                    let dirty = self.nodes.entry((layer, b)).or_default();
+                    if key(3).as_deref() == Some(block::NODE_ORDER) {
+                        dirty.order = true;
+                    } else if let Some(id) = key(4) {
+                        if let Ok(id) = id.parse() {
+                            dirty.ids.insert(id);
                         }
-                        (Some(PathSegment::Index(_)), Dirty::All) => {}
-                        _ => *d = Dirty::All,
+                        dirty.order |= path.len() == 5
+                            && matches!(event, Event::Map(m) if m.keys(txn).contains_key(TOKEN));
+                    } else if let Event::Map(m) = event {
+                        dirty.order = true;
+                        dirty
+                            .ids
+                            .extend(m.keys(txn).keys().filter_map(|id| id.parse::<Id>().ok()));
                     }
                 }
                 (_, Some("blocks"), Some(b)) => drop(self.blocks.insert((layer, b))),
@@ -346,8 +353,6 @@ pub struct Document {
     epoch: u64,
     blocks_rev: u64,
     node_rev: u64,
-    /// Array indices of malformed entries in each page's nodes array, which the cache leaves out.
-    skips: HashMap<BlockId, Vec<u32>>,
     pending: Arc<Mutex<Pending>>,
     undo: Option<UndoManager<()>>,
     undo_origin: Arc<OnceLock<Origin>>,
@@ -430,7 +435,6 @@ fn parse_layer(
     m: &MapRef,
     metadata: &MapRef,
     epoch: u64,
-    skips: &mut HashMap<BlockId, Vec<u32>>,
     routes: &destinations::Routes,
 ) -> Layer {
     let mut bases = strokes::Bases::default();
@@ -498,7 +502,7 @@ fn parse_layer(
             let Ok(eid) = eid.parse::<BlockId>() else {
                 continue;
             };
-            if let Some(el) = block::parse(txn, eid, &e, skips) {
+            if let Some(el) = block::parse(txn, eid, &e) {
                 blocks.push(el);
             }
         }
@@ -621,7 +625,6 @@ impl Document {
             epoch: 0,
             blocks_rev: 0,
             node_rev: 0,
-            skips: HashMap::new(),
             pending,
             undo: None,
             undo_origin,
@@ -1190,16 +1193,8 @@ impl Document {
                 }
                 _ => continue,
             };
-            let mut layer = parse_layer(
-                &txn,
-                key.clone(),
-                id,
-                &m,
-                &meta,
-                self.epoch,
-                &mut self.skips,
-                &self.routes,
-            );
+            let mut layer =
+                parse_layer(&txn, key.clone(), id, &m, &meta, self.epoch, &self.routes);
             for b in &mut layer.blocks {
                 if let BlockKind::Page(p) = &mut b.kind {
                     let was = old
@@ -1254,7 +1249,7 @@ impl Document {
                 let Out::YMap(map) = blocks.get(&txn, key)? else {
                     return None;
                 };
-                let mut b = block::parse(&txn, id, &map, &mut self.skips)?;
+                let mut b = block::parse(&txn, id, &map)?;
                 if let BlockKind::Page(page) = &mut b.kind {
                     let was = match old.map(|b| &b.kind) {
                         Some(BlockKind::Page(op)) => op.nodes.as_slice(),
@@ -1361,12 +1356,8 @@ impl Document {
             if self.owner(layer, bid).to_string() != key.as_ref() {
                 continue;
             }
-            let all = match dirty {
-                Dirty::All => true,
-                Dirty::Some(set) => !self.reread_some(layer, bid, &set),
-            };
-            if all {
-                blocks_changed |= self.reread_all(layer, bid);
+            if dirty.order || !self.reread_some(layer, bid, &dirty.ids) {
+                blocks_changed |= self.reorder_nodes(layer, bid, Some(&dirty.ids));
             } else {
                 blocks_changed = true;
             }
@@ -2540,7 +2531,6 @@ impl Document {
         blocks.remove(&mut txn, &id.to_string());
         drop(txn);
         self.local_audio.remove(&id);
-        self.skips.remove(&id);
         for (id, _, _) in detached {
             self.origins.remove(&id);
         }

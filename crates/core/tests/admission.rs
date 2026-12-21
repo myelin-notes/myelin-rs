@@ -1,3 +1,4 @@
+mod common;
 use myelin_core::{
     block::{BlockKind, Page, Preset, Segment},
     doc::{Document, ElementHandle},
@@ -517,7 +518,10 @@ fn malformed_node_and_record_values_do_not_hide_valid_siblings() {
             .clone()
     };
     let page_map = find("kind", "page");
-    let Some(Out::YArray(nodes)) = page_map.get(&peer.transact(), "nodes") else {
+    let Some(Out::YMap(nodes)) = page_map.get(&peer.transact(), "nodes") else {
+        panic!()
+    };
+    let Some(Out::YArray(order)) = page_map.get(&peer.transact(), "nodeOrder") else {
         panic!()
     };
     let audio_map = find("kind", "audio");
@@ -526,21 +530,27 @@ fn malformed_node_and_record_values_do_not_hide_valid_siblings() {
     };
     {
         let mut txn = peer.transact_mut();
-        nodes.insert(&mut txn, 0, "not a node");
+        let bad = "12345678-9abc-4def-8123-000000000001";
+        nodes.insert(&mut txn, "not an id", MapPrelim::default());
         nodes.insert(
             &mut txn,
-            1,
-            MapPrelim::from_iter([("kind", Any::from("p"))]),
+            "12345678-9abc-4def-8123-000000000002",
+            "not a node",
         );
+        let (marker, token) = common::marker(bad, 7);
         nodes.insert(
             &mut txn,
-            2,
+            bad,
             MapPrelim::from_iter([
-                ("id", Any::from("12345678-9abc-4def-8123-000000000001")),
                 ("kind", Any::from("p")),
                 ("text", Any::from("plain string, not shared")),
+                ("placement", token),
             ]),
         );
+        order.insert(&mut txn, 0, marker);
+        // Stale, dangling and foreign entries in the order array.
+        order.insert(&mut txn, 0, common::marker(bad, 9).0);
+        order.insert(&mut txn, 0, "not a marker");
         let digest = myelin_core::block::sha256_hex(b"media");
         captions.insert(&mut txn, format!("{digest}/nope"), MapPrelim::default());
         captions.insert(&mut txn, digest.clone(), 3);
@@ -562,7 +572,7 @@ fn malformed_node_and_record_values_do_not_hide_valid_siblings() {
         .into_iter()
         .find(|map| map.contains_key(&check.transact(), "nodes"))
         .unwrap();
-    let Some(Out::YArray(nodes)) = page_map.get(&check.transact(), "nodes") else {
+    let Some(Out::YMap(nodes)) = page_map.get(&check.transact(), "nodes") else {
         panic!()
     };
     assert_eq!(nodes.len(&check.transact()), count - 1);
@@ -576,7 +586,7 @@ fn text_content_inside_a_shared_array_cannot_hang_the_reader() {
     let peer = replica(&canvas.encode());
     let nodes = maps(&peer)
         .into_iter()
-        .find_map(|map| match map.get(&peer.transact(), "nodes") {
+        .find_map(|map| match map.get(&peer.transact(), "nodeOrder") {
             Some(Out::YArray(nodes)) => Some(nodes),
             _ => None,
         })

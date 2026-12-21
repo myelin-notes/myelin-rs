@@ -230,49 +230,44 @@ fn malformed_remote_tables_render_empty_and_never_panic() {
             ),
         );
         let cell = |s: &str| In::from(TextPrelim::new(s));
-        let table = |id: &str, extra: Vec<(&str, In)>| {
-            let mut f = vec![
-                ("id".to_string(), In::from(Any::from(id))),
-                ("kind".to_string(), In::from(Any::from("table"))),
-            ];
+        let table = |id, extra: Vec<(&str, In)>| {
+            let mut f = vec![("kind".to_string(), In::from(Any::from("table")))];
             f.extend(extra.into_iter().map(|(k, v)| (k.to_string(), v)));
-            In::from(MapPrelim::from_iter(f))
+            (id, f)
         };
-        block.insert(
-            &mut txn,
-            "nodes",
-            ArrayPrelim::from([
-                table(KEYS[1], vec![("columns", In::from(Any::from("nope")))]),
-                table(
-                    KEYS[2],
-                    vec![
-                        (
-                            "columns",
-                            In::from(ArrayPrelim::from_iter([
-                                Any::from(5.0),
-                                Any::from("c"),
-                                Any::from("c"),
-                            ])),
-                        ),
-                        (
-                            "header",
-                            In::from(MapPrelim::from_iter([
-                                ("c", cell("H")),
-                                ("gone", cell("x")),
-                            ])),
-                        ),
-                        (
-                            "rows",
-                            In::from(ArrayPrelim::from_iter([
-                                In::from(Any::from(3.0)),
-                                In::from(MapPrelim::from_iter([("c", cell("v"))])),
-                            ])),
-                        ),
-                        ("align", In::from(Any::from("left"))),
-                    ],
-                ),
-            ]),
-        );
+        let (records, order) = node_containers(vec![
+            table(KEYS[1], vec![("columns", In::from(Any::from("nope")))]),
+            table(
+                KEYS[2],
+                vec![
+                    (
+                        "columns",
+                        In::from(ArrayPrelim::from_iter([
+                            Any::from(5.0),
+                            Any::from("c"),
+                            Any::from("c"),
+                        ])),
+                    ),
+                    (
+                        "header",
+                        In::from(MapPrelim::from_iter([
+                            ("c", cell("H")),
+                            ("gone", cell("x")),
+                        ])),
+                    ),
+                    (
+                        "rows",
+                        In::from(ArrayPrelim::from_iter([
+                            In::from(Any::from(3.0)),
+                            In::from(MapPrelim::from_iter([("c", cell("v"))])),
+                        ])),
+                    ),
+                    ("align", In::from(Any::from("left"))),
+                ],
+            ),
+        ]);
+        block.insert(&mut txn, "nodes", records);
+        block.insert(&mut txn, "nodeOrder", order);
     }
     let mut d = Document::load(
         &[

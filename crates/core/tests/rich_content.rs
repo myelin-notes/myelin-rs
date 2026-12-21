@@ -338,9 +338,7 @@ fn moving_a_node_keeps_formatting_inline_objects_and_table_row_identity() {
     assert!(after.nodes(page)[1].text.contains(OBJECT));
 }
 
-// Open decision: an array move is a delete and a copy, so a concurrent edit lands on the deleted node.
 #[test]
-#[ignore = "open decision: node moves lose concurrent edits"]
 fn node_move_keeps_a_concurrent_edit() {
     let (mut a, mut b, page) = pair(&["one", "two"]);
     a.move_node(page, 0, 1).unwrap();
@@ -351,7 +349,6 @@ fn node_move_keeps_a_concurrent_edit() {
 }
 
 #[test]
-#[ignore = "open decision: concurrent moves of one node duplicate it"]
 fn two_peers_moving_one_node_keep_one_copy() {
     let (mut a, mut b, page) = pair(&["one", "two", "three"]);
     a.move_node(page, 0, 1).unwrap();

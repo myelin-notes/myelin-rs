@@ -215,7 +215,7 @@ fn para(n: &Node, number: u32) -> Para {
             (p.quote, p.indent, p.callout) = (1, INDENT, callout.as_deref().map(callout_kind))
         }
         Kind::Bullet { level } => list(&mut p, *level, "\u{2022}".into()),
-        Kind::Ordered { level } => list(&mut p, *level, format!("{number}.")),
+        Kind::Ordered { level, .. } => list(&mut p, *level, format!("{number}.")),
         Kind::Task { level, checked } => list(
             &mut p,
             *level,

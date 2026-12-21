@@ -1,7 +1,10 @@
-use super::*;
+use super::{
+    placement::{TOKEN, ordered, remove_markers},
+    *,
+};
 use crate::{
     node::{Kind, MarkEdit, NodeData, OBJECT},
-    table::{Align, ROW_TOKEN, Table, ordered_rows, row_prelim, row_storage, set_align},
+    table::{Align, Table, row_prelim, row_storage, set_align},
 };
 use std::ops::Range;
 use yrs::{Text, TextPrelim};
@@ -111,14 +114,14 @@ impl Document {
     pub fn table_add_row(&mut self, page: BlockId, node: usize, at: usize) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, t| {
             if let Some((order, records)) = row_storage(txn, m) {
-                let at = ordered_rows(txn, &order, &records)
+                let at = ordered(txn, &order, &records)
                     .get(at)
                     .and_then(|row| row.1)
                     .unwrap_or_else(|| order.len(txn));
                 let id = Id::new();
                 let (marker, value) = Marker::new(at, id);
                 let record = records.insert(txn, id.to_string(), row_prelim(&t.columns, []));
-                record.insert(txn, ROW_TOKEN, marker.token_bytes());
+                record.insert(txn, TOKEN, marker.token_bytes());
                 order.insert(txn, at, value);
             } else {
                 let rows = array(txn, m, "rows")?;
@@ -134,8 +137,8 @@ impl Document {
         self.edit_table_node(page, node, |txn, m, t| {
             (row < t.rows.len()).then_some(())?;
             if let Some((order, records)) = row_storage(txn, m) {
-                let (id, _, _) = *ordered_rows(txn, &order, &records).get(row)?;
-                remove_row_markers(txn, &order, id);
+                let (id, _, _) = *ordered(txn, &order, &records).get(row)?;
+                remove_markers(txn, &order, &[id]);
                 records.remove(txn, &id.to_string());
             } else {
                 array(txn, m, "rows")?.remove(txn, row as u32);
@@ -153,21 +156,21 @@ impl Document {
     ) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, _| {
             let (order, records) = row_storage(txn, m)?;
-            let current = ordered_rows(txn, &order, &records);
+            let current = ordered(txn, &order, &records);
             let (id, _, record) = current.get(from)?;
             (to < current.len()).then_some(())?;
             if from == to {
                 return Some(());
             }
-            remove_row_markers(txn, &order, *id);
-            let at = ordered_rows(txn, &order, &records)
+            remove_markers(txn, &order, &[*id]);
+            let at = ordered(txn, &order, &records)
                 .into_iter()
                 .filter(|row| row.0 != *id)
                 .nth(to)
                 .and_then(|row| row.1)
                 .unwrap_or_else(|| order.len(txn));
             let (marker, value) = Marker::new(at, *id);
-            record.insert(txn, ROW_TOKEN, marker.token_bytes());
+            record.insert(txn, TOKEN, marker.token_bytes());
             order.insert(txn, at, value);
             Some(())
         })
@@ -264,25 +267,11 @@ fn remove_column(txn: &mut TransactionMut, cols: &ArrayRef, id: &str) {
     }
 }
 
-fn remove_row_markers(txn: &mut TransactionMut, order: &ArrayRef, row: Id) {
-    let indices: Vec<_> = order
-        .iter(txn)
-        .enumerate()
-        .filter_map(|(at, value)| {
-            let marker = Marker::read(at as u32, &value)?;
-            (marker.id == row).then_some(marker.at)
-        })
-        .collect();
-    for at in indices.into_iter().rev() {
-        order.remove(txn, at);
-    }
-}
-
 fn cell_holder(txn: &impl ReadTxn, table: &MapRef, row: usize) -> Option<MapRef> {
     if row == 0 {
         map(txn, table, "header")
     } else if let Some((order, records)) = row_storage(txn, table) {
-        Some(ordered_rows(txn, &order, &records).get(row - 1)?.2.clone())
+        Some(ordered(txn, &order, &records).get(row - 1)?.2.clone())
     } else {
         map_in(txn, &array(txn, table, "rows")?, row - 1)
     }

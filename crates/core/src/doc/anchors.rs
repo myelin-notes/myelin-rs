@@ -3,6 +3,7 @@ use crate::{
     anchor::{BlockAnchor, BlockAnchorTarget, PdfAnchor, Placement, PreviousInkLocation, Slot},
     transform::Transform,
 };
+use std::cell::OnceCell;
 use yrs::{Assoc, IndexedSequence};
 
 impl Document {
@@ -159,36 +160,88 @@ impl Document {
         }
     }
 
-    /// A node boundary that follows the nodes through edits: `node == nodes.len()` is after the last. `after` ties it to the node at `node` rather than the one before.
+    /// A boundary tied to a node: `node == nodes.len()` is after the last. `after` ties it to the node at `node` rather than the one before.
     pub fn page_anchor(&self, id: BlockId, node: usize, after: bool) -> Option<Anchor> {
         let (layer, _) = self.find_block(id)?;
-        let arr = self.nodes_array(layer, id)?;
+        let (order, records) = self.node_storage(layer, id)?;
         let p = page_of(&self.layers, layer, id)?;
         (node <= p.nodes.len()).then_some(())?;
-        let y = self.skips.get(&id).map_or(node, |s| {
-            s.iter()
-                .fold(node, |y, k| y + usize::from(*k as usize <= y))
+        let target = if after {
+            p.nodes.get(node)
+        } else {
+            node.checked_sub(1).map(|i| &p.nodes[i])
+        }
+        .map(|n| n.id);
+        let txn = self.doc.transact();
+        let sticky = target.and_then(|target| {
+            let at = placement::marker_at(&txn, &order, &records, target)?;
+            let (index, assoc) = if after {
+                (at, Assoc::After)
+            } else {
+                (at + 1, Assoc::Before)
+            };
+            order.sticky_index(&txn, index, assoc)
         });
-        let assoc = if after { Assoc::After } else { Assoc::Before };
-        arr.sticky_index(&self.doc.transact(), u32::try_from(y).ok()?, assoc)
-            .map(Anchor)
+        Some(Anchor {
+            node: target,
+            sticky,
+            trailing: !after,
+        })
     }
 
-    /// The node index an anchor sits at; a deleted node collapses to where it was.
+    /// The node index an anchor sits at; a deleted node collapses to where it was. `None` until its node has arrived.
     pub fn page_resolve(&self, id: BlockId, a: &Anchor) -> Option<usize> {
-        self.find_block(id)?;
-        let at = a.0.get_offset(&self.doc.transact())?.index as usize;
-        Some(
-            at - self
-                .skips
-                .get(&id)
-                .map_or(0, |s| s.iter().filter(|k| (**k as usize) < at).count()),
-        )
+        let p = page_of(&self.layers, self.find_block(id)?.0, id)?;
+        self.boundary(id, a, p.nodes.len(), &OnceCell::new(), |node| {
+            p.nodes.iter().position(|n| n.id == node)
+        })
     }
 
-    fn resolve(&self, page: BlockId, pos: &Anchor, len: usize) -> usize {
-        // Deleted nodes collapse to where they were; only a position that cannot be found at all falls back to the start.
-        self.page_resolve(page, pos).map_or(0, |o| o.min(len))
+    fn boundary(
+        &self,
+        page: BlockId,
+        a: &Anchor,
+        len: usize,
+        placed: &OnceCell<Vec<u32>>,
+        index_of: impl FnOnce(Id) -> Option<usize>,
+    ) -> Option<usize> {
+        let Some(node) = a.node else {
+            return Some(if a.trailing { 0 } else { len });
+        };
+        if let Some(i) = index_of(node) {
+            return Some(i + usize::from(a.trailing));
+        }
+        let sticky = a.sticky.as_ref()?;
+        let txn = self.doc.transact();
+        let id = sticky.id()?;
+        // An unknown marker has not arrived; a known one outside this array collapses to the start.
+        (txn.state_vector().get(&id.client) > id.clock).then_some(())?;
+        let (order, records) = self.node_storage(self.find_block(page)?.0, page)?;
+        let Some(offset) = sticky
+            .get_offset_unredone(&txn)
+            .filter(|o| std::ptr::eq(o.branch.as_ref(), order.as_ref()))
+        else {
+            return Some(0);
+        };
+        let placed = placed.get_or_init(|| {
+            placement::ordered(&txn, &order, &records)
+                .into_iter()
+                .filter_map(|(_, at, _)| at)
+                .collect()
+        });
+        Some(placed.partition_point(|at| *at < offset.index).min(len))
+    }
+
+    /// Whether text ink can be placed: its node is here, or was and is now deleted.
+    pub(super) fn anchor_resolves(txn: &impl ReadTxn, page: &MapRef, a: &Anchor) -> bool {
+        let Some(node) = a.node else { return true };
+        block::node_storage(txn, page).is_some_and(|(_, records)| {
+            records.contains_key(txn, &node.to_string())
+                || a.sticky
+                    .as_ref()
+                    .and_then(|s| s.id())
+                    .is_some_and(|id| txn.state_vector().get(&id.client) > id.clock)
+        })
     }
 
     /// The elements anchored to `page` with their node indices resolved, ink first then blocks in layer order.
@@ -204,11 +257,28 @@ impl Document {
             return Vec::new();
         };
         let len = p.nodes.len();
+        let (index, placed) = (OnceCell::new(), OnceCell::new());
+        let resolve = |pos: &Anchor| {
+            self.boundary(page, pos, len, &placed, |node| {
+                index
+                    .get_or_init(|| {
+                        p.nodes
+                            .iter()
+                            .enumerate()
+                            .map(|(i, n)| (n.id, i))
+                            .collect::<HashMap<_, _>>()
+                    })
+                    .get(&node)
+                    .copied()
+            })
+            // Only a node that has not arrived is unknown; its element waits at the start.
+            .map_or(0, |i| i.min(len))
+        };
         let gap =
             |place: &Placement, h: f32| place.makes_space.then_some(h + place.space_before);
         let ink = p.ink.iter().map(|i| Slot {
             id: i.id,
-            node: self.resolve(page, &i.place.pos, len),
+            node: resolve(&i.place.pos),
             gap: gap(&i.place, i.height()),
         });
         let blocks = self.layers.iter().flat_map(|l| &l.blocks).filter_map(|b| {
@@ -216,7 +286,7 @@ impl Document {
             let place = a.text()?;
             Some(Slot {
                 id: b.id,
-                node: self.resolve(page, &place.pos, len),
+                node: resolve(&place.pos),
                 gap: gap(place, b.rect[3]),
             })
         });

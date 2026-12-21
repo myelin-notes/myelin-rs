@@ -393,3 +393,9 @@ A pastes ink from a copied page or PDF as free strokes. B attaches it to the cop
 ## D83 — Reach of the canvas clipboard
 
 A keeps copied elements in memory and shares them between windows of one process. B also serializes them with their media onto the system clipboard. Selected A. A shares media bytes and costs only the copied geometry. B needs a wire format and encodes tens of megabytes for a PDF on every copy. Reconsider B when a web build needs pasting between tabs. There is no duplicate command, because Tauri has none.
+
+## D84 — Anchors to a node deleted before a page undo
+
+Undoing a page deletion recreates the order array, so positions held for nodes that no longer exist go stale. A lets those anchors collapse to the start of the page on every replica. B rewrites affected anchors whenever a node is deleted. Selected A. It costs nothing, while B scans anchors on each deletion and writes one value per affected anchor to cover a rare sequence.
+
+Measured cost of D73 and D74: 71 bytes on disk and about 390 bytes in memory per node, above the 100 bytes first estimated. Loading 10,000 nodes rose from 13.1 to 17.1 ms. Typing there fell from 126 to 4.9 microseconds and a move from 157 to 0.7 ms. These are preliminary timings from a shared machine.

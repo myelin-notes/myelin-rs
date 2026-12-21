@@ -1,10 +1,8 @@
 mod pdf_ink;
 pub use pdf_ink::PdfInkPlacement;
 
-use std::sync::Arc;
-
 use yrs::{
-    Any, Map, MapRef, Out, ReadTxn, StickyIndex,
+    Any, Assoc, Map, MapRef, Out, ReadTxn, StickyIndex,
     updates::{decoder::Decode, encoder::Encode},
 };
 
@@ -13,20 +11,74 @@ use crate::{
     stroke,
 };
 
-/// A boundary between a page's nodes that follows them through concurrent edits.
+/// A boundary between a page's nodes, tied to one of them by id.
 #[derive(Clone, Debug, PartialEq)]
-pub struct Anchor(pub(crate) StickyIndex);
+pub struct Anchor {
+    /// `None` is the end of the page, or its start when `trailing`.
+    pub(crate) node: Option<Id>,
+    /// The node's marker in the order array, read only once the node is gone.
+    pub(crate) sticky: Option<StickyIndex>,
+    /// The boundary follows the node instead of preceding it.
+    pub(crate) trailing: bool,
+}
 
 impl Anchor {
+    fn node_bytes(&self) -> [u8; 16] {
+        self.node.map_or([0; 16], |id| *id.as_bytes())
+    }
+
+    fn sticky_bytes(&self) -> Vec<u8> {
+        self.sticky
+            .as_ref()
+            .map_or_else(Vec::new, Encode::encode_v1)
+    }
+
+    fn assoc(trailing: bool) -> Assoc {
+        if trailing {
+            Assoc::Before
+        } else {
+            Assoc::After
+        }
+    }
+
+    fn read(node: &[u8], sticky: &[u8], trailing: bool) -> Option<Self> {
+        let node = Id::from_bytes(node.try_into().ok()?);
+        let sticky = if sticky.is_empty() {
+            None
+        } else {
+            let pos = StickyIndex::decode_v1(sticky).ok()?;
+            // yrs accepts noncanonical association values and can leave unread bytes.
+            if node.is_none()
+                || pos.id().is_none()
+                || pos.assoc != Self::assoc(trailing)
+                || pos.encode_v1() != sticky
+            {
+                return None;
+            }
+            Some(pos)
+        };
+        Some(Self {
+            node,
+            sticky,
+            trailing,
+        })
+    }
+
     fn to_any(&self) -> Any {
-        Any::Buffer(Arc::from(self.0.encode_v1()))
+        let mut bytes = vec![u8::from(self.trailing)];
+        bytes.extend(self.node_bytes());
+        bytes.extend(self.sticky_bytes());
+        Any::Buffer(bytes.into())
     }
 
     fn from_out(v: Option<Out>) -> Option<Self> {
         let Some(Out::Any(Any::Buffer(b))) = v else {
             return None;
         };
-        StickyIndex::decode_v1(&b).ok().map(Self)
+        let (head, sticky) = b.split_first_chunk::<17>()?;
+        (head[0] <= 1)
+            .then(|| Self::read(&head[1..], sticky, head[0] == 1))
+            .flatten()
     }
 }
 
@@ -148,11 +200,13 @@ impl BlockAnchor {
         if !floats.iter().all(|v| v.is_finite()) || placement.space_before < 0. {
             return None;
         }
-        let sticky = placement.pos.0.encode_v1();
+        let sticky = placement.pos.sticky_bytes();
         let length = u16::try_from(sticky.len()).ok()?;
-        let mut buf = vec![1, 1, u8::from(placement.makes_space)];
+        let flags = u8::from(placement.makes_space) | (u8::from(placement.pos.trailing) << 1);
+        let mut buf = vec![1, 1, flags];
         buf.extend_from_slice(self.frame.as_bytes());
         buf.extend(floats.into_iter().flat_map(f32::to_le_bytes));
+        buf.extend(placement.pos.node_bytes());
         buf.extend(length.to_le_bytes());
         buf.extend(sticky);
         Some(Any::Buffer(buf.into()))
@@ -168,25 +222,22 @@ impl BlockAnchor {
                 fallback: [pdf.world[0], pdf.world[1]],
             });
         }
-        let (header, sticky) = bytes.split_first_chunk::<41>()?;
+        let (header, sticky) = bytes.split_first_chunk::<57>()?;
         if header[..2] != [1, 1]
-            || header[2] > 1
-            || sticky.len() != u16::from_le_bytes([header[39], header[40]]) as usize
+            || header[2] > 3
+            || sticky.len() != u16::from_le_bytes([header[55], header[56]]) as usize
         {
             return None;
         }
         let frame = Id::from_bytes(header[3..19].try_into().ok()?)?;
-        let pos = StickyIndex::decode_v1(sticky).ok()?;
-        if pos.encode_v1() != sticky {
-            return None;
-        }
+        let pos = Anchor::read(&header[39..55], sticky, header[2] & 2 != 0)?;
         let f = |i: usize| f32::from_le_bytes(header[i..i + 4].try_into().unwrap());
         let target = Self {
             frame,
             target: BlockAnchorTarget::Text(Placement {
-                pos: Anchor(pos),
+                pos,
                 space_before: f(35),
-                makes_space: header[2] == 1,
+                makes_space: header[2] & 1 != 0,
             }),
             d: [f(19), f(23)],
             fallback: [f(27), f(31)],
@@ -299,7 +350,7 @@ pub struct PageInkPlacement {
 impl PageInkPlacement {
     const TAG: u8 = 2;
     const VERSION: u8 = 1;
-    const HEADER: usize = 62;
+    const HEADER: usize = 78;
 
     pub fn encode(&self) -> Option<Vec<u8>> {
         let floats = [
@@ -313,11 +364,10 @@ impl PageInkPlacement {
             || !self.scale.is_finite()
             || self.scale <= 0.
             || self.placement.space_before < 0.
-            || self.placement.pos.0.is_root()
         {
             return None;
         }
-        let sticky = self.placement.pos.0.encode_v1();
+        let sticky = self.placement.pos.sticky_bytes();
         let length = u16::try_from(sticky.len()).ok()?;
         let (previous, page) = match self.previous {
             PreviousInkLocation::Layer(id) => (id, false),
@@ -326,7 +376,8 @@ impl PageInkPlacement {
         let scaled = self.scale != 1.;
         let flags = u8::from(self.placement.makes_space)
             | (u8::from(page) << 1)
-            | (u8::from(scaled) << 2);
+            | (u8::from(scaled) << 2)
+            | (u8::from(self.placement.pos.trailing) << 3);
         let mut bytes =
             Vec::with_capacity(Self::HEADER + sticky.len() + if scaled { 4 } else { 0 });
         bytes.extend([Self::TAG, Self::VERSION, flags, 0]);
@@ -336,6 +387,7 @@ impl PageInkPlacement {
             bytes.extend(number.to_le_bytes());
         }
         bytes.extend(self.order.to_le_bytes());
+        bytes.extend(self.placement.pos.node_bytes());
         bytes.extend(length.to_le_bytes());
         bytes.extend(sticky);
         if scaled {
@@ -347,10 +399,10 @@ impl PageInkPlacement {
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (header, body) = bytes.split_first_chunk::<{ Self::HEADER }>()?;
         let [tag, version, flags, reserved] = header[..4].try_into().ok()?;
-        if tag != Self::TAG || version != Self::VERSION || flags & !7 != 0 || reserved != 0 {
+        if tag != Self::TAG || version != Self::VERSION || flags & !15 != 0 || reserved != 0 {
             return None;
         }
-        let length = u16::from_le_bytes(header[60..62].try_into().ok()?) as usize;
+        let length = u16::from_le_bytes(header[76..78].try_into().ok()?) as usize;
         let (sticky, extension) = body.split_at_checked(length)?;
         let scale = if flags & 4 != 0 {
             let scale = f32::from_le_bytes(extension.try_into().ok()?);
@@ -371,9 +423,8 @@ impl PageInkPlacement {
             value.is_finite().then_some(value)
         };
         let space_before = read_float(52)?;
-        let pos = StickyIndex::decode_v1(sticky).ok()?;
-        // yrs accepts noncanonical association values and can leave unread bytes.
-        if space_before < 0. || pos.is_root() || pos.encode_v1() != sticky {
+        let pos = Anchor::read(&header[60..76], sticky, flags & 8 != 0)?;
+        if space_before < 0. {
             return None;
         }
         Some(Self {
@@ -384,7 +435,7 @@ impl PageInkPlacement {
                 PreviousInkLocation::Page(previous)
             },
             placement: Placement {
-                pos: Anchor(pos),
+                pos,
                 space_before,
                 makes_space: flags & 1 != 0,
             },

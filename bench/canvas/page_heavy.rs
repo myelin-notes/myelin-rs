@@ -107,16 +107,10 @@ fn config(backing: &str, pages: usize, per_page: usize, trials: usize) {
             doc.remove_block(f.pages[2]);
         });
         r.finish(after);
-        // Not asserted equal: undo currently restores the attachment only on the undoing replica.
-        r.step(&mut record, "probe_undo_delete_page", n + 1, |doc| {
+        r.step(&mut record, "undo_delete_page", n + 1, |doc| {
             assert!(doc.canvas_undo(false));
         });
-        if trial == 0 {
-            let diverged = r.diverged(n + 1);
-            eprintln!(
-                "page-heavy {backing} {pages}x{per_page}: UNDO DIVERGENCE {diverged} UUIDs"
-            );
-        }
+        assert_eq!(r.diverged(n + 1), 0, "undo must restore every replica");
     }
     record.print(&format!("{backing},{pages},{per_page},{n}"));
 }

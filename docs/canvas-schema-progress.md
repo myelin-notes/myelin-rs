@@ -314,3 +314,5 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] D75 is implemented. A held invalid item no longer blocks the valid update it waits for.
 - [x] D76 is implemented. Canvas elements copy, cut and paste within and between documents with every stored field, including fields this version does not read. A paste is one undo step. Custom colours are matched to the destination's palette. Undo now checks the lock of every stroke in a joined run, where it had checked only the first.
 - [ ] Clipboard still open: D82, plain text pasted as a text element as Tauri does, two real windows, and pasted media through a repository save. Cutting many strokes grows faster than linearly.
+- [x] D69, D73 and D74 are implemented. Concurrent moves and edits of one node both survive, and page deletion followed by undo resolves attached ink and blocks the same way on peers and after reload.
+- [ ] Next in this area: D82, D68, then D70 with D80. Pasting 16,000 paragraphs at once takes about 2 s in a debug build and grows faster than linearly.

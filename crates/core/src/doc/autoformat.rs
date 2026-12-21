@@ -4,7 +4,7 @@ use super::{
     nodes::{Sync, bound},
     *,
 };
-use crate::node::{Kind, MarkEdit, OBJECT, Pos, embed, set_kind_fields};
+use crate::node::{Kind, MarkEdit, Numbering, OBJECT, Pos, embed, set_kind_fields};
 use yrs::{Text, types::Attrs};
 
 /// What an input rule changed: the new kind when the node was converted, and where the caret goes.
@@ -55,7 +55,10 @@ fn block_rule(n: &Node, p: usize) -> Option<(Kind, usize)> {
                 && (b.ends_with('.') || b.ends_with(')'))
                 && b[..b.len() - 1].bytes().all(|c| c.is_ascii_digit()) =>
         {
-            Kind::Ordered { level }
+            Kind::Ordered {
+                level,
+                start: b[..b.len() - 1].parse().unwrap_or(1),
+            }
         }
         (Kind::Bullet { level }, "[ ]") if indent == 0 => Kind::Task {
             level: *level,
@@ -137,6 +140,23 @@ impl Document {
             _ if n.kind.is_rich() => inline_rule(n, at.at, typed),
             _ => None,
         }?;
+        let mut plan = plan;
+        if let Plan::Block {
+            kind: kind @ Kind::Ordered { .. },
+            ..
+        } = &mut plan
+        {
+            let mut numbers = Numbering::default();
+            for n in &self.nodes(page)[..at.node] {
+                numbers.step(&n.kind);
+            }
+            // Only the first item of a run keeps a typed number.
+            if !numbers.starts_run(kind)
+                && let Kind::Ordered { start, .. } = kind
+            {
+                *start = 1;
+            }
+        }
         self.page_undo_boundary(page);
         let node = at.node;
         let out = self.edit(page, |txn, v| {
@@ -150,7 +170,7 @@ impl Document {
                             kind: Some(kind),
                             caret: Pos { node, at: 0 },
                         },
-                        Sync::one(node),
+                        Sync::one(node, v.nodes[node].id),
                     )
                 }
                 Plan::Mark { open, close, edit } => {
@@ -170,7 +190,7 @@ impl Document {
                                 at: close.start - open.len(),
                             },
                         },
-                        Sync::one(node),
+                        Sync::one(node, v.nodes[node].id),
                     )
                 }
                 Plan::Math { open, close, latex } => {
@@ -186,7 +206,7 @@ impl Document {
                             kind: None,
                             caret: Pos { node, at: open + 1 },
                         },
-                        Sync::one(node),
+                        Sync::one(node, v.nodes[node].id),
                     )
                 }
             })

@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use yrs::{Any, ArrayPrelim, GetString, In, Map, MapRef, Out, ReadTxn};
+use yrs::{Any, ArrayPrelim, GetString, In, Map, MapPrelim, MapRef, Out, ReadTxn};
 
 use crate::{
     anchor::{BlockAnchor, BlockAnchorTarget, Ink, Placement},
@@ -694,12 +694,7 @@ fn color(txn: &impl ReadTxn, m: &MapRef) -> u32 {
 }
 
 /// Remote data is untrusted: anything malformed yields `None`.
-pub(crate) fn parse(
-    txn: &impl ReadTxn,
-    id: BlockId,
-    m: &MapRef,
-    skips: &mut HashMap<BlockId, Vec<u32>>,
-) -> Option<Block> {
+pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block> {
     let f = |k| {
         number(m.get(txn, k))
             .map(|v| v as f32)
@@ -744,9 +739,7 @@ pub(crate) fn parse(
             color: color(txn, m),
         },
         "page" => {
-            let Some(Out::YArray(arr)) = m.get(txn, "nodes") else {
-                return None;
-            };
+            let (order, records) = node_storage(txn, m)?;
             let page_h = f("page_h").filter(|h| *h > 0.0)?;
             let margin = f("margin")
                 .filter(|m| (0.0..=Page::MAX_MARGIN).contains(m))
@@ -766,12 +759,7 @@ pub(crate) fn parse(
                 .unwrap_or_else(|| Page::custom().name);
             let page_numbers =
                 matches!(m.get(txn, "page_numbers"), Some(Out::Any(Any::Bool(true))));
-            let (nodes, skipped) = node::read_nodes(txn, &arr);
-            if skipped.is_empty() {
-                skips.remove(&id);
-            } else {
-                skips.insert(id, skipped);
-            }
+            let nodes = node::read_nodes(txn, &order, &records);
             let mut ink: Vec<Ink> = match m.get(txn, "ink") {
                 Some(Out::YMap(im)) => im
                     .iter(txn)
@@ -1076,6 +1064,27 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
     }
 }
 
-pub(crate) fn page_nodes_prelim(k: &BlockKind) -> Option<(&'static str, In)> {
-    matches!(k, BlockKind::Page(_)).then(|| ("nodes", In::from(ArrayPrelim::default())))
+pub(crate) const NODES: &str = "nodes";
+pub(crate) const NODE_ORDER: &str = "nodeOrder";
+
+/// A page block's node order array and record map.
+pub(crate) fn node_storage(
+    txn: &impl ReadTxn,
+    page: &MapRef,
+) -> Option<(yrs::ArrayRef, MapRef)> {
+    match (page.get(txn, NODE_ORDER), page.get(txn, NODES)) {
+        (Some(Out::YArray(order)), Some(Out::YMap(records))) => Some((order, records)),
+        _ => None,
+    }
+}
+
+/// Created with the page so that concurrent first nodes share them.
+pub(crate) fn page_nodes_prelim(k: &BlockKind) -> Vec<(&'static str, In)> {
+    if !matches!(k, BlockKind::Page(_)) {
+        return Vec::new();
+    }
+    vec![
+        (NODES, In::from(MapPrelim::default())),
+        (NODE_ORDER, In::from(ArrayPrelim::default())),
+    ]
 }

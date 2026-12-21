@@ -90,12 +90,12 @@ fn enter_splits_paragraphs_and_continues_or_leaves_lists() {
     assert_eq!(r.ed.head, at(1, 0));
 
     let mut r = Rig::new(&[
-        (Kind::Ordered { level: 0 }, "one"),
-        (Kind::Ordered { level: 0 }, "two"),
+        (Kind::Ordered { level: 0, start: 1 }, "one"),
+        (Kind::Ordered { level: 0, start: 1 }, "two"),
     ]);
     r.at(0, 3);
     r.enter();
-    assert_eq!(r.kinds(), vec![Kind::Ordered { level: 0 }; 3]);
+    assert_eq!(r.kinds(), vec![Kind::Ordered { level: 0, start: 1 }; 3]);
     r.typ("x");
     assert_eq!(r.texts(), ["one", "x", "two"]);
 }
@@ -397,7 +397,11 @@ fn input_rules_fire_in_plain_paragraphs_and_bullets_only() {
     );
     let mut r = Rig::new(&[(Kind::Para, "")]);
     r.typ("1. > ");
-    assert_eq!(r.kinds(), [Kind::Ordered { level: 0 }], "one rule per node");
+    assert_eq!(
+        r.kinds(),
+        [Kind::Ordered { level: 0, start: 1 }],
+        "one rule per node"
+    );
 }
 
 #[test]

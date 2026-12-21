@@ -5,13 +5,12 @@ use yrs::{
 
 use crate::{
     block::Id,
-    doc::Marker,
+    doc::{Marker, TOKEN, ordered},
     node::{Marks, Props, mark_attrs, props_prelim, push_run, read_marks, read_props},
 };
 
 pub(crate) const ROW_ORDER: &str = "rowOrder";
 pub(crate) const ROW_RECORDS: &str = "rowRecords";
-pub(crate) const ROW_TOKEN: &str = "placement";
 
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash,
@@ -151,7 +150,7 @@ pub(crate) fn read_table(txn: &impl ReadTxn, m: &MapRef) -> Table {
         .collect();
     let header = read_row(0, map(m.get(txn, "header")).as_ref());
     let rows = if let Some((order, records)) = row_storage(txn, m) {
-        ordered_rows(txn, &order, &records)
+        ordered(txn, &order, &records)
             .iter()
             .enumerate()
             .map(|(index, (_, _, record))| read_row(index + 1, Some(record)))
@@ -188,7 +187,7 @@ pub(crate) fn restore_cell_marks(txn: &mut TransactionMut, node: &MapRef, table:
     let Some((order, records)) = row_storage(txn, node) else {
         return;
     };
-    let rows = ordered_rows(txn, &order, &records);
+    let rows = ordered(txn, &order, &records);
     for cell in &table.cell_marks {
         let record = if cell.row == 0 {
             node.get(txn, "header").and_then(|record| match record {
@@ -235,41 +234,6 @@ pub(crate) fn row_storage(
     }
 }
 
-/// The winning placement gives the row's sequence position. Unplaced rows
-/// remain visible in UUID order while their marker is missing.
-pub(crate) fn ordered_rows(
-    txn: &impl ReadTxn,
-    order: &yrs::ArrayRef,
-    records: &MapRef,
-) -> Vec<(Id, Option<u32>, MapRef)> {
-    let mut seen = std::collections::HashSet::new();
-    let mut ordered = Vec::new();
-    for (at, value) in order.iter(txn).enumerate() {
-        let Some(marker) = Marker::read(at as u32, &value) else {
-            continue;
-        };
-        let Some(Out::YMap(record)) = records.get(txn, &marker.id.to_string()) else {
-            continue;
-        };
-        if record.get(txn, ROW_TOKEN) == Some(Out::Any(marker.token_bytes()))
-            && seen.insert(marker.id)
-        {
-            ordered.push((marker.id, Some(marker.at), record));
-        }
-    }
-    let mut unplaced = Vec::new();
-    for (key, value) in records.iter(txn) {
-        if let (Ok(id), Out::YMap(record)) = (key.parse::<Id>(), value)
-            && !seen.contains(&id)
-        {
-            unplaced.push((id, None, record));
-        }
-    }
-    unplaced.sort_unstable_by_key(|(id, _, _)| *id);
-    ordered.extend(unplaced);
-    ordered
-}
-
 pub(crate) fn row_prelim<'a>(
     ids: &[String],
     texts: impl IntoIterator<Item = &'a str>,
@@ -280,6 +244,16 @@ pub(crate) fn row_prelim<'a>(
             .map(|(id, t)| (id.clone(), In::from(TextPrelim::new(t)))),
     )
 }
+
+pub(crate) const KEYS: [&str; 7] = [
+    "columns",
+    "header",
+    ROW_ORDER,
+    ROW_RECORDS,
+    "align",
+    "col_style",
+    "rows",
+];
 
 pub(crate) fn prelim(t: &Table, ids: &[String]) -> MapPrelim {
     let align = ids
@@ -293,7 +267,7 @@ pub(crate) fn prelim(t: &Table, ids: &[String]) -> MapPrelim {
         let id = Id::new();
         let (marker, value) = Marker::new(0, id);
         let mut record = row_prelim(ids, row.iter().map(String::as_str));
-        record.insert(ROW_TOKEN.into(), In::from(marker.token_bytes()));
+        record.insert(TOKEN.into(), In::from(marker.token_bytes()));
         order.push(value);
         records.push((id.to_string(), In::from(record)));
     }

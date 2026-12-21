@@ -153,6 +153,15 @@ impl StickyIndex {
     /// assert_ne!(off2.index, off.index); // offset index changed due to new insert above
     /// ```
     pub fn get_offset<T: ReadTxn>(&self, txn: &T) -> Option<Offset> {
+        self.offset(txn, true)
+    }
+
+    /// Like [Self::get_offset], but ignores links to redone items, which only the undoing replica has.
+    pub fn get_offset_unredone<T: ReadTxn>(&self, txn: &T) -> Option<Offset> {
+        self.offset(txn, false)
+    }
+
+    fn offset<T: ReadTxn>(&self, txn: &T, redone: bool) -> Option<Offset> {
         let mut branch = None;
         let mut index = 0;
 
@@ -163,7 +172,11 @@ impl StickyIndex {
                     // type does not exist yet
                     return None;
                 }
-                let right = store.follow_redone(right_id);
+                let right = if redone {
+                    store.follow_redone(right_id)
+                } else {
+                    store.blocks.get_item_clean_start(right_id)
+                };
                 if let Some(right) = right {
                     if let Some(b) = right.ptr.parent.as_branch() {
                         branch = Some(b.clone());
