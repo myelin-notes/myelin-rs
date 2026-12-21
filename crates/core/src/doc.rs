@@ -444,11 +444,13 @@ fn parse_layer(
     });
     let sources = stroke_bounds.len() as u32;
     if let Some(Out::YMap(homes)) = m.get(txn, page_ink::HOMES) {
+        let mut cut_parents = None;
         for (&ink, route) in routes {
             if !route.page_home || route.owner != id || bases.position(ink).is_some() {
                 continue;
             }
-            let Some((source, home, _)) = page_ink::source_page_home(txn, m, &homes, ink, None)
+            let Some((source, home, _)) =
+                page_ink::source_page_home(txn, m, &homes, ink, None, &mut cut_parents)
             else {
                 continue;
             };
@@ -1898,8 +1900,8 @@ impl Document {
                 }
                 let txn = self.doc.transact();
                 let ink = self
-                    .read_pdf_ink(&txn, *id)
-                    .or_else(|| self.read_fallback_ink(&txn, *id))?;
+                    .read_pdf_ink(&txn, *id, &mut Default::default())
+                    .or_else(|| self.read_fallback_ink(&txn, *id, &mut Default::default()))?;
                 let [x, y, right, bottom] = ink.bounds;
                 (ink.page == *page).then_some([x, y, right - x, bottom - y])
             }
@@ -1937,8 +1939,10 @@ impl Document {
                     let from = self.bounds(e)?;
                     let txn = self.doc.transact();
                     let ink = self
-                        .read_pdf_ink(&txn, *id)
-                        .or_else(|| self.read_fallback_ink(&txn, *id))?;
+                        .read_pdf_ink(&txn, *id, &mut Default::default())
+                        .or_else(|| {
+                            self.read_fallback_ink(&txn, *id, &mut Default::default())
+                        })?;
                     drop(txn);
                     let geometry = if ink.wide.is_empty() {
                         stroke::Geometry::Packed(ink.points)

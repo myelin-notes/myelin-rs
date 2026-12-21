@@ -1,6 +1,6 @@
 use super::*;
 mod cuts;
-pub(super) use cuts::{CUTS, Piece, cut_source, recorded_cut_parents};
+pub(super) use cuts::{CUTS, CutIndex, Piece, cut_source, recorded_cut_parents};
 
 #[derive(Default)]
 pub(super) struct Bases {
@@ -303,6 +303,7 @@ pub(super) struct SourcePieces {
 pub(super) fn source_pieces(
     txn: &impl ReadTxn,
     bucket: &MapRef,
+    cuts: &CutIndex,
     id: Id,
     bytes: Arc<[u8]>,
 ) -> Option<SourcePieces> {
@@ -310,9 +311,8 @@ pub(super) fn source_pieces(
     bases.push(&Any::Buffer(bytes));
     let mut bounds = vec![[f32::NAN; 4]];
     Properties::read(txn, bucket).refresh(txn, &mut bases, id);
-    bases.expand(txn, bucket, &mut bounds);
-    if !bases.cut_sources.contains(&id) || (bases.pieces.is_empty() && !bases.slots.is_empty())
-    {
+    bases.expand_with(txn, bucket, cuts, &mut bounds);
+    if !cuts.sources.contains(&id) || (bases.pieces.is_empty() && !bases.slots.is_empty()) {
         return None;
     }
     let mut out = Vec::new();

@@ -40,8 +40,14 @@ impl Document {
         true
     }
 
-    fn ink_record(&self, txn: &impl ReadTxn, page: Id, id: Id) -> Option<MapRef> {
-        if let Some(home) = self.registered_ink_home(page, id) {
+    fn ink_record(
+        &self,
+        txn: &impl ReadTxn,
+        page: Id,
+        id: Id,
+        rects: &mut pdf::PdfRects,
+    ) -> Option<MapRef> {
+        if let Some(home) = self.registered_ink_home(txn, page, id, rects) {
             return Some(home);
         }
         match self.ink_map(page)?.get(txn, &id.to_string()) {
@@ -111,6 +117,15 @@ impl Document {
     }
 
     pub(super) fn is_locked_in(&self, txn: &impl ReadTxn, element: &ElementHandle) -> bool {
+        self.is_locked_with(txn, element, &mut Default::default())
+    }
+
+    fn is_locked_with(
+        &self,
+        txn: &impl ReadTxn,
+        element: &ElementHandle,
+        rects: &mut pdf::PdfRects,
+    ) -> bool {
         match *element {
             ElementHandle::Block(id) => self.find_block(id).is_some_and(|(layer, _)| {
                 self.layer_locked(layer)
@@ -127,14 +142,16 @@ impl Document {
                 })
             }
             ElementHandle::Ink { page, id } => {
-                let inherited = self.fallback_ink_layer_in(txn, page, id).map_or_else(
-                    || self.is_locked_in(txn, &ElementHandle::Block(page)),
-                    |layer| self.layer_locked(layer),
-                );
+                let inherited = self
+                    .fallback_ink_layer_in(txn, page, id, rects)
+                    .map_or_else(
+                        || self.is_locked_in(txn, &ElementHandle::Block(page)),
+                        |layer| self.layer_locked(layer),
+                    );
                 inherited
-                    || self.registered_stroke_lock(txn, page, id)
+                    || self.registered_stroke_lock(txn, page, id, rects)
                     || self
-                        .ink_record(txn, page, id)
+                        .ink_record(txn, page, id, rects)
                         .is_some_and(|map| is_set(txn, &map, LOCKED))
             }
         }
@@ -158,7 +175,9 @@ impl Document {
                     self.canvas_undo_boundary();
                     return true;
                 }
-                let Some(map) = self.ink_record(&self.doc.transact(), page, id) else {
+                let Some(map) =
+                    self.ink_record(&self.doc.transact(), page, id, &mut Default::default())
+                else {
                     return false;
                 };
                 write_lock(&mut self.doc.transact_mut_with(LOCAL), &map, LOCKED, locked);
@@ -195,10 +214,11 @@ impl Document {
         };
         if matches!(block.kind, BlockKind::Pdf { .. }) {
             let txn = self.doc.transact();
-            return self
-                .resolved_pdf_ink_ids(&txn, id)
-                .into_iter()
-                .any(|ink| self.is_locked_in(&txn, &ElementHandle::Ink { page: id, id: ink }));
+            let mut rects = Default::default();
+            return self.resolved_pdf_ink_ids(&txn, id).into_iter().any(|ink| {
+                let ink = ElementHandle::Ink { page: id, id: ink };
+                self.is_locked_with(&txn, &ink, &mut rects)
+            });
         }
         let BlockKind::Page(page) = &block.kind else {
             return false;

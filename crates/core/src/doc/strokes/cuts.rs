@@ -19,7 +19,7 @@ pub(super) struct Inherited {
     pub(super) color: Option<u8>,
 }
 
-#[derive(Default)]
+#[derive(Default, Clone)]
 struct Cuts {
     ranges: Vec<Range<u64>>,
     starts: Vec<(u64, Id)>,
@@ -192,6 +192,43 @@ fn read(value: Out) -> Option<(Arc<str>, Cuts)> {
     Some((source.clone(), cut))
 }
 
+/// One bucket's cuts grouped by source revision, read once for any number of expansions.
+pub(in crate::doc) struct CutIndex {
+    changes: HashMap<Arc<str>, Cuts>,
+    pub(super) sources: HashSet<Id>,
+}
+
+impl CutIndex {
+    pub(in crate::doc) fn read(txn: &impl ReadTxn, map: &MapRef) -> Option<Self> {
+        let Some(Out::YMap(cuts)) = map.get(txn, CUTS) else {
+            return None;
+        };
+        if cuts.len(txn) == 0 {
+            return None;
+        }
+        let mut changes: HashMap<Arc<str>, Cuts> = HashMap::new();
+        let mut sources = HashSet::new();
+        for (_, value) in cuts.iter(txn) {
+            let Some((key, cut)) = read(value) else {
+                continue;
+            };
+            let Some((source, _)) = key.split_once('/') else {
+                continue;
+            };
+            let Ok(id) = source.parse::<Id>() else {
+                continue;
+            };
+            sources.insert(id);
+            let group = changes.entry(key).or_default();
+            group.ranges.extend(cut.ranges);
+            group.starts.extend(cut.starts);
+            group.inherited.extend(cut.inherited);
+            merge_parents(&mut group.parents, cut.parents);
+        }
+        Some(Self { changes, sources })
+    }
+}
+
 impl Bases {
     pub(super) fn geometry_key(&self, id: Id) -> String {
         self.pieces
@@ -232,31 +269,26 @@ impl Bases {
         map: &MapRef,
         bounds: &mut Vec<[f32; 4]>,
     ) {
-        let Some(Out::YMap(cuts)) = map.get(txn, CUTS) else {
-            return;
+        if let Some(cuts) = CutIndex::read(txn, map) {
+            self.expand_with(txn, map, &cuts, bounds);
+            self.cut_sources = cuts.sources;
+        }
+    }
+
+    /// `expand` with cuts already read; the caller records `cut_sources`.
+    pub(super) fn expand_with(
+        &mut self,
+        txn: &impl ReadTxn,
+        map: &MapRef,
+        cuts: &CutIndex,
+        bounds: &mut Vec<[f32; 4]>,
+    ) {
+        let sources = &cuts.sources;
+        let mut used_revisions = HashSet::new();
+        let mut take = |key: &Arc<str>| {
+            let cut = cuts.changes.get(key)?;
+            used_revisions.insert(key.clone()).then(|| cut.clone())
         };
-        if cuts.len(txn) == 0 {
-            return;
-        }
-        let mut changes: HashMap<Arc<str>, Cuts> = HashMap::new();
-        let mut sources = HashSet::new();
-        for (_, value) in cuts.iter(txn) {
-            let Some((key, cut)) = read(value) else {
-                continue;
-            };
-            let Some((source, _)) = key.split_once('/') else {
-                continue;
-            };
-            let Ok(id) = source.parse::<Id>() else {
-                continue;
-            };
-            sources.insert(id);
-            let group = changes.entry(key).or_default();
-            group.ranges.extend(cut.ranges);
-            group.starts.extend(cut.starts);
-            group.inherited.extend(cut.inherited);
-            merge_parents(&mut group.parents, cut.parents);
-        }
         let props = Properties::read(txn, map);
         let mut physical = Vec::with_capacity(self.slots.len());
         let old_slots = std::mem::take(&mut self.slots);
@@ -284,13 +316,13 @@ impl Bases {
                         return None;
                     }
                     // Each source revision can expand once, even for cyclic input.
-                    let mut group = changes.remove(&piece.revision).unwrap_or_default();
+                    let mut group = take(&piece.revision).unwrap_or_default();
                     if let Some(aliases) = self.aliases.get(&id) {
                         let (_, hash) = piece.revision.split_once('/')?;
                         let mut alternates = Vec::new();
                         for alias in aliases {
                             let key: Arc<str> = format!("{alias}/{hash}").into();
-                            if let Some(other) = changes.remove(&key) {
+                            if let Some(other) = take(&key) {
                                 group.ranges.extend(other.ranges);
                                 group.starts.extend(other.starts);
                                 group.inherited.extend(other.inherited);
@@ -418,7 +450,6 @@ impl Bases {
                 self.positions.insert(id, self.labels[i]);
             }
         }
-        self.cut_sources = sources;
         self.physical = Some(physical);
     }
 }
@@ -720,6 +751,7 @@ impl Layer {
             slots.insert(self.bases.physical.as_ref().map_or(i, |v| v[i as usize]));
         }
         let props = Properties::read(txn, map);
+        let cuts = CutIndex::read(txn, map);
         self.placements.order.take();
         self.splices.clear();
         let n = self.strokes();
@@ -741,7 +773,9 @@ impl Layer {
             if sub.edits.contains_key(&root) {
                 bounds[0] = stroke::bounds(&sub.points(0).unwrap());
             }
-            sub.expand(txn, map, &mut bounds);
+            if let Some(cuts) = &cuts {
+                sub.expand_with(txn, map, cuts, &mut bounds);
+            }
             let count = bounds.len();
             let old = start..end;
             let label = bases.labels[start] & 0xffff_ffff_0000_0000;
@@ -767,7 +801,6 @@ impl Layer {
             bases.canonical.extend(sub.canonical);
             bases.edits.extend(sub.edits);
             bases.pieces.extend(sub.pieces);
-            bases.cut_sources.extend(sub.cut_sources);
             physical.splice(old.clone(), std::iter::repeat_n(slot, count));
             bases.slots.splice(old.clone(), sub.slots);
             bases
@@ -775,6 +808,9 @@ impl Layer {
                 .splice(old.clone(), label..label + count as u64);
             self.stroke_bounds.splice(old.clone(), bounds);
             self.splices.push(StrokeSplice { old, count });
+        }
+        if let Some(cuts) = cuts {
+            bases.cut_sources.extend(cuts.sources);
         }
         self.splices.reverse();
         self.splice_revision += 1;

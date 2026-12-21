@@ -129,3 +129,33 @@ fn remove_stroke_target_keeps_bounds_in_sync() {
     assert_eq!(d.strokes(l, 0).len(), 2);
     assert_eq!(d.stroke(l, 1).map(|s| bounds(&s)), Some(b[2]));
 }
+
+#[test]
+fn one_sweep_splits_several_strokes_like_a_reload() {
+    use myelin_core::stroke;
+    let mut d = myelin_core::doc::Document::new();
+    let layer = d.add_layer();
+    for row in 0..3 {
+        let points =
+            [0, 1].map(|j| stroke::pack([j as f32 * 100., row as f32 * 20., 1.], 1, j != 0));
+        d.add_stroke(layer, &points);
+    }
+    d.cut_strokes(layer, &[([25., 0.], 2.)]);
+    d.cut_strokes(
+        layer,
+        &[([50., 0.], 2.), ([50., 20.], 2.), ([50., 40.], 2.)],
+    );
+    let drawn = |d: &myelin_core::doc::Document| {
+        (0..d.layers()[0].strokes())
+            .map(|i| {
+                (
+                    d.stroke_id(layer, i).unwrap(),
+                    d.display_stroke(layer, i).unwrap(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(drawn(&d).len(), 7);
+    let reloaded = myelin_core::doc::Document::load(&d.encode()).unwrap();
+    assert!(drawn(&d) == drawn(&reloaded));
+}

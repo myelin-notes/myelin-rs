@@ -164,7 +164,7 @@ impl Document {
                 .any(|route| route.owner == owner && route.page_home)
             && matches!(self.buckets.get(&txn, &owner.to_string()), Some(Out::YMap(bucket))
                 if matches!(bucket.get(&txn, page_ink::HOMES), Some(Out::YMap(homes))
-                    if page_ink::source_page_home(&txn, &bucket, &homes, id, None).is_some()));
+                    if page_ink::source_page_home(&txn, &bucket, &homes, id, None, &mut None).is_some()));
         let previous = self.routes.get(&id).filter(|route| route.ink == ink);
         let (conversion, scale) = self
             .layers

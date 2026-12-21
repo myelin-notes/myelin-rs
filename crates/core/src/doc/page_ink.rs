@@ -248,38 +248,93 @@ fn backing_bytes(txn: &impl ReadTxn, backing: &Backing) -> Option<Arc<[u8]>> {
     }
 }
 
+/// One pass over a bucket's packed records, by array index and by UUID.
+struct PackedRecords {
+    slots: HashMap<u32, (Id, yrs::ID)>,
+    first: HashMap<Id, u32>,
+}
+
+impl PackedRecords {
+    fn read(txn: &impl ReadTxn, array: &ArrayRef) -> Self {
+        let mut records = Self {
+            slots: HashMap::new(),
+            first: HashMap::new(),
+        };
+        array.for_each_binary(txn, |raw, item, bytes| {
+            if let Some((source, _)) = strokes::record(bytes) {
+                records.slots.insert(raw, (source, item));
+                records.first.entry(source).or_insert(raw);
+            }
+            true
+        });
+        records
+    }
+}
+
 fn locate_packed(
     txn: &impl ReadTxn,
     bucket: &MapRef,
     layers: &[Layer],
     owner: Id,
     id: Id,
+    // Absent until the second lookup in a bucket, so a single lookup builds nothing.
+    reads: &mut HashMap<Id, Option<PackedRecords>>,
 ) -> Option<Backing> {
     let array = stroke_array(txn, bucket)?;
+    let index = match reads.entry(owner) {
+        std::collections::hash_map::Entry::Vacant(entry) => {
+            entry.insert(None);
+            None
+        }
+        std::collections::hash_map::Entry::Occupied(entry) => Some(
+            &*entry
+                .into_mut()
+                .get_or_insert_with(|| PackedRecords::read(txn, &array)),
+        ),
+    };
     let home = layers.iter().find(|layer| layer.id == owner);
     let candidate = home.and_then(|home| {
         let at = layers.iter().find_map(|layer| {
-            let index = layer.stroke_index(id)?;
+            let at = layer.stroke_index(id)?;
             (layer.id == owner || layer.imports.get(&id) == Some(&owner))
-                .then(|| layer.bases.source_slot(index, id))?
+                .then(|| layer.bases.source_slot(at, id))?
         })?;
         let raw = home.placements.raw(at);
-        let Out::Any(Any::Buffer(bytes)) = array.get(txn, raw)? else {
-            return None;
+        let source = match index {
+            Some(index) => index.slots.get(&raw)?.0,
+            None => {
+                let Out::Any(Any::Buffer(bytes)) = array.get(txn, raw)? else {
+                    return None;
+                };
+                strokes::record(&bytes)?.0
+            }
         };
-        let source = strokes::record(&bytes)?.0;
         let is_piece = layers.iter().any(|layer| layer.bases.is_piece(id));
         (source == id || is_piece).then_some((raw, source))
     });
-    let (raw, source) = candidate.or_else(|| {
-        array.iter(txn).enumerate().find_map(|(raw, value)| {
-            let Out::Any(Any::Buffer(bytes)) = value else {
-                return None;
+    let (slot, source) = match index {
+        Some(index) => {
+            let (raw, source) = match candidate {
+                Some(found) => found,
+                None => (*index.first.get(&id)?, id),
             };
-            (strokes::record(&bytes)?.0 == id).then_some((raw as u32, id))
-        })
-    })?;
-    let slot = array.sticky_index(txn, raw, Assoc::After)?;
+            let item = index.slots.get(&raw)?.1;
+            (StickyIndex::from_id(item, Assoc::After), source)
+        }
+        None => {
+            let (raw, source) = candidate.or_else(|| {
+                let mut found = None;
+                array.for_each_binary(txn, |raw, _, bytes| {
+                    if strokes::record(bytes).is_some_and(|(source, _)| source == id) {
+                        found = Some((raw, id));
+                    }
+                    found.is_none()
+                });
+                found
+            })?;
+            (array.sticky_index(txn, raw, Assoc::After)?, source)
+        }
+    };
     Some(Backing::Packed {
         array,
         slot,
@@ -293,11 +348,12 @@ pub(super) fn source_page_home(
     homes: &MapRef,
     id: Id,
     hint: Option<Id>,
+    cut_parents: &mut Option<HashMap<Id, Id>>,
 ) -> Option<(Id, MapRef, MapRef)> {
     if let Some((home, members)) = page_home(txn, homes, id, hint) {
         return Some((id, home, members));
     }
-    let parents = strokes::recorded_cut_parents(txn, bucket);
+    let parents = cut_parents.get_or_insert_with(|| strokes::recorded_cut_parents(txn, bucket));
     let mut candidate = id;
     for _ in 0..parents.len() {
         candidate = *parents.get(&candidate)?;
@@ -461,11 +517,13 @@ impl Document {
             }
         }
         let mut changed = HashSet::new();
+        let mut reads = HashMap::new();
         for (owner, ids) in edits {
             let Ok(owner_id) = owner.parse::<Id>() else {
                 continue;
             };
             let maps = Self::page_ink_maps(txn, buckets, &owner);
+            let mut cut_parents = None;
             for (id, hint) in ids {
                 let old = records.remove(&id);
                 let key = id.to_string();
@@ -508,15 +566,23 @@ impl Document {
                             _ => None,
                         })
                         .or_else(|| {
-                            let (source, home, members) =
-                                source_page_home(txn, bucket, homes, id, hint)?;
+                            let (source, home, members) = source_page_home(
+                                txn,
+                                bucket,
+                                homes,
+                                id,
+                                hint,
+                                &mut cut_parents,
+                            )?;
                             Some(Backing::Page {
                                 home,
                                 members,
                                 source,
                             })
                         })
-                        .or_else(|| locate_packed(txn, bucket, layers, owner_id, id))?;
+                        .or_else(|| {
+                            locate_packed(txn, bucket, layers, owner_id, id, &mut reads)
+                        })?;
                     Some(RegisteredInk {
                         id,
                         owner: owner_id,
@@ -573,25 +639,39 @@ impl Document {
             changed.insert(id);
         }
         let mut groups = HashMap::new();
-        let mut owners_with_cuts = HashMap::new();
+        let mut cut_indexes = HashMap::new();
         for &id in &affected {
             let Some(entry) = records.get(&id) else {
                 continue;
             };
-            if !*owners_with_cuts.entry(entry.owner).or_insert_with(|| {
-                matches!(entry.bucket.get(txn, strokes::CUTS), Some(Out::YMap(cuts)) if cuts.len(txn) > 0)
-            }) {
+            if cut_indexes
+                .entry(entry.owner)
+                .or_insert_with(|| strokes::CutIndex::read(txn, &entry.bucket))
+                .is_none()
+            {
                 continue;
             }
             groups
                 .entry((entry.owner, entry.source()))
                 .or_insert_with(|| (entry.backing.clone(), entry.bucket.clone()));
         }
+        let mut members: HashMap<_, Vec<Id>> = HashMap::new();
+        if !groups.is_empty() {
+            for (&id, entry) in records.iter() {
+                let key = (entry.owner, entry.source());
+                if groups.contains_key(&key) {
+                    members.entry(key).or_default().push(id);
+                }
+            }
+        }
         for ((owner, source), (backing, bucket)) in groups {
             let Some(bytes) = backing_bytes(txn, &backing) else {
                 continue;
             };
-            let Some(pieces) = strokes::source_pieces(txn, &bucket, source, bytes) else {
+            let Some(Some(cuts)) = cut_indexes.get(&owner) else {
+                continue;
+            };
+            let Some(pieces) = strokes::source_pieces(txn, &bucket, cuts, source, bytes) else {
                 continue;
             };
             let Some(Out::YMap(register)) = bucket.get(txn, destinations::INK_PLACEMENT) else {
@@ -644,12 +724,11 @@ impl Document {
                 }
                 assignments.insert(id, (placed, authored(id).is_none()));
             }
-            for entry in records
-                .values_mut()
-                .filter(|entry| entry.owner == owner && entry.source() == source)
-            {
-                entry.suppressed = true;
-                changed.insert(entry.id);
+            for id in members.get(&(owner, source)).into_iter().flatten() {
+                if let Some(entry) = records.get_mut(id) {
+                    entry.suppressed = true;
+                    changed.insert(entry.id);
+                }
             }
             for piece in pieces.items {
                 let id = piece.id;
@@ -804,14 +883,15 @@ impl Document {
             return Vec::new();
         }
         let txn = self.doc.transact();
+        let mut rects = Default::default();
         self.unprojected_ink
             .iter()
-            .filter_map(|&id| self.read_fallback_ink(&txn, id))
+            .filter_map(|&id| self.read_fallback_ink(&txn, id, &mut rects))
             .collect()
     }
 
     pub fn fallback_ink_layer(&self, page: BlockId, id: Id) -> Option<LayerId> {
-        self.fallback_ink_layer_in(&self.doc.transact(), page, id)
+        self.fallback_ink_layer_in(&self.doc.transact(), page, id, &mut Default::default())
     }
 
     pub(super) fn fallback_ink_layer_in(
@@ -819,13 +899,14 @@ impl Document {
         txn: &impl ReadTxn,
         page: BlockId,
         id: Id,
+        rects: &mut pdf::PdfRects,
     ) -> Option<LayerId> {
         let entry = self.registered_ink.get(&id)?;
         (entry.placement.frame() == page
             && self.unprojected_ink.contains(&id)
             && match entry.placement {
                 AttachedInk::Text(_) => true,
-                AttachedInk::Pdf(place) => self.pdf_ink_affine(txn, &place).is_none(),
+                AttachedInk::Pdf(place) => self.pdf_ink_affine(txn, &place, rects).is_none(),
             })
         .then(|| self.fallback_layer(entry))?
     }
@@ -834,8 +915,10 @@ impl Document {
         &self,
         txn: &impl ReadTxn,
         place: &PdfInkPlacement,
+        rects: &mut pdf::PdfRects,
     ) -> Option<([f32; 2], f32)> {
-        let ([x, y, _, _], scale) = self.pdf_page_rect_in(txn, place.frame, place.page)?;
+        let ([x, y, _, _], scale) =
+            self.pdf_page_rect_in(txn, place.frame, place.page, rects)?;
         place.projected_affine([x, y], scale)
     }
 
@@ -845,13 +928,19 @@ impl Document {
             return Vec::new();
         }
         let txn = self.doc.transact();
+        let mut rects = Default::default();
         self.unprojected_ink
             .iter()
-            .filter_map(|&id| self.read_pdf_ink(&txn, id))
+            .filter_map(|&id| self.read_pdf_ink(&txn, id, &mut rects))
             .collect()
     }
 
-    pub(super) fn read_pdf_ink(&self, txn: &impl ReadTxn, id: Id) -> Option<FallbackInk> {
+    pub(super) fn read_pdf_ink(
+        &self,
+        txn: &impl ReadTxn,
+        id: Id,
+        rects: &mut pdf::PdfRects,
+    ) -> Option<FallbackInk> {
         let entry = self.registered_ink.get(&id)?;
         let AttachedInk::Pdf(place) = &entry.placement else {
             return None;
@@ -860,7 +949,7 @@ impl Document {
             return None;
         }
         let layer = self.find_block(place.frame)?.0;
-        let affine = self.pdf_ink_affine(txn, place)?;
+        let affine = self.pdf_ink_affine(txn, place, rects)?;
         Self::world_ink(txn, entry, layer, affine)
     }
 
@@ -890,9 +979,14 @@ impl Document {
             .find(|id| self.layers.iter().any(|layer| layer.id == *id))
     }
 
-    pub(super) fn read_fallback_ink(&self, txn: &impl ReadTxn, id: Id) -> Option<FallbackInk> {
+    pub(super) fn read_fallback_ink(
+        &self,
+        txn: &impl ReadTxn,
+        id: Id,
+        rects: &mut pdf::PdfRects,
+    ) -> Option<FallbackInk> {
         let entry = self.registered_ink.get(&id)?;
-        let layer = self.fallback_ink_layer_in(txn, entry.placement.frame(), id)?;
+        let layer = self.fallback_ink_layer_in(txn, entry.placement.frame(), id, rects)?;
         Self::world_ink(txn, entry, layer, entry.placement.fallback())
     }
 
@@ -920,12 +1014,13 @@ impl Document {
 
     pub fn unresolved_ink(&self) -> Vec<UnresolvedInk> {
         let txn = self.doc.transact();
+        let mut rects = Default::default();
         self.unprojected_ink
             .iter()
             .filter_map(|&id| {
                 let entry = self.registered_ink.get(&id)?;
                 if let AttachedInk::Pdf(place) = entry.placement
-                    && self.pdf_ink_affine(&txn, &place).is_some()
+                    && self.pdf_ink_affine(&txn, &place, &mut rects).is_some()
                 {
                     return None;
                 }
@@ -953,7 +1048,7 @@ impl Document {
         let previous = entry.placement.frame();
         let txn = self.doc.transact();
         // Without a surviving layer the ink is invisible, so its own lock is checked directly.
-        if matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(&txn, &place).is_some())
+        if matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(&txn, &place, &mut Default::default()).is_some())
             || entry.explicitly_locked(&txn)
             || self
                 .fallback_layer(entry)
@@ -1031,11 +1126,17 @@ impl Document {
         Self::home_points(txn, entry)?.placed([offset[0] + x, offset[1] + y], scale, color)
     }
 
-    pub(super) fn registered_ink_home(&self, page: Id, id: Id) -> Option<MapRef> {
+    pub(super) fn registered_ink_home(
+        &self,
+        txn: &impl ReadTxn,
+        page: Id,
+        id: Id,
+        rects: &mut pdf::PdfRects,
+    ) -> Option<MapRef> {
         let entry = self.registered_ink.get(&id)?;
-        if self.registered_ink_visible(page, id)
-            && let Backing::Page { home, source, .. } = &entry.backing
+        if let Backing::Page { home, source, .. } = &entry.backing
             && *source == id
+            && self.registered_ink_visible_with(txn, page, id, rects)
         {
             return Some(home.clone());
         }
@@ -1052,18 +1153,34 @@ impl Document {
         page: Id,
         id: Id,
     ) -> bool {
+        self.registered_ink_visible_with(txn, page, id, &mut Default::default())
+    }
+
+    fn registered_ink_visible_with(
+        &self,
+        txn: &impl ReadTxn,
+        page: Id,
+        id: Id,
+        rects: &mut pdf::PdfRects,
+    ) -> bool {
         let Some(entry) = self.registered_ink.get(&id) else {
             return false;
         };
         !entry.suppressed
             && entry.placement.frame() == page
             && (self.ink(page, id).is_some()
-                || self.fallback_ink_layer_in(txn, page, id).is_some()
-                || matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(txn, &place).is_some()))
+                || self.fallback_ink_layer_in(txn, page, id, rects).is_some()
+                || matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(txn, &place, rects).is_some()))
     }
 
-    pub(super) fn registered_stroke_lock(&self, txn: &impl ReadTxn, page: Id, id: Id) -> bool {
-        self.registered_ink_visible_in(txn, page, id)
+    pub(super) fn registered_stroke_lock(
+        &self,
+        txn: &impl ReadTxn,
+        page: Id,
+        id: Id,
+        rects: &mut pdf::PdfRects,
+    ) -> bool {
+        self.registered_ink_visible_with(txn, page, id, rects)
             && self
                 .registered_ink
                 .get(&id)
@@ -1117,7 +1234,7 @@ impl Document {
             }
             AttachedInk::Text(_) => return false,
             AttachedInk::Pdf(place) => self
-                .pdf_ink_affine(&txn, place)
+                .pdf_ink_affine(&txn, place, &mut Default::default())
                 .unwrap_or_else(|| entry.placement.fallback()),
         };
         let [dx, dy] = entry.properties(&txn).offset;
@@ -1209,7 +1326,15 @@ impl Document {
     }
 
     pub(super) fn dead_page_ink(&self, txn: &mut TransactionMut, id: Id) {
-        if let Some(entry) = self.registered_ink.get(&id) {
+        self.dead_page_inks(txn, &[id]);
+    }
+
+    fn dead_page_inks(&self, txn: &mut TransactionMut, ids: &[Id]) {
+        let mut packed: Vec<(&ArrayRef, HashMap<yrs::ID, Id>)> = Vec::new();
+        for &id in ids {
+            let Some(entry) = self.registered_ink.get(&id) else {
+                continue;
+            };
             // Membership is independent of the register. A delayed placement
             // cannot display a deleted record.
             if let Some(cut) = &entry.cut {
@@ -1217,25 +1342,46 @@ impl Document {
                     cut.piece.delete(txn, &cuts);
                 }
                 // The placement can still be the surviving descendants' ancestor.
-                return;
-            } else {
-                match &entry.backing {
-                    Backing::Page { members, .. } => {
-                        members.remove(txn, &id.to_string());
-                    }
-                    Backing::Packed {
-                        array,
-                        slot,
-                        source,
-                    } => {
-                        if let Some(at) = packed_index(txn, array, slot, *source) {
-                            array.remove(txn, at);
+                continue;
+            }
+            match &entry.backing {
+                Backing::Page { members, .. } => {
+                    members.remove(txn, &id.to_string());
+                }
+                Backing::Packed {
+                    array,
+                    slot,
+                    source,
+                } => {
+                    if let Some(item) = slot.item_id(txn) {
+                        match packed.iter_mut().find(|(other, _)| *other == array) {
+                            Some((_, items)) => {
+                                items.insert(item, *source);
+                            }
+                            None => packed.push((array, HashMap::from([(item, *source)]))),
                         }
                     }
                 }
             }
             strokes::Properties::read(txn, &entry.bucket).remove(txn, id);
             self.remove_ink_route(txn, entry.owner, id);
+        }
+        for (array, mut items) in packed {
+            let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+            array.for_each_binary(txn, |at, item, bytes| {
+                if items.remove(&item).is_some_and(|id| {
+                    strokes::record(bytes).is_some_and(|(found, _)| found == id)
+                }) {
+                    match runs.last_mut() {
+                        Some(run) if run.end == at => run.end += 1,
+                        _ => runs.push(at..at + 1),
+                    }
+                }
+                !items.is_empty()
+            });
+            for run in runs.into_iter().rev() {
+                array.remove_range(txn, run.start, run.end - run.start);
+            }
         }
     }
 
@@ -1245,31 +1391,31 @@ impl Document {
         };
         match &block.kind {
             BlockKind::Page(page) => {
-                for ink in &page.ink {
-                    self.dead_page_ink(txn, ink.id);
-                }
+                let ids: Vec<_> = page.ink.iter().map(|ink| ink.id).collect();
+                self.dead_page_inks(txn, &ids);
             }
             BlockKind::Pdf { .. } => {
-                for id in self.resolved_pdf_ink_ids(txn, page) {
-                    self.dead_page_ink(txn, id);
-                }
+                let ids = self.resolved_pdf_ink_ids(txn, page);
+                self.dead_page_inks(txn, &ids);
             }
             _ => {}
         }
     }
 
     pub(super) fn resolved_pdf_ink_ids(&self, txn: &impl ReadTxn, frame: BlockId) -> Vec<Id> {
+        let mut rects = Default::default();
         self.unprojected_ink.iter().copied().filter(|id| {
             matches!(self.registered_ink[id].placement,
-                AttachedInk::Pdf(place) if place.frame == frame && self.pdf_ink_affine(txn, &place).is_some())
+                AttachedInk::Pdf(place) if place.frame == frame && self.pdf_ink_affine(txn, &place, &mut rects).is_some())
         }).collect()
     }
 
     pub(super) fn retains_page_ink(&self, owner: Id, deleting: &HashSet<Id>) -> bool {
         let txn = self.doc.transact();
+        let mut rects = Default::default();
         self.registered_ink.values().any(|entry| {
             entry.owner == owner && (!deleting.contains(&entry.placement.frame()) ||
-                matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(&txn, &place).is_none()))
+                matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(&txn, &place, &mut rects).is_none()))
         })
     }
 
@@ -1349,7 +1495,7 @@ impl Document {
         }
         match &entry.placement {
             AttachedInk::Pdf(place) => Some(
-                self.pdf_ink_affine(txn, place)
+                self.pdf_ink_affine(txn, place, &mut Default::default())
                     .unwrap_or_else(|| entry.placement.fallback()),
             ),
             AttachedInk::Text(place) => {

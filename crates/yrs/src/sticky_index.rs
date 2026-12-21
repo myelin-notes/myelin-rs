@@ -237,6 +237,12 @@ impl StickyIndex {
         }
     }
 
+    /// Current ID behind a relative position, following redone copies.
+    pub fn item_id<T: ReadTxn>(&self, txn: &T) -> Option<ID> {
+        let item = txn.store().follow_redone(self.id()?)?;
+        Some(ID::new(item.ptr.id.client, item.ptr.id.clock + item.start))
+    }
+
     pub fn at<T: ReadTxn>(
         txn: &T,
         branch: BranchPtr,
@@ -666,6 +672,38 @@ pub trait IndexedSequence: AsRef<Branch> {
         assoc: Assoc,
     ) -> Option<StickyIndex> {
         StickyIndex::at(txn, BranchPtr::from(self.as_ref()), index, assoc)
+    }
+
+    /// Visits live binary values in one pass as `(index, ID, bytes)` until `visit` returns false.
+    fn for_each_binary<T: ReadTxn>(&self, txn: &T, mut visit: impl FnMut(u32, ID, &[u8]) -> bool) {
+        let encoding = txn.store().offset_kind;
+        let mut index = 0;
+        let mut next = self.as_ref().start;
+        while let Some(item) = next.as_deref() {
+            if !item.is_deleted() && item.is_countable() {
+                let id = *item.id();
+                match &item.content {
+                    ItemContent::Binary(bytes) => {
+                        if !visit(index, id, bytes) {
+                            return;
+                        }
+                    }
+                    ItemContent::Any(values) => {
+                        for (k, value) in (0..).zip(values.iter()) {
+                            if let crate::Any::Buffer(bytes) = value {
+                                let id = ID::new(id.client, id.clock + k);
+                                if !visit(index + k, id, bytes) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                index += item.content_len(encoding);
+            }
+            next = item.right;
+        }
     }
 }
 

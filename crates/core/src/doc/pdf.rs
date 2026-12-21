@@ -304,6 +304,10 @@ fn blank_size(raw: Out, generation: Id) -> Option<[f32; 2]> {
         .then_some(size)
 }
 
+/// Page rects and scale per frame, computed once per read pass.
+#[derive(Default)]
+pub(super) struct PdfRects(HashMap<BlockId, Option<(f32, HashMap<Id, [f32; 4]>)>>);
+
 pub const PDF_PAGE_GAP: f32 = 40.0;
 /// Absent, or any other value, stacks the pages vertically.
 const PAGE_LAYOUT: &str = "pdfLayout";
@@ -425,7 +429,7 @@ impl Document {
     }
 
     pub fn pdf_page_rect(&self, frame: BlockId, page: Id) -> Option<([f32; 4], f32)> {
-        self.pdf_page_rect_in(&self.doc.transact(), frame, page)
+        self.pdf_page_rect_in(&self.doc.transact(), frame, page, &mut PdfRects::default())
     }
 
     pub(super) fn pdf_page_rect_in(
@@ -433,7 +437,22 @@ impl Document {
         txn: &impl ReadTxn,
         frame: BlockId,
         page: Id,
+        memo: &mut PdfRects,
     ) -> Option<([f32; 4], f32)> {
+        let (scale, rects) = memo
+            .0
+            .entry(frame)
+            .or_insert_with(|| self.read_page_rects(txn, frame))
+            .as_ref()?;
+        let rect = *rects.get(&page)?;
+        rect.iter().all(|v| v.is_finite()).then_some((rect, *scale))
+    }
+
+    fn read_page_rects(
+        &self,
+        txn: &impl ReadTxn,
+        frame: BlockId,
+    ) -> Option<(f32, HashMap<Id, [f32; 4]>)> {
         let (layer, block) = self.find_block(frame)?;
         if !matches!(block.kind, BlockKind::Pdf { .. }) {
             return None;
@@ -452,11 +471,8 @@ impl Document {
             return None;
         };
         let frame = Self::pdf_frame_in(txn, &record, rect)?;
-        let index = frame.pages.iter().position(|p| p.id == page)?;
-        let rect = frame.rects[index];
-        rect.iter()
-            .all(|v| v.is_finite())
-            .then_some((rect, frame.scale))
+        let rects = frame.pages.iter().map(|p| p.id).zip(frame.rects);
+        Some((frame.scale, rects.collect()))
     }
 }
 

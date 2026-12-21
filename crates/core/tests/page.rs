@@ -572,3 +572,56 @@ fn inline_atoms_survive_concurrent_unicode_text_and_node_copy() {
         objects.map(|(offset, object)| (offset - 4, object))
     );
 }
+
+#[test]
+fn bulk_converted_ink_finds_and_deletes_only_its_own_shifted_records() {
+    use myelin_core::{doc::ElementHandle, stroke};
+    let (mut d, page_id) = new_page(&["text"]);
+    let layer = d.layers()[0].id;
+    let line =
+        |i: usize| [0, 1].map(|j| stroke::pack([(i * 20 + j * 8) as f32, 50., 1.], 1, j != 0));
+    for i in 0..10 {
+        d.add_stroke(layer, &line(i));
+    }
+    let ids: Vec<_> = (0..10).map(|i| d.stroke_id(layer, i).unwrap()).collect();
+    for &id in ids.iter().skip(1).step_by(2) {
+        let index = d.layers()[0].stroke_index(id).unwrap();
+        d.anchor(
+            &ElementHandle::Stroke { layer, index },
+            page_id,
+            0,
+            [0.; 2],
+            false,
+        )
+        .unwrap();
+    }
+    d.remove_stroke(layer, d.layers()[0].stroke_index(ids[0]).unwrap());
+
+    let free = |d: &Document| {
+        (0..d.layers()[0].strokes())
+            .map(|i| {
+                (
+                    d.stroke_id(layer, i).unwrap(),
+                    d.strokes(layer, i as usize)[0].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let ink = |d: &Document| {
+        page(d, page_id)
+            .ink
+            .iter()
+            .map(|ink| (ink.id, ink.geometry()))
+            .collect::<Vec<_>>()
+    };
+    let mut reloaded = Document::load(&d.encode()).unwrap();
+    assert_eq!(ink(&reloaded).len(), 5);
+    assert!(ink(&reloaded) == ink(&d));
+    let survivors = free(&reloaded);
+    assert_eq!(survivors.len(), 4);
+    reloaded.remove_block(page_id);
+    assert_eq!(free(&reloaded), survivors);
+    sync(&mut d, &mut reloaded);
+    assert_eq!(free(&d), survivors);
+    assert_eq!(free(&Document::load(&d.encode()).unwrap()), survivors);
+}
