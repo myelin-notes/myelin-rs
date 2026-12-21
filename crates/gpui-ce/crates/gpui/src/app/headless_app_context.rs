@@ -51,6 +51,7 @@ pub struct HeadlessAppContext {
     pub foreground_executor: ForegroundExecutor,
     dispatcher: TestDispatcher,
     text_system: Arc<TextSystem>,
+    platform: Rc<TestPlatform>,
 }
 
 impl HeadlessAppContext {
@@ -102,7 +103,7 @@ impl HeadlessAppContext {
         let text_system = Arc::new(TextSystem::new(platform_text_system));
         let http_client = crate::http_client::FakeHttpClient::with_404_response();
         let app = App::new_app(
-            platform,
+            platform.clone(),
             AssetRegistry::from(asset_source).into(),
             http_client,
         );
@@ -114,6 +115,7 @@ impl HeadlessAppContext {
             foreground_executor,
             dispatcher,
             text_system,
+            platform,
         }
     }
 
@@ -142,6 +144,14 @@ impl HeadlessAppContext {
                 .show(false),
             build_root,
         )
+    }
+
+    /// Answers the oldest pending `prompt_for_paths`.
+    pub fn simulate_path_prompt_response(
+        &self,
+        select_paths: impl FnOnce(&crate::PathPromptOptions) -> Option<Vec<std::path::PathBuf>>,
+    ) {
+        self.platform.simulate_path_prompt_response(select_paths);
     }
 
     /// Runs pending tasks until none can make progress. This doesn't move the simulated clock.

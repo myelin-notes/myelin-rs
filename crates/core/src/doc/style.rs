@@ -12,7 +12,7 @@ pub enum CanvasPattern {
 }
 
 impl CanvasPattern {
-    fn parse(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "grid" => Some(Self::Grid),
             "dots" => Some(Self::Dots),
@@ -23,14 +23,18 @@ impl CanvasPattern {
         }
     }
 
-    fn wire(self) -> Any {
-        Any::from(match self {
+    pub fn name(self) -> &'static str {
+        match self {
             Self::Grid => "grid",
             Self::Dots => "dots",
             Self::Lines => "lines",
             Self::Blank => "blank",
             Self::Image => "image",
-        })
+        }
+    }
+
+    fn wire(self) -> Any {
+        Any::from(self.name())
     }
 }
 
@@ -41,7 +45,7 @@ pub enum CanvasColorMode {
 }
 
 impl CanvasColorMode {
-    fn parse(value: &str) -> Option<Self> {
+    pub fn parse(value: &str) -> Option<Self> {
         match value {
             "theme" => Some(Self::Theme),
             "custom" => Some(Self::Custom),
@@ -49,11 +53,15 @@ impl CanvasColorMode {
         }
     }
 
-    fn wire(self) -> Any {
-        Any::from(match self {
+    pub fn name(self) -> &'static str {
+        match self {
             Self::Theme => "theme",
             Self::Custom => "custom",
-        })
+        }
+    }
+
+    fn wire(self) -> Any {
+        Any::from(self.name())
     }
 }
 
@@ -210,7 +218,8 @@ impl Document {
                 map
             }
         };
-        let mut txn = self.doc.transact_mut_with(LOCAL);
+        // Outside undo, as in Tauri.
+        let mut txn = self.doc.transact_mut_with(LAYOUT);
         if let Some(value) = value {
             map.insert(&mut txn, field, value);
         } else {

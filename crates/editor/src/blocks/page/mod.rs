@@ -471,8 +471,13 @@ fn object_quad(
 
 impl PageRenderer {
     pub fn new(init: &RendererInit) -> Self {
+        Self::with_text(init.text_system.clone(), init.format.is_srgb())
+    }
+
+    /// Everything but drawing, which also serves a window without a GPU.
+    pub fn with_text(system: Arc<WindowTextSystem>, srgb: bool) -> Self {
         Self {
-            system: init.text_system.clone(),
+            system,
             marks: HashMap::new(),
             built: HashMap::new(),
             tick: 0,
@@ -483,7 +488,7 @@ impl PageRenderer {
             ink: [0.0, 0.0, 0.0, 1.0],
             paper: [1.0; 4],
             body: [0.0, 0.0, 0.0, 1.0],
-            srgb: init.format.is_srgb(),
+            srgb,
             sizes: Sizes::default(),
             diagrams: Diagrams::default(),
             chrome: Chrome::default(),

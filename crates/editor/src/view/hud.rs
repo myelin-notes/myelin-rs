@@ -13,8 +13,15 @@ mod eraser;
 mod insert;
 mod layers;
 mod pen;
+mod style;
+
+pub(super) use style::appearance;
+pub use style::{
+    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
+};
 
 use super::CanvasView;
+use crate::blocks::page::PageRenderer;
 use crate::palette;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, SelectMode, Tool};
@@ -99,7 +106,9 @@ pub struct Editor {
 impl Editor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let canvas = cx.new(|cx| CanvasView::new(window, cx));
+        let style = cx.new(|cx| CanvasStyleEditor::canvas(canvas.clone(), cx));
         let chrome = cx.new(|_| Chrome {
+            style,
             canvas: canvas.clone(),
             popover: None,
             picker: None,
@@ -141,8 +150,27 @@ impl Editor {
         })
     }
 
+    /// The canvas style as resolved over the device and theme defaults.
+    pub fn canvas_appearance(&self, cx: &App) -> CanvasAppearance {
+        let c = self.canvas.read(cx);
+        let device = cx
+            .try_global::<DeviceCanvasStyle>()
+            .cloned()
+            .unwrap_or_default();
+        style::appearance(&c.doc.canvas_style(), &c.doc.blobs, &device)
+    }
+
     pub fn canvas_renders(&self, cx: &App) -> u64 {
         self.canvas.read(cx).renders
+    }
+
+    /// Shows page frame and page text controls in a window without a GPU, for tests.
+    pub fn use_headless_page_ui(&self, window: &Window, cx: &mut App) {
+        let page = PageRenderer::with_text(window.text_system().clone(), true);
+        self.canvas.update(cx, |c, cx| {
+            c.headless_page = Some(page);
+            cx.notify();
+        });
     }
 
     /// Runs `f` on the canvas's document and session, for tests to set a scene up.
@@ -179,6 +207,7 @@ type BarState = ([f32; 4], Option<AnchorUi>, Option<bool>, Option<u8>);
 /// Screen-fixed HUD; it reads the canvas, so it re-renders when the canvas notifies and not the other way round.
 struct Chrome {
     canvas: Entity<CanvasView>,
+    style: Entity<CanvasStyleEditor>,
     popover: Option<Popover>,
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
@@ -1247,7 +1276,8 @@ impl Chrome {
                 ))
                 .on_click(self.act(|this, _, _| this.session.toggle_zoom_lock())),
             )
-            .child(zoom.when(locked, |d| d.opacity(0.6)));
+            .child(zoom.when(locked, |d| d.opacity(0.6)))
+            .child(self.style.clone());
         let dev = cfg!(debug_assertions).then(|| {
             let mono = th
                 .text(div(), &th.recipes.text.mono)

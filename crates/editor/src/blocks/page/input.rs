@@ -3,6 +3,7 @@ use std::{ops::Range, sync::Arc};
 mod cell;
 mod clipboard;
 mod nest;
+mod spacing;
 
 use myelin_core::{
     block::{BlockId, BlockKind, Id, Page},

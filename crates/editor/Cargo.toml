@@ -81,6 +81,10 @@ name = "code_ui"
 harness = false
 
 [[test]]
+name = "canvas_style"
+harness = false
+
+[[test]]
 name = "pdf_ui"
 harness = false
 

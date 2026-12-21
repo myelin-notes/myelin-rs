@@ -28,7 +28,7 @@ use ui::Theme;
 
 use myelin_core::{
     block::BlockKind,
-    doc::{CanvasColorMode, CanvasPattern, Document, ElementHandle, LayerId, PaintRun},
+    doc::{Document, ElementHandle, LayerId, PaintRun},
     stroke,
 };
 
@@ -54,7 +54,10 @@ use crate::{
 
 mod hud;
 
-pub use hud::Editor;
+pub use hud::{
+    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
+    Editor,
+};
 
 const MARGIN_PX: f32 = 2.0;
 const MOUSE_ID: u64 = u64::MAX;
@@ -133,6 +136,8 @@ pub struct CanvasView {
     pen_buf: Vec<(PenSample, Instant)>,
     touch_buf: Vec<(TouchEvent, Instant)>,
     gpu: Option<Gpu>,
+    /// Stands in for the GPU's page renderer so headless tests reach page controls.
+    pub(crate) headless_page: Option<PageRenderer>,
     pub(crate) doc: Document,
     pub(crate) session: Session,
     live: Vec<[u32; 2]>,
@@ -214,6 +219,8 @@ impl CanvasView {
         })
         .detach();
         let focus = cx.focus_handle();
+        cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
+            .detach();
         window.focus(&focus, cx);
         let pen = Feed::new(pen::subscribe());
         let touch = Feed::new(touch::subscribe());
@@ -242,6 +249,7 @@ impl CanvasView {
             pen_buf: Vec::new(),
             touch_buf: Vec::new(),
             gpu: None,
+            headless_page: None,
             doc: {
                 let mut doc = Document::new();
                 doc.enable_canvas_history();
@@ -449,7 +457,12 @@ impl CanvasView {
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
-        let typing = self.gpu.as_ref().is_some_and(|g| g.page.chrome.typing());
+        let page = self
+            .gpu
+            .as_ref()
+            .map(|g| &g.page)
+            .or(self.headless_page.as_ref());
+        let typing = page.is_some_and(|p| p.chrome.typing());
         match e.keystroke.key.as_str() {
             "escape" => {
                 self.session.set_editing(&mut self.doc, None);
@@ -462,7 +475,7 @@ impl CanvasView {
                 self.session.delete_selected(&mut self.doc);
                 self.doc.canvas_undo_boundary();
             }
-            _ if self.gpu.as_ref().is_some_and(|g| g.page.chrome.key(e)) => {}
+            _ if page.is_some_and(|p| p.chrome.key(e)) => {}
             "z" if !typing
                 && self.session.editing().is_none()
                 && e.keystroke.modifiers.secondary() =>
@@ -623,37 +636,37 @@ impl CanvasView {
         let mut overlays = HashMap::<_, Vec<BlockDraw>>::new();
         let mut prepared = HashMap::new();
         self.quads.clear();
-        let style = doc.canvas_style();
-        let pattern = style.pattern.unwrap_or(CanvasPattern::Grid);
-        let tile = if pattern == CanvasPattern::Image {
-            style.tile.flatten().and_then(|tile| {
-                let key = crate::blocks::page::widget::key("canvas-tile", &tile.blob, false);
-                if let Some(bytes) = doc.blobs.get(&tile.blob) {
-                    gpu.textures.request(key, 0, move || {
-                        crate::blocks::page::widget::decode_raster(&bytes)
-                    });
-                }
-                let [w, h] = [
-                    vp.width.as_f32() / camera.zoom,
-                    vp.height.as_f32() / camera.zoom,
-                ];
-                let [tw, th] = tile.world_size;
-                let [x, y] = camera.offset.map(|v| -v);
-                let [u, v] = [(x.rem_euclid(tw) / tw), (y.rem_euclid(th) / th)];
-                if gpu.textures.best(key, 0).is_some()
-                    && [w / tw, h / th].iter().all(|size| size.is_finite())
-                {
-                    let mut quad = Quad::textured([x, y, w, h], (key, 0), 1.0);
-                    quad.uv = [u, v, u + w / tw, v + h / th];
-                    self.quads.push(quad);
-                    Some((key, 0))
-                } else {
-                    None
-                }
-            })
-        } else {
-            None
-        };
+        let defaults = cx
+            .try_global::<DeviceCanvasStyle>()
+            .cloned()
+            .unwrap_or_default();
+        let style = hud::appearance(&doc.canvas_style(), &doc.blobs, &defaults);
+        let pattern = style.pattern;
+        let tile = style.tile.and_then(|tile| {
+            let key = crate::blocks::page::widget::key("canvas-tile", &tile.blob, false);
+            if let Some(bytes) = tile.bytes {
+                gpu.textures.request(key, 0, move || {
+                    crate::blocks::page::widget::decode_raster(&bytes)
+                });
+            }
+            let [w, h] = [
+                vp.width.as_f32() / camera.zoom,
+                vp.height.as_f32() / camera.zoom,
+            ];
+            let [tw, th] = tile.world_size;
+            let [x, y] = camera.offset.map(|v| -v);
+            let [u, v] = [(x.rem_euclid(tw) / tw), (y.rem_euclid(th) / th)];
+            if gpu.textures.best(key, 0).is_some()
+                && [w / tw, h / th].iter().all(|size| size.is_finite())
+            {
+                let mut quad = Quad::textured([x, y, w, h], (key, 0), 1.0);
+                quad.uv = [u, v, u + w / tw, v + h / th];
+                self.quads.push(quad);
+                Some((key, 0))
+            } else {
+                None
+            }
+        });
         for l in &visible {
             let mut blocks = Vec::new();
             for e in doc.blocks(l.id) {
@@ -1014,22 +1027,14 @@ impl CanvasView {
             })
             .collect();
 
-        let resolve_color = |mode, value: Option<&str>, inherited| {
-            if mode == Some(CanvasColorMode::Custom)
-                && let Some([r, g, b]) = value.and_then(ui::color_picker::parse_hex)
-            {
-                return target_color(
-                    [r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.],
-                    srgb,
-                );
-            }
-            target_color(rgba!(gpui::hsla_to_rgba(inherited)), srgb)
+        let resolve_color = |custom: Option<[u8; 3]>, inherited| match custom {
+            Some([r, g, b]) => target_color(
+                [r as f32 / 255., g as f32 / 255., b as f32 / 255., 1.],
+                srgb,
+            ),
+            None => target_color(rgba!(gpui::hsla_to_rgba(inherited)), srgb),
         };
-        let [r, g, b, _] = resolve_color(
-            style.background_mode,
-            style.background.as_deref(),
-            th.tokens.palette.page,
-        );
+        let [r, g, b, _] = resolve_color(style.background, th.tokens.palette.page);
         let frame = Frame {
             offset: camera.offset,
             zoom: camera.zoom,
@@ -1040,11 +1045,7 @@ impl CanvasView {
             ],
             background: [r, g, b, 1.0],
             pattern,
-            grid_color: resolve_color(
-                style.pattern_mode,
-                style.pattern_color.as_deref(),
-                th.tokens.palette.canvas_grid,
-            ),
+            grid_color: resolve_color(style.pattern_color, th.tokens.palette.canvas_grid),
             tile,
             layers: &draws,
             live: &self.live,
@@ -1175,7 +1176,12 @@ impl Render for CanvasView {
                     });
                 text.or(page)
             }
-            None => None,
+            None => self.headless_page.as_mut().and_then(|page| {
+                self.session.flow.set_shaper(page.shaper(&self.doc.blobs));
+                let overlay = page.overlay(&mut self.doc, &mut self.session, window, cx);
+                chrome = page.chrome(&mut self.doc, &mut self.session, window, cx);
+                overlay
+            }),
         };
 
         let code_ui = code::ui::overlay(self, window, &th, cx);

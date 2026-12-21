@@ -125,6 +125,7 @@ pub struct Settings {
     fly: Option<Fly>,
     // A clicked section stays highlighted at its offset, even when the page ends before it reaches the spy line.
     pinned: Option<(Section, Pixels)>,
+    canvas_style: Entity<editor::CanvasStyleEditor>,
     // Kept while no section crosses the band, like Tauri's spy.
     spied: Section,
     #[cfg(not(target_family = "wasm"))]
@@ -135,7 +136,15 @@ pub struct Settings {
 
 impl Settings {
     pub fn new(editor: Entity<editor::Editor>, cx: &mut Context<Self>) -> Self {
+        let device = crate::prefs::canvas_style(cx.global::<Prefs>());
+        cx.set_global(device);
+        cx.observe_global::<editor::DeviceCanvasStyle>(|_, cx| {
+            let device = cx.global::<editor::DeviceCanvasStyle>().clone();
+            crate::prefs::set_canvas_style(cx.global_mut::<Prefs>(), &device);
+        })
+        .detach();
         Self {
+            canvas_style: cx.new(editor::CanvasStyleEditor::device),
             editor,
             scroll: ScrollHandle::new(),
             fly: None,
@@ -333,12 +342,21 @@ impl Settings {
                 .into_any_element(),
             ],
         };
-        self.titled(
-            s,
-            th,
-            ui::controls::setting_group(th, rows).into_any_element(),
-            cx,
-        )
+        let mut body = ui::controls::setting_group(th, rows).into_any_element();
+        if s == Section::Appearance {
+            body = div()
+                .flex()
+                .flex_col()
+                .gap(px(16.))
+                .child(body)
+                .child(
+                    th.text(div(), &th.recipes.text.eyebrow)
+                        .child(ui::t!(cx, settings.canvasStyle.title)),
+                )
+                .child(self.canvas_style.clone())
+                .into_any_element();
+        }
+        self.titled(s, th, body, cx)
     }
 
     fn titled(

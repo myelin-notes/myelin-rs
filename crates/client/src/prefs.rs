@@ -1,8 +1,9 @@
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
+use editor::{CanvasColorMode, CanvasImage, CanvasPattern, DeviceCanvasStyle};
 use gpui::Global;
-use serde::{Serialize, de::DeserializeOwned};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
 /// Per-device preferences, keyed like Tauri's `UserPrefs` without the `myelin:` prefix; unknown keys survive every write.
@@ -30,6 +31,68 @@ impl Prefs {
     pub fn remove(&mut self, key: &str) {
         if self.map.remove(key).is_some() {
             self.save();
+        }
+    }
+}
+
+const PATTERN: &str = "canvas-background";
+const BACKGROUND_MODE: &str = "canvas-background-color-mode";
+const BACKGROUND: &str = "canvas-background-color";
+const PATTERN_MODE: &str = "canvas-pattern-color-mode";
+const PATTERN_COLOR: &str = "canvas-pattern-color";
+const IMAGE: &str = "canvas-background-image";
+
+/// Tauri's stored shape of a background image.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct StoredImage {
+    src: String,
+    width: f32,
+    height: f32,
+}
+
+pub fn canvas_style(prefs: &Prefs) -> DeviceCanvasStyle {
+    let string = |key| prefs.get::<String>(key);
+    let mode = |key| string(key).and_then(|v| CanvasColorMode::parse(&v));
+    DeviceCanvasStyle {
+        pattern: string(PATTERN).and_then(|v| CanvasPattern::parse(&v)),
+        background_mode: mode(BACKGROUND_MODE),
+        background: string(BACKGROUND),
+        pattern_mode: mode(PATTERN_MODE),
+        pattern_color: string(PATTERN_COLOR),
+        image: prefs
+            .get::<StoredImage>(IMAGE)
+            .and_then(|i| CanvasImage::from_data_url(&i.src, [i.width, i.height])),
+    }
+}
+
+/// Writes only what differs, and never removes, so a value this build cannot read survives.
+pub fn set_canvas_style(prefs: &mut Prefs, style: &DeviceCanvasStyle) {
+    let strings = [
+        (PATTERN, style.pattern.map(CanvasPattern::name)),
+        (
+            BACKGROUND_MODE,
+            style.background_mode.map(CanvasColorMode::name),
+        ),
+        (BACKGROUND, style.background.as_deref()),
+        (PATTERN_MODE, style.pattern_mode.map(CanvasColorMode::name)),
+        (PATTERN_COLOR, style.pattern_color.as_deref()),
+    ];
+    for (key, value) in strings {
+        if let Some(value) = value
+            && prefs.get::<String>(key).as_deref() != Some(value)
+        {
+            prefs.set(key, value);
+        }
+    }
+    if let Some(image) = &style.image {
+        let [width, height] = image.world_size();
+        let stored = StoredImage {
+            src: image.data_url(),
+            width,
+            height,
+        };
+        if prefs.get::<StoredImage>(IMAGE).as_ref() != Some(&stored) {
+            prefs.set(IMAGE, stored);
         }
     }
 }

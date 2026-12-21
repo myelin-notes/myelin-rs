@@ -167,6 +167,8 @@ struct Popover {
     _observe: gpui::Subscription,
 }
 
+pub(crate) mod spacing;
+
 /// Drives one page's edit session from input events; the renderer feeds it the layout each frame.
 pub struct PageEditor {
     view: WeakEntity<CanvasView>,
@@ -179,6 +181,8 @@ pub struct PageEditor {
     /// The text of the caret's node (or cell) and the selection in it, copied so input-method queries never reach into the canvas view.
     mirror: (String, Range<usize>),
     pop: Option<Popover>,
+    /// The line spacing choices under the selection toolbar are open.
+    spacing_open: Cell<bool>,
     lang_scroll: ScrollHandle,
     /// The language menu as last drawn, to scroll only when its pick moves.
     lang_shown: Cell<Option<LangMenu>>,
@@ -199,6 +203,7 @@ impl PageEditor {
             dragging: false,
             mirror: Default::default(),
             pop: None,
+            spacing_open: Cell::new(false),
             lang_scroll: ScrollHandle::new(),
             lang_shown: Cell::new(None),
             slash_scroll: ScrollHandle::new(),
@@ -937,8 +942,9 @@ impl PageEditor {
         if let Some(menu) = self.language_menu(entity, doc, window, cx) {
             out = out.child(menu);
         }
-        if let Some(bar) = self.toolbar(entity, doc, ink, paper, cx) {
-            out = out.child(bar);
+        match self.toolbar(entity, doc, ink, paper, cx) {
+            Some(bar) => out = out.child(bar),
+            None => self.spacing_open.set(false),
         }
         if let Some(bar) = self.table_bar(entity, doc, ink, paper, cx) {
             out = out.child(bar);
@@ -1496,7 +1502,8 @@ impl PageEditor {
                 level == 3,
                 ink,
                 cmd(|ed, doc| ed.block(doc, Kind::Heading(3))),
-            ));
+            ))
+            .child(self.spacing_control(entity, doc, ink, paper, cx));
         Some(bar)
     }
 }
