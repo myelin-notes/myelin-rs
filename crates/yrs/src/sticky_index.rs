@@ -291,6 +291,35 @@ impl StickyIndex {
         }
     }
 
+    /// Reads the live binary item at a right-associated relative position
+    /// without computing its numeric index in the parent sequence.
+    pub fn with_binary_item<T: ReadTxn, B: AsRef<Branch>, R>(
+        &self,
+        txn: &T,
+        expected_parent: &B,
+        read: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        let (IndexScope::Relative(id), Assoc::After) = (&self.scope, self.assoc) else {
+            return None;
+        };
+        let item = txn.store().follow_redone(id)?;
+        let parent = item.ptr.parent.as_branch()?;
+        if item.is_deleted()
+            || parent.item.is_some_and(|parent| parent.is_deleted())
+            || !std::ptr::eq(parent.as_ref(), expected_parent.as_ref())
+        {
+            return None;
+        }
+        match &item.ptr.content {
+            ItemContent::Binary(bytes) => Some(read(bytes)),
+            ItemContent::Any(values) => match values.get(item.start as usize)? {
+                crate::Any::Buffer(bytes) => Some(read(bytes)),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub(crate) fn within_range(&self, ptr: Option<ItemPtr>) -> bool {
         if self.assoc == Assoc::Before {
             return false;
@@ -630,7 +659,12 @@ impl Decode for Assoc {
 pub trait IndexedSequence: AsRef<Branch> {
     /// Returns a [StickyIndex] equivalent to a human-readable `index`.
     /// Returns `None` if `index` is beyond the length of current sequence.
-    fn sticky_index<T: ReadTxn>(&self, txn: &T, index: u32, assoc: Assoc) -> Option<StickyIndex> {
+    fn sticky_index<T: ReadTxn>(
+        &self,
+        txn: &T,
+        index: u32,
+        assoc: Assoc,
+    ) -> Option<StickyIndex> {
         StickyIndex::at(txn, BranchPtr::from(self.as_ref()), index, assoc)
     }
 }

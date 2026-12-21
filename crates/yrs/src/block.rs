@@ -100,6 +100,14 @@ impl ClientID {
         }
     }
 
+    // Client ids are 53-bit; wider values come from damaged or hostile input.
+    pub(crate) fn decoded(value: u64) -> Result<Self, crate::encoding::read::Error> {
+        if value & Self::MASK != 0 {
+            return Err(crate::encoding::read::Error::UnexpectedValue);
+        }
+        Ok(Self::new(value))
+    }
+
     /// Returns the original yjs-compatible client identifier value.
     #[inline]
     pub const fn get(&self) -> u64 {

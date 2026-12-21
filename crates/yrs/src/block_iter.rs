@@ -259,7 +259,9 @@ impl BlockIter {
                                 as u32;
                             read += r;
                             len -= r;
-                            if self.rel + r == item.content_len(encoding) {
+                            // Text content in an array yields fewer values than its length,
+                            // so a read of nothing must still move on.
+                            if r == 0 || self.rel + r == item.content_len(encoding) {
                                 self.rel = 0;
                             } else {
                                 self.rel += r;

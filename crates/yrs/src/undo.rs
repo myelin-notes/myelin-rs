@@ -1,11 +1,11 @@
-use crate::block::ItemPtr;
+use crate::block::{ItemContent, ItemPtr};
 use crate::branch::{Branch, BranchPtr};
 use crate::id_set::DeleteSet;
 use crate::iter::TxnIterator;
 use crate::slice::BlockSlice;
 use crate::sync::Clock;
 use crate::transaction::Origin;
-use crate::{Doc, IdSet, Observer, Transact, TransactionMut, Uuid, ID};
+use crate::{Doc, IdSet, Observer, ReadTxn, Transact, TransactionMut, Uuid, ID};
 use serde::{Deserialize, Serialize};
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
@@ -318,28 +318,36 @@ where
 
     define_undo_observer!(
         /// Registers a callback to be called every time a new [StackItem] is created.
-        observe_item_added, unobserve_item_added,
-        observer_added, FnMut(&TransactionMut, &mut Event<M>)
+        observe_item_added,
+        unobserve_item_added,
+        observer_added,
+        FnMut(&TransactionMut, &mut Event<M>)
     );
 
     define_undo_observer!(
         /// Registers a callback to be called every time an existing [StackItem] is extended.
-        observe_item_updated, unobserve_item_updated,
-        observer_updated, FnMut(&TransactionMut, &mut Event<M>)
+        observe_item_updated,
+        unobserve_item_updated,
+        observer_updated,
+        FnMut(&TransactionMut, &mut Event<M>)
     );
 
     define_undo_observer!(
         /// Registers a callback to be called every time a [StackItem] is popped
         /// via [UndoManager::undo] or [UndoManager::redo].
-        observe_item_popped, unobserve_item_popped,
-        observer_popped, FnMut(&TransactionMut, &mut Event<M>)
+        observe_item_popped,
+        unobserve_item_popped,
+        observer_popped,
+        FnMut(&TransactionMut, &mut Event<M>)
     );
 
     define_undo_observer!(
         /// Registers a callback to be called every time undo/redo stacks are cleared.
         /// The callback receives two booleans: `(undo_stack_cleared, redo_stack_cleared)`.
-        observe_stack_cleared, unobserve_stack_cleared,
-        observer_cleared, FnMut(&StackClearedEvent)
+        observe_stack_cleared,
+        unobserve_stack_cleared,
+        observer_cleared,
+        FnMut(&StackClearedEvent)
     );
 
     /// Extends a list of origins tracked by current undo manager by given `origin`. Origin markers
@@ -606,7 +614,25 @@ where
         changed
     }
 
+    /// Replays history until it makes a change, or the caller blocks the next step.
+    /// A blocked item stays at the top of its stack.
+    pub fn replay_checked(
+        &mut self,
+        undo: bool,
+        check: impl FnMut(&StackItem<M>) -> bool,
+    ) -> bool {
+        Self::pop_checked(self.inner_mut(), undo, check)
+    }
+
     fn pop_blocking(state: &mut Inner<M>, undoing: bool) -> bool {
+        Self::pop_checked(state, undoing, |_| true)
+    }
+
+    fn pop_checked(
+        state: &mut Inner<M>,
+        undoing: bool,
+        mut check: impl FnMut(&StackItem<M>) -> bool,
+    ) -> bool {
         state.undoing = undoing;
         state.redoing = !undoing;
         let origin = Origin::from(state as *mut Inner<M> as usize);
@@ -616,7 +642,8 @@ where
             (&mut state.redo_stack, &state.undo_stack)
         };
         let mut changed = false;
-        while let Some(item) = stack.pop() {
+        while stack.last().map_or(false, &mut check) {
+            let item = stack.pop().unwrap();
             if let Some(doc) = state.docs.get(&item.doc) {
                 let txn = doc.transact_mut_with(origin.clone());
 
@@ -857,6 +884,40 @@ impl<M> StackItem<M> {
     /// responsible for.
     pub fn insertions(&self) -> &IdSet {
         &self.insertions
+    }
+
+    /// Visits the root, map keys along the parent chain, and content of the
+    /// stored items. An array step is represented by an absent key. This is
+    /// a read-only description of the step, including targets kept for redo.
+    pub fn visit_items(
+        &self,
+        txn: &impl ReadTxn,
+        mut visit: impl FnMut(&str, &[Option<Arc<str>>], &ItemContent),
+    ) {
+        let mut keys = Vec::new();
+        for set in [&self.insertions, &self.deletions] {
+            let mut blocks = set.blocks();
+            while let Some(slice) = blocks.next(txn) {
+                let Some(item) = slice.as_item() else {
+                    continue;
+                };
+                keys.push(item.parent_sub.clone());
+                let mut parent = item.parent.as_branch().copied();
+                while let Some(branch) = parent {
+                    // Nested types integrated from an update also carry their root's name.
+                    if let (None, Some(name)) = (branch.item, branch.name.as_deref()) {
+                        keys.reverse();
+                        visit(name, &keys, &item.content);
+                        break;
+                    }
+                    parent = branch.item.and_then(|item| {
+                        keys.push(item.parent_sub.clone());
+                        item.parent.as_branch().copied()
+                    });
+                }
+                keys.clear();
+            }
+        }
     }
 
     /// Returns metaobject reference associated with this stack item.
@@ -1413,8 +1474,10 @@ mod test {
             (undo_stack_json, redo_stack_json, doc_state)
         };
 
-        let undo_stack: Vec<StackItem<Metadata>> = serde_json::from_str(&undo_stack_json).unwrap();
-        let redo_stack: Vec<StackItem<Metadata>> = serde_json::from_str(&redo_stack_json).unwrap();
+        let undo_stack: Vec<StackItem<Metadata>> =
+            serde_json::from_str(&undo_stack_json).unwrap();
+        let redo_stack: Vec<StackItem<Metadata>> =
+            serde_json::from_str(&redo_stack_json).unwrap();
 
         // try to recreate the stack
         let d2 = Doc::with_options(crate::Options {
@@ -1545,7 +1608,8 @@ mod test {
 
         assert_eq!(
             design.to_json(&doc.transact()),
-            Any::from_json(r#"{ "text": { "blocks": { "text": "Something else" } } }"#).unwrap()
+            Any::from_json(r#"{ "text": { "blocks": { "text": "Something else" } } }"#)
+                .unwrap()
         );
         mgr.undo_blocking();
         assert_eq!(
@@ -1555,7 +1619,8 @@ mod test {
         mgr.undo_blocking();
         assert_eq!(
             design.to_json(&doc.transact()),
-            Any::from_json(r#"{ "text": { "blocks": { "text": "Type something" } } }"#).unwrap()
+            Any::from_json(r#"{ "text": { "blocks": { "text": "Type something" } } }"#)
+                .unwrap()
         );
         mgr.undo_blocking();
         assert_eq!(
@@ -1565,7 +1630,8 @@ mod test {
         mgr.redo_blocking();
         assert_eq!(
             design.to_json(&doc.transact()),
-            Any::from_json(r#"{ "text": { "blocks": { "text": "Type something" } } }"#).unwrap()
+            Any::from_json(r#"{ "text": { "blocks": { "text": "Type something" } } }"#)
+                .unwrap()
         );
         mgr.redo_blocking();
         assert_eq!(
@@ -1575,7 +1641,8 @@ mod test {
         mgr.redo_blocking();
         assert_eq!(
             design.to_json(&doc.transact()),
-            Any::from_json(r#"{ "text": { "blocks": { "text": "Something else" } } }"#).unwrap()
+            Any::from_json(r#"{ "text": { "blocks": { "text": "Something else" } } }"#)
+                .unwrap()
         );
     }
 
