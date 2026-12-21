@@ -328,3 +328,38 @@ fn highlighter_strokes_are_flagged_fixed_width_and_keep_the_flag_when_recoloured
     flags.sort();
     assert!(flags[0].iter().all(|c| *c == 5) && flags[1].iter().all(|c| *c == 5 | HIGHLIGHT));
 }
+
+#[test]
+fn a_slow_curve_keeps_its_shape_when_every_step_is_tiny() {
+    for (hz, zoom, speed) in [
+        (1000.0, 4.0, 150.0),
+        (240.0, 4.0, 40.0),
+        (1000.0, 1.0, 40.0),
+    ] {
+        let radius = 80.0 / zoom;
+        let step = speed / hz / 80.0;
+        let mut b = StrokeBuilder::new(Pen::default(), 0.5);
+        let mut angle = 0.0f32;
+        while angle < std::f32::consts::TAU {
+            b.point(
+                [radius * angle.cos(), radius * angle.sin()],
+                0.5,
+                zoom,
+                false,
+            );
+            angle += step;
+        }
+        let points: Vec<_> = b.points().copied().collect();
+        // Settled points and the live tail both stay on the circle, within a screen pixel.
+        for w in points.windows(2) {
+            let mid = [(w[0][0] + w[1][0]) / 2.0, (w[0][1] + w[1][1]) / 2.0];
+            let off = (mid[0].hypot(mid[1]) - radius).abs() * zoom;
+            assert!(off < 1.0, "{hz} Hz, zoom {zoom}: {off} px off the circle");
+        }
+        let reach = |axis: usize| {
+            points.iter().map(|p| p[axis]).fold(f32::MIN, f32::max)
+                - points.iter().map(|p| p[axis]).fold(f32::MAX, f32::min)
+        };
+        assert!(reach(0) > 1.95 * radius && reach(1) > 1.95 * radius);
+    }
+}

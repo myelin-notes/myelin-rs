@@ -116,16 +116,16 @@ impl StrokeBuilder {
 
     // The anchor (window[0]) must stay equal to settled.last().
     fn push(&mut self, p: P3) {
-        let n = self.window.len();
-        match self.window.last_mut() {
-            None => {
+        match self.window.as_mut_slice() {
+            [] => {
                 self.settled.push(p);
                 self.window.push(p);
                 self.simp.push(p);
                 return;
             }
-            Some(l) if n > 1 && (p[0] - l[0]).hypot(p[1] - l[1]) < 1.0 / 16.0 => *l = p,
-            Some(_) => self.window.push(p),
+            // Measured from the point before the tip: against the tip itself, a slow run of tiny steps would never add up.
+            [.., q, l] if (l[0] - q[0]).hypot(l[1] - q[1]) < 1.0 / 16.0 => *l = p,
+            _ => self.window.push(p),
         }
         self.resimplify();
     }
