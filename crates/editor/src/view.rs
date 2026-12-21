@@ -52,6 +52,7 @@ use crate::{
     textures::TextureCache,
 };
 
+mod clipboard;
 mod hud;
 
 pub use hud::{
@@ -498,10 +499,16 @@ impl CanvasView {
                     self.session.select(&self.doc, None);
                 }
             }
-            "v" if !typing
-                && self.session.editing().is_none()
-                && e.keystroke.modifiers.secondary()
-                && self.paste_images(window, cx) => {}
+            key @ ("c" | "x" | "v")
+                if !typing
+                    && self.session.editing().is_none()
+                    && e.keystroke.modifiers.secondary() =>
+            {
+                match key {
+                    "v" => self.paste(window, cx),
+                    _ => self.copy(key == "x", cx),
+                }
+            }
             _ => return,
         }
         cx.notify();

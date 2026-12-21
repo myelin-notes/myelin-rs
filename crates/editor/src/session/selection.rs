@@ -871,7 +871,7 @@ impl Session {
     }
 
     /// What the toolbar acts on: the group, else the single selection; strokes come highest index first so removing one keeps the rest valid.
-    fn targets(&self, doc: &Document) -> Vec<(ElementHandle, [f32; 4])> {
+    pub(super) fn targets(&self, doc: &Document) -> Vec<(ElementHandle, [f32; 4])> {
         let mut t: Vec<_> = if self.sel.group.is_empty() {
             self.selected_rect(doc).into_iter().collect()
         } else {

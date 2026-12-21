@@ -19,7 +19,8 @@ impl Chrome {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_popover(window, cx);
                     this.canvas.update(cx, |c, cx| {
-                        c.paste_images(window, cx);
+                        c.paste(window, cx);
+                        cx.notify();
                     });
                     cx.notify();
                 })),

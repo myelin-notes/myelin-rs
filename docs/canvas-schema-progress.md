@@ -310,4 +310,7 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [ ] Repository flag type editing and bulk flag edits (D81), images pasted while a page is being edited, and rendering of images and flags on a real GPU.
 - [x] D67 is implemented. Custom colours persist for ink, shapes, text boxes and formulas, and the entry is written with the first object that uses it. A coloured stroke stores nothing extra. The first custom colour adds about 60 bytes to a document and each further one about 20. Palette changes do not touch layer epochs or geometry.
 - [x] Toolbar swatches are saved per tool in the repository in Tauri's format. Selected shapes can change thickness.
-- [ ] Colours still open: rich text colour marks, a default colour for the text tool, remapping colours when pasting between documents, swatches added before the repository opens, swatches on web, and a test of the client's repository binding.
+- [ ] Colours still open: rich text colour marks, a default colour for the text tool, swatches added before the repository opens, swatches on web, and a test of the client's repository binding.
+- [x] D75 is implemented. A held invalid item no longer blocks the valid update it waits for.
+- [x] D76 is implemented. Canvas elements copy, cut and paste within and between documents with every stored field, including fields this version does not read. A paste is one undo step. Custom colours are matched to the destination's palette. Undo now checks the lock of every stroke in a joined run, where it had checked only the first.
+- [ ] Clipboard still open: D82, plain text pasted as a text element as Tauri does, two real windows, and pasted media through a repository save. Cutting many strokes grows faster than linearly.

@@ -129,9 +129,8 @@ fn pending_child_of_a_foreign_root_never_admits_its_parent() {
     assert!(reopened.layers().iter().any(|l| l.id == added));
 }
 
-// Open decision: a peer's bad pending item makes the honest dependency it waits on unappliable.
+// D75: a peer's bad pending item must not make the honest dependency it waits on unappliable.
 #[test]
-#[ignore = "open decision: poisoned pending updates block the valid dependency"]
 fn mistyped_pending_item_does_not_block_the_valid_update_it_waits_for() {
     let mut canvas = Document::new();
     canvas.add_layer();
@@ -146,8 +145,42 @@ fn mistyped_pending_item_does_not_block_the_valid_update_it_waits_for() {
     let bad = delta(&hostile, |d| {
         order.push_back(&mut d.transact_mut(), "not a marker");
     });
+    // A legitimate edit that is also waiting, and is discarded with the bad item.
+    let mut author = Document::load(&base).unwrap();
+    let first = author.add_layer();
+    let middle = author.session(Document::FORMAT).unwrap().state_vector();
+    let second = author.add_layer();
+    let held = author
+        .session(Document::FORMAT)
+        .unwrap()
+        .update_since(&middle);
+
     assert!(apply(&mut canvas, &bad));
+    assert!(apply(&mut canvas, &held));
+    let before = canvas.encode();
+    // Invalid by itself: rejected, and the held state stays.
+    let foreign = delta(&replica(&base), |d| {
+        d.get_or_insert_map("content")
+            .insert(&mut d.transact_mut(), "a", 1);
+    });
+    assert!(!apply(&mut canvas, &foreign));
+    assert_eq!(canvas.encode(), before);
+
     assert!(apply(&mut canvas, &valid));
+    assert!(Document::load(&canvas.encode()).is_ok());
+    assert!(canvas.layers().iter().all(|l| l.id != second));
+
+    // The ordinary exchange asks again for what was never integrated.
+    let state = canvas.session(Document::FORMAT).unwrap().state_vector();
+    let again = author
+        .session(Document::FORMAT)
+        .unwrap()
+        .update_since(&state);
+    assert!(apply(&mut canvas, &again));
+    for id in [first, second] {
+        assert!(canvas.layers().iter().any(|l| l.id == id));
+    }
+    assert!(Document::load(&canvas.encode()).is_ok());
 }
 
 fn mutations(bytes: &[u8]) -> impl Iterator<Item = Vec<u8>> + '_ {

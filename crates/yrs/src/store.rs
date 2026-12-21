@@ -88,6 +88,11 @@ impl Store {
         self.pending.as_ref()
     }
 
+    /// Replaces the pending update, so a caller can discard or restore it.
+    pub fn swap_pending_update(&mut self, next: Option<PendingUpdate>) -> Option<PendingUpdate> {
+        std::mem::replace(&mut self.pending, next)
+    }
+
     /// Returns a mutable reference to the pending update if it exists.
     pub fn pending_update_mut(&mut self) -> Option<&mut PendingUpdate> {
         self.pending.as_mut()

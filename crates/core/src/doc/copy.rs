@@ -1,0 +1,451 @@
+use super::*;
+use crate::stroke::{Geometry, palette_index};
+use yrs::{
+    In,
+    types::{AsPrelim, Delta},
+};
+
+const ANCHOR_FIELDS: [&str; 7] = [
+    "anchorTarget",
+    "frame",
+    "pos",
+    "space_before",
+    "makes_space",
+    "fallbackX",
+    "fallbackY",
+];
+
+/// Detached copies of elements in drawing order, with the media they reference.
+#[derive(Clone, Default)]
+pub struct Clip {
+    items: Vec<Item>,
+    media: Vec<Arc<[u8]>>,
+    /// The custom colours the items use, by their index in the source document.
+    colors: Vec<(u8, [u8; 4])>,
+}
+
+#[derive(Clone)]
+enum Item {
+    Stroke {
+        geometry: Geometry,
+        locked: bool,
+    },
+    /// The raw record, so fields this version does not read are copied too.
+    Block {
+        rect: [f32; 4],
+        fields: MapPrelim,
+    },
+}
+
+impl Clip {
+    pub fn is_empty(&self) -> bool {
+        self.items.is_empty()
+    }
+}
+
+fn block_color(fields: &MapPrelim) -> Option<u8> {
+    let Some(In::Any(Any::Number(color))) = fields.get("color") else {
+        return None;
+    };
+    let color = color.as_f64()?;
+    (color.fract() == 0. && (0. ..256.).contains(&color)).then_some(color as u8)
+}
+
+impl Item {
+    fn color(&self) -> Option<u8> {
+        match self {
+            Self::Stroke { geometry, .. } => {
+                geometry.samples().next().map(|s| palette_index(s.color))
+            }
+            Self::Block { fields, .. } => block_color(fields),
+        }
+    }
+}
+
+impl Document {
+    /// `displayed` overrides stored rects, for cards the editor places itself.
+    pub fn copy_elements(
+        &self,
+        elements: &[ElementHandle],
+        displayed: &HashMap<BlockId, [f32; 4]>,
+    ) -> Clip {
+        let (mut blocks, mut inks) = (HashSet::new(), HashSet::new());
+        let mut strokes = HashMap::<LayerId, HashSet<u32>>::new();
+        for element in elements {
+            match *element {
+                ElementHandle::Block(id) => {
+                    blocks.insert(id);
+                }
+                ElementHandle::Stroke { layer, index } => {
+                    strokes.entry(layer).or_default().insert(index);
+                }
+                ElementHandle::Ink { page, id } => {
+                    inks.insert((page, id));
+                }
+            }
+        }
+        let (fallback, pdf) = (self.fallback_ink(), self.pdf_ink());
+        let txn = self.doc.transact();
+        let mut clip = Clip::default();
+        let mut blobs = HashSet::new();
+        let rects = std::cell::RefCell::new(pdf::PdfRects::default());
+        let ink_locked = |page, id| {
+            let rects = &mut *rects.borrow_mut();
+            self.registered_stroke_lock(&txn, page, id, rects)
+                || self
+                    .ink_record(&txn, page, id, rects)
+                    .is_some_and(|map| locks::is_set(&txn, &map, "locked"))
+        };
+        let world = |ink: &FallbackInk, items: &mut Vec<Item>| {
+            let geometry = if ink.wide.is_empty() {
+                Geometry::Packed(ink.points.clone())
+            } else {
+                Geometry::Wide(ink.wide.clone())
+            };
+            items.push(Item::Stroke {
+                geometry,
+                locked: ink_locked(ink.page, ink.id),
+            });
+        };
+        for layer in &self.layers {
+            let by_id: HashMap<_, _> = layer.blocks.iter().map(|b| (b.id, b)).collect();
+            for run in layer.paint_order() {
+                let id = match run {
+                    PaintRun::Strokes(range) => {
+                        if let Some(picked) = strokes.get(&layer.id) {
+                            for index in range.filter(|i| picked.contains(i)) {
+                                let Some((id, _)) = layer.bases.get(index) else {
+                                    continue;
+                                };
+                                if let Some(geometry) = layer.bases.display(index) {
+                                    clip.items.push(Item::Stroke {
+                                        geometry,
+                                        locked: self.stroke_lock(&txn, layer, id),
+                                    });
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    PaintRun::Block(id) => id,
+                };
+                let whole = blocks.contains(&id);
+                let Some(block) = by_id.get(&id) else {
+                    continue;
+                };
+                if whole && let Some(map) = self.block_map(layer.id, id) {
+                    let mut fields = map.as_prelim(&txn);
+                    // Projected ink is copied as free strokes below.
+                    fields.remove("ink");
+                    for value in fields.values() {
+                        self.collect_media(value, &mut blobs, &mut clip.media);
+                    }
+                    let rect = displayed.get(&id).copied().unwrap_or(block.rect);
+                    clip.items.push(Item::Block { rect, fields });
+                }
+                if let BlockKind::Page(page) = &block.kind {
+                    for ink in &page.ink {
+                        if !whole && !inks.contains(&(id, ink.id)) {
+                            continue;
+                        }
+                        let Some(([x, y], _)) = self.ink_origin(id, ink.id) else {
+                            continue;
+                        };
+                        if let Some(geometry) = ink
+                            .geometry()
+                            .mapped(|[px, py, r]| [px + x, py + y, r], None)
+                        {
+                            clip.items.push(Item::Stroke {
+                                geometry,
+                                locked: ink_locked(id, ink.id),
+                            });
+                        }
+                    }
+                }
+                for ink in pdf.iter().filter(|ink| ink.page == id) {
+                    if whole || inks.contains(&(id, ink.id)) {
+                        world(ink, &mut clip.items);
+                    }
+                }
+            }
+            for ink in fallback.iter().filter(|ink| ink.layer == layer.id) {
+                if blocks.contains(&ink.page) || inks.contains(&(ink.page, ink.id)) {
+                    world(ink, &mut clip.items);
+                }
+            }
+        }
+        let used: HashSet<_> = clip.items.iter().filter_map(Item::color).collect();
+        clip.colors = self.colors();
+        clip.colors.retain(|c| used.contains(&c.0));
+        clip
+    }
+
+    fn collect_media(&self, value: &In, seen: &mut HashSet<String>, out: &mut Vec<Arc<[u8]>>) {
+        let mut add = |id: &str| {
+            if let Some(bytes) = self.blobs.get(id)
+                && seen.insert(id.to_owned())
+            {
+                out.push(bytes);
+            }
+        };
+        match value {
+            In::Any(value) => {
+                let mut stack = vec![value];
+                while let Some(value) = stack.pop() {
+                    match value {
+                        Any::Buffer(bytes) => {
+                            if let Some(id) = block::media_digest(bytes) {
+                                add(&id);
+                            }
+                        }
+                        Any::String(id) if id.len() == 64 => add(id),
+                        Any::Array(values) => stack.extend(values.iter()),
+                        Any::Map(values) => stack.extend(values.values()),
+                        _ => {}
+                    }
+                }
+            }
+            In::Map(map) => map.values().for_each(|v| self.collect_media(v, seen, out)),
+            In::Array(array) => array.iter().for_each(|v| self.collect_media(v, seen, out)),
+            In::Text(text) => {
+                for delta in text.iter() {
+                    if let Delta::Inserted(value, _) = delta {
+                        self.collect_media(value, seen, out);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Appends `clip` above `layer` in one undo step, moved by `shift`. Anchors are dropped and
+    /// every copy gets a new UUID. Returns nothing when the layer is missing or locked.
+    pub fn paste_elements(
+        &mut self,
+        clip: &Clip,
+        layer: LayerId,
+        [dx, dy]: [f32; 2],
+    ) -> Vec<ElementHandle> {
+        if clip.is_empty()
+            || self.layer_locked(layer)
+            || !self.layers.iter().any(|l| l.id == layer)
+            || !(dx.is_finite() && dy.is_finite())
+        {
+            return Vec::new();
+        }
+        let Some(map) = self.bucket_map(layer) else {
+            return Vec::new();
+        };
+        for bytes in &clip.media {
+            self.blobs.insert(bytes.clone());
+        }
+        let mut order = self
+            .blocks(layer)
+            .iter()
+            .map(|block| block.order)
+            .max()
+            .map_or(0, |order| order.saturating_add(1));
+        self.canvas_undo_boundary();
+        let (slots, colors) = self.adopt_colors(&clip.colors);
+        // A colour the source had lost showed as theme ink, and must not pick up one from here.
+        let paste_color = |index: u8| match slots.get(&index) {
+            Some(slot) => *slot,
+            None if index < FIRST_CUSTOM => index,
+            None => 0,
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        for color in &colors {
+            color.write(&mut txn);
+        }
+        let array = match map.get(&txn, "strokes") {
+            Some(Out::YArray(array)) => array,
+            _ => map.insert(&mut txn, "strokes", ArrayPrelim::default()),
+        };
+        let child = |txn: &mut TransactionMut, key: &'static str| match map.get(txn, key) {
+            Some(Out::YMap(child)) => child,
+            _ => map.insert(txn, key, MapPrelim::default()),
+        };
+        let blocks = child(&mut txn, "blocks");
+        let active = child(&mut txn, placement::ACTIVE);
+        let at = array.len(&txn);
+        // One insert: yrs walks the array to find the end for each separate push.
+        let mut values = Vec::with_capacity(clip.items.len());
+        let (mut pasted, mut audio) = (Vec::new(), Vec::new());
+        for item in &clip.items {
+            match item {
+                Item::Stroke { geometry, locked } => {
+                    let color = item
+                        .color()
+                        .filter(|&c| paste_color(c) != c)
+                        .map(paste_color);
+                    let moved;
+                    let geometry = if [dx, dy] == [0.; 2] && color.is_none() {
+                        geometry
+                    } else {
+                        let Some(next) =
+                            geometry.mapped(|[x, y, r]| [x + dx, y + dy, r], color)
+                        else {
+                            continue;
+                        };
+                        moved = next;
+                        &moved
+                    };
+                    let id = Id::new();
+                    values.push(stroke_blob_bytes(id, &geometry.bytes()));
+                    if *locked {
+                        map.insert(&mut txn, format!("locked:{id}"), true);
+                    }
+                    pasted.push((id, false));
+                }
+                Item::Block { rect, fields } => {
+                    let rect = [rect[0] + dx, rect[1] + dy, rect[2], rect[3]];
+                    if !block::valid_rect(rect) {
+                        continue;
+                    }
+                    let id = Id::new();
+                    let mut fields = fields.clone();
+                    for key in ANCHOR_FIELDS {
+                        fields.remove(key);
+                    }
+                    for (key, value) in block::rect_fields(rect) {
+                        fields.insert(key.into(), value.into());
+                    }
+                    fields.insert("order".into(), Any::from(f64::from(order)).into());
+                    order = order.saturating_add(1);
+                    if let Some(color) = block_color(&fields) {
+                        let color = Any::from(f64::from(paste_color(color)));
+                        fields.insert("color".into(), color.into());
+                    }
+                    let kind = match fields.get("kind") {
+                        Some(In::Any(Any::String(kind))) => kind.clone(),
+                        _ => "".into(),
+                    };
+                    match &*kind {
+                        "pdf" => fresh_pdf_pages(&mut fields),
+                        // The paster owns an empty recording slot; transcription stays with
+                        // the source.
+                        "audio" => {
+                            fields.remove("creatorPeerId");
+                            fields.remove("transcribingPeerId");
+                            audio.push(id);
+                        }
+                        _ => {}
+                    }
+                    blocks.insert(&mut txn, id.to_string(), fields);
+                    if kind.as_ref() == "page"
+                        && let Some(Out::YMap(homes)) = map.get(&txn, page_ink::HOMES)
+                    {
+                        homes.insert(&mut txn, id.to_string(), MapPrelim::default());
+                    }
+                    let (marker, value) = placement::Marker::new(at + values.len() as u32, id);
+                    active.insert(&mut txn, id.to_string(), marker.token_bytes());
+                    values.push(value);
+                    pasted.push((id, true));
+                }
+            }
+        }
+        array.insert_range(&mut txn, at, values);
+        drop(txn);
+        self.project_pending();
+        self.canvas_undo_boundary();
+        self.local_audio.extend(audio);
+        let Some(target) = self.layers.iter().find(|l| l.id == layer) else {
+            return Vec::new();
+        };
+        pasted
+            .into_iter()
+            .filter_map(|(id, is_block)| {
+                if is_block {
+                    Some(ElementHandle::Block(id))
+                } else {
+                    let index = target.stroke_index(id)?;
+                    Some(ElementHandle::Stroke { layer, index })
+                }
+            })
+            .collect()
+    }
+}
+
+/// D52: a copied PDF gets new page UUIDs, with its order, blanks and text following them.
+fn fresh_pdf_pages(fields: &mut MapPrelim) {
+    let mut ids = HashMap::<[u8; 16], Id>::new();
+    let fresh = |ids: &mut HashMap<[u8; 16], Id>, bytes: &mut [u8]| {
+        if let Ok(old) = <[u8; 16]>::try_from(&*bytes)
+            && let Some(new) = ids.get(&old)
+        {
+            bytes.copy_from_slice(new.as_bytes());
+        }
+    };
+    let Some(In::Any(Any::Array(source))) = fields.get("pdfSource") else {
+        return;
+    };
+    let [blob, Any::Buffer(records)] = source.as_ref() else {
+        return;
+    };
+    let (blob, mut records) = (blob.clone(), records.to_vec());
+    for record in records.chunks_exact_mut(24) {
+        let old: [u8; 16] = record[..16].try_into().unwrap();
+        record[..16].copy_from_slice(ids.entry(old).or_insert_with(Id::new).as_bytes());
+    }
+    let source = vec![blob, Any::Buffer(records.into())];
+    fields.insert("pdfSource".into(), Any::from(source).into());
+    if let Some(In::Map(order)) = fields.get_mut(pdf::ORDER) {
+        if let Some(In::Map(blanks)) = order.get("blanks") {
+            for key in blanks.keys() {
+                if let Ok(id) = key.parse::<Id>() {
+                    ids.entry(*id.as_bytes()).or_insert_with(Id::new);
+                }
+            }
+        }
+        for name in ["active", "removed", "blanks"] {
+            let Some(In::Map(map)) = order.get_mut(name) else {
+                continue;
+            };
+            rekey(map, &ids);
+            if name == "blanks" {
+                for value in map.values_mut() {
+                    if let In::Any(Any::Buffer(bytes)) = value
+                        && bytes.len() >= 16
+                    {
+                        let mut next = bytes.to_vec();
+                        fresh(&mut ids, &mut next[..16]);
+                        *bytes = next.into();
+                    }
+                }
+            }
+        }
+        if let Some(In::Array(markers)) = order.get("markers") {
+            let markers: Vec<In> = markers
+                .iter()
+                .map(|marker| match marker {
+                    In::Any(Any::Buffer(bytes)) if bytes.len() == 49 => {
+                        let mut next = bytes.to_vec();
+                        fresh(&mut ids, &mut next[1..17]);
+                        fresh(&mut ids, &mut next[33..]);
+                        In::Any(Any::Buffer(next.into()))
+                    }
+                    other => other.clone(),
+                })
+                .collect();
+            order.insert("markers".into(), In::Array(ArrayPrelim::from(markers)));
+        }
+    }
+    if let Some(In::Map(text)) = fields.get_mut(pdf::PAGE_TEXT) {
+        rekey(text, &ids);
+    }
+}
+
+fn rekey(map: &mut MapPrelim, ids: &HashMap<[u8; 16], Id>) {
+    let renamed: Vec<_> = map
+        .keys()
+        .filter_map(|key| {
+            let id = key.parse::<Id>().ok()?;
+            Some((key.clone(), ids.get(id.as_bytes())?.to_string()))
+        })
+        .collect();
+    for (old, new) in renamed {
+        if let Some(value) = map.remove(&old) {
+            map.insert(new.into(), value);
+        }
+    }
+}

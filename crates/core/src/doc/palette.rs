@@ -65,7 +65,13 @@ impl Document {
 
     /// The index `rgba` has or would get. A full palette gives the nearest colour it holds, or 0.
     pub fn color_slot(&self, rgba: [u8; 4]) -> u8 {
-        let colors = self.colors();
+        self.color_slot_beside(rgba, &[])
+    }
+
+    /// `color_slot` once `new` entries have been written.
+    fn color_slot_beside(&self, rgba: [u8; 4], new: &[(u8, [u8; 4])]) -> u8 {
+        let mut colors = self.colors();
+        colors.extend_from_slice(new);
         if let Some(c) = colors.iter().find(|c| c.1 == rgba) {
             return c.0;
         }
@@ -76,8 +82,10 @@ impl Document {
         let vacant = (0..SLOTS)
             .map(|i| FIRST_CUSTOM + (home + i) % SLOTS)
             .find(|slot| {
-                map.as_ref()
-                    .is_none_or(|m| !m.contains_key(&txn, &slot.to_string()))
+                !new.iter().any(|c| c.0 == *slot)
+                    && map
+                        .as_ref()
+                        .is_none_or(|m| !m.contains_key(&txn, &slot.to_string()))
             });
         vacant.unwrap_or_else(|| {
             let distance = |other: [u8; 4]| -> u32 {
@@ -104,7 +112,35 @@ impl Document {
     /// Call before opening the transaction that writes ink or an object coloured `color`.
     pub(super) fn color_entry(&mut self, color: u8) -> Option<ColorEntry> {
         let (slot, rgba) = self.declared_color?;
-        if stroke::palette_index(color) != slot || slot < FIRST_CUSTOM {
+        if stroke::palette_index(color) != slot {
+            return None;
+        }
+        self.new_color(slot, rgba)
+    }
+
+    /// Where another document's colours land here, and the entries to write with their first use.
+    pub(super) fn adopt_colors(
+        &mut self,
+        colors: &[(u8, [u8; 4])],
+    ) -> (HashMap<u8, u8>, Vec<ColorEntry>) {
+        let (mut slots, mut new) = (HashMap::new(), Vec::new());
+        for &(from, rgba) in colors {
+            let slot = self.color_slot_beside(rgba, &new);
+            slots.insert(from, slot);
+            if !new.iter().any(|c| c.0 == slot) {
+                new.push((slot, rgba));
+            }
+        }
+        let entries = new
+            .into_iter()
+            .filter_map(|(slot, rgba)| self.new_color(slot, rgba))
+            .collect();
+        (slots, entries)
+    }
+
+    /// `None` when the slot is a preset or already recorded.
+    fn new_color(&mut self, slot: u8, rgba: [u8; 4]) -> Option<ColorEntry> {
+        if slot < FIRST_CUSTOM {
             return None;
         }
         let map = {

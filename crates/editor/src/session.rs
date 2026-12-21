@@ -11,6 +11,7 @@ use myelin_core::{
 };
 use web_time::Instant;
 
+mod clipboard;
 mod crop;
 mod eraser;
 mod flag;
@@ -27,6 +28,7 @@ use crate::{
     ruler::{Ruler, Side},
 };
 
+pub use clipboard::Clipboard;
 pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
 use selection::{AnchorSite, Gesture, Selection, anchor_site};
 pub use selection::{AnchorUi, Handle, SELECT_PAD_PX, THICKNESS};
@@ -218,6 +220,8 @@ pub struct Session {
     erasing: eraser::Erasing,
     hardware: eraser::Hardware,
     previous: Option<Tool>,
+    /// The last copy pasted and how many times, so repeats cascade.
+    pasted: Option<(std::rc::Rc<Clipboard>, u32)>,
 }
 
 impl Session {

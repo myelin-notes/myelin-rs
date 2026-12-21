@@ -33,10 +33,19 @@ impl Document {
 
     fn locked_history_target(&self, step: &StackItem<()>) -> Option<Id> {
         let txn = self.doc.transact();
+        // A paste writes a copy's lock in the step that creates it, which must not block undoing it.
+        let mut authored = HashSet::new();
+        step.visit_items(&txn, |root, path, _| {
+            if root == "buckets" {
+                authored.extend(authored_lock(path));
+            }
+        });
         let mut blocked = None;
         step.visit_items(&txn, |root, path, content| {
             if blocked.is_none() {
-                blocked = self.history_lock(&txn, root, path, content);
+                blocked = self
+                    .history_lock(&txn, root, path, content)
+                    .filter(|id| !authored.contains(id));
             }
         });
         blocked
@@ -174,19 +183,25 @@ impl Document {
                         stroke_lock(id(2)?).or_else(|| route_lock(true)(content))
                     }
                     Some("strokes") => {
-                        let record = find_buffer(content, |bytes| {
-                            Marker::decode(0, bytes)
-                                .map(|marker| (marker.id, true))
-                                .or_else(|| {
-                                    strokes::record(bytes).map(|(source, _)| (source, false))
-                                })
-                        });
-                        match record {
-                            Some((marker, true)) => {
-                                layer_lock(owner).or_else(|| stroke_lock(marker))
+                        let check = |bytes: &[u8]| {
+                            if let Some(marker) = Marker::decode(0, bytes) {
+                                layer_lock(owner).or_else(|| stroke_lock(marker.id))
+                            } else if let Some((source, _)) = strokes::record(bytes) {
+                                membership_lock(source)
+                            } else {
+                                layer_lock(owner)
                             }
-                            Some((source, false)) => membership_lock(source),
-                            None => layer_lock(owner),
+                        };
+                        // Adjacent inserts share one item, so every record needs its own check.
+                        match content {
+                            ItemContent::Any(values) => {
+                                values.iter().find_map(|value| match value {
+                                    Any::Buffer(bytes) => check(bytes),
+                                    _ => layer_lock(owner),
+                                })
+                            }
+                            ItemContent::Binary(bytes) => check(bytes),
+                            _ => layer_lock(owner),
                         }
                     }
                     Some(strokes::CUTS) => match content {
@@ -247,6 +262,18 @@ impl Document {
             }
             _ => None,
         }
+    }
+}
+
+fn authored_lock(path: &[Option<Arc<str>>]) -> Option<Id> {
+    match path {
+        [_, Some(key)] => key.strip_prefix("locked:")?.parse().ok(),
+        [_, Some(blocks), Some(block), Some(key)]
+            if &**blocks == "blocks" && &**key == "locked" =>
+        {
+            block.parse().ok()
+        }
+        _ => None,
     }
 }
 

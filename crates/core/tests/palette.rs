@@ -3,7 +3,7 @@ mod common;
 use common::new_page;
 use myelin_core::{
     block::{BlockId, BlockKind},
-    doc::{Document, FIRST_CUSTOM, LayerId},
+    doc::{Document, ElementHandle, FIRST_CUSTOM, LayerId},
     shape::Shape,
     stroke::{self, Geometry},
 };
@@ -333,4 +333,46 @@ fn a_copied_colour_is_reallocated_in_the_destination() {
     let copied = draw(&mut destination, target, color_of(&source, index).unwrap());
     assert_ne!(copied, index);
     assert_eq!(color_of(&destination, copied), Some(RED));
+}
+
+#[test]
+fn pasting_remaps_colours_that_contend_for_one_slot_here_or_among_themselves() {
+    let (red, other) = ([200, 10, 20, 255], colliding([200, 10, 20, 255]));
+    let mut from = Document::new();
+    let source = from.add_layer();
+    // Both start at one slot, so the source keeps them in two and the destination must too.
+    let slots = [draw(&mut from, source, red), draw(&mut from, source, other)];
+    let lost = (FIRST_CUSTOM..128).find(|i| !slots.contains(i)).unwrap();
+    from.add_block(source, [0., 0., 10., 10.], shape(lost))
+        .unwrap();
+    let mut elements: Vec<_> = (0..2)
+        .map(|index| ElementHandle::Stroke {
+            layer: source,
+            index,
+        })
+        .collect();
+    elements.push(ElementHandle::Block(from.blocks(source)[0].id));
+    let clip = from.copy_elements(&elements, &Default::default());
+
+    let mut to = Document::new();
+    let layer = to.add_layer();
+    // The second colour is already here, in the slot the first one had in the source.
+    let held = draw(&mut to, layer, other);
+    assert_eq!(held, slots[0]);
+    to.enable_canvas_history();
+    assert_eq!(to.paste_elements(&clip, layer, [5., 0.]).len(), 3);
+    for doc in [&to, &Document::load(&to.encode()).unwrap()] {
+        let pasted: Vec<_> = stroke_colors(doc, layer)[1..]
+            .iter()
+            .map(|i| color_of(doc, *i))
+            .collect();
+        assert_eq!(pasted, [Some(red), Some(other)]);
+        let BlockKind::Shape { color, .. } = doc.blocks(layer)[0].kind else {
+            panic!("shape")
+        };
+        assert_eq!(color, 0, "a colour the source had lost stays theme ink");
+        assert_eq!(doc.colors().len(), 2);
+    }
+    assert!(to.canvas_undo(false));
+    assert_eq!(stroke_colors(&to, layer).len(), 1);
 }

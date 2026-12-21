@@ -371,6 +371,45 @@ fn the_insert_menu_opens_walks_chooses_and_closes_by_key() {
     );
 }
 
+fn selections_copy_cut_and_paste_from_keys_toolbar_and_menu() {
+    let mut ui = open(1440., 900.);
+    let at = |x, y| gpui::point(gpui::px(x), gpui::px(y));
+    // Draw a stroke, then pick it up with the select tool.
+    ui.mouse_click(at(650., 400.));
+    ui.click("tool-1");
+    let select = |ui: &mut Harness| ui.mouse_click(at(650., 400.));
+    select(&mut ui);
+    assert!(ui.find("copy").is_some() && ui.find("cut").is_some());
+    // The bar fades out before it leaves the tree.
+    let gone = |ui: &mut Harness| {
+        ui.advance(std::time::Duration::from_secs(1));
+        ui.find("delete").is_none()
+    };
+    let paste_by_menu = |ui: &mut Harness| {
+        ui.click("insert");
+        ui.click("insert-paste");
+    };
+
+    ui.press("secondary-c");
+    ui.press("delete");
+    assert!(gone(&mut ui));
+    ui.press("secondary-v");
+    assert!(ui.find("delete").is_some(), "the paste is selected");
+
+    ui.click("cut");
+    assert!(gone(&mut ui));
+    paste_by_menu(&mut ui);
+    assert!(ui.find("delete").is_some());
+
+    ui.press("secondary-x");
+    assert!(gone(&mut ui));
+    ui.press("secondary-v");
+    ui.click("copy");
+    ui.press("delete");
+    paste_by_menu(&mut ui);
+    assert!(ui.find("delete").is_some());
+}
+
 fn layer_rows_are_a_radio_group_over_the_active_layer() {
     let mut ui = open(1440., 900.);
     ui.click("layers-toggle");
@@ -520,6 +559,10 @@ fn main() {
             select_panel_switches_between_rectangle_and_lasso,
         ),
         ("select_panel_looks_the_same", select_panel_looks_the_same),
+        (
+            "selections_copy_cut_and_paste_from_keys_toolbar_and_menu",
+            selections_copy_cut_and_paste_from_keys_toolbar_and_menu,
+        ),
         (
             "pen_size_slider_writes_through",
             pen_size_slider_writes_through,

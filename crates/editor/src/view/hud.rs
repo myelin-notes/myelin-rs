@@ -808,6 +808,31 @@ impl Chrome {
                     },
                 )
             });
+            let clipboard = [
+                (
+                    "copy",
+                    ui::t!(cx, canvas.selectionToolbar.copy),
+                    icons::COPY,
+                ),
+                ("cut", ui::t!(cx, canvas.selectionToolbar.cut), icons::CUT),
+            ]
+            .map(|(id, label, glyph)| {
+                let b = ui::bar_button(
+                    id,
+                    label.clone(),
+                    Some(glyph),
+                    false,
+                    !live,
+                    None,
+                    th,
+                    layout,
+                )
+                .tooltip(ui::tip(label, None));
+                if !live {
+                    return b;
+                }
+                b.on_click(self.act(move |this, _, cx| this.copy(id == "cut", cx)))
+            });
             let delete = self.bar_button(
                 th,
                 layout,
@@ -849,6 +874,7 @@ impl Chrome {
                     b.child(d).child(ui::divider(th, false).mx(px(3.)))
                 })
                 .when_some(lock, |b, lock| b.child(lock))
+                .children(clipboard)
                 .child(delete)
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();

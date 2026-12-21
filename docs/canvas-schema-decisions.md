@@ -385,3 +385,11 @@ A stores spacing in the sparse per-cell records of D70. B stores it as formattin
 ## D81 — Repository flag edits and locks
 
 Tauri's repository-wide flag edits remove, retype and rename flags without checking element locks. A adds one core operation limited to those three edits on flag blocks. B uses the normal calls and reports locked flags as skipped. Selected A for parity. Under B a deleted type would leave locked flags pointing at nothing. Both must open each affected canvas, so memory and speed are equal, and neither stores anything new. A costs one narrow write path that skips element locks. Edits made on the canvas still respect them.
+
+## D82 — Ink copied with its page
+
+A pastes ink from a copied page or PDF as free strokes. B attaches it to the copied page. Selected B, which amends D76 for ink that travels with its page. The placement adds about the same bytes the original has, and one map write per stroke. Without it, moving the pasted page leaves its ink behind. Elements copied without their page still lose their anchor. The current code does A. B follows once D74 settles the placement format.
+
+## D83 — Reach of the canvas clipboard
+
+A keeps copied elements in memory and shares them between windows of one process. B also serializes them with their media onto the system clipboard. Selected A. A shares media bytes and costs only the copied geometry. B needs a wire format and encodes tens of megabytes for a PDF on every copy. Reconsider B when a web build needs pasting between tabs. There is no duplicate command, because Tauri has none.

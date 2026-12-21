@@ -1,6 +1,7 @@
 mod anchors;
 mod audio;
 mod autoformat;
+mod copy;
 mod destinations;
 mod history;
 mod locks;
@@ -49,6 +50,7 @@ pub use crate::anchor::Anchor;
 pub use audio::TranscriptSegment;
 pub(crate) use audio::read_audio_transcript;
 pub use autoformat::Autoformat;
+pub use copy::Clip;
 pub use history::HistoryResult;
 pub use page_ink::FallbackInk;
 pub use pdf::{PDF_PAGE_GAP, PdfFrame, PdfPage, PdfPageSource, pdf_page_rects, pdf_page_scale};
@@ -747,7 +749,16 @@ impl Document {
     fn apply_update(&mut self, bytes: &[u8]) -> Result<(), Error> {
         let update = Self::decode_update(bytes)?;
         let mut txn = self.doc.transact_mut_with(REMOTE);
-        Self::validate_update_roots(&update, Some(ReadTxn::store(&txn)))?;
+        if let Err(error) = Self::validate_update_roots(&update, Some(ReadTxn::store(&txn))) {
+            // D75: a held item must not veto the honest update it waits for. Discarded items
+            // never integrated, so the state vector still asks for them.
+            let store = yrs::WriteTxn::store_mut(&mut txn);
+            let held = store.swap_pending_update(None);
+            if held.is_none() || Self::validate_update_roots(&update, Some(store)).is_err() {
+                store.swap_pending_update(held);
+                return Err(error);
+            }
+        }
         txn.apply_update(update)?;
         drop(txn);
         self.project_pending();

@@ -40,7 +40,7 @@ impl Document {
         true
     }
 
-    fn ink_record(
+    pub(super) fn ink_record(
         &self,
         txn: &impl ReadTxn,
         page: Id,

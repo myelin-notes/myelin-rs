@@ -79,6 +79,8 @@ icons! {
     GIT_BRANCH = "git-branch",
     USER = "user",
     BUILDING = "building-2",
+    COPY = "copy",
+    CUT = "scissors",
 }
 
 pub fn assets() -> AssetRegistry {
