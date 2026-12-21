@@ -1260,8 +1260,12 @@ impl Document {
         if !self.registered_ink_visible(page, id) {
             return false;
         }
+        let palette = self.color_entry(color);
         let entry = &self.registered_ink[&id];
         let mut txn = self.doc.transact_mut_with(CUT);
+        if let Some(palette) = &palette {
+            palette.write(&mut txn);
+        }
         strokes::Properties::read(&txn, &entry.bucket).write_color(&mut txn, id, color);
         drop(txn);
         self.project_pending();
@@ -1599,7 +1603,14 @@ impl Document {
             PreviousInkLocation::Layer(layer),
             ([0.; 2], 1.),
         )?;
+        let color = world
+            .samples()
+            .next()
+            .and_then(|p| self.color_entry(p.color));
         let mut txn = self.doc.transact_mut_with(CUT);
+        if let Some(color) = &color {
+            color.write(&mut txn);
+        }
         self.write_page_ink(&mut txn, layer, frame, id, world, placement)?;
         drop(txn);
         self.project_pending();

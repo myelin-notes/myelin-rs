@@ -203,7 +203,7 @@ impl Document {
             Some(map) => map,
             None if value.is_none() => return true,
             None => {
-                let seed = Self::style_seed();
+                let seed = Self::metadata_seed();
                 if self
                     .doc
                     .transact_mut_with(REMOTE)
@@ -228,18 +228,17 @@ impl Document {
         true
     }
 
-    fn style_seed() -> yrs::Update {
+    pub(super) fn metadata_seed() -> yrs::Update {
         static BYTES: std::sync::OnceLock<Vec<u8>> = std::sync::OnceLock::new();
         let bytes = BYTES.get_or_init(|| {
             // All peers must introduce the same metadata branch if their first edits are concurrent.
             let seed = Doc::with_client_id(0);
             let layers = seed.get_or_insert_map("layers");
             let mut txn = seed.transact_mut();
-            layers.insert(
-                &mut txn,
-                METADATA,
-                MapPrelim::from_iter([("style", In::from(MapPrelim::default()))]),
-            );
+            // Insertion order fixes the item clocks: append new branches, never reorder.
+            let meta = layers.insert(&mut txn, METADATA, MapPrelim::default());
+            meta.insert(&mut txn, "style", MapPrelim::default());
+            meta.insert(&mut txn, "colors", MapPrelim::default());
             txn.encode_state_as_update_v1(&StateVector::default())
         });
         yrs::Update::decode_v1(bytes).expect("fixed metadata initialization")

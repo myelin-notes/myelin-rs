@@ -148,6 +148,82 @@ fn custom_color_can_be_added_and_removed() {
     assert_eq!(gone, before);
 }
 
+thread_local! {
+    static SAVED: std::cell::RefCell<String> = Default::default();
+}
+
+fn saved_swatches_reach_the_app_and_stop_at_eight() {
+    let mut ui = open(1440., 900.);
+    ui.cx.update(|cx| {
+        cx.set_global(editor::SwatchStore(|colors, _| {
+            SAVED.set(colors.to_string());
+        }))
+    });
+    open_pen_panel(&mut ui);
+    for n in 0..8 {
+        ui.click("pen-color-add");
+        ui.set_value("pen-color-picker.hue", f64::from(n) * 40.);
+        ui.click("pen-color-commit");
+        close_modal(&mut ui);
+    }
+    assert!(ui.find("pen-color-add").is_none());
+    let saved: serde_json::Value = SAVED.with_borrow(|s| serde_json::from_str(s).unwrap());
+    assert_eq!(saved["pen"].as_array().unwrap().len(), 8);
+    assert_eq!(saved["highlighter"], serde_json::json!([]));
+}
+
+fn a_selected_shape_offers_colour_and_thickness() {
+    use myelin_core::{block::BlockKind, shape::Shape};
+    let editor = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = editor.clone();
+    let mut ui = Harness::open(
+        1440.,
+        900.,
+        editor::bind_text_input_keys,
+        move |window, cx| {
+            let e = cx.new(|cx| Editor::new(window, cx));
+            *slot.borrow_mut() = Some(e.clone());
+            e
+        },
+    );
+    let editor = editor.borrow_mut().take().unwrap();
+    let id = ui.cx.update(|cx| {
+        editor.update(cx, |e, cx| {
+            e.edit_canvas(cx, |d, s| {
+                let layer = d.add_layer();
+                let id = d
+                    .add_block(
+                        layer,
+                        [500., 300., 100., 60.],
+                        BlockKind::Shape {
+                            shape: Shape::Rect,
+                            color: 0,
+                            size: 4.,
+                            dashed: false,
+                            filled: false,
+                        },
+                    )
+                    .unwrap();
+                s.set_tool(editor::session::Tool::Select);
+                s.selected = Some(myelin_core::doc::ElementHandle::Block(id));
+                id
+            })
+        })
+    });
+    ui.advance(std::time::Duration::from_secs(1));
+    ui.click("ink-color");
+    ui.set_value("shape-thickness", 17.);
+    let size = ui.cx.update(|cx| {
+        editor.update(cx, |e, cx| {
+            e.edit_canvas(cx, |d, _| match d.find_block(id).unwrap().1.kind {
+                BlockKind::Shape { size, .. } => size,
+                _ => panic!(),
+            })
+        })
+    });
+    assert_eq!(size, 17.);
+}
+
 fn picked_hue_is_what_gets_added() {
     let mut ui = open(1440., 900.);
     open_pen_panel(&mut ui);
@@ -455,6 +531,14 @@ fn main() {
         (
             "custom_color_can_be_added_and_removed",
             custom_color_can_be_added_and_removed,
+        ),
+        (
+            "saved_swatches_reach_the_app_and_stop_at_eight",
+            saved_swatches_reach_the_app_and_stop_at_eight,
+        ),
+        (
+            "a_selected_shape_offers_colour_and_thickness",
+            a_selected_shape_offers_colour_and_thickness,
         ),
         (
             "picked_hue_is_what_gets_added",

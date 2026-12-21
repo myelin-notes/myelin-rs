@@ -306,11 +306,15 @@ impl Document {
         let Some(Out::YMap(e)) = m.get(&self.doc.transact(), &id.to_string()) else {
             return;
         };
-        e.insert(
-            &mut self.doc.transact_mut_with(LOCAL),
-            "points",
-            blob_bytes(&points),
-        );
+        let color = points
+            .first()
+            .and_then(|w| self.color_entry(stroke::unpack(*w).1));
+        let mut txn = self.doc.transact_mut_with(LOCAL);
+        if let Some(color) = &color {
+            color.write(&mut txn);
+        }
+        e.insert(&mut txn, "points", blob_bytes(&points));
+        drop(txn);
         if let Some(i) = self.ink_mut(page, id) {
             (i.bounds, i.points) = (stroke::bounds(&points), points);
             self.blocks_rev += 1;
@@ -430,7 +434,14 @@ impl Document {
             [0.; 2],
             1.,
         )?;
+        let color = world
+            .samples()
+            .next()
+            .and_then(|p| self.color_entry(p.color));
         let mut txn = self.doc.transact_mut_with(CUT);
+        if let Some(color) = &color {
+            color.write(&mut txn);
+        }
         self.write_page_ink(&mut txn, owner, page, id, world, placement)?;
         drop(txn);
         self.origins.insert(id, origin);

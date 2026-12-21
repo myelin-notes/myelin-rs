@@ -1,4 +1,5 @@
 use crate::block::{ItemContent, ItemPtr};
+use crate::types::TypePtr;
 use crate::branch::{Branch, BranchPtr};
 use crate::id_set::DeleteSet;
 use crate::iter::TxnIterator;
@@ -99,6 +100,8 @@ impl<M> Meta for M where M: Default {}
 struct Inner<M> {
     docs: HashMap<Arc<str>, Doc>,
     scope: HashSet<BranchPtr>,
+    /// Myelin patch: entries of these maps survive undo and redo.
+    protected: HashSet<BranchPtr>,
     options: Options<M>,
     undo_stack: UndoStack<M>,
     redo_stack: UndoStack<M>,
@@ -132,6 +135,7 @@ where
         let redo_stack = UndoStack(std::mem::take(&mut options.init_redo_stack));
         let mut state = Arc::new(Inner {
             scope: HashSet::new(),
+            protected: HashSet::new(),
             options,
             undo_stack,
             redo_stack,
@@ -146,6 +150,11 @@ where
         });
 
         UndoManager { state }
+    }
+
+    pub fn protect<T: AsRef<Branch>>(&mut self, map: &T) {
+        let ptr = BranchPtr::from(map.as_ref());
+        self.inner_mut().protected.insert(ptr);
     }
 
     /// Extends a list of shared types tracked by current undo manager by a given `scope`.
@@ -599,7 +608,7 @@ where
                     txn,
                     stack,
                     other,
-                    &state.scope,
+                    (&state.scope, &state.protected),
                     &mut state.observer_popped,
                     undoing,
                     origin.clone(),
@@ -652,7 +661,7 @@ where
                     txn,
                     stack,
                     other,
-                    &state.scope,
+                    (&state.scope, &state.protected),
                     &mut state.observer_popped,
                     undoing,
                     origin.clone(),
@@ -672,7 +681,7 @@ where
         mut txn: TransactionMut,
         stack: &mut UndoStack<M>,
         other: &UndoStack<M>,
-        scope: &HashSet<BranchPtr>,
+        (scope, protected): (&HashSet<BranchPtr>, &HashSet<BranchPtr>),
         observer_popped: &mut Observer<UndoFn<M>>,
         undoing: bool,
         origin: Origin,
@@ -693,7 +702,11 @@ where
                     item = txn.store.materialize(slice);
                 }
 
-                if !item.is_deleted() && scope.iter().any(|b| b.is_parent_of(Some(item))) {
+                let kept = matches!(&item.parent, TypePtr::Branch(p) if protected.contains(p));
+                if !item.is_deleted()
+                    && !kept
+                    && scope.iter().any(|b| b.is_parent_of(Some(item)))
+                {
                     to_delete.push(item);
                 }
             }

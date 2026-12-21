@@ -72,7 +72,7 @@ pub struct TextRenderer {
     built: HashMap<BlockId, Built>,
     heights: Vec<(BlockId, f32)>,
     pending: bool,
-    palette: [[f32; 4]; 9],
+    palette: [[f32; 4]; 256],
     srgb: bool,
 }
 
@@ -326,7 +326,7 @@ impl TextRenderer {
             built: HashMap::new(),
             heights: Vec::new(),
             pending: false,
-            palette: [[0.0; 4]; 9],
+            palette: [[0.0; 4]; 256],
             srgb: init.format.is_srgb(),
         }
     }
@@ -336,7 +336,7 @@ impl TextRenderer {
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx, doc: &Document) {
-        self.palette = std::array::from_fn(|i| ctx.color(i as u32));
+        self.palette = *ctx.colors;
         let ppu = ctx.px_per_unit();
         for it in ctx.blocks {
             let BlockKind::Text { text, size, color } = &it.el.kind else {

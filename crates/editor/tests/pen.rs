@@ -1,5 +1,5 @@
 use editor::{
-    palette::CustomColor,
+    palette::{SwatchTool, Swatches},
     pen::{Pen, StrokeBuilder},
     session::{Phase, Session, Tool},
 };
@@ -43,11 +43,13 @@ fn dashed_stroke_breaks_into_dashes() {
 #[test]
 fn stroke_commits_with_pen_colour() {
     let (mut d, mut s) = (Document::new(), Session::default());
-    s.pen.color = s.palette.add([10, 200, 30]).unwrap();
+    s.add_color([10, 200, 30]);
+    assert!(d.colors().is_empty(), "a swatch alone stores nothing");
     let pts = draw(&mut s, &mut d, |_| 0.5);
-    assert!(pts.iter().all(|w| unpack(*w).1 == s.pen.color));
+    let index = d.colors()[0].0;
+    assert!(pts.iter().all(|w| unpack(*w).1 == index));
     s.pen.dashed = true;
-    s.pen.color = 3;
+    s.select_color(3);
     assert!(
         draw(&mut s, &mut d, |_| 0.5)
             .iter()
@@ -89,37 +91,6 @@ fn stabilization_smooths_the_path() {
         v.iter().fold(f32::MIN, |a, b| a.max(*b)) - v.iter().fold(f32::MAX, |a, b| a.min(*b))
     };
     assert!(span(&smooth) < span(&raw));
-}
-
-#[test]
-fn add_dedupes_visible_and_fills_up() {
-    let mut s = Session::default();
-    assert_eq!(s.palette.add([1, 2, 3]), Some(9));
-    assert_eq!(s.palette.add([1, 2, 3]), Some(9));
-    assert_eq!(s.palette.add([4, 5, 6]), Some(10));
-    for i in 0..117 {
-        assert!(s.palette.add([200, 0, i as u8]).is_some());
-    }
-    assert_eq!(s.palette.custom().len(), 119);
-    assert_eq!(s.palette.add([9, 9, 9]), None);
-}
-
-#[test]
-fn remove_hides_but_keeps_slot_allocated() {
-    let mut s = Session::default();
-    let a = s.palette.add([1, 2, 3]).unwrap();
-    s.palette.remove(a);
-    assert_eq!(
-        s.palette.custom(),
-        [CustomColor {
-            index: a,
-            rgb: [1, 2, 3],
-            hidden: true
-        }]
-    );
-    assert_eq!(s.palette.add([1, 2, 3]), Some(a + 1));
-    s.reset();
-    assert_eq!(s.palette.custom().len(), 2);
 }
 
 #[test]
@@ -176,37 +147,40 @@ fn live_settled_prefix_is_stable_and_matches_commit() {
 }
 
 #[test]
-fn removing_the_selected_custom_colour_falls_back_to_ink() {
+fn removing_a_swatch_resets_only_the_tool_using_it() {
     let mut s = Session::default();
-    let a = s.add_color([1, 2, 3]).unwrap();
-    assert_eq!(s.pen.color, a);
-    s.remove_color(a);
-    assert_eq!(s.pen.color, 0);
-    assert!(s.palette.custom()[0].hidden);
+    s.add_color([1, 2, 3]);
+    s.add_color([4, 5, 6]);
+    s.remove_color(SwatchTool::Pen, [1, 2, 3]);
+    assert_eq!(s.pen.custom, Some([4, 5, 6]));
+    s.remove_color(SwatchTool::Highlighter, [4, 5, 6]);
+    assert_eq!(s.pen.custom, Some([4, 5, 6]), "the lists are per tool");
+    s.remove_color(SwatchTool::Pen, [4, 5, 6]);
+    assert_eq!((s.pen.custom, s.pen.color), (None, 0));
+    assert!(s.swatches.list(SwatchTool::Pen).is_empty());
 }
 
 #[test]
-fn removing_another_colour_keeps_the_selection() {
-    let mut s = Session::default();
-    let a = s.add_color([1, 2, 3]).unwrap();
-    let b = s.add_color([4, 5, 6]).unwrap();
-    s.select_color(2);
-    s.remove_color(a);
-    assert_eq!(s.pen.color, 2);
-    s.select_color(b);
-    s.remove_color(a);
-    assert_eq!(s.pen.color, b);
-}
-
-#[test]
-fn add_color_fails_without_changing_selection_when_full() {
-    let mut s = Session::default();
-    for i in 0..119 {
-        s.add_color([200, 0, i as u8]).unwrap();
-    }
-    let sel = s.pen.color;
-    assert_eq!(s.add_color([9, 9, 9]), None);
-    assert_eq!(s.pen.color, sel);
+fn swatches_keep_the_repository_shape() {
+    let mut swatches = Swatches(serde_json::json!({
+        "pen": ["#AABBCC", "not a colour"],
+        "folder": ["#123456"],
+        "future": 1,
+    }));
+    swatches.add(SwatchTool::Pen, [0xaa, 0xbb, 0xcc]);
+    swatches.add(SwatchTool::Text, [1, 2, 3]);
+    swatches.remove(SwatchTool::Highlighter, [1, 2, 3]);
+    assert_eq!(swatches.list(SwatchTool::Pen), [[0xaa, 0xbb, 0xcc]]);
+    assert_eq!(
+        swatches.0,
+        serde_json::json!({
+            "pen": ["#AABBCC", "not a colour"],
+            "text": ["#010203"],
+            "highlighter": [],
+            "folder": ["#123456"],
+            "future": 1,
+        })
+    );
 }
 
 #[test]

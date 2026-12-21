@@ -16,7 +16,7 @@ pub use blocks::flag::set_flag_types;
 pub use myelin_core::doc::{CanvasColorMode, CanvasPattern};
 pub use view::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
-    Editor,
+    Editor, SwatchStore,
 };
 
 pub fn bind_text_input_keys(cx: &mut gpui::App) {

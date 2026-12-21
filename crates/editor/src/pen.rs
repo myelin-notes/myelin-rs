@@ -85,6 +85,10 @@ impl StrokeBuilder {
         self.pen
     }
 
+    pub fn set_color(&mut self, color: u8) {
+        self.pen.color = color;
+    }
+
     pub fn points(&self) -> impl Iterator<Item = &P3> {
         self.settled
             .iter()

@@ -22,14 +22,14 @@ use crate::{
         page::flow::Flow,
         shape::{self as shape_block, PointDrag},
     },
-    palette::Palette,
+    palette::{self, SwatchTool, Swatches},
     pen::{Pen, StrokeBuilder},
     ruler::{Ruler, Side},
 };
 
 pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
 use selection::{AnchorSite, Gesture, Selection, anchor_site};
-pub use selection::{AnchorUi, Handle, SELECT_PAD_PX};
+pub use selection::{AnchorUi, Handle, SELECT_PAD_PX, THICKNESS};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -97,6 +97,8 @@ struct Pinch {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PenSettings {
     pub color: u8,
+    /// A custom colour, taking precedence over `color`.
+    pub custom: Option<[u8; 3]>,
     pub size: f32,
     pub dashed: bool,
     pub pressure: bool,
@@ -131,6 +133,7 @@ static PEN: InkProfile = InkProfile {
     style_options: true,
     defaults: PenSettings {
         color: 0,
+        custom: None,
         size: stroke::STROKE_WIDTH,
         dashed: false,
         pressure: true,
@@ -146,6 +149,7 @@ static HIGHLIGHTER: InkProfile = InkProfile {
     style_options: false,
     defaults: PenSettings {
         color: 3,
+        custom: None,
         size: 36.0,
         dashed: false,
         pressure: false,
@@ -169,7 +173,7 @@ pub struct Session {
     pub eraser: EraserSettings,
     /// Apply a hardware eraser switch the moment it happens, even mid-stroke, instead of when the pen lifts.
     pub pen_barrel_immediate: bool,
-    pub palette: Palette,
+    pub swatches: Swatches,
     pub camera: Camera,
     pub flow: Flow,
     /// Resolved output geometry before drag previews. Never synced to the document.
@@ -200,6 +204,7 @@ pub struct Session {
     active: Option<LayerId>,
     sel: Selection,
     live: Option<(u64, StrokeBuilder)>,
+    live_custom: Option<[u8; 3]>,
     // The stroke that held still and became a shape, steered by this pointer until it lifts.
     snapped: Option<u64>,
     hold: Option<([f32; 2], Option<Instant>)>,
@@ -251,26 +256,44 @@ impl Session {
     }
 
     pub fn select_color(&mut self, index: u8) {
-        self.ink_mut().color = index;
+        let ink = self.ink_mut();
+        (ink.color, ink.custom) = (index, None);
     }
 
-    /// Adds `rgb` to the palette and selects it; None when every slot is taken.
-    pub fn add_color(&mut self, rgb: [u8; 3]) -> Option<u8> {
-        let i = self.palette.add(rgb)?;
-        self.ink_mut().color = i;
-        Some(i)
+    pub fn select_custom(&mut self, rgb: [u8; 3]) {
+        self.ink_mut().custom = Some(rgb);
     }
 
-    pub fn remove_color(&mut self, index: u8) {
-        self.palette.remove(index);
-        for (s, profile) in [
-            (&mut self.pen, &PEN),
-            (&mut self.highlighter.0, &HIGHLIGHTER),
-        ] {
-            if s.color == index {
-                s.color = profile.defaults.color;
-            }
+    fn swatch_tool(&self) -> SwatchTool {
+        if self.tool == Tool::Highlighter {
+            SwatchTool::Highlighter
+        } else {
+            SwatchTool::Pen
         }
+    }
+
+    /// Saves a swatch for the ink tool in hand and selects it.
+    pub fn add_color(&mut self, rgb: [u8; 3]) {
+        self.swatches.add(self.swatch_tool(), rgb);
+        self.select_custom(rgb);
+    }
+
+    /// Forgets a swatch; a tool using it returns to its default. Nothing already drawn changes.
+    pub fn remove_color(&mut self, tool: SwatchTool, rgb: [u8; 3]) {
+        self.swatches.remove(tool, rgb);
+        let (settings, profile) = match tool {
+            SwatchTool::Pen => (&mut self.pen, &PEN),
+            SwatchTool::Highlighter => (&mut self.highlighter.0, &HIGHLIGHTER),
+            SwatchTool::Text => return,
+        };
+        if settings.custom == Some(rgb) {
+            (settings.color, settings.custom) = (profile.defaults.color, None);
+        }
+    }
+
+    /// The live stroke's index and custom colour, which the document may not hold yet.
+    pub fn live_color(&self) -> Option<(u8, [u8; 3])> {
+        Some((self.live.as_ref()?.1.pen().color, self.live_custom?))
     }
 
     pub fn set_pen_size(&mut self, size: f32) {
@@ -339,9 +362,12 @@ impl Session {
         let pen = xy[xy.len() - 1];
         let (id, live) = (*id, b.pen());
         let layer = self.target_layer(doc);
+        let color = self.live_custom.map_or(live.color, |rgb| {
+            palette::declare(doc, rgb) | (live.color & stroke::HIGHLIGHT)
+        });
         let kind = BlockKind::Shape {
             shape,
-            color: live.color.into(),
+            color: color.into(),
             size: live.width,
             dashed: live.dashed,
             filled: false,
@@ -362,7 +388,7 @@ impl Session {
         self.live.iter().flat_map(|(_, b)| b.points())
     }
 
-    fn stroke_begin(&mut self, id: u64, pos: [f32; 2], pressure: f32) {
+    fn stroke_begin(&mut self, doc: &Document, id: u64, pos: [f32; 2], pressure: f32) {
         if self.live.is_some() {
             return;
         }
@@ -377,8 +403,9 @@ impl Session {
             pressure: s.pressure,
             streamline_px: s.stabilization as f32 * 0.6,
             dashed: s.dashed,
-            color: s.color | flag,
+            color: s.custom.map_or(s.color, |rgb| palette::peek(doc, rgb)) | flag,
         };
+        self.live_custom = s.custom;
         self.live = Some((id, StrokeBuilder::new(pen, pressure)));
         self.stroke_point(id, pos, pressure, false);
     }
@@ -415,7 +442,7 @@ impl Session {
             return;
         }
         self.hold = None;
-        let Some((_, b)) = self.live.take() else {
+        let Some((_, mut b)) = self.live.take() else {
             return;
         };
         if commit
@@ -423,6 +450,10 @@ impl Session {
                 .active_layer(doc)
                 .is_some_and(|layer| doc.layer_locked(layer))
         {
+            if let Some(rgb) = self.live_custom {
+                let flag = b.pen().color & stroke::HIGHLIGHT;
+                b.set_color(palette::declare(doc, rgb) | flag);
+            }
             if let Some((geometry, ends)) = b.finish_geometry() {
                 let anchored = ends.iter().find_map(|p| {
                     let at = [p[0], p[1]];
@@ -487,7 +518,7 @@ impl Session {
                     .active_layer(doc)
                     .is_some_and(|layer| doc.layer_locked(layer))
                 {
-                    self.stroke_begin(id, pos, pressure);
+                    self.stroke_begin(doc, id, pos, pressure);
                 }
             }
             Phase::Started | Phase::Moved => self.stroke_point(id, pos, pressure, predicted),
@@ -685,10 +716,10 @@ impl Session {
 
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
-        let palette = std::mem::take(&mut self.palette);
+        let swatches = std::mem::take(&mut self.swatches);
         *self = Self {
             camera,
-            palette,
+            swatches,
             flag_types: std::mem::take(&mut self.flag_types),
             flag_type: std::mem::take(&mut self.flag_type),
             flag_pdf_label: std::mem::take(&mut self.flag_pdf_label),

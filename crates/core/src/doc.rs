@@ -6,8 +6,10 @@ mod history;
 mod locks;
 mod nodes;
 mod page_ink;
+mod palette;
 mod pdf;
 pub use page_ink::UnresolvedInk;
+pub use palette::FIRST_CUSTOM;
 mod placement;
 pub use placement::PaintRun;
 mod strokes;
@@ -349,6 +351,9 @@ pub struct Document {
     undo_origin: Arc<OnceLock<Origin>>,
     /// Frame-local origin of each anchored element, resolved by the editor from the page layout.
     origins: HashMap<Id, [f32; 2]>,
+    declared_color: Option<(u8, [u8; 4])>,
+    /// Entry for the next `edit_block` transaction.
+    block_color: Option<palette::ColorEntry>,
     pub blobs: Blobs,
 }
 
@@ -619,6 +624,8 @@ impl Document {
             undo: None,
             undo_origin,
             origins: HashMap::new(),
+            declared_color: None,
+            block_color: None,
             blobs: Blobs::default(),
         }
     }
@@ -1692,6 +1699,13 @@ impl Document {
         if self.layer_locked(id) {
             return;
         }
+        let color = match &value {
+            Any::Buffer(bytes) if self.declared_color.is_some() => strokes::record(bytes)
+                .and_then(|(_, samples)| stroke::Geometry::read(samples))
+                .and_then(|geometry| geometry.samples().next())
+                .and_then(|sample| self.color_entry(sample.color)),
+            _ => None,
+        };
         if self
             .routes
             .values()
@@ -1700,6 +1714,9 @@ impl Document {
         {
             let mut txn = self.doc.transact_mut_with(CUT);
             if let Some(array) = stroke_array(&txn, &map) {
+                if let Some(color) = &color {
+                    color.write(&mut txn);
+                }
                 array.push_back(&mut txn, value);
             }
             drop(txn);
@@ -1713,6 +1730,9 @@ impl Document {
             return;
         };
         let mut txn = self.doc.transact_mut_with(LOCAL);
+        if let Some(color) = &color {
+            color.write(&mut txn);
+        }
         let strokes = match map.get(&txn, "strokes") {
             Some(Out::YArray(a)) => a,
             _ => map.insert(&mut txn, "strokes", ArrayPrelim::default()),
@@ -2000,6 +2020,16 @@ impl Document {
             .find_map(|l| l.blocks.iter().find(|e| e.id == id).map(|e| (l.id, e)))
     }
 
+    fn block_kind_color(&mut self, kind: &BlockKind) -> Option<palette::ColorEntry> {
+        let (BlockKind::Shape { color, .. }
+        | BlockKind::Text { color, .. }
+        | BlockKind::Latex { color, .. }) = kind
+        else {
+            return None;
+        };
+        self.color_entry(u8::try_from(*color).ok()?)
+    }
+
     /// A page starts without nodes whatever `kind` holds; add them with `insert_node`.
     pub fn add_block(
         &mut self,
@@ -2017,6 +2047,7 @@ impl Document {
             }
             p.nodes.clear();
         }
+        let color = self.block_kind_color(&kind);
         let map = self.bucket_map(layer)?;
         let id = Id::new();
         let existing = self.blocks(layer);
@@ -2036,6 +2067,9 @@ impl Document {
             .max()
             .map_or(Some(0), |rank| rank.checked_add(1))?;
         let mut txn = self.doc.transact_mut_with(LOCAL);
+        if let Some(color) = &color {
+            color.write(&mut txn);
+        }
         let blocks = match map.get(&txn, "blocks") {
             Some(Out::YMap(m)) => m,
             _ => map.insert(&mut txn, "blocks", MapPrelim::default()),
@@ -2118,6 +2152,7 @@ impl Document {
         origin: &'static str,
         f: impl FnOnce(&mut Block, &mut dyn FnMut(&'static str, Any)),
     ) {
+        let color = self.block_color.take();
         if self.is_locked(&ElementHandle::Block(id)) {
             return;
         }
@@ -2134,6 +2169,9 @@ impl Document {
             return;
         };
         let mut txn = self.doc.transact_mut_with(origin);
+        if let Some(color) = &color {
+            color.write(&mut txn);
+        }
         let mut wrote = false;
         let before = el.stack_key();
         f(el, &mut |k, v| {
@@ -2399,6 +2437,7 @@ impl Document {
         } else {
             None
         };
+        self.block_color = self.block_kind_color(&kind);
         self.edit_block(id, LOCAL, |el, write| {
             if let (BlockKind::Page(new), BlockKind::Page(old)) = (&mut kind, &el.kind) {
                 new.nodes.clone_from(&old.nodes);

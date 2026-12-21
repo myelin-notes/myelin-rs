@@ -394,6 +394,10 @@ impl Document {
             return 0;
         }
         let indices = self.unlocked_strokes(layer, indices);
+        let color = match mutation {
+            Mutation::Recolor(color) if !indices.is_empty() => self.color_entry(color),
+            _ => None,
+        };
         let Some(map) = self.bucket_map(layer) else {
             return 0;
         };
@@ -419,6 +423,9 @@ impl Document {
         let Some(Out::YMap(props)) = map.get(&txn, mutation.field()) else {
             return 0;
         };
+        if let Some(color) = &color {
+            color.write(&mut txn);
+        }
         let mut count = 0;
         let mut last = None;
         for &i in indices.iter() {

@@ -188,9 +188,8 @@ fn anchored_ink_lands_on_the_sheet_it_overlaps() {
 
 #[test]
 fn custom_coloured_anchored_ink_exports_and_uploads_the_same_colour() {
-    let mut pal = Palette::default();
-    let slot = pal.add([10, 200, 30]).unwrap();
     let mut d = Document::new();
+    let slot = d.declare_color([10, 200, 30, 255]);
     let layer = d.add_layer();
     let id = d
         .add_block(
@@ -232,8 +231,7 @@ fn custom_coloured_anchored_ink_exports_and_uploads_the_same_colour() {
             })
             .unwrap()
     };
-    assert_eq!(export(&pal), [10, 200, 30]);
-    pal.remove(slot);
+    let pal = Palette::of(&d);
     assert_eq!(export(&pal), [10, 200, 30]);
     assert_eq!(pal.table([1, 2, 3])[slot as usize].0, [10, 200, 30]);
 }

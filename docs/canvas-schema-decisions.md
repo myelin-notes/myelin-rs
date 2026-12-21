@@ -314,6 +314,8 @@ A stores a palette in the document that maps an index to a color. B stores an op
 
 Strokes, shapes and text keep their existing index, so geometry, memory and the 256-entry GPU table do not change, and a custom color costs one entry per document rather than one per object. The slot comes from a hash of the color, probing forward past occupied slots. Peers that add the same color offline pick the same slot. Two different colors rarely contend for one, and when they do the yrs map winner decides both, which can recolor ink. The palette lives beside the canvas style in the metadata branch. Swatches a user keeps in the toolbar are a repository preference and are separate from the document palette.
 
+Entries are never undone, because removing one could uncolour a peer's ink in the same slot. That is a small patch to the vendored undo manager. Writing the entry again after an undo would need a second transaction and let peers briefly see uncoloured ink. When every slot is taken, a new colour uses the nearest stored one. A malformed entry reads as theme ink and its slot is never overwritten.
+
 ## D68 — Shared gap for erased fragments
 
 A stores a reservation UUID and height in the page placement. B derives the group from the common cut source during layout. The owner approved A. Add it as an optional field of the version 1 text placement, since no fixture is frozen. Only fragments of space-reserving ink carry the 20 bytes. Fragments inherit it from the observed parent, and reanchoring a fragment drops it.

@@ -22,7 +22,7 @@ use futures::{
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 pub use myelin_core::repository::remote::{Account, Branch, Repo};
 use myelin_core::repository::{
-    FsStorage, Repository, RepositoryConfig,
+    FsStorage, Repository, RepositoryConfig, SettingKind,
     remote::{
         Error, GitHub, HttpClient, Remote, SyncOutcome, begin, branches, exchange, finish,
         oauth::{self, ClientConfig, CredentialStore, OAuthTokens, now_ms},
@@ -363,6 +363,23 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
     }
 }
 
+/// Keeps the editor's saved swatches and the repository's `colors` setting in step.
+pub fn bind_swatches(editor: &Entity<editor::Editor>, cx: &mut App) {
+    cx.set_global(editor::SwatchStore(|colors, cx| {
+        global(cx).update(cx, |sync, cx| sync.save_colors(colors.clone(), cx));
+    }));
+    let editor = editor.clone();
+    let load = move |sync: Entity<RepositorySync>, cx: &mut App| {
+        let Some(repo) = sync.read(cx).repository() else {
+            return;
+        };
+        let colors = repo.lock().unwrap().settings().colors.clone();
+        editor.update(cx, |editor, cx| editor.set_swatches(colors, cx));
+    };
+    load(global(cx), cx);
+    cx.observe(&global(cx), load).detach();
+}
+
 pub struct RepositorySync {
     status: RepositoryStatus,
     root: Option<PathBuf>,
@@ -477,6 +494,23 @@ impl RepositorySync {
         }
         self.status.config = config;
         self.start(cx);
+    }
+
+    fn save_colors(&mut self, colors: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(repo) = &self.repository else {
+            return;
+        };
+        let saved = repo
+            .lock()
+            .unwrap()
+            .set_setting(SettingKind::Colors, colors);
+        match saved {
+            Ok(()) => self.local_changed(cx),
+            Err(e) => {
+                self.status.last_error = Some(format!("Could not save colors: {e}"));
+                cx.notify();
+            }
+        }
     }
 
     /// Call after editing the repository so the change is pushed shortly.

@@ -740,7 +740,8 @@ impl PageRenderer {
     ) -> Option<AnyElement> {
         let (el, export) = self.chrome.view(doc, session, window, cx);
         if let Some((id, format)) = export {
-            self.export(id, format, doc, &session.palette, &session.flow, cx);
+            let colors = Palette::of(doc);
+            self.export(id, format, doc, &colors, &session.flow, cx);
         }
         el
     }

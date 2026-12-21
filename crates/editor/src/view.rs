@@ -46,7 +46,7 @@ use crate::{
     },
     gpu::GpuInk,
     ink::{self, Ink},
-    palette,
+    palette::{self, Palette},
     render::{FillVertex, Frame, LayerDraw, Quad, Renderer, target_color},
     session::{Phase, Session},
     textures::TextureCache,
@@ -128,6 +128,11 @@ struct Stats {
     lod: usize,
     input_age_ms: Option<f32>,
 }
+
+/// Where the app keeps saved swatches; the editor calls it after each change.
+pub struct SwatchStore(pub fn(&serde_json::Value, &mut App));
+
+impl gpui::Global for SwatchStore {}
 
 pub struct CanvasView {
     pen: Rc<Feed<PenSample>>,
@@ -277,6 +282,12 @@ impl CanvasView {
             audio: AudioIo::new(Default::default()),
             runs: Runs::default(),
             pdf_ui: PdfUi::default(),
+        }
+    }
+
+    fn swatches_changed(&self, cx: &mut App) {
+        if let Some(store) = cx.try_global::<SwatchStore>() {
+            (store.0)(&self.session.swatches.0.clone(), cx);
         }
     }
 
@@ -537,8 +548,12 @@ impl CanvasView {
                 [$c.red, $c.green, $c.blue, $c.alpha]
             };
         }
+        let mut colors = Palette::of(doc);
+        if let Some((index, rgb)) = self.session.live_color() {
+            colors.preview(index, rgb);
+        }
         gpu.renderer
-            .set_palette(queue, &self.session.palette, palette::ink(th), srgb);
+            .set_palette(queue, &colors, palette::ink(th), srgb);
 
         let [card, soft] = [th.tokens.palette.card, th.tokens.palette.fg_soft].map(|h| {
             let c = gpui::hsla_to_rgba(h);

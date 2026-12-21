@@ -23,9 +23,13 @@ pub use style::{
 
 use super::CanvasView;
 use crate::blocks::page::PageRenderer;
-use crate::palette;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, SelectMode, Tool};
+use crate::{
+    palette::{self, Palette, Swatches},
+    session::THICKNESS,
+};
+use myelin_core::doc::FIRST_CUSTOM;
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
@@ -118,7 +122,7 @@ impl Editor {
             popover: None,
             picker: None,
             picker_open: false,
-            picker_recolors: false,
+            picker_target: None,
             presses: 0,
             rename: None,
             ink_menu: Cell::new(false),
@@ -179,6 +183,17 @@ impl Editor {
         });
     }
 
+    /// Replaces the saved swatches with the repository's `colors` setting.
+    pub fn set_swatches(&self, colors: serde_json::Value, cx: &mut App) {
+        let swatches = Swatches(colors);
+        self.canvas.update(cx, |c, cx| {
+            if c.session.swatches != swatches {
+                c.session.swatches = swatches;
+                cx.notify();
+            }
+        });
+    }
+
     /// Runs `f` on the canvas's document and session, for tests to set a scene up.
     pub fn edit_canvas<R>(
         &self,
@@ -217,7 +232,7 @@ struct Chrome {
     popover: Option<Popover>,
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
-    picker_recolors: bool,
+    picker_target: Option<pen::ColorTarget>,
     presses: u64,
     /// The flag whose label is being typed.
     rename: Option<flag::Rename>,
@@ -721,7 +736,8 @@ impl Chrome {
                     |t| t.session.toggle_fill(&mut t.doc),
                 )
             });
-            let ink_color = ink.map(|i| pen::srgb(c.session.palette.rgb(i, palette::ink(th))));
+            let ink_color =
+                ink.map(|i| pen::srgb(Palette::of(&c.doc).rgb(i, palette::ink(th))));
             let ink_button = ink_color.map(|color| {
                 let open = self.ink_menu.get();
                 let label = ui::t!(cx, canvas.toolOptions.color);
@@ -839,10 +855,48 @@ impl Chrome {
             let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
             // Opens away from the selection when it fits, so the ink being recoloured stays in view.
             let menu = ink.filter(|_| live && self.ink_menu.get()).map(|i| {
-                let row =
-                    self.color_row(c, th, layout, cx, "ink-color", i, true, true, |t, i| {
-                        t.session.set_ink_color(&mut t.doc, i)
-                    });
+                let rgb = Palette::of(&c.doc).rgb(i, palette::ink(th));
+                let row = self.color_row(
+                    c,
+                    th,
+                    layout,
+                    cx,
+                    "ink-color",
+                    (i, (i >= FIRST_CUSTOM).then_some(rgb)),
+                    pen::ColorTarget {
+                        swatches: c.session.selection_swatches(&c.doc),
+                        selection: true,
+                    },
+                    true,
+                );
+                let thickness = c.session.thickness_ui(&c.doc).map(|width| {
+                    let me = self.canvas.clone();
+                    let slider = ui::controls::slider(
+                        "shape-thickness",
+                        ui::t!(cx, canvas.toolOptions.stroke),
+                        width,
+                        *THICKNESS.start(),
+                        *THICKNESS.end(),
+                        1.,
+                        th,
+                        layout,
+                        move |v, _, cx| {
+                            me.update(cx, |c, cx| {
+                                c.session.set_thickness(&mut c.doc, v);
+                                cx.notify();
+                            })
+                        },
+                    );
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(th.tokens.space.md)
+                        .min_w(px(220.))
+                        .child(div().flex_1().child(slider))
+                        .child(ui::controls::value_readout(th, format!("{width:.0}")))
+                });
+                // The thickness slider adds a line to the menu.
+                let room = INK_MENU_ROOM_PX + thickness.as_ref().map_or(0.0, |_| 44.0);
                 let handle = ui::focus_handle(&INK_PANEL.into(), cx).tab_stop(false);
                 let escape = cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     if is_plain(e, "escape") {
@@ -855,9 +909,10 @@ impl Chrome {
                 let panel = ui::controls::panel(th)
                     .track_focus(&handle)
                     .on_key_down(escape)
-                    .child(row);
+                    .child(row)
+                    .children(thickness);
                 let at = div().absolute().left_0();
-                if y < target[1] && y - area[1] >= INK_MENU_ROOM_PX {
+                if y < target[1] && y - area[1] >= room {
                     at.bottom_full().mb(px(6.))
                 } else {
                     at.top_full().mt(px(6.))
@@ -886,10 +941,10 @@ impl Chrome {
         let selected = c.session.selected_tool() == tool;
         let p = &th.tokens.palette;
         let dot = tool.ink_profile().is_some().then(|| {
+            let ink = c.session.ink(tool);
             let color = pen::srgb(
-                c.session
-                    .palette
-                    .rgb(c.session.ink(tool).color, palette::ink(th)),
+                ink.custom
+                    .unwrap_or_else(|| Palette::of(&c.doc).rgb(ink.color, palette::ink(th))),
             );
             div()
                 .absolute()

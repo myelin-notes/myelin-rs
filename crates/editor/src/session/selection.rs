@@ -1,7 +1,13 @@
 use super::*;
-use crate::{blocks::flag, ink::StrokeDrag};
+use crate::{
+    blocks::flag,
+    ink::StrokeDrag,
+    palette::{self, SwatchTool},
+};
 use myelin_core::block::{OutputEdit, OutputPlacement};
 use myelin_core::doc::PaintRun;
+
+pub const THICKNESS: std::ops::RangeInclusive<f32> = 1.0..=60.0;
 
 pub(super) enum AnchorSite {
     Text(BlockId, [f32; 2]),
@@ -103,10 +109,9 @@ fn anchored_geometry(doc: &Document, page: BlockId, id: Id) -> Option<stroke::Ge
         .map(world_ink_geometry)
 }
 
-fn ink_color_of(doc: &Document, e: &ElementHandle) -> Option<u8> {
-    use myelin_core::stroke::palette_index;
-    let first =
-        |geometry: stroke::Geometry| geometry.samples().next().map(|p| palette_index(p.color));
+/// The colour byte of a stroke or shape.
+fn ink_byte_of(doc: &Document, e: &ElementHandle) -> Option<u8> {
+    let first = |geometry: stroke::Geometry| geometry.samples().next().map(|p| p.color);
     match e {
         ElementHandle::Stroke { layer, index } => first(doc.display_stroke(*layer, *index)?),
         ElementHandle::Ink { page, id } => first(anchored_geometry(doc, *page, *id)?),
@@ -117,9 +122,22 @@ fn ink_color_of(doc: &Document, e: &ElementHandle) -> Option<u8> {
                     kind: BlockKind::Shape { color, .. },
                     ..
                 },
-            ) => u8::try_from(*color).ok().map(palette_index),
+            ) => u8::try_from(*color).ok(),
             _ => None,
         },
+    }
+}
+
+/// The colour of a text box or formula, restyled only when no ink is selected with it.
+fn text_color_of(doc: &Document, e: &ElementHandle) -> Option<u8> {
+    let ElementHandle::Block(id) = e else {
+        return None;
+    };
+    match doc.find_block(*id)?.1.kind {
+        BlockKind::Text { color, .. } | BlockKind::Latex { color, .. } => {
+            u8::try_from(color).ok()
+        }
+        _ => None,
     }
 }
 
@@ -938,13 +956,75 @@ impl Session {
         }
     }
 
-    /// The palette index of the first stroke or shape among the targets.
+    /// The palette index of the first stroke or shape among the targets, else of the first text.
     pub fn ink_color(&self, doc: &Document) -> Option<u8> {
-        self.target_handles(doc).find_map(|e| ink_color_of(doc, e))
+        self.target_handles(doc)
+            .find_map(|e| ink_byte_of(doc, e))
+            .or_else(|| self.target_handles(doc).find_map(|e| text_color_of(doc, e)))
+            .map(stroke::palette_index)
     }
 
-    /// Recolours the strokes and shapes among the targets, leaving the rest.
+    /// Which saved swatches suit the selection.
+    pub fn selection_swatches(&self, doc: &Document) -> SwatchTool {
+        let mut ink = self
+            .target_handles(doc)
+            .filter_map(|e| ink_byte_of(doc, e))
+            .peekable();
+        if ink.peek().is_none() {
+            SwatchTool::Text
+        } else if ink.all(stroke::is_highlight) {
+            SwatchTool::Highlighter
+        } else {
+            SwatchTool::Pen
+        }
+    }
+
+    pub fn set_ink_custom(&mut self, doc: &mut Document, rgb: [u8; 3]) {
+        let index = palette::declare(doc, rgb);
+        self.set_ink_color(doc, index);
+    }
+
+    /// The first unlocked shape's outline width.
+    pub fn thickness_ui(&self, doc: &Document) -> Option<f32> {
+        self.target_handles(doc)
+            .filter(|e| !doc.is_locked(e))
+            .find_map(|e| {
+                let ElementHandle::Block(id) = e else {
+                    return None;
+                };
+                match doc.find_block(*id)?.1.kind {
+                    BlockKind::Shape { size, .. } => Some(size),
+                    _ => None,
+                }
+            })
+    }
+
+    /// Restyles the outline width of every unlocked shape selected.
+    pub fn set_thickness(&mut self, doc: &mut Document, width: f32) {
+        let width = width.clamp(*THICKNESS.start(), *THICKNESS.end());
+        for (e, _) in self.targets(doc) {
+            if doc.is_locked(&e) {
+                continue;
+            }
+            let ElementHandle::Block(id) = e else {
+                continue;
+            };
+            let Some((_, block)) = doc.find_block(id) else {
+                continue;
+            };
+            let mut kind = block.kind.clone();
+            if let BlockKind::Shape { size, .. } = &mut kind {
+                *size = width;
+                doc.set_kind(id, kind);
+            }
+        }
+    }
+
+    /// Recolours the strokes and shapes among the targets; text boxes and formulas only when there are none.
     pub fn set_ink_color(&mut self, doc: &mut Document, color: u8) {
+        let text = !self
+            .target_handles(doc)
+            .any(|e| ink_byte_of(doc, e).is_some());
         let mut strokes: Vec<(LayerId, Vec<u32>)> = Vec::new();
         let mut next = Vec::new();
         for (e, _) in self.targets(doc) {
@@ -986,6 +1066,14 @@ impl Session {
                             filled: *filled,
                         };
                         doc.set_kind(*id, kind);
+                    } else if text && let Some((_, block)) = doc.find_block(*id) {
+                        let mut kind = block.kind.clone();
+                        if let BlockKind::Text { color: old, .. }
+                        | BlockKind::Latex { color: old, .. } = &mut kind
+                        {
+                            *old = color.into();
+                            doc.set_kind(*id, kind);
+                        }
                     }
                 }
             }
