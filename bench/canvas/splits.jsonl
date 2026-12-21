@@ -1,0 +1,6 @@
+{"model": "T", "n": 1000, "p": 12, "f": 0, "split_ms": 1.9669170000000236, "split_remote_ms": 1.2028329999999983, "split_bytes": 691}
+{"model": "T", "n": 1000, "p": 96, "f": 0, "split_ms": 3.2207500000000095, "split_remote_ms": 1.3372079999999755, "split_bytes": 1956}
+{"model": "T", "n": 10000, "p": 12, "f": 0, "split_ms": 11.822625000000016, "split_remote_ms": 9.558292000000165, "split_bytes": 698}
+{"model": "T", "n": 10000, "p": 96, "f": 0, "split_ms": 22.63000000000011, "split_remote_ms": 9.357791000000361, "split_bytes": 1960}
+{"model": "T", "n": 100000, "p": 12, "f": 0, "split_ms": 96.66241700000137, "split_remote_ms": 110.47454199999993, "split_bytes": 698}
+{"model": "T", "n": 100000, "p": 96, "f": 0, "split_ms": 186.10925000000134, "split_remote_ms": 115.76245800000106, "split_bytes": 1960}
