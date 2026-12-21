@@ -1,0 +1,381 @@
+# Canvas storage decisions
+
+## D1 — Unmarked Rust snapshots
+
+The old reader accepts unrelated Yjs updates. Even an empty update cannot establish origin. Both alternatives require strict normal loading and leave existing files untouched on rejection.
+
+- A requires the new format and drops access to unmarked Rust snapshots in the new build. This removes the cost of maintaining a legacy reader.
+- B adds a separate explicit offline Rust importer. This recovers identifiable old Rust work at the cost of decoding old payloads and remapping references into a fresh history.
+
+Selected A. The owner confirmed existing Rust documents are disposable development data. Conversion of Tauri documents will be one-way, with legacy interpretation confined to the future converter. No compatibility reader, alternate writer or legacy delta ingestion. New-format peers must continue to synchronize incrementally. Implemented with D2.
+
+## D2 — Schema identification
+
+Full snapshots and incremental updates currently enter the same decoder. Deltas may lack any root keys.
+
+- A uses a fixed header on each snapshot and update. It enables early rejection and independent delta validation at a small per-message cost. Raw yrs tools need the inner payload.
+- B persists a marker in a shared root and binds raw deltas to an admitted session. It retains direct yrs tool support but requires guarding the marker and enforcing session checks across all entry points.
+
+The owner proposed and authorized a split after checking for independent delta consumers. Selected the fixed header from A for snapshots and negotiated raw deltas from B for sessions. Implemented and tested. The fixed header costs eight bytes per snapshot and zero per delta.
+
+Evidence from crates/core/src follows. repository/sync/mod.rs and sync/apply.rs combine complete file contents. repository/storage.rs journals file operations. repository/mod.rs saves and restores complete versions. doc.rs observes raw transactions in a peer test. The editor stress example sends complete snapshots. No standalone incremental receiver was found in the Rust client or mobile code. A misrouted delta or a caller passing its own format instead of the peer advertisement would bypass session assumptions. Per-delta version bytes would not prevent a same-format routing mistake. Document routing and client cutoff remain transport responsibilities.
+
+## D3 — Stable object identity
+
+- A uses 128-bit UUIDs across layers, blocks, nodes and strokes. Existing UUIDs remain usable as primary keys. Packed stroke IDs cost 16 bytes each.
+- B uses client and counter IDs for native objects, with original external identifiers preserved where needed. Packed u64 and u32 cost 12 bytes together. Mapping externally targeted IDs adds lookup and duplication rules.
+
+Selected A. The owner approved universal UUIDs. Preserving external references and removing allocator overflow justify four extra bytes per packed stroke compared with a 12-byte client/counter pair. Implemented for layers, blocks, nodes, newly created table columns, free strokes and anchored ink. Same-stroke concurrency requires D5.
+
+## D4 — UUID generation
+
+- A generates random UUIDv4 identifiers and stores stacking separately. This requires explicit order metadata today.
+- B uses time-ordered UUIDv7, preserving the earlier local insertion fallback but revealing approximate creation times per object. Imported UUIDs and clock skew would still require separate ordering.
+
+Selected A. The owner approved random UUIDv4. Identity carries no creation timestamp. Block and anchored ink insertion order now persists separately with UUID tie breaks. Cross-type ordering remains open.
+
+## D5 — Concurrent stroke edits
+
+A move and recolor of one stroke by two peers produced two live entries with the same UUID on each peer after merge. Removing and appending an array item creates a new CRDT item each time.
+
+- A retains packed immutable base entries with sparse per-property maps keyed by UUID. This preserves sequential loading and minimizes the cost of untouched strokes. It requires maintaining an index, merging overrides in the projection and handling orphaned overrides across undo.
+- B stores one shared map per stroke, keyed by UUID. It simplifies lookup and independent field updates at higher memory and decode cost.
+- C uses a flat UUID-to-geometry map with sparse independent properties, inline insertion ranks and a deletion marker. It avoids permanent originals after replacement while requiring more memory than A for untouched handwriting.
+
+[Release benchmark and limitations](../bench/canvas/README.md). B has the smallest undo update after deletion because the full deleted record stays resident. Its loaded allocation for 100k short untouched strokes was 155.7 MB versus 58.0 for A and 94.4 for C. The recommended finalists are A and C. A favors write-once handwriting. C favors repeated geometry replacement once undo-retained data is reclaimed. Changing the membership authority later would require rewriting every stroke and changing how peers resolve deletion.
+
+Selected A by owner approval. Handwriting dominates, and the smaller working set and snapshot outweigh retaining originals on geometry replacement. Implemented for ordinary free-stroke editing and verified against concurrent property changes and deletion. Neither prototype settles mixed stacking, orphan retention or the final binary codec.
+
+## D6 — Stacking after stroke edits
+
+A preserves relative order for moves, recolors and resizes, matching Tauri and avoiding additional ordering writes. B raises the edited strokes, matching the Rust editor and keeping moved ink on top at the cost of extra ordering conflicts. Owner selected A to preserve stacking. Implemented for move, resize and palette changes in core, selection and rendering.
+
+## D7 — Partial erasure
+
+A retains the first UUID and inserts independent fragments beside it, as Tauri does in packages/editor/src/tools/eraser-tool.ts. B stores disconnected runs in a single geometry override. A preserves separate selection but needs more conflict handling. B keeps all pieces together and resolves competing edits atomically. Owner selected A for independent pieces. Implemented for sequential free-stroke cuts. Page-relative fragments remain open.
+
+## D8 — Concurrent splits
+
+A chooses one complete split, retaining only the winning revision’s pieces in the projection. A competing cut can disappear. B combines removed source intervals, retaining both cuts at the cost of boundary tracking, reconciliation of references and more complex undo. The same geometry must never produce duplicate overlapping sets. The owner selected B to preserve both erasures on the same source. Implemented for free strokes. Geometry changes start a separate interval space. See D9 for alias resolution.
+
+## D9 — References to overlapping cuts
+
+Two peers can allocate separate UUIDs for the same right-hand survivor. Both options select the boundary beginning the surviving run and break exact ties by UUID. A keeps the other UUIDs as aliases, allowing independent edits and references to survive at the cost of resolving cross-key assignments. B treats superseded pieces as removed, simplifying identity but potentially losing a reference or offline edit. Owner selected A to preserve offline edits. Implemented for free ink including cuts on replacement geometry.
+
+## D10 — Conflicting alias properties
+
+A prioritizes an explicit value on the canonical piece, then aliases by descending source boundary and UUID. B adds logical clocks to compare edits across UUIDs, increasing stored metadata and requiring clock management. Owner selected A for deterministic resolution without additional clocks. Implemented per field. A later write clears observed competitors for that field.
+
+## D11 — Rendering after cuts
+
+A regenerates affected chunks, appends replacement ranges and periodically compacts. B stores separate physical ranges per stroke and coalesces draws, costing about 32 extra bytes per stroke (3.2 MB at 100k). Owner selected A to retain dense storage. Implemented and benchmarked with simulated uploads. See bench/canvas/README.md.
+
+## D12 — Stacking page frames and PDFs
+
+A enforces a background band in each layer, preserving Tauri reorder constraints. B inserts at the back but permits unrestricted subsequent moves, simplifying reorder rules while allowing opaque pages to hide ink. Owner selected A to preserve the familiar protection against covering foreground content. Implemented for block admission, kind changes, hit testing, reload and remote projection. No additional wire field.
+
+## D13 — Mixed foreground placement
+
+A puts block and move references into the stroke sequence and selects the active placement per moved UUID. Untouched strokes pay no extra bytes. Projection must ignore superseded markers. B assigns sortable keys with sparse overrides. It decouples placement from slots at the expense of key handling and at least 0.4 MB per 100k strokes with four-byte initial keys. Owner selected refined A to retain dense handwriting. Implemented a sparse marker index, independent fragment placements, cached paint runs, reverse hit traversal and ordered rendering.
+
+D13 investigation before implementation. Conditional preference for A. The release probes exposed full invalidation for middle insertions in the current reader and no physical gap between siblings sharing a source. A needs a sparse marker index independent of geometry and a way to place individual projected siblings, for example emitting additional placements for the affected siblings when interleaved. B needs a key for each independently positioned piece and a sorted index. Both need ordered draw runs. GPU timing remains unverified. See bench/canvas/README.md.
+
+## D14 — Offline reorder concurrent with a cut
+
+A makes new pieces inherit family position until explicitly separated, requiring inheritance through later moves and deletion. B gives each new piece the placement observed by the eraser. A concurrent move of the source can put those pieces on different sides of an image. Owner selected B to preserve independent identities and avoid persistent family dependencies. Implemented for free ink and tested for both implicit and explicit placements.
+
+## D15 — Layer reordering
+
+A uses a root placement sequence and a winning token per layer. Adds a small per-layer cost and avoids unrelated writes. B retains numeric ranks and renumbers when midpoints cease to be distinct. It is simpler but can overwrite concurrent moves of unrelated layers. Owner selected A. Implemented the layerOrder root with placement tokens to avoid rank exhaustion and rewrites of unrelated layers. Verified two-root undo and remote synchronization.
+
+## D16 — Cross-layer ownership
+
+A separates visible layers and permanent source buckets, assigning destinations only for moved elements. This preserves the compact geometry layout but needs routing across buckets and careful deletion. B uses a global content store with an initial layer UUID per element, simplifying ownership and adding 1.6 MB per 100k strokes before indexing. Owner selected A to keep untouched handwriting compact and preserve shared content identities. Implemented for blocks and free strokes. Page-local ink stays with its page.
+
+## D17 — Deleting a layer during offline moves
+
+A preserves moves the deleting peer never saw, including a recovery layer if no fallback survives. It needs additional retention and recovery rules. B deletes the contents observed by the deleting peer, including elements imported from other buckets. A concurrent outgoing move can lose the moved content. An unseen incoming move falls back to the preceding live layer, then its original live layer.
+
+The owner delegated this choice to the agent and requested the simpler solution. The agent selected B. It reuses actual content deletion and avoids a recovery layer. Implemented and verified for free strokes, split pieces and blocks including pages with concurrent text edits. This delegation applies only to D17.
+
+## D18 — Layer and element locks
+
+Tauri persists an optional drawable lock. Its selection tools permit direct selection and exclude locked elements from sweep and geometry edits. Standalone text and page frames can still enter content editing through the selected-click path. Rust also needs an effective lock for elements on a locked layer.
+
+A enforces lock policy in core user mutations and adapts editor selection and gestures. This protects future callers and requires accounting for compound commands and dependent content. B enforces locks in editor tools and leaves core mutations unrestricted. This reduces core changes and suits trusted automation, but other writers must implement the same rules to avoid bypassing them.
+
+The decision session approved A. Locked layers block canvas and text edits to their contents without changing explicit element locks. A locked element remains available for inspection, copying and explicit unlock. Sweep selection excludes locked elements, and mixed edits operate on unlocked elements. A layer must be unlocked and any locked content unlocked before deletion. Visibility, copying, export, loading, projection and replication remain available. Rust applies its lock to local page and standalone text edits. Tauri's content-editing exceptions were verified in source and were not adopted.
+
+## D19 — Cross-layer projection cost
+
+D16 kept geometry and page text in permanent buckets. Its projection reread and invalidated both large layers for a single relocation. In a document with two 100,000-stroke layers and 96 samples per stroke, simulated staging reached 302,032,296 bytes on each replica for one stroke move.
+
+A reparses only the affected route-connected component. It reduces work for isolated routes and reuses the authoritative reader. A move still scales with the full geometry in that component. B adds entirely in-memory incremental projection for ordinary moves and tail appends and retains component-scoped rereads for updates that require the authoritative reader. It limits ordinary geometry staging at the cost of more cache invariants and runtime indexes.
+
+The decision session approved B. Preserve current wire records, unaffected layer epochs and their GPU buffers. Check local and remote projection against reopen, including concurrent moves, deletion, duplicate delivery and undo. Compare memory overhead, mutation latency, CPU staging and uploaded bytes with the [baseline](../bench/canvas/README.md#cross-layer-projection-after-d17). Component fallback and the initial clean remote tail path are in the working tree. The ordinary move and tail performance gates remain open.
+
+## D20 — Independently layered anchors
+
+A keeps anchored blocks in their own layer and retains their anchor and displacement when moved. A hidden target page supplies layout if visible dependent blocks need it. B binds anchored blocks to the page layer and requires unlinking before independent movement, or a compound move of the page and its dependents. The delegated decision session approved A. Page-local ink follows its page. Direct edits respect locks, while derived relocation remains permitted. Ink attachment, reattachment and release are locally atomic. See D24 for concurrent moves.
+
+## D21 — Drawable transforms
+
+A defines one sparse local-to-world transform across drawable kinds. B stores kind-specific transform semantics alongside layout geometry. Approved A. Scale independently with signed axes, rotate in radians around local zero, then translate. Retain local geometry and layout extents independently. Keep identity implicit and preserve valid authored values even when a kind has no editor transform handles. World bounds and hit tests share the transform. Implementation and performance verification are open. See D25 for ink rendering.
+
+## D22 — Missing target fallback
+
+A persists the last explicitly authored world origin independently of anchor displacement. B uses existing displacement as the deterministic provisional world origin without adding fields. Approved A. Preserve the anchor while the target is unavailable. Capture the authored origin on attach, reattach and explicit reposition, without writes on derived reflow. An observed deletion detaches surviving dependents in place in the same transaction when allowed by locks. Implemented for anchored blocks.
+
+## D23 — Observed retention
+
+A removes observed superseded markers on move and deletes observed records for provably dead content. B coordinates reclamation with a peer checkpoint and undo horizon. Approved A. Retain owner buckets and unseen records that may still be referenced. Blob lifetime is independent. Implemented move-marker cleanup and cleanup after definitive block and routed base-stroke deletion. Fragment-revision orphans, tombstones, unseen candidates and general bucket reclamation still need retention analysis.
+
+## D24 — Concurrent ink ownership
+
+A uses sparse durable ownership arbitration for ink that crosses parents. B projects a deterministic winner from existing candidates without a shared winner record, allowing losing candidates to resurface in some delete histories. Approved A after reproduction of two simultaneously visible copies of one UUID. Explicitly deleting the winning placement must suppress older candidates. Preserve concurrent independent properties where possible. Storage, implementation and measurements remain open.
+
+## D25 — Transformed ink rendering
+
+A tessellates transformed ink to world vertices on the CPU. B keeps packed local geometry and applies the affine on the GPU, using inverse-local hit tests and forward world bounds. Approved B with a hardware performance gate. Transform the footprint including radius, caps and joins. Keep zero scales with finite inspection bounds and omit collapsed fill. Preserve ordinary ink batching, group compatible adjacent transforms and avoid geometry uploads during transform edits and previews. Shader, hit testing, culling and hardware measurements remain open.
+
+## D26 — Permanent ink geometry identity
+
+A uses geometry candidates and a sparse winning placement. B retains one geometry identity and moves only placement. Approved B. Free-born ink retains its packed owner record. Keep geometry and style independently editable. Geometry membership governs deletion, including delete versus concurrent relocation. The uncut case comes first, followed by cuts, sticky anchors and compound operations.
+
+## D27 — Home for page-born ink
+
+A stores page-born geometry in per-page maps inside permanent buckets. B uses a dedicated global ink-home root. Approved A. Retain page-born ink exported before the origin page or layer was observed deleted, and delete observed ink that still belongs to that page. Use indexed ownership during removal and retain buckets whose safety is unresolved.
+
+## D28 — Ink placement register location
+
+A puts sparse registers in their permanent owner buckets. B reserves a namespace in destinations. Approved A. Initialize a shared placement map with each bucket, preserve the four roots and keep untouched free stroke records unchanged. Use a transient index for owner lookup without a document scan. Geometry membership governs deletion and one winning placement governs visibility. The decisions are recorded here ahead of production wiring and validation.
+
+## D29 — One placement authority for ink
+
+A keeps independent route and anchor assignments with defined precedence. B combines all authored ink placements in the ink register and reserves destinations for blocks. Approved B. The first increment moves free-stroke cross-layer assignments under the owning bucket. Page-placement authoring, projection and arbitration remain open. Keep D19 incremental projection and D23 cleanup.
+
+## D30 — Page placement encoding
+
+A uses an atomic field map. B uses an atomic versioned binary payload with explicit tags and little-endian representation. Approved B for potentially high-volume page placements. Preserve the fixed 48-byte free-route payload. Validate UUIDs, flags, finite numeric fields and exact sticky-position encoding. Define extension rules before freezing any golden fixture. The isolated comparison measures binary and map layouts before production wiring.
+
+## D31 — Unresolved page ink targets
+
+A retains the winning page assignment and authored world fallback, resolving automatically when the target returns. B treats an unavailable target as a terminal fallback. Approved A. Use a prior live location or the live owner layer without writing CRDT updates. Delete shared membership when the deleting peer observed the ink in the deleted page. The initial placement payload comparison predates the additional authored fallback position. See D32 for the case with no eligible layer.
+
+## D32 — Ink with no live fallback layer
+
+A retains unresolved ink outside visible layers and exposes core inspection and explicit reassignment. B temporarily projects it into a deterministic unrelated live layer. Approved A. Keep the UUID, geometry, style, placement and authored fallback. Restore its projection automatically when an original target returns. Protect unresolved content from premature cleanup. The editor requires a visible recovery affordance. Building the full recovery UI is outside this storage work.
+
+## D33 — Permanent backing for free-born page ink
+
+A records a sparse sticky reference to an original packed array item. B caches the backing slot and packed reference in memory when a page placement requires it. Approved B. The free, anchored and released projections use the same owner register. Packed backing uses a transient yrs position that is reconstructed on load. Page-born geometry stays in its original page home, including after unlinking.
+
+## D34 — Root admission
+
+A validates the four reserved roots before integration and preserves additive fields within them. B admits foreign roots and projects only recognized data. Approved A. Validation traverses decoded root ancestry, including pending items, without cloning the canvas for each update. Independently versioned payloads still need their own validation.
+
+## D35 — Undo scope
+
+A uses one chronological, session-local manager scoped to all four roots. B keeps isolated undo scopes per feature. Approved A. Preserve text and gesture grouping, exclude peer changes and derived maintenance, and measure retention. Canvas editing uses one four-root manager. Page undo delegates to the same chronological history. D53 governs admission against locks. Gesture coverage and undo retention measurements remain open.
+
+## D36 — Media dependencies
+
+A stores typed atomic digest references and enumerates them from raw updates. B keeps a parallel explicit reference index. Approved A. Include opaque additive fields, pending changes and retained versions. Collection fails closed when inspection fails. Verify content before trusting it at a digest.
+
+## D37 — Standalone rich text
+
+A uses shared text with independent marks and sparse box typography. B replaces a serialized rich-text value as a unit. Approved A. Preserve separate inherited and explicit emphasis. The first implementation covers shared text and byte-range marks.
+
+## D38 — Page inline objects
+
+A uses typed embeds inside shared text. B stores inline objects in a separate sequence with text anchors. Approved A. Preserve valid future payloads, maintain positions across edits and copy, and constrain formatting to compatible ranges.
+
+## D39 — Rich table cells
+
+A uses nested rich text at stable row and column identities. B stores each table or cell as an atomic rich value. Approved A. Keep headers, column widths and spans independent.
+
+## D40 — Output provenance
+
+A retains source IDs independently from the current rendered or saved representation. B stores provenance only on live output. Approved A. Preserve unknown valid saved payloads, and keep execution state session-local.
+
+## D41 — PDF page identities
+
+A assigns stable original and inserted page identities and keeps a sparse order. B uses source indices and an atomic projected page list. Approved A. Retain metadata and extraction, and bind annotations and anchors to stable identities.
+
+## D42 — Audio media
+
+A retains original bytes and records codec, MIME, name, duration and shared transcript segments. B normalizes all stored audio to PCM and replaces transcript arrays wholesale. Approved A. Decode to PCM only for consumers that require it.
+
+## D43 — Image crop
+
+A represents a fractional source-pixel crop separately from canvas transforms. B persists a newly cropped blob on each edit. Approved A. Preserve original media, dimensions and source URL. The stored source URL is inert.
+
+## D44 — Canvas style
+
+A stores sparse per-field canvas overrides. B stores a complete style snapshot. Approved A. Inherited values, explicit values and explicit suppression remain distinct. Tile references are typed media references.
+
+## D45 — Flag definitions
+
+A stores a repository type ID and a label. B duplicates type presentation on each flag. Approved A. Resolve the live definition and fall back deterministically when it is missing.
+
+## D46 — Canvas metadata root
+
+A reserves a non-UUID metadata key in layers. B adds a fifth root. Approved A. Concurrent first edits must share one branch and updates must preserve unrelated projection epochs.
+
+## D47 — Typed anchor targets
+
+A uses a tagged atomic target with distinct units for text and PDF locations and a world fallback. B adds optional target fields to the text anchor record. Approved A. Keep target alternatives atomic under concurrent edits.
+
+## D48 — Page line spacing
+
+A uses frame presets with sparse node overrides. B persists resolved line heights on individual nodes. Approved A. Resolve authored values into layout and preserve inheritance.
+
+## D49 — Permanent stroke codec
+
+A uses compact packed render geometry and permits optional source pressure and style. B stores portable full-precision source samples for every stroke. A is provisional pending fidelity, range, erase, size and speed measurements. Test endian behavior and outliers before freezing the representation.
+
+In turn 01a2997a-d410-71c0-b684-0738cca2061d the owner accepted deterministic pen event streams as fidelity evidence, provided the tests restyle strokes from retained source samples after serialization and reload and compare several nib styles with the original full-precision pipeline. Pressure behavior, pixels and latency on real devices are separate pre-release checks. What source is retained, where it lives and how it follows splits are not decided yet.
+
+## D50 — Stable table row placement
+
+A uses durable row maps and winning placement tokens. B uses durable row maps and the first occurrence of a row ID in the order sequence. Approved A. Reuse the D15 marker shape and compare its token against the row’s current token. Remove observed markers on moves and deletion. Audit equivalent column races and merged-cell behavior separately.
+
+## D51 — Transcripts bound to recorded sources
+
+A stores digest-bound, stable-ID segments with shared text and time-and-ID ordering. B stores whole candidate transcripts with explicit winner selection. Approved A. Reject publication for stale sources, retain manually edited segments, and keep transcription jobs transient. Concurrent first publication, retention and large transcript measurements remain open.
+
+## D52 — Original PDF page UUIDs
+
+A allocates UUIDv4 when authoring original pages and records immutable source indices. B derives original page identities from the block UUID, digest and source index. Approved A. A duplicated PDF allocates new IDs. A replacement source needs explicit remapping of dependent references. The initial source record stores original order implicitly and leaves inserted page ordering and anchor integration open.
+
+## D53 — Locks during undo and redo
+
+A preflights the next history step against current locks and preserves a blocked step for retry. B replays previously authorized writes regardless of subsequent locks. Approved A. Reversal of an authored lock remains possible without clearing a peer’s newer lock. The core exposes a blocked result containing the affected UUID. Verify history admission across nested content, compound gestures and retention. Admission checks both the previous and the future destination of a placement, including PDF frames, and reads locally authored buffers in either yrs content form.
+
+## D54 — Sparse block affine fields
+
+A keeps authored layout extents and independently edits sparse translation, signed scale and rotation fields. B stores an atomic transform and a separate local rect alongside a materialized world AABB. Approved A. Resolve the layout or anchor origin before applying local scale, rotation and translation. Initial storage and forward/inverse mapping are implemented. Editor drawing, selection and hit-test integration remain open.
+
+## D55 — Free ink after anchor conversion
+
+A uses a versioned atomic free-placement variant when a conversion needs displacement. B stores displacement separately and joins it to the winning placement token. Approved A. Ordinary free moves keep the 48-byte route. Conversion displacement is distinct from a display affine. Production release and routing use the extended value when needed. Uncut cross-layer release from packed backing can reuse the cached buffer. Same-layer, split and page-home releases still use bucket projection.
+
+## D56 — Temporary fallback stacking
+
+A appends a derived fallback run above the surviving layer’s authored foreground, in ink UUID order. B restores ink at the previous page or free placement marker where possible. Approved A. Layer precedence, visibility and locking still apply. The same reverse order is used for hit testing. The run disappears automatically when the winning placement resolves and writes no ordering state.
+
+## D57 — Geometry outside packed limits
+
+A keeps existing packed samples in range and uses a versioned full-precision geometry variant for outliers. B translates each stroke to a local origin and stores an independent full-precision radius extension where needed. Approved A. Select before quantization and validate finite values, lengths and arithmetic bounds. Rendering and editing use one authoritative geometry for each stroke. The variant, its GPU path and its partial-erase and undo coverage remain open. Source pressure and restyling remain a separate D49 gate.
+
+## D58 — Permanent backing for split pieces
+
+A keeps each piece’s source interval and gives its UUID an independent placement in the permanent owner register. B materializes a new backing record when anchoring a piece. Approved A. Preserve the existing cut-revision rule, canonical aliases and independent sparse edits. Existing registered page ink also uses source-interval cuts.
+
+## D59 — Fragment placement inheritance
+
+A inherits the nearest authored ancestor placement while a child has no explicit assignment. B copies each observed placement into the cut or child records. Approved A. An explicit child placement takes precedence. Retire the erased interval when a placed piece is deleted and preserve ancestor placement for surviving descendants.
+
+## D60 — Observed parent of nested cuts
+
+A stores the observed parent UUID on a cut only when it differs from the geometry revision’s source. B derives parentage from the current intervals alone. Approved A. Absent parent uses the geometry source, and ancestry is derived with bounded traversal and canonical alias precedence. Benchmark repeated deep fragmentation and review history retention before freezing the format.
+
+## D61 — Rendering full-precision ink
+
+A specializes the shared ink and highlighter shaders for a separate full-precision stream and keeps packed uploads on their existing path. B converts all visible ink to a common full-precision stream. Approved A. It preserves the packed GPU footprint and draw order at the cost of additional batches when the representations alternate.
+
+## D62 — Sparse PDF page order
+
+A leaves untouched originals implicit and writes stable page UUIDs, sparse winning placement tokens and observed removals. B materializes a separate sequence entry for every source page. Approved A. Blank-page records store dimensions, and a replacement source excludes the previous order generation. Missing marker targets fall back through the marker sequence and surviving source order.
+
+## D63 — PDF attachment scale
+
+A stores a stable page UUID, page-point origin and reference scale, with authored world position and dimensions for fallback. B keeps dimensions in world units regardless of PDF scale. Approved A. Position and dimensions follow the PDF scale and original or blank page identity. Projection changes write no attachment records. Explicit attachment edits invert the resolved page transform.
+
+## D64 — Ink attached to PDF pages
+
+A adds a third atomic placement variant in the permanent owner register. B stores a PDF annotation block referencing the ink and coordinates its membership with free routing. Approved A. Preserve the original ink UUID, geometry, cuts and style. The stable PDF frame and page determine the resolved transform. The authored world fallback has its own translation and uniform scale. Resizing or reordering the PDF writes no ink records. The owner register, projection, authoring, release, erasing, locking and editor paths are wired.
+
+Deleting a PDF frame or its layer raised a follow-up choice. A deletes the resolved ink the deleting peer observed, in the same transaction. B keeps that ink and shows it at its authored fallback. Approved A in owner turn 01a29977-1954-77e2-88e7-d7f32f3a37ec. Lock preflight covers the affected ink, and undo restores the frame and its ink together. Unresolved placements and placements the deleting peer never saw are preserved. Removing a single page or replacing the source keeps annotations at their fallback.
+
+## D65 — Preserve ink scale on release
+
+A carries a positive uniform coefficient in the authored conversion record when it differs from one. B stores a new geometry override when ink is released or reanchored. Approved A. Keep immutable backing, geometry revision and cut intervals. Use an identity coefficient when absent. Existing unscaled placements retain their wire representation. Apply or invert the coefficient for the complete displayed footprint, including radius. This is distinct from block display transforms and the current PDF page scale.
+
+The owner approved the wire form in turn 01a29974-ce9a-7210-a87f-eb61fd6d7709. Within version 1, free placement flag bit 1 appends a little-endian f32 after byte 60, and text placement flag bit 2 appends one after the exact length-delimited sticky index. Identity omits the field and keeps its earlier bytes. Readers reject a flag and length mismatch, unknown bits, and an explicit coefficient that is one, nonpositive or nonfinite. Derived nonidentity geometry keeps full-precision samples so that projected radii survive. Both scaled variants need independent golden examples before the freeze.
+
+## D66 — Editing a PDF attachment during fallback
+
+A retains the attachment and applies explicit fallback movement to page-point coordinates at the stored reference scale. B detaches on an explicit fallback edit. Approved A. Write the updated page point and authored world rectangle atomically. When the target returns, resolve both position and size at its current PDF scale. An explicit unlink releases the attachment.
+
+## D67 — Custom colors
+
+A stores a palette in the document that maps an index to a color. B stores an optional RGBA value on each object. The owner approved A.
+
+Strokes, shapes and text keep their existing index, so geometry, memory and the 256-entry GPU table do not change, and a custom color costs one entry per document rather than one per object. The slot comes from a hash of the color, probing forward past occupied slots. Peers that add the same color offline pick the same slot. Two different colors rarely contend for one, and when they do the yrs map winner decides both, which can recolor ink. The palette lives beside the canvas style in the metadata branch. Swatches a user keeps in the toolbar are a repository preference and are separate from the document palette.
+
+## D68 — Shared gap for erased fragments
+
+A stores a reservation UUID and height in the page placement. B derives the group from the common cut source during layout. The owner approved A. Add it as an optional field of the version 1 text placement, since no fixture is frozen. Only fragments of space-reserving ink carry the 20 bytes. Fragments inherit it from the observed parent, and reanchoring a fragment drops it.
+
+## D69 — Ordered list numbers
+
+A stores an optional start number on the first item of a run and derives the rest. B stores a number on every item. The owner approved A. A list that starts at one stores nothing. Irregular numbering in converted documents becomes consecutive.
+
+## D70 — Table headers, spans and multi-block cells
+
+A adds sparse per-cell records to the stable row and column grid. B makes each cell a list of nodes. The owner approved A. Simple tables store nothing new. Removing a row or column inside a span needs a deterministic repair during projection.
+
+## Delegation after D70
+
+The owner delegated further decisions to the orchestrator. Each one compares memory, disk, speed and architectural complexity.
+
+## D71 — PDF with every page removed
+
+Concurrent removals can leave a PDF with no visible page. A shows all originals again. B shows the first original. Selected B. Both store nothing and cost one check during projection. A would make the remaining pages vanish on the next edit because their removal records persist. With B, an edit made in this state also clears the removal record of the page it shows, in the same transaction.
+
+## D72 — Undo under an owner layer lock
+
+Ink displayed in one layer can keep its backing in another. A lets a lock on the owning layer block an undo that restores deleted backing there. B checks only the layer where the ink reappears. Selected A. A needs no code, and the step stays available for retry. B must correlate every item in a history step, which adds time and memory to large undos and risks admitting a locked write.
+
+## D73 — Stable page nodes
+
+Moving a page node deleted it and inserted a copy. A concurrent edit to the node was lost, and two peers moving the same node left two copies with one id. A stores nodes as records keyed by UUID with a separate order array and a winning placement token, as D50 does for table rows. B keeps the array and has the reader hide duplicate ids. Selected A.
+
+A adds roughly 100 bytes per node on disk and in memory, and projection gains one map lookup per node. A page holds tens to hundreds of nodes, so this stays far below its ink and text. Moves shrink from a copy of the whole node to one marker and one token. B is free on disk but still loses edits. The row implementation already supplies the marker format and cleanup rules, so A adds little new architecture. Measure page load and typing before and after.
+
+## D74 — Anchors to page nodes
+
+Undoing a page deletion recreates its node array. Only the undoing replica can follow the old sticky positions, so peers and reloads showed attached ink at its fallback and moved anchored blocks to the first node. A rewrites every affected placement during undo. B turns page deletion into a tombstone. D73 allows a third form that replaces both. An anchor names the node UUID and the side, and keeps a sticky position in the order array for a node that no longer exists.
+
+Selected the third form. It adds 16 bytes per anchored element. Undo writes nothing extra, where A wrote about 220 bytes for each attached stroke, and no deleted content is retained as in B. Resolution becomes a hash lookup in place of a walk through the CRDT sequence. Anchors also follow a node that moves.
+
+## D75 — Invalid pending updates
+
+An invalid item can wait on an honest update that has not arrived. The combined check then rejected the honest update permanently, and the pending state survived in snapshots. A discards the held state when the incoming update is valid without it. B refuses and asks the session to resynchronize from a clean copy. Selected A. The normal path costs nothing because the second check runs only after a rejection. Discarded items were never integrated, so the state vector still requests them at the next exchange. B needs a recovery path that offline peers cannot use.
+
+## D76 — Copying linked elements
+
+A follows Tauri. Each copy receives a new UUID, page anchors are cleared, audio ownership resets, and links keep pointing at the original. B remaps links whose targets are in the selection. Selected A for parity. It needs no reference map and copies raw fields directly, including fields this version does not read. Page nodes keep their ids inside the new frame, as in Tauri.
+
+## D77 — Restyling ink that has been cut
+
+A stores sparse style registers per stroke UUID, applied during projection over immutable backing. B writes restyled geometry as an override. Selected A. A restyle costs one small map entry where B stores a second copy of the samples, and a cut made concurrently against the old geometry survives. B would let erased ink return. Radius scaling happens while GPU records are staged, so base buffers remain shared with the document. What pen source is retained is still D49.
+
+## D78 — Pen source retained for D49
+
+Tauri keeps every raw position and pressure sample. Rust kept only processed geometry. A stores a style record and the processed centreline, about 16 bytes per stroke, and discards the samples. B also stores the samples as deltas at 1/64 unit with 10-bit pressure. C stores them as full floats. Selected B.
+
+A is the smallest, but it removes a stored field, which has no approval, and D49 requires restyling from retained samples. B costs about 3 bytes per sample, an estimated 18 to 36 MB per 100,000 handwriting strokes at 240 Hz against a 54 MB snapshot today. C costs four times as much. In the synthetic probe, B restyled to within 0.35 screen pixels at the 99th percentile and 0.96 at worst for a width change. Decimating the samples first was rejected because the error reached 40 pixels.
+
+The samples live inside the immutable backing record, with a pipeline version, for as long as the geometry does. Normal drawing, loading and thickness changes do not replay them. The backing centreline is solid, with its radius stored at a reference width. Thickness, pressure off and dashes are applied from the D77 registers. Simplify at the authored width before storing the reference radius, and measure it: simplifying at the reference width kept 1.7 times as many points across the probe.
+
+Still to prove: actual snapshot and memory growth, load time, and restyling after reload combined with cuts. Real pen rates and pressure remain hardware checks.
+
+## D79 — Canvas style and undo
+
+A writes canvas style outside undo, as Tauri does. B keeps it in the four-root history. Selected A for parity, so D35 has one stated exception. A retains no undo items for style changes, and undo after drawing never steps back through them. A mistaken reset has to be corrected by hand. Memory, disk and speed are otherwise equal.
+
+## D80 — Line spacing in table cells
+
+A stores spacing in the sparse per-cell records of D70. B stores it as formatting on the cell text. Selected A. Only cells with an override cost anything, empty cells can hold one, and concurrent text edits cannot lose it. D70 already adds the records, so this needs no further container.
