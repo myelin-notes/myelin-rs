@@ -10,6 +10,36 @@ impl Chrome {
             .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
             .child(
                 ui::menu_item(
+                    "insert-paste",
+                    icons::PASTE,
+                    ui::t!(cx, canvas.insert.paste.label),
+                    th,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_popover(window, cx);
+                    this.canvas.update(cx, |c, cx| {
+                        c.paste_images(window, cx);
+                    });
+                    cx.notify();
+                })),
+            )
+            .child(
+                ui::menu_item(
+                    "insert-image",
+                    icons::IMAGE,
+                    ui::t!(cx, canvas.insert.importImage),
+                    th,
+                    cx,
+                )
+                .on_click(cx.listener(|this, _, window, cx| {
+                    this.close_popover(window, cx);
+                    this.canvas.update(cx, |c, cx| c.import_images(window, cx));
+                    cx.notify();
+                })),
+            )
+            .child(
+                ui::menu_item(
                     "import-pdf",
                     icons::IMPORT,
                     ui::t!(cx, canvas.insert.importPdf),
@@ -66,6 +96,8 @@ impl Chrome {
                 )
         });
         let mut items: Vec<(ElementId, SharedString)> = vec![
+            ("insert-paste".into(), ui::t!(cx, canvas.insert.paste.label)),
+            ("insert-image".into(), ui::t!(cx, canvas.insert.importImage)),
             ("import-pdf".into(), ui::t!(cx, canvas.insert.importPdf)),
             ("insert-audio".into(), ui::t!(cx, canvas.insert.audio.label)),
         ];

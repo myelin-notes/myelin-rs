@@ -10,6 +10,7 @@ use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 use gpui::Hsla;
 
 mod eraser;
+mod flag;
 mod insert;
 mod layers;
 mod pen;
@@ -45,6 +46,8 @@ pub(super) enum Popover {
     Highlighter,
     Eraser,
     Select,
+    Flag,
+    Flags,
 }
 
 const PANEL: &str = "popover-panel";
@@ -59,6 +62,8 @@ impl Popover {
             Popover::Highlighter => ("tool", Tool::Highlighter as usize).into(),
             Popover::Eraser => ("tool", Tool::Eraser as usize).into(),
             Popover::Select => ("tool", Tool::Select as usize).into(),
+            Popover::Flag => ("tool", Tool::Flag as usize).into(),
+            Popover::Flags => "flags-chip".into(),
         }
     }
 }
@@ -115,6 +120,7 @@ impl Editor {
             picker_open: false,
             picker_recolors: false,
             presses: 0,
+            rename: None,
             ink_menu: Cell::new(false),
             last_bar: Cell::new(None),
             bar_size: Rc::default(),
@@ -213,6 +219,8 @@ struct Chrome {
     picker_open: bool,
     picker_recolors: bool,
     presses: u64,
+    /// The flag whose label is being typed.
+    rename: Option<flag::Rename>,
     ink_menu: Cell<bool>,
     last_bar: Cell<Option<BarState>>,
     bar_size: Rc<Cell<[f32; 2]>>,
@@ -221,6 +229,7 @@ struct Chrome {
 impl Render for Chrome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
+        self.settle_rename(window, cx);
         let c = self.canvas.read(cx);
         // A press on the canvas closes the open popover.
         if std::mem::replace(&mut self.presses, c.presses) != c.presses {
@@ -241,6 +250,7 @@ impl Render for Chrome {
             .children(self.selection_bar(c, &th, layout, window, cx))
             .child(self.rail(c, &th, layout, window, cx))
             .child(self.status(c, &th, layout, window, cx))
+            .children(self.flags_chip(c, &th, layout, cx))
             .children(self.color_modal(&th, layout, window, cx))
     }
 }
@@ -670,18 +680,7 @@ impl Chrome {
                 } else {
                     (ui::t!(cx, canvas.selectionToolbar.anchor), icons::ANCHOR)
                 };
-                [
-                    self.bar_button(
-                        th,
-                        layout,
-                        "anchor",
-                        label,
-                        glyph,
-                        ui.anchored,
-                        !live || (!ui.anchored && !ui.can_anchor),
-                        None,
-                        |t| t.session.toggle_anchor(&mut t.doc),
-                    ),
+                let space = ui.spaceable.then(|| {
                     self.bar_button(
                         th,
                         layout,
@@ -692,7 +691,21 @@ impl Chrome {
                         !live || !ui.anchored,
                         None,
                         |t| t.session.toggle_space(&mut t.doc),
-                    ),
+                    )
+                });
+                [
+                    Some(self.bar_button(
+                        th,
+                        layout,
+                        "anchor",
+                        label,
+                        glyph,
+                        ui.anchored,
+                        !live || (!ui.anchored && !ui.can_anchor),
+                        None,
+                        |t| t.session.toggle_anchor(&mut t.doc),
+                    )),
+                    space,
                 ]
             });
             let fill = fill.map(|on| {
@@ -742,6 +755,7 @@ impl Chrome {
                         cx.notify();
                     }))
             });
+            let kind = self.kind_controls(c, th, layout, live, cx);
             let detach = c.detach_ui().map(|running| {
                 self.bar_button(
                     th,
@@ -803,13 +817,17 @@ impl Chrome {
             let bar = ui::bar(th, false)
                 .relative()
                 .when_some(anchor, |b, a| {
-                    b.children(a).child(ui::divider(th, false).mx(px(3.)))
+                    b.children(a.into_iter().flatten())
+                        .child(ui::divider(th, false).mx(px(3.)))
                 })
                 .when_some(fill, |b, f| {
                     b.child(f).child(ui::divider(th, false).mx(px(3.)))
                 })
                 .when_some(ink_button, |b, i| {
                     b.child(i).child(ui::divider(th, false).mx(px(3.)))
+                })
+                .when(!kind.is_empty(), |b| {
+                    b.children(kind).child(ui::divider(th, false).mx(px(3.)))
                 })
                 .when_some(detach, |b, d| {
                     b.child(d).child(ui::divider(th, false).mx(px(3.)))
@@ -887,6 +905,7 @@ impl Chrome {
             Tool::Highlighter => Some(Popover::Highlighter),
             Tool::Eraser => Some(Popover::Eraser),
             Tool::Select => Some(Popover::Select),
+            Tool::Flag => Some(Popover::Flag),
             _ => None,
         };
         let more = options.map(|_| {
@@ -985,7 +1004,7 @@ impl Chrome {
 
     fn focus_popover(&self, p: Popover, window: &mut Window, cx: &mut App) {
         let first: Option<ElementId> = match p {
-            Popover::Insert => Some("import-pdf".into()),
+            Popover::Insert => Some("insert-paste".into()),
             Popover::Layers => {
                 let c = self.canvas.read(cx);
                 let active = c.session.active_layer(&c.doc);
@@ -1142,10 +1161,19 @@ impl Chrome {
                 ui::t!(cx, canvas.tools.page),
                 cx,
             ))
+            .child(self.tool_button(
+                c,
+                th,
+                layout,
+                Tool::Flag,
+                icons::FLAG,
+                ui::t!(cx, canvas.tools.flag),
+                cx,
+            ))
             .child(ui::divider(th, vertical))
             .child(ruler)
             .child(layers);
-        let panel = self.popover.map(|p| {
+        let panel = self.popover.filter(|p| *p != Popover::Flags).map(|p| {
             let panel = match p {
                 Popover::Insert => div().child(self.insert_menu(th, cx)),
                 Popover::Layers => self.layers_panel(c, th, layout, cx),
@@ -1157,6 +1185,8 @@ impl Chrome {
                 }
                 Popover::Eraser => div().child(self.eraser_panel(c, th, layout, cx)),
                 Popover::Select => self.select_panel(c, th, cx),
+                Popover::Flag => self.flag_tool_panel(c, th, cx),
+                Popover::Flags => unreachable!("the flags panel hangs from its chip"),
             };
             let (key, kind) = match p {
                 Popover::Insert => ("popover-insert", ui::EnterAnimation::Pop),
@@ -1165,6 +1195,7 @@ impl Chrome {
                 Popover::Highlighter => ("popover-highlighter", ui::EnterAnimation::Slide(-8.)),
                 Popover::Eraser => ("popover-eraser", ui::EnterAnimation::Slide(-8.)),
                 Popover::Select => ("popover-select", ui::EnterAnimation::Pop),
+                Popover::Flag | Popover::Flags => ("popover-flag", ui::EnterAnimation::Pop),
             };
             let anchor = ui::enter(div().absolute(), key, kind, th, window, cx)
                 .track_focus(&ui::focus_handle(&PANEL.into(), cx).tab_stop(false))

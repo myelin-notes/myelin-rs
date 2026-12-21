@@ -11,7 +11,9 @@ use myelin_core::{
 };
 use web_time::Instant;
 
+mod crop;
 mod eraser;
+mod flag;
 mod selection;
 
 use crate::{
@@ -47,6 +49,7 @@ pub enum Tool {
     Page,
     Highlighter,
     Eraser,
+    Flag,
 }
 
 impl Tool {
@@ -173,6 +176,14 @@ pub struct Session {
     pub(crate) output_rects: HashMap<BlockId, [f32; 4]>,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
+    crop: Option<crop::Crop>,
+    /// The repository's flag types as last published, never empty once a view has run.
+    pub flag_types: Vec<crate::blocks::flag::FlagType>,
+    /// The type the flag tool places; empty or unknown means the first one.
+    pub flag_type: String,
+    /// The localized "file, page" label of a flag placed on a PDF, with `{file}` and `{page}`.
+    pub flag_pdf_label: String,
+    last_flag: Option<BlockId>,
     pub select_mode: SelectMode,
     /// Touch-first layout: a tap passes through strokes and shapes, which only a marquee or lasso picks up, so a stray tap
     /// among handwriting doesn't grab it.
@@ -293,6 +304,7 @@ impl Session {
     }
 
     pub fn tick(&mut self, doc: &mut Document, now: Instant) {
+        self.sync_crop(doc);
         self.camera.tick(now);
         self.sync_selection_locks(doc);
         if self
@@ -677,6 +689,9 @@ impl Session {
         *self = Self {
             camera,
             palette,
+            flag_types: std::mem::take(&mut self.flag_types),
+            flag_type: std::mem::take(&mut self.flag_type),
+            flag_pdf_label: std::mem::take(&mut self.flag_pdf_label),
             tool: self.tool,
             pen: self.pen,
             highlighter: self.highlighter,
@@ -1000,11 +1015,14 @@ impl Session {
             }
             Phase::Cancelled => self.tap = None,
             Phase::Ended => {
-                if self.tap.take().is_none_or(|(i, _)| i != id) {
+                let Some((_, from)) = self.tap.take().filter(|(i, _)| *i == id) else {
                     return;
-                }
+                };
                 let world = self.camera.screen_to_world(pos);
                 let tool = self.tool;
+                if tool == Tool::Flag {
+                    return self.place_flag(doc, from, pos);
+                }
                 let hit = doc.hit(world, 0.0, false, |k| caps(k).tool == Some(tool));
                 let id = match hit {
                     Some(ElementHandle::Block(id)) => Some(id),

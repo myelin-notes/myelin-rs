@@ -1,5 +1,5 @@
 use super::*;
-use crate::ink::StrokeDrag;
+use crate::{blocks::flag, ink::StrokeDrag};
 use myelin_core::block::{OutputEdit, OutputPlacement};
 use myelin_core::doc::PaintRun;
 
@@ -123,6 +123,16 @@ fn ink_color_of(doc: &Document, e: &ElementHandle) -> Option<u8> {
     }
 }
 
+fn is_flag(doc: &Document, id: BlockId) -> bool {
+    doc.find_block(id)
+        .is_some_and(|(_, b)| matches!(b.kind, BlockKind::Flag { .. }))
+}
+
+fn is_image(doc: &Document, e: &ElementHandle) -> bool {
+    matches!(e, ElementHandle::Block(id)
+        if doc.find_block(*id).is_some_and(|(_, b)| matches!(b.kind, BlockKind::Image(_))))
+}
+
 fn is_backdrop(doc: &Document, id: BlockId) -> bool {
     doc.find_block(id)
         .is_some_and(|(_, b)| caps(&b.kind).backdrop)
@@ -134,6 +144,7 @@ fn swept(
     rects: &HashMap<BlockId, [f32; 4]>,
     mode: SelectMode,
     path: &[[f32; 2]],
+    zoom: f32,
 ) -> Vec<ElementHandle> {
     let min_points = if mode == SelectMode::Lasso { 3 } else { 2 };
     if path.len() < min_points {
@@ -203,7 +214,11 @@ fn swept(
             };
             let e = ElementHandle::Block(b.id);
             let rect = rects.get(&b.id).copied().unwrap_or(b.rect);
-            let bounds = selection_bounds(doc, b, rect);
+            let bounds = if matches!(b.kind, BlockKind::Flag { .. }) {
+                flag::bounds(rect, zoom)
+            } else {
+                selection_bounds(doc, b, rect)
+            };
             // A marquee over things on a page or PDF only takes the backdrop too once it covers most of it.
             let covered = mode == SelectMode::Lasso || !is_backdrop(doc, b.id) || {
                 let [x, y, w, h] = bounds;
@@ -304,6 +319,8 @@ fn is_text_like(doc: &Document, id: BlockId) -> bool {
 /// What the selection toolbar shows for an element that can hang in a page's text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AnchorUi {
+    /// False for point markers such as flags, which never reserve room.
+    pub spaceable: bool,
     pub anchored: bool,
     pub makes_space: bool,
     pub can_anchor: bool,
@@ -525,6 +542,8 @@ impl Session {
             return &CORNERS;
         };
         match doc.find_block(id).map(|(_, b)| &b.kind) {
+            Some(BlockKind::Flag { .. }) => &[],
+            Some(BlockKind::Image(_)) => &ALL,
             Some(BlockKind::CodeOutput { source, .. })
                 if source.placement() == OutputPlacement::Attached =>
             {
@@ -600,10 +619,20 @@ impl Session {
         match (&self.sel.gesture, e) {
             (_, ElementHandle::Block(id)) => {
                 let block = doc.find_block(*id)?.1;
-                Some(selection_bounds(doc, block, self.block_rect(block)))
+                Some(self.shown(doc, e, selection_bounds(doc, block, self.block_rect(block))))
             }
             (Gesture::Drag(d), _) if d.target == *e => Some(d.rect),
             _ => doc.bounds(e),
+        }
+    }
+
+    /// A flag's rect is its point; what is selected and outlined is the icon around it.
+    fn shown(&self, doc: &Document, e: &ElementHandle, rect: [f32; 4]) -> [f32; 4] {
+        match e {
+            ElementHandle::Block(id) if is_flag(doc, *id) => {
+                flag::bounds(rect, self.camera.zoom)
+            }
+            _ => rect,
         }
     }
 
@@ -674,7 +703,7 @@ impl Session {
             .iter()
             .filter(|e| self.sel.fresh(doc, e))
             .filter_map(|e| {
-                let [x, y, w, h] = self.base_bounds(doc, e)?;
+                let [x, y, w, h] = self.shown(doc, e, self.base_bounds(doc, e)?);
                 let [dx, dy] = self.sel.group_offset_for(e).unwrap_or([0.0; 2]);
                 Some([x + dx, y + dy, w, h])
             })
@@ -995,8 +1024,9 @@ impl Session {
             return;
         }
         let world = self.camera.screen_to_world(pos);
-        let editable =
-            |k: &BlockKind| caps(k).tool.is_some() || matches!(k, BlockKind::Shape { .. });
+        let editable = |k: &BlockKind| {
+            caps(k).tool.is_some() || matches!(k, BlockKind::Shape { .. } | BlockKind::Image(_))
+        };
         let Some(e @ ElementHandle::Block(id)) =
             doc.hit(world, STROKE_HIT_PX / self.camera.zoom, false, editable)
         else {
@@ -1006,6 +1036,10 @@ impl Session {
             self.set_editing(doc, None);
             self.select(doc, Some(e));
             return;
+        }
+        if is_image(doc, &e) {
+            self.set_editing(doc, None);
+            return self.double_click_image(doc, id);
         }
         if shape_block::of(doc, &e).is_some() {
             if self.point_editing(doc).is_some() {
@@ -1103,6 +1137,7 @@ impl Session {
     /// The anchor state shared by every target; none when any is a page.
     pub fn anchor_ui(&self, doc: &Document) -> Option<AnchorUi> {
         let mut hung = Vec::new();
+        let mut spaceable = true;
         for e in self.target_handles(doc).filter(|e| !doc.is_locked(e)) {
             let (h, rect) = match e {
                 ElementHandle::Block(id) => match doc.find_block(*id) {
@@ -1121,6 +1156,7 @@ impl Session {
                 },
                 _ => (doc.anchored(e).map(|h| h.1), doc.bounds(e)),
             };
+            spaceable &= !matches!(e, ElementHandle::Block(id) if is_flag(doc, *id));
             hung.push((e, h, rect));
         }
         if hung.is_empty() {
@@ -1128,6 +1164,7 @@ impl Session {
         }
         let anchored = hung.iter().all(|h| h.1.is_some());
         Some(AnchorUi {
+            spaceable,
             anchored,
             makes_space: if anchored {
                 hung.iter().all(|h| h.1 == Some(true))
@@ -1156,9 +1193,11 @@ impl Session {
                 let moved = match doc.anchored(&e) {
                     Some(_) if ui.anchored => doc.unanchor(&e),
                     Some(_) => None,
-                    None => match anchor_site(doc, Some(&e), rect) {
+                    None => match anchor_site(doc, Some(&e), doc.bounds(&e).unwrap_or(rect)) {
                         Some(AnchorSite::Text(page, at)) => {
-                            self.attach(doc, &e, page, at, matches!(e, ElementHandle::Block(_)))
+                            let space =
+                                matches!(e, ElementHandle::Block(id) if !is_flag(doc, id));
+                            self.attach(doc, &e, page, at, space)
                         }
                         Some(AnchorSite::Pdf(frame, page)) => match &e {
                             ElementHandle::Block(id) => doc
@@ -1177,7 +1216,7 @@ impl Session {
 
     /// Switches whether the anchored targets reserve room for themselves in the text.
     pub fn toggle_space(&mut self, doc: &mut Document) {
-        let Some(ui) = self.anchor_ui(doc).filter(|ui| ui.anchored) else {
+        let Some(ui) = self.anchor_ui(doc).filter(|ui| ui.anchored && ui.spaceable) else {
             return;
         };
         let next = self
@@ -1212,6 +1251,9 @@ impl Session {
             Phase::Moved => self.gesture_moved(doc, world),
             Phase::Ended => self.gesture_ended(doc),
             Phase::Cancelled => {
+                if let Some(c) = &mut self.crop {
+                    c.preview = None;
+                }
                 if matches!(std::mem::take(&mut self.sel.gesture), Gesture::Sweep(_)) {
                     self.sel.group.clear();
                 }
@@ -1273,14 +1315,25 @@ impl Session {
                 .min_by(|a, b| dist(a).total_cmp(&dist(b)))?;
             Some((e, *nearest))
         });
+        if let Some(id) = self.cropping()
+            && on_handle.is_none()
+            && doc
+                .find_block(id)
+                .is_some_and(|(_, b)| !within(b.rect, world, 0.0))
+        {
+            self.leave_crop(doc);
+        }
         let through = self.tap_through_ink;
         let tol = STROKE_HIT_PX / zoom;
         let hit = doc.hit_where(world, tol, !through, |b| {
             !(through && caps(&b.kind).ink_like)
-                && self.output_rects.get(&b.id).map_or_else(
-                    || doc.block_contains(b, world, tol),
-                    |r| within(*r, world, 0.0),
-                )
+                && match self.output_rects.get(&b.id) {
+                    Some(r) => within(*r, world, 0.0),
+                    None if matches!(b.kind, BlockKind::Flag { .. }) => {
+                        within(flag::bounds(b.rect, zoom), world, tol)
+                    }
+                    None => doc.block_contains(b, world, tol),
+                }
         });
         // What taps pass through can still be dragged once a sweep has selected it.
         let grabbable = matches!(&hit, Some(e @ ElementHandle::Block(id)) if !is_backdrop(doc, *id) || self.selected.as_ref() == Some(e));
@@ -1383,7 +1436,13 @@ impl Session {
                     SelectMode::Lasso if far(last, 2.0) => s.path.push(world),
                     SelectMode::Lasso => return,
                 }
-                self.sel.group = swept(doc, &self.output_rects, self.select_mode, &s.path);
+                self.sel.group = swept(
+                    doc,
+                    &self.output_rects,
+                    self.select_mode,
+                    &s.path,
+                    self.camera.zoom,
+                );
                 self.sel.stamp(doc);
             }
             Gesture::Drag(d) => {
@@ -1398,12 +1457,23 @@ impl Session {
                 let [x, y, w, h] = d.base;
                 let text =
                     matches!(&d.target, ElementHandle::Block(id) if is_text_like(doc, *id));
+                if let (Some(handle), ElementHandle::Block(id)) = (d.resize, &d.target)
+                    && let Some(rect) =
+                        crop::drag(&mut self.crop, doc, *id, d.base, handle, [dx, dy])
+                {
+                    d.rect = rect;
+                    return;
+                }
                 d.rect = match d.resize {
                     None => [x + dx, y + dy, w, h],
                     Some(handle) if code_card(doc, &d.target).is_some() => {
                         card_stretched(d.base, handle, [dx, dy])
                     }
                     Some(handle) if shape_block::of(doc, &d.target).is_some() => {
+                        stretched(d.base, handle, [dx, dy])
+                    }
+                    // A side handle stretches one axis of an image.
+                    Some(handle) if handle.at().contains(&0.5) && is_image(doc, &d.target) => {
                         stretched(d.base, handle, [dx, dy])
                     }
                     Some(handle) => resized(d.base, handle, [dx, dy], text, d.scale),
@@ -1453,6 +1523,9 @@ impl Session {
                 }
             }
             Gesture::Drag(d) => {
+                if let ElementHandle::Block(id) = d.target {
+                    self.commit_crop(doc, id);
+                }
                 let edit = if d.resize.is_some() {
                     OutputEdit::Resize
                 } else {
@@ -1527,13 +1600,13 @@ mod tests {
         let rects = HashMap::new();
         let within = [[0., 0.], [40., 40.]];
         assert_eq!(
-            swept(&doc, &rects, SelectMode::Rect, &within),
+            swept(&doc, &rects, SelectMode::Rect, &within, 1.0),
             [fallback.clone()]
         );
         assert!(doc.set_locked(&fallback, true));
-        assert!(swept(&doc, &rects, SelectMode::Rect, &within).is_empty());
+        assert!(swept(&doc, &rects, SelectMode::Rect, &within, 1.0).is_empty());
         doc.set_locked(&fallback, false);
         doc.set_visible(layer, false);
-        assert!(swept(&doc, &rects, SelectMode::Rect, &within).is_empty());
+        assert!(swept(&doc, &rects, SelectMode::Rect, &within, 1.0).is_empty());
     }
 }

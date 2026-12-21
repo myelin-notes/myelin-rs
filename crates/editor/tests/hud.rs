@@ -275,15 +275,17 @@ fn the_insert_menu_opens_walks_chooses_and_closes_by_key() {
 
     ui.focus("insert");
     ui.press("enter");
-    assert_eq!(ui.focused().as_deref(), Some("import-pdf"));
+    assert_eq!(ui.focused().as_deref(), Some("insert-paste"));
     ui.press("escape");
     assert!(ui.find("insert-audio").is_none());
     assert_eq!(ui.focused().as_deref(), Some("insert"));
 
     ui.press("down");
-    assert_eq!(ui.focused().as_deref(), Some("import-pdf"));
-    ui.press("down");
-    assert_eq!(ui.focused().as_deref(), Some("insert-audio"));
+    assert_eq!(ui.focused().as_deref(), Some("insert-paste"));
+    for next in ["insert-image", "import-pdf", "insert-audio"] {
+        ui.press("down");
+        assert_eq!(ui.focused().as_deref(), Some(next));
+    }
     ui.press("enter");
     assert!(ui.find("insert-audio").is_none());
     assert_eq!(

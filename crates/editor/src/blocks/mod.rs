@@ -18,6 +18,7 @@ pub const FRAME_RADIUS: f32 = 4.0;
 pub mod audio;
 pub mod code;
 pub mod edit;
+pub mod flag;
 pub mod image;
 pub mod latex;
 pub mod page;

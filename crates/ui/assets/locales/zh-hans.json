@@ -1229,7 +1229,8 @@
         "label": "音频",
         "description": "录制或导入语音备忘"
       },
-      "importPdf": "导入 PDF"
+      "importPdf": "导入 PDF",
+      "importImage": "导入图片"
     },
     "camera": {
       "requesting": "正在打开相机…",

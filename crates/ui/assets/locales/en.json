@@ -1251,7 +1251,8 @@
         "label": "Audio",
         "description": "Record or import a voice memo"
       },
-      "importPdf": "Import PDF"
+      "importPdf": "Import PDF",
+      "importImage": "Import image"
     },
     "camera": {
       "requesting": "Opening camera...",

@@ -1,4 +1,6 @@
 #[cfg(not(target_family = "wasm"))]
+pub mod flags;
+#[cfg(not(target_family = "wasm"))]
 pub mod models;
 pub mod prefs;
 #[cfg(not(target_family = "wasm"))]
@@ -53,7 +55,7 @@ pub fn run() -> gpui::ApplicationHandle {
             ui::i18n::set_locale(cx, &language);
         }
         #[cfg(not(target_family = "wasm"))]
-        sync::init(repository::load_config(&prefs), cx);
+        flags::follow(&sync::init(repository::load_config(&prefs), cx), cx);
         #[cfg(not(target_family = "wasm"))]
         models::apply(&prefs);
         cx.set_global(prefs);

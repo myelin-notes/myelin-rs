@@ -1251,7 +1251,8 @@
         "label": "Audio",
         "description": "Graba o importa una nota de voz"
       },
-      "importPdf": "Importar PDF"
+      "importPdf": "Importar PDF",
+      "importImage": "Importar imagen"
     },
     "camera": {
       "requesting": "Abriendo la cámara...",

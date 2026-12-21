@@ -1251,7 +1251,8 @@
         "label": "Ses",
         "description": "Sesli not kaydedin veya içe aktarın"
       },
-      "importPdf": "PDF içe aktar"
+      "importPdf": "PDF içe aktar",
+      "importImage": "Görsel içe aktar"
     },
     "camera": {
       "requesting": "Kamera açılıyor...",

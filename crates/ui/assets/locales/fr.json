@@ -1251,7 +1251,8 @@
         "label": "Audio",
         "description": "Enregistrer ou importer un mémo vocal"
       },
-      "importPdf": "Importer un PDF"
+      "importPdf": "Importer un PDF",
+      "importImage": "Importer une image"
     },
     "camera": {
       "requesting": "Ouverture de la caméra...",

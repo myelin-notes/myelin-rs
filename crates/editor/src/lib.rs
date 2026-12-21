@@ -12,6 +12,7 @@ mod view;
 #[cfg(not(target_family = "wasm"))]
 pub use blocks::audio::transcribe::set_model as set_transcription_model;
 pub use blocks::code::runs::Gate;
+pub use blocks::flag::set_flag_types;
 pub use myelin_core::doc::{CanvasColorMode, CanvasPattern};
 pub use view::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,

@@ -13,10 +13,10 @@ use futures::{
     future::poll_fn,
 };
 use gpui::{
-    App, BackgroundExecutor, Context, DevicePixels, DispatchPhase, FocusHandle, HitboxBehavior,
-    HitboxId, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, PinchEvent, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, TouchEvent,
-    TouchPhase, Window, WindowInsets, canvas, div, prelude::*, size,
+    App, BackgroundExecutor, Context, DevicePixels, DispatchPhase, ExternalPaths, FocusHandle,
+    HitboxBehavior, HitboxId, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
+    TouchEvent, TouchPhase, Window, WindowInsets, canvas, div, prelude::*, size,
 };
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use platform_adapter::{
@@ -222,6 +222,7 @@ impl CanvasView {
         cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
         window.focus(&focus, cx);
+        crate::blocks::flag::observe(cx);
         let pen = Feed::new(pen::subscribe());
         let touch = Feed::new(touch::subscribe());
         let pencil = Feed::new(pencil::subscribe());
@@ -456,7 +457,7 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn key_down(&mut self, e: &KeyDownEvent, cx: &mut Context<Self>) {
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let page = self
             .gpu
             .as_ref()
@@ -465,6 +466,7 @@ impl CanvasView {
         let typing = page.is_some_and(|p| p.chrome.typing());
         match e.keystroke.key.as_str() {
             "escape" => {
+                self.session.end_crop(&mut self.doc, false);
                 self.session.set_editing(&mut self.doc, None);
                 if self.session.point_editing(&self.doc).is_some() {
                     self.session.toggle_point_edit(&self.doc);
@@ -480,10 +482,15 @@ impl CanvasView {
                 && self.session.editing().is_none()
                 && e.keystroke.modifiers.secondary() =>
             {
+                self.session.end_crop(&mut self.doc, true);
                 if self.doc.canvas_undo(e.keystroke.modifiers.shift) {
                     self.session.select(&self.doc, None);
                 }
             }
+            "v" if !typing
+                && self.session.editing().is_none()
+                && e.keystroke.modifiers.secondary()
+                && self.paste_images(window, cx) => {}
             _ => return,
         }
         cx.notify();
@@ -723,12 +730,13 @@ impl CanvasView {
                         cx,
                     ),
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx, doc),
-                    BlockKind::Image(_) => crate::blocks::image::prepare(&mut ctx),
-                    BlockKind::Flag { .. } => ctx.quads.push(Quad::rounded(
-                        blocks[i].rect,
-                        3.0,
-                        target_color([0.94, 0.27, 0.27, 1.0], srgb),
-                    )),
+                    BlockKind::Image(_) => crate::blocks::image::prepare(
+                        &mut ctx,
+                        self.session.crop_of(doc, blocks[i].el.id),
+                    ),
+                    BlockKind::Flag { .. } => {
+                        crate::blocks::flag::prepare(&mut ctx, &self.session.flag_types)
+                    }
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
                     BlockKind::CodeOutput { .. } => {}
                     BlockKind::Shape { .. } => {} // drawn with the ink so it layers and previews drags like a stroke
@@ -1112,6 +1120,14 @@ impl Render for CanvasView {
         let th = Theme::get(cx);
         self.ensure_gpu(window);
         self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
+        self.session.flag_types = crate::blocks::flag::types(cx);
+        self.session.flag_pdf_label = ui::t!(
+            cx,
+            canvas.flags.pdfPage,
+            fileName = "{file}",
+            page = "{page}"
+        )
+        .to_string();
         self.drain_input();
         self.session.tick(&mut self.doc, now);
         self.audio.sync(&mut self.doc);
@@ -1192,7 +1208,11 @@ impl Render for CanvasView {
             .relative()
             .bg(th.tokens.palette.page)
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, e, _, cx| this.key_down(e, cx)))
+            .on_key_down(cx.listener(|this, e, window, cx| this.key_down(e, window, cx)))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                let at = xy(window.mouse_position());
+                this.add_image_files(paths.paths().to_vec(), at, window, cx)
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)),
