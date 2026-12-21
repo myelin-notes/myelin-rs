@@ -2,12 +2,12 @@ use std::{collections::BTreeSet, ops::RangeInclusive};
 
 use myelin_core::{
     block::{BlockId, BlockKind, Id},
-    doc::{Document, LayerId},
+    doc::{Document, ElementHandle, LayerId},
     stroke,
 };
 use web_time::Instant;
 
-use super::{Phase, Session, Tool};
+use super::{Phase, Session, Tool, world_ink_geometry};
 use crate::blocks::shape as shape_block;
 
 pub const ERASER_RADIUS: RangeInclusive<f32> = 1.0..=60.0;
@@ -100,40 +100,34 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
     let layers: Vec<LayerId> = doc
         .layers()
         .iter()
-        .filter(|l| l.visible)
+        .filter(|l| l.visible && !doc.layer_locked(l.id))
         .map(|l| l.id)
         .collect();
     for layer in layers {
         let mut removed = BTreeSet::new();
         let mut added: Vec<Vec<[u32; 2]>> = Vec::new();
         let mut gone: Vec<BlockId> = Vec::new();
+        if mode == EraserMode::Precise {
+            doc.cut_strokes(layer, circles);
+        }
         for &(c, r) in circles {
-            let Some(l) = doc.layers().iter().find(|l| l.id == layer) else {
-                return;
-            };
-            for (i, b) in l.stroke_bounds().iter().enumerate() {
-                let i = i as u32;
-                if removed.contains(&i) || !near(b, c, r) {
-                    continue;
-                }
-                let Some(l0) = doc.stroke(layer, i) else {
-                    continue;
+            if mode == EraserMode::Stroke {
+                let Some(l) = doc.layers().iter().find(|l| l.id == layer) else {
+                    return;
                 };
-                match mode {
-                    EraserMode::Stroke => {
-                        if stroke::hits(&l0, c, r) {
-                            removed.insert(i);
-                        }
-                    }
-                    EraserMode::Precise => {
-                        if let Some(runs) = stroke::erase_runs(&l0, c, r) {
-                            removed.insert(i);
-                            added.extend(runs);
-                        }
+                for (i, b) in l.stroke_bounds().iter().enumerate() {
+                    let i = i as u32;
+                    if !removed.contains(&i)
+                        && near(b, c, r)
+                        && !doc.is_locked(&ElementHandle::Stroke { layer, index: i })
+                        && let Some(geometry) = doc.display_stroke(layer, i)
+                        && geometry.hits(c, r)
+                    {
+                        removed.insert(i);
                     }
                 }
             }
-            // Fragments cut by an earlier circle of this batch are not in the document yet.
+            // Shape outlines cut earlier in this batch have yet to enter the document.
             added = std::mem::take(&mut added)
                 .into_iter()
                 .flat_map(|f| {
@@ -157,7 +151,10 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
                 else {
                     continue;
                 };
-                if gone.contains(&b.id) || !b.contains(c, r) {
+                if gone.contains(&b.id)
+                    || !b.contains(c, r)
+                    || doc.is_locked(&ElementHandle::Block(b.id))
+                {
                     continue;
                 }
                 gone.push(b.id);
@@ -178,12 +175,47 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
                 }
             }
         }
-        let removed: Vec<u32> = removed.into_iter().collect();
-        doc.replace_strokes(layer, &removed, &added);
+        if !removed.is_empty() || !added.is_empty() {
+            let removed: Vec<u32> = removed.into_iter().collect();
+            doc.replace_strokes(layer, &removed, &added);
+        }
         for id in gone {
             doc.remove_block(id);
         }
         erase_ink(doc, layer, circles, mode);
+    }
+
+    for ink in doc.pdf_ink().into_iter().chain(doc.fallback_ink()) {
+        let handle = ElementHandle::Ink {
+            page: ink.page,
+            id: ink.id,
+        };
+        let visible = doc
+            .layers()
+            .iter()
+            .any(|layer| layer.id == ink.layer && layer.visible);
+        let bounds = ink.bounds;
+        if !visible
+            || doc.is_locked(&handle)
+            || !circles
+                .iter()
+                .any(|&(center, radius)| near(&bounds, center, radius))
+        {
+            continue;
+        }
+        match mode {
+            EraserMode::Precise => {
+                doc.cut_registered_ink(ink.page, ink.id, circles);
+            }
+            EraserMode::Stroke => {
+                let geometry = world_ink_geometry(ink);
+                if circles.iter().any(|&(center, radius)| {
+                    near(&bounds, center, radius) && geometry.hits(center, radius)
+                }) {
+                    doc.remove(&handle);
+                }
+            }
+        }
     }
 }
 
@@ -206,8 +238,28 @@ fn erase_ink(
             continue;
         };
         for ink in &p.ink {
+            if doc.is_locked(&ElementHandle::Ink {
+                page: b.id,
+                id: ink.id,
+            }) {
+                continue;
+            }
             let o = doc.origin(ink.id);
             let at = [b.rect[0] + o[0], b.rect[1] + o[1]];
+            if !ink.wide.is_empty() {
+                if circles.iter().any(|&(c, r)| {
+                    let c = [c[0] - at[0], c[1] - at[1]];
+                    near(&ink.bounds, c, r) && ink.hits(c, r)
+                }) {
+                    cuts.push(Cut {
+                        page: b.id,
+                        id: ink.id,
+                        at,
+                        frags: Vec::new(),
+                    });
+                }
+                continue;
+            }
             let mut cut: Option<Cut> = None;
             for &(c, r) in circles {
                 let c = [c[0] - at[0], c[1] - at[1]];
@@ -248,9 +300,15 @@ fn erase_ink(
         }
     }
     for cut in cuts {
+        if mode == EraserMode::Precise && doc.cut_registered_ink(cut.page, cut.id, circles) {
+            continue;
+        }
         let Some(ink) = doc.ink(cut.page, cut.id) else {
             continue;
         };
+        if mode == EraserMode::Precise && !ink.wide.is_empty() {
+            continue;
+        }
         let place = ink.place.clone();
         let (node, origin) = (doc.page_resolve(cut.page, &place.pos), doc.origin(cut.id));
         doc.remove_ink(cut.page, cut.id);

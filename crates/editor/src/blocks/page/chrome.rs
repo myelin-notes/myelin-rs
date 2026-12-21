@@ -351,7 +351,6 @@ fn header(
     cx: &App,
 ) -> AnyElement {
     let Head { id, at, size, s } = head;
-    let n = id.counter as usize;
     let muted = th.tokens.palette.muted;
     let title = match st.rename.as_ref().filter(|r| r.id == id) {
         Some(r) => {
@@ -370,7 +369,7 @@ fn header(
                     let _ = me2.update(cx, |_, vcx| window.blur(vcx));
                 })
                 .child(
-                    text_input(("rename", n))
+                    text_input(format!("rename-{id}"))
                         .state(r.state.downgrade())
                         .caret_color(th.tokens.palette.fg)
                         .w_full()
@@ -392,7 +391,7 @@ fn header(
         })
     };
     let (by_key, by_pointer, by_arrow) = (toggle(true), toggle(false), toggle(true));
-    let menu_id = ElementId::from(("page-menu", n));
+    let menu_id = ElementId::from(format!("page-menu-{id}"));
     let menu_btn = ui::focusable(
         ui::named(
             div(),
@@ -494,7 +493,7 @@ fn menu_panel(
     at: [f32; 2],
     cx: &App,
 ) -> AnyElement {
-    let trigger = ElementId::from(("page-menu", id.counter as usize));
+    let trigger = ElementId::from(format!("page-menu-{id}"));
     let mut entries: Vec<(ElementId, SharedString)> = Vec::new();
     let mut item = |n: usize,
                     label: SharedString,

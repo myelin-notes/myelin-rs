@@ -377,9 +377,9 @@ fn moving_the_caret_reseeds_the_stored_marks() {
 
 fn remote(doc: &mut Document, f: impl FnOnce(&mut Document)) {
     let mut other = Document::new();
-    other.apply_update(&doc.encode()).unwrap();
+    other.apply_snapshot(&doc.encode()).unwrap();
     f(&mut other);
-    doc.apply_update(&other.encode()).unwrap();
+    doc.apply_snapshot(&other.encode()).unwrap();
 }
 
 #[test]

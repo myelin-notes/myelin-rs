@@ -224,6 +224,7 @@ impl Builder {
             header: fix(t.header),
             rows: t.rows.into_iter().map(fix).collect(),
             col_style: vec![Vec::new(); n],
+            cell_marks: Vec::new(),
         };
         self.out.push(NodeData::new(Kind::Table(table)));
     }

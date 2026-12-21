@@ -44,16 +44,19 @@ const SRC_REV: &str = "sourceRevision";
 const CAPTURED: &str = "capturedAt";
 const BYTE_LEN: &str = "byteLength";
 
-// ponytail: byte-scans for 64-hex-char runs instead of parsing the document; a false hit only keeps media longer.
-fn refs(bytes: &[u8]) -> HashSet<String> {
-    let mut out = HashSet::new();
-    for run in bytes.split(|b| !matches!(b, b'0'..=b'9' | b'a'..=b'f')) {
-        out.extend(
-            run.windows(64)
-                .map(|w| String::from_utf8_lossy(w).into_owned()),
-        );
-    }
-    out
+fn refs(bytes: &[u8]) -> io::Result<HashSet<String>> {
+    let update = Document::snapshot_payload(bytes)
+        .and_then(Document::decode_update)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    Document::validate_update_roots(&update, None)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
+    let mut result = HashSet::new();
+    update.visit_binary_values(|bytes| {
+        if let Some(id) = crate::block::media_digest(bytes) {
+            result.insert(id);
+        }
+    });
+    Ok(result)
 }
 
 fn err(kind: io::ErrorKind, msg: &str) -> io::Error {
@@ -366,7 +369,7 @@ impl<S: Storage> Repository<S> {
         let mut node = self.live(id)?;
         let bytes = doc.encode();
         let mut c = Change::default();
-        for r in refs(&bytes) {
+        for r in refs(&bytes)? {
             if let Some(b) = doc.blobs.get(&r) {
                 self.stage_media(&mut c, &r, &b)?;
             }
@@ -388,7 +391,7 @@ impl<S: Storage> Repository<S> {
             .ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
         let mut doc = Document::load(&bytes)
             .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e.to_string()))?;
-        for r in refs(&bytes) {
+        for r in refs(&bytes)? {
             // ponytail: missing or corrupt media is skipped, leaving the element broken; no repair path yet.
             if let Some(b) = self.read_media(&r).ok().flatten() {
                 doc.blobs.insert(b);
@@ -399,7 +402,11 @@ impl<S: Storage> Repository<S> {
 
     // Equal bytes recreate removed media, citing the tombstone it replaces.
     fn stage_media(&mut self, c: &mut Change, id: &str, bytes: &[u8]) -> io::Result<()> {
-        if self.s.read(&media(id))?.is_some() {
+        if self
+            .s
+            .read(&media(id))?
+            .is_some_and(|stored| sha256_hex(&stored) == id)
+        {
             return Ok(());
         }
         let mut node = Node::new(id, id, NodeKind::File, 0);
@@ -429,7 +436,13 @@ impl<S: Storage> Repository<S> {
         let mut used = HashSet::new();
         for k in self.s.list(DIR)? {
             if k.ends_with(DOC_EXT) {
-                used.extend(refs(&self.s.read(&k)?.unwrap_or_default()));
+                let bytes = self.s.read(&k)?.ok_or_else(|| {
+                    err(
+                        io::ErrorKind::NotFound,
+                        "document disappeared during media scan",
+                    )
+                })?;
+                used.extend(refs(&bytes)?);
             }
         }
         let mut since: HashMap<String, u64> = read_json(&self.s, UNUSED)?.unwrap_or_default();
@@ -488,6 +501,8 @@ impl<S: Storage> Repository<S> {
             .s
             .read(&content(id))?
             .ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
+        Document::validate_snapshot(&bytes)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let rev = sha256_hex(&bytes);
         if self
             .versions(id)
@@ -534,6 +549,7 @@ impl<S: Storage> Repository<S> {
         if v.system(SRC_REV) != Some(&json!(sha256_hex(&bytes))) {
             return Err(err(io::ErrorKind::InvalidData, "version hash mismatch"));
         }
+        Document::load(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut c = Change::default();
         self.capture_into(&mut c, id, now)?;
         c.writes.push(Write::Put(content(id), bytes));

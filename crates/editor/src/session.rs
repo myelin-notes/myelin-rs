@@ -26,8 +26,8 @@ use crate::{
 };
 
 pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
+use selection::{AnchorSite, Gesture, Selection, anchor_site};
 pub use selection::{AnchorUi, Handle, SELECT_PAD_PX};
-use selection::{Gesture, Selection};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -73,24 +73,12 @@ fn own_id(e: &ElementHandle) -> Option<Id> {
     }
 }
 
-/// The topmost page, other than `skip`, whose sheets `bounds` (x, y, w, h) touch, and the centre of the touch.
-fn page_overlap(
-    doc: &Document,
-    bounds: [f32; 4],
-    skip: Option<BlockId>,
-) -> Option<(BlockId, [f32; 2])> {
-    doc.layers()
-        .iter()
-        .rev()
-        .filter(|l| l.visible)
-        .find_map(|l| {
-            doc.blocks(l.id).iter().rev().find_map(|b| match &b.kind {
-                BlockKind::Page(p) if Some(b.id) != skip => {
-                    p.overlap(b.rect, bounds).map(|at| (b.id, at))
-                }
-                _ => None,
-            })
-        })
+pub(crate) fn world_ink_geometry(ink: myelin_core::doc::FallbackInk) -> stroke::Geometry {
+    if ink.wide.is_empty() {
+        stroke::Geometry::Packed(ink.points)
+    } else {
+        stroke::Geometry::Wide(ink.wide)
+    }
 }
 
 const FIT_MARGIN_PX: f32 = 48.0;
@@ -306,6 +294,20 @@ impl Session {
 
     pub fn tick(&mut self, doc: &mut Document, now: Instant) {
         self.camera.tick(now);
+        self.sync_selection_locks(doc);
+        if self
+            .editing
+            .is_some_and(|id| doc.is_locked(&ElementHandle::Block(id)))
+        {
+            self.set_editing(doc, None);
+        }
+        if self
+            .active_layer(doc)
+            .is_some_and(|layer| doc.layer_locked(layer))
+            && let Some((id, _)) = &self.live
+        {
+            self.stroke_end(doc, *id, false);
+        }
         self.flush_erase(doc);
         if let Some((_, since)) = &mut self.hold {
             let since = *since.get_or_insert(now);
@@ -404,18 +406,28 @@ impl Session {
         let Some((_, b)) = self.live.take() else {
             return;
         };
-        if commit {
-            if let Some((packed, ends)) = b.finish() {
-                // A stroke that starts or ends on a page hangs from its text.
+        if commit
+            && !self
+                .active_layer(doc)
+                .is_some_and(|layer| doc.layer_locked(layer))
+        {
+            if let Some((geometry, ends)) = b.finish_geometry() {
                 let anchored = ends.iter().find_map(|p| {
                     let at = [p[0], p[1]];
-                    let (page, _) = page_overlap(doc, [at[0], at[1], 0.0, 0.0], None)?;
-                    let (node, origin) = self.spot(doc, page, at, false, None)?;
-                    doc.add_anchored_stroke(page, &packed, node, origin, false, 0.0)
+                    match anchor_site(doc, None, [at[0], at[1], 0., 0.])? {
+                        AnchorSite::Text(page, _) => {
+                            let (node, origin) = self.spot(doc, page, at, false, None)?;
+                            doc.add_anchored_stroke_geometry(page, &geometry, node, origin)
+                        }
+                        AnchorSite::Pdf(frame, page) => {
+                            let layer = self.target_layer(doc);
+                            doc.add_pdf_ink(frame, page, layer, &geometry)
+                        }
+                    }
                 });
                 if anchored.is_none() {
                     let layer = self.target_layer(doc);
-                    doc.add_stroke(layer, &packed);
+                    doc.add_stroke_geometry(layer, &geometry);
                 }
             }
         }
@@ -458,7 +470,14 @@ impl Session {
             return;
         }
         match phase {
-            Phase::Started if !predicted => self.stroke_begin(id, pos, pressure),
+            Phase::Started if !predicted => {
+                if !self
+                    .active_layer(doc)
+                    .is_some_and(|layer| doc.layer_locked(layer))
+                {
+                    self.stroke_begin(id, pos, pressure);
+                }
+            }
             Phase::Started | Phase::Moved => self.stroke_point(id, pos, pressure, predicted),
             Phase::Ended => {
                 if !predicted {
@@ -649,6 +668,7 @@ impl Session {
     pub fn clear(&mut self, doc: &mut Document) {
         self.reset();
         *doc = Document::new();
+        doc.enable_canvas_history();
     }
 
     pub fn reset(&mut self) {
@@ -703,6 +723,7 @@ impl Session {
 
     /// Ending or switching an edit removes the previous block if it was left empty.
     pub fn set_editing(&mut self, doc: &mut Document, id: Option<BlockId>) {
+        let id = id.filter(|id| !doc.is_locked(&ElementHandle::Block(*id)));
         let prev = std::mem::replace(&mut self.editing, id);
         if prev != id {
             self.edit_size = match id.and_then(|id| doc.find_block(id)).map(|(_, e)| &e.kind) {
@@ -727,7 +748,9 @@ impl Session {
             | BlockKind::Audio { .. }
             | BlockKind::Page(_)
             | BlockKind::Shape { .. }
-            | BlockKind::CodeOutput { .. } => None,
+            | BlockKind::CodeOutput { .. }
+            | BlockKind::Image(_)
+            | BlockKind::Flag { .. } => None,
         }
     }
 
@@ -736,7 +759,9 @@ impl Session {
         let Some((_, el)) = self.editing.and_then(|id| doc.find_block(id)) else {
             return;
         };
-        if Self::edit_text(&el.kind).is_none_or(|t| t == typed) {
+        if doc.is_locked(&ElementHandle::Block(el.id))
+            || Self::edit_text(&el.kind).is_none_or(|t| t == typed)
+        {
             return;
         }
         let (id, rect, kind) = (el.id, el.rect, el.kind.clone());
@@ -766,13 +791,7 @@ impl Session {
         let Some((_, el)) = doc.find_block(id) else {
             return false;
         };
-        let mut rect = el.rect;
-        if (rect[3] - h).abs() <= 0.01 {
-            return false;
-        }
-        rect[3] = h;
-        doc.set_rect(&ElementHandle::Block(id), rect);
-        true
+        (el.rect[3] - h).abs() > 0.01 && doc.set_block_layout_height(id, h)
     }
 
     /// Re-flows pages and writes their origins and heights into `doc`; true when it changed.
@@ -846,6 +865,20 @@ impl Session {
         let Some((page, space)) = doc.anchored(&e) else {
             return e;
         };
+        if matches!(&e, ElementHandle::Ink { page, id } if doc.pdf_ink_target(*page, *id).is_some())
+            || matches!(
+                doc.find_block(page),
+                Some((
+                    _,
+                    Block {
+                        kind: BlockKind::Pdf { .. },
+                        ..
+                    }
+                ))
+            )
+        {
+            return e;
+        }
         let touch = doc.bounds(&e).and_then(|b| match doc.find_block(page)? {
             (
                 _,

@@ -15,6 +15,7 @@ use gpui_wgpu::wgpu;
 use myelin_core::{
     block::{BlockId, BlockKind},
     doc::Document,
+    node::Marks,
 };
 
 use super::{PrepareCtx, RendererInit};
@@ -75,7 +76,14 @@ pub struct TextRenderer {
     srgb: bool,
 }
 
-fn shape(system: &WindowTextSystem, font: &Font, text: &str, size: f32, w: f32) -> Layout {
+fn shape(
+    system: &WindowTextSystem,
+    base: &Font,
+    text: &str,
+    size: f32,
+    w: f32,
+    marks: &[(String, Marks)],
+) -> Layout {
     let line_height = size * LINE_HEIGHT;
     if text.is_empty() {
         return Layout {
@@ -83,19 +91,37 @@ fn shape(system: &WindowTextSystem, font: &Font, text: &str, size: f32, w: f32) 
             height: line_height,
         };
     }
-    let run = TextRun {
-        len: text.len(),
-        font: font.clone(),
-        color: black(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-        letter_spacing: None,
+    let run = |len, marks: &Marks| {
+        let face = if marks.code {
+            font(super::page::MONO)
+        } else {
+            base.clone()
+        };
+        let face = if marks.bold { face.bold() } else { face };
+        let face = if marks.italic { face.italic() } else { face };
+        TextRun {
+            len,
+            font: face,
+            color: black(),
+            background_color: None,
+            underline: None,
+            strikethrough: None,
+            letter_spacing: None,
+        }
+    };
+    let runs: Vec<_> = if marks.iter().map(|(s, _)| s.len()).sum::<usize>() == text.len() {
+        marks
+            .iter()
+            .filter(|(text, _)| !text.is_empty())
+            .map(|(text, marks)| run(text.len(), marks))
+            .collect()
+    } else {
+        vec![run(text.len(), &Marks::default())]
     };
     let Ok(shaped) = system.shape_text(
         SharedString::from(text.to_owned()),
         px(size),
-        &[run],
+        &runs,
         Some(px(w.max(1.0))),
         None,
     ) else {
@@ -309,7 +335,7 @@ impl TextRenderer {
         &self.glyphs.atlas_bg
     }
 
-    pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
+    pub fn prepare(&mut self, ctx: &mut PrepareCtx, doc: &Document) {
         self.palette = std::array::from_fn(|i| ctx.color(i as u32));
         let ppu = ctx.px_per_unit();
         for it in ctx.blocks {
@@ -317,6 +343,10 @@ impl TextRenderer {
                 continue;
             };
             let editing = ctx.editing == Some(it.el.id);
+            let runs = doc.text_block_runs(it.el.id).unwrap_or_default();
+            let mut hasher = DefaultHasher::new();
+            runs.hash(&mut hasher);
+            let style = hasher.finish();
             let k = bucket(size * ppu);
             let tint = ctx.color(*color);
             let mut hasher = DefaultHasher::new();
@@ -329,6 +359,7 @@ impl TextRenderer {
                 tint.map(f32::to_bits),
                 self.glyphs.atlas.generation,
                 editing,
+                style,
             )
                 .hash(&mut hasher);
             let sig = hasher.finish();
@@ -345,9 +376,11 @@ impl TextRenderer {
             let [x, y, w, _] = it.rect;
             let system = &self.glyphs.system;
             let font = &self.font;
-            let (layout, _) = self.layouts.get(it.el.id, text, *size, w, || {
-                shape(system, font, text, *size, w)
-            });
+            let (layout, _) = self
+                .layouts
+                .get_styled(it.el.id, text, *size, w, style, || {
+                    shape(system, font, text, *size, w, &runs)
+                });
             if (layout.height - it.rect[3]).abs() > 0.01 {
                 self.heights.push((it.el.id, layout.height));
             }
@@ -396,7 +429,7 @@ impl TextRenderer {
         let top = at[1] - (LINE_HEIGHT - 1.0) / 2.0 * size;
         let (system, font) = (&self.glyphs.system, &self.font);
         let (layout, _) = self.layouts.get(id, text, size, f32::MAX, || {
-            shape(system, font, text, size, f32::MAX)
+            shape(system, font, text, size, f32::MAX, &[])
         });
         for g in layout.glyphs.iter().filter(|g| g.pos[0] < w) {
             let (quad, partial) = self.glyphs.quad(

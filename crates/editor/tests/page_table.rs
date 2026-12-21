@@ -16,6 +16,7 @@ fn table(rows: &[&[&str]]) -> Table {
         header: row(&rows[0]),
         rows: rows[1..].iter().map(row).collect(),
         col_style: vec![Vec::new(); n],
+        cell_marks: Vec::new(),
     }
 }
 

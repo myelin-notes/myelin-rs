@@ -4233,6 +4233,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "uuid",
  "web-time",
  "yrs",
 ]

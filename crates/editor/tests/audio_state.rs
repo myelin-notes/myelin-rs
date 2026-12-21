@@ -102,7 +102,7 @@ fn kind(doc: &Document, id: BlockId) -> (Option<Arc<str>>, Vec<Segment>) {
 fn button(io: &AudioIo<Fake>, doc: &Document, id: BlockId) -> Option<Button> {
     let (blob, transcript) = kind(doc, id);
     io.face(
-        doc.client_id(),
+        doc.is_local_audio(id),
         id,
         blob.as_deref(),
         &transcript,
@@ -174,7 +174,7 @@ fn a_double_click_is_not_a_recording() {
 fn a_remote_client_cannot_record_into_someone_elses_block() {
     let (_, _, doc, id) = setup();
     let mut remote = Document::new();
-    remote.apply_update(&doc.encode()).unwrap();
+    remote.apply_snapshot(&doc.encode()).unwrap();
     let fake = Fake::default();
     let mut io = AudioIo::new(fake.clone());
     io.toggle(&mut remote, id);

@@ -1,6 +1,6 @@
 mod common;
 
-use common::new_page;
+use common::{KEYS, new_page};
 use myelin_core::{
     block::{BlockKind, Id, OutputEdit, OutputPlacement, OutputSource, Sizing},
     code::{
@@ -106,16 +106,7 @@ fn display_bundles_need_an_object_data() {
 fn code_output_round_trips_with_saved_output() {
     let mut d = Document::new();
     let l = d.add_layer();
-    let (frame, node) = (
-        Id {
-            counter: 3,
-            client: 9,
-        },
-        Id {
-            counter: 4,
-            client: 9,
-        },
-    );
+    let (frame, node) = (Id::from_u128(3), Id::from_u128(4));
     let linked = BlockKind::CodeOutput {
         source: OutputSource::Live {
             frame,
@@ -163,8 +154,8 @@ fn moving_a_card_pins_it_and_resizing_stops_auto_fit() {
     let mut d = Document::new();
     let l = d.add_layer();
     let source = OutputSource::Live {
-        frame: "a-5".parse().unwrap(),
-        node: "a-6".parse().unwrap(),
+        frame: KEYS[5].parse().unwrap(),
+        node: KEYS[6].parse().unwrap(),
         placement: OutputPlacement::Attached,
     };
     let kind = BlockKind::CodeOutput {
@@ -191,7 +182,8 @@ fn moving_a_card_pins_it_and_resizing_stops_auto_fit() {
 #[test]
 fn malformed_code_output_fields_are_dropped() {
     let yd = Doc::new();
-    let root = yd.get_or_insert_map("layers");
+    let layers = yd.get_or_insert_map("layers");
+    let buckets = yd.get_or_insert_map("buckets");
     {
         let mut txn = yd.transact_mut();
         let el = |extra: &[(&str, Any)]| {
@@ -208,24 +200,25 @@ fn malformed_code_output_fields_are_dropped() {
                     .map(|(k, v)| (k.to_string(), In::from(v.clone()))),
             )
         };
-        let layer = root.insert(&mut txn, "a-1", MapPrelim::default());
-        let blocks = layer.insert(&mut txn, "blocks", MapPrelim::default());
+        layers.insert(&mut txn, KEYS[9], MapPrelim::default());
+        let bucket = buckets.insert(&mut txn, KEYS[9], MapPrelim::default());
+        let blocks = bucket.insert(&mut txn, "blocks", MapPrelim::default());
         blocks.insert(
             &mut txn,
-            "a-0",
+            KEYS[0],
             el(&[("page", "".into()), ("code", "".into())]),
         );
-        blocks.insert(&mut txn, "a-1", el(&[("page", "a-5".into())]));
+        blocks.insert(&mut txn, KEYS[1], el(&[("page", KEYS[5].into())]));
         blocks.insert(
             &mut txn,
-            "a-2",
-            el(&[("page", "zz".into()), ("code", "a-6".into())]),
+            KEYS[2],
+            el(&[("page", "zz".into()), ("code", KEYS[6].into())]),
         );
-        blocks.insert(&mut txn, "a-3", el(&[("saved", "{not json".into())]));
+        blocks.insert(&mut txn, KEYS[3], el(&[("saved", "{not json".into())]));
         blocks.insert(
             &mut txn,
-            "a-4",
-            el(&[("page", "a-5".into()), ("code", "a-6".into())]),
+            KEYS[4],
+            el(&[("page", KEYS[5].into()), ("code", KEYS[6].into())]),
         );
         let saved = RunOutput {
             language: Lang::Python,
@@ -236,27 +229,30 @@ fn malformed_code_output_fields_are_dropped() {
         let json = serde_json::to_string(&saved).unwrap();
         blocks.insert(
             &mut txn,
-            "a-7",
+            KEYS[7],
             el(&[
-                ("page", "a-5".into()),
-                ("code", "a-6".into()),
+                ("page", KEYS[5].into()),
+                ("code", KEYS[6].into()),
                 ("saved", json.as_str().into()),
             ]),
         );
     }
-    let bytes = yd
-        .transact()
-        .encode_state_as_update_v1(&StateVector::default());
+    let bytes = [
+        b"MYELIN\x01\x01".as_slice(),
+        &yd.transact()
+            .encode_state_as_update_v1(&StateVector::default()),
+    ]
+    .concat();
     let d = Document::load(&bytes).unwrap();
     let ids: Vec<_> = d
-        .blocks("a-1".parse().unwrap())
+        .blocks(KEYS[9].parse().unwrap())
         .iter()
         .map(|e| e.id.to_string())
         .collect();
-    assert_eq!(ids, ["a-0", "a-4", "a-7"]);
+    assert_eq!(ids, [KEYS[0], KEYS[4], KEYS[7]]);
     let kind = |id: &str| &d.find_block(id.parse().unwrap()).unwrap().1.kind;
     assert!(matches!(
-        kind("a-0"),
+        kind(KEYS[0]),
         BlockKind::CodeOutput {
             source: OutputSource::Empty {
                 placement: OutputPlacement::Attached
@@ -265,7 +261,7 @@ fn malformed_code_output_fields_are_dropped() {
         }
     ));
     assert!(matches!(
-        kind("a-4"),
+        kind(KEYS[4]),
         BlockKind::CodeOutput {
             source: OutputSource::Live {
                 placement: OutputPlacement::Attached,
@@ -275,7 +271,7 @@ fn malformed_code_output_fields_are_dropped() {
         }
     ));
     assert!(
-        matches!(kind("a-7"), BlockKind::CodeOutput { source: OutputSource::Snapshot(out), .. } if out.dropped == 1)
+        matches!(kind(KEYS[7]), BlockKind::CodeOutput { source: OutputSource::Snapshot(out), .. } if out.dropped == 1)
     );
 }
 

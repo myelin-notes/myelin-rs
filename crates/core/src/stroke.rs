@@ -2,6 +2,55 @@ pub const COMMIT_TOL: f32 = 0.1;
 
 pub type P3 = [f32; 3];
 
+mod wide;
+pub use wide::{Geometry, Sample, from_pen_points};
+pub(crate) use wide::{is_packed, valid_geometry};
+
+/// Packed samples are persisted as two little-endian words per point.
+pub(crate) fn sample_bytes(points: &[[u32; 2]]) -> std::borrow::Cow<'_, [u8]> {
+    #[cfg(target_endian = "little")]
+    {
+        std::borrow::Cow::Borrowed(bytemuck::cast_slice(points))
+    }
+    #[cfg(target_endian = "big")]
+    {
+        std::borrow::Cow::Owned(
+            points
+                .iter()
+                .flatten()
+                .flat_map(|word| word.to_le_bytes())
+                .collect(),
+        )
+    }
+}
+
+pub(crate) fn sample_words(bytes: &[u8]) -> Vec<[u32; 2]> {
+    #[cfg(target_endian = "little")]
+    {
+        bytemuck::pod_collect_to_vec(bytes)
+    }
+    #[cfg(target_endian = "big")]
+    {
+        bytes
+            .chunks_exact(8)
+            .map(|point| {
+                [
+                    u32::from_le_bytes(point[..4].try_into().unwrap()),
+                    u32::from_le_bytes(point[4..].try_into().unwrap()),
+                ]
+            })
+            .collect()
+    }
+}
+
+pub(crate) fn sample_bounds(bytes: &[u8]) -> [f32; 4] {
+    #[cfg(target_endian = "little")]
+    if let Ok(words) = bytemuck::try_cast_slice(bytes) {
+        return bounds(words);
+    }
+    bounds(&sample_words(bytes))
+}
+
 // shortcut: positions limited to ±131072 world units; move to per-chunk origins if canvases grow larger
 // Radius is 10 bits at 1/16 precision.
 const RADIUS_STEP: f32 = 1.0 / 16.0;
@@ -108,9 +157,39 @@ pub fn hits(l0: &[[u32; 2]], p: [f32; 2], tol: f32) -> bool {
 }
 
 // Myelin erases raw pointer samples a few units apart; stored strokes are RDP-simplified, so they're resampled to that spacing first.
-const ERASE_SPACING: f32 = 2.0;
+const ERASE_SPACING_SIXTEENTHS: u64 = 32;
 
-/// The runs of a stroke, resampled every `ERASE_SPACING`, whose points lie outside the circle at `c` of radius `r`, widened by each point's own radius.
+// Persisted sample ordinals must agree at exact spacing boundaries on every platform.
+fn segment_steps(a: P3, b: P3) -> u32 {
+    let dx = ((a[0] - b[0]) * 16.) as i64;
+    let dy = ((a[1] - b[1]) * 16.) as i64;
+    let squared = (dx * dx + dy * dy) as u64;
+    let floor = squared.isqrt();
+    let ceil = floor + u64::from(floor * floor < squared);
+    ceil.div_ceil(ERASE_SPACING_SIXTEENTHS).max(1) as u32
+}
+
+// The resampling grid also defines stable interval boundaries for a given source.
+fn visit_samples(l0: &[[u32; 2]], mut visit: impl FnMut(P3, u8, bool)) {
+    for (i, w) in l0.iter().enumerate() {
+        let (p, color, cont) = unpack(*w);
+        if i > 0 && cont {
+            let a = unpack(l0[i - 1]).0;
+            let steps = segment_steps(a, p);
+            for k in 1..steps {
+                let t = k as f32 / steps as f32;
+                visit(
+                    std::array::from_fn(|j| a[j] + (p[j] - a[j]) * t),
+                    color,
+                    true,
+                );
+            }
+        }
+        visit(p, color, cont);
+    }
+}
+
+/// The runs of a stroke, resampled at most two units apart, whose points lie outside the circle at `c` of radius `r`, widened by each point's own radius.
 /// `None` when no point is inside; no runs when all are. A `cont = false` record starts a new run. Runs come back simplified.
 pub fn erase_runs(l0: &[[u32; 2]], c: [f32; 2], r: f32) -> Option<Vec<Vec<[u32; 2]>>> {
     let mut runs: Vec<(Vec<P3>, u8)> = Vec::new();
@@ -126,24 +205,7 @@ pub fn erase_runs(l0: &[[u32; 2]], c: [f32; 2], r: f32) -> Option<Vec<Vec<[u32; 
         }
         runs.last_mut().unwrap().0.push(p);
     };
-    for (i, w) in l0.iter().enumerate() {
-        let (p, color, cont) = unpack(*w);
-        if i > 0 && cont {
-            let a = unpack(l0[i - 1]).0;
-            let steps = ((p[0] - a[0]).hypot(p[1] - a[1]) / ERASE_SPACING)
-                .ceil()
-                .max(1.0) as u32;
-            for k in 1..steps {
-                let t = k as f32 / steps as f32;
-                visit(
-                    std::array::from_fn(|j| a[j] + (p[j] - a[j]) * t),
-                    color,
-                    true,
-                );
-            }
-        }
-        visit(p, color, cont);
-    }
+    visit_samples(l0, &mut visit);
     if !erased {
         return None;
     }
@@ -274,3 +336,129 @@ pub fn simplify(raw: &mut Vec<P3>, color: u8) -> Vec<[u32; 2]> {
 }
 
 pub const STROKE_WIDTH: f32 = 3.0;
+
+/// Half-open sample ranges on the immutable source. Filtering by span prevents
+/// a later cut on one sibling from changing another sibling's geometry.
+pub(crate) fn erased_intervals(
+    source: &[[u32; 2]],
+    span: std::ops::Range<u64>,
+    circles: &[([f32; 2], f32)],
+) -> Vec<std::ops::Range<u64>> {
+    let mut index = 0;
+    let mut erased: Vec<std::ops::Range<u64>> = Vec::new();
+    visit_samples(source, |[x, y, r], _, _| {
+        let i = index;
+        index += 1;
+        if span.contains(&i)
+            && circles
+                .iter()
+                .any(|&([cx, cy], radius)| (x - cx).hypot(y - cy) <= radius + r)
+        {
+            if let Some(last) = erased.last_mut()
+                && last.end == i
+            {
+                last.end += 1;
+            } else {
+                erased.push(i..i + 1);
+            }
+        }
+    });
+    erased
+}
+
+/// Input intervals must be sorted by start. Overlapping and adjacent
+/// intervals close the same gap. Only the source determines sample positions.
+pub(crate) fn surviving_runs(
+    source: &[[u32; 2]],
+    intervals: &[std::ops::Range<u64>],
+) -> Vec<(std::ops::Range<u64>, Vec<[u32; 2]>)> {
+    // Walk the original vertices and clipped endpoints. Expanding long
+    // segments to all intermediate samples on load would amplify untrusted input.
+    let mut result = Vec::new();
+    let mut cuts = intervals.iter().peekable();
+    let mut cursor = 0u64;
+    let mut start = 0;
+    let mut words = Vec::new();
+    let finish = |end: u64, start: u64, words: &mut Vec<[u32; 2]>, result: &mut Vec<_>| {
+        if words.is_empty() {
+            return;
+        }
+        if words.len() == 1 {
+            let (p, c, _) = unpack(words[0]);
+            words.push(pack(p, c, true));
+        }
+        result.push((start..end, std::mem::take(words)));
+    };
+    for (index, &word) in source.iter().enumerate() {
+        let (b, color, cont) = unpack(word);
+        let connected = cont && index > 0;
+        if !connected {
+            finish(cursor, start, &mut words, &mut result);
+        }
+        let a = if connected {
+            unpack(source[index - 1]).0
+        } else {
+            b
+        };
+        let steps = segment_steps(a, b) as u64;
+        let end = cursor + steps;
+        let point = |i: u64| {
+            if i + 1 == end {
+                return b;
+            }
+            let t = (i + 1 - cursor) as f32 / steps as f32;
+            std::array::from_fn(|j| a[j] + (b[j] - a[j]) * t)
+        };
+        let mut i = cursor;
+        while i < end {
+            while cuts.next_if(|cut| cut.end <= i).is_some() {}
+            if let Some(cut) = cuts.peek()
+                && cut.start <= i
+            {
+                finish(i, start, &mut words, &mut result);
+                i = cut.end.min(end);
+                continue;
+            }
+            let next = cuts.peek().map_or(end, |cut| cut.start.min(end));
+            if words.is_empty() {
+                start = i;
+                words.push(pack(point(i), color, false));
+            }
+            if next - 1 > start {
+                words.push(pack(point(next - 1), color, true));
+            }
+            i = next;
+        }
+        cursor = end;
+    }
+    finish(cursor, start, &mut words, &mut result);
+    result
+}
+
+#[cfg(test)]
+mod cut_tests {
+    use super::*;
+
+    #[test]
+    fn packed_samples_encode_two_little_endian_words() {
+        let bytes = [0x04, 0x03, 0x02, 0x01, 0xf0, 0xde, 0xbc, 0x9a];
+        let sample = [[0x0102_0304, 0x9abc_def0]];
+        assert_eq!(sample_bytes(&sample).as_ref(), &bytes);
+        assert_eq!(sample_words(&bytes), sample);
+    }
+
+    #[test]
+    fn overlapping_intervals_preserve_both_gaps_and_resampling_positions() {
+        let line = pack_stroke(&[[0., 0., 1.], [200., 0., 1.]], 2);
+        let mut gaps =
+            erased_intervals(&line, 0..u64::MAX, &[([50., 0.], 5.), ([150., 0.], 5.)]);
+        gaps.extend(erased_intervals(&line, 0..u64::MAX, &[([56., 0.], 5.)]));
+        gaps.sort_by_key(|r| r.start);
+        let runs = surviving_runs(&line, &gaps);
+        assert_eq!(runs.len(), 3);
+        assert_eq!(unpack(runs[1].1[0]).0[0], 64.);
+        assert_eq!(unpack(*runs[1].1.last().unwrap()).0[0], 142.);
+        let only_middle = erased_intervals(&line, runs[1].0.clone(), &[([100., 0.], 110.)]);
+        assert_eq!(only_middle, vec![runs[1].0.clone()]);
+    }
+}

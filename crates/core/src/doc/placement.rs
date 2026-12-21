@@ -1,0 +1,684 @@
+//! Sparse references in the geometry sequence. Raw yrs offsets include markers,
+//! source slots omit them, and visible indices also expand cuts.
+use super::*;
+use std::{collections::BTreeMap, ops::Range};
+
+pub(super) const ACTIVE: &str = "placements";
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum PaintRun {
+    Strokes(Range<u32>),
+    Block(BlockId),
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct Marker {
+    pub(crate) at: u32,
+    pub(crate) id: Id,
+    pub(crate) token: Id,
+}
+
+impl Marker {
+    pub(crate) fn read(at: u32, value: &Out) -> Option<Self> {
+        let Out::Any(Any::Buffer(b)) = value else {
+            return None;
+        };
+        Self::decode(at, b)
+    }
+
+    pub(crate) fn decode(at: u32, b: &[u8]) -> Option<Self> {
+        if b.len() != 33 || b[0] != 1 {
+            return None;
+        }
+        Some(Self {
+            at,
+            id: Id::from_bytes(b[1..17].try_into().ok()?)?,
+            token: Id::from_bytes(b[17..].try_into().ok()?)?,
+        })
+    }
+
+    pub(super) fn write(
+        txn: &mut TransactionMut,
+        array: &ArrayRef,
+        active: &MapRef,
+        at: u32,
+        id: Id,
+    ) -> Self {
+        let (marker, value) = Self::prepare(txn, active, at, id);
+        array.insert(txn, at, value);
+        marker
+    }
+
+    fn prepare(txn: &mut TransactionMut, active: &MapRef, at: u32, id: Id) -> (Self, Any) {
+        let (marker, value) = Self::new(at, id);
+        active.insert(txn, id.to_string(), marker.token_bytes());
+        (marker, value)
+    }
+
+    pub(crate) fn token_bytes(&self) -> Any {
+        Any::Buffer(Arc::from(self.token.as_bytes().as_slice()))
+    }
+
+    pub(crate) fn new(at: u32, id: Id) -> (Self, Any) {
+        let token = Id::new();
+        let mut bytes = Vec::with_capacity(33);
+        bytes.push(1);
+        bytes.extend(id.as_bytes());
+        bytes.extend(token.as_bytes());
+
+        (Self { at, id, token }, Any::Buffer(bytes.into()))
+    }
+}
+
+#[derive(Default)]
+pub(super) struct Placements {
+    pub(super) markers: Vec<Marker>,
+    active: HashMap<Id, Id>,
+    pub(super) order: std::sync::OnceLock<Vec<PaintRun>>,
+}
+
+impl Placements {
+    pub(super) fn refresh(
+        &mut self,
+        txn: &impl ReadTxn,
+        map: &MapRef,
+        keys: Option<&HashSet<Id>>,
+    ) {
+        self.order.take();
+        let Some(Out::YMap(active)) = map.get(txn, ACTIVE) else {
+            self.active.clear();
+            return;
+        };
+        let mut read = |id: Id| {
+            let value = active.get(txn, &id.to_string()).and_then(|v| match v {
+                Out::Any(Any::Buffer(b)) => Id::from_bytes(b.as_ref().try_into().ok()?),
+                _ => None,
+            });
+            if let Some(token) = value {
+                self.active.insert(id, token);
+            } else {
+                self.active.remove(&id);
+            }
+        };
+        if let Some(ids) = keys {
+            for &id in ids {
+                read(id);
+            }
+        } else {
+            for m in &self.markers {
+                read(m.id);
+            }
+        }
+    }
+
+    pub(super) fn append(&mut self, txn: &mut TransactionMut, map: &MapRef, id: Id) {
+        self.order.take();
+        let Some(array) = stroke_array(txn, map) else {
+            return;
+        };
+        let active = match map.get(txn, ACTIVE) {
+            Some(Out::YMap(m)) => m,
+            None => map.insert(txn, ACTIVE, MapPrelim::default()),
+            _ => return,
+        };
+        let marker = Marker::write(txn, &array, &active, array.len(txn), id);
+        self.active.insert(id, marker.token);
+        self.markers.push(marker);
+    }
+
+    // Remove observed references together with their targets. A concurrent
+    // placement can still arrive later, but cannot make a deleted target live.
+    pub(super) fn forget(
+        &mut self,
+        txn: &mut TransactionMut,
+        map: &MapRef,
+        ids: impl Iterator<Item = Id>,
+    ) {
+        if self.markers.is_empty() {
+            return;
+        }
+        let ids: HashSet<_> = ids.filter(|id| self.active.contains_key(id)).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let Some(array) = stroke_array(txn, map) else {
+            return;
+        };
+        let Some(Out::YMap(active)) = map.get(txn, ACTIVE) else {
+            return;
+        };
+        self.order.take();
+        for id in &ids {
+            active.remove(txn, &id.to_string());
+            self.active.remove(id);
+        }
+        let mut removed = 0;
+        self.markers.retain_mut(|m| {
+            m.at -= removed;
+            if ids.contains(&m.id) {
+                array.remove(txn, m.at);
+                removed += 1;
+                false
+            } else {
+                true
+            }
+        });
+    }
+
+    pub(super) fn raw(&self, source: u32) -> u32 {
+        let mut lo = 0;
+        let mut hi = self.markers.len();
+        while lo < hi {
+            let mid = (lo + hi) / 2;
+            if self.markers[mid].at - mid as u32 <= source {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+        source + lo as u32
+    }
+
+    fn remove(&mut self, at: u32, n: u32) -> u32 {
+        let start = self.markers.partition_point(|m| m.at < at);
+        let end = self.markers.partition_point(|m| m.at < at + n);
+        self.markers.drain(start..end);
+        for m in &mut self.markers[start..] {
+            m.at -= n;
+        }
+        n - (end - start) as u32
+    }
+
+    pub(super) fn remove_sources(
+        &mut self,
+        txn: &mut TransactionMut,
+        array: &ArrayRef,
+        run: Range<u32>,
+    ) {
+        self.order.take();
+        if self.markers.is_empty() {
+            array.remove_range(txn, run.start, run.end - run.start);
+            return;
+        }
+        let mut end = run.end;
+        while end > run.start {
+            let last = self.raw(end - 1);
+            let i = self.markers.partition_point(|m| m.at < last);
+            let first = if i == 0 {
+                0
+            } else {
+                self.markers[i - 1].at + 1
+            };
+            let n = (end - run.start).min(last + 1 - first);
+            array.remove_range(txn, last + 1 - n, n);
+            self.remove(last + 1 - n, n);
+            end -= n;
+        }
+    }
+
+    // Translate raw sequence events before the geometry cache sees them.
+    pub(super) fn filter(&mut self, ops: &mut Vec<Change>, dirty: &mut HashSet<Id>) -> bool {
+        self.order.take();
+        let mut geometry = Vec::new();
+        // Cursors refer to different versions of the sequence. Walk the
+        // original marker positions once instead of shifting the suffix for
+        // each individual splice. Preserve the tail-append fast path.
+        let mut old_at = 0;
+        let mut at = 0;
+        let mut changed = false;
+        let prefix = match ops.first() {
+            Some(Change::Retain(n)) => *n,
+            _ => 0,
+        };
+        let split = self.markers.partition_point(|m| m.at < prefix);
+        let mut remaining = self.markers.split_off(split).into_iter().peekable();
+        let mut first = true;
+        for op in std::mem::take(ops) {
+            match op {
+                Change::Retain(n) | Change::Removed(n) => {
+                    let keep = matches!(op, Change::Retain(_));
+                    let mut count = n - if first { split as u32 } else { 0 };
+                    while let Some(mut m) = remaining.next_if(|m| m.at < old_at + n) {
+                        count -= 1;
+                        if keep {
+                            m.at = at + (m.at - old_at);
+                            self.markers.push(m);
+                        } else {
+                            changed = true;
+                        }
+                    }
+                    old_at += n;
+                    if keep {
+                        at += n;
+                        if count > 0 {
+                            if let Some(Change::Retain(prev)) = geometry.last_mut() {
+                                *prev += count;
+                            } else {
+                                geometry.push(Change::Retain(count));
+                            }
+                        }
+                    } else if count > 0 {
+                        geometry.push(Change::Removed(count));
+                    }
+                }
+                Change::Added(mut items) => {
+                    items.retain(|v| {
+                        let marker = Marker::read(at, v);
+                        at += 1;
+                        if let Some(m) = marker {
+                            dirty.insert(m.id);
+                            self.markers.push(m);
+                            changed = true;
+                            false
+                        } else {
+                            true
+                        }
+                    });
+                    if !items.is_empty() {
+                        geometry.push(Change::Added(items));
+                    }
+                }
+            }
+            first = false;
+        }
+        self.markers.extend(remaining.map(|mut marker| {
+            marker.at = at + (marker.at - old_at);
+            marker
+        }));
+        if matches!(geometry.last(), Some(Change::Retain(_))) {
+            geometry.pop();
+        }
+        *ops = geometry;
+        changed
+    }
+}
+
+impl Layer {
+    fn source_slot(&self, i: u32) -> u32 {
+        self.bases.physical.as_ref().map_or(i, |v| v[i as usize])
+    }
+
+    fn boundary(&self, source: u32) -> u32 {
+        self.bases
+            .physical
+            .as_ref()
+            .map_or(source.min(self.strokes()), |v| {
+                v.partition_point(|&s| s < source) as u32
+            })
+    }
+
+    // Only explicit placements and block references require lookup. Gaps are
+    // emitted as whole ranges even when the layer has millions of strokes.
+    pub(super) fn stack(&self) -> Vec<(PaintRun, Option<u32>)> {
+        let p = &self.placements;
+        let mut back = Vec::new();
+        let mut front = Vec::new();
+        let blocks: HashMap<_, _> = self
+            .blocks
+            .iter()
+            .map(|b| (b.id, b.kind.is_background()))
+            .collect();
+        let mut seen = HashSet::new();
+        // Resolve each marker once. Sort compact slot indices, leaving the
+        // original sequence in drawing order even if the slots are shuffled.
+        let mut moved = Vec::with_capacity(p.markers.len());
+        for (k, m) in p.markers.iter().enumerate() {
+            if p.active.get(&m.id) == Some(&m.token)
+                && !blocks.contains_key(&m.id)
+                && let Some(i) = self.stroke_index(m.id)
+            {
+                let Some((id, _)) = self.bases.get(i) else {
+                    continue;
+                };
+                let rank = if id == m.id {
+                    0
+                } else {
+                    let Some(pos) = self
+                        .bases
+                        .aliases
+                        .get(&id)
+                        .and_then(|v| v.iter().position(|&a| a == m.id))
+                    else {
+                        continue;
+                    };
+                    pos + 1
+                };
+                moved.push((i, rank as u32, k));
+            }
+        }
+        let mut at = 0;
+        moved.sort_unstable();
+        moved.dedup_by_key(|m| m.0);
+        let mut winners = vec![None; p.markers.len()];
+        for &(i, _, k) in &moved {
+            winners[k] = Some(i);
+        }
+        let mut skips = moved.into_iter().map(|m| m.0).peekable();
+        let mut gap = |end: u32, out: &mut Vec<_>| {
+            while let Some(i) = skips.next_if(|&i| i < end) {
+                if at < i {
+                    out.push((PaintRun::Strokes(at..i), None));
+                }
+                at = i + 1;
+            }
+            if at < end {
+                out.push((PaintRun::Strokes(at..end), None));
+            }
+            at = end;
+        };
+        for (k, m) in p.markers.iter().enumerate() {
+            let run = if let Some(i) = winners[k] {
+                PaintRun::Strokes(i..i + 1)
+            } else if let Some(&background) = blocks.get(&m.id)
+                && p.active.get(&m.id) == Some(&m.token)
+                && seen.insert(m.id)
+            {
+                if background {
+                    back.push((PaintRun::Block(m.id), Some(m.at)));
+                    continue;
+                }
+                PaintRun::Block(m.id)
+            } else {
+                continue;
+            };
+            gap(self.boundary(m.at - k as u32), &mut front);
+            front.push((run, Some(m.at)));
+        }
+        gap(self.strokes(), &mut front);
+        for b in &self.blocks {
+            if !seen.contains(&b.id) {
+                let band = if b.kind.is_background() {
+                    &mut back
+                } else {
+                    &mut front
+                };
+                band.push((PaintRun::Block(b.id), None));
+            }
+        }
+        back.extend(front);
+        back
+    }
+
+    pub fn paint_order(&self) -> Vec<PaintRun> {
+        if self.placements.markers.is_empty() && self.blocks.is_empty() {
+            return if self.strokes() == 0 {
+                Vec::new()
+            } else {
+                vec![PaintRun::Strokes(0..self.strokes())]
+            };
+        }
+        self.placements
+            .order
+            .get_or_init(|| self.build_order())
+            .clone()
+    }
+
+    fn build_order(&self) -> Vec<PaintRun> {
+        let mut order = Vec::new();
+        for (run, _) in self.stack() {
+            if let PaintRun::Strokes(next) = &run
+                && let Some(PaintRun::Strokes(prev)) = order.last_mut()
+                && prev.end == next.start
+            {
+                prev.end = next.end;
+            } else {
+                order.push(run);
+            }
+        }
+        order
+    }
+}
+
+// A gap in the raw sequence is sufficient except inside a projected split.
+// There, materialize the implicit siblings in that source slot too.
+#[derive(Default)]
+struct Moves {
+    gaps: BTreeMap<u32, Vec<Id>>,
+    splits: BTreeMap<u32, BTreeMap<u32, Vec<Id>>>,
+}
+
+impl Layer {
+    fn plan_moves(&self, selected: &[ElementHandle], higher: bool) -> BTreeMap<u32, Vec<Id>> {
+        let mut blocks = HashSet::new();
+        let mut strokes = BTreeSet::new();
+        for e in selected {
+            match e {
+                ElementHandle::Block(id) => {
+                    blocks.insert(*id);
+                }
+                ElementHandle::Stroke { layer, index } if *layer == self.id => {
+                    strokes.insert(*index);
+                }
+                _ => {}
+            }
+        }
+        let mut order = self.stack();
+        let back = self.blocks.partition_point(|b| b.kind.is_background());
+        let mut moves = Moves::default();
+        let mut explicit = HashSet::new();
+        let (background, foreground) = order.split_at_mut(back);
+        for band in [background, foreground] {
+            if !higher {
+                band.reverse();
+            }
+            let mut pending = Vec::new();
+            for (run, marker) in band.iter() {
+                // Only inspect selected slots and their immediate neighbors.
+                let mut cross = |pending: &mut Vec<Id>, index: Option<u32>| {
+                    if pending.is_empty() {
+                        return;
+                    }
+                    if !higher {
+                        pending.reverse();
+                    }
+                    let side = u32::from(higher);
+                    let gap = if let Some(at) = marker {
+                        *at + side
+                    } else if let Some(i) = index {
+                        let slot = self.source_slot(i);
+                        let boundary = i + side;
+                        if boundary != self.boundary(slot + side) {
+                            moves
+                                .splits
+                                .entry(slot)
+                                .or_default()
+                                .entry(boundary)
+                                .or_default()
+                                .append(pending);
+                            return;
+                        }
+                        self.placements.raw(slot) + side
+                    } else {
+                        pending.clear();
+                        return;
+                    };
+                    moves.gaps.entry(gap).or_default().append(pending);
+                };
+                match run {
+                    PaintRun::Block(id) if blocks.contains(id) => pending.push(*id),
+                    PaintRun::Block(_) => cross(&mut pending, None),
+                    PaintRun::Strokes(r) => {
+                        if marker.is_some() {
+                            explicit.insert(r.start);
+                        }
+                        let mut at = if higher { r.start } else { r.end };
+                        let mut visit = |i: u32| {
+                            let edge = if higher { i } else { i + 1 };
+                            if at != edge {
+                                cross(&mut pending, Some(if higher { at } else { at - 1 }));
+                            }
+                            if let Some((id, _)) = self.bases.get(i) {
+                                pending.push(id);
+                            }
+                            at = if higher { i + 1 } else { i };
+                        };
+                        let selected = strokes.range(r.clone()).copied();
+                        if higher {
+                            selected.for_each(&mut visit);
+                        } else {
+                            selected.rev().for_each(&mut visit);
+                        }
+                        if (higher && at < r.end) || (!higher && at > r.start) {
+                            cross(&mut pending, Some(if higher { at } else { at - 1 }));
+                        }
+                    }
+                }
+            }
+        }
+        let moved: HashSet<_> = moves
+            .gaps
+            .values()
+            .chain(moves.splits.values().flat_map(|m| m.values()))
+            .flatten()
+            .copied()
+            .collect();
+        for (slot, mut inserts) in moves.splits {
+            let gap = moves.gaps.entry(self.placements.raw(slot)).or_default();
+            for i in self.boundary(slot)..self.boundary(slot + 1) {
+                if let Some(ids) = inserts.remove(&i) {
+                    gap.extend(ids);
+                }
+                if !explicit.contains(&i)
+                    && let Some((id, _)) = self.bases.get(i)
+                    && !moved.contains(&id)
+                {
+                    gap.push(id);
+                }
+            }
+        }
+        moves.gaps
+    }
+}
+
+impl Document {
+    /// Move each selected run one unselected neighbor within its own band.
+    pub fn reorder(
+        &mut self,
+        layer: LayerId,
+        selected: &[ElementHandle],
+        higher: bool,
+    ) -> bool {
+        let Some(l) = self.layers.iter().find(|l| l.id == layer) else {
+            return false;
+        };
+        if l.locked {
+            return false;
+        }
+        let unlocked: Vec<_> = {
+            let txn = self.doc.transact();
+            selected
+                .iter()
+                .filter(|e| !self.is_locked_in(&txn, e))
+                .cloned()
+                .collect()
+        };
+        let moves = l.plan_moves(&unlocked, higher);
+        if moves.is_empty() {
+            return false;
+        }
+        let Some(map) = self.bucket_map(layer) else {
+            return false;
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let Some(array) = stroke_array(&txn, &map) else {
+            return false;
+        };
+        let Some(Out::YMap(active)) = map.get(&txn, ACTIVE) else {
+            return false;
+        };
+        let mut moved: HashSet<_> = moves.values().flatten().copied().collect();
+        for id in moves.values().flatten() {
+            if let Some(aliases) = l.bases.aliases.get(id) {
+                for alias in aliases {
+                    moved.insert(*alias);
+                    active.remove(&mut txn, &alias.to_string());
+                }
+            }
+        }
+        let old: Vec<_> = l
+            .placements
+            .markers
+            .iter()
+            .filter(|m| moved.contains(&m.id))
+            .map(|m| m.at)
+            .collect();
+        let mut end = old.len();
+        while end > 0 {
+            let mut start = end - 1;
+            while start > 0 && old[start - 1] + 1 == old[start] {
+                start -= 1;
+            }
+            array.remove_range(&mut txn, old[start], (end - start) as u32);
+            end = start;
+        }
+        for (gap, ids) in moves.into_iter().rev() {
+            let at = gap - old.partition_point(|&i| i < gap) as u32;
+            let records: Vec<_> = ids
+                .into_iter()
+                .enumerate()
+                .map(|(offset, id)| {
+                    Marker::prepare(&mut txn, &active, at + offset as u32, id).1
+                })
+                .collect();
+            array.insert_range(&mut txn, at, records);
+        }
+        drop(txn);
+        self.project_pending();
+        true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn yrs_undo_and_redo_restore_order_without_rebuilding_geometry() {
+        let mut d = Document::new();
+        let layer = d.add_layer();
+        d.add_stroke(
+            layer,
+            &stroke::pack_stroke(&[[0., 0., 1.], [20., 0., 1.]], 1),
+        );
+        let id = d
+            .add_block(
+                layer,
+                [0., 0., 20., 20.],
+                BlockKind::Latex {
+                    src: "x".into(),
+                    color: 0,
+                },
+            )
+            .unwrap();
+        let epoch = d.layers[0].epoch();
+        let mut undo = undo_manager();
+        undo.include_origin(CUT);
+        undo.expand_scope(&d.doc, &d.buckets);
+        let sink = d.pending.clone();
+        let origin = undo.as_origin();
+        d.buckets
+            .observe_deep("placement-undo-test", move |txn, events| {
+                if txn.origin() == Some(&origin) {
+                    sink.lock().unwrap().record(txn, events);
+                }
+            });
+        let original = d.layers[0].paint_order();
+        assert!(d.reorder(layer, &[ElementHandle::Block(id)], false));
+        let changed = d.layers[0].paint_order();
+        assert_ne!(original, changed);
+        let mut peer = Document::load(&d.encode()).unwrap();
+        for redo in [false, true] {
+            assert!(if redo {
+                undo.redo_blocking()
+            } else {
+                undo.undo_blocking()
+            });
+            d.project_pending();
+            let expected = if redo { &changed } else { &original };
+            assert_eq!(&d.layers[0].paint_order(), expected);
+            assert_eq!(d.layers[0].epoch(), epoch);
+            peer.apply_snapshot(&d.encode()).unwrap();
+            assert_eq!(&peer.layers[0].paint_order(), expected);
+        }
+    }
+}

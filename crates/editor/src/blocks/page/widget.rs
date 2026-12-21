@@ -185,6 +185,10 @@ pub fn decode_image(bytes: &[u8], key: u64, sizes: &Sizes) -> Option<Raster> {
     Some(premultiplied(&img))
 }
 
+pub(crate) fn decode_raster(bytes: &[u8]) -> Option<Raster> {
+    Some(premultiplied(&image::load_from_memory(bytes).ok()?))
+}
+
 fn premultiplied(img: &DynamicImage) -> Raster {
     let mut rgba = if img.width().max(img.height()) > MAX_IMAGE_SIDE {
         img.resize(MAX_IMAGE_SIDE, MAX_IMAGE_SIDE, FilterType::Triangle)

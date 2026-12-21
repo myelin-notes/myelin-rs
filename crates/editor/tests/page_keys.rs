@@ -666,9 +666,9 @@ fn typing_groups_into_one_undo_and_the_caret_follows_undo() {
 
 fn remote(doc: &mut Document, f: impl FnOnce(&mut Document)) {
     let mut other = Document::new();
-    other.apply_update(&doc.encode()).unwrap();
+    other.apply_snapshot(&doc.encode()).unwrap();
     f(&mut other);
-    doc.apply_update(&other.encode()).unwrap();
+    doc.apply_snapshot(&other.encode()).unwrap();
 }
 
 #[test]

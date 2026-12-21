@@ -196,10 +196,7 @@ fn layout_follows_the_tail_until_scrolled_and_keeps_original_row_indices() {
         result: None,
     };
     let input = || CardInput {
-        id: BlockId {
-            client: 1,
-            counter: 3,
-        },
+        id: BlockId::from_u128(3),
         node: None,
         rect: [15., 5., 200., 73.],
         output: &output,

@@ -275,6 +275,7 @@ fn markdown_export_writes_tables_as_gfm() {
         header: vec!["H1".into(), "H2".into()],
         rows: vec![vec!["x".into(), "y|z".into()]],
         col_style: vec![Vec::new(); 2],
+        cell_marks: Vec::new(),
     };
     let p = Page {
         nodes: vec![
@@ -384,7 +385,10 @@ fn an_overlay_across_the_page_gap_lands_clipped_on_both_sheets_and_one_in_the_ga
         color: 0,
     };
     let ink = Overlay::Ink {
-        points: stroke::pack_stroke(&[[50.0, 190.0, 2.0], [50.0, 250.0, 2.0]], 0),
+        geometry: stroke::Geometry::Packed(stroke::pack_stroke(
+            &[[50.0, 190.0, 2.0], [50.0, 250.0, 2.0]],
+            0,
+        )),
         origin: [0.0, 0.0],
         bounds: [48.0, 188.0, 52.0, 252.0],
     };

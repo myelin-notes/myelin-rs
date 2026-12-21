@@ -1,3 +1,6 @@
+mod common;
+
+use common::KEYS;
 use myelin_core::{
     block::BlockKind,
     doc::{Document, ElementHandle},
@@ -38,11 +41,13 @@ fn round_trip_every_shape() {
 #[test]
 fn malformed_shapes_are_skipped() {
     let yd = Doc::new();
-    let root = yd.get_or_insert_map("layers");
+    let layers = yd.get_or_insert_map("layers");
+    let buckets = yd.get_or_insert_map("buckets");
     {
         let mut txn = yd.transact_mut();
-        let layer = root.insert(&mut txn, "a-1", MapPrelim::default());
-        let blocks = layer.insert(&mut txn, "blocks", MapPrelim::default());
+        layers.insert(&mut txn, KEYS[9], MapPrelim::default());
+        let bucket = buckets.insert(&mut txn, KEYS[9], MapPrelim::default());
+        let blocks = bucket.insert(&mut txn, "blocks", MapPrelim::default());
         let buf = |n: usize, v: f32| {
             Any::Buffer(
                 std::iter::repeat_n(v, n)
@@ -68,24 +73,28 @@ fn malformed_shapes_are_skipped() {
                 MapPrelim::from_iter(f.into_iter().map(|(k, v)| (k.to_string(), In::from(v)))),
             );
         };
-        add("a-0", "line", Some(buf(4, 0.5)), 2.0);
-        add("unknown", "star", None, 2.0);
-        add("short-line", "line", Some(buf(2, 0.5)), 2.0);
-        add("nan-line", "line", Some(buf(4, f32::NAN)), 2.0);
-        add("rect-with-pts", "rect", Some(buf(4, 0.5)), 2.0);
-        add("zero-size", "rect", None, 0.0);
+        add(KEYS[0], "line", Some(buf(4, 0.5)), 2.0);
+        add(KEYS[2], "star", None, 2.0);
+        add(KEYS[3], "line", Some(buf(2, 0.5)), 2.0);
+        add(KEYS[4], "line", Some(buf(4, f32::NAN)), 2.0);
+        add(KEYS[5], "rect", Some(buf(4, 0.5)), 2.0);
+        add(KEYS[6], "rect", None, 0.0);
     }
     let d = Document::load(
-        &yd.transact()
-            .encode_state_as_update_v1(&StateVector::default()),
+        &[
+            b"MYELIN\x01\x01".as_slice(),
+            &yd.transact()
+                .encode_state_as_update_v1(&StateVector::default()),
+        ]
+        .concat(),
     )
     .unwrap();
     let ids: Vec<_> = d
-        .blocks("a-1".parse().unwrap())
+        .blocks(KEYS[9].parse().unwrap())
         .iter()
         .map(|e| e.id.to_string())
         .collect();
-    assert_eq!(ids, ["a-0"]);
+    assert_eq!(ids, [KEYS[0]]);
 }
 
 #[test]

@@ -131,6 +131,7 @@ pub struct TextureEntry {
     pub key: TextureKey,
     pub width: u32,
     pub height: u32,
+    pub(crate) view: wgpu::TextureView,
     bind_group: wgpu::BindGroup,
 }
 
@@ -341,6 +342,7 @@ impl TextureCache {
                 key: (0, 0),
                 width: r.width,
                 height: r.height,
+                view,
                 bind_group,
             },
             u64::from(r.width) * u64::from(r.height) * 4,

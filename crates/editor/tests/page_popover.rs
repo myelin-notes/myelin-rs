@@ -79,9 +79,9 @@ fn the_popover_text_goes_into_the_page_and_follows_undo_and_remote_edits() {
     );
     let id = r.id;
     let mut other = Document::new();
-    other.apply_update(&r.doc.encode()).unwrap();
+    other.apply_snapshot(&r.doc.encode()).unwrap();
     other.set_node_text(id, 0, "remote").unwrap();
-    r.doc.apply_update(&other.encode()).unwrap();
+    r.doc.apply_snapshot(&other.encode()).unwrap();
     r.ed.sync(&r.doc);
     assert_eq!(
         r.ed.nested(&r.doc).map(|n| n.text),

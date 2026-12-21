@@ -19,7 +19,8 @@ struct Uniforms {
     grid_step: f32,
     grid_minor_alpha: f32,
     grid_line_px: f32,
-    _pad: [f32; 3],
+    pattern: u32,
+    _pad: [f32; 2],
     grid_color: [f32; 4],
 }
 
@@ -153,16 +154,22 @@ pub struct Frame<'a> {
     pub background: [f32; 4],
     /// Premultiplied, target-space.
     pub grid_color: [f32; 4],
+    pub pattern: myelin_core::doc::CanvasPattern,
+    /// The first quad is a viewport-sized repeating tile when a tile texture is ready.
+    pub tile: Option<TextureKey>,
+    /// Ordered submission groups. A logical layer can have multiple groups.
     pub layers: &'a [LayerDraw<'a>],
     pub live: &'a [[u32; 2]],
     /// A remapped copy of the stroke being resized, drawn at the layer flagged `preview`.
     pub preview: &'a [[u32; 2]],
     /// World offset that each layer's `moved` ranges are drawn at.
     pub moved_by: [f32; 2],
-    /// Anchored strokes of every layer, drawn above that layer's blocks; each `LayerDraw::anchored` is a range of it.
+    /// Page ink and shape outlines, partitioned by drawing group.
     pub anchored: &'a [[u32; 2]],
+    /// Full-precision world ink and two trailing zero records.
+    pub full: &'a [[u32; 4]],
     pub quads: &'a [Quad],
-    /// Shape fills of every layer, drawn above that layer's quads and below its ink; each `LayerDraw::fills` is a range of it.
+    /// Shape fills, drawn immediately before the corresponding outlines.
     pub fills: &'a [FillVertex],
     pub textures: &'a TextureCache,
     pub glyph_atlas: &'a wgpu::BindGroup,
@@ -173,6 +180,8 @@ pub struct LayerDraw<'a> {
     pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
+    /// Sample ranges into `Frame::full`.
+    pub full_ranges: &'a [Range<u32>],
     pub highlights: &'a Highlights,
     /// Strokes being moved, drawn from this layer's own buffer at `Frame::moved_by`.
     pub moved: &'a [Range<u32>],
@@ -187,12 +196,18 @@ struct LiveStrokeBuffer {
     bind_group: wgpu::BindGroup,
 }
 
-pub struct Renderer {
-    ink_pipeline: wgpu::RenderPipeline,
+struct InkPipelines {
+    ink: wgpu::RenderPipeline,
     // The cover and box passes of a highlighter batch; see `hl_cover_fs` in ink.wgsl.
-    highlight_pipelines: [wgpu::RenderPipeline; 2],
+    highlight: [wgpu::RenderPipeline; 2],
+}
+
+pub struct Renderer {
+    packed_ink: InkPipelines,
+    full_ink: InkPipelines,
     // Highlighter strokes in the per-frame live, preview and anchored records.
     highlight_runs: [Highlights; 3],
+    full_highlights: Highlights,
     grid_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     palette: wgpu::Buffer,
@@ -202,6 +217,8 @@ pub struct Renderer {
     points_layout: wgpu::BindGroupLayout,
     quad_layout: wgpu::BindGroupLayout,
     quad_pipeline: wgpu::RenderPipeline,
+    tile_sampler: wgpu::Sampler,
+    tile_binding: Option<(TextureKey, wgpu::BindGroup)>,
     glyph_pipeline: wgpu::RenderPipeline,
     round_pipeline: wgpu::RenderPipeline,
     fill_pipeline: wgpu::RenderPipeline,
@@ -212,6 +229,7 @@ pub struct Renderer {
     live: LiveStrokeBuffer,
     preview: LiveStrokeBuffer,
     anchored: LiveStrokeBuffer,
+    full: LiveStrokeBuffer,
     uploaded: Option<(Palette, [u8; 3])>,
     colors: [[f32; 4]; 256],
 }
@@ -240,12 +258,12 @@ fn live_buffer(
 }
 
 /// Uploads `records` and returns how many instances to draw (the two trailing zero records are not).
-fn fill(
+fn fill<T: bytemuck::Pod>(
     slot: &mut LiveStrokeBuffer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
-    records: &[[u32; 2]],
+    records: &[T],
 ) -> u32 {
     let n = records.len().saturating_sub(2) as u32;
     if n > 0 {
@@ -256,6 +274,34 @@ fn fill(
         queue.write_buffer(&slot.buf.buf, 0, bytes);
     }
     n
+}
+
+fn full_highlights(highlights: &mut Highlights, records: &[[u32; 4]]) {
+    highlights.rebuild(&[]);
+    let mut i = 0;
+    while i < records.len() {
+        let n = 1 + records[i + 1..]
+            .iter()
+            .take_while(|w| w[3] & 0x100 != 0)
+            .count();
+        if records[i][3] & u32::from(myelin_core::stroke::HIGHLIGHT) != 0 {
+            let mut bounds = [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ];
+            for &[x, y, r, _] in &records[i..i + n] {
+                let [x, y, r] = [x, y, r].map(f32::from_bits);
+                bounds[0] = bounds[0].min(x - r);
+                bounds[1] = bounds[1].min(y - r);
+                bounds[2] = bounds[2].max(x + r);
+                bounds[3] = bounds[3].max(y + r);
+            }
+            highlights.push(i as u32..(i + n) as u32, bounds);
+        }
+        i += n;
+    }
 }
 
 impl Renderer {
@@ -334,17 +380,6 @@ impl Renderer {
         };
         let (globals, moved_globals) = (globals_for(&uniforms), globals_for(&moved_uniforms));
         let points_layout = gpu::points_layout(device);
-        let ink_pipeline = gpu::pipeline(
-            device,
-            format,
-            "ink",
-            &shader,
-            &[Some(&globals_layout), Some(&points_layout)],
-            &[],
-            "ink_vs",
-            "ink_fs",
-            wgpu::PrimitiveTopology::TriangleStrip,
-        );
         let blend = |(src_factor, dst_factor, operation)| wgpu::BlendComponent {
             src_factor,
             dst_factor,
@@ -363,37 +398,51 @@ impl Renderer {
                 },
             )
         };
-        let highlight_pipelines = [
-            (
-                "hl_cover",
-                "ink_vs",
-                "hl_cover_fs",
-                cover,
-                wgpu::ColorWrites::ALPHA,
-            ),
-            (
-                "hl_box",
-                "hl_box_vs",
-                "hl_box_fs",
-                paint,
-                wgpu::ColorWrites::ALL,
-            ),
-        ]
-        .map(|(label, vs, fs, blend, mask)| {
-            gpu::blend_pipeline(
-                device,
-                format,
-                label,
-                &shader,
-                &[Some(&globals_layout), Some(&points_layout)],
-                &[],
-                vs,
-                fs,
-                wgpu::PrimitiveTopology::TriangleStrip,
-                blend,
-                mask,
-            )
-        });
+        let ink_pipelines = |constants: &[(&str, f64)]| {
+            let triangle_strip = |label, vs, fs, blend, mask| {
+                gpu::blend_pipeline(
+                    device,
+                    format,
+                    label,
+                    &shader,
+                    &[Some(&globals_layout), Some(&points_layout)],
+                    &[],
+                    vs,
+                    fs,
+                    wgpu::PrimitiveTopology::TriangleStrip,
+                    blend,
+                    mask,
+                    constants,
+                )
+            };
+            InkPipelines {
+                ink: triangle_strip(
+                    "ink",
+                    "ink_vs",
+                    "ink_fs",
+                    wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                    wgpu::ColorWrites::ALL,
+                ),
+                highlight: [
+                    triangle_strip(
+                        "hl_cover",
+                        "ink_vs",
+                        "hl_cover_fs",
+                        cover,
+                        wgpu::ColorWrites::ALPHA,
+                    ),
+                    triangle_strip(
+                        "hl_box",
+                        "hl_box_vs",
+                        "hl_box_fs",
+                        paint,
+                        wgpu::ColorWrites::ALL,
+                    ),
+                ],
+            }
+        };
+        let packed_ink = ink_pipelines(&[]);
+        let full_ink = ink_pipelines(&[("full_precision", 1.0)]);
         let grid_pipeline = gpu::pipeline(
             device,
             format,
@@ -424,6 +473,13 @@ impl Renderer {
             "quad_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
+        let tile_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let glyph_pipeline = gpu::pipeline(
             device,
             format,
@@ -498,10 +554,12 @@ impl Renderer {
         let live = live_buffer(device, &points_layout, 1024);
         let preview = live_buffer(device, &points_layout, 1024);
         let anchored = live_buffer(device, &points_layout, 1024);
+        let full = live_buffer(device, &points_layout, 128);
         Self {
-            ink_pipeline,
-            highlight_pipelines,
+            packed_ink,
+            full_ink,
             highlight_runs: Default::default(),
+            full_highlights: Default::default(),
             grid_pipeline,
             uniforms,
             palette,
@@ -511,6 +569,8 @@ impl Renderer {
             points_layout,
             quad_layout,
             quad_pipeline,
+            tile_sampler,
+            tile_binding: None,
             glyph_pipeline,
             round_pipeline,
             fill_pipeline,
@@ -521,6 +581,7 @@ impl Renderer {
             live,
             preview,
             anchored,
+            full,
             uploaded: None,
             colors: [[0.0; 4]; 256],
         }
@@ -581,6 +642,22 @@ impl Renderer {
         let px_per_unit = f.zoom * f.scale;
         let n_max = ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16);
         let (grid_step, grid_minor_alpha) = grid_level(f.zoom);
+        let tile = f
+            .tile
+            .and_then(|(key, bucket)| f.textures.best(key, bucket));
+        if tile.map(|entry| entry.key) != self.tile_binding.as_ref().map(|(key, _)| *key) {
+            self.tile_binding = tile.map(|entry| {
+                (
+                    entry.key,
+                    textures::texture_bind_group(
+                        device,
+                        &self.quad_layout,
+                        &entry.view,
+                        &self.tile_sampler,
+                    ),
+                )
+            });
+        }
         let mut u = Uniforms {
             offset: f.offset,
             px_per_unit,
@@ -589,7 +666,12 @@ impl Renderer {
             grid_step,
             grid_minor_alpha,
             grid_line_px: 0.5 * f.zoom.max(1.0) * f.scale,
-            _pad: [0.0; 3],
+            pattern: match f.pattern {
+                myelin_core::doc::CanvasPattern::Dots => 1,
+                myelin_core::doc::CanvasPattern::Lines => 2,
+                _ => 0,
+            },
+            _pad: [0.0; 2],
             grid_color: f.grid_color,
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
@@ -618,6 +700,9 @@ impl Renderer {
         {
             out.rebuild(records);
         }
+
+        fill(&mut self.full, device, queue, &self.points_layout, f.full);
+        full_highlights(&mut self.full_highlights, f.full);
 
         self.quad_scratch.clear();
         self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst {
@@ -657,9 +742,22 @@ impl Renderer {
             });
             let [live_hl, preview_hl, anchored_hl] = &self.highlight_runs;
             pass.set_bind_group(0, &self.globals, &[]);
-            pass.set_pipeline(&self.grid_pipeline);
-            pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.ink_pipeline);
+            match f.pattern {
+                myelin_core::doc::CanvasPattern::Image => {
+                    if let Some((_, tile)) = &self.tile_binding {
+                        pass.set_pipeline(&self.quad_pipeline);
+                        pass.set_bind_group(1, tile, &[]);
+                        pass.set_vertex_buffer(0, self.quad_buf.buf.slice(..));
+                        pass.draw(0..4, 0..1);
+                    }
+                }
+                myelin_core::doc::CanvasPattern::Blank => {}
+                _ => {
+                    pass.set_pipeline(&self.grid_pipeline);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            pass.set_pipeline(&self.packed_ink.ink);
             let mut live_drawn = live_points == 0;
             for layer in f.layers {
                 if !layer.quads.is_empty() {
@@ -704,47 +802,85 @@ impl Renderer {
                     pass.set_vertex_buffer(0, self.fill_buf.buf.slice(..));
                     pass.draw(layer.fills.clone(), 0..1);
                 }
-                pass.set_pipeline(&self.ink_pipeline);
+                pass.set_pipeline(&self.packed_ink.ink);
                 pass.set_bind_group(0, &self.globals, &[]);
                 if !layer.ranges.is_empty() {
                     pass.set_bind_group(1, layer.bind_group, &[]);
                 }
                 for range in layer.ranges {
                     instances += range.len() as u32;
-                    self.draw_strokes(&mut pass, verts, range.clone(), layer.highlights);
+                    self.packed_ink.draw_strokes(
+                        &mut pass,
+                        verts,
+                        range.clone(),
+                        layer.highlights,
+                    );
                 }
                 if !layer.moved.is_empty() {
                     pass.set_bind_group(0, &self.moved_globals, &[]);
                     pass.set_bind_group(1, layer.bind_group, &[]);
                     for range in layer.moved {
                         instances += range.len() as u32;
-                        self.draw_strokes(&mut pass, verts, range.clone(), layer.highlights);
+                        self.packed_ink.draw_strokes(
+                            &mut pass,
+                            verts,
+                            range.clone(),
+                            layer.highlights,
+                        );
                     }
                     pass.set_bind_group(0, &self.globals, &[]);
                 }
                 if !layer.anchored.is_empty() {
                     pass.set_bind_group(1, &self.anchored.bind_group, &[]);
-                    self.draw_strokes(&mut pass, verts, layer.anchored.clone(), anchored_hl);
+                    self.packed_ink.draw_strokes(
+                        &mut pass,
+                        verts,
+                        layer.anchored.clone(),
+                        anchored_hl,
+                    );
+                }
+                if !layer.full_ranges.is_empty() {
+                    pass.set_pipeline(&self.full_ink.ink);
+                    pass.set_bind_group(1, &self.full.bind_group, &[]);
+                    for range in layer.full_ranges {
+                        instances += range.len() as u32;
+                        self.full_ink.draw_strokes(
+                            &mut pass,
+                            verts,
+                            range.clone(),
+                            &self.full_highlights,
+                        );
+                    }
+                    pass.set_pipeline(&self.packed_ink.ink);
                 }
                 if layer.preview && preview_points > 0 {
                     pass.set_bind_group(1, &self.preview.bind_group, &[]);
-                    self.draw_strokes(&mut pass, verts, 0..preview_points, preview_hl);
+                    self.packed_ink.draw_strokes(
+                        &mut pass,
+                        verts,
+                        0..preview_points,
+                        preview_hl,
+                    );
                 }
                 if layer.live && !live_drawn {
                     live_drawn = true;
                     pass.set_bind_group(1, &self.live.bind_group, &[]);
-                    self.draw_strokes(&mut pass, verts, 0..live_points, live_hl);
+                    self.packed_ink
+                        .draw_strokes(&mut pass, verts, 0..live_points, live_hl);
                 }
             }
             if !live_drawn {
                 pass.set_bind_group(1, &self.live.bind_group, &[]);
-                self.draw_strokes(&mut pass, verts, 0..live_points, live_hl);
+                self.packed_ink
+                    .draw_strokes(&mut pass, verts, 0..live_points, live_hl);
             }
         }
         queue.submit([enc.finish()]);
         instances
     }
+}
 
+impl InkPipelines {
     /// Draws `range` with the ink pipeline bound, giving each highlighter batch in it the cover and box passes so it never blends over itself.
     fn draw_strokes(
         &self,
@@ -753,7 +889,7 @@ impl Renderer {
         range: Range<u32>,
         highlights: &Highlights,
     ) {
-        let [cover, paint] = &self.highlight_pipelines;
+        let [cover, paint] = &self.highlight;
         for (r, batch) in highlights.split(range) {
             if !batch {
                 pass.draw(0..verts, r);
@@ -763,7 +899,7 @@ impl Renderer {
             pass.draw(0..verts, r.clone());
             pass.set_pipeline(paint);
             pass.draw(0..4, r);
-            pass.set_pipeline(&self.ink_pipeline);
+            pass.set_pipeline(&self.ink);
         }
     }
 }
@@ -863,6 +999,7 @@ mod tests {
             quads: 0..0,
             bind_group: &bind_group,
             ranges: std::slice::from_ref(&range),
+            full_ranges: &[],
             highlights: &Highlights::default(),
             moved: &[],
             anchored: 0..0,
@@ -877,6 +1014,8 @@ mod tests {
             viewport_px: [w as f32, h as f32],
             background: [1.0; 4],
             grid_color: [0.0; 4],
+            pattern: myelin_core::doc::CanvasPattern::Grid,
+            tile: None,
             layers: if passes {
                 &[]
             } else {
@@ -886,6 +1025,7 @@ mod tests {
             preview: &[],
             moved_by: [0.0; 2],
             anchored: &[],
+            full: &[],
             quads: &[],
             fills: &[],
             textures: &cache,

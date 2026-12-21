@@ -1,6 +1,84 @@
 use super::*;
 use crate::ink::StrokeDrag;
 use myelin_core::block::{OutputEdit, OutputPlacement};
+use myelin_core::doc::PaintRun;
+
+pub(super) enum AnchorSite {
+    Text(BlockId, [f32; 2]),
+    Pdf(BlockId, Id),
+}
+
+pub(super) fn anchor_site(
+    doc: &Document,
+    target: Option<&ElementHandle>,
+    rect: [f32; 4],
+) -> Option<AnchorSite> {
+    for layer in doc
+        .layers()
+        .iter()
+        .rev()
+        .filter(|layer| layer.visible && (target.is_none() || !doc.layer_locked(layer.id)))
+    {
+        let blocks: HashMap<_, _> = doc
+            .blocks(layer.id)
+            .iter()
+            .filter(|block| matches!(block.kind, BlockKind::Page(_) | BlockKind::Pdf { .. }))
+            .map(|block| (block.id, block))
+            .collect();
+        for run in layer.paint_order().into_iter().rev() {
+            let PaintRun::Block(id) = run else {
+                continue;
+            };
+            let Some(block) = blocks.get(&id) else {
+                continue;
+            };
+            if target.is_some_and(|target| {
+                Some(id) == own_id(target) || doc.is_locked(&ElementHandle::Block(id))
+            }) {
+                continue;
+            }
+            if let BlockKind::Page(page) = &block.kind
+                && let Some(at) = page.overlap(block.rect, rect)
+            {
+                return Some(AnchorSite::Text(id, at));
+            }
+            if !matches!(block.kind, BlockKind::Pdf { .. }) {
+                continue;
+            }
+            let Some(frame) = doc.pdf_frame(id, block.rect) else {
+                continue;
+            };
+            for ([x, y, w, h], page) in frame.rects.into_iter().zip(frame.pages) {
+                let touches = if target.is_none() {
+                    within([x, y, w, h], [rect[0], rect[1]], 0.)
+                } else {
+                    rect[0] < x + w
+                        && rect[0] + rect[2] > x
+                        && rect[1] < y + h
+                        && rect[1] + rect[3] > y
+                };
+                if touches {
+                    return Some(AnchorSite::Pdf(id, page.id));
+                }
+            }
+        }
+    }
+    None
+}
+
+fn selection_bounds(doc: &Document, block: &Block, rect: [f32; 4]) -> [f32; 4] {
+    if matches!(block.kind, BlockKind::Pdf { .. }) {
+        doc.pdf_display_rect(block.id, rect).unwrap_or(rect)
+    } else {
+        rect
+    }
+}
+
+/// The stored placement of a PDF whose shown bounds went from `base` to `to`.
+fn pdf_placement(stored: [f32; 4], base: [f32; 4], to: [f32; 4]) -> [f32; 4] {
+    let scaled = |i: usize| stored[i] * (to[i] / base[i]);
+    [to[0], to[1], scaled(2), scaled(3)]
+}
 
 /// A marquee or lasso being dragged out, in world space; a marquee keeps only its two corners.
 pub(super) struct Sweep {
@@ -9,12 +87,29 @@ pub(super) struct Sweep {
     backdrop: Option<BlockId>,
 }
 
+fn anchored_geometry(doc: &Document, page: BlockId, id: Id) -> Option<stroke::Geometry> {
+    if let Some(ink) = doc.ink(page, id) {
+        return Some(ink.geometry());
+    }
+    doc.pdf_ink_target(page, id)?;
+    doc.pdf_ink()
+        .into_iter()
+        .find(|ink| ink.page == page && ink.id == id)
+        .or_else(|| {
+            doc.fallback_ink()
+                .into_iter()
+                .find(|ink| ink.page == page && ink.id == id)
+        })
+        .map(world_ink_geometry)
+}
+
 fn ink_color_of(doc: &Document, e: &ElementHandle) -> Option<u8> {
-    use myelin_core::stroke::{palette_index, unpack};
-    let first = |points: &[[u32; 2]]| points.first().map(|w| palette_index(unpack(*w).1));
+    use myelin_core::stroke::palette_index;
+    let first =
+        |geometry: stroke::Geometry| geometry.samples().next().map(|p| palette_index(p.color));
     match e {
-        ElementHandle::Stroke { layer, index } => first(&doc.stroke(*layer, *index)?),
-        ElementHandle::Ink { page, id } => first(&doc.ink(*page, *id)?.points),
+        ElementHandle::Stroke { layer, index } => first(doc.display_stroke(*layer, *index)?),
+        ElementHandle::Ink { page, id } => first(anchored_geometry(doc, *page, *id)?),
         ElementHandle::Block(id) => match doc.find_block(*id)? {
             (
                 _,
@@ -33,7 +128,7 @@ fn is_backdrop(doc: &Document, id: BlockId) -> bool {
         .is_some_and(|(_, b)| caps(&b.kind).backdrop)
 }
 
-/// The visible strokes and blocks a sweep catches: a marquee whatever its box touches, a lasso whatever has its centre inside.
+/// The visible strokes and blocks a sweep catches: a marquee whatever its box touches (a page or PDF only when mostly covered), a lasso whatever has its centre inside.
 fn swept(
     doc: &Document,
     rects: &HashMap<BlockId, [f32; 4]>,
@@ -72,29 +167,76 @@ fn swept(
         }
     };
     let mut out = Vec::new();
-    for l in doc.layers().iter().filter(|l| l.visible) {
-        for (index, s) in l.stroke_bounds().iter().enumerate() {
-            if s.iter().all(|v| v.is_finite())
-                && catches([s[0], s[1], s[2] - s[0], s[3] - s[1]])
-            {
-                out.push(ElementHandle::Stroke {
-                    layer: l.id,
-                    index: index as u32,
-                });
-            }
-        }
-        for b in doc.blocks(l.id) {
-            if catches(rects.get(&b.id).copied().unwrap_or(b.rect)) {
-                out.push(ElementHandle::Block(b.id));
+    let fallback = doc.fallback_ink();
+    let pdf_ink = doc.pdf_ink();
+    let collect = |ink: &myelin_core::doc::FallbackInk| {
+        let [x, y, right, bottom] = ink.bounds;
+        let handle = ElementHandle::Ink {
+            page: ink.page,
+            id: ink.id,
+        };
+        (catches([x, y, right - x, bottom - y]) && !doc.is_locked(&handle)).then_some(handle)
+    };
+    for l in doc
+        .layers()
+        .iter()
+        .filter(|l| l.visible && !doc.layer_locked(l.id))
+    {
+        let blocks: HashMap<_, _> = doc.blocks(l.id).iter().map(|b| (b.id, b)).collect();
+        for run in l.paint_order() {
+            let b = match run {
+                PaintRun::Strokes(range) => {
+                    for index in range {
+                        let s = l.stroke_bounds()[index as usize];
+                        if s.iter().all(|v| v.is_finite())
+                            && catches([s[0], s[1], s[2] - s[0], s[3] - s[1]])
+                        {
+                            let e = ElementHandle::Stroke { layer: l.id, index };
+                            if !doc.is_locked(&e) {
+                                out.push(e);
+                            }
+                        }
+                    }
+                    continue;
+                }
+                PaintRun::Block(id) => blocks[&id],
+            };
+            let e = ElementHandle::Block(b.id);
+            let rect = rects.get(&b.id).copied().unwrap_or(b.rect);
+            let bounds = selection_bounds(doc, b, rect);
+            // A marquee over things on a page or PDF only takes the backdrop too once it covers most of it.
+            let covered = mode == SelectMode::Lasso || !is_backdrop(doc, b.id) || {
+                let [x, y, w, h] = bounds;
+                let overlap =
+                    |lo: f32, hi: f32, a: f32, b: f32| (hi.min(b) - lo.max(a)).max(0.0);
+                overlap(x, x + w, bb[0], bb[2]) * overlap(y, y + h, bb[1], bb[3]) > w * h * 0.5
+            };
+            if covered && catches(bounds) && !doc.is_locked(&e) {
+                out.push(e);
             }
             if let BlockKind::Page(p) = &b.kind {
                 let ink = p.ink.iter().map(|i| ElementHandle::Ink {
                     page: b.id,
                     id: i.id,
                 });
-                out.extend(ink.filter(|e| doc.bounds(e).is_some_and(|r| catches(r))));
+                out.extend(ink.filter(|e| {
+                    doc.bounds(e).is_some_and(|r| catches(r)) && !doc.is_locked(e)
+                }));
+            } else if matches!(b.kind, BlockKind::Pdf { .. }) {
+                out.extend(
+                    pdf_ink
+                        .iter()
+                        .filter(|ink| ink.page == b.id)
+                        .filter_map(collect),
+                );
             }
         }
+        out.extend(
+            fallback
+                .iter()
+                .filter(|ink| ink.layer == l.id)
+                .filter_map(collect),
+        );
     }
     out
 }
@@ -297,6 +439,7 @@ pub(super) enum Gesture {
     GroupMove {
         start: [f32; 2],
         d: [f32; 2],
+        locked: Vec<ElementHandle>,
     },
     Vertex(PointDrag),
 }
@@ -334,6 +477,15 @@ impl Selection {
         !matches!(e, ElementHandle::Stroke { .. }) || self.epoch == doc.epoch()
     }
 
+    fn group_offset_for(&self, element: &ElementHandle) -> Option<[f32; 2]> {
+        match &self.gesture {
+            Gesture::GroupMove { locked, .. } if !locked.contains(element) => {
+                self.group_offset()
+            }
+            _ => None,
+        }
+    }
+
     fn group_offset(&self) -> Option<[f32; 2]> {
         match self.gesture {
             Gesture::GroupMove { d, .. } if d != [0.0; 2] => Some(d),
@@ -350,7 +502,7 @@ fn within(r: [f32; 4], p: [f32; 2], pad: f32) -> bool {
 }
 
 impl Session {
-    pub(super) fn select(&mut self, doc: &Document, e: Option<ElementHandle>) {
+    pub(crate) fn select(&mut self, doc: &Document, e: Option<ElementHandle>) {
         self.selected = e;
         self.sel.stamp(doc);
     }
@@ -360,7 +512,13 @@ impl Session {
         if self.point_editing(doc).is_some() {
             return &[];
         }
-        let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| !fixed_size(doc, e)) else {
+        let Some((e, _)) = self.selected_rect(doc).filter(|(e, _)| {
+            !doc.is_locked(e)
+                && !fixed_size(doc, e)
+                && !matches!(e, ElementHandle::Ink { page, id }
+                        if doc.pdf_ink_target(*page, *id).is_none()
+                            && doc.fallback_ink_layer(*page, *id).is_some())
+        }) else {
             return &[];
         };
         let ElementHandle::Block(id) = e else {
@@ -382,7 +540,33 @@ impl Session {
         }
     }
 
+    pub(crate) fn selected_lock(&self, doc: &Document) -> Option<(ElementHandle, bool)> {
+        let (e, _) = self.selected_rect(doc)?;
+        let inherited = match &e {
+            ElementHandle::Block(id) => doc
+                .find_block(*id)
+                .is_some_and(|(layer, _)| doc.layer_locked(layer)),
+            ElementHandle::Stroke { layer, .. } => doc.layer_locked(*layer),
+            ElementHandle::Ink { page, id } => doc.fallback_ink_layer(*page, *id).map_or_else(
+                || doc.is_locked(&ElementHandle::Block(*page)),
+                |layer| doc.layer_locked(layer),
+            ),
+        };
+        if inherited {
+            return None;
+        }
+        let locked = doc.is_locked(&e);
+        Some((e, locked))
+    }
+
+    pub(crate) fn can_delete_selected(&self, doc: &Document) -> bool {
+        self.target_handles(doc).any(|e| !doc.is_locked(e))
+    }
+
     pub fn delete_selected(&mut self, doc: &mut Document) {
+        if !self.can_delete_selected(doc) {
+            return;
+        }
         for (e, _) in self.targets(doc) {
             doc.remove(&e);
         }
@@ -401,7 +585,11 @@ impl Session {
         match e {
             ElementHandle::Block(id) => {
                 let (_, b) = doc.find_block(*id)?;
-                Some(self.output_rects.get(id).copied().unwrap_or(b.rect))
+                Some(selection_bounds(
+                    doc,
+                    b,
+                    self.output_rects.get(id).copied().unwrap_or(b.rect),
+                ))
             }
             _ => doc.bounds(e),
         }
@@ -410,7 +598,10 @@ impl Session {
     /// The rect to draw, including the current drag preview.
     pub fn rect(&self, doc: &Document, e: &ElementHandle) -> Option<[f32; 4]> {
         match (&self.sel.gesture, e) {
-            (_, ElementHandle::Block(id)) => Some(self.block_rect(doc.find_block(*id)?.1)),
+            (_, ElementHandle::Block(id)) => {
+                let block = doc.find_block(*id)?.1;
+                Some(selection_bounds(doc, block, self.block_rect(block)))
+            }
             (Gesture::Drag(d), _) if d.target == *e => Some(d.rect),
             _ => doc.bounds(e),
         }
@@ -419,15 +610,22 @@ impl Session {
     /// `rect` for a block already in hand, skipping the document lookup.
     pub fn block_rect(&self, b: &Block) -> [f32; 4] {
         let r = self.output_rects.get(&b.id).copied().unwrap_or(b.rect);
-        match (&self.sel.gesture, self.sel.group_offset()) {
+        match (
+            &self.sel.gesture,
+            self.sel.group_offset_for(&ElementHandle::Block(b.id)),
+        ) {
             (
                 Gesture::Drag(Drag {
                     target: ElementHandle::Block(id),
                     rect,
+                    base,
                     ..
                 }),
                 _,
-            ) if *id == b.id => *rect,
+            ) if *id == b.id => match b.kind {
+                BlockKind::Pdf { .. } => pdf_placement(b.rect, *base, *rect),
+                _ => *rect,
+            },
             (_, Some(d)) if self.sel.group.contains(&ElementHandle::Block(b.id)) => {
                 [r[0] + d[0], r[1] + d[1], r[2], r[3]]
             }
@@ -445,21 +643,41 @@ impl Session {
         &self.sel.group
     }
 
+    pub(super) fn sync_selection_locks(&mut self, doc: &Document) {
+        match &mut self.sel.gesture {
+            Gesture::Drag(d) if doc.is_locked(&d.target) => self.sel.gesture = Gesture::Idle,
+            Gesture::Vertex(pd) if doc.is_locked(&ElementHandle::Block(pd.id)) => {
+                self.sel.gesture = Gesture::Idle;
+            }
+            Gesture::GroupMove { locked, .. } => {
+                locked.clear();
+                locked.extend(self.sel.group.iter().filter(|e| doc.is_locked(e)).cloned());
+            }
+            _ => {}
+        }
+    }
+
     fn group_drag(&self, doc: &Document, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
-        let d = self.sel.group_offset().filter(|_| self.sel.fresh(doc, e))?;
+        let d = self
+            .sel
+            .group_offset()
+            .filter(|_| self.sel.fresh(doc, e) && !doc.is_locked(e))?;
         let b = self.base_bounds(doc, e)?;
         Some((b, [b[0] + d[0], b[1] + d[1], b[2], b[3]]))
     }
 
     /// The box around the group, moved along with a drag in progress.
     pub fn group_rect(&self, doc: &Document) -> Option<[f32; 4]> {
-        let d = self.sel.group_offset().unwrap_or([0.0; 2]);
         let b = self
             .sel
             .group
             .iter()
             .filter(|e| self.sel.fresh(doc, e))
-            .filter_map(|e| self.base_bounds(doc, e))
+            .filter_map(|e| {
+                let [x, y, w, h] = self.base_bounds(doc, e)?;
+                let [dx, dy] = self.sel.group_offset_for(e).unwrap_or([0.0; 2]);
+                Some([x + dx, y + dy, w, h])
+            })
             .fold(None, |acc: Option<[f32; 4]>, r| {
                 Some(acc.map_or([r[0], r[1], r[0] + r[2], r[1] + r[3]], |a| {
                     [
@@ -470,7 +688,7 @@ impl Session {
                     ]
                 }))
             })?;
-        Some([b[0] + d[0], b[1] + d[1], b[2] - b[0], b[3] - b[1]])
+        Some([b[0], b[1], b[2] - b[0], b[3] - b[1]])
     }
 
     /// The marquee or lasso being dragged out, as world points.
@@ -488,6 +706,9 @@ impl Session {
         rect: [f32; 4],
         edit: OutputEdit,
     ) -> Option<ElementHandle> {
+        if doc.is_locked(e) {
+            return None;
+        }
         if let ElementHandle::Block(id) = e
             && code_card(doc, e).is_some()
         {
@@ -495,6 +716,15 @@ impl Session {
             self.output_rects.remove(id);
             return Some(e.clone());
         }
+        let rect = match e {
+            ElementHandle::Block(id) => match doc.find_block(*id) {
+                Some((_, b)) if matches!(b.kind, BlockKind::Pdf { .. }) => {
+                    pdf_placement(b.rect, selection_bounds(doc, b, b.rect), rect)
+                }
+                _ => rect,
+            },
+            _ => rect,
+        };
         doc.set_rect(e, rect)
     }
 
@@ -506,9 +736,12 @@ impl Session {
             .into_iter()
             .filter(|e| self.sel.fresh(doc, e))
             .collect();
-        // Moved strokes are re-added on top of their layer, in their old order, so they end up as its last strokes.
         let mut strokes: Vec<(LayerId, Vec<u32>)> = Vec::new();
         for e in items {
+            if doc.is_locked(&e) {
+                self.sel.group.push(e);
+                continue;
+            }
             if let ElementHandle::Stroke { layer, index } = e {
                 match strokes.iter_mut().find(|s| s.0 == layer) {
                     Some(s) => s.1.push(index),
@@ -532,14 +765,13 @@ impl Session {
         for (layer, mut indices) in strokes {
             indices.sort_unstable();
             indices.dedup();
-            let k = doc.translate_strokes(layer, &indices, d);
-            let n = doc
-                .layers()
-                .iter()
-                .find(|l| l.id == layer)
-                .map_or(0, |l| l.strokes());
+            if doc.translate_strokes(layer, &indices, d) as usize != indices.len() {
+                indices.retain(|&index| doc.stroke_id(layer, index).is_some());
+            }
             self.sel.group.extend(
-                (n.saturating_sub(k)..n).map(|index| ElementHandle::Stroke { layer, index }),
+                indices
+                    .into_iter()
+                    .map(|index| ElementHandle::Stroke { layer, index }),
             );
         }
         self.sel.stamp(doc);
@@ -569,8 +801,10 @@ impl Session {
     /// The shape whose points are being edited; editing ends when the selection moves off it.
     pub fn point_editing(&self, doc: &Document) -> Option<BlockId> {
         let id = self.sel.point_edit?;
-        (self.selected == Some(ElementHandle::Block(id))
-            && shape_block::of(doc, &ElementHandle::Block(id)).is_some())
+        let e = ElementHandle::Block(id);
+        (self.selected.as_ref() == Some(&e)
+            && !doc.is_locked(&e)
+            && shape_block::of(doc, &e).is_some())
         .then_some(id)
     }
 
@@ -580,7 +814,9 @@ impl Session {
             self.sel.gesture = Gesture::Idle;
         }
         self.sel.point_edit = match (&self.selected, self.sel.point_edit) {
-            (Some(e @ ElementHandle::Block(id)), None) if shape_block::of(doc, e).is_some() => {
+            (Some(e @ ElementHandle::Block(id)), None)
+                if !doc.is_locked(e) && shape_block::of(doc, e).is_some() =>
+            {
                 Some(*id)
             }
             _ => None,
@@ -638,7 +874,7 @@ impl Session {
     /// Whether every target is filled, when all are shapes that can be (closed).
     pub fn fill_ui(&self, doc: &Document) -> Option<bool> {
         let mut on = None;
-        for e in self.target_handles(doc) {
+        for e in self.target_handles(doc).filter(|e| !doc.is_locked(e)) {
             let ElementHandle::Block(id) = e else {
                 return None;
             };
@@ -663,6 +899,9 @@ impl Session {
     pub fn toggle_fill(&mut self, doc: &mut Document) {
         let Some(on) = self.fill_ui(doc) else { return };
         for (e, _) in self.targets(doc) {
+            if doc.is_locked(&e) {
+                continue;
+            }
             let ElementHandle::Block(id) = e else {
                 continue;
             };
@@ -680,6 +919,10 @@ impl Session {
         let mut strokes: Vec<(LayerId, Vec<u32>)> = Vec::new();
         let mut next = Vec::new();
         for (e, _) in self.targets(doc) {
+            if doc.is_locked(&e) {
+                next.push(e);
+                continue;
+            }
             match &e {
                 ElementHandle::Stroke { layer, index } => {
                     match strokes.iter_mut().find(|s| s.0 == *layer) {
@@ -721,14 +964,14 @@ impl Session {
         }
         for (layer, mut indices) in strokes {
             indices.sort_unstable();
-            let k = doc.recolor_strokes(layer, &indices, color);
-            let n = doc
-                .layers()
-                .iter()
-                .find(|l| l.id == layer)
-                .map_or(0, |l| l.strokes());
+            indices.dedup();
+            if doc.recolor_strokes(layer, &indices, color) as usize != indices.len() {
+                indices.retain(|&index| doc.stroke_id(layer, index).is_some());
+            }
             next.extend(
-                (n.saturating_sub(k)..n).map(|index| ElementHandle::Stroke { layer, index }),
+                indices
+                    .into_iter()
+                    .map(|index| ElementHandle::Stroke { layer, index }),
             );
         }
         self.retarget(doc, next);
@@ -759,6 +1002,11 @@ impl Session {
         else {
             return;
         };
+        if doc.is_locked(&e) {
+            self.set_editing(doc, None);
+            self.select(doc, Some(e));
+            return;
+        }
         if shape_block::of(doc, &e).is_some() {
             if self.point_editing(doc).is_some() {
                 return;
@@ -795,8 +1043,9 @@ impl Session {
             ..
         }) = &self.sel.gesture
         {
-            let live =
-                rect != base && self.selected_rect(doc).is_some_and(|(e, _)| e == *target);
+            let live = rect != base
+                && !doc.is_locked(target)
+                && self.selected_rect(doc).is_some_and(|(e, _)| e == *target);
             return if live {
                 vec![StrokeDrag {
                     layer: *layer,
@@ -826,6 +1075,7 @@ impl Session {
     pub fn drag_of(&self, doc: &Document, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
         if let Gesture::Drag(d) = &self.sel.gesture
             && d.target == *e
+            && !doc.is_locked(e)
             && d.rect != d.base
         {
             return Some((d.base, d.rect));
@@ -853,19 +1103,19 @@ impl Session {
     /// The anchor state shared by every target; none when any is a page.
     pub fn anchor_ui(&self, doc: &Document) -> Option<AnchorUi> {
         let mut hung = Vec::new();
-        for e in self.target_handles(doc) {
+        for e in self.target_handles(doc).filter(|e| !doc.is_locked(e)) {
             let (h, rect) = match e {
                 ElementHandle::Block(id) => match doc.find_block(*id) {
                     Some((
                         _,
                         Block {
-                            kind: BlockKind::Page(_),
+                            kind: BlockKind::Page(_) | BlockKind::Pdf { .. },
                             ..
                         },
                     )) => return None,
                     b => (
                         b.and_then(|(_, b)| b.anchor.as_ref())
-                            .map(|a| a.place.makes_space),
+                            .map(|a| a.text().is_some_and(|p| p.makes_space)),
                         b.map(|(_, b)| self.block_rect(b)),
                     ),
                 },
@@ -884,27 +1134,10 @@ impl Session {
             } else {
                 hung.iter().all(|h| matches!(h.0, ElementHandle::Block(_)))
             },
-            can_anchor: anchored || {
-                let pages: Vec<_> = doc
-                    .layers()
-                    .iter()
-                    .filter(|l| l.visible)
-                    .flat_map(|l| doc.blocks(l.id))
-                    .filter_map(|b| {
-                        if let BlockKind::Page(p) = &b.kind {
-                            Some((p, b.rect))
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                hung.iter().all(|(_, h, r)| {
-                    h.is_some()
-                        || r.is_some_and(|r| {
-                            pages.iter().any(|(p, rect)| p.overlap(*rect, r).is_some())
-                        })
-                })
-            },
+            can_anchor: anchored
+                || hung.iter().all(|(e, h, rect)| {
+                    h.is_some() || rect.is_some_and(|r| anchor_site(doc, Some(e), r).is_some())
+                }),
         })
     }
 
@@ -917,12 +1150,24 @@ impl Session {
             .targets(doc)
             .into_iter()
             .map(|(e, rect)| {
+                if doc.is_locked(&e) {
+                    return e;
+                }
                 let moved = match doc.anchored(&e) {
                     Some(_) if ui.anchored => doc.unanchor(&e),
                     Some(_) => None,
-                    None => page_overlap(doc, rect, own_id(&e)).and_then(|(page, at)| {
-                        self.attach(doc, &e, page, at, matches!(e, ElementHandle::Block(_)))
-                    }),
+                    None => match anchor_site(doc, Some(&e), rect) {
+                        Some(AnchorSite::Text(page, at)) => {
+                            self.attach(doc, &e, page, at, matches!(e, ElementHandle::Block(_)))
+                        }
+                        Some(AnchorSite::Pdf(frame, page)) => match &e {
+                            ElementHandle::Block(id) => doc
+                                .anchor_block_to_pdf(*id, frame, page)
+                                .then_some(e.clone()),
+                            _ => doc.anchor_ink_to_pdf(&e, frame, page),
+                        },
+                        None => None,
+                    },
                 };
                 moved.unwrap_or(e)
             })
@@ -939,6 +1184,9 @@ impl Session {
             .targets(doc)
             .into_iter()
             .map(|(e, rect)| {
+                if doc.is_locked(&e) {
+                    return e;
+                }
                 let Some((page, space)) = doc.anchored(&e) else {
                     return e;
                 };
@@ -993,9 +1241,20 @@ impl Session {
                 .group_rect(doc)
                 .is_some_and(|r| within(r, world, SELECT_PAD_PX / zoom))
             {
+                let locked: Vec<_> = self
+                    .sel
+                    .group
+                    .iter()
+                    .filter(|e| doc.is_locked(e))
+                    .cloned()
+                    .collect();
+                if locked.len() == self.sel.group.len() {
+                    return;
+                }
                 self.sel.gesture = Gesture::GroupMove {
                     start: world,
                     d: [0.0; 2],
+                    locked,
                 };
                 return;
             }
@@ -1018,10 +1277,10 @@ impl Session {
         let tol = STROKE_HIT_PX / zoom;
         let hit = doc.hit_where(world, tol, !through, |b| {
             !(through && caps(&b.kind).ink_like)
-                && self
-                    .output_rects
-                    .get(&b.id)
-                    .map_or_else(|| b.contains(world, tol), |r| within(*r, world, 0.0))
+                && self.output_rects.get(&b.id).map_or_else(
+                    || doc.block_contains(b, world, tol),
+                    |r| within(*r, world, 0.0),
+                )
         });
         // What taps pass through can still be dragged once a sweep has selected it.
         let grabbable = matches!(&hit, Some(e @ ElementHandle::Block(id)) if !is_backdrop(doc, *id) || self.selected.as_ref() == Some(e));
@@ -1064,14 +1323,14 @@ impl Session {
             self.set_editing(doc, None);
         }
         self.sel.stamp(doc);
-        let drag = sel.as_ref().and_then(|e| {
+        let drag = sel.as_ref().filter(|e| !doc.is_locked(e)).and_then(|e| {
             let base = self.base_bounds(doc, e)?;
             let scale = match e {
                 ElementHandle::Stroke { layer, index } => {
-                    stroke::scale_range(&doc.stroke(*layer, *index)?)
+                    doc.display_stroke(*layer, *index)?.scale_range()
                 }
                 ElementHandle::Ink { page, id } => {
-                    stroke::scale_range(&doc.ink(*page, *id)?.points)
+                    anchored_geometry(doc, *page, *id)?.scale_range()
                 }
                 ElementHandle::Block(_) => [0.0, f32::INFINITY],
             };
@@ -1105,7 +1364,9 @@ impl Session {
         match &mut self.sel.gesture {
             Gesture::Idle => {}
             Gesture::Vertex(pd) => pd.to(world),
-            Gesture::GroupMove { start, d } => *d = [world[0] - start[0], world[1] - start[1]],
+            Gesture::GroupMove { start, d, .. } => {
+                *d = [world[0] - start[0], world[1] - start[1]]
+            }
             Gesture::Sweep(s) => {
                 let last = s.path[s.path.len() - 1];
                 let far =
@@ -1127,7 +1388,7 @@ impl Session {
             }
             Gesture::Drag(d) => {
                 let (dx, dy) = (world[0] - d.start[0], world[1] - d.start[1]);
-                // Pencil taps jitter; without slop a select would re-add the stroke on top.
+                // Pencil taps jitter; ignore small movements while selecting a stroke.
                 if matches!(d.target, ElementHandle::Stroke { .. })
                     && d.rect == d.base
                     && dx.hypot(dy) * zoom <= TAP_SLOP_PX
@@ -1170,11 +1431,17 @@ impl Session {
                         }
                     })
                     .collect();
-                self.sel
-                    .group
-                    .retain(|e| !doc.anchored(e).is_some_and(|(p, _)| pages.contains(&p)));
+                self.sel.group.retain(|e| {
+                    !doc.is_locked(e)
+                        && !doc.anchored(e).is_some_and(|(p, _)| pages.contains(&p))
+                });
                 match self.sel.group.len() {
-                    0 => self.selected = s.backdrop.map(ElementHandle::Block),
+                    0 => {
+                        self.selected = s
+                            .backdrop
+                            .map(ElementHandle::Block)
+                            .filter(|e| s.path.len() == 1 || !doc.is_locked(e));
+                    }
                     1 => self.selected = self.sel.group.pop(),
                     _ => {}
                 }
@@ -1219,5 +1486,54 @@ impl Session {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use myelin_core::node::{Kind, NodeData};
+
+    #[test]
+    fn sweep_includes_visible_unlocked_page_ink_fallback() {
+        let mut doc = Document::new();
+        let layer = doc.add_layer();
+        let original = doc
+            .add_block(
+                layer,
+                [1000., 1000., 100., 100.],
+                BlockKind::Page(Page::custom()),
+            )
+            .unwrap();
+        let destination = doc
+            .add_block(
+                layer,
+                [2000., 2000., 100., 100.],
+                BlockKind::Page(Page::custom()),
+            )
+            .unwrap();
+        for page in [original, destination] {
+            doc.insert_node(page, 0, NodeData::plain(Kind::Para, "line"))
+                .unwrap();
+        }
+        let stroke = stroke::pack_stroke(&[[10., 10., 1.], [25., 10., 1.]], 1);
+        let ink = doc
+            .add_anchored_stroke(original, &stroke, 0, [0.; 2], false, 0.)
+            .unwrap();
+        let mut peer = Document::load(&doc.encode()).unwrap();
+        peer.remove_block(destination);
+        let fallback = doc.anchor(&ink, destination, 0, [0.; 2], false).unwrap();
+        doc.apply_snapshot(&peer.encode()).unwrap();
+        let rects = HashMap::new();
+        let within = [[0., 0.], [40., 40.]];
+        assert_eq!(
+            swept(&doc, &rects, SelectMode::Rect, &within),
+            [fallback.clone()]
+        );
+        assert!(doc.set_locked(&fallback, true));
+        assert!(swept(&doc, &rects, SelectMode::Rect, &within).is_empty());
+        doc.set_locked(&fallback, false);
+        doc.set_visible(layer, false);
+        assert!(swept(&doc, &rects, SelectMode::Rect, &within).is_empty());
     }
 }

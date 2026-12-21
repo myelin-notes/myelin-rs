@@ -16,6 +16,11 @@ fn open_pen_panel(ui: &mut Harness) {
     ui.click("tool-0");
 }
 
+/// A closing modal covers the panel until its exit animation finishes.
+fn close_modal(ui: &mut Harness) {
+    ui.advance(std::time::Duration::from_secs(2));
+}
+
 fn selecting_a_tool_marks_only_it() {
     let mut ui = open(1440., 900.);
     ui.click("tool-2");
@@ -132,6 +137,7 @@ fn custom_color_can_be_added_and_removed() {
         .into_iter()
         .find(|i| i.ends_with(".remove"))
         .expect("a removable swatch");
+    close_modal(&mut ui);
     ui.hover(&remove.replace("-wrap", "").replace(".remove", ""));
     ui.click(&remove);
     let gone = ui
@@ -156,6 +162,7 @@ fn picked_hue_is_what_gets_added() {
     ui.click("pen-color-cancel");
     assert!(ui.find("pen-color-modal").is_none());
     assert_eq!(count(&mut ui), before);
+    close_modal(&mut ui);
     ui.click("pen-color-add");
     ui.set_value("pen-color-picker.hue", 120.);
     ui.click("pen-color-commit");

@@ -1,0 +1,174 @@
+use super::*;
+use crate::block::Segment;
+use std::ops::Range;
+use yrs::{GetString, Text, TextPrelim};
+
+pub(super) const CAPTIONS: &str = "audioCaptions";
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct TranscriptSegment {
+    pub id: Id,
+    pub segment: Segment,
+}
+
+pub(crate) fn read_audio_transcript(
+    txn: &impl ReadTxn,
+    block: &MapRef,
+    blob: &str,
+) -> Vec<TranscriptSegment> {
+    let Some(Out::YMap(records)) = block.get(txn, CAPTIONS) else {
+        return Vec::new();
+    };
+    let mut transcript: Vec<_> = records
+        .iter(txn)
+        .filter_map(|(key, value)| {
+            let (digest, id) = key.split_once('/')?;
+            if digest != blob {
+                return None;
+            }
+            let Out::YMap(record) = value else {
+                return None;
+            };
+            let Some(Out::YText(text)) = record.get(txn, "text") else {
+                return None;
+            };
+            let segment = Segment {
+                start: number(record.get(txn, "start"))? as f32,
+                end: number(record.get(txn, "end"))? as f32,
+                text: text.get_string(txn),
+            };
+            valid_segment(&segment).then_some(TranscriptSegment {
+                id: id.parse().ok()?,
+                segment,
+            })
+        })
+        .collect();
+    transcript.sort_unstable_by(|a, b| {
+        a.segment
+            .start
+            .total_cmp(&b.segment.start)
+            .then_with(|| a.id.cmp(&b.id))
+    });
+    transcript
+}
+
+fn valid_segment(segment: &Segment) -> bool {
+    segment.start.is_finite()
+        && segment.end.is_finite()
+        && segment.start >= 0.0
+        && segment.end >= segment.start
+        && u32::try_from(segment.text.len()).is_ok()
+}
+
+impl Document {
+    pub fn audio_transcript(&self, id: BlockId) -> Vec<TranscriptSegment> {
+        let Some((layer, block)) = self.find_block(id) else {
+            return Vec::new();
+        };
+        let BlockKind::Audio {
+            blob: Some(blob), ..
+        } = &block.kind
+        else {
+            return Vec::new();
+        };
+        self.block_map(layer, id).map_or_else(Vec::new, |block| {
+            read_audio_transcript(&self.doc.transact(), &block, blob)
+        })
+    }
+
+    /// Publishes generated captions only for the observed recording and only before captions exist.
+    pub fn publish_audio_transcript(
+        &mut self,
+        id: BlockId,
+        digest: &str,
+        segments: &[Segment],
+    ) -> bool {
+        let Some((layer, block)) = self.find_block(id) else {
+            return false;
+        };
+        if !matches!(&block.kind, BlockKind::Audio { blob: Some(blob), transcript }
+            if blob.as_ref() == digest && transcript.is_empty())
+            || self.is_locked(&ElementHandle::Block(id))
+            || block::media_reference(digest).is_none()
+            || segments.is_empty()
+            || segments.iter().any(|segment| !valid_segment(segment))
+        {
+            return false;
+        }
+        let Some(block) = self.block_map(layer, id) else {
+            return false;
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let records = match block.get(&txn, CAPTIONS) {
+            Some(Out::YMap(records)) => records,
+            _ => block.insert(&mut txn, CAPTIONS, MapPrelim::default()),
+        };
+        for segment in segments {
+            let key = format!("{digest}/{}", Id::new());
+            records.insert(
+                &mut txn,
+                key,
+                MapPrelim::from_iter([
+                    ("start", In::from(Any::from(f64::from(segment.start)))),
+                    ("end", In::from(Any::from(f64::from(segment.end)))),
+                    ("text", In::from(TextPrelim::new(segment.text.as_str()))),
+                ]),
+            );
+        }
+        drop(txn);
+        self.project_pending();
+        true
+    }
+
+    pub fn edit_audio_segment(
+        &mut self,
+        id: BlockId,
+        segment: Id,
+        range: Range<usize>,
+        replacement: &str,
+    ) -> bool {
+        let Some((layer, block)) = self.find_block(id) else {
+            return false;
+        };
+        let BlockKind::Audio {
+            blob: Some(blob), ..
+        } = &block.kind
+        else {
+            return false;
+        };
+        if self.is_locked(&ElementHandle::Block(id)) {
+            return false;
+        }
+        let Some(block) = self.block_map(layer, id) else {
+            return false;
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let Some(Out::YMap(records)) = block.get(&txn, CAPTIONS) else {
+            return false;
+        };
+        let Some(Out::YMap(record)) = records.get(&txn, &format!("{blob}/{segment}")) else {
+            return false;
+        };
+        let Some(Out::YText(text)) = record.get(&txn, "text") else {
+            return false;
+        };
+        let before = text.get_string(&txn);
+        if before.get(range.clone()).is_none()
+            || (before.len() - range.len())
+                .checked_add(replacement.len())
+                .and_then(|length| u32::try_from(length).ok())
+                .is_none()
+        {
+            return false;
+        }
+        if !range.is_empty() {
+            text.remove_range(&mut txn, range.start as u32, range.len() as u32);
+        }
+        if !replacement.is_empty() {
+            text.insert(&mut txn, range.start as u32, replacement);
+        }
+        drop(txn);
+        self.project_pending();
+        true
+    }
+}

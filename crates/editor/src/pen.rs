@@ -93,7 +93,14 @@ impl StrokeBuilder {
     }
 
     /// Packed records in the pen's style plus the first and last points; `None` if no input arrived.
-    pub fn finish(mut self) -> Option<(Vec<[u32; 2]>, [P3; 2])> {
+    pub fn finish(self) -> Option<(Vec<[u32; 2]>, [P3; 2])> {
+        let (stroke::Geometry::Packed(words), ends) = self.finish_geometry()? else {
+            return None;
+        };
+        Some((words, ends))
+    }
+
+    pub fn finish_geometry(mut self) -> Option<(stroke::Geometry, [P3; 2])> {
         // Streamline lags behind the pointer; land the stroke where the input actually ended.
         if let Some(&[.., r]) = self.window.last() {
             self.push([self.input[0], self.input[1], r]);
@@ -101,13 +108,12 @@ impl StrokeBuilder {
         let mut pts = self.settled;
         pts.extend_from_slice(self.simp.get(1..).unwrap_or(&[]));
         let ends = [*pts.first()?, pts[pts.len() - 1]];
-        let packed = if self.pen.dashed {
-            let (on, off) = stroke::dash_pattern(self.pen.width);
-            stroke::pack_dashed(&stroke::dash(&pts, on, off), self.pen.color)
-        } else {
-            stroke::pack_stroke(&pts, self.pen.color)
-        };
-        Some((packed, ends))
+        let geometry = stroke::from_pen_points(
+            &pts,
+            self.pen.color,
+            self.pen.dashed.then_some(self.pen.width),
+        )?;
+        Some((geometry, ends))
     }
 
     fn resimplify(&mut self) {

@@ -62,9 +62,9 @@ pub struct Anchored<'a> {
 
 /// A canvas element over a frame, in frame coordinates.
 pub enum Overlay {
-    /// `origin` shifts the packed points into frame coordinates; `bounds` is x0, y0, x1, y1 there.
+    /// `origin` shifts the geometry into frame coordinates; `bounds` is x0, y0, x1, y1 there.
     Ink {
-        points: Vec<[u32; 2]>,
+        geometry: stroke::Geometry,
         origin: [f32; 2],
         bounds: [f32; 4],
     },
@@ -104,12 +104,12 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
     let hit = |b: [f32; 4]| b[0] < fx + fw && b[2] > fx && b[1] < fy + fh && b[3] > fy;
     let mut out = Vec::new();
     for l in doc.layers().iter().filter(|l| l.visible) {
-        let mut strokes = doc.strokes(l.id, 0).into_iter();
-        for b in l.stroke_bounds().iter().filter(|b| !b[0].is_nan()) {
-            let Some(points) = strokes.next() else { break };
-            if hit(*b) {
+        for (index, b) in l.stroke_bounds().iter().enumerate() {
+            if hit(*b)
+                && let Some(geometry) = doc.display_stroke(l.id, index as u32)
+            {
                 out.push(Overlay::Ink {
-                    points,
+                    geometry,
                     origin: [-fx, -fy],
                     bounds: [b[0] - fx, b[1] - fy, b[2] - fx, b[3] - fy],
                 });
@@ -217,41 +217,60 @@ pub fn sheets(
             &mut out[at(l.band)].items,
         );
     }
-    let fill =
-        |out: &mut [Sheet], points: &[[u32; 2]], origin: [f32; 2], [top, bottom]: [f32; 2]| {
-            let poly: Vec<[f32; 2]> = outline(points)
-                .into_iter()
-                .map(|p| [origin[0] + p[0], origin[1] + p[1]])
-                .collect();
-            let index = stroke::unpack(points[0]).1;
-            let (color, alpha) = palette.resolve(index, INK);
-            for (i, sheet) in out.iter_mut().enumerate() {
-                let y0 = i as f32 * step;
-                if bottom >= y0 && top <= y0 + height {
-                    sheet.items.push(Item::Fill {
-                        pts: poly.iter().map(|p| [p[0] * PT, (p[1] - y0) * PT]).collect(),
-                        color,
-                        alpha,
-                    });
-                }
+    let fill = |out: &mut [Sheet],
+                points: &[stroke::P3],
+                index: u8,
+                origin: [f32; 2],
+                [top, bottom]: [f32; 2]| {
+        let poly: Vec<[f32; 2]> = outline_points(points.iter().copied())
+            .into_iter()
+            .map(|p| [origin[0] + p[0], origin[1] + p[1]])
+            .collect();
+        let (color, alpha) = palette.resolve(index, INK);
+        for (i, sheet) in out.iter_mut().enumerate() {
+            let y0 = i as f32 * step;
+            if bottom >= y0 && top <= y0 + height {
+                sheet.items.push(Item::Fill {
+                    pts: poly.iter().map(|p| [p[0] * PT, (p[1] - y0) * PT]).collect(),
+                    color,
+                    alpha,
+                });
             }
-        };
+        }
+    };
+    let draw_ink = |out: &mut [Sheet], geometry: &stroke::Geometry, origin, limits| {
+        let mut run = Vec::new();
+        let mut color = 0;
+        for sample in geometry.samples() {
+            if !sample.connected {
+                if !run.is_empty() {
+                    fill(out, &run, color, origin, limits);
+                    run.clear();
+                }
+                color = sample.color;
+            }
+            run.push(sample.point);
+        }
+        if !run.is_empty() {
+            fill(out, &run, color, origin, limits);
+        }
+    };
     for a in ink {
-        fill(
+        draw_ink(
             &mut out,
-            &a.ink.points,
+            &a.ink.geometry(),
             a.origin,
             [a.origin[1] + a.ink.bounds[1], a.origin[1] + a.ink.bounds[3]],
         );
     }
     for o in over {
         if let Overlay::Ink {
-            points,
+            geometry,
             origin,
             bounds,
         } = o
         {
-            fill(&mut out, points, *origin, [bounds[1], bounds[3]]);
+            draw_ink(&mut out, geometry, *origin, [bounds[1], bounds[3]]);
             continue;
         }
         let [x0, y0, x1, y1] = o.bounds();
@@ -381,9 +400,12 @@ const CAP_STEPS: usize = 8;
 
 /// A filled outline of a stroke whose points carry a radius, in the points' own coordinates: the two offset sides joined by round caps. Self-overlaps are fine under the non-zero fill rule.
 pub fn outline(points: &[[u32; 2]]) -> Vec<[f32; 2]> {
-    let mut p: Vec<[f32; 3]> = Vec::with_capacity(points.len());
-    for w in points {
-        let q = stroke::unpack(*w).0;
+    outline_points(points.iter().map(|&w| stroke::unpack(w).0))
+}
+
+fn outline_points(points: impl Iterator<Item = stroke::P3>) -> Vec<[f32; 2]> {
+    let mut p: Vec<[f32; 3]> = Vec::with_capacity(points.size_hint().0);
+    for q in points {
         if p.last()
             .is_none_or(|l| (l[0] - q[0]).hypot(l[1] - q[1]) > 1e-3)
         {

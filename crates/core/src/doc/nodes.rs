@@ -8,7 +8,10 @@ use crate::{
         mark_attrs, read_node, set_kind_fields, write_frag,
     },
 };
-use yrs::{Text, types::Attrs};
+use yrs::{
+    Text,
+    types::{AsPrelim, Attrs},
+};
 
 /// The cached nodes `at..at + removed` were replaced by `added` nodes now at `at`.
 #[derive(Clone, Copy, Debug)]
@@ -199,7 +202,6 @@ fn insert_all(
     at_arr: u32,
     at: usize,
     data: &[NodeData],
-    ids: &mut std::vec::IntoIter<Id>,
     first_style: &Props,
 ) -> Option<(Pos, Sync)> {
     let none = Props::new();
@@ -208,7 +210,7 @@ fn insert_all(
             txn,
             &v.arr,
             at_arr + k as u32,
-            ids.next()?,
+            Id::new(),
             d,
             if k == 0 { first_style } else { &none },
         );
@@ -238,7 +240,6 @@ fn paste_in(
     from: Pos,
     to: Pos,
     data: Vec<NodeData>,
-    ids: &mut std::vec::IntoIter<Id>,
 ) -> Option<(Pos, Sync)> {
     let mut done = None;
     let mut caret = from;
@@ -255,7 +256,7 @@ fn paste_in(
         return deleted;
     }
     // The delete is already written, so a failed splice must still report it.
-    splice_in(txn, v, caret, done, data, ids).or(deleted)
+    splice_in(txn, v, caret, done, data).or(deleted)
 }
 
 fn splice_in(
@@ -264,7 +265,6 @@ fn splice_in(
     caret: Pos,
     done: Option<Sync>,
     mut data: Vec<NodeData>,
-    ids: &mut std::vec::IntoIter<Id>,
 ) -> Option<(Pos, Sync)> {
     let (a, ya) = (caret.node, v.y(caret.node));
     let an = read_node(txn, v.arr.get(txn, ya)?)?;
@@ -274,7 +274,7 @@ fn splice_in(
     };
     let sync0 = done.unwrap_or(Sync::one(a));
     if !an.kind.is_text() {
-        let (pos, s) = insert_all(txn, v, ya, a, &data, ids, &Vec::new())?;
+        let (pos, s) = insert_all(txn, v, ya, a, &data, &Vec::new())?;
         return Some((pos, join(sync0, s)));
     }
     let x = caret.at;
@@ -335,7 +335,7 @@ fn splice_in(
     } else {
         Vec::new()
     };
-    let (end, _) = insert_all(txn, v, at_arr, a + kept, &data, ids, &style)?;
+    let (end, _) = insert_all(txn, v, at_arr, a + kept, &data, &style)?;
     let caret = match joined {
         Some((i, off)) => Pos {
             node: a + kept + i,
@@ -389,23 +389,18 @@ impl Document {
         }
     }
 
-    fn undoable(&mut self, id: BlockId, arr: &ArrayRef) {
-        self.undo.entry(id).or_insert_with(|| {
-            let mut u = undo_manager();
-            u.expand_scope(&self.doc, arr);
-            u
-        });
-    }
-
     /// Runs `f` in one transaction; it must check everything before it writes.
     pub(super) fn edit<R>(
         &mut self,
         page: BlockId,
         f: impl FnOnce(&mut TransactionMut, &View) -> Option<(R, Sync)>,
     ) -> Option<R> {
+        if self.is_locked(&ElementHandle::Block(page)) {
+            return None;
+        }
         let (layer, _) = self.find_block(page)?;
         let arr = self.nodes_array(layer, page)?;
-        self.undoable(page, &arr);
+        self.enable_canvas_history();
         let out = {
             let p = page_of(&self.layers, layer, page)?;
             let skips = self.skips.get(&page).map_or(&[][..], Vec::as_slice);
@@ -414,7 +409,7 @@ impl Document {
                 nodes: &p.nodes,
                 skips,
             };
-            f(&mut self.doc.transact_mut(), &v)
+            f(&mut self.doc.transact_mut_with(LOCAL), &v)
         };
         let (r, s) = out?;
         self.resync(layer, page, s);
@@ -511,39 +506,25 @@ impl Document {
         true
     }
 
-    fn fresh_columns(&mut self, kind: &mut Kind) {
+    fn fresh_columns(kind: &mut Kind) {
         if let Kind::Table(t) = kind {
             let n = t.columns.len().max(1);
-            t.columns = (0..n).map(|_| self.new_id().to_string()).collect();
+            t.columns = (0..n).map(|_| Id::new().to_string()).collect();
             t.align.resize(n, Default::default());
             t.col_style.resize(n, Vec::new());
         }
     }
 
     /// Ends the current undo step so the next edit starts a new one.
-    pub fn page_undo_boundary(&mut self, id: BlockId) {
-        if let Some(u) = self.undo.get_mut(&id) {
-            u.reset();
-        }
+    pub fn page_undo_boundary(&mut self, _id: BlockId) {
+        self.canvas_undo_boundary();
     }
 
-    /// Undoes (or redoes) this client's last step on the page, never anyone else's; the cache is re-read from yrs.
+    /// Undoes one step in the editing session's chronological history.
     pub fn page_undo(&mut self, id: BlockId, redo: bool) -> bool {
-        let Some((layer, _)) = self.find_block(id) else {
-            return false;
-        };
-        let Some(u) = self.undo.get_mut(&id) else {
-            return false;
-        };
-        u.reset();
-        let done = if redo {
-            u.redo_blocking()
-        } else {
-            u.undo_blocking()
-        };
-        u.reset();
-        self.reread_all(layer, id);
-        done
+        self.find_block(id).is_some()
+            && !self.is_locked(&ElementHandle::Block(id))
+            && self.canvas_undo(redo)
     }
 
     /// Single-line text; returns the position after it. Marks are set explicitly so neighbours never leak in; code, math and mermaid ignore them.
@@ -585,7 +566,7 @@ impl Document {
 
     pub fn split_as(&mut self, page: BlockId, at: Pos, mut kind: Kind) -> Option<Pos> {
         kind = kind.clamped();
-        let id = self.new_id();
+        let id = Id::new();
         self.edit(page, |txn, v| split_in(txn, v, at, kind, id))
     }
 
@@ -620,7 +601,7 @@ impl Document {
 
     pub fn set_node_kind(&mut self, page: BlockId, node: usize, kind: Kind) -> Option<()> {
         let mut kind = kind.clamped();
-        self.fresh_columns(&mut kind);
+        Self::fresh_columns(&mut kind);
         self.edit(page, |txn, v| {
             let n = v.nodes.get(node)?;
             if n.kind == kind {
@@ -683,6 +664,32 @@ impl Document {
         })
     }
 
+    pub fn insert_inline_object(
+        &mut self,
+        page: BlockId,
+        at: Pos,
+        object: crate::node::InlineObject,
+    ) -> Option<Pos> {
+        let value = object.wire()?;
+        self.edit(page, |txn, v| {
+            let n = v.text_node(at).filter(|n| n.kind.is_rich())?;
+            fits(n.text.len() + 1)?;
+            v.text(txn, at.node)?.insert_embed_with_attributes(
+                txn,
+                at.at as u32,
+                value,
+                Attrs::new(),
+            );
+            Some((
+                Pos {
+                    node: at.node,
+                    at: at.at + 1,
+                },
+                Sync::one(at.node),
+            ))
+        })
+    }
+
     pub fn insert_object(&mut self, page: BlockId, at: Pos, latex: &str) -> Option<Pos> {
         self.edit(page, |txn, v| {
             let n = v.text_node(at).filter(|n| n.kind.is_rich())?;
@@ -738,8 +745,8 @@ impl Document {
         mut data: NodeData,
     ) -> Option<usize> {
         data.kind = data.kind.clamped();
-        self.fresh_columns(&mut data.kind);
-        let id = self.new_id();
+        Self::fresh_columns(&mut data.kind);
+        let id = Id::new();
         self.edit(page, |txn, v| {
             (index <= v.nodes.len()).then_some(())?;
             let d = if data.kind.is_text() {
@@ -752,6 +759,7 @@ impl Document {
             } else {
                 NodeData {
                     objects: Vec::new(),
+                    inline: Vec::new(),
                     marks: Vec::new(),
                     ..d
                 }
@@ -787,8 +795,9 @@ impl Document {
     /// `to` is the node's index after the move.
     pub fn move_node(&mut self, page: BlockId, from: usize, to: usize) -> Option<()> {
         self.edit(page, |txn, v| {
-            let n = v.nodes.get(from)?;
-            (to < v.nodes.len() && to != from).then_some(())?;
+            (from < v.nodes.len() && to < v.nodes.len() && to != from).then_some(())?;
+            // A deep copy of the raw map keeps fields this version does not read.
+            let copy = v.map(txn, from)?.as_prelim(txn);
             let yf = v.y(from);
             v.arr.remove(txn, yf);
             let at = if to == v.nodes.len() - 1 {
@@ -798,7 +807,7 @@ impl Document {
                 let yo = v.y(o);
                 yo - u32::from(yf < yo)
             };
-            insert_node(txn, &v.arr, at, n.id, &n.data(), &n.style);
+            v.arr.insert(txn, at, copy);
             let (lo, hi) = (from.min(to), from.max(to));
             Some((
                 (),
@@ -891,6 +900,20 @@ impl Document {
         })
     }
 
+    pub fn set_node_line_spacing(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        value: Option<crate::block::LineSpacing>,
+    ) -> Option<()> {
+        self.set_node_style(
+            page,
+            node,
+            Node::LINE_SPACING,
+            value.map(|spacing| Prop::Str(spacing.as_str().into())),
+        )
+    }
+
     pub fn set_col_style(
         &mut self,
         page: BlockId,
@@ -940,12 +963,9 @@ impl Document {
         mut data: Vec<NodeData>,
     ) -> Option<Pos> {
         for d in &mut data {
-            self.fresh_columns(&mut d.kind);
+            Self::fresh_columns(&mut d.kind);
         }
-        let ids: Vec<Id> = (0..=data.len()).map(|_| self.new_id()).collect();
-        self.edit(page, |txn, v| {
-            paste_in(txn, v, from, to, data, &mut ids.into_iter())
-        })
+        self.edit(page, |txn, v| paste_in(txn, v, from, to, data))
     }
 }
 

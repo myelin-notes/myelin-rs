@@ -257,13 +257,13 @@ fn rev_changes_only_for_touched_nodes_locally_remotely_and_through_undo() {
 
     let rb = revs(&b);
     let blocks = b.blocks_rev();
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     let nb = revs(&b);
     assert_eq!((nb[0], nb[2]), (rb[0], rb[2]));
     assert_ne!(nb[1], rb[1]);
     assert!(b.blocks_rev() > blocks);
     let blocks = b.blocks_rev();
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     assert_eq!((revs(&b), b.blocks_rev()), (nb, blocks));
 
     a.page_undo_boundary(id);
@@ -281,16 +281,16 @@ fn undo_reverts_only_local_steps() {
     a.insert(id, p(0, 11), "!", &Marks::default()).unwrap();
     a.page_undo_boundary(id);
     a.split(id, p(0, 5)).unwrap();
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     b.insert(id, p(0, 5), "?", &Marks::default()).unwrap();
-    a.apply_update(&b.encode()).unwrap();
+    a.apply_snapshot(&b.encode()).unwrap();
     assert_eq!(texts(&a, id), ["hello?", " world!"]);
     assert!(a.page_undo(id, false));
     assert_eq!(texts(&a, id), ["hello world!?"]);
     assert!(a.page_undo(id, false));
     assert_eq!(texts(&a, id), ["hello world?"]);
     assert!(a.page_undo(id, true) && a.page_undo(id, true));
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     assert_eq!(shape(&a, id), shape(&b, id));
     assert_eq!(texts(&b, id).concat(), "hello? world!");
     assert_eq!(texts(&b, id).len(), 2);
@@ -393,11 +393,13 @@ fn code_text_keeps_newlines_and_set_node_text_edits_only_the_difference() {
 #[test]
 fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
     let yd = Doc::new();
-    let root = yd.get_or_insert_map("layers");
+    let layers = yd.get_or_insert_map("layers");
+    let buckets = yd.get_or_insert_map("buckets");
     {
         let mut txn = yd.transact_mut();
-        let layer = root.insert(&mut txn, "a-1", MapPrelim::default());
-        let blocks = layer.insert(&mut txn, "blocks", MapPrelim::default());
+        layers.insert(&mut txn, KEYS[9], MapPrelim::default());
+        let bucket = buckets.insert(&mut txn, KEYS[9], MapPrelim::default());
+        let blocks = bucket.insert(&mut txn, "blocks", MapPrelim::default());
         let fields = [
             ("kind", "page".into()),
             ("x", 0.0.into()),
@@ -408,7 +410,7 @@ fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
         ];
         let block = blocks.insert(
             &mut txn,
-            "a-0",
+            KEYS[0],
             MapPrelim::from_iter(
                 fields.map(|(k, v): (&str, Any)| (k.to_string(), In::from(v))),
             ),
@@ -428,21 +430,25 @@ fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
             "nodes",
             ArrayPrelim::from([
                 In::from(Any::from(3.0)),
-                node("a-5", "p", Some("first")),
+                node(KEYS[5], "p", Some("first")),
                 node("bad id", "p", Some("x")),
-                node("a-6", "video", None),
-                node("a-7", "p", None),
-                node("a-8", "h", Some("second")),
+                node(KEYS[6], "video", None),
+                node(KEYS[7], "p", None),
+                node(KEYS[8], "h", Some("second")),
             ]),
         );
         let _ = nodes;
     }
     let mut d = Document::load(
-        &yd.transact()
-            .encode_state_as_update_v1(&StateVector::default()),
+        &[
+            b"MYELIN\x01\x01".as_slice(),
+            &yd.transact()
+                .encode_state_as_update_v1(&StateVector::default()),
+        ]
+        .concat(),
     )
     .unwrap();
-    let id = "a-0".parse().unwrap();
+    let id = KEYS[0].parse().unwrap();
     assert_eq!(texts(&d, id), ["first", "second"]);
     let a = d.page_anchor(id, 1, true).unwrap();
     d.insert(id, p(1, 6), "!", &Marks::default()).unwrap();
@@ -506,4 +512,63 @@ fn setup_applies_paper_and_validates_margin() {
     assert_eq!(p.margin_for(Some(Preset::Letter)), 48.0);
     assert_eq!(Page::clean_name("  \t "), "Page Frame");
     assert_eq!(Page::clean_name(" Notes "), "Notes");
+}
+
+#[test]
+fn inline_atoms_survive_concurrent_unicode_text_and_node_copy() {
+    use myelin_core::node::{InlineObject, OBJECT};
+    let (mut a, mut b, page) = pair(&["é🖋z"]);
+    let mention = InlineObject::Mention {
+        id: "peer-id".into(),
+        label: "Mél 🖋".into(),
+    };
+    assert_eq!(
+        a.insert_inline_object(page, p(0, 2), mention.clone()),
+        Some(p(0, 3))
+    );
+    let end = a.nodes(page)[0].text.len();
+    a.insert_inline_object(page, p(0, end), InlineObject::HardBreak)
+        .unwrap();
+    let note = InlineObject::NoteLink {
+        title: "Notes/Épreuve".into(),
+        note_id: None,
+        page_frame_id: Some("another-frame".into()),
+    };
+    a.insert_inline_object(page, p(0, end + 1), note.clone())
+        .unwrap();
+    let mut bytes = Vec::new();
+    Any::Map(std::sync::Arc::new(std::collections::HashMap::from([(
+        "future".into(),
+        Any::from(vec![0i32, 128, 255]),
+    )])))
+    .encode(&mut bytes);
+    let opaque = InlineObject::Opaque(bytes);
+    a.insert_inline_object(page, p(0, end + 2), opaque.clone())
+        .unwrap();
+    b.insert(page, p(0, 0), "λ", &Marks::default()).unwrap();
+    sync(&mut a, &mut b);
+
+    let objects = [
+        (4, mention),
+        (10, InlineObject::HardBreak),
+        (11, note),
+        (12, opaque),
+    ];
+    for doc in [&a, &b, &Document::load(&a.encode()).unwrap()] {
+        let node = &doc.nodes(page)[0];
+        assert_eq!(node.text, format!("λé{OBJECT}🖋z{OBJECT}{OBJECT}{OBJECT}"));
+        assert_eq!(node.inline, objects);
+        assert!(
+            node.inline
+                .iter()
+                .all(|(offset, _)| node.text.is_char_boundary(*offset))
+        );
+    }
+    let part = a.nodes(page)[0].data().slice(4, 13);
+    a.insert_node(page, 1, part).unwrap();
+    let copy = &a.nodes(page)[1];
+    assert_eq!(
+        copy.inline,
+        objects.map(|(offset, object)| (offset - 4, object))
+    );
 }

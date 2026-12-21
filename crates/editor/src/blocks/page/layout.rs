@@ -1,7 +1,7 @@
 use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use myelin_core::{
-    block::{Id, Page},
+    block::{Id, LineSpacing, Page},
     node::{Kind, Node},
     table::{Align, Table},
 };
@@ -10,7 +10,8 @@ use super::{
     highlight,
     paginate::{At, Item, paginate},
     para::{
-        BODY_SIZE, CALLOUT_TINT, CODE_BG, INDENT, LINE_H, Para, Role, Style, Widget, paras,
+        BODY_SIZE, CALLOUT_TINT, CODE_BG, INDENT, LINE_H, Para, Role, Style, Widget,
+        paras_with_spacing,
     },
 };
 use crate::blocks::{FRAME_RADIUS, latex::formula};
@@ -183,6 +184,7 @@ struct ShapeKey {
     rev: u64,
     part: usize,
     width: u32,
+    line_height: u32,
 }
 
 const BODY_PART: usize = 0;
@@ -209,6 +211,7 @@ impl ShapeCache {
             rev: p.rev,
             part,
             width: width.to_bits(),
+            line_height: p.line_h.to_bits(),
         };
         if let Some(v) = self.cur.get(&key) {
             return v.clone();
@@ -517,7 +520,18 @@ pub fn layout_gaps(
     shaper: &dyn Shaper,
     cache: &mut ShapeCache,
 ) -> Laid {
-    let mut paras = paras(nodes);
+    layout_gaps_with_spacing(nodes, g, gaps, shaper, cache, LineSpacing::Normal)
+}
+
+pub(super) fn layout_gaps_with_spacing(
+    nodes: &[Node],
+    g: &Geometry,
+    gaps: &[Gap],
+    shaper: &dyn Shaper,
+    cache: &mut ShapeCache,
+    spacing: LineSpacing,
+) -> Laid {
+    let mut paras = paras_with_spacing(nodes, spacing);
     let content_w = (g.width - 2.0 * g.margin).max(1.0);
     let content_h = (g.page_h - 2.0 * g.margin).max(1.0);
     cache.sweep();

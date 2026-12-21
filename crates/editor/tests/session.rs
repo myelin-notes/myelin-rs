@@ -163,18 +163,19 @@ fn stroke_drag_is_transient_then_commits_and_reselects() {
     p(&mut s, &mut d, 1, Phase::Ended, [70.0, 30.0]);
 
     assert!(s.stroke_drags(&d).is_empty());
-    assert_eq!(d.layers()[0].removed(), [0]);
-    assert_eq!(s.selected, stroke_sel(l, 1));
-    let b = d.layers()[0].stroke_bounds()[1];
+    assert!(d.layers()[0].removed().is_empty());
+    assert_eq!(s.selected, stroke_sel(l, 0));
+    let b = d.layers()[0].stroke_bounds()[0];
     assert_eq!(
         s.selected_rect(&d).unwrap().1,
         [b[0], b[1], b[2] - b[0], b[3] - b[1]]
     );
 
-    let moved = d.stroke(l, 1);
+    assert_eq!(d.stroke(l, 1).unwrap(), second);
+    let moved = d.stroke(l, 0);
     drag(&mut s, &mut d, [70.0, 30.0], [900.0, 900.0]);
     p(&mut s, &mut d, 1, Phase::Cancelled, [900.0, 900.0]);
-    assert_eq!(d.stroke(l, 1), moved);
+    assert_eq!(d.stroke(l, 0), moved);
 }
 
 #[test]
@@ -223,10 +224,10 @@ fn remote_update_invalidates_stroke_selection() {
     let mut remote = Document::load(&d.encode()).unwrap();
     tap(&mut s, &mut d, [50.0, 100.0]);
     let update = d.encode();
-    d.apply_update(&update).unwrap();
+    d.apply_snapshot(&update).unwrap();
     assert!(s.selected_rect(&d).is_some());
     remote.remove_stroke(l, 0);
-    d.apply_update(&remote.encode()).unwrap();
+    d.apply_snapshot(&remote.encode()).unwrap();
     assert!(s.selected_rect(&d).is_none());
 }
 
@@ -277,6 +278,8 @@ fn stroke_handle_drag_scales_and_commits_once() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
     d.add_stroke(l, &line(0.0, 0.0, 1));
+    let id = d.stroke_id(l, 0).unwrap();
+    d.add_stroke(l, &line(0.0, 50.0, 2));
     let h = ElementHandle::Stroke { layer: l, index: 0 };
     let [x, y, w, bh] = d.bounds(&h).unwrap();
     tap(&mut s, &mut d, [50.0, 0.0]);
@@ -292,7 +295,8 @@ fn stroke_handle_drag_scales_and_commits_once() {
     assert!(d.layers()[0].removed().is_empty());
     p(&mut s, &mut d, 1, Phase::Ended, to);
 
-    assert_eq!(d.layers()[0].removed(), [0]);
+    assert!(d.layers()[0].removed().is_empty());
+    assert_eq!(d.stroke_id(l, 0), Some(id));
     assert_eq!(s.selected, stroke_sel(l, 0));
     assert_eq!(d.bounds(&s.selected.clone().unwrap()), Some(rect));
 }

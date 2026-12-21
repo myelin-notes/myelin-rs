@@ -18,6 +18,7 @@ pub const FRAME_RADIUS: f32 = 4.0;
 pub mod audio;
 pub mod code;
 pub mod edit;
+pub mod image;
 pub mod latex;
 pub mod page;
 pub mod pdf;
@@ -45,7 +46,9 @@ pub fn caps(kind: &BlockKind) -> Caps {
         BlockKind::Pdf { .. } => (true, false, false, None),
         BlockKind::Audio { .. } => (false, false, false, None),
         BlockKind::Shape { .. } => (false, false, true, None),
-        BlockKind::CodeOutput { .. } => (false, false, false, None),
+        BlockKind::CodeOutput { .. } | BlockKind::Image(_) | BlockKind::Flag { .. } => {
+            (false, false, false, None)
+        }
     };
     Caps {
         backdrop,

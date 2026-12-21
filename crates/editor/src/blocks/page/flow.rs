@@ -1,6 +1,6 @@
 use std::{
     cell::RefCell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
     rc::Rc,
     sync::Arc,
@@ -9,10 +9,12 @@ use std::{
 use myelin_core::{
     anchor::Slot,
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
-    doc::{Document, ElementHandle},
+    doc::Document,
 };
 
-use super::layout::{Gap, Geometry, Laid, ShapeCache, Shaper, layout_gaps, number_pages};
+use super::layout::{
+    Gap, Geometry, Laid, ShapeCache, Shaper, layout_gaps_with_spacing, number_pages,
+};
 
 type Slots = HashMap<BlockId, Vec<Slot>>;
 
@@ -43,7 +45,8 @@ fn lay_out(
             })
         })
         .collect();
-    let mut laid = layout_gaps(&page.nodes, g, &gaps, shaper, cache);
+    let mut laid =
+        layout_gaps_with_spacing(&page.nodes, g, &gaps, shaper, cache, page.line_spacing);
     if page.page_numbers {
         number_pages(&mut laid, g, shaper);
     }
@@ -132,12 +135,13 @@ impl Flow {
             page.margin.to_bits(),
             g.continuous,
             page.page_numbers,
+            page.line_spacing,
             shaper.version(),
         )
             .hash(&mut hasher);
         page.nodes
             .iter()
-            .for_each(|n| (n.id, n.rev).hash(&mut hasher));
+            .for_each(|n| (n.id, n.rev, n.line_spacing()).hash(&mut hasher));
         slots
             .iter()
             .for_each(|s| (s.id, s.node, s.gap.map(f32::to_bits)).hash(&mut hasher));
@@ -193,8 +197,8 @@ impl Flow {
         self.0.borrow().pages.contains_key(&page)
     }
 
-    /// Re-flows every cached page and every page with anchored elements (`rect` gives a frame's width, which mid-drag differs from the document's),
-    /// forgets deleted and least recently used pages, and is the only writer of origins and page heights into `doc`. True when `doc` changed.
+    /// Reflows visible pages with cached layout or anchors, and hidden pages needed by visible
+    /// anchored blocks. The frame width can differ from the stored width during a drag.
     pub fn sync(&self, doc: &mut Document, rect: impl Fn(&Block) -> [f32; 4]) -> bool {
         let slots = self.slots(doc);
         let mut ids: Vec<BlockId> = slots.keys().copied().collect();
@@ -205,23 +209,44 @@ impl Flow {
                 .keys()
                 .filter(|id| !slots.contains_key(*id)),
         );
-        for id in ids {
-            if let Some((
-                _,
+        let visible: HashSet<_> = doc
+            .layers()
+            .iter()
+            .filter(|l| l.visible)
+            .map(|l| l.id)
+            .collect();
+        let visible_targets: HashSet<_> = if visible.len() == doc.layers().len() {
+            HashSet::new()
+        } else {
+            doc.layers()
+                .iter()
+                .filter(|l| l.visible)
+                .flat_map(|l| doc.blocks(l.id))
+                .filter_map(|b| b.anchor.as_ref().map(|a| a.frame))
+                .collect()
+        };
+        ids.retain(|id| {
+            let Some((
+                layer,
                 b @ Block {
                     kind: BlockKind::Page(p),
                     ..
                 },
-            )) = doc.find_block(id)
-            {
-                self.laid(
-                    id,
-                    p,
-                    rect(b)[2],
-                    slots.get(&id).map_or(&[][..], Vec::as_slice),
-                );
+            )) = doc.find_block(*id)
+            else {
+                return false;
+            };
+            if !visible.contains(&layer) && !visible_targets.contains(id) {
+                return false;
             }
-        }
+            self.laid(
+                *id,
+                p,
+                rect(b)[2],
+                slots.get(id).map_or(&[][..], Vec::as_slice),
+            );
+            true
+        });
         let mut s = self.0.borrow_mut();
         s.pages.retain(|id, _| {
             matches!(
@@ -242,18 +267,18 @@ impl Flow {
             s.pages.retain(|_, e| e.used >= cutoff);
         }
         let mut moved = false;
-        for (id, e) in &mut s.pages {
+        for id in ids {
+            let Some(e) = s.pages.get_mut(&id) else {
+                continue;
+            };
             if std::mem::take(&mut e.unsent) {
                 moved |= doc.set_origins(&e.origins);
             }
-            let Some((_, b)) = doc.find_block(*id) else {
+            let Some((_, b)) = doc.find_block(id) else {
                 continue;
             };
-            let mut r = b.rect;
-            if (r[3] - e.laid.height).abs() > 0.01 {
-                r[3] = e.laid.height;
-                doc.set_rect(&ElementHandle::Block(*id), r);
-                moved = true;
+            if (b.rect[3] - e.laid.height).abs() > 0.01 {
+                moved |= doc.set_block_layout_height(id, e.laid.height);
             }
         }
         s.tick += 1;

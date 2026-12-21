@@ -18,21 +18,23 @@ use hayro::{
     },
 };
 use myelin_core::{
-    block::{BlobId, BlockKind},
-    doc::ElementHandle,
+    block::{BlobId, BlockId, BlockKind},
+    doc::{Document, ElementHandle, PdfPageSource},
 };
 
 use super::{PrepareCtx, RendererInit};
 use crate::{
     render::Quad,
-    session::Tool,
+    session::{Session, Tool},
     textures::{Raster, bucket},
     view::CanvasView,
 };
 use layout::Tile;
 
+pub mod chrome;
 mod layout;
 mod parse;
+pub mod text;
 
 const MARGIN_PX: f32 = 256.0;
 const MAX_ANCESTOR: i32 = 3;
@@ -60,7 +62,7 @@ impl PdfRenderer {
         }
     }
 
-    pub fn prepare(&mut self, ctx: &mut PrepareCtx) {
+    pub fn prepare(&mut self, ctx: &mut PrepareCtx, doc: &Document) {
         let ppu = ctx.px_per_unit();
         let m = MARGIN_PX / ppu;
         let min = [-ctx.offset[0] - m, -ctx.offset[1] - m];
@@ -69,21 +71,23 @@ impl PdfRenderer {
             ctx.viewport_px[1] / ppu - ctx.offset[1] + m,
         ];
         for item in ctx.blocks {
-            let BlockKind::Pdf { blob, pages } = &item.el.kind else {
+            let BlockKind::Pdf { blob, .. } = &item.el.kind else {
                 continue;
             };
-            let Some(pdf) = self.doc(blob, ctx) else {
+            let Some(frame) = doc.pdf_frame(item.el.id, item.rect) else {
                 continue;
             };
-            let s = layout::scale(pages, item.rect);
-            if !(s.is_finite() && s > 0.0) {
-                continue;
-            }
-            let rects = layout::page_rects(pages, item.rect);
+            let (ordered, rects, s) = (frame.pages, frame.rects, frame.scale);
+            let pdf = self.doc(blob, ctx);
             let b = bucket(ppu * s);
             for i in layout::visible_pages(&rects, min, max) {
-                let (r, size) = (rects[i], pages[i]);
+                let (r, size) = (rects[i], ordered[i].size);
                 ctx.quads.push(Quad::solid(r, [1.0; 4]));
+                let (Some(pdf), PdfPageSource::Original(source)) = (&pdf, ordered[i].source)
+                else {
+                    continue;
+                };
+                let i = source as usize;
                 let base = layout::base_density(size);
                 let key = key(blob, i, None);
                 let vis = [
@@ -187,38 +191,55 @@ impl PdfRenderer {
                     let bytes: Arc<[u8]> =
                         std::fs::read(&path).map_err(|e| e.to_string())?.into();
                     let pages = parse::page_sizes(&bytes)?;
-                    Ok::<_, String>((bytes, pages))
+                    let name = path
+                        .file_name()
+                        .map(|name| name.to_string_lossy().into_owned());
+                    Ok::<_, String>((bytes, pages, name))
                 })
                 .await;
-            let (bytes, pages) = match loaded {
+            let (bytes, pages, name) = match loaded {
                 Ok(l) => l,
                 Err(e) => return log::error!("PDF import failed: {e}"),
             };
             let _ = this.update(cx, |view, cx| {
-                let (doc, s) = (&mut view.doc, &mut view.session);
-                let [w, h] = layout::natural_size(&pages);
-                let (min, max) = s.camera.visible(vp);
-                let x = (min[0] + max[0] - w) / 2.0;
-                // A tall document starts at the top of the view rather than its middle.
-                let y = if h > max[1] - min[1] {
-                    min[1] + 24.0 / s.camera.zoom
-                } else {
-                    (min[1] + max[1] - h) / 2.0
-                };
-                let layer = s.active_layer(doc).unwrap_or_else(|| doc.add_layer());
-                s.set_active_layer(doc, layer);
-                let blob = doc.blobs.insert(bytes);
-                if let Some(id) =
-                    doc.add_block(layer, [x, y, w, h], BlockKind::Pdf { blob, pages })
-                {
-                    s.set_tool(Tool::Select);
-                    s.selected = Some(ElementHandle::Block(id));
-                }
+                add(&mut view.doc, &mut view.session, vp, bytes, pages, name);
                 cx.notify();
             });
         })
         .detach();
     }
+}
+
+/// Places a parsed PDF in the middle of the view on the active layer and selects it, as one undo step.
+pub fn add(
+    doc: &mut Document,
+    s: &mut Session,
+    vp: [f32; 2],
+    bytes: Arc<[u8]>,
+    pages: Vec<[f32; 2]>,
+    name: Option<String>,
+) -> Option<BlockId> {
+    let [w, h] = layout::natural_size(&pages);
+    let (min, max) = s.camera.visible(vp);
+    let x = (min[0] + max[0] - w) / 2.0;
+    // A tall document starts at the top of the view rather than its middle.
+    let y = if h > max[1] - min[1] {
+        min[1] + 24.0 / s.camera.zoom
+    } else {
+        (min[1] + max[1] - h) / 2.0
+    };
+    doc.canvas_undo_boundary();
+    let layer = s.active_layer(doc).unwrap_or_else(|| doc.add_layer());
+    s.set_active_layer(doc, layer);
+    let blob = doc.blobs.insert(bytes);
+    let id = doc.add_block(layer, [x, y, w, h], BlockKind::Pdf { blob, pages })?;
+    if let Some(name) = name.as_deref() {
+        doc.set_pdf_file_name(id, name);
+    }
+    doc.canvas_undo_boundary();
+    s.set_tool(Tool::Select);
+    s.selected = Some(ElementHandle::Block(id));
+    Some(id)
 }
 
 fn base_px(size: [f32; 2], d: f32) -> [u32; 2] {
@@ -360,4 +381,36 @@ fn render(
     }))
     .ok()
     .flatten()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A blank 100 pt page whose only mark is a filled square annotation with its own appearance.
+    fn annotated() -> Vec<u8> {
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [25 25 75 75] /AP << /N 5 0 R >> >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 50 50] /Length 19 >>\nstream\n0 g 0 0 50 50 re f\nendstream",
+        ];
+        let mut out = "%PDF-1.7\n".to_owned();
+        for (i, body) in objects.iter().enumerate() {
+            out += &format!("{} 0 obj\n{body}\nendobj\n", i + 1);
+        }
+        out += "trailer\n<< /Root 1 0 R >>\n%%EOF";
+        out.into_bytes()
+    }
+
+    #[test]
+    fn annotations_in_the_file_are_drawn_into_the_page_and_are_not_text() {
+        let bytes: Arc<[u8]> = annotated().into();
+        let pdf = Pdf::new(Arc::new(bytes.clone())).unwrap();
+        let raster = render(&pdf, 0, 1.0, [0.0; 2], [100, 100]).unwrap();
+        let px = |x: usize, y: usize| raster.rgba[(y * 100 + x) * 4];
+        assert_eq!((px(50, 50), px(5, 5)), (0, 255));
+        assert_eq!(text::page_texts(&bytes), Some(vec![String::new()]));
+    }
 }

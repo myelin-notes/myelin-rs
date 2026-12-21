@@ -17,10 +17,7 @@ use myelin_core::{
 };
 
 fn id(n: u32) -> Id {
-    Id {
-        counter: n,
-        client: 1,
-    }
+    Id::from_u128(u128::from(n) + 1)
 }
 
 fn line(text: &str) -> RunItem {
@@ -338,8 +335,8 @@ fn sweeping_and_moving_a_group_uses_the_fitted_output_bounds() {
     drag(
         &mut s,
         &mut d,
-        [shown[0] + shown[2] + 50.0, at[1] - 5.0],
-        [580.0, at[1] + 5.0],
+        [shown[0] + shown[2] + 50.0, -10.0],
+        [-10.0, 810.0],
     );
     assert!(s.group().contains(&ElementHandle::Block(page)));
     assert!(s.group().contains(&ElementHandle::Block(card)));

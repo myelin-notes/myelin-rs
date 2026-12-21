@@ -91,17 +91,18 @@ fn revision(bytes: &[u8]) -> Option<String> {
     (!bytes.is_empty()).then(|| sha256_hex(bytes))
 }
 
-/// Concurrent edits combine through Yjs; either side may be empty.
-fn merge(remote: &[u8], local: &[u8]) -> io::Result<Vec<u8>> {
-    if remote.is_empty() || remote == local {
-        return Ok(local.to_vec());
+fn merge(existing: Option<&[u8]>, incoming: &[u8], replace: bool) -> io::Result<Vec<u8>> {
+    if let Some(existing) = existing {
+        Document::snapshot_payload(existing).map_err(bad)?;
+        Document::snapshot_payload(incoming).map_err(bad)?;
+        if !replace && incoming != existing {
+            let mut d = Document::load(existing).map_err(bad)?;
+            d.apply_snapshot(incoming).map_err(bad)?;
+            return Ok(d.encode());
+        }
     }
-    if local.is_empty() {
-        return Ok(remote.to_vec());
-    }
-    let mut d = Document::load(remote).map_err(bad)?;
-    d.apply_update(local).map_err(bad)?;
-    Ok(d.encode())
+    Document::validate_snapshot(incoming).map_err(bad)?;
+    Ok(incoming.to_vec())
 }
 
 fn set_live(m: &mut Manifest, id: &str, node: Node, restored: Option<String>) {
@@ -264,21 +265,14 @@ pub fn plan(
             .files
             .get(src)
             .ok_or_else(|| bad("Queued repository file is missing"))?;
-        let old = remote
-            .files
-            .get(&id)
-            .map(SnapFile::read)
-            .transpose()?
-            .unwrap_or_default();
+        let old = remote.files.get(&id).map(SnapFile::read).transpose()?;
+        let old = old.as_deref();
         let replacement = recovered || *replace_file || k == Kind::Media;
         let bytes = if k == Kind::Doc {
-            if replacement {
-                local.clone()
-            } else {
-                merge(&old, local)?
-            }
+            merge(old, local, replacement)?
         } else {
-            if !replacement && *base_file_revision != revision(&old) && *old != **local {
+            let old = old.unwrap_or_default();
+            if !replacement && *base_file_revision != revision(old) && *old != **local {
                 let cid = format!("{CONFLICT}{}", op.queue_revision);
                 let mut copy = node.clone();
                 copy.id = cid.clone();
@@ -297,7 +291,7 @@ pub fn plan(
             }
             local.clone()
         };
-        if *old != *bytes {
+        if old.unwrap_or_default() != bytes {
             additions.insert(file_key(&node), bytes.clone());
         }
         remote.files.insert(id, SnapFile::Bytes(bytes));

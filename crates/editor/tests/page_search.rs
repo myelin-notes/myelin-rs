@@ -99,6 +99,7 @@ fn finds_in_table_cells_in_reading_order() {
             vec!["Bob".into(), "pear tart".into()],
         ],
         col_style: vec![Vec::new(); 2],
+        cell_marks: Vec::new(),
     };
     let mut p = page(&[
         (Kind::Para, "pear first"),

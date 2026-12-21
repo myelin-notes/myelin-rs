@@ -82,7 +82,7 @@ impl AudioRenderer {
         ctx: &mut PrepareCtx,
         text: &mut TextRenderer,
         io: &AudioIo,
-        client: u64,
+        doc: &Document,
         th: &Theme,
         srgb: bool,
         cx: &App,
@@ -94,7 +94,14 @@ impl AudioRenderer {
             };
             let r = item.rect;
             let s = r[2] / NATURAL[0];
-            let face = io.face(client, item.el.id, blob.as_deref(), transcript, ctx.blobs);
+            let playable = state::plays_as_pcm(doc, item.el.id);
+            let face = io.face(
+                playable && doc.is_local_audio(item.el.id),
+                item.el.id,
+                blob.as_deref().filter(|_| playable),
+                transcript,
+                ctx.blobs,
+            );
             let body_w = if face.captions.is_some() {
                 CAPTIONS_BODY_W
             } else {
@@ -180,6 +187,15 @@ impl AudioRenderer {
             }
             let (label, color) = match face.status {
                 Status::Tap => (ui::t!(cx, canvas.audioPlayer.tapToRecord), p.muted),
+                Status::Waiting if !playable => (
+                    format!(
+                        "{:.1} s",
+                        doc.audio_source(item.el.id)
+                            .map_or(0., |source| source.duration)
+                    )
+                    .into(),
+                    p.muted,
+                ),
                 Status::Waiting => {
                     (ui::t!(cx, canvas.audioPlayer.waitingForRecording), p.muted)
                 }
@@ -254,10 +270,11 @@ pub fn overlay(
         {
             continue;
         }
+        let playable = state::plays_as_pcm(doc, b.id);
         let face = io.face(
-            doc.client_id(),
+            playable && doc.is_local_audio(b.id),
             b.id,
-            blob.as_deref(),
+            blob.as_deref().filter(|_| playable),
             transcript,
             &doc.blobs,
         );

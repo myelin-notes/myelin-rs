@@ -221,7 +221,7 @@ fn nodes_become_paras_with_runs_markers_and_numbers() {
         (
             ps[0].role,
             ps[0].text.as_str(),
-            ps[0].runs.iter().all(|r| r.1.bold)
+            ps[0].runs.iter().all(|r| r.1.display && !r.1.bold)
         ),
         (Role::Heading(1), "Title", true)
     );

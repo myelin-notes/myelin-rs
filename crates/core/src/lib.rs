@@ -11,3 +11,4 @@ pub mod shape;
 pub mod stroke;
 pub mod synth;
 pub mod table;
+pub mod transform;

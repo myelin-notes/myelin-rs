@@ -1,0 +1,1477 @@
+use super::*;
+use crate::anchor::{PageInkPlacement, PdfInkPlacement, Placement, PreviousInkLocation};
+use yrs::{Assoc, IndexedSequence, StickyIndex};
+
+pub(super) const HOMES: &str = "pageInk";
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct UnresolvedInk {
+    pub id: Id,
+    pub page: Id,
+    pub owner: LayerId,
+    pub authored_offset: [f32; 2],
+}
+
+/// Derived world geometry for retained ink while its shared page placement cannot resolve.
+pub struct FallbackInk {
+    pub id: Id,
+    pub layer: LayerId,
+    pub page: BlockId,
+    pub points: Vec<[u32; 2]>,
+    pub wide: Vec<stroke::Sample>,
+    pub bounds: [f32; 4],
+}
+
+#[derive(Clone, PartialEq)]
+pub(super) enum AttachedInk {
+    Text(PageInkPlacement),
+    Pdf(PdfInkPlacement),
+}
+
+impl AttachedInk {
+    pub(super) fn decode(bytes: &[u8]) -> Option<Self> {
+        PageInkPlacement::decode(bytes)
+            .map(Self::Text)
+            .or_else(|| PdfInkPlacement::decode(bytes).map(Self::Pdf))
+    }
+
+    pub(super) fn frame(&self) -> Id {
+        match self {
+            Self::Text(place) => place.page,
+            Self::Pdf(place) => place.frame,
+        }
+    }
+
+    pub(super) fn previous(&self) -> PreviousInkLocation {
+        match self {
+            Self::Text(place) => place.previous,
+            Self::Pdf(place) => place.previous,
+        }
+    }
+
+    fn fallback(&self) -> ([f32; 2], f32) {
+        match self {
+            Self::Text(place) => (place.fallback, place.scale),
+            Self::Pdf(place) => (place.fallback, place.fallback_scale),
+        }
+    }
+}
+
+#[derive(Clone)]
+enum Backing {
+    Page {
+        home: MapRef,
+        members: MapRef,
+        source: Id,
+    },
+    Packed {
+        array: ArrayRef,
+        slot: StickyIndex,
+        source: Id,
+    },
+}
+
+pub(super) struct RegisteredInk {
+    id: Id,
+    pub(super) owner: Id,
+    bucket: MapRef,
+    backing: Backing,
+    pub(super) placement: AttachedInk,
+    cut: Option<strokes::SourcePiece>,
+    suppressed: bool,
+    inherited_from: Option<Id>,
+}
+
+impl RegisteredInk {
+    pub(super) fn source(&self) -> Id {
+        match &self.backing {
+            Backing::Page { source, .. } | Backing::Packed { source, .. } => *source,
+        }
+    }
+
+    pub(super) fn suppressed(&self) -> bool {
+        self.suppressed
+    }
+
+    pub(super) fn packed(&self) -> bool {
+        matches!(self.backing, Backing::Packed { .. })
+    }
+
+    pub(super) fn cached_release(
+        &self,
+        txn: &impl ReadTxn,
+        buckets: &MapRef,
+        route: destinations::Route,
+        layers: &mut [Layer],
+    ) -> bool {
+        if !self.can_cache_release() || route.owner == route.target || route.page_home {
+            return false;
+        }
+        let Backing::Packed {
+            array,
+            slot,
+            source,
+        } = &self.backing
+        else {
+            return false;
+        };
+        let Some(owner) = layers.iter().find(|layer| layer.id == route.owner) else {
+            return false;
+        };
+        if !owner.bases.cut_sources.is_empty() || owner.stroke_index(self.id).is_some() {
+            return false;
+        }
+        let Some(raw) = packed_index(txn, array, slot, *source) else {
+            return false;
+        };
+        let source_slot = raw
+            - owner
+                .placements
+                .markers
+                .partition_point(|marker| marker.at < raw) as u32;
+        let Some(bytes) = with_packed(txn, array, slot, *source, |bytes, _| Arc::from(bytes))
+        else {
+            return false;
+        };
+        let Some(target) = layers.iter_mut().find(|layer| layer.id == route.target) else {
+            return false;
+        };
+        if target.stroke_index(self.id).is_some() || !target.bases.cut_sources.is_empty() {
+            return false;
+        }
+        let len = target.strokes();
+        let Some(Out::YMap(bucket)) = buckets.get(txn, &target.key) else {
+            return false;
+        };
+        let Some(array) = stroke_array(txn, &bucket) else {
+            return false;
+        };
+        let end = array.len(txn) - target.placements.markers.len() as u32;
+        if target
+            .bases
+            .physical
+            .as_ref()
+            .and_then(|slots| slots.last())
+            .is_some_and(|&last| last > end)
+        {
+            return false;
+        }
+        target
+            .bases
+            .physical
+            .get_or_insert_with(|| (0..len).collect())
+            .push(end);
+        target.bases.push(&Any::Buffer(bytes));
+        target.bases.foreign_sources.insert(self.id, source_slot);
+        target.bases.conversions.insert(self.id, route.affine());
+        target.imports.insert(self.id, route.owner);
+        let properties = strokes::Properties::read(txn, &self.bucket);
+        properties.refresh(txn, &mut target.bases, self.id);
+        target.stroke_bounds.push([f32::NAN; 4]);
+        target.refresh_stroke(len);
+        target.placements.order.take();
+        true
+    }
+
+    pub(super) fn can_cache_release(&self) -> bool {
+        self.packed() && self.cut.is_none() && !self.suppressed
+    }
+
+    fn explicitly_locked(&self, txn: &impl ReadTxn) -> bool {
+        std::iter::once(self.id)
+            .chain(self.cut.iter().flat_map(|cut| cut.aliases.iter().copied()))
+            .any(|key| locks::is_set(txn, &self.bucket, &format!("locked:{key}")))
+            || matches!(&self.backing, Backing::Page { home, source, .. }
+                if *source == self.id && locks::is_set(txn, home, "locked"))
+    }
+
+    fn properties(&self, txn: &impl ReadTxn) -> strokes::Edit {
+        self.cut.as_ref().map_or_else(
+            || strokes::Properties::read(txn, &self.bucket).direct(txn, self.id),
+            |cut| cut.edit.clone(),
+        )
+    }
+}
+
+fn packed_value(txn: &impl ReadTxn, array: &ArrayRef, raw: u32, id: Id) -> Option<Arc<[u8]>> {
+    let Out::Any(Any::Buffer(bytes)) = array.get(txn, raw)? else {
+        return None;
+    };
+    (strokes::record(&bytes)?.0 == id).then_some(bytes)
+}
+
+fn with_packed<R>(
+    txn: &impl ReadTxn,
+    array: &ArrayRef,
+    slot: &StickyIndex,
+    id: Id,
+    read: impl FnOnce(&[u8], &[u8]) -> R,
+) -> Option<R> {
+    slot.with_binary_item(txn, array, |bytes| {
+        let (source, points) = strokes::record(bytes)?;
+        (source == id).then(|| read(bytes, points))
+    })?
+}
+
+fn packed_index(
+    txn: &impl ReadTxn,
+    array: &ArrayRef,
+    slot: &StickyIndex,
+    id: Id,
+) -> Option<u32> {
+    let at = slot.get_offset(txn)?;
+    if !std::ptr::eq(at.branch.as_ref(), array.as_ref()) {
+        return None;
+    }
+    packed_value(txn, array, at.index, id).map(|_| at.index)
+}
+
+fn backing_bytes(txn: &impl ReadTxn, backing: &Backing) -> Option<Arc<[u8]>> {
+    match backing {
+        Backing::Packed {
+            array,
+            slot,
+            source,
+        } => with_packed(txn, array, slot, *source, |bytes, _| Arc::from(bytes)),
+        Backing::Page { home, source, .. } => {
+            let Out::Any(Any::Buffer(bytes)) = home.get(txn, "points")? else {
+                return None;
+            };
+            if !stroke::valid_geometry(&bytes) {
+                return None;
+            }
+            let Any::Buffer(bytes) = stroke_blob_bytes(*source, &bytes) else {
+                return None;
+            };
+            Some(bytes)
+        }
+    }
+}
+
+fn locate_packed(
+    txn: &impl ReadTxn,
+    bucket: &MapRef,
+    layers: &[Layer],
+    owner: Id,
+    id: Id,
+) -> Option<Backing> {
+    let array = stroke_array(txn, bucket)?;
+    let home = layers.iter().find(|layer| layer.id == owner);
+    let candidate = home.and_then(|home| {
+        let at = layers.iter().find_map(|layer| {
+            let index = layer.stroke_index(id)?;
+            (layer.id == owner || layer.imports.get(&id) == Some(&owner))
+                .then(|| layer.bases.source_slot(index, id))?
+        })?;
+        let raw = home.placements.raw(at);
+        let Out::Any(Any::Buffer(bytes)) = array.get(txn, raw)? else {
+            return None;
+        };
+        let source = strokes::record(&bytes)?.0;
+        let is_piece = layers.iter().any(|layer| layer.bases.is_piece(id));
+        (source == id || is_piece).then_some((raw, source))
+    });
+    let (raw, source) = candidate.or_else(|| {
+        array.iter(txn).enumerate().find_map(|(raw, value)| {
+            let Out::Any(Any::Buffer(bytes)) = value else {
+                return None;
+            };
+            (strokes::record(&bytes)?.0 == id).then_some((raw as u32, id))
+        })
+    })?;
+    let slot = array.sticky_index(txn, raw, Assoc::After)?;
+    Some(Backing::Packed {
+        array,
+        slot,
+        source,
+    })
+}
+
+pub(super) fn source_page_home(
+    txn: &impl ReadTxn,
+    bucket: &MapRef,
+    homes: &MapRef,
+    id: Id,
+    hint: Option<Id>,
+) -> Option<(Id, MapRef, MapRef)> {
+    if let Some((home, members)) = page_home(txn, homes, id, hint) {
+        return Some((id, home, members));
+    }
+    let parents = strokes::recorded_cut_parents(txn, bucket);
+    let mut candidate = id;
+    for _ in 0..parents.len() {
+        candidate = *parents.get(&candidate)?;
+        if let Some((home, members)) = page_home(txn, homes, candidate, None) {
+            return Some((candidate, home, members));
+        }
+    }
+    None
+}
+
+pub(super) fn page_home(
+    txn: &impl ReadTxn,
+    homes: &MapRef,
+    id: Id,
+    hint: Option<Id>,
+) -> Option<(MapRef, MapRef)> {
+    let key = id.to_string();
+    let members = hint
+        .and_then(|page| match homes.get(txn, &page.to_string()) {
+            Some(Out::YMap(members)) if members.contains_key(txn, &key) => Some(members),
+            _ => None,
+        })
+        .or_else(|| {
+            homes.iter(txn).find_map(|(_, value)| {
+                let Out::YMap(members) = value else {
+                    return None;
+                };
+                members.contains_key(txn, &key).then_some(members)
+            })
+        })?;
+    let Out::YMap(home) = members.get(txn, &key)? else {
+        return None;
+    };
+    Some((home, members))
+}
+
+impl Document {
+    pub(super) fn prepare_page_ink(
+        &self,
+        page: Id,
+        id: Id,
+        previous: PreviousInkLocation,
+        place: Placement,
+        displacement: [f32; 2],
+        fallback: [f32; 2],
+        scale: f32,
+    ) -> Option<Any> {
+        let (layer, _) = self.find_block(page)?;
+        let page_data = page_of(&self.layers, layer, page)?;
+        let order = if let Some(AttachedInk::Text(existing)) =
+            self.registered_ink.get(&id).map(|entry| &entry.placement)
+            && existing.page == page
+        {
+            existing.order
+        } else {
+            page_data
+                .ink
+                .last()
+                .map_or(Some(0), |ink| ink.order.checked_add(1))?
+        };
+        let placement = PageInkPlacement {
+            page,
+            previous,
+            placement: place,
+            displacement,
+            fallback,
+            order,
+            scale,
+        };
+        Some(Any::Buffer(placement.encode()?.into()))
+    }
+
+    pub(super) fn write_page_ink(
+        &self,
+        txn: &mut TransactionMut,
+        owner: Id,
+        page: Id,
+        id: Id,
+        points: &stroke::Geometry,
+        placement: Any,
+    ) -> Option<()> {
+        let register = self.ink_placement(txn, owner)?;
+        let Some(Out::YMap(bucket)) = self.buckets.get(txn, &owner.to_string()) else {
+            return None;
+        };
+        let Some(Out::YMap(homes)) = bucket.get(txn, HOMES) else {
+            return None;
+        };
+        let page = page.to_string();
+        let members = match homes.get(txn, &page) {
+            Some(Out::YMap(members)) => members,
+            _ => homes.insert(txn, page, MapPrelim::default()),
+        };
+        let key = id.to_string();
+        members.insert(
+            txn,
+            key.clone(),
+            MapPrelim::from_iter([(
+                "points",
+                In::from(Any::Buffer(Arc::from(points.bytes().as_ref()))),
+            )]),
+        );
+        register.insert(txn, key, placement);
+        Some(())
+    }
+
+    pub(super) fn refresh_registered_ink(
+        txn: &impl ReadTxn,
+        buckets: &MapRef,
+        registry: (
+            &mut HashMap<Id, RegisteredInk>,
+            &mut HashMap<Arc<str>, HashSet<Id>>,
+        ),
+        layers: &[Layer],
+        whole: &HashSet<Arc<str>>,
+        mut edits: HashMap<Arc<str>, HashMap<Id, Option<Id>>>,
+        origins: &mut HashMap<Id, [f32; 2]>,
+    ) -> HashSet<Id> {
+        let (records, awaiting) = registry;
+        for key in whole {
+            if let Some(pending) = awaiting.remove(key) {
+                edits
+                    .entry(key.clone())
+                    .or_default()
+                    .extend(pending.into_iter().map(|id| (id, None)));
+            }
+        }
+        if !whole.is_empty() {
+            for (id, entry) in records.iter() {
+                let owner = entry.owner.to_string();
+                if whole.contains(owner.as_str()) {
+                    edits
+                        .entry(Arc::from(owner))
+                        .or_default()
+                        .entry(*id)
+                        .or_insert(None);
+                }
+            }
+        }
+        for key in whole {
+            let Some((_, homes, register)) = Self::page_ink_maps(txn, buckets, key) else {
+                continue;
+            };
+            let dirty = edits.entry(key.clone()).or_default();
+            for (id, value) in register.iter(txn) {
+                if let (Ok(id), Out::Any(Any::Buffer(bytes))) = (id.parse(), value)
+                    && AttachedInk::decode(&bytes).is_some()
+                {
+                    dirty.entry(id).or_insert(None);
+                }
+            }
+            for (page, members) in homes.iter(txn) {
+                let (Ok(page), Out::YMap(members)) = (page.parse::<Id>(), members) else {
+                    continue;
+                };
+                dirty.extend(
+                    members
+                        .keys(txn)
+                        .filter_map(|id| Some((id.parse().ok()?, Some(page)))),
+                );
+            }
+        }
+        let mut changed = HashSet::new();
+        for (owner, ids) in edits {
+            let Ok(owner_id) = owner.parse::<Id>() else {
+                continue;
+            };
+            let maps = Self::page_ink_maps(txn, buckets, &owner);
+            for (id, hint) in ids {
+                let old = records.remove(&id);
+                let key = id.to_string();
+                let placement = maps.as_ref().and_then(|(_, _, register)| {
+                    let Out::Any(Any::Buffer(bytes)) = register.get(txn, &key)? else {
+                        return None;
+                    };
+                    AttachedInk::decode(&bytes)
+                });
+                let wanted = placement.is_some();
+                let next = maps.as_ref().and_then(|(bucket, homes, _)| {
+                    let placement = placement?;
+                    let backing = old
+                        .as_ref()
+                        .filter(|old| old.owner == owner_id)
+                        .and_then(|old| match &old.backing {
+                            Backing::Page {
+                                members, source, ..
+                            } if hint.is_none() && !whole.contains(&owner) => {
+                                let Out::YMap(home) = members.get(txn, &source.to_string())?
+                                else {
+                                    return None;
+                                };
+                                Some(Backing::Page {
+                                    home,
+                                    members: members.clone(),
+                                    source: *source,
+                                })
+                            }
+                            Backing::Packed {
+                                array,
+                                slot,
+                                source,
+                            } if stroke_array(txn, bucket).as_ref() == Some(array)
+                                && with_packed(txn, array, slot, *source, |_, _| ())
+                                    .is_some() =>
+                            {
+                                Some(old.backing.clone())
+                            }
+                            _ => None,
+                        })
+                        .or_else(|| {
+                            let (source, home, members) =
+                                source_page_home(txn, bucket, homes, id, hint)?;
+                            Some(Backing::Page {
+                                home,
+                                members,
+                                source,
+                            })
+                        })
+                        .or_else(|| locate_packed(txn, bucket, layers, owner_id, id))?;
+                    Some(RegisteredInk {
+                        id,
+                        owner: owner_id,
+                        bucket: bucket.clone(),
+                        backing,
+                        placement,
+                        cut: None,
+                        suppressed: false,
+                        inherited_from: None,
+                    })
+                });
+                if old.as_ref().map(|entry| &entry.placement)
+                    != next.as_ref().map(|entry| &entry.placement)
+                {
+                    origins.remove(&id);
+                }
+                if old.is_some() || next.is_some() {
+                    changed.insert(id);
+                }
+                if wanted && next.is_none() {
+                    awaiting.entry(owner.clone()).or_default().insert(id);
+                } else if let Some(pending) = awaiting.get_mut(&owner) {
+                    pending.remove(&id);
+                    if pending.is_empty() {
+                        awaiting.remove(&owner);
+                    }
+                }
+                if let Some(next) = next {
+                    records.insert(id, next);
+                }
+            }
+        }
+        Self::refresh_cut_placements(txn, records, &mut changed);
+        changed
+    }
+
+    fn refresh_cut_placements(
+        txn: &impl ReadTxn,
+        records: &mut HashMap<Id, RegisteredInk>,
+        changed: &mut HashSet<Id>,
+    ) {
+        let affected: HashSet<_> = changed.iter().copied().collect();
+        let former: Vec<_> = records
+            .iter()
+            .filter_map(|(&id, entry)| {
+                entry
+                    .inherited_from
+                    .filter(|parent| affected.contains(parent))
+                    .map(|_| id)
+            })
+            .collect();
+        for id in former {
+            records.remove(&id);
+            changed.insert(id);
+        }
+        let mut groups = HashMap::new();
+        let mut owners_with_cuts = HashMap::new();
+        for &id in &affected {
+            let Some(entry) = records.get(&id) else {
+                continue;
+            };
+            if !*owners_with_cuts.entry(entry.owner).or_insert_with(|| {
+                matches!(entry.bucket.get(txn, strokes::CUTS), Some(Out::YMap(cuts)) if cuts.len(txn) > 0)
+            }) {
+                continue;
+            }
+            groups
+                .entry((entry.owner, entry.source()))
+                .or_insert_with(|| (entry.backing.clone(), entry.bucket.clone()));
+        }
+        for ((owner, source), (backing, bucket)) in groups {
+            let Some(bytes) = backing_bytes(txn, &backing) else {
+                continue;
+            };
+            let Some(pieces) = strokes::source_pieces(txn, &bucket, source, bytes) else {
+                continue;
+            };
+            let Some(Out::YMap(register)) = bucket.get(txn, destinations::INK_PLACEMENT) else {
+                continue;
+            };
+            let placement = |id: Id| match register.get(txn, &id.to_string()) {
+                Some(Out::Any(Any::Buffer(bytes))) => Some(AttachedInk::decode(&bytes)),
+                _ => None,
+            };
+            let aliases: HashMap<_, _> = pieces
+                .items
+                .iter()
+                .map(|piece| (piece.id, &piece.aliases))
+                .collect();
+            let authored = |id| {
+                std::iter::once(id)
+                    .chain(
+                        aliases
+                            .get(&id)
+                            .into_iter()
+                            .flat_map(|aliases| aliases.iter().copied()),
+                    )
+                    .find_map(placement)
+            };
+            let mut resolved: HashMap<Id, Option<AttachedInk>> = HashMap::new();
+            let mut assignments = HashMap::new();
+            for piece in &pieces.items {
+                let id = piece.id;
+                let mut current = id;
+                let mut path = Vec::new();
+                let placed = loop {
+                    if let Some(found) = resolved.get(&current) {
+                        break found.clone();
+                    }
+                    if let Some(found) = authored(current) {
+                        break found;
+                    }
+                    if current == source || path.len() > pieces.parents.len() {
+                        break None;
+                    }
+                    path.push(current);
+                    let parent = pieces.parents.get(&current).copied().unwrap_or(source);
+                    current = pieces.aliases.get(&parent).copied().unwrap_or(parent);
+                    if current != source && !pieces.parents.contains_key(&current) {
+                        current = source;
+                    }
+                };
+                for id in path {
+                    resolved.insert(id, placed.clone());
+                }
+                assignments.insert(id, (placed, authored(id).is_none()));
+            }
+            for entry in records
+                .values_mut()
+                .filter(|entry| entry.owner == owner && entry.source() == source)
+            {
+                entry.suppressed = true;
+                changed.insert(entry.id);
+            }
+            for piece in pieces.items {
+                let id = piece.id;
+                let Some((Some(placement), inherited)) = assignments.remove(&id) else {
+                    continue;
+                };
+                records.insert(
+                    id,
+                    RegisteredInk {
+                        id,
+                        owner,
+                        bucket: bucket.clone(),
+                        backing: backing.clone(),
+                        placement,
+                        cut: Some(piece),
+                        suppressed: false,
+                        inherited_from: inherited.then_some(source),
+                    },
+                );
+                changed.insert(id);
+            }
+        }
+    }
+
+    fn page_ink_maps(
+        txn: &impl ReadTxn,
+        buckets: &MapRef,
+        owner: &str,
+    ) -> Option<(MapRef, MapRef, MapRef)> {
+        let Out::YMap(bucket) = buckets.get(txn, owner)? else {
+            return None;
+        };
+        match (
+            bucket.get(txn, HOMES),
+            bucket.get(txn, destinations::INK_PLACEMENT),
+        ) {
+            (Some(Out::YMap(homes)), Some(Out::YMap(register))) => {
+                Some((bucket, homes, register))
+            }
+            _ => None,
+        }
+    }
+
+    pub(super) fn project_registered_ink(
+        txn: &impl ReadTxn,
+        buckets: &MapRef,
+        records: &HashMap<Id, RegisteredInk>,
+        layers: &mut [Layer],
+        projection: (&mut HashMap<Id, Id>, &mut BTreeSet<Id>),
+        origins: &mut HashMap<Id, [f32; 2]>,
+        changed: Option<HashSet<Id>>,
+    ) {
+        let (projected, unprojected) = projection;
+        let ids = changed.unwrap_or_else(|| {
+            records
+                .keys()
+                .chain(projected.keys())
+                .chain(unprojected.iter())
+                .copied()
+                .collect()
+        });
+        let mut by_page = HashMap::<Id, Vec<(Id, &RegisteredInk)>>::new();
+        let mut previous_pages = HashSet::new();
+        for &id in &ids {
+            if let Some(page) = projected.remove(&id) {
+                previous_pages.insert(page);
+            }
+            if let Some(entry) = records.get(&id).filter(|entry| !entry.suppressed) {
+                by_page
+                    .entry(entry.placement.frame())
+                    .or_default()
+                    .push((id, entry));
+            }
+        }
+        for layer in layers.iter_mut() {
+            for block in &mut layer.blocks {
+                let BlockKind::Page(page) = &mut block.kind else {
+                    continue;
+                };
+                if previous_pages.contains(&block.id) {
+                    page.ink.retain(|ink| !ids.contains(&ink.id));
+                }
+                let Some(entries) = by_page.remove(&block.id) else {
+                    continue;
+                };
+                let owner = layer.imports.get(&block.id).copied().unwrap_or(layer.id);
+                let Some(Out::YMap(bucket)) = buckets.get(txn, &owner.to_string()) else {
+                    continue;
+                };
+                let Some(Out::YMap(blocks)) = bucket.get(txn, "blocks") else {
+                    continue;
+                };
+                let Some(Out::YMap(record)) = blocks.get(txn, &block.id.to_string()) else {
+                    continue;
+                };
+                let Some(Out::YArray(nodes)) = record.get(txn, "nodes") else {
+                    continue;
+                };
+                let batch = entries.len() > 1;
+                for (id, entry) in entries {
+                    let AttachedInk::Text(place) = &entry.placement else {
+                        continue;
+                    };
+                    if !place.placement.pos.0.get_offset(txn).is_some_and(|offset| {
+                        std::ptr::eq(offset.branch.as_ref(), nodes.as_ref())
+                    }) {
+                        continue;
+                    }
+                    let Some(points) =
+                        Self::posed_points(txn, entry, (place.displacement, place.scale))
+                    else {
+                        continue;
+                    };
+                    let [x, y] = place.fallback;
+                    let [dx, dy] = place.displacement;
+                    origins
+                        .entry(id)
+                        .or_insert([x - dx - block.rect[0], y - dy - block.rect[1]]);
+                    let ink =
+                        Ink::from_geometry(id, place.order, place.placement.clone(), points);
+                    if batch {
+                        page.ink.push(ink);
+                    } else {
+                        let at = page
+                            .ink
+                            .partition_point(|other| (other.order, other.id) < (ink.order, id));
+                        page.ink.insert(at, ink);
+                    }
+                    projected.insert(id, block.id);
+                }
+                if batch {
+                    page.ink.sort_unstable_by_key(|ink| (ink.order, ink.id));
+                }
+            }
+        }
+        for id in ids {
+            if projected.contains_key(&id) {
+                unprojected.remove(&id);
+            } else {
+                origins.remove(&id);
+                if records.get(&id).is_some_and(|entry| !entry.suppressed) {
+                    unprojected.insert(id);
+                } else {
+                    unprojected.remove(&id);
+                }
+            }
+        }
+    }
+
+    pub fn fallback_ink(&self) -> Vec<FallbackInk> {
+        if self.unprojected_ink.is_empty() {
+            return Vec::new();
+        }
+        let txn = self.doc.transact();
+        self.unprojected_ink
+            .iter()
+            .filter_map(|&id| self.read_fallback_ink(&txn, id))
+            .collect()
+    }
+
+    pub fn fallback_ink_layer(&self, page: BlockId, id: Id) -> Option<LayerId> {
+        self.fallback_ink_layer_in(&self.doc.transact(), page, id)
+    }
+
+    pub(super) fn fallback_ink_layer_in(
+        &self,
+        txn: &impl ReadTxn,
+        page: BlockId,
+        id: Id,
+    ) -> Option<LayerId> {
+        let entry = self.registered_ink.get(&id)?;
+        (entry.placement.frame() == page
+            && self.unprojected_ink.contains(&id)
+            && match entry.placement {
+                AttachedInk::Text(_) => true,
+                AttachedInk::Pdf(place) => self.pdf_ink_affine(txn, &place).is_none(),
+            })
+        .then(|| self.fallback_layer(entry))?
+    }
+
+    fn pdf_ink_affine(
+        &self,
+        txn: &impl ReadTxn,
+        place: &PdfInkPlacement,
+    ) -> Option<([f32; 2], f32)> {
+        let ([x, y, _, _], scale) = self.pdf_page_rect_in(txn, place.frame, place.page)?;
+        place.projected_affine([x, y], scale)
+    }
+
+    /// Resolved PDF annotations in world coordinates. Missing targets are exposed by fallback_ink.
+    pub fn pdf_ink(&self) -> Vec<FallbackInk> {
+        if self.unprojected_ink.is_empty() {
+            return Vec::new();
+        }
+        let txn = self.doc.transact();
+        self.unprojected_ink
+            .iter()
+            .filter_map(|&id| self.read_pdf_ink(&txn, id))
+            .collect()
+    }
+
+    pub(super) fn read_pdf_ink(&self, txn: &impl ReadTxn, id: Id) -> Option<FallbackInk> {
+        let entry = self.registered_ink.get(&id)?;
+        let AttachedInk::Pdf(place) = &entry.placement else {
+            return None;
+        };
+        if entry.suppressed {
+            return None;
+        }
+        let layer = self.find_block(place.frame)?.0;
+        let affine = self.pdf_ink_affine(txn, place)?;
+        Self::world_ink(txn, entry, layer, affine)
+    }
+
+    pub fn pdf_ink_target(&self, frame: Id, id: Id) -> Option<Id> {
+        let entry = self.registered_ink.get(&id)?;
+        match entry.placement {
+            AttachedInk::Pdf(place) if !entry.suppressed && place.frame == frame => {
+                Some(place.page)
+            }
+            _ => None,
+        }
+    }
+
+    fn fallback_layer(&self, entry: &RegisteredInk) -> Option<LayerId> {
+        let previous = match entry.placement.previous() {
+            PreviousInkLocation::Layer(layer) => Some(layer),
+            PreviousInkLocation::Page(page) => self
+                .find_block(page)
+                .filter(|(_, block)| {
+                    matches!(block.kind, BlockKind::Page(_) | BlockKind::Pdf { .. })
+                })
+                .map(|(layer, _)| layer),
+        };
+        previous
+            .into_iter()
+            .chain([entry.owner])
+            .find(|id| self.layers.iter().any(|layer| layer.id == *id))
+    }
+
+    pub(super) fn read_fallback_ink(&self, txn: &impl ReadTxn, id: Id) -> Option<FallbackInk> {
+        let entry = self.registered_ink.get(&id)?;
+        let layer = self.fallback_ink_layer_in(txn, entry.placement.frame(), id)?;
+        Self::world_ink(txn, entry, layer, entry.placement.fallback())
+    }
+
+    fn world_ink(
+        txn: &impl ReadTxn,
+        entry: &RegisteredInk,
+        layer: LayerId,
+        affine: ([f32; 2], f32),
+    ) -> Option<FallbackInk> {
+        let points = Self::posed_points(txn, entry, affine)?;
+        let bounds = points.bounds();
+        let (points, wide) = match points {
+            stroke::Geometry::Packed(points) => (points, Vec::new()),
+            stroke::Geometry::Wide(points) => (Vec::new(), points),
+        };
+        Some(FallbackInk {
+            id: entry.id,
+            layer,
+            page: entry.placement.frame(),
+            points,
+            wide,
+            bounds,
+        })
+    }
+
+    pub fn unresolved_ink(&self) -> Vec<UnresolvedInk> {
+        let txn = self.doc.transact();
+        self.unprojected_ink
+            .iter()
+            .filter_map(|&id| {
+                let entry = self.registered_ink.get(&id)?;
+                if let AttachedInk::Pdf(place) = entry.placement
+                    && self.pdf_ink_affine(&txn, &place).is_some()
+                {
+                    return None;
+                }
+                Some(UnresolvedInk {
+                    id,
+                    page: entry.placement.frame(),
+                    owner: entry.owner,
+                    authored_offset: entry.placement.fallback().0,
+                })
+            })
+            .collect()
+    }
+
+    pub fn reassign_unresolved_ink(
+        &mut self,
+        id: Id,
+        page: Id,
+        node: usize,
+        origin: [f32; 2],
+    ) -> Option<ElementHandle> {
+        if !self.unprojected_ink.contains(&id) || self.is_locked(&ElementHandle::Block(page)) {
+            return None;
+        }
+        let entry = self.registered_ink.get(&id)?;
+        let previous = entry.placement.frame();
+        let txn = self.doc.transact();
+        // Without a surviving layer the ink is invisible, so its own lock is checked directly.
+        if matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(&txn, &place).is_some())
+            || entry.explicitly_locked(&txn)
+            || self
+                .fallback_layer(entry)
+                .is_some_and(|layer| self.layer_locked(layer))
+        {
+            return None;
+        }
+        let frame = self.frame_rect(page)?;
+        let (fallback, scale) = entry.placement.fallback();
+        let (space_before, makes_space) = match &entry.placement {
+            AttachedInk::Text(place) => {
+                (place.placement.space_before, place.placement.makes_space)
+            }
+            AttachedInk::Pdf(_) => (0., false),
+        };
+        let displacement = [
+            fallback[0] - frame[0] - origin[0],
+            fallback[1] - frame[1] - origin[1],
+        ];
+        Self::posed_points(&txn, entry, (displacement, scale))?;
+        drop(txn);
+        let placement = self.prepare_page_ink(
+            page,
+            id,
+            PreviousInkLocation::Page(previous),
+            Placement {
+                pos: self.page_anchor(page, node, true)?,
+                space_before,
+                makes_space,
+            },
+            displacement,
+            fallback,
+            scale,
+        )?;
+        self.write_registered_placement(entry.owner, id, page, placement)
+    }
+
+    fn home_points(txn: &impl ReadTxn, entry: &RegisteredInk) -> Option<stroke::Geometry> {
+        if let Some(bytes) = entry.properties(txn).geometry {
+            return stroke::Geometry::read(&bytes);
+        }
+        if let Some(cut) = &entry.cut {
+            return stroke::Geometry::read(strokes::record(&cut.points)?.1);
+        }
+        match &entry.backing {
+            Backing::Page { home, .. } => {
+                let Out::Any(Any::Buffer(bytes)) = home.get(txn, "points")? else {
+                    return None;
+                };
+                stroke::Geometry::read(&bytes)
+            }
+            Backing::Packed {
+                array,
+                slot,
+                source,
+            } => with_packed(txn, array, slot, *source, |_, points| {
+                stroke::Geometry::read(points)
+            })?,
+        }
+    }
+
+    fn posed_points(
+        txn: &impl ReadTxn,
+        entry: &RegisteredInk,
+        (offset, scale): ([f32; 2], f32),
+    ) -> Option<stroke::Geometry> {
+        let props = entry.properties(txn);
+        let color = props.color.or_else(|| match &entry.backing {
+            Backing::Page { home, .. } => number(home.get(txn, "color"))
+                .filter(|&v| (0. ..=127.).contains(&v))
+                .map(|v| v as u8),
+            _ => None,
+        });
+        let [x, y] = props.offset;
+        Self::home_points(txn, entry)?.placed([offset[0] + x, offset[1] + y], scale, color)
+    }
+
+    pub(super) fn registered_ink_home(&self, page: Id, id: Id) -> Option<MapRef> {
+        let entry = self.registered_ink.get(&id)?;
+        if self.registered_ink_visible(page, id)
+            && let Backing::Page { home, source, .. } = &entry.backing
+            && *source == id
+        {
+            return Some(home.clone());
+        }
+        None
+    }
+
+    pub(super) fn registered_ink_visible(&self, page: Id, id: Id) -> bool {
+        self.registered_ink_visible_in(&self.doc.transact(), page, id)
+    }
+
+    pub(super) fn registered_ink_visible_in(
+        &self,
+        txn: &impl ReadTxn,
+        page: Id,
+        id: Id,
+    ) -> bool {
+        let Some(entry) = self.registered_ink.get(&id) else {
+            return false;
+        };
+        !entry.suppressed
+            && entry.placement.frame() == page
+            && (self.ink(page, id).is_some()
+                || self.fallback_ink_layer_in(txn, page, id).is_some()
+                || matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(txn, &place).is_some()))
+    }
+
+    pub(super) fn registered_stroke_lock(&self, txn: &impl ReadTxn, page: Id, id: Id) -> bool {
+        self.registered_ink_visible_in(txn, page, id)
+            && self
+                .registered_ink
+                .get(&id)
+                .is_some_and(|entry| entry.explicitly_locked(txn))
+    }
+
+    pub(super) fn set_registered_stroke_lock(
+        &mut self,
+        page: Id,
+        id: Id,
+        locked: bool,
+    ) -> bool {
+        if !self.registered_ink_visible(page, id) {
+            return false;
+        }
+        let entry = &self.registered_ink[&id];
+        let key = format!("locked:{id}");
+        let mut txn = self.doc.transact_mut_with(LOCAL);
+        if let Some(cut) = &entry.cut {
+            for alias in &cut.aliases {
+                entry.bucket.remove(&mut txn, &format!("locked:{alias}"));
+            }
+        }
+        if let Backing::Page { home, source, .. } = &entry.backing
+            && *source == id
+        {
+            home.remove(&mut txn, "locked");
+        }
+        if locked {
+            entry.bucket.insert(&mut txn, key, true);
+        } else {
+            entry.bucket.remove(&mut txn, &key);
+        }
+        true
+    }
+
+    pub(super) fn set_registered_geometry(
+        &mut self,
+        page: Id,
+        id: Id,
+        points: &stroke::Geometry,
+    ) -> bool {
+        let txn = self.doc.transact();
+        if !self.registered_ink_visible_in(&txn, page, id) {
+            return false;
+        }
+        let entry = &self.registered_ink[&id];
+        let ([x, y], scale) = match &entry.placement {
+            AttachedInk::Text(place) if self.projected_ink.contains_key(&id) => {
+                (place.displacement, place.scale)
+            }
+            AttachedInk::Text(_) => return false,
+            AttachedInk::Pdf(place) => self
+                .pdf_ink_affine(&txn, place)
+                .unwrap_or_else(|| entry.placement.fallback()),
+        };
+        let [dx, dy] = entry.properties(&txn).offset;
+        drop(txn);
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let Some(points) = points.mapped(
+            |[a, b, r]| [(a - x - dx) / scale, (b - y - dy) / scale, r / scale],
+            None,
+        ) else {
+            return true;
+        };
+        let key = entry
+            .cut
+            .as_ref()
+            .map_or_else(|| id.to_string(), |piece| piece.piece.key(id));
+        strokes::Properties::read(&txn, &entry.bucket).write_geometry(&mut txn, key, &points);
+        drop(txn);
+        self.project_pending();
+        true
+    }
+
+    pub(super) fn recolor_registered_ink(&mut self, page: Id, id: Id, color: u8) -> bool {
+        if !self.registered_ink_visible(page, id) {
+            return false;
+        }
+        let entry = &self.registered_ink[&id];
+        let mut txn = self.doc.transact_mut_with(CUT);
+        strokes::Properties::read(&txn, &entry.bucket).write_color(&mut txn, id, color);
+        drop(txn);
+        self.project_pending();
+        true
+    }
+
+    /// Cuts an anchored stroke in its backing coordinate space.
+    /// Returns false for legacy page-local records handled by the caller.
+    pub fn cut_registered_ink(
+        &mut self,
+        page: BlockId,
+        id: Id,
+        circles: &[([f32; 2], f32)],
+    ) -> bool {
+        let Some(entry) = self
+            .registered_ink
+            .get(&id)
+            .filter(|entry| entry.placement.frame() == page && !entry.suppressed)
+        else {
+            return false;
+        };
+        if self.is_locked(&ElementHandle::Ink { page, id }) {
+            return true;
+        }
+        let Some(([x, y], scale)) = self.registered_world_affine(&self.doc.transact(), entry)
+        else {
+            return true;
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let Some(Out::YMap(cuts)) = entry.bucket.get(&txn, strokes::CUTS) else {
+            return true;
+        };
+        let edit = entry.properties(&txn);
+        let [dx, dy] = edit.offset;
+        let local: Vec<_> = circles
+            .iter()
+            .filter_map(|&([cx, cy], radius)| {
+                let center = [(cx - x - dx) / scale, (cy - y - dy) / scale];
+                let radius = radius / scale;
+                (center.into_iter().all(f32::is_finite) && radius.is_finite() && radius >= 0.)
+                    .then_some((center, radius))
+            })
+            .collect();
+        let owned;
+        let piece = if let Some(cut) = &entry.cut
+            && edit.geometry.is_none()
+        {
+            &cut.piece
+        } else {
+            let Some(points) = Self::home_points(&txn, entry) else {
+                return true;
+            };
+            owned = strokes::Piece::from_points(id, points);
+            &owned
+        };
+        let erased = piece.erase(&mut txn, &cuts, id, &edit, &local);
+        drop(txn);
+        if erased {
+            self.project_pending();
+        }
+        true
+    }
+
+    pub(super) fn dead_page_ink(&self, txn: &mut TransactionMut, id: Id) {
+        if let Some(entry) = self.registered_ink.get(&id) {
+            // Membership is independent of the register. A delayed placement
+            // cannot display a deleted record.
+            if let Some(cut) = &entry.cut {
+                if let Some(Out::YMap(cuts)) = entry.bucket.get(txn, strokes::CUTS) {
+                    cut.piece.delete(txn, &cuts);
+                }
+                // The placement can still be the surviving descendants' ancestor.
+                return;
+            } else {
+                match &entry.backing {
+                    Backing::Page { members, .. } => {
+                        members.remove(txn, &id.to_string());
+                    }
+                    Backing::Packed {
+                        array,
+                        slot,
+                        source,
+                    } => {
+                        if let Some(at) = packed_index(txn, array, slot, *source) {
+                            array.remove(txn, at);
+                        }
+                    }
+                }
+            }
+            strokes::Properties::read(txn, &entry.bucket).remove(txn, id);
+            self.remove_ink_route(txn, entry.owner, id);
+        }
+    }
+
+    pub(super) fn delete_observed_page_ink(&self, txn: &mut TransactionMut, page: Id) {
+        let Some((_, block)) = self.find_block(page) else {
+            return;
+        };
+        match &block.kind {
+            BlockKind::Page(page) => {
+                for ink in &page.ink {
+                    self.dead_page_ink(txn, ink.id);
+                }
+            }
+            BlockKind::Pdf { .. } => {
+                for id in self.resolved_pdf_ink_ids(txn, page) {
+                    self.dead_page_ink(txn, id);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    pub(super) fn resolved_pdf_ink_ids(&self, txn: &impl ReadTxn, frame: BlockId) -> Vec<Id> {
+        self.unprojected_ink.iter().copied().filter(|id| {
+            matches!(self.registered_ink[id].placement,
+                AttachedInk::Pdf(place) if place.frame == frame && self.pdf_ink_affine(txn, &place).is_some())
+        }).collect()
+    }
+
+    pub(super) fn retains_page_ink(&self, owner: Id, deleting: &HashSet<Id>) -> bool {
+        let txn = self.doc.transact();
+        self.registered_ink.values().any(|entry| {
+            entry.owner == owner && (!deleting.contains(&entry.placement.frame()) ||
+                matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(&txn, &place).is_none()))
+        })
+    }
+
+    pub(super) fn reanchor_registered(
+        &mut self,
+        id: Id,
+        previous: Id,
+        page: Id,
+        at: [f32; 2],
+        place: Placement,
+    ) -> Option<ElementHandle> {
+        let record = self.registered_ink.get(&id)?;
+        let (fallback, scale) = self.registered_world_affine(&self.doc.transact(), record)?;
+        let displacement = [fallback[0] - at[0], fallback[1] - at[1]];
+        Self::posed_points(&self.doc.transact(), record, (displacement, scale))?;
+        let placement = self.prepare_page_ink(
+            page,
+            id,
+            PreviousInkLocation::Page(previous),
+            place,
+            displacement,
+            fallback,
+            scale,
+        )?;
+        self.write_registered_placement(record.owner, id, page, placement)
+    }
+
+    pub(super) fn release_registered(&mut self, page: Id, id: Id) -> Option<ElementHandle> {
+        let entry = self.registered_ink.get(&id)?;
+        let layer = self
+            .fallback_ink_layer(page, id)
+            .or_else(|| self.find_block(page).map(|(layer, _)| layer))?;
+        let (offset, scale) = self.registered_world_affine(&self.doc.transact(), entry)?;
+        if !offset.into_iter().all(f32::is_finite) {
+            return None;
+        }
+        let owner = entry.owner;
+        let route = destinations::Route {
+            owner,
+            previous: layer,
+            target: layer,
+            ink: true,
+            page_home: !entry.packed(),
+            conversion: offset.map(f32::to_bits),
+            scale: scale.to_bits(),
+        };
+        let bucket = self.bucket_map(layer)?;
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let register = self.ink_placement(&txn, owner)?;
+        let array = stroke_array(&txn, &bucket)?;
+        let Some(Out::YMap(active)) = bucket.get(&txn, placement::ACTIVE) else {
+            return None;
+        };
+        self.forget_routes_markers(&mut txn, &HashSet::from([id]));
+        let at = array.len(&txn);
+        Marker::write(&mut txn, &array, &active, at, id);
+        route.write(&mut txn, &register, id);
+        drop(txn);
+        self.project_pending();
+        Some(ElementHandle::Stroke {
+            layer,
+            index: self
+                .layers
+                .iter()
+                .find(|l| l.id == layer)?
+                .stroke_index(id)?,
+        })
+    }
+
+    fn registered_world_affine(
+        &self,
+        txn: &impl ReadTxn,
+        entry: &RegisteredInk,
+    ) -> Option<([f32; 2], f32)> {
+        if !self.registered_ink_visible_in(txn, entry.placement.frame(), entry.id) {
+            return None;
+        }
+        match &entry.placement {
+            AttachedInk::Pdf(place) => Some(
+                self.pdf_ink_affine(txn, place)
+                    .unwrap_or_else(|| entry.placement.fallback()),
+            ),
+            AttachedInk::Text(place) => {
+                Some(self.ink_origin(place.page, entry.id).map_or_else(
+                    || entry.placement.fallback(),
+                    |([x, y], _)| {
+                        (
+                            [x + place.displacement[0], y + place.displacement[1]],
+                            place.scale,
+                        )
+                    },
+                ))
+            }
+        }
+    }
+
+    fn prepare_pdf_ink(
+        &self,
+        frame: BlockId,
+        page: Id,
+        previous: PreviousInkLocation,
+        (offset, scale): ([f32; 2], f32),
+    ) -> Option<Any> {
+        let ([x, y, _, _], page_scale) = self.pdf_page_rect(frame, page)?;
+        let place = PdfInkPlacement {
+            frame,
+            page,
+            previous,
+            displacement: [(offset[0] - x) / page_scale, (offset[1] - y) / page_scale],
+            reference_scale: page_scale / scale,
+            fallback: offset,
+            fallback_scale: scale,
+        };
+        Some(Any::Buffer(place.encode()?.into()))
+    }
+
+    /// Author ink on the PDF without storing a second copy of its geometry.
+    pub fn anchor_ink_to_pdf(
+        &mut self,
+        element: &ElementHandle,
+        frame: BlockId,
+        page: Id,
+    ) -> Option<ElementHandle> {
+        if self.is_locked(element) || self.is_locked(&ElementHandle::Block(frame)) {
+            return None;
+        }
+        let (id, owner, previous, affine) = match *element {
+            ElementHandle::Stroke { layer, index } => {
+                let id = self.stroke_id(layer, index)?;
+                let bases = &self.layers.iter().find(|l| l.id == layer)?.bases;
+                self.display_stroke(layer, index)?;
+                let offset = bases
+                    .conversions
+                    .get(&id)
+                    .map_or([0.; 2], |(offset, _)| *offset);
+                (
+                    id,
+                    self.owner(layer, id),
+                    PreviousInkLocation::Layer(layer),
+                    (offset, bases.display_scale(id)),
+                )
+            }
+            ElementHandle::Ink { page, id } => {
+                let entry = self.registered_ink.get(&id)?;
+                if entry.placement.frame() != page {
+                    return None;
+                }
+                let affine = self.registered_world_affine(&self.doc.transact(), entry)?;
+                (id, entry.owner, PreviousInkLocation::Page(page), affine)
+            }
+            ElementHandle::Block(_) => return None,
+        };
+        let placement = self.prepare_pdf_ink(frame, page, previous, affine)?;
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let register = self.ink_placement(&txn, owner)?;
+        self.forget_routes_markers(&mut txn, &HashSet::from([id]));
+        register.insert(&mut txn, id.to_string(), placement);
+        drop(txn);
+        self.project_pending();
+        Some(ElementHandle::Ink { page: frame, id })
+    }
+
+    /// Commit a newly drawn stroke directly to an original or blank PDF page.
+    pub fn add_pdf_ink(
+        &mut self,
+        frame: BlockId,
+        page: Id,
+        layer: LayerId,
+        world: &stroke::Geometry,
+    ) -> Option<ElementHandle> {
+        if self.layer_locked(layer)
+            || self.is_locked(&ElementHandle::Block(frame))
+            || !stroke::valid_geometry(&world.bytes())
+        {
+            return None;
+        }
+        let id = Id::new();
+        let placement = self.prepare_pdf_ink(
+            frame,
+            page,
+            PreviousInkLocation::Layer(layer),
+            ([0.; 2], 1.),
+        )?;
+        let mut txn = self.doc.transact_mut_with(CUT);
+        self.write_page_ink(&mut txn, layer, frame, id, world, placement)?;
+        drop(txn);
+        self.project_pending();
+        Some(ElementHandle::Ink { page: frame, id })
+    }
+
+    pub(super) fn write_registered_placement(
+        &mut self,
+        owner: Id,
+        id: Id,
+        page: Id,
+        placement: Any,
+    ) -> Option<ElementHandle> {
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let map = self.ink_placement(&txn, owner)?;
+        map.insert(&mut txn, id.to_string(), placement);
+        drop(txn);
+        self.project_pending();
+        Some(ElementHandle::Ink { page, id })
+    }
+}

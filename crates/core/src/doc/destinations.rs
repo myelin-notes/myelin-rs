@@ -1,0 +1,677 @@
+//! Content stays in its original yrs parent. Only moved elements have an
+//! assignment. A missing destination falls back to the last observed layer.
+use super::*;
+use std::collections::BTreeMap;
+
+pub(super) const INK_PLACEMENT: &str = "inkPlacement";
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) struct Route {
+    pub owner: Id,
+    pub previous: Id,
+    pub target: Id,
+    pub ink: bool,
+    pub conversion: [u32; 2],
+    pub page_home: bool,
+    pub scale: u32,
+}
+
+impl Route {
+    fn layers(self) -> [Id; 3] {
+        [self.owner, self.previous, self.target]
+    }
+
+    pub(super) fn offset(self) -> [f32; 2] {
+        self.conversion.map(f32::from_bits)
+    }
+
+    pub(super) fn affine(self) -> ([f32; 2], f32) {
+        (self.offset(), f32::from_bits(self.scale))
+    }
+
+    pub(super) fn write(self, txn: &mut TransactionMut, map: &MapRef, id: Id) {
+        let scaled = self.ink && self.scale != 1f32.to_bits();
+        let extended = self.ink && (self.page_home || self.offset() != [0.; 2] || scaled);
+        let mut data = Vec::with_capacity(if scaled {
+            64
+        } else if extended {
+            60
+        } else {
+            48
+        });
+        if extended {
+            let flags = u8::from(self.page_home) | (u8::from(scaled) << 1);
+            data.extend([3, 1, flags, 0]);
+        }
+        for key in self.layers() {
+            data.extend(key.as_bytes());
+        }
+        if extended {
+            data.extend(self.conversion.into_iter().flat_map(u32::to_le_bytes));
+        }
+        if scaled {
+            data.extend(self.scale.to_le_bytes());
+        }
+        map.insert(txn, id.to_string(), Any::Buffer(data.into()));
+    }
+
+    fn read(value: Out, ink: bool) -> Option<Self> {
+        let Out::Any(Any::Buffer(data)) = value else {
+            return None;
+        };
+        Self::decode(&data, ink)
+    }
+
+    pub(super) fn decode(data: &[u8], ink: bool) -> Option<Self> {
+        let extended = ink && matches!(data.len(), 60 | 64);
+        let (data, page_home, conversion, scale) = if extended {
+            let flags = data[2];
+            let scaled = flags & 2 != 0;
+            if data[..2] != [3, 1]
+                || flags & !3 != 0
+                || data[3] != 0
+                || scaled != (data.len() == 64)
+            {
+                return None;
+            }
+            let bits = |at| Some(u32::from_le_bytes(data.get(at..at + 4)?.try_into().ok()?));
+            let conversion = [bits(52)?, bits(56)?];
+            if !conversion
+                .into_iter()
+                .map(f32::from_bits)
+                .all(f32::is_finite)
+            {
+                return None;
+            }
+            let scale = if scaled {
+                let scale = bits(60)?;
+                if !matches!(f32::from_bits(scale), value if value.is_finite() && value > 0. && value != 1.)
+                {
+                    return None;
+                }
+                scale
+            } else {
+                1f32.to_bits()
+            };
+            (&data[4..52], flags & 1 != 0, conversion, scale)
+        } else if data.len() == 48 {
+            (data, false, [0; 2], 1f32.to_bits())
+        } else {
+            return None;
+        };
+        let id = |i| Id::from_bytes(data[i..i + 16].try_into().ok()?);
+        Some(Self {
+            owner: id(0)?,
+            previous: id(16)?,
+            target: id(32)?,
+            ink,
+            page_home,
+            conversion,
+            scale,
+        })
+    }
+}
+
+impl Document {
+    /// Place a free stroke or block above the destination's current contents
+    /// within its band. Resolve transient stroke indices before writing.
+    pub fn move_to_layer(&mut self, element: &ElementHandle, destination: LayerId) -> bool {
+        if self.is_locked(element) || self.layer_locked(destination) {
+            return false;
+        }
+        let (from, id) = match *element {
+            ElementHandle::Block(id) => match self.find_block(id) {
+                Some((layer, _)) => (layer, id),
+                None => return false,
+            },
+            ElementHandle::Stroke { layer, index } => match self.stroke_id(layer, index) {
+                Some(id) => (layer, id),
+                None => return false,
+            },
+            ElementHandle::Ink { .. } => return false,
+        };
+        if from == destination || !self.layers.iter().any(|l| l.id == destination) {
+            return false;
+        }
+        let Some(bucket) = self.bucket_map(destination) else {
+            return false;
+        };
+        let owner = self.owner(from, id);
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let Some(array) = stroke_array(&txn, &bucket) else {
+            return false;
+        };
+        let Some(Out::YMap(active)) = bucket.get(&txn, placement::ACTIVE) else {
+            return false;
+        };
+        let routing = match element {
+            ElementHandle::Stroke { .. } => {
+                let Some(placements) = self.ink_placement(&txn, owner) else {
+                    return false;
+                };
+                placements
+            }
+            _ => self.destinations.clone(),
+        };
+        self.forget_routes_markers(&mut txn, &HashSet::from([id]));
+        let at = array.len(&txn);
+        placement::Marker::write(&mut txn, &array, &active, at, id);
+        let ink = matches!(element, ElementHandle::Stroke { .. });
+        let page_home = ink
+            && self
+                .routes
+                .values()
+                .any(|route| route.owner == owner && route.page_home)
+            && matches!(self.buckets.get(&txn, &owner.to_string()), Some(Out::YMap(bucket))
+                if matches!(bucket.get(&txn, page_ink::HOMES), Some(Out::YMap(homes))
+                    if page_ink::source_page_home(&txn, &bucket, &homes, id, None).is_some()));
+        let previous = self.routes.get(&id).filter(|route| route.ink == ink);
+        let (conversion, scale) = self
+            .layers
+            .iter()
+            .find(|layer| layer.id == from)
+            .and_then(|layer| layer.bases.conversions.get(&id))
+            .copied()
+            .unwrap_or(([0.; 2], 1.));
+        Route {
+            owner,
+            previous: from,
+            target: destination,
+            ink,
+            conversion: previous.map_or(conversion.map(f32::to_bits), |route| route.conversion),
+            page_home: page_home || previous.is_some_and(|route| route.page_home),
+            scale: previous.map_or(scale.to_bits(), |route| route.scale),
+        }
+        .write(&mut txn, &routing, id);
+        drop(txn);
+        self.project_pending();
+        true
+    }
+
+    pub(super) fn forget_routes_markers(&self, txn: &mut TransactionMut, ids: &HashSet<Id>) {
+        if ids.is_empty() {
+            return;
+        }
+        let keys: Vec<_> = ids.iter().map(ToString::to_string).collect();
+        let buckets: Vec<_> = self
+            .buckets
+            .iter(txn)
+            .filter_map(|(key, value)| {
+                let Out::YMap(bucket) = value else {
+                    return None;
+                };
+                Some((key.to_owned(), bucket))
+            })
+            .collect();
+        for (key, bucket) in buckets {
+            let Some(array) = stroke_array(txn, &bucket) else {
+                continue;
+            };
+            let Some(Out::YMap(active)) = bucket.get(txn, placement::ACTIVE) else {
+                continue;
+            };
+            let observed = keys.iter().any(|key| active.contains_key(txn, key));
+            let layer = self.layers.iter().find(|layer| layer.key.as_ref() == key);
+            let marker_matches = |m: &placement::Marker| ids.contains(&m.id);
+            let marker_positions = match layer {
+                Some(layer) => {
+                    let markers: Vec<_> = layer
+                        .placements
+                        .markers
+                        .iter()
+                        .filter(|m| marker_matches(m))
+                        .collect();
+                    if markers.iter().all(|m| {
+                        array
+                            .get(txn, m.at)
+                            .and_then(|value| placement::Marker::read(m.at, &value))
+                            .is_some_and(|found| found.token == m.token)
+                    }) {
+                        markers.iter().map(|m| m.at).collect()
+                    } else {
+                        scan_markers(txn, &array, marker_matches)
+                    }
+                }
+                None if observed => scan_markers(txn, &array, marker_matches),
+                None => continue,
+            };
+            for key in &keys {
+                active.remove(txn, key);
+            }
+            for at in marker_positions.into_iter().rev() {
+                array.remove(txn, at);
+            }
+        }
+    }
+
+    pub(super) fn ink_placement(&self, txn: &impl ReadTxn, owner: Id) -> Option<MapRef> {
+        let Out::YMap(bucket) = self.buckets.get(txn, &owner.to_string())? else {
+            return None;
+        };
+        let Out::YMap(placement) = bucket.get(txn, INK_PLACEMENT)? else {
+            return None;
+        };
+        Some(placement)
+    }
+
+    pub(super) fn remove_ink_route(&self, txn: &mut TransactionMut, owner: Id, id: Id) {
+        if let Some(placement) = self.ink_placement(txn, owner) {
+            placement.remove(txn, &id.to_string());
+        }
+    }
+
+    pub(super) fn owner(&self, layer: Id, id: Id) -> Id {
+        self.layers
+            .iter()
+            .find(|l| l.id == layer)
+            .and_then(|l| l.imports.get(&id))
+            .copied()
+            .unwrap_or(layer)
+    }
+}
+
+fn scan_markers(
+    txn: &impl ReadTxn,
+    array: &ArrayRef,
+    matches: impl Fn(&placement::Marker) -> bool,
+) -> Vec<u32> {
+    array
+        .iter(txn)
+        .enumerate()
+        .filter_map(|(at, value)| {
+            let marker = placement::Marker::read(at as u32, &value)?;
+            matches(&marker).then_some(marker.at)
+        })
+        .collect()
+}
+
+pub(super) type Routes = BTreeMap<Id, Route>;
+
+pub(super) fn read_routes(txn: &impl ReadTxn, blocks: &MapRef, buckets: &MapRef) -> Routes {
+    let mut routes: Routes = blocks
+        .iter(txn)
+        .filter_map(|(key, v)| Some((key.parse().ok()?, Route::read(v, false)?)))
+        .collect();
+    for (owner, bucket) in buckets.iter(txn) {
+        let (Ok(owner), Out::YMap(bucket)) = (owner.parse::<Id>(), bucket) else {
+            continue;
+        };
+        let Some(Out::YMap(placements)) = bucket.get(txn, INK_PLACEMENT) else {
+            continue;
+        };
+        routes.extend(placements.iter(txn).filter_map(|(key, v)| {
+            let route = Route::read(v, true)?;
+            (route.owner == owner).then_some((key.parse().ok()?, route))
+        }));
+    }
+    routes
+}
+
+pub(super) fn involved(routes: &Routes) -> HashSet<Arc<str>> {
+    routes
+        .values()
+        .flat_map(|r| r.layers())
+        .map(|id| Arc::from(id.to_string()))
+        .collect()
+}
+
+pub(super) fn single_route_change(routes: &Routes, previous: &Routes) -> Option<(Id, Route)> {
+    let mut changed = routes
+        .iter()
+        .filter(|(id, route)| previous.get(id) != Some(route));
+    let (&id, &route) = changed.next()?;
+    if changed.next().is_some() || previous.keys().any(|id| !routes.contains_key(id)) {
+        return None;
+    }
+    Some((id, route))
+}
+
+fn layer_pair(layers: &mut [Layer], src: usize, dst: usize) -> (&mut Layer, &mut Layer) {
+    debug_assert_ne!(src, dst);
+    if src < dst {
+        let (l, r) = layers.split_at_mut(dst);
+        (&mut l[src], &mut r[0])
+    } else {
+        let (l, r) = layers.split_at_mut(src);
+        (&mut r[0], &mut l[dst])
+    }
+}
+
+fn transfer_block(from: &mut Layer, to: &mut Layer, at: usize) {
+    let block = from.blocks.remove(at);
+    let pos = to
+        .blocks
+        .partition_point(|other| other.stack_key() < block.stack_key());
+    to.blocks.insert(pos, block);
+}
+
+pub(super) fn move_cached_block(layers: &mut [Layer], id: Id, route: Route) -> bool {
+    let from = layers.iter().position(|l| l.id == route.previous);
+    let to = layers.iter().position(|l| l.id == route.target);
+    let (Some(from), Some(to)) = (from, to) else {
+        return false;
+    };
+    if from == to || layers.iter().any(|l| l.stroke_index(id).is_some()) {
+        return false;
+    }
+    let (from, to) = layer_pair(layers, from, to);
+    if from.imports.get(&id).copied().unwrap_or(from.id) != route.owner
+        || to.blocks.iter().any(|b| b.id == id)
+    {
+        return false;
+    }
+    let Some(at) = from.blocks.iter().position(|b| b.id == id) else {
+        return false;
+    };
+    transfer_block(from, to, at);
+    from.imports.remove(&id);
+    if to.id != route.owner {
+        to.imports.insert(id, route.owner);
+    }
+    from.placements.order.take();
+    to.placements.order.take();
+    true
+}
+
+pub(super) fn project_stroke_move(
+    layers: &mut [Layer],
+    txn: &impl ReadTxn,
+    buckets: &MapRef,
+    id: Id,
+    route: Route,
+) -> bool {
+    if route.page_home || route.affine() != ([0.; 2], 1.) {
+        return false;
+    }
+    let Some(owner) = layers.iter().find(|l| l.id == route.owner) else {
+        return false;
+    };
+    if !owner.bases.cut_sources.is_empty() {
+        return false;
+    }
+    let Some(target) = layers.iter().position(|l| l.id == route.target) else {
+        return false;
+    };
+    let Some((source, index)) = layers.iter().enumerate().find_map(|(i, l)| {
+        let index = l.stroke_index(id)?;
+        let original_owner = l.imports.get(&id).copied().unwrap_or(l.id);
+        (original_owner == route.owner
+            && l.bases.get(index).is_some_and(|(found, _)| found == id))
+        .then_some((i, index))
+    }) else {
+        return false;
+    };
+    if source == target {
+        return true;
+    }
+    let (from, to) = layer_pair(layers, source, target);
+    if to.stroke_index(id).is_some() {
+        return false;
+    }
+    let Some(Out::YMap(bucket)) = buckets.get(txn, &to.key) else {
+        return false;
+    };
+    let Some(array) = stroke_array(txn, &bucket) else {
+        return false;
+    };
+
+    let returning = to.id == route.owner;
+    let (at, slot) = if returning {
+        let Some(&slot) = from.bases.foreign_sources.get(&id) else {
+            return false;
+        };
+        let raw = to.placements.raw(slot);
+        if !array.get(txn, raw).is_some_and(|value| {
+            matches!(value, Out::Any(Any::Buffer(bytes)) if strokes::record(&bytes).is_some_and(|(found, _)| found == id))
+        }) {
+            return false;
+        }
+        let Some(physical) = &to.bases.physical else {
+            return false;
+        };
+        (physical.partition_point(|&i| i < slot), slot)
+    } else {
+        let slot = array.len(txn) - to.placements.markers.len() as u32;
+        if to
+            .bases
+            .physical
+            .as_ref()
+            .and_then(|v| v.last())
+            .is_some_and(|&i| i > slot)
+        {
+            return false;
+        }
+        (to.strokes() as usize, slot)
+    };
+    let Some(label) = to.bases.insertion_label(at) else {
+        return false;
+    };
+    if at < to.strokes() as usize {
+        // Include the neighbor so Ink can replace the containing chunk.
+        to.splices.clear();
+        to.splices.push(StrokeSplice {
+            old: at..at + 1,
+            count: 2,
+        });
+        to.splice_revision += 1;
+    }
+    from.bases
+        .transfer_to(index, id, &mut to.bases, (at, slot, label), returning);
+    to.stroke_bounds
+        .insert(at, from.stroke_bounds.remove(index as usize));
+    from.removed.push(index);
+    from.imports.remove(&id);
+    if !returning {
+        to.imports.insert(id, route.owner);
+    }
+    from.placements.order.take();
+    to.placements.order.take();
+    true
+}
+
+// Old edges can still have a projected import that the rebuild must discard.
+pub(super) fn affected_component(
+    routes: &Routes,
+    previous: Option<&Routes>,
+    mut affected: HashSet<Id>,
+) -> HashSet<Id> {
+    let mut neighbors = HashMap::<Id, Vec<Id>>::new();
+    let mut connect = |route: Route| {
+        let [owner, previous, target] = route.layers();
+        neighbors
+            .entry(owner)
+            .or_default()
+            .extend([previous, target]);
+        neighbors.entry(previous).or_default().push(owner);
+        neighbors.entry(target).or_default().push(owner);
+    };
+    for (&id, &route) in routes {
+        connect(route);
+        if previous.is_some_and(|old| old.get(&id) != Some(&route)) {
+            affected.extend(route.layers());
+        }
+    }
+    if let Some(previous) = previous {
+        for (&id, &route) in previous {
+            if routes.get(&id) != Some(&route) {
+                connect(route);
+                affected.extend(route.layers());
+            }
+        }
+    }
+
+    let mut pending: Vec<_> = affected.iter().copied().collect();
+    while let Some(id) = pending.pop() {
+        if let Some(adjacent) = neighbors.get(&id) {
+            pending.extend(adjacent.iter().copied().filter(|&id| affected.insert(id)));
+        }
+    }
+    affected
+}
+
+// Move cached values between projections only. Each target gets a deterministic
+// index, while the marker sequence determines paint order.
+pub(super) fn project(
+    txn: &impl ReadTxn,
+    buckets: &MapRef,
+    layers: &mut [Layer],
+    routes: &Routes,
+    live: &HashSet<Id>,
+    affected: &HashSet<Id>,
+) {
+    let indices: HashMap<_, _> = layers
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| affected.contains(&l.id))
+        .map(|(i, l)| (l.id, i))
+        .collect();
+    // Resolve D10 before moving any slot. An alias can win only when no
+    // canonical or higher-priority alias assignment was observed.
+    let mut assignments = BTreeMap::new();
+    for (&key, route) in routes {
+        let Some(&source) = indices.get(&route.owner) else {
+            continue;
+        };
+        let bucket = &layers[source];
+        let canonical = if route.ink {
+            bucket
+                .stroke_index(key)
+                .and_then(|i| bucket.bases.get(i))
+                .map_or(key, |v| v.0)
+        } else {
+            key
+        };
+        let rank = if canonical == key {
+            0
+        } else {
+            let Some(rank) = bucket
+                .bases
+                .aliases
+                .get(&canonical)
+                .and_then(|a| a.iter().position(|&id| id == key))
+            else {
+                continue;
+            };
+            rank + 1
+        };
+        let entry = assignments.entry(canonical).or_insert((rank, route));
+        if rank < entry.0 {
+            *entry = (rank, route);
+        }
+    }
+    for (&owner, &index) in &indices {
+        let layer = &layers[index];
+        if layer.bases.cut_parents.is_empty() {
+            continue;
+        }
+        let Some(Out::YMap(bucket)) = buckets.get(txn, &layer.key) else {
+            continue;
+        };
+        let Some(Out::YMap(register)) = bucket.get(txn, INK_PLACEMENT) else {
+            continue;
+        };
+        let canonical = |id| {
+            layer
+                .stroke_index(id)
+                .and_then(|index| layer.bases.get(index))
+                .map_or(id, |(id, _)| id)
+        };
+        let page_assigned = |id: Id| {
+            std::iter::once(id)
+                .chain(layer.bases.aliases.get(&id).into_iter().flatten().copied())
+                .any(|id| matches!(register.get(txn, &id.to_string()),
+                    Some(Out::Any(Any::Buffer(bytes))) if page_ink::AttachedInk::decode(&bytes).is_some()))
+        };
+        let mut resolved = HashMap::new();
+        let mut inherited = Vec::new();
+        for &child in layer.bases.cut_parents.keys() {
+            let child = canonical(child);
+            if assignments.contains_key(&child)
+                || layer.stroke_index(child).is_none()
+                || page_assigned(child)
+            {
+                continue;
+            }
+            let mut current = child;
+            let mut path = Vec::new();
+            let route = loop {
+                if let Some(found) = resolved.get(&current) {
+                    break *found;
+                }
+                if let Some((_, route)) = assignments.get(&current) {
+                    break (route.ink && route.owner == owner).then_some(*route);
+                }
+                if page_assigned(current) || path.len() > layer.bases.cut_parents.len() {
+                    break None;
+                }
+                let Some(&parent) = layer.bases.cut_parents.get(&current) else {
+                    break None;
+                };
+                path.push(current);
+                current = canonical(parent);
+            };
+            for id in path {
+                resolved.insert(id, route);
+            }
+            if let Some(route) = route {
+                inherited.push((child, route));
+            }
+        }
+        assignments.extend(
+            inherited
+                .into_iter()
+                .map(|(id, route)| (id, (usize::MAX, route))),
+        );
+    }
+    for (id, (_, route)) in assignments {
+        let Some(dest) = [route.target, route.previous, route.owner]
+            .into_iter()
+            .find(|l| live.contains(l))
+        else {
+            continue;
+        };
+        if route.ink
+            && route.affine() != ([0.; 2], 1.)
+            && let Some(&source) = indices.get(&route.owner)
+            && let Some(index) = layers[source].stroke_index(id)
+        {
+            let layer = &mut layers[source];
+            layer.bases.conversions.insert(id, route.affine());
+            layer.refresh_stroke(index);
+        }
+        if dest == route.owner {
+            continue;
+        }
+        let (Some(&src), Some(&dst)) = (indices.get(&route.owner), indices.get(&dest)) else {
+            continue;
+        };
+        let (from, to) = layer_pair(layers, src, dst);
+        if from.imports.contains_key(&id) {
+            continue;
+        }
+        if !route.ink
+            && let Some(at) = from.blocks.iter().position(|b| b.id == id)
+        {
+            if to.blocks.iter().any(|b| b.id == id) {
+                continue;
+            }
+            transfer_block(from, to, at);
+        } else if route.ink
+            && let Some(index) = from.stroke_index(id)
+        {
+            if !from.bases.get(index).is_some_and(|v| v.0 == id)
+                || to.stroke_index(id).is_some()
+            {
+                continue;
+            }
+            from.bases.transfer(index, id, &mut to.bases, to.sources);
+            to.stroke_bounds
+                .push(from.stroke_bounds.remove(index as usize));
+        } else {
+            continue;
+        }
+        to.imports.insert(id, route.owner);
+        from.placements.order.take();
+        to.placements.order.take();
+    }
+}

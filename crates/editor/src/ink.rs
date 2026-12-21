@@ -1,8 +1,9 @@
-use std::ops::Range;
+use std::{
+    collections::{BTreeMap, HashMap},
+    ops::Range,
+};
 
-use std::collections::HashMap;
-
-use myelin_core::doc::{Document, Layer, LayerId, MovedStroke};
+use myelin_core::doc::{Document, Layer, LayerId};
 use myelin_core::stroke::{self, P3, dedupe, pack, rdp, unpack};
 
 pub const LEVELS: usize = 4;
@@ -45,14 +46,15 @@ pub fn visible_ranges(
     }
 }
 
-/// Removes the disjoint `holes` from ascending `ranges` in one pass, keeping the rest in order.
+/// Subtract physical holes without reordering the drawing ranges.
 pub fn exclude(ranges: &mut Vec<Range<u32>>, holes: &mut [Range<u32>]) {
     holes.sort_unstable_by_key(|h| h.start);
-    let mut h = 0;
+    exclude_sorted(ranges, holes);
+}
+
+fn exclude_sorted(ranges: &mut Vec<Range<u32>>, holes: &[Range<u32>]) {
     for mut r in std::mem::take(ranges) {
-        while h < holes.len() && holes[h].end <= r.start {
-            h += 1;
-        }
+        let h = holes.partition_point(|hole| hole.end <= r.start);
         for hole in holes[h..].iter().take_while(|hole| hole.start < r.end) {
             if hole.start > r.start {
                 ranges.push(r.start..hole.start);
@@ -109,7 +111,24 @@ impl DragPlan {
     ) {
         moved.clear();
         self.holes.clear();
-        for d in drags.iter().filter(|d| d.layer == layer) {
+        let mut selected: Vec<_> = drags.iter().filter(|d| d.layer == layer).collect();
+        selected.sort_unstable_by_key(|d| d.index);
+        // Physical addresses can differ from both source and paint order.
+        // Look up selected ranges only, without visiting every stroke.
+        if selected.len() > 1
+            && let Some(l) = doc.layers().iter().find(|l| l.id == layer)
+        {
+            let mut ordered = Vec::with_capacity(selected.len());
+            for run in l.paint_order() {
+                if let myelin_core::doc::PaintRun::Strokes(r) = run {
+                    let start = selected.partition_point(|d| d.index < r.start);
+                    let end = selected.partition_point(|d| d.index < r.end);
+                    ordered.extend_from_slice(&selected[start..end]);
+                }
+            }
+            selected = ordered;
+        }
+        for d in selected {
             let Some(hole) = ink.stroke_range(d.index as usize, self.lod) else {
                 continue;
             };
@@ -126,7 +145,7 @@ impl DragPlan {
             }
         }
         exclude(ranges, &mut self.holes);
-        moved.sort_unstable_by_key(|r| r.start);
+
         moved.dedup_by(|next, prev| {
             (prev.end == next.start)
                 .then(|| prev.end = next.end)
@@ -143,54 +162,37 @@ impl DragPlan {
 
 const NO_STROKE: u32 = u32::MAX;
 
-/// Copies `len` records of one level from `src` to `dst`, shifting positions by `by` (1/16 units); see `stroke::pack`.
-#[derive(Clone, Debug, PartialEq)]
-pub struct LevelMove {
-    pub k: usize,
-    pub src: u32,
-    pub dst: u32,
-    pub len: u32,
-    pub by: [i32; 2],
-}
-
-/// A packed record moved by `by`, as `pack` would give for the moved point.
-pub fn shift(w: [u32; 2], by: [i32; 2]) -> [u32; 2] {
-    const LIM: i32 = 1 << 21;
-    let f = |v: u32, d: i32| {
-        (v & !0x3f_ffff)
-            | ((((v << 10) as i32 >> 10) + d).clamp(-LIM, LIM - 1) as u32 & 0x3f_ffff)
-    };
-    [f(w[0], by[0]), f(w[1], by[1])]
-}
-
-// A moved stroke's old records: per level, staged ones copied out before zeroing, or `None` when already on the GPU.
-struct MoveSource {
-    by: [i32; 2],
-    ranges: [Range<u32>; LEVELS],
-    staged: [Option<Vec<[u32; 2]>>; LEVELS],
-    overlaps: [bool; LEVELS],
-}
+/// Per level, the first uploaded record and its contiguous replacements.
+pub type Patches = [Vec<(u32, Vec<[u32; 2]>)>; LEVELS];
 
 #[derive(Default)]
 pub struct Ink {
     pub chunks: Vec<Chunk>,
+    pub(crate) wide: BTreeMap<u32, Vec<stroke::Sample>>,
+    // Empty until a replacement makes physical order differ from stacking.
+    by_address: Vec<usize>,
+    obsolete: u32,
+    splice_revision: u64,
     pub strokes: u32,
     // Tombstones stay in the batches, drawing nothing.
     highlights: [Highlights; LEVELS],
     // Per ink stroke (tombstones included): where it starts at each level; it ends where the next one starts.
     starts: Vec<[u32; LEVELS]>,
+    // A trim can stay in its old physical slot. Only shortened slots
+    // need explicit live ends. The unused suffix contains zero records.
+    trimmed: HashMap<u32, [u32; LEVELS]>,
     // Doc array index -> ink stroke; the doc array shrinks on removal while `starts` keeps tombstones.
     index: Vec<u32>,
     clears: Vec<(usize, Range<u32>)>,
-    moves: Vec<LevelMove>,
+    patches: Patches,
     base: [u32; LEVELS],
     staged: [Vec<[u32; 2]>; LEVELS],
     scratch: Scratch,
     lods: Lods,
-    // Layer cursors for `sync`: doc entries added, removal and move log entries applied, layer epoch.
+    // Layer cursors for `sync`: doc entries added, removal and edit log entries applied, layer epoch.
     seen: u32,
     removed: usize,
-    moved: usize,
+    edited: u64,
     epoch: u64,
 }
 
@@ -259,130 +261,182 @@ impl Ink {
 
     /// Brings the ink up to date with `layer`, rebuilding when its epoch changed; GPU state built from the old ink is stale then.
     pub fn sync(&mut self, doc: &Document, layer: &Layer) {
-        if self.epoch != layer.epoch() {
+        if self.epoch != layer.epoch()
+            || layer.edits_since(self.edited).is_none()
+            || (self.splice_revision != layer.splice_revision() && !self.rechunk(doc, layer))
+        {
             *self = Ink {
                 epoch: layer.epoch(),
                 ..Ink::default()
             };
         }
-        let mut moved = layer.moved()[self.moved.min(layer.moved().len())..]
-            .iter()
-            .peekable();
-        let mut sources: HashMap<u32, MoveSource> = HashMap::new();
-        for (p, &i) in layer.removed().iter().enumerate().skip(self.removed) {
-            while moved.next_if(|m| m.removal < p).is_some() {}
-            if let Some(m) = moved.next_if(|m| m.removal == p)
-                && let Some(src) = self.source(i as usize, m)
-            {
-                sources.insert(m.to, src);
-            }
+        for &i in layer.removed().iter().skip(self.removed) {
             self.remove(i as usize);
+            if i < self.seen && !self.wide.is_empty() {
+                let tail = self.wide.split_off(&i);
+                self.wide.extend(
+                    tail.into_iter().filter_map(|(index, samples)| {
+                        (index > i).then(|| (index - 1, samples))
+                    }),
+                );
+            }
             self.seen -= (i < self.seen) as u32;
         }
-        (self.removed, self.moved) = (layer.removed().len(), layer.moved().len());
-        if layer.strokes() > self.seen {
-            let strokes = doc.strokes(layer.id, self.seen as usize);
-            let mut valid = strokes.iter().map(Vec::as_slice);
-            let entries: Vec<_> = layer.stroke_bounds()[self.seen as usize..]
+        // Resolve after deletions so several edits between frames address the
+        // surviving stroke. Appends already carry their current properties.
+        if self.seen > 0
+            && let Some(ids) = layer.edits_since(self.edited)
+            && !ids.is_empty()
+        {
+            let mut indices: Vec<_> = ids
                 .iter()
-                .map(|b| if b[0].is_nan() { None } else { valid.next() })
+                .filter_map(|&id| layer.stroke_index(id))
+                .filter(|&i| i < self.seen)
                 .collect();
-            // ponytail: a move is matched to its new entry by index and L0 length; another edit landing in the same frame could shift
-            // the index onto a same-length stroke and show it with the moved one's coarser levels until the next rebuild.
-            let mut run = 0;
-            for (j, e) in entries.iter().enumerate() {
-                let src = e.and_then(|l0| {
-                    sources
-                        .get(&(self.seen + j as u32))
-                        .filter(|s| s.ranges[0].len() == l0.len())
-                        .map(|s| (l0, s))
-                });
-                if let Some((l0, src)) = src {
-                    self.extend(&entries[run..j]);
-                    self.push_moved(l0, src);
-                    run = j + 1;
-                }
+            indices.sort_unstable();
+            indices.dedup();
+            if !self.patch_edits(doc, layer.id, &indices) {
+                // A larger LOD no longer fits its old slot.
+                *self = Ink {
+                    epoch: layer.epoch(),
+                    ..Ink::default()
+                };
             }
-            self.extend(&entries[run..]);
+        }
+        self.splice_revision = layer.splice_revision();
+        self.removed = layer.removed().len();
+        self.edited = layer.edit_cursor();
+        if layer.strokes() > self.seen {
+            let entries: Vec<_> = layer
+                .stroke_display_from(self.seen)
+                .enumerate()
+                .map(|(i, geometry)| match geometry {
+                    Some(stroke::Geometry::Packed(words)) => Some(words),
+                    Some(stroke::Geometry::Wide(samples)) => {
+                        self.wide.insert(self.seen + i as u32, samples);
+                        None
+                    }
+                    None => None,
+                })
+                .collect();
+            self.extend(&entries.iter().map(Option::as_deref).collect::<Vec<_>>());
             self.seen = layer.strokes();
         }
     }
 
-    pub fn highlights(&self, k: usize) -> &Highlights {
-        &self.highlights[k]
-    }
-
-    fn source(&self, doc_index: usize, m: &MovedStroke) -> Option<MoveSource> {
-        self.stroke_range(doc_index, 0)?;
-        let ranges: [Range<u32>; LEVELS] =
-            std::array::from_fn(|k| self.stroke_range(doc_index, k).unwrap_or(0..0));
-        let staged = std::array::from_fn(|k| {
-            if k == 0 {
-                return None;
-            }
-            let at = ranges[k].start.checked_sub(self.base[k])? as usize;
-            Some(
-                self.staged[k][at..at + ranges[k].len()]
-                    .iter()
-                    .map(|w| shift(*w, m.by))
-                    .collect(),
-            )
-        });
-        // A translation can't change whether a stroke covers itself.
-        let overlaps = std::array::from_fn(|k| self.highlights[k].covers(&ranges[k]));
-        Some(MoveSource {
-            by: m.by,
-            ranges,
-            staged,
-            overlaps,
-        })
-    }
-
-    /// Re-adds a moved stroke without rebuilding its levels: staged ones are shifted copies, uploaded ones are queued as `LevelMove`s.
-    fn push_moved(&mut self, l0: &[[u32; 2]], src: &MoveSource) {
-        let mut lods = std::mem::take(&mut self.lods);
-        lods.bounds(l0.iter().map(|w| unpack(*w).0));
-        lods.overlaps = src.overlaps;
-        for k in 1..LEVELS {
-            let out = &mut lods.levels[k - 1];
-            out.clear();
-            match &src.staged[k] {
-                Some(copy) => out.extend_from_slice(copy),
+    fn patch_edits(&mut self, doc: &Document, layer: LayerId, indices: &[u32]) -> bool {
+        let mut records = Vec::with_capacity(indices.len());
+        for &index in indices {
+            match doc.display_stroke(layer, index) {
+                Some(stroke::Geometry::Packed(words)) => {
+                    if self.wide.contains_key(&index) {
+                        return false;
+                    }
+                    records.push((index, words));
+                }
+                Some(stroke::Geometry::Wide(samples)) => {
+                    if self.slot_range(index as usize, 0).is_some() {
+                        return false;
+                    }
+                    self.wide.insert(index, samples);
+                }
                 None => {
-                    let (r, dst) = (&src.ranges[k], self.total(k));
-                    out.resize(r.len(), [0; 2]);
-                    self.queue_move(LevelMove {
-                        k,
-                        src: r.start,
-                        dst,
-                        len: r.len() as u32,
-                        by: src.by,
-                    });
+                    if self.slot_range(index as usize, 0).is_some() {
+                        return false;
+                    }
+                    self.wide.remove(&index);
                 }
             }
         }
-        self.push(l0, &lods);
-        self.lods = lods;
-    }
-
-    // Neighbouring strokes moved together continue the run before them at their level.
-    fn queue_move(&mut self, m: LevelMove) {
-        match self
-            .moves
-            .iter_mut()
-            .rev()
-            .take(LEVELS)
-            .find(|c| c.k == m.k)
-        {
-            Some(c) if c.by == m.by && c.src + c.len == m.src && c.dst + c.len == m.dst => {
-                c.len += m.len
+        #[cfg(not(target_family = "wasm"))]
+        if records.len() >= PAR_MIN {
+            use rayon::prelude::*;
+            for batch in records.chunks(BATCH) {
+                let levels: Vec<_> = batch
+                    .par_iter()
+                    .map_init(Scratch::default, |scratch, (_, points)| {
+                        let mut lods = Lods::default();
+                        lods.build(points, scratch);
+                        lods
+                    })
+                    .collect();
+                for ((i, points), lods) in batch.iter().zip(&levels) {
+                    if !self.patch(*i as usize, points, lods) {
+                        return false;
+                    }
+                }
             }
-            _ => self.moves.push(m),
+            return true;
         }
+        let mut lods = std::mem::take(&mut self.lods);
+        for (i, points) in records {
+            lods.build(&points, &mut self.scratch);
+            if !self.patch(i as usize, &points, &lods) {
+                return false;
+            }
+        }
+        self.lods = lods;
+        true
     }
 
-    pub fn take_moves(&mut self) -> Vec<LevelMove> {
-        std::mem::take(&mut self.moves)
+    fn patch(&mut self, index: usize, points: &[[u32; 2]], lods: &Lods) -> bool {
+        let mut ends = [0; LEVELS];
+        let mut shortened = false;
+        for k in 0..LEVELS {
+            let Some(range) = self.slot_range(index, k) else {
+                return false;
+            };
+            let words = if k == 0 { points } else { &lods.levels[k - 1] };
+            if range.len() < words.len() {
+                return false;
+            }
+            let pad = range.len() - words.len();
+            shortened |= pad != 0;
+            ends[k] = range.start + words.len() as u32;
+            if k == 0 {
+                let slot = self.chunk_at(range.start);
+                let chunk = &mut self.chunks[slot];
+                for a in 0..2 {
+                    chunk.min[a] = chunk.min[a].min(lods.min[a]);
+                    chunk.max[a] = chunk.max[a].max(lods.max[a]);
+                }
+            }
+            if let Some(start) = range.start.checked_sub(self.base[k]) {
+                self.staged[k][start as usize..start as usize + words.len()]
+                    .copy_from_slice(words);
+                let end = start as usize + words.len();
+                self.staged[k][end..end + pad].fill([0; 2]);
+            } else {
+                let patches = &mut self.patches[k];
+                if let Some((start, run)) = patches.last_mut()
+                    && *start + run.len() as u32 == range.start
+                {
+                    run.extend_from_slice(words);
+                } else {
+                    patches.push((range.start, words.to_vec()));
+                }
+                if pad != 0 {
+                    let (_, run) = patches.last_mut().unwrap();
+                    run.resize(run.len() + pad, [0; 2]);
+                }
+            }
+            self.highlights[k].replace(range, lods.overlaps[k]);
+        }
+        let slot = self.index[index];
+        if shortened {
+            self.trimmed.insert(slot, ends);
+        } else {
+            self.trimmed.remove(&slot);
+        }
+        true
+    }
+
+    pub fn take_patches(&mut self) -> Patches {
+        std::mem::take(&mut self.patches)
+    }
+
+    pub fn highlights(&self, k: usize) -> &Highlights {
+        &self.highlights[k]
     }
 
     pub fn add(&mut self, l0: &[[u32; 2]]) {
@@ -439,13 +493,17 @@ impl Ink {
         let open = match self.chunks.last() {
             Some(c) => {
                 let grown = |a: usize| max[a].max(c.max[a]) - min[a].min(c.min[a]);
-                c.ranges[0].len() as u32 + l0.len() as u32 <= MAX_CHUNK_POINTS
+                c.ranges[0].end == at[0]
+                    && c.ranges[0].len() as u32 + l0.len() as u32 <= MAX_CHUNK_POINTS
                     && grown(0) <= MAX_CHUNK_EXTENT
                     && grown(1) <= MAX_CHUNK_EXTENT
             }
             None => false,
         };
         if !open {
+            if !self.by_address.is_empty() {
+                self.by_address.push(self.chunks.len());
+            }
             self.chunks.push(Chunk {
                 min,
                 max,
@@ -478,6 +536,14 @@ impl Ink {
     }
 
     pub fn stroke_range(&self, doc_index: usize, k: usize) -> Option<Range<u32>> {
+        let mut range = self.slot_range(doc_index, k)?;
+        if let Some(ends) = self.trimmed.get(&self.index[doc_index]) {
+            range.end = ends[k];
+        }
+        Some(range)
+    }
+
+    fn slot_range(&self, doc_index: usize, k: usize) -> Option<Range<u32>> {
         let s = *self.index.get(doc_index)? as usize;
         let start = self.starts.get(s)?[k];
         Some(
@@ -496,7 +562,7 @@ impl Ink {
             .filter_map(|k| Some((k, self.stroke_range(doc_index, k)?)))
             .collect();
         if doc_index < self.index.len() {
-            self.index.remove(doc_index);
+            self.trimmed.remove(&self.index.remove(doc_index));
         }
         for (k, r) in ranges {
             match r.start.checked_sub(self.base[k]) {
@@ -720,6 +786,35 @@ pub struct Highlights {
 }
 
 impl Highlights {
+    // Moving an otherwise unchanged highlighter can make it intersect
+    // its old batch. Isolate that stroke and preserve both neighbors.
+    fn replace(&mut self, r: Range<u32>, overlaps: bool) {
+        let mut i = self.runs.partition_point(|b| b.end <= r.start);
+        if let Some(batch) = self.runs.get(i).cloned().filter(|b| b.start < r.end) {
+            if overlaps && batch == r {
+                if i + 1 == self.runs.len() {
+                    self.union = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+                }
+                return;
+            }
+            self.runs.remove(i);
+            if batch.start < r.start {
+                self.runs.insert(i, batch.start..r.start);
+                i += 1;
+            }
+            if r.end < batch.end {
+                self.runs.insert(i, r.end..batch.end);
+            }
+        } else if !overlaps {
+            return;
+        }
+        if overlaps {
+            self.runs.insert(i, r);
+        }
+        // The last batch may have changed. Force the next append to start a fresh one.
+        self.union = [f32::MIN, f32::MIN, f32::MAX, f32::MAX];
+    }
+
     pub fn push(&mut self, r: Range<u32>, b: [f32; 4]) {
         let u = self.union;
         let apart = b[2] < u[0] || b[0] > u[2] || b[3] < u[1] || b[1] > u[3];
@@ -803,4 +898,207 @@ pub fn mapped_records(l0: &[[u32; 2]], map: impl Fn(P3) -> P3, out: &mut Vec<[u3
         let (p, color, cont) = unpack(*w);
         pack(map(p), color, cont)
     }));
+}
+
+impl Ink {
+    fn chunk_at(&self, start: u32) -> usize {
+        if self.by_address.is_empty() {
+            self.chunks.partition_point(|c| c.ranges[0].end <= start)
+        } else {
+            self.by_address[self
+                .by_address
+                .partition_point(|&i| self.chunks[i].ranges[0].end <= start)]
+        }
+    }
+
+    // Replacement records append physically, but take the retired chunks'
+    // place in draw order. Fall back to a fresh projection for a missed batch.
+    fn rechunk(&mut self, doc: &Document, layer: &Layer) -> bool {
+        if self.splice_revision + 1 != layer.splice_revision()
+            || self.removed != layer.removed().len()
+            || self.seen == 0
+            || !self.wide.is_empty()
+        {
+            return false;
+        }
+        struct Region {
+            chunks: Range<usize>,
+            old: Range<usize>,
+            delta: isize,
+        }
+        let mut regions: Vec<Region> = Vec::new();
+        let slot = |i| self.slot_range(i, 0).map(|r| r.start);
+        for splice in layer.splices() {
+            let Some(first) = slot(splice.old.start) else {
+                return false;
+            };
+            let Some(last) = slot(splice.old.end - 1) else {
+                return false;
+            };
+            let lo = self.chunk_at(first);
+            let hi = self.chunk_at(last);
+            let delta = splice.count as isize - splice.old.len() as isize;
+            let mut end = splice.old.end;
+            while slot(end).is_some_and(|s| self.chunks[hi].ranges[0].contains(&s)) {
+                end += 1;
+            }
+            // A skipped slot has no address. It may hide more live slots
+            // in this same chunk, so its boundary is ambiguous.
+            if end < self.index.len() && slot(end).is_none() {
+                return false;
+            }
+            if let Some(prev) = regions.last_mut()
+                && prev.chunks.end > lo
+            {
+                prev.chunks.end = hi + 1;
+                prev.old.end = end;
+                prev.delta += delta;
+            } else {
+                let mut start = splice.old.start;
+                while start > 0
+                    && slot(start - 1).is_some_and(|s| self.chunks[lo].ranges[0].contains(&s))
+                {
+                    start -= 1;
+                }
+                if start > 0 && slot(start - 1).is_none() {
+                    return false;
+                }
+                regions.push(Region {
+                    chunks: lo..hi + 1,
+                    old: start..end,
+                    delta,
+                });
+            }
+        }
+        let mut shift = 0isize;
+        let mut chunk_shift = 0isize;
+        self.by_address.clear();
+        for region in regions {
+            let start = region.old.start.checked_add_signed(shift).unwrap();
+            let old_end = region.old.end.checked_add_signed(shift).unwrap();
+            shift += region.delta;
+            let end = region.old.end.checked_add_signed(shift).unwrap();
+            if end > layer.strokes() as usize {
+                return false;
+            }
+            let from = region.chunks.start.checked_add_signed(chunk_shift).unwrap();
+            let to = from + region.chunks.len();
+            for c in &self.chunks[from..to] {
+                self.obsolete += c.ranges[0].len() as u32;
+            }
+            if self.obsolete > MAX_CHUNK_POINTS && self.obsolete > self.total(0) / 2 {
+                return false;
+            }
+            let mut ordered = std::mem::take(&mut self.chunks);
+            let before = self.index.len();
+            let mut records = Vec::with_capacity(end - start);
+            for i in start..end {
+                match doc.display_stroke(layer.id, i as u32) {
+                    Some(stroke::Geometry::Wide(_)) => return false,
+                    Some(stroke::Geometry::Packed(words)) => records.push(Some(words)),
+                    None => records.push(None),
+                }
+            }
+            self.extend(&records.iter().map(Option::as_deref).collect::<Vec<_>>());
+            let replacement = self.index.split_off(before);
+            for old in self.index.splice(start..old_end, replacement) {
+                self.trimmed.remove(&old);
+            }
+            chunk_shift += self.chunks.len() as isize - region.chunks.len() as isize;
+            ordered.splice(from..to, self.chunks.drain(..));
+            self.chunks = ordered;
+        }
+        self.by_address.extend(0..self.chunks.len());
+        self.by_address
+            .sort_unstable_by_key(|&i| self.chunks[i].ranges[0].start);
+        self.seen = self.index.len() as u32;
+        true
+    }
+}
+
+impl Ink {
+    /// Append visible records for a logical run. Only look up its two ends.
+    /// Replacement chunks are ordered logically even when the GPU addresses wrap.
+    pub fn visible_run(
+        &self,
+        slots: Range<u32>,
+        k: usize,
+        min: [f32; 2],
+        max: [f32; 2],
+        out: &mut Vec<Range<u32>>,
+    ) {
+        if slots.start == 0 && slots.end as usize == self.index.len() && out.is_empty() {
+            visible_ranges(&self.chunks, k, min, max, out);
+            return;
+        }
+        let mut indices = slots
+            .map(|i| i as usize)
+            .filter(|&i| self.index.get(i).is_some_and(|&s| s != NO_STROKE));
+        let Some(first) = indices.next() else { return };
+        let last = indices.next_back().unwrap_or(first);
+        let lo = self.chunk_at(self.slot_range(first, 0).unwrap().start);
+        let hi = self.chunk_at(self.slot_range(last, 0).unwrap().start);
+        for i in lo..=hi {
+            let c = &self.chunks[i];
+            if c.max[0] < min[0] || c.min[0] > max[0] || c.max[1] < min[1] || c.min[1] > max[1]
+            {
+                continue;
+            }
+            let mut r = c.ranges[k].clone();
+            if i == lo {
+                r.start = self.slot_range(first, k).unwrap().start;
+            }
+            if i == hi {
+                r.end = self.slot_range(last, k).unwrap().end;
+            }
+            match out.last_mut() {
+                Some(prev) if prev.end == r.start => prev.end = r.end,
+                _ => out.push(r),
+            }
+        }
+    }
+}
+
+impl DragPlan {
+    pub fn exclude_dragged(&self, ranges: &mut Vec<Range<u32>>) {
+        if !self.holes.is_empty() {
+            exclude_sorted(ranges, &self.holes);
+        }
+    }
+}
+
+#[cfg(test)]
+mod outliers {
+    use super::*;
+
+    #[test]
+    fn upload_projection_keeps_wide_records_and_both_adjacent_packed_slots() {
+        let mut doc = Document::new();
+        let layer = doc.add_layer();
+        let normal = stroke::pack_stroke(&[[0., 0., 2.], [10., 0., 2.]], 1);
+        doc.add_stroke(layer, &normal);
+        let wide = stroke::from_pen_points(
+            &[[150_000.5, 0.25, 100.25], [150_100.5, 0.25, 100.25]],
+            3,
+            None,
+        )
+        .unwrap();
+        doc.add_stroke_geometry(layer, &wide).unwrap();
+        doc.add_stroke(layer, &normal);
+        let mut ink = Ink::default();
+        ink.sync(&doc, &doc.layers()[0]);
+        assert_eq!(ink.stroke_range(0, 0).unwrap().len(), 2);
+        assert!(ink.stroke_range(1, 0).is_none());
+        assert_eq!(ink.stroke_range(2, 0).unwrap().len(), 2);
+        let [x, y, radius, flags] = ink.wide[&1][1].gpu_words();
+        assert_eq!(
+            [x, y, radius].map(f32::from_bits),
+            [150_100.5, 0.25, 100.25]
+        );
+        assert_eq!(flags, 3 | 256);
+        doc.remove_stroke(layer, 0);
+        ink.sync(&doc, &doc.layers()[0]);
+        assert_eq!(ink.wide.keys().copied().collect::<Vec<_>>(), [0]);
+        assert_eq!(ink.stroke_range(1, 0).unwrap().len(), 2);
+    }
 }

@@ -1,3 +1,6 @@
+mod common;
+
+use common::KEYS;
 use myelin_core::{
     block::{Block, BlockKind},
     doc::{Document, ElementHandle, LayerId},
@@ -51,8 +54,8 @@ fn concurrent_edits_converge() {
     b.add_stroke(l1, &stroke(30.0, 4));
 
     let (ua, ub) = (a.encode(), b.encode());
-    a.apply_update(&ub).unwrap();
-    b.apply_update(&ua).unwrap();
+    a.apply_snapshot(&ub).unwrap();
+    b.apply_snapshot(&ua).unwrap();
     assert_eq!(a.layers().len(), 3);
     assert_eq!(snapshot(&a), snapshot(&b));
     let orders = |d: &Document| d.layers().iter().map(|l| l.order).collect::<Vec<_>>();
@@ -61,7 +64,7 @@ fn concurrent_edits_converge() {
     let n = a.strokes(l1, 0).len();
     a.add_stroke(l1, &stroke(40.0, 5));
     assert_eq!(a.strokes(l1, n), vec![stroke(40.0, 5)]);
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     assert_eq!(b.strokes(l1, n).len(), 1);
 }
 
@@ -84,7 +87,7 @@ fn cache(d: &Document) -> Cache {
 }
 
 fn sync(from: &Document, to: &mut Document) {
-    to.apply_update(&from.encode()).unwrap();
+    to.apply_snapshot(&from.encode()).unwrap();
     assert_eq!(cache(to), cache(&Document::load(&to.encode()).unwrap()));
 }
 
@@ -136,7 +139,9 @@ fn remote_updates_patch_caches_incrementally() {
     sync(&a, &mut b);
     assert_eq!(layer_epoch(&b, l2), e2);
     assert!(b.blocks_rev() > rev);
-    assert!(b.add_block(l2, [0.0; 4], text("z")).unwrap() > blk);
+    let newest = b.add_block(l2, [0.0; 4], text("z")).unwrap();
+    assert_ne!(newest, blk);
+    assert_eq!(b.blocks(l2).last().unwrap().id, newest);
 
     a.remove_block(blk);
     a.remove_layer(l1);
@@ -161,27 +166,40 @@ fn malformed_input_never_panics() {
 
     let ydoc = Doc::new();
     let layers = ydoc.get_or_insert_map("layers");
+    let buckets = ydoc.get_or_insert_map("buckets");
     let valid = stroke(0.0, 1);
     {
         let mut txn = ydoc.transact_mut();
         let strokes = ArrayPrelim::from([
             In::from(Any::Buffer(vec![1u8; 7].into())),
-            In::from(Any::Buffer(bytemuck::cast_slice::<_, u8>(&valid).into())),
+            In::from(Any::Buffer(
+                [
+                    1u128.to_be_bytes().as_slice(),
+                    bytemuck::cast_slice::<_, u8>(&valid),
+                ]
+                .concat()
+                .into(),
+            )),
             In::from(Any::from("not a buffer")),
         ]);
-        layers.insert(
+        layers.insert(&mut txn, KEYS[1], MapPrelim::default());
+        buckets.insert(
             &mut txn,
-            "a-1",
+            KEYS[1],
             MapPrelim::from_iter([("strokes", In::from(strokes))]),
         );
         layers.insert(&mut txn, "x", MapPrelim::default());
         layers.insert(&mut txn, "y", Any::from(5.0));
     }
-    let bytes = ydoc
-        .transact()
-        .encode_state_as_update_v1(&StateVector::default());
+    let bytes = [
+        b"MYELIN\x01\x01".as_slice(),
+        &ydoc
+            .transact()
+            .encode_state_as_update_v1(&StateVector::default()),
+    ]
+    .concat();
     let d = Document::load(&bytes).unwrap();
-    let id = "a-1".parse().unwrap();
+    let id = KEYS[1].parse().unwrap();
     assert_eq!(d.layers().len(), 1);
     assert!(d.layers()[0].visible && d.layers()[0].order == 0.0);
     assert_eq!(d.layers()[0].strokes(), 3);

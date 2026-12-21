@@ -90,6 +90,12 @@ pub trait Storage {
         if batch.is_empty() {
             return Ok(());
         }
+        // Overwriting a journal that failed to replay would lose the rest of its batch.
+        if self.read(JOURNAL)?.is_some() {
+            return Err(io::Error::other(
+                "unrecovered journal; reopen the repository",
+            ));
+        }
         self.write(JOURNAL, &encode(batch))?;
         replay(self, batch)?;
         self.delete(JOURNAL)

@@ -157,6 +157,115 @@ impl Kind {
     }
 }
 
+/// Durable inline atoms occupy one byte in projected text and one unit in Y.Text.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub enum InlineObject {
+    HardBreak,
+    Mention {
+        id: String,
+        label: String,
+    },
+    NoteLink {
+        title: String,
+        note_id: Option<String>,
+        page_frame_id: Option<String>,
+    },
+    Opaque(Vec<u8>),
+}
+
+impl InlineObject {
+    fn read(value: &Any) -> Self {
+        if let Any::Map(fields) = value {
+            let string = |key| match fields.get(key) {
+                Some(Any::String(value)) => Some(value.to_string()),
+                _ => None,
+            };
+            match string("type").as_deref() {
+                Some("hardBreak") if fields.len() == 1 => return Self::HardBreak,
+                Some("mention") if fields.len() == 3 => {
+                    if let (Some(id), Some(label)) = (string("id"), string("label")) {
+                        return Self::Mention { id, label };
+                    }
+                }
+                Some("noteLink") if fields.len() == 4 => {
+                    let optional = |key| match fields.get(key)? {
+                        Any::Null => Some(None),
+                        Any::String(value) => Some(Some(value.to_string())),
+                        _ => None,
+                    };
+                    if let (Some(title), Some(note_id), Some(page_frame_id)) =
+                        (string("title"), optional("noteId"), optional("pageFrameId"))
+                    {
+                        return Self::NoteLink {
+                            title,
+                            note_id,
+                            page_frame_id,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut encoded = Vec::new();
+        value.encode(&mut encoded);
+        Self::Opaque(encoded)
+    }
+
+    pub(crate) fn wire(&self) -> Option<Any> {
+        let fields = match self {
+            Self::HardBreak => vec![("type", Any::from("hardBreak"))],
+            Self::Mention { id, label } => vec![
+                ("type", Any::from("mention")),
+                ("id", Any::from(id.as_str())),
+                ("label", Any::from(label.as_str())),
+            ],
+            Self::NoteLink {
+                title,
+                note_id,
+                page_frame_id,
+            } => vec![
+                ("type", Any::from("noteLink")),
+                ("title", Any::from(title.as_str())),
+                ("noteId", note_id.as_deref().map_or(Any::Null, Any::from)),
+                (
+                    "pageFrameId",
+                    page_frame_id.as_deref().map_or(Any::Null, Any::from),
+                ),
+            ],
+            Self::Opaque(encoded) => {
+                let mut cursor = yrs::encoding::read::Cursor::new(encoded);
+                let value = Any::decode(&mut cursor).ok()?;
+                let mut json = String::new();
+                value.to_json(&mut json);
+                if cursor.next != encoded.len()
+                    || Any::from_json(&json).ok().as_ref() != Some(&value)
+                {
+                    return None;
+                }
+                return Some(value);
+            }
+        };
+        Some(Any::Map(Arc::new(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+        )))
+    }
+
+    fn plain(&self) -> &str {
+        match self {
+            Self::HardBreak => {
+                "
+"
+            }
+            Self::Mention { label, .. } => label,
+            Self::NoteLink { title, .. } => title,
+            Self::Opaque(_) => " ",
+        }
+    }
+}
+
 /// A plain description of a node's content, what markdown parsing produces and what is written into yrs.
 #[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
 pub struct NodeData {
@@ -165,6 +274,8 @@ pub struct NodeData {
     /// Byte lengths covering `text`; may be empty (all default) for plain kinds.
     pub marks: Vec<(usize, Marks)>,
     pub objects: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline: Vec<(usize, InlineObject)>,
 }
 
 pub fn push_run<T: PartialEq>(runs: &mut Vec<(usize, T)>, n: usize, m: T) {
@@ -218,6 +329,7 @@ impl NodeData {
             text: String::new(),
             marks: Vec::new(),
             objects: Vec::new(),
+            inline: Vec::new(),
         }
     }
 
@@ -263,6 +375,12 @@ impl NodeData {
             text: self.text[from..to].to_owned(),
             marks,
             objects,
+            inline: self
+                .inline
+                .iter()
+                .filter(|(offset, _)| (from..to).contains(offset))
+                .map(|(offset, value)| (offset - from, value.clone()))
+                .collect(),
         }
     }
 
@@ -276,6 +394,12 @@ impl NodeData {
         self.text.push_str(&other.text);
         self.objects
             .extend(other.objects.iter().map(|(o, l)| (o + base, l.clone())));
+        self.inline.extend(
+            other
+                .inline
+                .iter()
+                .map(|(o, value)| (o + base, value.clone())),
+        );
     }
 
     /// The content as another kind's text: formulas flatten to `$latex$` and marks drop going plain, newlines become spaces going rich.
@@ -286,14 +410,21 @@ impl NodeData {
         } else if !to.is_rich() && self.kind.is_rich() {
             let mut text = String::new();
             let mut at = 0;
-            for (o, latex) in &self.objects {
-                text.push_str(&self.text[at..*o]);
-                text.push_str(&format!("${latex}$"));
-                at = o + 1;
+            for (offset, _) in self.text.match_indices(OBJECT) {
+                text.push_str(&self.text[at..offset]);
+                if let Some((_, latex)) = self.objects.iter().find(|(o, _)| *o == offset) {
+                    text.push_str(&format!("${latex}$"));
+                } else if let Some((_, value)) = self.inline.iter().find(|(o, _)| *o == offset)
+                {
+                    text.push_str(value.plain());
+                }
+                at = offset + 1;
             }
-            text.push_str(&self.text[at.min(self.text.len())..]);
+            text.push_str(&self.text[at..]);
             self.text = text;
-            (self.marks, self.objects) = (Vec::new(), Vec::new());
+            self.marks.clear();
+            self.objects.clear();
+            self.inline.clear();
         }
         self.kind = to.clone();
         self
@@ -307,18 +438,31 @@ pub struct Node {
     pub text: String,
     pub marks: Vec<(usize, Marks)>,
     pub objects: Vec<(usize, String)>,
+    pub inline: Vec<(usize, InlineObject)>,
     /// Document-wide counter value when this node's content last changed; never reused.
     pub rev: u64,
     pub style: Props,
 }
 
 impl Node {
+    pub const LINE_SPACING: &'static str = "lineSpacing";
+
+    pub fn line_spacing(&self) -> Option<crate::block::LineSpacing> {
+        self.style.iter().find_map(|(key, value)| match value {
+            Prop::Str(value) if key == Self::LINE_SPACING => {
+                crate::block::LineSpacing::parse(value)
+            }
+            _ => None,
+        })
+    }
+
     pub fn data(&self) -> NodeData {
         NodeData {
             kind: self.kind.clone(),
             text: self.text.clone(),
             marks: self.marks.clone(),
             objects: self.objects.clone(),
+            inline: self.inline.clone(),
         }
     }
 
@@ -337,7 +481,7 @@ fn flag(a: &Attrs, k: &str) -> bool {
     matches!(a.get(k), Some(Any::Bool(true)))
 }
 
-fn read_marks(a: &Attrs) -> Marks {
+pub(crate) fn read_marks(a: &Attrs) -> Marks {
     let link = match a.get("link") {
         Some(Any::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => None,
@@ -371,10 +515,16 @@ pub(crate) fn mark_attrs(m: &Marks) -> Attrs {
     a
 }
 
-type Content = (String, Vec<(usize, Marks)>, Vec<(usize, String)>);
+type Content = (
+    String,
+    Vec<(usize, Marks)>,
+    Vec<(usize, String)>,
+    Vec<(usize, InlineObject)>,
+);
 
 fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
-    let (mut s, mut marks, mut objects) = (String::new(), Vec::new(), Vec::new());
+    let (mut s, mut marks, mut objects, mut inline) =
+        (String::new(), Vec::new(), Vec::new(), Vec::new());
     for d in t.diff(txn, |_| ()) {
         let m = if rich {
             d.attributes.as_deref().map(read_marks).unwrap_or_default()
@@ -396,15 +546,23 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
                 s.push_str(&c);
                 push_run(&mut marks, c.len(), m);
             }
-            other => {
-                let latex = match other {
-                    Out::Any(Any::Map(map)) => match map.get("latex") {
-                        Some(Any::String(l)) => l.to_string(),
-                        _ => String::new(),
+            Out::Any(value) => {
+                let latex = match &value {
+                    Any::Map(fields) if fields.len() == 1 => match fields.get("latex") {
+                        Some(Any::String(source)) => Some(source.to_string()),
+                        _ => None,
                     },
-                    _ => String::new(),
+                    _ => None,
                 };
-                objects.push((s.len(), latex));
+                if let Some(latex) = latex {
+                    objects.push((s.len(), latex));
+                } else {
+                    inline.push((s.len(), InlineObject::read(&value)));
+                }
+                s.push(OBJECT);
+                push_run(&mut marks, 1, m);
+            }
+            _ => {
                 s.push(OBJECT);
                 push_run(&mut marks, 1, m);
             }
@@ -413,7 +571,7 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
     if !rich && marks.len() <= 1 {
         marks.clear();
     }
-    (s, marks, objects)
+    (s, marks, objects, inline)
 }
 
 pub(crate) fn read_props(txn: &impl ReadTxn, v: Option<Out>) -> Props {
@@ -479,7 +637,12 @@ pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
         "math" => Kind::Math,
         "mermaid" => Kind::Mermaid,
         "figure" => Kind::Figure {
-            src: s("src"),
+            src: match m.get(txn, "src") {
+                Some(Out::Any(Any::Buffer(bytes))) => crate::block::media_digest(&bytes)
+                    .map(|id| format!("blob:{id}"))
+                    .unwrap_or_default(),
+                _ => s("src"),
+            },
             alt: s("alt"),
             caption: s("caption"),
         },
@@ -488,7 +651,7 @@ pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
         "table" => Kind::Table(table::read_table(txn, &m)),
         _ => return None,
     };
-    let (text, marks, objects) = if kind.is_text() {
+    let (text, marks, objects, inline) = if kind.is_text() {
         let Some(Out::YText(t)) = m.get(txn, "text") else {
             return None;
         };
@@ -502,6 +665,7 @@ pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
         text,
         marks,
         objects,
+        inline,
         rev: 0,
         style: read_props(txn, m.get(txn, "style")),
     })
@@ -535,7 +699,12 @@ pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
         }
         Kind::Code { lang } if !lang.is_empty() => f.push(("lang", Any::from(lang.as_str()))),
         Kind::Figure { src, alt, caption } => f.extend([
-            ("src", Any::from(src.as_str())),
+            (
+                "src",
+                src.strip_prefix("blob:")
+                    .and_then(crate::block::media_reference)
+                    .unwrap_or_else(|| Any::from(src.as_str())),
+            ),
             ("alt", Any::from(alt.as_str())),
             ("caption", Any::from(caption.as_str())),
         ]),
@@ -580,11 +749,21 @@ pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &N
                 t.insert_with_attributes(txn, idx, &d.text[cur..o], attrs.clone());
                 idx += (o - cur) as u32;
             }
-            match d.objects.iter().find(|(p, _)| *p == o) {
-                Some((_, latex)) => {
-                    drop(t.insert_embed_with_attributes(txn, idx, embed(latex), attrs.clone()))
-                }
-                None => t.insert_with_attributes(txn, idx, " ", attrs.clone()),
+            let value = d
+                .inline
+                .iter()
+                .find(|(p, _)| *p == o)
+                .and_then(|(_, value)| value.wire())
+                .or_else(|| {
+                    d.objects
+                        .iter()
+                        .find(|(p, _)| *p == o)
+                        .map(|(_, latex)| embed(latex))
+                });
+            if let Some(value) = value {
+                t.insert_embed_with_attributes(txn, idx, value, attrs.clone());
+            } else {
+                t.insert_with_attributes(txn, idx, " ", attrs.clone());
             }
             idx += 1;
             cur = o + 1;
@@ -621,6 +800,9 @@ pub(crate) fn insert_node(
         p.insert("style".into(), In::from(props_prelim(style)));
     }
     let m = arr.insert(txn, index, p);
+    if let Kind::Table(table) = &d.kind {
+        crate::table::restore_cell_marks(txn, &m, table);
+    }
     if d.kind.is_text()
         && let Some(Out::YText(t)) = m.get(txn, "text")
     {

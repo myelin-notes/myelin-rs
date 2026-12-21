@@ -137,6 +137,11 @@ pub struct AudioIo<D: Device = super::Platform> {
     panels: HashMap<BlockId, Panel>,
 }
 
+pub(super) fn plays_as_pcm(doc: &Document, id: BlockId) -> bool {
+    doc.audio_source(id)
+        .is_none_or(|source| source.codec == myelin_core::block::AudioSource::RECORDING_CODEC)
+}
+
 impl<D: Device> AudioIo<D> {
     pub fn new(dev: D) -> Self {
         Self {
@@ -201,14 +206,8 @@ impl<D: Device> AudioIo<D> {
         for (id, blob, show, outcome) in finished {
             match outcome {
                 Ok(transcript) if !transcript.is_empty() => {
-                    doc.set_kind(
-                        id,
-                        BlockKind::Audio {
-                            blob: Some(blob),
-                            transcript,
-                        },
-                    );
-                    if show {
+                    let saved = doc.publish_audio_transcript(id, &blob, &transcript);
+                    if show && saved {
                         self.panels.insert(id, Panel::open());
                     }
                 }
@@ -225,7 +224,6 @@ impl<D: Device> AudioIo<D> {
 
     /// The button press: record or stop on an empty block, play or pause on a recorded one.
     pub fn toggle(&mut self, doc: &mut Document, id: BlockId) {
-        let client = doc.client_id();
         let Some((_, e)) = doc.find_block(id) else {
             return;
         };
@@ -234,7 +232,7 @@ impl<D: Device> AudioIo<D> {
         };
         match blob {
             None if self.rec.as_ref().is_some_and(|r| r.id == id) => self.stop_recording(doc),
-            None if e.id.client == client => self.start_recording(id),
+            None if doc.is_local_audio(id) => self.start_recording(id),
             None => {}
             Some(blob) if self.rec.is_none() => {
                 let blob = blob.clone();
@@ -279,13 +277,18 @@ impl<D: Device> AudioIo<D> {
             return;
         }
         let blob = doc.blobs.insert(dsp::encode(&r.pcm).into());
-        doc.set_kind(
+        if !doc.set_audio_source(
             r.id,
-            BlockKind::Audio {
-                blob: Some(blob.clone()),
-                transcript: Vec::new(),
+            myelin_core::block::AudioSource {
+                blob: blob.clone(),
+                codec: myelin_core::block::AudioSource::RECORDING_CODEC.into(),
+                mime_type: "application/octet-stream".into(),
+                file_name: "recording.pcm".into(),
+                duration: r.pcm.len() as f64 / f64::from(AUDIO_RATE),
             },
-        );
+        ) {
+            return;
+        }
         if let Some(job) = r.job {
             job.finish();
             self.jobs.insert(
@@ -300,6 +303,9 @@ impl<D: Device> AudioIo<D> {
     }
 
     fn toggle_playback(&mut self, doc: &Document, id: BlockId, blob: &str) {
+        if !plays_as_pcm(doc, id) {
+            return;
+        }
         if let Some(p) = self.play.as_mut().filter(|p| p.id == id) {
             if p.stream.take().is_none() {
                 p.stream = self
@@ -344,7 +350,11 @@ impl<D: Device> AudioIo<D> {
         else {
             return;
         };
-        if !D::TRANSCRIBES || !transcript.is_empty() || self.jobs.contains_key(&id) {
+        if !D::TRANSCRIBES
+            || !plays_as_pcm(doc, id)
+            || !transcript.is_empty()
+            || self.jobs.contains_key(&id)
+        {
             return;
         }
         let Some(bytes) = doc.blobs.get(blob) else {
@@ -436,7 +446,7 @@ impl<D: Device> AudioIo<D> {
     /// What block `id` looks like now: its button, caption, waveform and captions control.
     pub fn face(
         &self,
-        client: u64,
+        local: bool,
         id: BlockId,
         blob: Option<&str>,
         transcript: &[Segment],
@@ -458,9 +468,7 @@ impl<D: Device> AudioIo<D> {
             (None, None) if self.failed.contains(&id) => {
                 plain(Some(Button::Retry), Status::Error, Bars::Flat)
             }
-            (None, None) if id.client == client => {
-                plain(Some(Button::Record), Status::Tap, Bars::Flat)
-            }
+            (None, None) if local => plain(Some(Button::Record), Status::Tap, Bars::Flat),
             (None, None) => plain(None, Status::Waiting, Bars::Flat),
             (Some(blob), None) => {
                 let total = blobs.get(blob).map_or(0.0, |b| dsp::duration(&b));

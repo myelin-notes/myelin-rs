@@ -109,14 +109,12 @@ pub fn node(i: u32, kind: Kind, text: &str) -> Node {
         vec![(text.len(), Marks::default())]
     };
     Node {
-        id: Id {
-            counter: i,
-            client: 1,
-        },
+        id: Id::from_u128(u128::from(i) + 1),
         kind,
         text: text.into(),
         marks,
         objects: Vec::new(),
+        inline: Vec::new(),
         rev: 1,
         style: Vec::new(),
     }

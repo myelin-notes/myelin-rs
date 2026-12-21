@@ -105,6 +105,7 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
         text: text.into(),
         marks: spans.to_vec(),
         objects: vec![],
+        inline: vec![],
     };
     let b = bold();
     let bi = Marks {

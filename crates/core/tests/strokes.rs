@@ -59,7 +59,7 @@ fn handle(layer: myelin_core::doc::LayerId, index: u32) -> ElementHandle {
 }
 
 #[test]
-fn translating_a_stroke_readds_it_on_top_and_logs_removal() {
+fn translating_a_stroke_preserves_its_slot_and_logs_an_edit() {
     let mut d = Document::new();
     let l = d.add_layer();
     let (first, second) = (line(0.0, 0.0, 4), line(0.0, 50.0, 5));
@@ -69,14 +69,15 @@ fn translating_a_stroke_readds_it_on_top_and_logs_removal() {
     let [x, y, w, h] = d.bounds(&handle(l, 0)).unwrap();
     assert_eq!(
         d.set_rect(&handle(l, 0), [x + 20.0, y + 30.0, w, h]),
-        Some(handle(l, 1))
+        Some(handle(l, 0))
     );
     assert_eq!(d.set_rect(&handle(l, 9), [0.0; 4]), None);
     let layer = &d.layers()[0];
-    assert_eq!(layer.removed(), [0]);
+    assert!(layer.removed().is_empty());
+    assert_eq!(layer.edits_since(0).unwrap(), &[d.stroke_id(l, 0).unwrap()]);
     assert_eq!(layer.strokes(), 2);
-    assert_eq!(d.stroke(l, 0), Some(second));
-    let moved = d.stroke(l, 1).unwrap();
+    assert_eq!(d.stroke(l, 1), Some(second));
+    let moved = d.stroke(l, 0).unwrap();
     for (a, b) in first.iter().zip(&moved) {
         let ((pa, ca, ka), (pb, cb, kb)) = (unpack(*a), unpack(*b));
         assert_eq!(
@@ -98,9 +99,9 @@ fn scaling_a_stroke_lands_its_bounds_on_the_rect() {
     let new = d
         .set_rect(&handle(l, 0), [x + 10.0, y - 5.0, w * 2.0, h * 2.0])
         .unwrap();
-    assert_eq!(new, handle(l, 1));
+    assert_eq!(new, handle(l, 0));
     assert_eq!(d.bounds(&new), Some([x + 10.0, y - 5.0, w * 2.0, h * 2.0]));
-    assert_eq!(unpack(d.stroke(l, 1).unwrap()[0]).0[2], before * 2.0);
+    assert_eq!(unpack(d.stroke(l, 0).unwrap()[0]).0[2], before * 2.0);
 }
 
 #[test]

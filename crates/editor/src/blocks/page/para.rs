@@ -1,5 +1,5 @@
 use myelin_core::{
-    block::Id,
+    block::{Id, LineSpacing},
     node::{Kind, Marks, Node, Numbering, OBJECT, cover, push_run},
 };
 
@@ -250,6 +250,14 @@ fn para(n: &Node, number: u32) -> Para {
     }
     if n.kind.is_rich() {
         p.text.clone_from(&n.text);
+        for (offset, value) in &n.inline {
+            let visible = if matches!(value, myelin_core::node::InlineObject::HardBreak) {
+                "\n"
+            } else {
+                " "
+            };
+            p.text.replace_range(*offset..*offset + 1, visible);
+        }
         let title = matches!(n.kind, Kind::Quote { callout: Some(_) });
         p.runs = rich_runs(
             n,
@@ -275,10 +283,27 @@ fn para(n: &Node, number: u32) -> Para {
 
 /// One para per node, in order; ordered lists are numbered by their run at each level, and quotes after a callout carry its accent.
 pub fn paras(nodes: &[Node]) -> Vec<Para> {
+    paras_with_spacing(nodes, LineSpacing::Normal)
+}
+
+pub(super) fn paras_with_spacing(nodes: &[Node], frame_spacing: LineSpacing) -> Vec<Para> {
     let (mut nums, mut out) = (Numbering::default(), Vec::with_capacity(nodes.len()));
     let mut chain = None;
     for (i, n) in nodes.iter().enumerate() {
         let mut p = para(n, nums.step(&n.kind));
+        let spacing = n.line_spacing().unwrap_or(frame_spacing);
+        p.line_h *= match (p.role, spacing) {
+            (Role::Body, LineSpacing::Compact) => 16. / 22.,
+            (Role::Body, LineSpacing::Relaxed) => 26. / 22.,
+            (Role::Body, LineSpacing::Double) => 32. / 22.,
+            (Role::Heading(level), LineSpacing::Relaxed) => {
+                [42. / 38., 32. / 29., 25. / 23.][usize::from(level.clamp(1, 3)) - 1]
+            }
+            (Role::Heading(level), LineSpacing::Double) => {
+                [52. / 38., 40. / 29., 31. / 23.][usize::from(level.clamp(1, 3)) - 1]
+            }
+            _ => 1.,
+        };
         match n.kind {
             Kind::Quote { callout: Some(_) } => chain = p.callout,
             Kind::Quote { callout: None }

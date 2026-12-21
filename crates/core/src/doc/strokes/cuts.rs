@@ -1,0 +1,783 @@
+use super::*;
+use std::ops::Range;
+
+pub(in crate::doc) const CUTS: &str = "strokeCuts";
+
+#[derive(Clone)]
+pub(in crate::doc) struct Piece {
+    source: Id,
+    revision: Arc<str>,
+    samples: Arc<stroke::Geometry>,
+    span: Range<u64>,
+    pub(super) inherited: Inherited,
+    pub(super) alternate_revisions: Arc<[Arc<str>]>,
+}
+
+#[derive(Default, Clone, Copy)]
+pub(super) struct Inherited {
+    pub(super) offset: [f32; 2],
+    pub(super) color: Option<u8>,
+}
+
+#[derive(Default)]
+struct Cuts {
+    ranges: Vec<Range<u64>>,
+    starts: Vec<(u64, Id)>,
+    inherited: HashMap<Id, Inherited>,
+    parents: HashMap<Id, Id>,
+}
+
+fn merge_parents(into: &mut HashMap<Id, Id>, from: HashMap<Id, Id>) {
+    for (child, parent) in from {
+        into.entry(child)
+            .and_modify(|old| *old = (*old).min(parent))
+            .or_insert(parent);
+    }
+}
+
+fn revision(id: Id, samples: &stroke::Geometry) -> Arc<str> {
+    let hash = block::sha256_hex(samples.bytes().as_ref());
+    format!("{id}/{hash}").into()
+}
+
+impl Piece {
+    pub(in crate::doc) fn from_points(id: Id, points: stroke::Geometry) -> Self {
+        let samples = Arc::new(points);
+        Self {
+            source: id,
+            revision: revision(id, &samples),
+            samples,
+            span: 0..u64::MAX,
+            inherited: Inherited::default(),
+            alternate_revisions: Arc::default(),
+        }
+    }
+
+    fn erasures(
+        &self,
+        circles: &[([f32; 2], f32)],
+    ) -> Option<(Vec<Range<u64>>, Vec<(u64, Id)>)> {
+        let gaps = self.samples.erased(self.span.clone(), circles);
+        if gaps.is_empty() {
+            return None;
+        }
+        let mut mask = gaps.clone();
+        if self.span.start > 0 {
+            mask.insert(0, 0..self.span.start);
+        }
+        if self.span.end < u64::MAX {
+            mask.push(self.span.end..u64::MAX);
+        }
+        let starts = self
+            .samples
+            .surviving(&mask)
+            .into_iter()
+            .skip(1)
+            .map(|(span, _)| (span.start, Id::new()))
+            .collect();
+        Some((gaps, starts))
+    }
+
+    pub(in crate::doc) fn erase(
+        &self,
+        txn: &mut TransactionMut,
+        cuts: &MapRef,
+        id: Id,
+        edit: &Edit,
+        circles: &[([f32; 2], f32)],
+    ) -> bool {
+        let Some((gaps, starts)) = self.erasures(circles) else {
+            return false;
+        };
+        self.write(txn, cuts, &gaps, &starts, Some((id, Some(edit))));
+        true
+    }
+
+    pub(in crate::doc) fn delete(&self, txn: &mut TransactionMut, cuts: &MapRef) {
+        self.write(txn, cuts, std::slice::from_ref(&self.span), &[], None);
+    }
+
+    pub(in crate::doc) fn key(&self, id: Id) -> String {
+        format!("{id}/{}", self.revision)
+    }
+
+    fn write(
+        &self,
+        txn: &mut TransactionMut,
+        cuts: &MapRef,
+        ranges: &[Range<u64>],
+        starts: &[(u64, Id)],
+        authored: Option<(Id, Option<&Edit>)>,
+    ) {
+        let mut gaps = Vec::new();
+        for r in ranges {
+            gaps.extend_from_slice(&r.start.to_le_bytes());
+            gaps.extend_from_slice(&r.end.to_le_bytes());
+        }
+        let mut boundaries = Vec::new();
+        for (i, id) in starts {
+            boundaries.extend_from_slice(&i.to_le_bytes());
+            boundaries.extend_from_slice(id.as_bytes());
+        }
+        let mut fields = HashMap::from([
+            ("source".into(), Any::String(self.revision.clone())),
+            ("gaps".into(), Any::Buffer(gaps.into())),
+            ("starts".into(), Any::Buffer(boundaries.into())),
+        ]);
+        // Initial values are defaults, never competing explicit edits.
+        if !starts.is_empty()
+            && let Some((parent, edit)) = authored
+        {
+            if parent != self.source {
+                fields.insert(
+                    "parent".into(),
+                    Any::Buffer(parent.as_bytes().as_slice().into()),
+                );
+            }
+            if let Some(edit) = edit {
+                if edit.offset != [0.; 2] {
+                    let bits = edit.offset.map(|v| v.to_bits().to_le());
+                    fields.insert(
+                        "offset".into(),
+                        Any::Buffer(bytemuck::bytes_of(&bits).into()),
+                    );
+                }
+                if let Some(color) = edit.color {
+                    fields.insert("color".into(), Any::from(color as f64));
+                }
+            }
+        }
+        cuts.insert(txn, Id::new().to_string(), Any::Map(Arc::new(fields)));
+    }
+}
+
+fn read(value: Out) -> Option<(Arc<str>, Cuts)> {
+    let Out::Any(Any::Map(m)) = value else {
+        return None;
+    };
+    let (Any::String(source), Any::Buffer(gaps), Any::Buffer(starts)) =
+        (m.get("source")?, m.get("gaps")?, m.get("starts")?)
+    else {
+        return None;
+    };
+    if gaps.is_empty() || !gaps.len().is_multiple_of(16) || !starts.len().is_multiple_of(24) {
+        return None;
+    }
+    let inherited = Inherited {
+        offset: decode_offset(m.get("offset").cloned().map(Out::Any)).unwrap_or_default(),
+        color: decode_color(m.get("color").cloned().map(Out::Any)),
+    };
+    let geometry_source = source.split_once('/')?.0.parse::<Id>().ok()?;
+    let parent = match m.get("parent") {
+        Some(Any::Buffer(bytes)) => Id::from_bytes(bytes.as_ref().try_into().ok()?)?,
+        None => geometry_source,
+        _ => return None,
+    };
+    let mut cut = Cuts::default();
+    for bytes in gaps.chunks_exact(16) {
+        let start = u64::from_le_bytes(bytes[..8].try_into().ok()?);
+        let end = u64::from_le_bytes(bytes[8..].try_into().ok()?);
+        if start >= end {
+            return None;
+        }
+        cut.ranges.push(start..end);
+    }
+    for bytes in starts.chunks_exact(24) {
+        let at = u64::from_le_bytes(bytes[..8].try_into().ok()?);
+        let id = Id::from_bytes(bytes[8..].try_into().ok()?)?;
+        cut.starts.push((at, id));
+        cut.inherited.insert(id, inherited);
+        cut.parents.insert(id, parent);
+    }
+    Some((source.clone(), cut))
+}
+
+impl Bases {
+    pub(super) fn geometry_key(&self, id: Id) -> String {
+        self.pieces
+            .get(&id)
+            .map_or_else(|| id.to_string(), |p| p.key(id))
+    }
+
+    pub(in crate::doc) fn has_cuts(&self) -> bool {
+        self.physical.is_some()
+    }
+
+    fn piece(&self, index: u32) -> Option<Piece> {
+        let (id, base) = self.get(index)?;
+        let geometry = self.edits.get(&id).and_then(|e| e.geometry.as_deref());
+        if geometry.is_none()
+            && let Some(piece) = self.pieces.get(&id)
+        {
+            return Some(piece.clone());
+        }
+        let samples = Arc::new(stroke::Geometry::read(geometry.unwrap_or(base))?);
+        Some(Piece {
+            source: id,
+            revision: revision(id, &samples),
+            alternate_revisions: Arc::default(),
+            samples,
+            span: 0..u64::MAX,
+            inherited: self
+                .pieces
+                .get(&id)
+                .map(|p| p.inherited)
+                .unwrap_or_default(),
+        })
+    }
+
+    pub(in crate::doc) fn expand(
+        &mut self,
+        txn: &impl ReadTxn,
+        map: &MapRef,
+        bounds: &mut Vec<[f32; 4]>,
+    ) {
+        let Some(Out::YMap(cuts)) = map.get(txn, CUTS) else {
+            return;
+        };
+        if cuts.len(txn) == 0 {
+            return;
+        }
+        let mut changes: HashMap<Arc<str>, Cuts> = HashMap::new();
+        let mut sources = HashSet::new();
+        for (_, value) in cuts.iter(txn) {
+            let Some((key, cut)) = read(value) else {
+                continue;
+            };
+            let Some((source, _)) = key.split_once('/') else {
+                continue;
+            };
+            let Ok(id) = source.parse::<Id>() else {
+                continue;
+            };
+            sources.insert(id);
+            let group = changes.entry(key).or_default();
+            group.ranges.extend(cut.ranges);
+            group.starts.extend(cut.starts);
+            group.inherited.extend(cut.inherited);
+            merge_parents(&mut group.parents, cut.parents);
+        }
+        let props = Properties::read(txn, map);
+        let mut physical = Vec::with_capacity(self.slots.len());
+        let old_slots = std::mem::take(&mut self.slots);
+        let old_bounds = std::mem::take(bounds);
+        self.slots.reserve(old_slots.len());
+        bounds.reserve(old_bounds.len());
+        let mut pending = Vec::new();
+        for (original, (slot, b)) in old_slots.into_iter().zip(old_bounds).enumerate() {
+            pending.push((slot, Some(b)));
+            while let Some((slot, initial)) = pending.pop() {
+                let index = self.slots.len() as u32;
+                self.slots.push(slot);
+                let mut split = || {
+                    let (id, _) = self.get(index)?;
+                    if !sources.contains(&id)
+                        && !self
+                            .aliases
+                            .get(&id)
+                            .is_some_and(|ids| ids.iter().any(|a| sources.contains(a)))
+                    {
+                        return None;
+                    }
+                    let mut piece = self.piece(index)?;
+                    if piece.source != id {
+                        return None;
+                    }
+                    // Each source revision can expand once, even for cyclic input.
+                    let mut group = changes.remove(&piece.revision).unwrap_or_default();
+                    if let Some(aliases) = self.aliases.get(&id) {
+                        let (_, hash) = piece.revision.split_once('/')?;
+                        let mut alternates = Vec::new();
+                        for alias in aliases {
+                            let key: Arc<str> = format!("{alias}/{hash}").into();
+                            if let Some(other) = changes.remove(&key) {
+                                group.ranges.extend(other.ranges);
+                                group.starts.extend(other.starts);
+                                group.inherited.extend(other.inherited);
+                                merge_parents(&mut group.parents, other.parents);
+                                alternates.push(key);
+                            }
+                        }
+                        piece.alternate_revisions = alternates.into();
+                    }
+                    if group.ranges.is_empty() {
+                        return None;
+                    }
+                    merge_parents(&mut self.cut_parents, group.parents);
+                    group.ranges.sort_unstable_by_key(|r| r.start);
+                    group.starts.sort_unstable();
+                    // Only strictly overlapping gaps create aliases. Deleting
+                    // the ink between two existing gaps just touches both.
+                    let mut clusters: Vec<Range<u64>> = Vec::new();
+                    for gap in &group.ranges {
+                        if let Some(last) = clusters.last_mut()
+                            && gap.start < last.end
+                        {
+                            last.end = last.end.max(gap.end);
+                        } else {
+                            clusters.push(gap.clone());
+                        }
+                    }
+                    let runs = piece.samples.surviving(&group.ranges);
+                    let mut used = HashSet::new();
+                    let mut children = Vec::with_capacity(runs.len());
+                    for (span, points) in runs {
+                        let pos = group.starts.partition_point(|(s, _)| *s <= span.start);
+                        let child = if pos == 0 {
+                            id
+                        } else {
+                            group.starts[pos - 1].1
+                        };
+                        // A malformed set of boundaries must not hide a live neighbor.
+                        if !used.insert(child)
+                            || (child != id && self.positions.contains_key(&child))
+                        {
+                            return None;
+                        }
+                        let mut aliases = Vec::new();
+                        if pos > 1 {
+                            let boundary = group.starts[pos - 1].0;
+                            let cluster = clusters.partition_point(|g| g.end < boundary);
+                            if let Some(gap) =
+                                clusters.get(cluster).filter(|g| g.start < boundary)
+                            {
+                                for &(_, alias) in group.starts[..pos - 1]
+                                    .iter()
+                                    .rev()
+                                    .take_while(|(at, _)| *at > gap.start)
+                                {
+                                    if alias != id
+                                        && !self.positions.contains_key(&alias)
+                                        && used.insert(alias)
+                                    {
+                                        aliases.push(alias);
+                                    }
+                                }
+                            }
+                        }
+                        let inherited = group
+                            .inherited
+                            .get(&child)
+                            .copied()
+                            .unwrap_or(piece.inherited);
+                        children.push((child, span, points, aliases, inherited));
+                    }
+                    Some((id, piece, children))
+                };
+                let Some((id, piece, children)) = split() else {
+                    physical.push(original as u32);
+                    bounds.push(initial.unwrap_or_else(|| {
+                        self.display(index).map_or([f32::NAN; 4], |p| p.bounds())
+                    }));
+                    continue;
+                };
+                self.slots.pop();
+                self.positions.remove(&id);
+                self.edits.remove(&id);
+                self.pieces.remove(&id);
+                for (child, span, points, aliases, inherited) in children.into_iter().rev() {
+                    if !aliases.is_empty() {
+                        for &alias in &aliases {
+                            self.canonical.insert(alias, child);
+                        }
+                        self.aliases.insert(child, aliases);
+                    }
+                    let Any::Buffer(bytes) = stroke_blob_bytes(child, points.bytes().as_ref())
+                    else {
+                        unreachable!()
+                    };
+                    self.pieces.insert(
+                        child,
+                        Piece {
+                            span,
+                            inherited,
+                            ..piece.clone()
+                        },
+                    );
+                    self.positions.insert(child, 0);
+                    props.refresh(txn, self, child);
+                    pending.push((Some(bytes), None));
+                }
+            }
+        }
+        let mut rank = 0u32;
+        self.labels = physical
+            .iter()
+            .enumerate()
+            .map(|(i, &slot)| {
+                rank = if i > 0 && physical[i - 1] == slot {
+                    rank + 1
+                } else {
+                    0
+                };
+                ((slot as u64) << 32) | rank as u64
+            })
+            .collect();
+        for (i, slot) in self.slots.iter().enumerate() {
+            if let Some((id, _)) = slot.as_deref().and_then(record) {
+                self.positions.insert(id, self.labels[i]);
+            }
+        }
+        self.cut_sources = sources;
+        self.physical = Some(physical);
+    }
+}
+
+impl Document {
+    pub fn cut_strokes(&mut self, layer: LayerId, circles: &[([f32; 2], f32)]) {
+        if circles.is_empty() || self.layer_locked(layer) {
+            return;
+        }
+        let Some(map) = self.bucket_map(layer) else {
+            return;
+        };
+        let Some(l) = self.layers.iter().find(|l| l.id == layer) else {
+            return;
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let Some(Out::YMap(cuts)) = map.get(&txn, CUTS) else {
+            return;
+        };
+        let mut children = Vec::new();
+        for (i, &[x0, y0, x1, y1]) in l.stroke_bounds.iter().enumerate() {
+            let i = i as u32;
+            let mut local = Vec::new();
+            for &([x, y], r) in circles {
+                if !x.is_finite()
+                    || !y.is_finite()
+                    || !r.is_finite()
+                    || r < 0.
+                    || x < x0 - r
+                    || y < y0 - r
+                    || x > x1 + r
+                    || y > y1 + r
+                {
+                    continue;
+                }
+                let Some((id, _)) = l.bases.get(i) else { break };
+                let ([dx, dy], scale) = l.bases.display_transform(id, l.bases.edits.get(&id));
+                let center = [(x - dx) / scale, (y - dy) / scale];
+                let radius = r / scale;
+                if center.iter().all(|v| v.is_finite()) && radius.is_finite() {
+                    local.push((center, radius));
+                }
+            }
+            if local.is_empty() {
+                continue;
+            }
+            let Some((id, _)) = l.bases.get(i) else {
+                continue;
+            };
+            if self.stroke_lock(&txn, l, id) {
+                continue;
+            }
+            let Some(piece) = l.bases.piece(i) else {
+                continue;
+            };
+            let Some((gaps, starts)) = piece.erasures(&local) else {
+                continue;
+            };
+            if let Some(&owner) = l.imports.get(&id) {
+                let Some(Out::YMap(bucket)) = self.buckets.get(&txn, &owner.to_string()) else {
+                    continue;
+                };
+                let Some(Out::YMap(source_cuts)) = bucket.get(&txn, CUTS) else {
+                    continue;
+                };
+                piece.write(
+                    &mut txn,
+                    &source_cuts,
+                    &gaps,
+                    &starts,
+                    Some((id, l.bases.edits.get(&id))),
+                );
+            } else {
+                piece.write(
+                    &mut txn,
+                    &cuts,
+                    &gaps,
+                    &starts,
+                    Some((id, l.bases.edits.get(&id))),
+                );
+            }
+            if !starts.is_empty() && !l.placements.markers.is_empty() {
+                children.push((i, starts));
+            }
+        }
+        // Implicit siblings already expand in their source slot. Explicit
+        // ones need independent markers at the position observed by this peer.
+        // Work backwards so later inserts never invalidate an earlier offset.
+        if !children.is_empty()
+            && let Some(array) = stroke_array(&txn, &map)
+            && let Some(Out::YMap(active)) = map.get(&txn, placement::ACTIVE)
+        {
+            for (run, at) in l.stack().into_iter().rev() {
+                let (PaintRun::Strokes(range), Some(at)) = (run, at) else {
+                    continue;
+                };
+                if let Ok(i) = children.binary_search_by_key(&range.start, |c| c.0) {
+                    for &(_, child) in children[i].1.iter().rev() {
+                        placement::Marker::write(&mut txn, &array, &active, at + 1, child);
+                    }
+                }
+            }
+        }
+        drop(txn);
+        self.project_pending();
+    }
+
+    pub(in crate::doc) fn erase_routed(
+        &self,
+        txn: &mut TransactionMut,
+        l: &Layer,
+        indices: impl Iterator<Item = u32>,
+    ) {
+        let mut by_owner = HashMap::<Id, HashSet<Id>>::new();
+        for index in indices {
+            let Some((id, _)) = l.bases.get(index) else {
+                continue;
+            };
+            let owner = l.imports.get(&id).copied().unwrap_or(l.id);
+            if let Some(piece) = l.bases.pieces.get(&id) {
+                if let Some(Out::YMap(map)) = self.buckets.get(txn, &owner.to_string())
+                    && let Some(Out::YMap(cuts)) = map.get(txn, CUTS)
+                {
+                    piece.write(txn, &cuts, std::slice::from_ref(&piece.span), &[], None);
+                }
+                continue;
+            } else if self.routes.get(&id).is_some_and(|route| route.page_home) {
+                if let Some(Out::YMap(bucket)) = self.buckets.get(txn, &owner.to_string())
+                    && let Some(Out::YMap(homes)) = bucket.get(txn, page_ink::HOMES)
+                    && let Some((_, members)) = page_ink::page_home(txn, &homes, id, None)
+                {
+                    members.remove(txn, &id.to_string());
+                    Properties::read(txn, &bucket).remove(txn, id);
+                }
+            } else {
+                by_owner.entry(owner).or_default().insert(id);
+            }
+            self.remove_ink_route(txn, owner, id);
+        }
+        let mut dead = HashSet::new();
+        for (owner, ids) in by_owner {
+            let Some(Out::YMap(map)) = self.buckets.get(txn, &owner.to_string()) else {
+                continue;
+            };
+            let Some(array) = stroke_array(txn, &map) else {
+                continue;
+            };
+            let props = Properties::read(txn, &map);
+            let mut runs: Vec<Range<u32>> = Vec::new();
+            for (at, item) in array.iter(txn).enumerate() {
+                let Out::Any(Any::Buffer(b)) = item else {
+                    continue;
+                };
+                let Some((id, _)) = record(&b).filter(|(id, _)| ids.contains(id)) else {
+                    continue;
+                };
+                dead.insert(id);
+                let at = at as u32;
+                if let Some(r) = runs.last_mut()
+                    && r.end == at
+                {
+                    r.end += 1;
+                } else {
+                    runs.push(at..at + 1);
+                }
+            }
+            for r in runs.into_iter().rev() {
+                array.remove_range(txn, r.start, r.end - r.start);
+            }
+            if !props.empty(txn) {
+                for id in ids {
+                    props.remove(txn, id);
+                }
+            }
+        }
+        self.forget_routes_markers(txn, &dead);
+    }
+
+    pub(in crate::doc) fn replace_with_cuts(
+        &mut self,
+        layer: LayerId,
+        indices: &[u32],
+        added: &[Vec<[u32; 2]>],
+    ) {
+        let Some(map) = self.bucket_map(layer) else {
+            return;
+        };
+        let Some(l) = self.layers.iter().find(|l| l.id == layer) else {
+            return;
+        };
+        let Some(physical) = &l.bases.physical else {
+            return;
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let Some(array) = stroke_array(&txn, &map) else {
+            return;
+        };
+        if !l.imports.is_empty()
+            || indices.iter().any(|&index| {
+                l.bases.get(index).is_some_and(|(id, _)| {
+                    self.routes.get(&id).is_some_and(|route| route.page_home)
+                })
+            })
+        {
+            self.erase_routed(&mut txn, l, indices.iter().copied());
+            for words in added {
+                array.push_back(&mut txn, stroke_blob(Id::new(), words));
+            }
+            drop(txn);
+            self.project_pending();
+            return;
+        }
+        let Some(Out::YMap(cuts)) = map.get(&txn, CUTS) else {
+            return;
+        };
+        let props = Properties::read(&txn, &map);
+        let mut removed = BTreeSet::new();
+        let mut dead = HashSet::new();
+        for &index in indices {
+            let Some(&slot) = physical.get(index as usize) else {
+                continue;
+            };
+            if let Some((id, _)) = l.bases.get(index) {
+                if let Some(piece) = l.bases.pieces.get(&id) {
+                    piece.write(
+                        &mut txn,
+                        &cuts,
+                        std::slice::from_ref(&piece.span),
+                        &[],
+                        None,
+                    );
+                    continue;
+                }
+                props.remove(&mut txn, id);
+                if self.routes.contains_key(&id) {
+                    dead.insert(id);
+                }
+            }
+            removed.insert(slot);
+        }
+        for slot in removed.into_iter().rev() {
+            array.remove(&mut txn, l.placements.raw(slot));
+        }
+        self.forget_routes_markers(&mut txn, &dead);
+        for id in dead {
+            self.remove_ink_route(&mut txn, layer, id);
+        }
+        for words in added {
+            array.push_back(&mut txn, stroke_blob(Id::new(), words));
+        }
+        drop(txn);
+        self.project_pending();
+    }
+}
+
+pub(in crate::doc) fn recorded_cut_parents(
+    txn: &impl ReadTxn,
+    bucket: &MapRef,
+) -> HashMap<Id, Id> {
+    let Some(Out::YMap(cuts)) = bucket.get(txn, CUTS) else {
+        return HashMap::new();
+    };
+    let mut parents = HashMap::new();
+    for (_, value) in cuts.iter(txn) {
+        if let Some((_, cut)) = read(value) {
+            merge_parents(&mut parents, cut.parents);
+        }
+    }
+    parents
+}
+
+pub(in crate::doc) fn cut_source(value: Out) -> Option<Id> {
+    let Out::Any(Any::Map(fields)) = value else {
+        return None;
+    };
+    let Any::String(source) = fields.get("source")? else {
+        return None;
+    };
+    source.split_once('/')?.0.parse().ok()
+}
+
+impl Layer {
+    // Reproject only the source slots changed in this transaction. Unknown
+    // sources and mixed structural updates use the authoritative full reader.
+    pub(in crate::doc) fn reproject_cuts(
+        &mut self,
+        txn: &impl ReadTxn,
+        map: &MapRef,
+        ids: HashSet<Id>,
+    ) -> bool {
+        let Some(array) = stroke_array(txn, map) else {
+            return false;
+        };
+        let mut slots = BTreeSet::new();
+        for id in ids {
+            let Some(i) = self.stroke_index(id) else {
+                return false;
+            };
+            slots.insert(self.bases.physical.as_ref().map_or(i, |v| v[i as usize]));
+        }
+        let props = Properties::read(txn, map);
+        self.placements.order.take();
+        self.splices.clear();
+        let n = self.strokes();
+        let bases = &mut self.bases;
+        let physical = bases.physical.get_or_insert_with(|| (0..n).collect());
+        for slot in slots.into_iter().rev() {
+            let start = physical.partition_point(|&s| s < slot);
+            let end = physical.partition_point(|&s| s <= slot);
+            let Some(item) = array.get(txn, self.placements.raw(slot)) else {
+                return false;
+            };
+            let mut sub = Bases::default();
+            sub.append(&item);
+            let Some((root, _)) = sub.get(0) else {
+                return false;
+            };
+            props.refresh(txn, &mut sub, root);
+            let mut bounds = vec![stroke_bounds(&item)];
+            if sub.edits.contains_key(&root) {
+                bounds[0] = stroke::bounds(&sub.points(0).unwrap());
+            }
+            sub.expand(txn, map, &mut bounds);
+            let count = bounds.len();
+            let old = start..end;
+            let label = bases.labels[start] & 0xffff_ffff_0000_0000;
+            for i in old.clone() {
+                let Some((id, _)) = bases.slots[i].as_deref().and_then(record) else {
+                    return false;
+                };
+                bases.positions.remove(&id);
+                bases.edits.remove(&id);
+                bases.pieces.remove(&id);
+                if let Some(aliases) = bases.aliases.remove(&id) {
+                    for a in aliases {
+                        bases.canonical.remove(&a);
+                    }
+                }
+            }
+            for (id, rank) in sub.positions {
+                if bases.positions.insert(id, label + rank).is_some() {
+                    return false;
+                }
+            }
+            bases.aliases.extend(sub.aliases);
+            bases.canonical.extend(sub.canonical);
+            bases.edits.extend(sub.edits);
+            bases.pieces.extend(sub.pieces);
+            bases.cut_sources.extend(sub.cut_sources);
+            physical.splice(old.clone(), std::iter::repeat_n(slot, count));
+            bases.slots.splice(old.clone(), sub.slots);
+            bases
+                .labels
+                .splice(old.clone(), label..label + count as u64);
+            self.stroke_bounds.splice(old.clone(), bounds);
+            self.splices.push(StrokeSplice { old, count });
+        }
+        self.splices.reverse();
+        self.splice_revision += 1;
+        true
+    }
+}

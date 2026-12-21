@@ -624,6 +624,8 @@ impl Chrome {
         }
         // The last shown bar is kept so it has something to draw while it fades out.
         let (target, anchor, fill, ink) = self.last_bar.get()?;
+        let lock = c.session.selected_lock(&c.doc);
+        let can_delete = c.session.can_delete_selected(&c.doc);
         let (v, insets) = (window.viewport_size(), c.insets.effective());
         let area = [
             insets.left.as_f32(),
@@ -724,6 +726,29 @@ impl Chrome {
                     |t| t.detach_card(),
                 )
             });
+            let lock = lock.as_ref().map(|(_, locked)| {
+                let locked = *locked;
+                let (label, glyph) = if locked {
+                    (ui::t!(cx, canvas.selectionToolbar.unlock), icons::LOCK)
+                } else {
+                    (ui::t!(cx, canvas.selectionToolbar.lock), icons::UNLOCK)
+                };
+                self.bar_button(
+                    th,
+                    layout,
+                    "element-lock",
+                    label,
+                    glyph,
+                    locked,
+                    !live,
+                    None,
+                    |t| {
+                        if let Some((element, locked)) = t.session.selected_lock(&t.doc) {
+                            t.doc.set_locked(&element, !locked);
+                        }
+                    },
+                )
+            });
             let delete = self.bar_button(
                 th,
                 layout,
@@ -731,7 +756,7 @@ impl Chrome {
                 ui::t!(cx, canvas.selectionToolbar.delete),
                 icons::TRASH,
                 false,
-                !live,
+                !live || !can_delete,
                 Some(th.tokens.palette.destructive_text),
                 |t| t.session.delete_selected(&mut t.doc),
             );
@@ -760,6 +785,7 @@ impl Chrome {
                 .when_some(detach, |b, d| {
                     b.child(d).child(ui::divider(th, false).mx(px(3.)))
                 })
+                .when_some(lock, |b, lock| b.child(lock))
                 .child(delete)
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();

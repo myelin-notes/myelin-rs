@@ -447,3 +447,75 @@ fn check_round_trip<S: Storage>(mut r: Repository<S>) {
     assert_eq!(&*back.blobs.get(&blob).unwrap(), b"pdf bytes");
     assert_eq!(r.get("doc").unwrap().modified_at, 3);
 }
+
+#[test]
+fn corrupt_canvas_cannot_be_queued_as_a_version() {
+    let storage = Arc::new(MemStorage::default());
+    let mut r = tracked(&storage);
+    r.put_node(&file("a")).unwrap();
+    let queued = r.outbox().len();
+    for bytes in [b"MYELIN\x01\x01\x00\x00extra".as_slice(), &[0, 0]] {
+        storage.write("files/a.myelin", bytes).unwrap();
+        assert_eq!(
+            r.capture_version("a", 1).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert!(r.versions("a").is_empty());
+        assert_eq!(r.outbox().len(), queued);
+    }
+}
+
+#[test]
+fn plain_digest_text_does_not_protect_media_but_corrupt_snapshot_stops_cleanup() {
+    let storage = Arc::new(MemStorage::default());
+    let mut repo = Repository::open(Shared(storage.clone())).unwrap();
+    let (pdf, id) = doc_with_pdf(b"typed digest");
+    repo.put_node(&file("test")).unwrap();
+    repo.save_document("test", &pdf, 0).unwrap();
+
+    let mut text = Document::new();
+    let layer = text.add_layer();
+    text.add_block(
+        layer,
+        [0., 0., 300., 20.],
+        BlockKind::Text {
+            text: id.clone(),
+            size: 12.,
+            color: 1,
+        },
+    )
+    .unwrap();
+    repo.save_document("test", &text, 1).unwrap();
+    assert!(repo.cleanup_media(DAY).unwrap().is_empty());
+
+    let key = storage
+        .list("files/")
+        .unwrap()
+        .into_iter()
+        .find(|item| item.contains("test") && !item.ends_with(".json"))
+        .unwrap();
+    storage.write(&key, b"malformed snapshot").unwrap();
+    assert!(repo.cleanup_media(DAY + MEDIA_TTL_MS).is_err());
+    assert!(repo.read_media(&id).unwrap().is_some());
+
+    repo.save_document("test", &text, 2).unwrap();
+    assert_eq!(repo.cleanup_media(DAY + MEDIA_TTL_MS).unwrap(), [id]);
+}
+
+#[test]
+fn saving_verified_content_repairs_a_corrupt_blob_at_the_same_digest() {
+    let storage = Arc::new(MemStorage::default());
+    let mut repo = Repository::open(Shared(storage.clone())).unwrap();
+    let (doc, id) = doc_with_pdf(b"verified bytes");
+    repo.put_node(&file("repair")).unwrap();
+    repo.save_document("repair", &doc, 0).unwrap();
+    storage
+        .write(&format!("files/{id}.media"), b"corrupt bytes")
+        .unwrap();
+    assert!(repo.read_media(&id).is_err());
+    repo.save_document("repair", &doc, 1).unwrap();
+    assert_eq!(
+        repo.read_media(&id).unwrap().unwrap().as_ref(),
+        b"verified bytes"
+    );
+}

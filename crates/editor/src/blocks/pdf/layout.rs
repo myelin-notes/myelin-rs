@@ -1,33 +1,14 @@
-pub const GAP: f32 = 40.0;
+pub use myelin_core::doc::PDF_PAGE_GAP as GAP;
 pub const TILE_PX: u32 = 1024;
 const BASE_PX_PER_PT: f32 = 0.5;
 const BASE_MAX_PX: f32 = 1024.0;
 
-/// Pages stacked vertically, left-aligned, in PDF points.
+/// The bounds of a freshly imported PDF, which stacks vertically, in PDF points.
 pub fn natural_size(pages: &[[f32; 2]]) -> [f32; 2] {
     let w = pages.iter().map(|p| p[0]).fold(0.0, f32::max);
     let h =
         pages.iter().map(|p| p[1]).sum::<f32>() + GAP * pages.len().saturating_sub(1) as f32;
     [w, h]
-}
-
-/// World units per PDF point for a block rect.
-pub fn scale(pages: &[[f32; 2]], rect: [f32; 4]) -> f32 {
-    let w = natural_size(pages)[0];
-    if w > 0.0 { rect[2] / w } else { 1.0 }
-}
-
-pub fn page_rects(pages: &[[f32; 2]], rect: [f32; 4]) -> Vec<[f32; 4]> {
-    let s = scale(pages, rect);
-    let mut y = rect[1];
-    pages
-        .iter()
-        .map(|p| {
-            let r = [rect[0], y, p[0] * s, p[1] * s];
-            y += (p[1] + GAP) * s;
-            r
-        })
-        .collect()
 }
 
 pub fn visible_pages(

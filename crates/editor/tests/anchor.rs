@@ -280,6 +280,48 @@ fn ink_anchors_and_follows_its_text_on_a_page_that_was_never_laid_out() {
 }
 
 #[test]
+fn a_hidden_page_reflows_when_a_visible_block_still_depends_on_it() {
+    let (mut d, s, page) = build(3);
+    let page_layer = d.layers()[0].id;
+    let ink_points = stroke::pack_stroke(&[[150.0, 65.0, 1.5], [170.0, 65.0, 1.5]], 1);
+    d.add_anchored_stroke(page, &ink_points, 1, [0.0, 60.4], false, 0.0)
+        .unwrap();
+    d.set_visible(page_layer, false);
+    assert!(!s.settle(&mut d));
+    assert!(!s.flow.contains(page));
+
+    let block = text_block(&mut d, [20.0, 62.0, 100.0, 15.0]);
+    d.anchor(&block, page, 1, [0.0, 60.4], false).unwrap();
+    let visible_layer = d.add_layer();
+    assert!(d.move_to_layer(&block, visible_layer));
+    assert!(d.set_locked(&block, true));
+    s.settle(&mut d);
+    assert!(s.flow.contains(page));
+    near(d.bounds(&block).unwrap()[1], 62.0);
+    assert_eq!(d.anchored(&block), Some((page, false)));
+    assert_eq!(
+        d.hit([30.0, 70.0], 1.0, true, |_| true),
+        Some(block.clone())
+    );
+    assert_eq!(d.hit([160.0, 65.0], 1.0, true, |_| true), None);
+
+    d.insert_node(page, 0, NodeData::plain(Kind::Para, "new"))
+        .unwrap();
+    assert!(s.settle(&mut d));
+    near(d.bounds(&block).unwrap()[1], 62.0 + PARA);
+
+    d.set_visible(visible_layer, false);
+    d.insert_node(page, 0, NodeData::plain(Kind::Para, "another"))
+        .unwrap();
+    assert!(!s.settle(&mut d));
+    near(d.bounds(&block).unwrap()[1], 62.0 + PARA);
+
+    d.set_visible(visible_layer, true);
+    assert!(s.settle(&mut d));
+    near(d.bounds(&block).unwrap()[1], 62.0 + 2.0 * PARA);
+}
+
+#[test]
 fn deleting_a_page_drops_its_layout() {
     let (mut d, s, id) = setup(3);
     assert!(s.flow.contains(id));
@@ -328,4 +370,34 @@ fn the_eraser_removes_and_cuts_ink_hung_in_a_page() {
     s.pointer(&mut d, 1, Phase::Ended, [40.0, 70.0], 0.5, false);
     s.tick(&mut d, web_time::Instant::now());
     assert_eq!(d.page_slots(id).len(), 1);
+}
+
+#[test]
+fn page_spacing_inherits_frame_preset_and_reflows_for_node_override() {
+    use myelin_core::block::LineSpacing;
+
+    let (mut doc, mut session, id) = build(3);
+    let base = frame(&mut doc, &mut session, id).lines[1].pos[1];
+    let BlockKind::Page(mut page) = doc.find_block(id).unwrap().1.kind.clone() else {
+        unreachable!()
+    };
+    page.line_spacing = LineSpacing::Double;
+    doc.set_kind(id, BlockKind::Page(page));
+    let spaced = frame(&mut doc, &mut session, id).lines[1].pos[1];
+    assert!(spaced > base);
+
+    doc.set_node_line_spacing(id, 0, Some(LineSpacing::Normal))
+        .unwrap();
+    near(frame(&mut doc, &mut session, id).lines[1].pos[1], base);
+    let mut reopened = Document::load(&doc.encode()).unwrap();
+    let BlockKind::Page(page) = &reopened.find_block(id).unwrap().1.kind else {
+        unreachable!()
+    };
+    assert_eq!(page.line_spacing, LineSpacing::Double);
+    assert_eq!(page.nodes[0].line_spacing(), Some(LineSpacing::Normal));
+    reopened.set_node_line_spacing(id, 0, None).unwrap();
+    near(
+        frame(&mut reopened, &mut session, id).lines[1].pos[1],
+        spaced,
+    );
 }

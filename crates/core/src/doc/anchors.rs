@@ -1,5 +1,8 @@
 use super::*;
-use crate::anchor::{BlockAnchor, Placement, Slot};
+use crate::{
+    anchor::{BlockAnchor, BlockAnchorTarget, PdfAnchor, Placement, PreviousInkLocation, Slot},
+    transform::Transform,
+};
 use yrs::{Assoc, IndexedSequence};
 
 impl Document {
@@ -12,7 +15,7 @@ impl Document {
         self.origins.get(&id).copied().unwrap_or_default()
     }
 
-    fn frame_rect(&self, page: BlockId) -> Option<[f32; 4]> {
+    pub(super) fn frame_rect(&self, page: BlockId) -> Option<[f32; 4]> {
         match self.find_block(page)? {
             (
                 _,
@@ -84,15 +87,43 @@ impl Document {
             .filter(|b| matches!(b.kind, BlockKind::Page(_)))
             .map(|b| (b.id, [b.rect[0], b.rect[1]]))
             .collect();
+        let pdf: HashMap<_, _> = self
+            .layers
+            .iter()
+            .flat_map(|l| &l.blocks)
+            .filter_map(|b| {
+                let anchor = b.anchor.as_ref()?;
+                let BlockAnchorTarget::Pdf(target) = anchor.target else {
+                    return None;
+                };
+                let rect = self
+                    .pdf_page_rect(anchor.frame, target.page)
+                    .and_then(|([x, y, _, _], scale)| {
+                        let rect = [
+                            x + target.point[0] * scale,
+                            y + target.point[1] * scale,
+                            target.world[2] * (scale / target.reference_scale),
+                            target.world[3] * (scale / target.reference_scale),
+                        ];
+                        rect.iter().all(|v| v.is_finite()).then_some(rect)
+                    })
+                    .unwrap_or(target.world);
+                Some((b.id, rect))
+            })
+            .collect();
         for b in self.layers.iter_mut().flat_map(|l| &mut l.blocks) {
-            let Some(a) = &b.anchor else { continue };
-            let (Some(f), o) = (
-                frames.get(&a.frame),
-                self.origins.get(&b.id).copied().unwrap_or_default(),
-            ) else {
+            if let Some(rect) = pdf.get(&b.id) {
+                b.rect = *rect;
                 continue;
+            }
+            let Some(a) = &b.anchor else { continue };
+            let [x, y] = if let Some(frame) = frames.get(&a.frame) {
+                let origin = self.origins.get(&b.id).copied().unwrap_or_default();
+                [frame[0] + origin[0] + a.d[0], frame[1] + origin[1] + a.d[1]]
+            } else {
+                a.fallback
             };
-            (b.rect[0], b.rect[1]) = (f[0] + o[0] + a.d[0], f[1] + o[1] + a.d[1]);
+            (b.rect[0], b.rect[1]) = (x, y);
         }
     }
 
@@ -113,14 +144,18 @@ impl Document {
         match e {
             ElementHandle::Stroke { .. } => None,
             ElementHandle::Ink { page, id } => {
-                Some((*page, self.ink_origin(*page, *id)?.1.place.makes_space))
+                if self.pdf_ink_target(*page, *id).is_some() {
+                    Some((*page, false))
+                } else {
+                    Some((*page, self.ink_origin(*page, *id)?.1.place.makes_space))
+                }
             }
             ElementHandle::Block(id) => self
                 .find_block(*id)?
                 .1
                 .anchor
                 .as_ref()
-                .map(|a| (a.frame, a.place.makes_space)),
+                .map(|a| (a.frame, a.text().is_some_and(|p| p.makes_space))),
         }
     }
 
@@ -156,7 +191,7 @@ impl Document {
         self.page_resolve(page, pos).map_or(0, |o| o.min(len))
     }
 
-    /// The elements anchored to `page` with their node indices resolved, ink first then blocks by id.
+    /// The elements anchored to `page` with their node indices resolved, ink first then blocks in layer order.
     pub fn page_slots(&self, page: BlockId) -> Vec<Slot> {
         let Some((
             _,
@@ -178,10 +213,11 @@ impl Document {
         });
         let blocks = self.layers.iter().flat_map(|l| &l.blocks).filter_map(|b| {
             let a = b.anchor.as_ref().filter(|a| a.frame == page)?;
+            let place = a.text()?;
             Some(Slot {
                 id: b.id,
-                node: self.resolve(page, &a.place.pos, len),
-                gap: gap(&a.place, b.rect[3]),
+                node: self.resolve(page, &place.pos, len),
+                gap: gap(place, b.rect[3]),
             })
         });
         ink.chain(blocks).collect()
@@ -225,14 +261,14 @@ impl Document {
                 && q[0] <= i.bounds[2] + tol
                 && q[1] >= i.bounds[1] - tol
                 && q[1] <= i.bounds[3] + tol;
-            (near && stroke::hits(&i.points, q, tol)).then_some(ElementHandle::Ink {
+            (near && i.hits(q, tol)).then_some(ElementHandle::Ink {
                 page: b.id,
                 id: i.id,
             })
         })
     }
 
-    fn ink_map(&self, page: BlockId) -> Option<MapRef> {
+    pub(super) fn ink_map(&self, page: BlockId) -> Option<MapRef> {
         let (layer, _) = self.find_block(page)?;
         match self
             .block_map(layer, page)?
@@ -252,11 +288,29 @@ impl Document {
     }
 
     pub(super) fn set_ink_points(&mut self, page: BlockId, id: Id, points: Vec<[u32; 2]>) {
+        if self.is_locked(&ElementHandle::Ink { page, id }) {
+            return;
+        }
+        let points = stroke::Geometry::Packed(points);
+        self.set_ink_geometry(page, id, points);
+    }
+
+    pub(super) fn set_ink_geometry(&mut self, page: BlockId, id: Id, points: stroke::Geometry) {
+        if self.set_registered_geometry(page, id, &points) {
+            return;
+        }
+        let stroke::Geometry::Packed(points) = points else {
+            return;
+        };
         let Some(m) = self.ink_map(page) else { return };
         let Some(Out::YMap(e)) = m.get(&self.doc.transact(), &id.to_string()) else {
             return;
         };
-        e.insert(&mut self.doc.transact_mut(), "points", blob_bytes(&points));
+        e.insert(
+            &mut self.doc.transact_mut_with(LOCAL),
+            "points",
+            blob_bytes(&points),
+        );
         if let Some(i) = self.ink_mut(page, id) {
             (i.bounds, i.points) = (stroke::bounds(&points), points);
             self.blocks_rev += 1;
@@ -264,6 +318,11 @@ impl Document {
     }
 
     pub fn recolor_ink(&mut self, page: BlockId, id: Id, color: u8) {
+        if self.is_locked(&ElementHandle::Ink { page, id })
+            || self.recolor_registered_ink(page, id, color)
+        {
+            return;
+        }
         let Some(ink) = self.ink(page, id) else {
             return;
         };
@@ -279,8 +338,19 @@ impl Document {
     }
 
     pub fn remove_ink(&mut self, page: BlockId, id: Id) {
+        if self.is_locked(&ElementHandle::Ink { page, id }) {
+            return;
+        }
+        if self.registered_ink_visible(page, id) {
+            let mut txn = self.doc.transact_mut_with(CUT);
+            self.dead_page_ink(&mut txn, id);
+            drop(txn);
+            self.origins.remove(&id);
+            self.project_pending();
+            return;
+        }
         if let Some(m) = self.ink_map(page) {
-            m.remove(&mut self.doc.transact_mut(), &id.to_string());
+            m.remove(&mut self.doc.transact_mut_with(LOCAL), &id.to_string());
         }
         if let Some((layer, _)) = self.find_block(page)
             && let Some(p) = self.page_mut(layer, page)
@@ -301,57 +371,146 @@ impl Document {
         makes_space: bool,
         space_before: f32,
     ) -> Option<ElementHandle> {
-        let (
-            layer,
-            Block {
-                kind: BlockKind::Page(_),
-                rect,
-                ..
-            },
-        ) = self.find_block(page)?
-        else {
+        self.insert_ink(
+            Id::new(),
+            page,
+            &stroke::Geometry::Packed(world.to_vec()),
+            node,
+            origin,
+            makes_space,
+            space_before,
+        )
+    }
+
+    pub fn add_anchored_stroke_geometry(
+        &mut self,
+        page: BlockId,
+        world: &stroke::Geometry,
+        node: usize,
+        origin: [f32; 2],
+    ) -> Option<ElementHandle> {
+        self.insert_ink(Id::new(), page, world, node, origin, false, 0.)
+    }
+
+    fn insert_ink(
+        &mut self,
+        id: Id,
+        page: BlockId,
+        world: &stroke::Geometry,
+        node: usize,
+        origin: [f32; 2],
+        makes_space: bool,
+        space_before: f32,
+    ) -> Option<ElementHandle> {
+        if self.is_locked(&ElementHandle::Block(page)) {
             return None;
-        };
-        let at = [rect[0] + origin[0], rect[1] + origin[1]];
-        let points: Vec<[u32; 2]> = world
-            .iter()
-            .map(|w| {
-                let (p, color, cont) = stroke::unpack(*w);
-                stroke::pack([p[0] - at[0], p[1] - at[1], p[2]], color, cont)
-            })
-            .collect();
+        }
+        let frame = self.frame_rect(page)?;
+        let layer = self.find_block(page)?.0;
+        let owner = self.owner(layer, page);
         let place = Placement {
             pos: self.page_anchor(page, node, true)?,
             space_before,
             makes_space,
         };
-        let map = self.block_map(layer, page)?;
-        let id = self.new_id();
-        let fields = place
-            .fields()
-            .into_iter()
-            .map(|(k, v)| (k, In::from(v)))
-            .chain([("points", In::from(blob_bytes(&points)))]);
-        let mut txn = self.doc.transact_mut();
-        let ink = match map.get(&txn, "ink") {
-            Some(Out::YMap(m)) => m,
-            _ => map.insert(&mut txn, "ink", MapPrelim::default()),
-        };
-        ink.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields));
-        drop(txn);
-        let bounds = stroke::bounds(&points);
-        self.page_mut(layer, page)?.ink.push(Ink {
+        let displacement = [-frame[0] - origin[0], -frame[1] - origin[1]];
+        if !stroke::valid_geometry(&world.bytes()) {
+            return None;
+        }
+        world.mapped(
+            |[x, y, r]| [x + displacement[0], y + displacement[1], r],
+            None,
+        )?;
+        let placement = self.prepare_page_ink(
+            page,
             id,
+            PreviousInkLocation::Layer(layer),
             place,
-            points,
-            bounds,
-        });
+            displacement,
+            [0.; 2],
+            1.,
+        )?;
+        let mut txn = self.doc.transact_mut_with(CUT);
+        self.write_page_ink(&mut txn, owner, page, id, world, placement)?;
+        drop(txn);
         self.origins.insert(id, origin);
-        self.blocks_rev += 1;
+        self.project_pending();
         Some(ElementHandle::Ink { page, id })
     }
 
-    // ponytail: anchoring a stroke is two transactions (add to the page, remove from the layer); batch them if remote peers must see them atomically.
+    fn prepare_ink(
+        &self,
+        page: BlockId,
+        id: Id,
+        points: &[[u32; 2]],
+        shift: [f32; 2],
+        place: Placement,
+    ) -> Option<(LayerId, MapRef, Ink)> {
+        let (layer, _) = self.find_block(page)?;
+        let p = page_of(&self.layers, layer, page)?;
+        let order = match p.ink.iter().find(|i| i.id == id) {
+            Some(ink) => ink.order,
+            None => p
+                .ink
+                .last()
+                .map_or(Some(0), |ink| ink.order.checked_add(1))?,
+        };
+        let points = Self::translate_ink(points, shift)?;
+        let bounds = stroke::bounds(&points);
+        Some((
+            layer,
+            self.block_map(layer, page)?,
+            Ink {
+                id,
+                order,
+                place,
+                points,
+                wide: Vec::new(),
+                bounds,
+            },
+        ))
+    }
+
+    pub(super) fn translate_ink(points: &[[u32; 2]], shift: [f32; 2]) -> Option<Vec<[u32; 2]>> {
+        if points.len() < 2 {
+            return None;
+        }
+        let transform = Transform::new(shift, [1.; 2], 0.)?;
+        points
+            .iter()
+            .map(|&word| {
+                let ([x, y, r], color, cont) = stroke::unpack(word);
+                let at = transform.to_world([x, y])?;
+                at.iter()
+                    .all(|v| (-2097152.0..2097152.0).contains(&(v * 16.).round()))
+                    .then(|| stroke::pack([at[0], at[1], r], color, cont))
+            })
+            .collect()
+    }
+
+    fn write_ink(txn: &mut TransactionMut, page: &MapRef, value: &Ink) {
+        let fields = value.place.fields().into_iter().chain([
+            ("order", Any::from(f64::from(value.order))),
+            ("points", blob_bytes(&value.points)),
+        ]);
+        let ink = match page.get(txn, "ink") {
+            Some(Out::YMap(map)) => map,
+            _ => page.insert(txn, "ink", MapPrelim::default()),
+        };
+        let key = value.id.to_string();
+        if let Some(Out::YMap(record)) = ink.get(txn, &key) {
+            for (key, value) in fields {
+                record.insert(txn, key, value);
+            }
+        } else {
+            ink.insert(
+                txn,
+                key,
+                MapPrelim::from_iter(fields.map(|(k, v)| (k, In::from(v)))),
+            );
+        }
+    }
+
     /// Hangs `e` in `page`'s flow above node `node`, keeping its world position; `origin` is the frame-local point its coordinates become relative to.
     /// A space-making element's `space_before` is its distance below `origin`.
     pub fn anchor(
@@ -362,6 +521,12 @@ impl Document {
         origin: [f32; 2],
         makes_space: bool,
     ) -> Option<ElementHandle> {
+        if !origin.iter().all(|value| value.is_finite())
+            || self.is_locked(e)
+            || self.is_locked(&ElementHandle::Block(page))
+        {
+            return None;
+        }
         let frame = self.frame_rect(page)?;
         let bounds = self.bounds(e)?;
         let space_before = if makes_space {
@@ -369,85 +534,276 @@ impl Document {
         } else {
             0.0
         };
-        match e {
+        let place = Placement {
+            pos: self.page_anchor(page, node, true)?,
+            space_before,
+            makes_space,
+        };
+        let at = [frame[0] + origin[0], frame[1] + origin[1]];
+        match *e {
             ElementHandle::Stroke { layer, index } => {
-                let world = self.stroke(*layer, *index)?;
-                let h = self.add_anchored_stroke(
+                let id = self.stroke_id(layer, index)?;
+                let world = self.display_stroke(layer, index)?;
+                let source = self.layers.iter().find(|l| l.id == layer)?;
+                let (fallback, scale) = source
+                    .bases
+                    .conversions
+                    .get(&id)
+                    .copied()
+                    .unwrap_or(([0.; 2], 1.));
+                let owner = self.owner(layer, id);
+                let displacement = [fallback[0] - at[0], fallback[1] - at[1]];
+                world.mapped(|[x, y, r]| [x - at[0], y - at[1], r], None)?;
+                let placement = self.prepare_page_ink(
                     page,
-                    &world,
-                    node,
-                    origin,
-                    makes_space,
-                    space_before,
+                    id,
+                    PreviousInkLocation::Layer(layer),
+                    place,
+                    displacement,
+                    fallback,
+                    scale,
                 )?;
-                self.remove_stroke(*layer, *index);
-                Some(h)
+                let mut txn = self.doc.transact_mut_with(CUT);
+                let register = self.ink_placement(&txn, owner)?;
+                self.forget_routes_markers(&mut txn, &HashSet::from([id]));
+                register.insert(&mut txn, id.to_string(), placement);
+                drop(txn);
+                self.origins.insert(id, origin);
+                self.project_pending();
+                Some(ElementHandle::Ink { page, id })
             }
-            ElementHandle::Ink { .. } => {
-                let h = self.unanchor(e)?;
-                self.anchor(&h, page, node, origin, makes_space)
+            ElementHandle::Ink { page: previous, id } => {
+                if self.registered_ink_visible(previous, id) {
+                    return self.reanchor_registered(id, previous, page, at, place);
+                }
+                let (from, ink) = self.ink_origin(previous, id)?;
+                let shift = [from[0] - at[0], from[1] - at[1]];
+                let (_, map, ink) = self.prepare_ink(page, id, &ink.points, shift, place)?;
+                let previous_map = self.ink_map(previous)?;
+                let key = id.to_string();
+                let mut txn = self.doc.transact_mut_with(CUT);
+                if previous != page {
+                    if self.ink_record_exists(&txn, &map, id)
+                        || !previous_map.contains_key(&txn, &key)
+                    {
+                        return None;
+                    }
+                    previous_map.remove(&mut txn, &key);
+                }
+                Self::write_ink(&mut txn, &map, &ink);
+                drop(txn);
+                self.origins.insert(id, origin);
+                self.project_pending();
+                Some(ElementHandle::Ink { page, id })
             }
             ElementHandle::Block(id) => {
-                let (layer, el) = self.find_block(*id)?;
-                if matches!(el.kind, BlockKind::Page(_)) || *id == page {
+                let (layer, el) = self.find_block(id)?;
+                if matches!(el.kind, BlockKind::Page(_)) || id == page {
                     return None;
                 }
-                let place = Placement {
-                    pos: self.page_anchor(page, node, true)?,
-                    space_before,
-                    makes_space,
-                };
                 let d = [
                     bounds[0] - frame[0] - origin[0],
                     bounds[1] - frame[1] - origin[1],
                 ];
-                let map = self.block_map(layer, *id)?;
-                let mut txn = self.doc.transact_mut();
-                for (k, v) in place.fields().into_iter().chain([
-                    ("frame", Any::from(page.to_string())),
-                    ("x", Any::from(f64::from(d[0]))),
-                    ("y", Any::from(f64::from(d[1]))),
-                ]) {
-                    map.insert(&mut txn, k, v);
-                }
+                let map = self.block_map(layer, id)?;
+                let mut txn = self.doc.transact_mut_with(LOCAL);
+                let anchor = BlockAnchor {
+                    frame: page,
+                    target: BlockAnchorTarget::Text(place),
+                    d,
+                    fallback: [bounds[0], bounds[1]],
+                };
+                let payload = anchor.encode()?;
+                Self::write_unanchor(&mut txn, &map, bounds);
+                map.insert(&mut txn, "anchorTarget", payload);
                 drop(txn);
                 let el = self
                     .layers
                     .iter_mut()
                     .flat_map(|l| &mut l.blocks)
-                    .find(|b| b.id == *id)?;
-                el.anchor = Some(BlockAnchor {
-                    frame: page,
-                    place,
-                    d,
-                });
-                self.origins.insert(*id, origin);
+                    .find(|b| b.id == id)?;
+                el.anchor = Some(anchor);
+                self.origins.insert(id, origin);
                 self.blocks_rev += 1;
                 Some(e.clone())
             }
         }
     }
 
+    /// Attach a block to a stable PDF page without moving it in world space.
+    pub fn anchor_block_to_pdf(&mut self, id: BlockId, frame: BlockId, page: Id) -> bool {
+        if self.is_locked(&ElementHandle::Block(id))
+            || self.is_locked(&ElementHandle::Block(frame))
+        {
+            return false;
+        }
+        let Some((_, block)) = self.find_block(id) else {
+            return false;
+        };
+        if matches!(block.kind, BlockKind::Page(_) | BlockKind::Pdf { .. }) {
+            return false;
+        }
+        let Some(([x, y, _, _], scale)) = self.pdf_page_rect(frame, page) else {
+            return false;
+        };
+        let world = block.rect;
+        let target = PdfAnchor {
+            page,
+            point: [(world[0] - x) / scale, (world[1] - y) / scale],
+            reference_scale: scale,
+            world,
+        };
+        self.write_pdf_anchor(id, frame, target, LOCAL)
+    }
+
+    fn write_pdf_anchor(
+        &mut self,
+        id: BlockId,
+        frame: BlockId,
+        target: PdfAnchor,
+        origin: &'static str,
+    ) -> bool {
+        let Some(value) = target.encode(frame) else {
+            return false;
+        };
+        self.edit_block(id, origin, |block, write| {
+            write("anchorTarget", value);
+            block.anchor = Some(BlockAnchor {
+                frame,
+                target: BlockAnchorTarget::Pdf(target),
+                d: target.point,
+                fallback: [target.world[0], target.world[1]],
+            });
+        });
+        self.relocate();
+        true
+    }
+
+    pub(super) fn updated_pdf_anchor(
+        &self,
+        id: BlockId,
+        rect: [f32; 4],
+    ) -> Option<BlockAnchor> {
+        let Some(anchor) = self.find_block(id).and_then(|(_, b)| b.anchor.as_ref()) else {
+            return None;
+        };
+        let BlockAnchorTarget::Pdf(mut pdf) = anchor.target else {
+            return None;
+        };
+        let frame = anchor.frame;
+        if let Some(([x, y, _, _], scale)) = self.pdf_page_rect(frame, pdf.page) {
+            pdf.point = [(rect[0] - x) / scale, (rect[1] - y) / scale];
+            pdf.reference_scale = scale;
+        } else {
+            for axis in 0..2 {
+                pdf.point[axis] += (rect[axis] - pdf.world[axis]) / pdf.reference_scale;
+            }
+        }
+        pdf.world = rect;
+        pdf.encode(frame)?;
+        Some(BlockAnchor {
+            frame,
+            target: BlockAnchorTarget::Pdf(pdf),
+            d: pdf.point,
+            fallback: [rect[0], rect[1]],
+        })
+    }
+
+    pub(super) fn set_pdf_anchor_rect(
+        &mut self,
+        id: BlockId,
+        rect: [f32; 4],
+        origin: &'static str,
+    ) -> bool {
+        let Some(anchor) = self.updated_pdf_anchor(id, rect) else {
+            return false;
+        };
+        let BlockAnchorTarget::Pdf(pdf) = anchor.target else {
+            unreachable!()
+        };
+        self.write_pdf_anchor(id, anchor.frame, pdf, origin)
+    }
+    fn ink_record_exists(&self, txn: &impl ReadTxn, page: &MapRef, id: Id) -> bool {
+        matches!(page.get(txn, "ink"), Some(Out::YMap(map)) if map.contains_key(txn, &id.to_string()))
+    }
+
+    pub(super) fn attachments_to(
+        &self,
+        pages: &HashSet<BlockId>,
+        deleting_layer: Option<LayerId>,
+    ) -> Vec<(BlockId, MapRef, [f32; 4])> {
+        if pages.is_empty() {
+            return Vec::new();
+        }
+        self.layers
+            .iter()
+            .filter(|layer| Some(layer.id) != deleting_layer)
+            .flat_map(|layer| layer.blocks.iter().map(move |block| (layer.id, block)))
+            .filter_map(|(layer, block)| {
+                let anchor = block.anchor.as_ref()?;
+                if anchor.text().is_none() || !pages.contains(&anchor.frame) {
+                    return None;
+                }
+                Some((block.id, self.block_map(layer, block.id)?, block.rect))
+            })
+            .collect()
+    }
+
+    pub(super) fn write_unanchor(txn: &mut TransactionMut, map: &MapRef, rect: [f32; 4]) {
+        for field in [
+            "anchorTarget",
+            "frame",
+            "pos",
+            "space_before",
+            "makes_space",
+            "fallbackX",
+            "fallbackY",
+        ] {
+            map.remove(txn, field);
+        }
+        for (key, value) in block::rect_fields(rect) {
+            map.insert(txn, key, value);
+        }
+    }
+
     /// Releases an anchored element where it stands: ink becomes a stroke on its page's layer.
     pub fn unanchor(&mut self, e: &ElementHandle) -> Option<ElementHandle> {
+        if self.is_locked(e) {
+            return None;
+        }
         match e {
             ElementHandle::Stroke { .. } => None,
             ElementHandle::Ink { page, id } => {
+                if self.registered_ink_visible(*page, *id) {
+                    return self.release_registered(*page, *id);
+                }
                 let layer = self.find_block(*page)?.0;
                 let ([ox, oy], ink) = self.ink_origin(*page, *id)?;
-                let world: Vec<[u32; 2]> = ink
-                    .points
-                    .iter()
-                    .map(|w| {
-                        let (p, color, cont) = stroke::unpack(*w);
-                        stroke::pack([p[0] + ox, p[1] + oy, p[2]], color, cont)
-                    })
-                    .collect();
-                self.remove_ink(*page, *id);
-                self.add_stroke(layer, &world);
+                let world = Self::translate_ink(&ink.points, [ox, oy])?;
+                let bucket = self.bucket_map(layer)?;
+                let source = self.ink_map(*page);
+                let key = id.to_string();
+                let mut txn = self.doc.transact_mut_with(CUT);
+                let strokes = stroke_array(&txn, &bucket)?;
+                let source = source?;
+                if !source.contains_key(&txn, &key) {
+                    return None;
+                }
+                source.remove(&mut txn, &key);
+                if let Some(Out::YMap(active)) = bucket.get(&txn, placement::ACTIVE) {
+                    active.remove(&mut txn, &key);
+                }
+                strokes.push_back(&mut txn, stroke_blob(*id, &world));
+                drop(txn);
+                self.origins.remove(id);
+                self.project_pending();
                 Some(ElementHandle::Stroke {
                     layer,
-                    index: self.layers.iter().find(|l| l.id == layer)?.strokes() - 1,
+                    index: self
+                        .layers
+                        .iter()
+                        .find(|l| l.id == layer)?
+                        .stroke_index(*id)?,
                 })
             }
             ElementHandle::Block(id) => {
@@ -455,13 +811,8 @@ impl Document {
                 el.anchor.as_ref()?;
                 let rect = el.rect;
                 let map = self.block_map(layer, *id)?;
-                let mut txn = self.doc.transact_mut();
-                for k in ["frame", "pos", "space_before", "makes_space"] {
-                    map.remove(&mut txn, k);
-                }
-                for (k, v) in block::rect_fields(rect).into_iter().take(2) {
-                    map.insert(&mut txn, k, v);
-                }
+                let mut txn = self.doc.transact_mut_with(LOCAL);
+                Self::write_unanchor(&mut txn, &map, rect);
                 drop(txn);
                 self.layers
                     .iter_mut()

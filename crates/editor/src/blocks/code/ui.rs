@@ -1019,14 +1019,8 @@ pub fn overlay(
 fn rerun_and_saved_snapshot_do_not_reuse_the_first_html_frame() {
     use myelin_core::code::Lang;
 
-    let node = BlockId {
-        client: 1,
-        counter: 1,
-    };
-    let card = BlockId {
-        client: 1,
-        counter: 2,
-    };
+    let node = BlockId::from_u128(1);
+    let card = BlockId::from_u128(2);
     let live = OutputSource::Live {
         frame: card,
         node,
@@ -1059,10 +1053,7 @@ fn rerun_and_saved_snapshot_do_not_reuse_the_first_html_frame() {
 
 #[test]
 fn offscreen_eviction_and_card_removal_release_cached_media() {
-    let id = BlockId {
-        client: 1,
-        counter: 1,
-    };
+    let id = BlockId::from_u128(1);
     let output = OutputId::Live(1);
     let mut card = Card {
         output_id: Some(output),
