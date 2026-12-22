@@ -196,7 +196,7 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 | I1 | `imageData` bytes | `blob` media reference. | form | `CT/blocks.rs` image_crop_and_flag_references_survive_peer_projection_and_reload; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order |
 | I2 | `naturalWidth`, `naturalHeight` | `sourceWidth`, `sourceHeight`. | same | same |
 | I3 | `cropX`, `cropY`, `cropW`, `cropH` | Same names, source px. | same | same |
-| I4 | `sourceUrl`, http(s) only | `sourceUrl` string or null. Any string is stored; only http(s) is opened (`Ed/session/crop.rs`). Tauri sets it when an image is embedded from a URL (`src/pages/canvas/components/embed-composer.tsx`). No Rust command does. | unreachable | same |
+| I4 | `sourceUrl`, http(s) only | `sourceUrl` string or null. Any string is stored; only http(s) is opened (`Ed/session/crop.rs`). Set by Insert, Image or PDF, from an http(s) address (`Ed/view/hud/embed.rs`; images only, no credentials, at most 32 MiB and 100 megapixels). | same | same |
 
 ## Shape
 
