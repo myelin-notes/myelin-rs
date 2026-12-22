@@ -1,6 +1,7 @@
 extern crate self as editor;
 mod cross_layer;
 mod deep_cuts;
+mod history;
 #[path = "../../crates/editor/src/ink.rs"]
 pub mod ink;
 mod memory;
@@ -76,6 +77,12 @@ fn main() {
     }
     if args[1] == "ordering" {
         return ordering::run();
+    }
+    if args[1] == "history" {
+        return history::run(&args);
+    }
+    if args[1] == "leftovers" {
+        return history::leftovers(&args);
     }
     if args[1] == "deep-cuts" {
         return deep_cuts::run(&args);
