@@ -53,6 +53,7 @@ fn order(doc: &Document, id: LayerId) -> Vec<Id> {
     for run in layer(doc, id).paint_order() {
         match run {
             PaintRun::Block(block) => ordered.push(block),
+            PaintRun::Ink(_, ids) => ordered.extend(ids.iter()),
             PaintRun::Strokes(range) => {
                 ordered.extend(range.map(|index| doc.stroke_id(id, index).unwrap()))
             }

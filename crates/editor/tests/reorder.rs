@@ -2,6 +2,7 @@ use editor::session::can_reorder;
 use myelin_core::{
     block::{BlockKind, Page, Preset},
     doc::{Document, ElementHandle},
+    node::{Kind, NodeData},
     stroke::pack_stroke,
 };
 
@@ -24,6 +25,22 @@ fn the_enabled_state_agrees_with_reorder_across_runs_bands_and_locks() {
     for kind in [text, page(), page()] {
         let id = doc.add_block(layer, [0., 0., 10., 10.], kind).unwrap();
         all.push(ElementHandle::Block(id));
+    }
+    // Ink on each page, the first with something above it.
+    let pages: Vec<_> = all[5..]
+        .iter()
+        .filter_map(|e| match e {
+            ElementHandle::Block(id) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    for page in pages {
+        doc.insert_node(page, 0, NodeData::plain(Kind::Para, "a"));
+        let line = pack_stroke(&[[0., 5., 2.], [8., 5., 2.]], 1);
+        all.push(
+            doc.add_anchored_stroke(page, &line, 0, [0.; 2], false, 0.)
+                .unwrap(),
+        );
     }
     for locked in [false, true] {
         doc.set_locked(&all[1], locked);

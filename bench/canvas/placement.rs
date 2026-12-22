@@ -46,6 +46,7 @@ fn check(
     let mut cursor = 0;
     for run in layer.paint_order() {
         match run {
+            PaintRun::Ink(..) => unreachable!("no attached ink here"),
             PaintRun::Block(b) => {
                 assert_eq!(b, id);
                 assert!(seen.replace(cursor).is_none());

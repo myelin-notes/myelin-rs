@@ -344,26 +344,37 @@ impl Document {
             .collect()
     }
 
+    /// The topmost of one paint run's `ids`, attached to frame `b`, under `world`.
     pub(super) fn hit_ink(
         &self,
         b: &Block,
+        pdf: &HashMap<Id, FallbackInk>,
+        ids: &[Id],
         world: [f32; 2],
         tol: f32,
-    ) -> Option<ElementHandle> {
-        let BlockKind::Page(p) = &b.kind else {
-            return None;
+    ) -> Option<Id> {
+        let near = |q: [f32; 2], r: &[f32; 4]| {
+            q[0] >= r[0] - tol && q[0] <= r[2] + tol && q[1] >= r[1] - tol && q[1] <= r[3] + tol
         };
-        p.ink.iter().rev().find_map(|i| {
-            let o = self.origin(i.id);
-            let q = [world[0] - b.rect[0] - o[0], world[1] - b.rect[1] - o[1]];
-            let near = q[0] >= i.bounds[0] - tol
-                && q[0] <= i.bounds[2] + tol
-                && q[1] >= i.bounds[1] - tol
-                && q[1] <= i.bounds[3] + tol;
-            (near && i.hits(q, tol)).then_some(ElementHandle::Ink {
-                page: b.id,
-                id: i.id,
-            })
+        let page: HashMap<_, _> = match &b.kind {
+            BlockKind::Page(p) => p.ink.iter().map(|i| (i.id, i)).collect(),
+            _ => HashMap::new(),
+        };
+        ids.iter().rev().copied().find(|id| {
+            if let Some(i) = page.get(id) {
+                let o = self.origin(*id);
+                let q = [world[0] - b.rect[0] - o[0], world[1] - b.rect[1] - o[1]];
+                near(q, &i.bounds) && i.hits(q, tol)
+            } else {
+                pdf.get(id).is_some_and(|ink| {
+                    near(world, &ink.bounds)
+                        && if ink.wide.is_empty() {
+                            stroke::hits(&ink.points, world, tol)
+                        } else {
+                            stroke::Geometry::Wide(ink.wide.clone()).hits(world, tol)
+                        }
+                })
+            }
         })
     }
 
@@ -454,15 +465,8 @@ impl Document {
             [0.; 2],
             1.,
         )?;
-        let color = stroke::first_color(&body).and_then(|color| self.color_entry(color));
-        let mut txn = self.doc.transact_mut_with(CUT);
-        if let Some(color) = &color {
-            color.write(&mut txn);
-        }
-        self.write_page_ink(&mut txn, owner, page, id, &body, placement)?;
-        drop(txn);
         self.origins.insert(id, origin);
-        self.project_pending();
+        self.insert_attached(owner, layer, id, &body, placement)?;
         Some(ElementHandle::Ink { page, id })
     }
 
@@ -534,7 +538,8 @@ impl Document {
                 let register = self.ink_placement(&txn, owner)?;
                 let pins = self.pin_followers(&mut txn, owner, id);
                 self.pinned.extend(pins);
-                self.forget_routes_markers(&mut txn, &HashSet::from([id]));
+                let shows = self.find_block(page).map(|(layer, _)| layer);
+                self.forget_markers_outside(&mut txn, &HashSet::from([id]), shows);
                 register.insert(&mut txn, id.to_string(), placement);
                 if let Some(write) = write {
                     page_ink::write_override(&mut txn, write);

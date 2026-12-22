@@ -483,6 +483,8 @@ fn covering(doc: &Document, layer: usize, pdf: BlockId, area: [f32; 4]) -> Vec<[
                 PaintRun::Block(id) => {
                     out.extend(doc.bounds(&ElementHandle::Block(*id)).filter(near));
                 }
+                // Ink lies on its own frame, which is listed or is this PDF, already covered.
+                PaintRun::Ink(..) => {}
                 // Cached bounds only: this runs every frame over all the ink above.
                 PaintRun::Strokes(range) => out.extend(
                     l.stroke_bounds()[range.start as usize..range.end as usize]

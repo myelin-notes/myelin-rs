@@ -352,7 +352,10 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] Pieces that move together are not written for each other. In a release build with every piece placed, attaching 2,000 cut pieces takes 2.29 s against 2.44 s before D100, with the same bytes, and one move in a 4,000-piece layer 2.9 ms against 2.4 ms. Dragging free strokes together with page ink no longer moves the wrong stroke (`contract_findings`, `anchor`). 892 tests pass.
 - [ ] Attaching or releasing many strokes is quadratic, as it was before: 2,000 pieces take 2.3 s to attach and about 12 s to release.
 - [x] Raise and lower in the selection bar, and images from a web address with their `sourceUrl` (`reorder`, `authoring_ui`, `fetch_image`). 870 tests pass. Not checked in the running app or over real HTTPS.
-- [ ] D109: ink drawn over an image on a page or PDF is drawn under that image, and attached ink cannot be raised or lowered.
+- [x] D109: ink drawn over an image on a page or PDF is above it, and attached ink can be raised and lowered (`ink_order`, editor `reorder`, random ink runs in `contract`). `pageInk` is removed. 905 tests pass. Not checked on screen.
+- [ ] Page export still orders ink by the placement's old `order` number, so it can differ from the screen.
+- [ ] Adding a stroke walks the whole array: 3.7 ms at 100,000 strokes.
+- [ ] Moving a frame to another layer puts its ink directly above it, under images there. The app has no control for such a move yet.
 - [x] D107 and D108: code blocks run inside table cells with linked output cards, and two peers changing one later cell block add no duplicate (`cell_code`, `code_ui`, random runs in `contract`). Not checked on screen.
 - [x] The contract gives the key, type, range and default of every block, node, table and anchor field. The tables were written from the code. An independent check of each cell is part of 2.10.
 - [ ] The app must call `CanvasView::set_live_peers` once it has a live session. Until then another device's claim never shows as active. Resuming after a restart is tested below the UI only.

@@ -28,6 +28,7 @@ fn order(doc: &Document) -> Vec<Id> {
     for run in l.paint_order() {
         match run {
             PaintRun::Block(id) => ids.push(id),
+            PaintRun::Ink(_, inks) => ids.extend(inks.iter()),
             PaintRun::Strokes(range) => {
                 ids.extend(range.map(|i| doc.stroke_id(l.id, i).unwrap()))
             }

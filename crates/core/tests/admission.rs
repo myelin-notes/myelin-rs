@@ -579,8 +579,7 @@ fn superseded_media_keys_and_forms_are_ignored_and_kept() {
             row.insert(&mut txn, *key, value.clone());
         }
     }
-    let (home, meta) = (find(&peer, "points"), style(&peer));
-    home.insert(&mut peer.transact_mut(), "color", 5);
+    let meta = style(&peer);
     meta.insert(&mut peer.transact_mut(), "tile", tile.clone());
 
     let loaded = Document::load(&framed(&peer)).unwrap();
@@ -601,9 +600,8 @@ fn superseded_media_keys_and_forms_are_ignored_and_kept() {
             );
         }
     }
-    let (home, meta) = (find(&saved, "points"), style(&saved));
+    let meta = style(&saved);
     let txn = saved.transact();
-    assert_eq!(home.get(&txn, "color"), Some(Out::Any(5.into())));
     assert_eq!(meta.get(&txn, "tile"), Some(Out::Any(tile)));
 }
 

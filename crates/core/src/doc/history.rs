@@ -224,12 +224,6 @@ impl Document {
                             })
                         })
                     }
-                    Some(page_ink::HOMES) => {
-                        if key(4) == Some("locked") {
-                            return None;
-                        }
-                        id(3).map_or_else(|| layer_lock(owner), membership_lock)
-                    }
                     Some(destinations::INK_PLACEMENT) => {
                         let piece = id(2)?;
                         let pinned = find_buffer(content, |bytes| {

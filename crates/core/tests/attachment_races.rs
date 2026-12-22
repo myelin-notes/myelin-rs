@@ -134,16 +134,17 @@ fn places(doc: &Document, id: Id) -> Vec<At> {
                         .filter(|&i| doc.stroke_id(layer.id, i) == Some(id))
                         .count();
                 }
-                PaintRun::Block(block) => {
+                PaintRun::Ink(block, ids) => {
                     if let BlockKind::Page(page) = &doc.find_block(block).unwrap().1.kind {
                         found.extend(
                             page.ink
                                 .iter()
-                                .filter(|ink| ink.id == id)
+                                .filter(|ink| ink.id == id && ids.contains(&id))
                                 .map(|_| At::Text(block)),
                         );
                     }
                 }
+                PaintRun::Block(_) => {}
             }
         }
         assert!(painted <= 1, "painted twice");
@@ -171,7 +172,7 @@ fn seen(doc: &Document, id: Id) -> Seen {
     (found[0], bounds)
 }
 
-/// Independent reader: packed records and page-born members holding `id`.
+/// Independent reader: array records holding `id`.
 fn backings(doc: &Document, id: Id) -> usize {
     let raw = Doc::new();
     let buckets = raw.get_or_insert_map("buckets");
@@ -187,14 +188,6 @@ fn backings(doc: &Document, id: Id) -> usize {
                 .iter(&txn)
                 .filter(|value| {
                     matches!(value, Out::Any(Any::Buffer(b)) if b.len() != 33 && b.starts_with(id.as_bytes()))
-                })
-                .count();
-        }
-        if let Some(Out::YMap(homes)) = bucket.get(&txn, "pageInk") {
-            count += homes
-                .iter(&txn)
-                .filter(|(_, members)| {
-                    matches!(members, Out::YMap(m) if m.contains_key(&txn, &id.to_string()))
                 })
                 .count();
         }

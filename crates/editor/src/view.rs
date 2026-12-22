@@ -688,7 +688,8 @@ impl CanvasView {
                 }
             }
         }
-        let mut overlays = HashMap::<_, Vec<BlockDraw>>::new();
+        // Resolved attached ink in view, drawn where its layer's paint order names it.
+        let mut hung = HashMap::new();
         let mut prepared = HashMap::new();
         // Visible blocks with a transform: their slot in `placed` and the layout area that shows.
         let mut transformed = HashMap::new();
@@ -877,12 +878,7 @@ impl CanvasView {
                             },
                             None,
                         ) {
-                            push_ink(
-                                overlays.entry((l.id, b.id)).or_default(),
-                                geometry,
-                                &mut self.anchored,
-                                &mut full,
-                            );
+                            hung.insert(ink.id, geometry);
                         }
                     }
                 }
@@ -900,7 +896,7 @@ impl CanvasView {
         let pdf_ink = doc.pdf_ink().into_iter().map(|ink| (ink, true));
         let fallback_ink = doc.fallback_ink().into_iter().map(|ink| (ink, false));
         for (ink, resolved) in pdf_ink.chain(fallback_ink) {
-            let (layer, page, bounds) = (ink.layer, ink.page, ink.bounds);
+            let (id, layer, page, bounds) = (ink.id, ink.layer, ink.page, ink.bounds);
             let preview = self.session.ink_preview(doc, page, ink.id);
             let mut geometry = crate::session::world_ink_geometry(ink);
             let mut bounds = if let Some(map) = preview {
@@ -943,16 +939,13 @@ impl CanvasView {
             }
             let [x, y, right, bottom] = bounds;
             if x <= emax[0] && y <= emax[1] && right >= emin[0] && bottom >= emin[1] {
-                let band = if resolved {
-                    overlays.entry((layer, page)).or_default()
+                if resolved {
+                    hung.insert(id, geometry);
                 } else {
-                    fallback.entry(layer).or_default()
-                };
-                push_ink(band, geometry, &mut self.anchored, &mut full);
+                    let band = fallback.entry(layer).or_default();
+                    push_ink(band, geometry, &mut self.anchored, &mut full);
+                }
             }
-        }
-        if !self.anchored.is_empty() {
-            self.anchored.extend([[0; 2]; 2]);
         }
         gpu.pdf.end_frame();
         gpu.audio.end_frame();
@@ -965,10 +958,6 @@ impl CanvasView {
         if !transformed.is_empty() {
             for (key, draw) in &mut prepared {
                 draw.transform = transformed.get(&key.1).map(|t| t.0);
-            }
-            for (key, runs) in &mut overlays {
-                let slot = transformed.get(&key.1).map(|t| t.0);
-                runs.iter_mut().for_each(|run| run.transform = slot);
             }
         }
         for (layer_index, l) in visible.iter().enumerate() {
@@ -1024,12 +1013,19 @@ impl CanvasView {
                                 groups.push((layer_index, block, None, false));
                             }
                         }
-                        if let Some(runs) = overlays.remove(&(l.id, id)) {
-                            pending = None;
-                            groups.extend(
-                                runs.into_iter().map(|run| (layer_index, run, None, false)),
-                            );
+                    }
+                    PaintRun::Ink(frame, ids) => {
+                        let mut runs = Vec::new();
+                        for geometry in ids.iter().filter_map(|id| hung.remove(id)) {
+                            push_ink(&mut runs, geometry, &mut self.anchored, &mut full);
                         }
+                        if !runs.is_empty() {
+                            pending = None;
+                        }
+                        let transform = transformed.get(&frame).map(|t| t.0);
+                        groups.extend(runs.into_iter().map(|run| {
+                            (layer_index, BlockDraw { transform, ..run }, None, false)
+                        }));
                     }
                     PaintRun::Strokes(slots) => {
                         let mut packed_start = slots.start;

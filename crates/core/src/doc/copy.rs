@@ -3,6 +3,7 @@ use crate::{
     stroke::{self, Geometry, palette_index},
     transform::Affine,
 };
+use std::rc::Rc;
 use yrs::{
     In, Text,
     types::{AsPrelim, Delta},
@@ -186,6 +187,9 @@ impl Document {
         };
         for layer in &self.layers {
             let by_id: HashMap<_, _> = layer.blocks.iter().map(|b| (b.id, b)).collect();
+            let pdf_by_id: HashMap<_, _> = pdf.iter().map(|ink| (ink.id, ink)).collect();
+            // Each wholly copied frame's item, the nodes it holds and its page slots.
+            let mut frames = HashMap::new();
             for run in layer.paint_order() {
                 let id = match run {
                     PaintRun::Strokes(range) => {
@@ -205,57 +209,71 @@ impl Document {
                         continue;
                     }
                     PaintRun::Block(id) => id,
+                    PaintRun::Ink(id, run) => {
+                        let Some(block) = by_id.get(&id) else {
+                            continue;
+                        };
+                        let frame = frames.get(&id);
+                        let page: HashMap<_, _> = match &block.kind {
+                            BlockKind::Page(page) => page
+                                .ink
+                                .iter()
+                                .enumerate()
+                                .map(|(i, k)| (k.id, (i, k)))
+                                .collect(),
+                            _ => HashMap::new(),
+                        };
+                        for &ink_id in run.iter() {
+                            if frame.is_none() && !inks.contains(&(id, ink_id)) {
+                                continue;
+                            }
+                            let after = clip.items.len();
+                            let attached = frame.and_then(
+                                |(_, nodes, slots): &(
+                                    usize,
+                                    HashSet<Id>,
+                                    Vec<crate::anchor::Slot>,
+                                )| {
+                                    if let Some(&(i, ink)) = page.get(&ink_id) {
+                                        self.copy_page_ink(
+                                            &txn,
+                                            block,
+                                            nodes,
+                                            ink,
+                                            slots[i].node,
+                                        )
+                                    } else {
+                                        let rects = &mut *rects.borrow_mut();
+                                        self.copy_pdf_ink(&txn, id, ink_id, rects)
+                                    }
+                                },
+                            );
+                            if let (Some(mut copy), Some(&(item, ..))) = (attached, frame)
+                                && let Some(Item::Block { ink, .. }) = clip.items.get_mut(item)
+                            {
+                                copy.after = after;
+                                ink.push(copy);
+                            } else if let Some(ink) = pdf_by_id.get(&ink_id) {
+                                world(ink, block.affine(), &mut clip.items);
+                            } else if let Some(body) = self.detached_ink(&txn, ink_id)
+                                && let Some(body) = match block.affine() {
+                                    Some(affine) => affine.record(&body),
+                                    None => Some(body),
+                                }
+                            {
+                                clip.items.push(Item::Stroke {
+                                    body,
+                                    locked: ink_locked(id, ink_id),
+                                });
+                            }
+                        }
+                        continue;
+                    }
                 };
                 let whole = blocks.contains(&id);
                 let Some(block) = by_id.get(&id) else {
                     continue;
                 };
-                let mut attached = Vec::new();
-                let mut free = Vec::new();
-                if let BlockKind::Page(page) = &block.kind {
-                    let (nodes, slots): (HashSet<_>, _) = if whole {
-                        let nodes = page.nodes.iter().map(|n| n.id).collect();
-                        (nodes, self.page_slots(id))
-                    } else {
-                        Default::default()
-                    };
-                    // `page_slots` lists the ink first, in the page's order.
-                    for (i, ink) in page.ink.iter().enumerate() {
-                        if !whole && !inks.contains(&(id, ink.id)) {
-                            continue;
-                        }
-                        if whole
-                            && let Some(copy) =
-                                self.copy_page_ink(&txn, block, &nodes, ink, slots[i].node)
-                        {
-                            attached.push(copy);
-                            continue;
-                        }
-                        let body = self.detached_ink(&txn, ink.id);
-                        let affine = block.affine();
-                        if let Some(body) = body.and_then(|body| match affine {
-                            Some(affine) => affine.record(&body),
-                            None => Some(body),
-                        }) {
-                            free.push(Item::Stroke {
-                                body,
-                                locked: ink_locked(id, ink.id),
-                            });
-                        }
-                    }
-                }
-                for ink in pdf.iter().filter(|ink| ink.page == id) {
-                    if whole {
-                        let rects = &mut *rects.borrow_mut();
-                        if let Some(copy) = self.copy_pdf_ink(&txn, id, ink.id, rects) {
-                            attached.push(copy);
-                            continue;
-                        }
-                    }
-                    if whole || inks.contains(&(id, ink.id)) {
-                        world(ink, block.affine(), &mut free);
-                    }
-                }
                 if whole && let Some(map) = self.block_map(layer.id, id) {
                     let mut fields = map.as_prelim(&txn);
                     if let BlockKind::Page(page) = &block.kind {
@@ -265,13 +283,20 @@ impl Document {
                         self.collect_media(value, &mut blobs, &mut clip.media);
                     }
                     let rect = displayed.get(&id).copied().unwrap_or(block.rect);
+                    let (nodes, slots) = match &block.kind {
+                        BlockKind::Page(page) => (
+                            page.nodes.iter().map(|n| n.id).collect(),
+                            self.page_slots(id),
+                        ),
+                        _ => Default::default(),
+                    };
+                    frames.insert(id, (clip.items.len(), nodes, slots));
                     clip.items.push(Item::Block {
                         rect,
                         fields,
-                        ink: attached,
+                        ink: Vec::new(),
                     });
                 }
-                clip.items.append(&mut free);
             }
             for ink in fallback.iter().filter(|ink| ink.layer == layer.id) {
                 if blocks.contains(&ink.page) || inks.contains(&(ink.page, ink.id)) {
@@ -377,7 +402,43 @@ impl Document {
         // One insert: yrs walks the array to find the end for each separate push.
         let mut values = Vec::with_capacity(clip.items.len());
         let mut pasted = Vec::new();
-        for item in &clip.items {
+        // Attached copies wait until the items below them are in the array.
+        let mut waiting = Vec::new();
+        for (at_item, item) in clip
+            .items
+            .iter()
+            .enumerate()
+            .map(Some)
+            .chain([None])
+            .map(|v| match v {
+                Some((i, item)) => (i, Some(item)),
+                None => (clip.items.len(), None),
+            })
+        {
+            waiting.retain(
+                |(after, frame, order, ink): &(
+                    usize,
+                    Rc<page_ink::PastedFrame>,
+                    u32,
+                    &page_ink::InkCopy,
+                )| {
+                    if *after > at_item {
+                        return true;
+                    }
+                    if let Some((id, record)) =
+                        self.paste_page_ink(&mut txn, frame, ink, *order, paste_color)
+                    {
+                        values.push(record);
+                        if ink.locked {
+                            map.insert(&mut txn, format!("locked:{id}"), true);
+                        }
+                    }
+                    false
+                },
+            );
+            let Some(item) = item else {
+                break;
+            };
             match item {
                 Item::Stroke { body, locked } => {
                     let color = item
@@ -436,27 +497,30 @@ impl Document {
                     if kind.as_ref() == "page" {
                         crate::table::settle_blocks(&mut txn, Out::YMap(record.clone()));
                     }
-                    if kind.as_ref() == "page"
-                        && let Some(Out::YMap(homes)) = map.get(&txn, page_ink::HOMES)
-                    {
-                        homes.insert(&mut txn, id.to_string(), MapPrelim::default());
-                    }
                     let (marker, value) = placement::Marker::new(at + values.len() as u32, id);
                     active.insert(&mut txn, id.to_string(), marker.token_bytes());
                     values.push(value);
                     pasted.push((id, true));
                     if !ink.is_empty() {
-                        let frame = page_ink::PastedFrame {
+                        let nodes =
+                            block::node_storage(&txn, &record).map(|(order, records)| {
+                                let markers =
+                                    crate::doc::placement::ordered(&txn, &order, &records)
+                                        .into_iter()
+                                        .filter_map(|(id, at, _)| Some((id, at?)))
+                                        .collect();
+                                (order, markers)
+                            });
+                        let frame = Rc::new(page_ink::PastedFrame {
                             layer,
                             frame: id,
                             pdf_pages,
-                            nodes: block::node_storage(&txn, &record),
+                            nodes,
                             shift: [dx, dy],
-                        };
-                        let new = self.paste_page_inks(&mut txn, &frame, ink, paste_color);
-                        for (ink_id, _) in new.into_iter().filter(|(_, locked)| *locked) {
-                            map.insert(&mut txn, format!("locked:{ink_id}"), true);
-                        }
+                        });
+                        let later = ink.iter().zip(0..);
+                        waiting
+                            .extend(later.map(|(ink, i)| (ink.after, frame.clone(), i, ink)));
                     }
                 }
             }

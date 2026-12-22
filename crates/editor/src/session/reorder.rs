@@ -18,6 +18,7 @@ pub fn can_reorder(doc: &Document, layer: LayerId, selected: &[ElementHandle]) -
     }
     let mut blocks = HashSet::<BlockId>::new();
     let mut strokes = BTreeSet::new();
+    let mut inks = HashSet::new();
     for e in selected.iter().filter(|e| !doc.is_locked(e)) {
         match e {
             ElementHandle::Block(id) => {
@@ -26,17 +27,23 @@ pub fn can_reorder(doc: &Document, layer: LayerId, selected: &[ElementHandle]) -
             ElementHandle::Stroke { layer: at, index } if *at == layer => {
                 strokes.insert(*index);
             }
+            ElementHandle::Ink { id, .. } => {
+                inks.insert(*id);
+            }
             _ => {}
         }
     }
     // Page frames and PDFs lead the order and only trade places among themselves.
-    let back = doc
+    let back: HashSet<BlockId> = doc
         .blocks(layer)
         .iter()
         .filter(|b| b.kind.is_background())
-        .count();
-    let order = l.paint_order();
-    let (background, foreground) = order.split_at(back);
+        .map(|b| b.id)
+        .collect();
+    let (background, foreground): (Vec<_>, Vec<_>) = l
+        .paint_order()
+        .into_iter()
+        .partition(|run| matches!(run, PaintRun::Block(id) if back.contains(id)));
     let can = |band: &[PaintRun], higher: bool| {
         // Scanned from the end moved towards: something unselected already lies beyond.
         let mut beyond = false;
@@ -59,6 +66,23 @@ pub fn can_reorder(doc: &Document, layer: LayerId, selected: &[ElementHandle]) -
                 beyond |= n < r.end - r.start;
                 hit
             }
+            PaintRun::Ink(_, ids) => {
+                let mut hit = false;
+                let mut each = |id: &_| {
+                    if inks.contains(id) {
+                        hit |= beyond;
+                    } else {
+                        beyond = true;
+                    }
+                };
+                // From the end moved towards.
+                if higher {
+                    ids.iter().rev().for_each(&mut each);
+                } else {
+                    ids.iter().for_each(&mut each);
+                }
+                hit
+            }
         };
         if higher {
             band.iter().rev().any(test)
@@ -66,18 +90,21 @@ pub fn can_reorder(doc: &Document, layer: LayerId, selected: &[ElementHandle]) -
             band.iter().any(test)
         }
     };
-    [false, true].map(|higher| can(background, higher) || can(foreground, higher))
+    [false, true].map(|higher| can(&background, higher) || can(&foreground, higher))
 }
 
 impl Session {
-    /// The targets by the layer that orders them; page ink has no layer order.
+    /// The targets by the layer that orders them; attached ink follows its frame's.
     fn stacked(&self, doc: &Document) -> Vec<(LayerId, Vec<ElementHandle>)> {
         let mut out: Vec<(LayerId, Vec<ElementHandle>)> = Vec::new();
         for e in self.target_handles(doc) {
             let layer = match e {
                 ElementHandle::Block(id) => doc.find_block(*id).map(|(layer, _)| layer),
                 ElementHandle::Stroke { layer, .. } => Some(*layer),
-                ElementHandle::Ink { .. } => None,
+                ElementHandle::Ink { page, id } => doc
+                    .find_block(*page)
+                    .map(|(layer, _)| layer)
+                    .filter(|_| doc.fallback_ink_layer(*page, *id).is_none()),
             };
             let Some(layer) = layer else { continue };
             match out.iter_mut().find(|(l, _)| *l == layer) {

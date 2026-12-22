@@ -9,6 +9,20 @@ pub(super) const ACTIVE: &str = "placements";
 pub enum PaintRun {
     Strokes(Range<u32>),
     Block(BlockId),
+    /// Ink attached to a page or PDF frame, in paint order.
+    Ink(BlockId, Arc<[Id]>),
+}
+
+/// Attached ink this layer shows. Listed in the order it takes among its frame's other ink.
+#[derive(Clone, PartialEq)]
+pub(super) struct Attached {
+    pub id: Id,
+    pub frame: BlockId,
+    pub aliases: Vec<Id>,
+    /// The record's owner, source slot and piece start.
+    pub key: (Id, u32, u64),
+    /// Whether that slot is in this layer's own array.
+    pub in_slot: bool,
 }
 
 #[derive(Clone, Copy)]
@@ -149,7 +163,7 @@ pub(crate) fn remove_markers(txn: &mut TransactionMut, order: &ArrayRef, ids: &[
 #[derive(Default)]
 pub(super) struct Placements {
     pub(super) markers: Vec<Marker>,
-    active: HashMap<Id, Id>,
+    pub(super) active: HashMap<Id, Id>,
     pub(super) order: std::sync::OnceLock<Vec<PaintRun>>,
 }
 
@@ -383,19 +397,31 @@ impl Layer {
             })
     }
 
-    /// Imported and page-born strokes draw above the array's records unless a marker places
-    /// them, whatever their index, so a later append reads the same as after a reload.
+    /// Imported strokes draw above the array's records unless a marker places them, whatever
+    /// their index, so a later append reads the same as after a reload.
     fn above(&self) -> Vec<u32> {
-        let at = |id: &Id| {
-            let i = self.stroke_index(*id)?;
-            (self.bases.get(i)?.0 == *id).then_some(i)
-        };
-        let mut homed: Vec<_> = self.bases.homed.iter().filter_map(at).collect();
-        homed.sort_unstable();
-        let mut imported: Vec<_> = self.imports.keys().filter(|&id| at(id).is_some()).collect();
+        let mut imported: Vec<_> = self
+            .imports
+            .keys()
+            .filter_map(|&id| {
+                let i = self.stroke_index(id)?;
+                (self.bases.get(i)?.0 == id).then_some(i)
+            })
+            .collect();
         imported.sort_unstable();
-        homed.extend(imported.into_iter().filter_map(at));
-        homed
+        imported
+    }
+
+    /// The visible index ink parked from source slot `source` would take.
+    fn parked_boundary(&self, source: u32, start: u64) -> u32 {
+        let mut at = self.boundary(source);
+        while at < self.strokes()
+            && self.source_slot(at) == source
+            && (self.bases.get(at)).is_some_and(|(id, _)| self.bases.piece_start(id) < start)
+        {
+            at += 1;
+        }
+        at
     }
 
     // Only explicit placements and block references require lookup. Gaps are
@@ -410,6 +436,19 @@ impl Layer {
             .map(|b| (b.id, b.kind.is_background()))
             .collect();
         let mut seen = HashSet::new();
+        // Only markers that name neither a block nor a stroke here can name attached ink.
+        let mut ink_keys = HashMap::new();
+        if p.markers
+            .iter()
+            .any(|m| !blocks.contains_key(&m.id) && self.stroke_index(m.id).is_none())
+        {
+            for (a, ink) in self.attached.iter().enumerate() {
+                for (rank, &key) in std::iter::once(&ink.id).chain(&ink.aliases).enumerate() {
+                    ink_keys.insert(key, (a, rank as u32));
+                }
+            }
+        }
+        let mut ink_marks = Vec::new();
         // Resolve each marker once. Sort compact slot indices, leaving the
         // original sequence in drawing order even if the slots are shuffled.
         let mut moved = Vec::with_capacity(p.markers.len());
@@ -435,8 +474,35 @@ impl Layer {
                     pos + 1
                 };
                 moved.push((i, rank as u32, k));
+            } else if p.active.get(&m.id) == Some(&m.token)
+                && let Some(&(a, rank)) = ink_keys.get(&m.id)
+            {
+                ink_marks.push((a, rank, k));
             }
         }
+        ink_marks.sort_unstable();
+        ink_marks.dedup_by_key(|m| m.0);
+        let mut ink_winners = vec![None; p.markers.len()];
+        let mut marked = vec![false; self.attached.len()];
+        for &(a, _, k) in &ink_marks {
+            ink_winners[k] = Some(a);
+            marked[a] = true;
+        }
+        let entry = |a: usize, at| {
+            let ink = &self.attached[a];
+            (PaintRun::Ink(ink.frame, Arc::from([ink.id])), at)
+        };
+        let mut slotted = Vec::new();
+        let mut hung = HashMap::<BlockId, Vec<usize>>::new();
+        for (a, ink) in self.attached.iter().enumerate() {
+            match (marked[a], ink.in_slot) {
+                (true, _) => {}
+                (_, true) => slotted.push(((ink.key.1, ink.key.2), a)),
+                _ => hung.entry(ink.frame).or_default().push(a),
+            }
+        }
+        slotted.sort_unstable();
+        let mut slotted = slotted.into_iter().peekable();
         let mut at = 0;
         moved.sort_unstable();
         moved.dedup_by_key(|m| m.0);
@@ -462,24 +528,40 @@ impl Layer {
             }
             at = end;
         };
+        // Parked ink whose slot lies before source position `end`, with the strokes under it.
+        macro_rules! slots_before {
+            ($end:expr) => {
+                while let Some(((source, start), a)) = slotted.next_if(|s| s.0.0 < $end) {
+                    gap(self.parked_boundary(source, start), &mut front);
+                    front.push(entry(a, Some(p.raw(source))));
+                }
+            };
+        }
         for (k, m) in p.markers.iter().enumerate() {
             let run = if let Some(i) = winners[k] {
                 PaintRun::Strokes(i..i + 1)
+            } else if let Some(a) = ink_winners[k] {
+                entry(a, None).0
             } else if let Some(&background) = blocks.get(&m.id)
                 && p.active.get(&m.id) == Some(&m.token)
                 && seen.insert(m.id)
             {
                 if background {
                     back.push((PaintRun::Block(m.id), Some(m.at)));
+                    let inks = hung.get(&m.id).into_iter().flatten();
+                    back.extend(inks.map(|&a| entry(a, None)));
                     continue;
                 }
                 PaintRun::Block(m.id)
             } else {
                 continue;
             };
-            gap(self.boundary(m.at - k as u32), &mut front);
+            let source = m.at - k as u32;
+            slots_before!(source);
+            gap(self.boundary(source), &mut front);
             front.push((run, Some(m.at)));
         }
+        slots_before!(u32::MAX);
         gap(self.strokes(), &mut front);
         front.extend(
             above
@@ -494,6 +576,8 @@ impl Layer {
                     &mut front
                 };
                 band.push((PaintRun::Block(b.id), None));
+                let inks = hung.get(&b.id).into_iter().flatten();
+                band.extend(inks.map(|&a| entry(a, None)));
             }
         }
         back.extend(front);
@@ -504,7 +588,7 @@ impl Layer {
         if self.placements.markers.is_empty()
             && self.blocks.is_empty()
             && self.imports.is_empty()
-            && self.bases.homed.is_empty()
+            && self.attached.is_empty()
         {
             return if self.strokes() == 0 {
                 Vec::new()
@@ -520,7 +604,19 @@ impl Layer {
 
     fn build_order(&self) -> Vec<PaintRun> {
         let mut order = Vec::new();
+        let mut inks: Option<(BlockId, Vec<Id>)> = None;
         for (run, _) in self.stack() {
+            if let PaintRun::Ink(frame, ids) = &run {
+                match &mut inks {
+                    Some((at, batch)) if at == frame => batch.extend_from_slice(ids),
+                    _ => {
+                        let done = inks.replace((*frame, ids.to_vec()));
+                        order.extend(done.map(|(f, ids)| PaintRun::Ink(f, ids.into())));
+                    }
+                }
+                continue;
+            }
+            order.extend(inks.take().map(|(f, ids)| PaintRun::Ink(f, ids.into())));
             if let PaintRun::Strokes(next) = &run
                 && let Some(PaintRun::Strokes(prev)) = order.last_mut()
                 && prev.end == next.start
@@ -530,6 +626,7 @@ impl Layer {
                 order.push(run);
             }
         }
+        order.extend(inks.map(|(f, ids)| PaintRun::Ink(f, ids.into())));
         order
     }
 }
@@ -545,6 +642,20 @@ struct Moves {
 }
 
 impl Layer {
+    /// Attached ink no marker or slot places here: it paints directly above its frame.
+    pub(super) fn hung(&self) -> impl Iterator<Item = Id> {
+        self.stack().into_iter().filter_map(|run| match run {
+            (PaintRun::Ink(_, ids), None) => Some(ids[0]),
+            _ => None,
+        })
+    }
+
+    fn background(&self, id: BlockId) -> bool {
+        self.blocks
+            .iter()
+            .any(|b| b.id == id && b.kind.is_background())
+    }
+
     fn plan_moves(
         &self,
         selected: &[ElementHandle],
@@ -554,6 +665,7 @@ impl Layer {
     ) -> BTreeMap<u32, Vec<Id>> {
         let mut blocks = HashSet::new();
         let mut strokes = BTreeSet::new();
+        let mut inks = HashSet::new();
         for e in selected {
             match e {
                 ElementHandle::Block(id) => {
@@ -562,11 +674,13 @@ impl Layer {
                 ElementHandle::Stroke { layer, index } if *layer == self.id => {
                     strokes.insert(*index);
                 }
+                ElementHandle::Ink { id, .. } => {
+                    inks.insert(*id);
+                }
                 _ => {}
             }
         }
-        let mut order = self.stack();
-        let back = self.blocks.partition_point(|b| b.kind.is_background());
+        let order = self.stack();
         let mut moves = Moves::default();
         let mut explicit = HashSet::new();
         // The unmarked ones among `above` end the stack.
@@ -584,8 +698,11 @@ impl Layer {
             .filter(|i| unmarked.contains(i))
             .collect();
         let rank: HashMap<u32, usize> = above.iter().copied().zip(0..).collect();
-        let (background, foreground) = order.split_at_mut(back);
-        for band in [background, foreground] {
+        // Page frames and PDFs lead the order and only trade places among themselves.
+        let (mut background, mut foreground): (Vec<_>, Vec<_>) = order
+            .into_iter()
+            .partition(|(run, _)| matches!(run, PaintRun::Block(id) if self.background(*id)));
+        for band in [&mut background, &mut foreground] {
             if !higher {
                 band.reverse();
             }
@@ -633,6 +750,8 @@ impl Layer {
                 match run {
                     PaintRun::Block(id) if blocks.contains(id) => pending.push(*id),
                     PaintRun::Block(_) => cross(&mut pending, None),
+                    PaintRun::Ink(_, ids) if inks.contains(&ids[0]) => pending.push(ids[0]),
+                    PaintRun::Ink(..) => cross(&mut pending, None),
                     PaintRun::Strokes(r) => {
                         if marker.is_some() {
                             explicit.insert(r.start);
@@ -701,6 +820,37 @@ impl Layer {
 }
 
 impl Document {
+    /// Gives the hung ink of `layer` markers at the bottom of the foreground, where it already
+    /// paints, so something can be ordered against it.
+    pub(super) fn mark_hung(&mut self, layer: LayerId) {
+        let Some(hung) = self
+            .layers
+            .iter()
+            .find(|l| l.id == layer && !l.attached.is_empty())
+            .map(|l| l.hung().collect::<Vec<_>>())
+            .filter(|hung| !hung.is_empty())
+        else {
+            return;
+        };
+        let Some(map) = self.bucket_map(layer) else {
+            return;
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let (Some(array), Some(Out::YMap(active))) =
+            (stroke_array(&txn, &map), map.get(&txn, ACTIVE))
+        else {
+            return;
+        };
+        let markers: Vec<_> = hung
+            .iter()
+            .zip(0..)
+            .map(|(&id, at)| Marker::prepare(&mut txn, &active, at, id).1)
+            .collect();
+        array.insert_range(&mut txn, 0, markers);
+        drop(txn);
+        self.project_pending();
+    }
+
     /// Move each selected run one unselected neighbor within its own band.
     pub fn reorder(
         &mut self,
@@ -725,6 +875,18 @@ impl Document {
         let Some(map) = self.bucket_map(layer) else {
             return false;
         };
+        let picked = |ink: &Id| {
+            unlocked
+                .iter()
+                .any(|e| matches!(e, ElementHandle::Ink { id, .. } if id == ink))
+        };
+        // Nothing crosses them unless they are picked or something comes down to them.
+        if !higher || l.hung().any(|ink| picked(&ink)) {
+            self.mark_hung(layer);
+        }
+        let Some(l) = self.layers.iter().find(|l| l.id == layer) else {
+            return false;
+        };
         let moves = {
             let txn = self.doc.transact();
             let Some(array) = stroke_array(&txn, &map) else {
@@ -744,7 +906,11 @@ impl Document {
         };
         let mut moved: HashSet<_> = moves.values().flatten().copied().collect();
         for id in moves.values().flatten() {
-            if let Some(aliases) = l.bases.aliases.get(id) {
+            let attached = l.attached.iter().find(|ink| ink.id == *id);
+            if let Some(aliases) = attached
+                .map(|ink| &ink.aliases)
+                .or_else(|| l.bases.aliases.get(id))
+            {
                 for alias in aliases {
                     moved.insert(*alias);
                     active.remove(&mut txn, &alias.to_string());

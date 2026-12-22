@@ -635,6 +635,8 @@ impl Document {
         self.write_baked(&mut txn, baked);
         drop(txn);
         self.project_pending();
+        // Ink on the removed page now resolves to nothing.
+        self.hang_ink(None);
         self.relocate();
         true
     }

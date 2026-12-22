@@ -262,8 +262,8 @@ pub fn record(b: &[u8]) -> Option<Record> {
 
 #[derive(Clone)]
 pub enum Placement {
-    /// owner, previous, destination, then page-born, offset, scale
-    Route([Id; 3], bool, [f32; 2], f32),
+    /// owner, previous, destination, then offset, scale
+    Route([Id; 3], [f32; 2], f32),
     Page {
         target: Id,
         previous: Id,
@@ -298,12 +298,7 @@ fn finite<const N: usize>(b: &[u8], at: usize) -> Option<[f32; N]> {
 pub fn placement(b: &[u8]) -> Option<Placement> {
     let id = |at: usize| id_bytes(&b[at..at + 16]);
     if b.len() == 48 {
-        return Some(Placement::Route(
-            [id(0), id(16), id(32)],
-            false,
-            [0.; 2],
-            1.,
-        ));
+        return Some(Placement::Route([id(0), id(16), id(32)], [0.; 2], 1.));
     }
     if b.len() < 60 || b[1] != 1 || b[3] != 0 {
         return None;
@@ -311,10 +306,9 @@ pub fn placement(b: &[u8]) -> Option<Placement> {
     let bits = b[2];
     let scaled = |v: f32| (v.is_finite() && v > 0. && v != 1.).then_some(v);
     match (b[0], b.len()) {
-        (3, 60 | 64) if bits < 4 && (bits & 2 != 0) == (b.len() == 64) => {
+        (3, 60 | 64) if bits & !2 == 0 && (bits & 2 != 0) == (b.len() == 64) => {
             Some(Placement::Route(
                 [id(4), id(20), id(36)],
-                bits & 1 != 0,
                 finite(b, 52)?,
                 if bits & 2 != 0 { scaled(f(b, 60))? } else { 1. },
             ))
@@ -592,7 +586,6 @@ struct Bucket {
     fields: Entries,
     maps: HashMap<&'static str, Entries>,
     sequence: Vec<Vec<u8>>,
-    homes: BTreeMap<Id, (Vec<u8>, bool)>,
     cuts: Vec<Cut>,
 }
 
@@ -612,17 +605,6 @@ impl Bucket {
                 _ => Vec::new(),
             }));
         }
-        let mut homes = BTreeMap::new();
-        for home in entries(map(&m, t, "pageInk"), t).into_values() {
-            let Out::YMap(home) = home else { continue };
-            for (key, value) in home.iter(t) {
-                if let (Some(id), Out::YMap(ink)) = (id_of(key), value)
-                    && let Some(points) = buf(&ink, t, "points")
-                {
-                    homes.insert(id, (points, flag(&ink, t, "locked") == Some(true)));
-                }
-            }
-        }
         let names = [
             "placements",
             "strokeOffsets",
@@ -636,7 +618,6 @@ impl Bucket {
         let cuts = maps["strokeCuts"].values().filter_map(cut).collect();
         Self {
             sequence,
-            homes,
             cuts,
             maps,
             fields: entries(Some(m), t),
@@ -792,7 +773,7 @@ impl Bucket {
         }
     }
 
-    fn show(&self, p: &Piece, home_locked: bool, at: [f32; 2], conversion: f32) -> Ink {
+    fn show(&self, p: &Piece, at: [f32; 2], conversion: f32) -> Ink {
         let look = Look {
             offset: self
                 .property("strokeOffsets", p, offset)
@@ -815,8 +796,7 @@ impl Bucket {
             aliases: p.aliases.clone(),
             points,
             dashed: header.is_some_and(|h| h.dashed),
-            locked: home_locked
-                || keys.any(|id| yes(&self.fields, &format!("locked:{}", id_text(id)))),
+            locked: keys.any(|id| yes(&self.fields, &format!("locked:{}", id_text(id)))),
             thickness: thickness.map(|t| t * conversion),
             has_samples: p.body.samples.as_ref().is_some_and(|s| !s.is_empty()),
         }
@@ -1507,6 +1487,8 @@ fn boundary<T: ReadTxn>(
 pub enum Item {
     Block(Box<Block>),
     Stroke(Ink),
+    /// Ink attached to a page or PDF frame of this layer, shown with that frame.
+    Attached(Id),
 }
 
 pub struct Layer {
@@ -1597,21 +1579,17 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
     let mut free: BTreeMap<Id, Vec<((u8, u128), usize, Ink)>> = BTreeMap::new();
     let (mut pdf_ink, mut fallback) = (Vec::new(), Vec::new());
     let mut on_page: Vec<(Id, PageInk)> = Vec::new();
+    // Resolved attached ink: frame, ink, the names a marker may use, owner, record index, piece.
+    let mut attached: Vec<(Id, Id, Vec<Id>, Id, usize, usize)> = Vec::new();
     for (owner, bucket) in &buckets {
-        let packed = bucket
-            .sequence
-            .iter()
-            .enumerate()
-            .filter(|(_, b)| marker(b).is_none() && b.len() > 16)
-            .map(|(i, b)| (id_bytes(&b[..16]), b[16..].to_vec(), Some(i), false));
-        let homes = bucket
-            .homes
-            .iter()
-            .map(|(id, (b, locked))| (*id, b.clone(), None, *locked));
         // The first valid record of a UUID is the stroke; later ones are not shown.
         let mut taken = BTreeSet::new();
-        for (source, body, slot, locked) in packed.chain(homes) {
-            let Some(body) = record(&body).filter(|_| source != 0) else {
+        for (slot, bytes) in bucket.sequence.iter().enumerate() {
+            if marker(bytes).is_some() || bytes.len() <= 16 {
+                continue;
+            }
+            let source = id_bytes(&bytes[..16]);
+            let Some(body) = record(&bytes[16..]).filter(|_| source != 0) else {
                 continue;
             };
             if !taken.insert(source) {
@@ -1619,28 +1597,25 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
             }
             let pieces = bucket.pieces(source, body);
             for (n, p) in pieces.iter().enumerate() {
-                let locked = locked && p.id == source;
-                let at = |offset, scale| bucket.show(p, locked, offset, scale);
+                let at = |offset, scale| bucket.show(p, offset, scale);
+                let mut hang = |frame| {
+                    let ids = std::iter::once(p.id).chain(p.aliases.iter().copied());
+                    attached.push((frame, p.id, ids.collect::<Vec<_>>(), *owner, slot, n));
+                };
                 let place = bucket.placed(p, source, &pieces);
                 let (previous, is_page, world, scale) = match place {
-                    None if slot.is_none() => continue,
                     None | Some(Placement::Route(..)) => {
-                        let (route, page_born, offset, scale) = match place {
-                            Some(Placement::Route(r, page, o, s)) if r[0] == *owner => {
-                                (r, page, o, s)
-                            }
-                            _ => ([*owner; 3], false, [0.; 2], 1.),
+                        let (route, offset, scale) = match place {
+                            Some(Placement::Route(r, o, s)) if r[0] == *owner => (r, o, s),
+                            _ => ([*owner; 3], [0.; 2], 1.),
                         };
-                        if slot.is_none() && !page_born {
-                            continue;
-                        }
                         let Some(layer) = landing(&route) else {
                             continue;
                         };
-                        let rank = match slot {
-                            _ if layer != *owner => ((2, p.id), 0),
-                            Some(i) => ((0, i as u128), n),
-                            None => ((1, source), n),
+                        let rank = if layer != *owner {
+                            ((2, p.id), 0)
+                        } else {
+                            ((0, slot as u128), n)
                         };
                         free.entry(layer).or_default().push((
                             rank.0,
@@ -1677,6 +1652,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                                 || gap.map(|g| g + own[1] - own[0]),
                                 |s| Some(s.1),
                             );
+                            hang(target);
                             on_page.push((
                                 target,
                                 PageInk {
@@ -1706,6 +1682,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                             && let Some(rect) = page_rect(b, page)
                         {
                             let s = b.page_scale;
+                            hang(frame);
                             pdf_ink.push((
                                 frame,
                                 at([rect[0] + s * d[0], rect[1] + s * d[1]], s / reference),
@@ -1783,6 +1760,24 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
             };
             items.push((key, Item::Stroke(ink)));
         }
+        let framed = |frame: &Id| blocks.get(frame).is_some_and(|b| b.0 == id);
+        let mut hung: Vec<(Id, (Id, usize, usize), Id)> = Vec::new();
+        for (frame, ink, names, owner, slot, n) in &attached {
+            if !framed(frame) {
+                continue;
+            }
+            let marked = names.iter().find_map(|id| won.get(id));
+            let key = match marked {
+                Some(&i) => (true, i, 0, 0, 0),
+                None if *owner == id => (true, *slot, 0, 0, *n),
+                None => {
+                    hung.push((*frame, (*owner, *slot, *n), *ink));
+                    continue;
+                }
+            };
+            items.push((key, Item::Attached(*ink)));
+        }
+        hung.sort_by_key(|h| h.1);
         let here: Vec<Id> = blocks
             .iter()
             .filter(|b| b.1.0 == id)
@@ -1804,7 +1799,20 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
             id,
             visible: plain(m, "visible") != Some(Any::Bool(false)),
             locked: yes(m, "locked"),
-            items: items.into_iter().map(|i| i.1).collect(),
+            items: items
+                .into_iter()
+                .flat_map(|(_, item)| {
+                    let frame = match &item {
+                        Item::Block(b) => Some(b.id),
+                        _ => None,
+                    };
+                    let above = hung
+                        .iter()
+                        .filter(move |h| Some(h.0) == frame)
+                        .map(|h| Item::Attached(h.2));
+                    std::iter::once(item).chain(above.collect::<Vec<_>>())
+                })
+                .collect(),
         });
     }
     let style = branch("style").into_iter().filter_map(|(k, v)| {

@@ -90,6 +90,7 @@ pub fn visible(doc: &Document) -> Visible {
         for run in layer.paint_order() {
             match run {
                 PaintRun::Block(id) => order.push(id),
+                PaintRun::Ink(_, ids) => order.extend(ids.iter()),
                 PaintRun::Strokes(range) => {
                     order.extend(range.filter_map(|i| doc.stroke_id(layer.id, i)))
                 }

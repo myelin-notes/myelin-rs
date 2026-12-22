@@ -58,6 +58,7 @@ impl Pair {
             let mut strokes = 0;
             for run in l.paint_order() {
                 match run {
+                    PaintRun::Ink(..) => {}
                     PaintRun::Block(id) => blocks += usize::from(id == self.page),
                     PaintRun::Strokes(r) => {
                         strokes += r
@@ -390,6 +391,7 @@ fn routing_rebuilds_only_the_affected_component() {
                 PaintRun::Strokes(range) => {
                     Some(range.map(|i| doc.stroke_id(next, i).unwrap()))
                 }
+                PaintRun::Ink(..) => None,
                 PaintRun::Block(_) => None,
             })
             .flatten()
@@ -471,6 +473,7 @@ fn ordinary_stroke_routes_preserve_epochs_and_restore_owner_slot() {
             .iter()
             .flat_map(|run| match run {
                 PaintRun::Strokes(r) => r.clone(),
+                PaintRun::Ink(..) => 0..0,
                 PaintRun::Block(_) => 0..0,
             })
             .map(|index| doc.stroke_id(layer.id, index).unwrap())

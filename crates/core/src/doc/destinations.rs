@@ -13,7 +13,6 @@ pub(super) struct Route {
     pub target: Id,
     pub ink: bool,
     pub conversion: [u32; 2],
-    pub page_home: bool,
     pub scale: u32,
 }
 
@@ -36,7 +35,7 @@ impl Route {
 
     fn encode(self) -> Arc<[u8]> {
         let scaled = self.ink && self.scale != 1f32.to_bits();
-        let extended = self.ink && (self.page_home || self.offset() != [0.; 2] || scaled);
+        let extended = self.ink && (self.offset() != [0.; 2] || scaled);
         let mut data = Vec::with_capacity(if scaled {
             64
         } else if extended {
@@ -45,7 +44,7 @@ impl Route {
             48
         });
         if extended {
-            let flags = u8::from(self.page_home) | (u8::from(scaled) << 1);
+            let flags = u8::from(scaled) << 1;
             data.extend([3, 1, flags, 0]);
         }
         for key in self.layers() {
@@ -69,11 +68,11 @@ impl Route {
 
     pub(super) fn decode(data: &[u8], ink: bool) -> Option<Self> {
         let extended = ink && matches!(data.len(), 60 | 64);
-        let (data, page_home, conversion, scale) = if extended {
+        let (data, conversion, scale) = if extended {
             let flags = data[2];
             let scaled = flags & 2 != 0;
             if data[..2] != [3, 1]
-                || flags & !3 != 0
+                || flags & !2 != 0
                 || data[3] != 0
                 || scaled != (data.len() == 64)
             {
@@ -98,9 +97,9 @@ impl Route {
             } else {
                 1f32.to_bits()
             };
-            (&data[4..52], flags & 1 != 0, conversion, scale)
+            (&data[4..52], conversion, scale)
         } else if data.len() == 48 {
-            (data, false, [0; 2], 1f32.to_bits())
+            (data, [0; 2], 1f32.to_bits())
         } else {
             return None;
         };
@@ -110,7 +109,6 @@ impl Route {
             previous: id(16)?,
             target: id(32)?,
             ink,
-            page_home,
             conversion,
             scale,
         })
@@ -121,10 +119,7 @@ impl Route {
     /// Moves nothing: it only stops inheritance, which matters once something else in the layer
     /// moves. Until then it must not cost the layer a rebuild.
     fn stays(&self) -> bool {
-        self.ink
-            && !self.page_home
-            && self.layers() == [self.owner; 3]
-            && self.affine() == ([0.; 2], 1.)
+        self.ink && self.layers() == [self.owner; 3] && self.affine() == ([0.; 2], 1.)
     }
 }
 
@@ -293,14 +288,6 @@ impl Document {
         let at = array.len(&txn);
         placement::Marker::write(&mut txn, &array, &active, at, id);
         let ink = matches!(element, ElementHandle::Stroke { .. });
-        let page_home = ink
-            && self
-                .routes
-                .values()
-                .any(|route| route.owner == owner && route.page_home)
-            && matches!(self.buckets.get(&txn, &owner.to_string()), Some(Out::YMap(bucket))
-                if matches!(bucket.get(&txn, page_ink::HOMES), Some(Out::YMap(homes))
-                    if page_ink::source_page_home(&txn, &bucket, &homes, id, None, &mut None).is_some()));
         let previous = self.routes.get(&id).filter(|route| route.ink == ink);
         let (conversion, scale) = self
             .layers
@@ -315,7 +302,6 @@ impl Document {
             target: destination,
             ink,
             conversion: previous.map_or(conversion.map(f32::to_bits), |route| route.conversion),
-            page_home: page_home || previous.is_some_and(|route| route.page_home),
             scale: previous.map_or(scale.to_bits(), |route| route.scale),
         }
         .write(&mut txn, &routing, id);
@@ -353,25 +339,7 @@ impl Document {
             .iter()
             .filter(|l| l.id == owner || !l.imports.is_empty())
             .collect();
-        // Ink drawn on a page is in no layer until released, so only its anchored pieces know.
-        let born: HashMap<Id, Id> = match self.registered_ink.get(&moved) {
-            Some(entry) if !entry.packed() => self
-                .registered_ink
-                .iter()
-                .filter(|(_, other)| other.owner == owner)
-                .flat_map(|(&id, other)| {
-                    other.cut_aliases().iter().map(move |&alias| (alias, id))
-                })
-                .collect(),
-            _ => HashMap::new(),
-        };
-        let winner = |id| {
-            layers
-                .iter()
-                .find_map(|l| l.bases.winner(id))
-                .or_else(|| born.get(&id).copied())
-                .unwrap_or(id)
-        };
+        let winner = |id| layers.iter().find_map(|l| l.bases.winner(id)).unwrap_or(id);
         let aliases = |id: Id| {
             let listed = layers.iter().find_map(|l| l.bases.aliases.get(&id));
             listed.map(Vec::as_slice).unwrap_or_else(|| {
@@ -411,7 +379,6 @@ impl Document {
                 target: owner,
                 ink: true,
                 conversion: [0; 2],
-                page_home: false,
                 scale: 1f32.to_bits(),
             }
             .encode()
@@ -444,6 +411,16 @@ impl Document {
     }
 
     pub(super) fn forget_routes_markers(&self, txn: &mut TransactionMut, ids: &HashSet<Id>) {
+        self.forget_markers_outside(txn, ids, None);
+    }
+
+    /// `forget_routes_markers`, leaving the order the ids have in layer `keep`.
+    pub(super) fn forget_markers_outside(
+        &self,
+        txn: &mut TransactionMut,
+        ids: &HashSet<Id>,
+        keep: Option<Id>,
+    ) {
         if ids.is_empty() {
             return;
         }
@@ -458,7 +435,11 @@ impl Document {
                 Some((key.to_owned(), bucket))
             })
             .collect();
+        let keep = keep.map(|id| id.to_string());
         for (key, bucket) in buckets {
+            if keep.as_deref() == Some(&*key) {
+                continue;
+            }
             let Some(array) = stroke_array(txn, &bucket) else {
                 continue;
             };
@@ -647,7 +628,7 @@ pub(super) fn project_stroke_move(
     id: Id,
     route: Route,
 ) -> bool {
-    if route.page_home || route.affine() != ([0.; 2], 1.) {
+    if route.affine() != ([0.; 2], 1.) {
         return false;
     }
     let Some(owner) = layers.iter().find(|l| l.id == route.owner) else {

@@ -306,6 +306,7 @@ fn differences(doc: &Document) -> Vec<String> {
         for run in l.paint_order() {
             match run {
                 PaintRun::Block(id) => theirs.push(Err(id)),
+                PaintRun::Ink(_, ids) => theirs.extend(ids.iter().map(|&id| Err(id))),
                 // A hidden record keeps its slot but has no UUID.
                 PaintRun::Strokes(r) => {
                     theirs.extend(r.filter(|i| doc.stroke_id(l.id, *i).is_some()).map(Ok));
@@ -326,6 +327,7 @@ fn differences(doc: &Document) -> Vec<String> {
                 .map(|i| match i {
                     Item::Stroke(s) => s.id,
                     Item::Block(b) => b.id,
+                    Item::Attached(id) => *id,
                 })
                 .collect(),
         );
@@ -1468,7 +1470,18 @@ fn meet_at_random(
             }
             sync(&mut a, &mut b);
             let [ra, rb] = [&a, &b].map(|d| Document::load(&d.encode()).unwrap());
-            for d in [&ra, &rb, &a, &b] {
+            let stacked = painted(&a);
+            for (which, d) in [&ra, &rb, &a, &b].into_iter().enumerate() {
+                if painted(d) != stacked {
+                    let kinds: Vec<_> = a.layers().iter().map(|l| l.paint_order()).collect();
+                    panic!(
+                        "seed {seed} round {round}: order of {which}\n{kinds:?}\n{:?}",
+                        d.layers()
+                            .iter()
+                            .map(|l| l.paint_order())
+                            .collect::<Vec<_>>()
+                    );
+                }
                 let found = differences(d);
                 assert!(
                     found.is_empty(),
@@ -1737,7 +1750,18 @@ fn random_concurrent_cell_block_edits_add_and_remove_only_what_was_asked() {
             assert_eq!(a.nodes(page)[0].kind, b.nodes(page)[0].kind, "{what}");
             let [ra, rb] = [&a, &b].map(|d| Document::load(&d.encode()).unwrap());
             assert_eq!(ra.nodes(page)[0].kind, a.nodes(page)[0].kind, "{what}");
-            for d in [&ra, &rb, &a, &b] {
+            let stacked = painted(&a);
+            for (which, d) in [&ra, &rb, &a, &b].into_iter().enumerate() {
+                if painted(d) != stacked {
+                    let kinds: Vec<_> = a.layers().iter().map(|l| l.paint_order()).collect();
+                    panic!(
+                        "seed {seed} round {round}: order of {which}\n{kinds:?}\n{:?}",
+                        d.layers()
+                            .iter()
+                            .map(|l| l.paint_order())
+                            .collect::<Vec<_>>()
+                    );
+                }
                 let found = differences(d);
                 assert!(found.is_empty(), "{what}: {}", found.join("\n"));
             }
@@ -1901,7 +1925,6 @@ fn write(
             "strokeWidths",
             "strokeCuts",
             "inkPlacement",
-            "pageInk",
         ]
         .map(|k| (k.to_owned(), m([])))
         .into();
@@ -2705,4 +2728,143 @@ fn raw_page(txn: &yrs::TransactionMut) -> yrs::MapRef {
         at = next;
     }
     at
+}
+
+/// Every layer's paint order by UUID; hidden records have none.
+fn painted(d: &Document) -> Vec<Vec<Id>> {
+    d.layers()
+        .iter()
+        .map(|l| {
+            l.paint_order()
+                .into_iter()
+                .flat_map(|run| match run {
+                    PaintRun::Block(id) => vec![id],
+                    PaintRun::Strokes(r) => r.filter_map(|i| d.stroke_id(l.id, i)).collect(),
+                    PaintRun::Ink(_, ids) => ids.to_vec(),
+                })
+                .collect()
+        })
+        .collect()
+}
+
+/// One random edit to ink attached to a page or PDF, or to what it stacks with.
+fn edit_attached(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) -> usize) {
+    let [page, pdf, _] = frames;
+    let layers: Vec<_> = d.layers().iter().map(|l| l.id).collect();
+    let layer = layers[pick(layers.len())];
+    let [x, y] = [pick(300) as f32, pick(200) as f32];
+    let points = pack_stroke(&[[x, y, 2.], [x + 120., y + 30., 3.]], pick(9) as u8);
+    let mut elements = Vec::new();
+    for l in d.layers() {
+        for run in l.paint_order() {
+            match run {
+                PaintRun::Block(id) => elements.push((l.id, ElementHandle::Block(id))),
+                PaintRun::Strokes(r) => elements.extend(
+                    r.map(|index| (l.id, ElementHandle::Stroke { layer: l.id, index })),
+                ),
+                PaintRun::Ink(page, ids) => elements.extend(
+                    ids.iter()
+                        .map(|&id| (l.id, ElementHandle::Ink { page, id })),
+                ),
+            }
+        }
+    }
+    let some = (!elements.is_empty()).then(|| elements[pick(elements.len())].clone());
+    let inks: Vec<_> = elements
+        .iter()
+        .filter(|e| matches!(e.1, ElementHandle::Ink { .. }))
+        .collect();
+    let ink = (!inks.is_empty()).then(|| inks[pick(inks.len())].clone());
+    match pick(16) {
+        0 | 1 => {
+            if pick(2) == 0 {
+                d.add_anchored_stroke(page, &points, 0, [0.; 2], pick(4) == 0, 0.);
+            } else if let Some(at) = pdf_page(d, pdf, pick(3)) {
+                d.add_pdf_ink(pdf, at, layer, &Geometry::Packed(points));
+            }
+        }
+        2 => {
+            let blob = d.blobs.insert(b"image".as_slice().into());
+            let image = BlockKind::Image(ImageBlock {
+                blob,
+                source_size: [10, 10],
+                crop: [0., 0., 10., 10.],
+                source_url: None,
+            });
+            d.add_block(layer, [x, y, 90., 60.], image);
+        }
+        3 => d.add_stroke(layer, &points),
+        4..=6 => {
+            if let Some((l, e)) = some {
+                d.reorder(l, &[e], pick(2) == 0);
+            }
+        }
+        7 => {
+            let frame = [page, pdf][pick(2)];
+            d.move_to_layer(&ElementHandle::Block(frame), layer);
+        }
+        8 => {
+            if let Some((_, e @ ElementHandle::Stroke { .. })) = some {
+                if pick(2) == 0 {
+                    d.anchor(&e, page, 0, [0.; 2], false);
+                } else if let Some(at) = pdf_page(d, pdf, pick(3)) {
+                    d.anchor_ink_to_pdf(&e, pdf, at);
+                }
+            }
+        }
+        9 => {
+            if let Some((_, e)) = ink {
+                d.unanchor(&e);
+            }
+        }
+        10 => {
+            if let Some((_, ElementHandle::Ink { page, id })) = ink {
+                d.cut_registered_ink(page, id, &[([x, y], 12.), ([y, x], 12.)]);
+            }
+        }
+        11 => {
+            if let Some((_, ElementHandle::Ink { page, id })) = ink {
+                d.remove_ink(page, id);
+            }
+        }
+        12 => _ = d.canvas_undo(pick(3) == 0),
+        13 => {
+            if let Some(at) = pdf_page(d, pdf, pick(3))
+                && pick(4) == 0
+            {
+                d.remove_pdf_page(pdf, at);
+            }
+        }
+        14 => {
+            if pick(3) == 0 {
+                let frame = [page, pdf][pick(2)];
+                let mut picked = vec![ElementHandle::Block(frame)];
+                picked.extend(some.map(|s| s.1));
+                let clip = d.copy_elements(&picked, &Default::default());
+                if d.layers().iter().map(|l| l.strokes()).sum::<u32>() < 60 {
+                    d.paste_elements(&clip, layer, [30., 40.]);
+                }
+            }
+        }
+        _ => {
+            if pick(3) == 0 {
+                d.set_visible(layer, pick(3) != 0);
+            } else {
+                d.set_layer_locked(layer, pick(4) == 0);
+            }
+        }
+    }
+}
+
+#[test]
+fn random_concurrent_attached_ink_and_stacking_edits_read_the_same_without_our_codecs() {
+    let frames = std::cell::Cell::new(None);
+    let start = || {
+        let (d, ids) = canvas_with_blocks();
+        frames.set(Some(ids));
+        d
+    };
+    meet_at_random(start, |d, pick| {
+        edit_attached(d, frames.get().unwrap(), pick)
+    });
 }

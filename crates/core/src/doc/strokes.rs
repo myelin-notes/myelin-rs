@@ -10,8 +10,8 @@ pub(super) struct Bases {
     // Only cut layers need a mapping from visible slots to source array indices.
     pub(super) physical: Option<Vec<u32>>,
     pub(super) foreign_sources: HashMap<Id, u32>,
-    /// Strokes read from their page's own copy, after the array's records.
-    pub(super) homed: HashSet<Id>,
+    /// Source slot of each record taken out of this layer because it shows elsewhere.
+    pub(super) parked: HashMap<Id, u32>,
     /// UUIDs with more than one record, and the later slots still to be hidden (D102).
     pub(super) duplicated: HashSet<Id>,
     pub(super) shadowed: Vec<u32>,
@@ -103,6 +103,8 @@ impl Bases {
                 self.edits.remove(&id);
                 self.conversions.remove(&id);
                 self.foreign_sources.remove(&id);
+                let source = self.physical.as_ref().map_or(i, |v| v[i as usize]);
+                self.parked.insert(id, source);
             }
         }
         let len = self.slots.len() as u32;
@@ -128,6 +130,10 @@ impl Bases {
             .collect();
         self.park(&gone);
         remove_sorted(bounds, &gone);
+    }
+
+    pub(super) fn piece_start(&self, id: Id) -> u64 {
+        self.pieces.get(&id).map_or(0, |piece| piece.start())
     }
 
     pub(super) fn is_piece(&self, id: Id) -> bool {

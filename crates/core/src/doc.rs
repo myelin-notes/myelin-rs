@@ -96,6 +96,7 @@ pub struct Layer {
     imports: HashMap<Id, Id>,
     sources: u32,
     placements: placement::Placements,
+    attached: Vec<placement::Attached>,
     removed: Vec<u32>,
     edited: Vec<Id>,
     edit_base: u64,
@@ -175,7 +176,8 @@ const LAYOUT: &str = "layout";
 struct Pending {
     destinations: bool,
     page_ink: HashSet<Arc<str>>,
-    page_ink_edits: HashMap<Arc<str>, HashMap<Id, Option<Id>>>,
+    page_ink_edits: HashMap<Arc<str>, HashSet<Id>>,
+    page_ink_fresh: Option<Id>,
     layer_order: bool,
     /// Layers added, removed, or with their `strokes`/`blocks` collection replaced.
     layers: HashSet<Arc<str>>,
@@ -229,9 +231,6 @@ impl Pending {
                         self.layers.insert(layer.clone());
                     }
                     self.destinations |= m.keys(txn).contains_key(destinations::INK_PLACEMENT);
-                    if m.keys(txn).contains_key(page_ink::HOMES) {
-                        self.page_ink.insert(layer.clone());
-                    }
                     self.meta.insert(layer);
                 }
                 (Event::Map(map), Some(destinations::INK_PLACEMENT), None) => {
@@ -252,28 +251,9 @@ impl Pending {
                             self.page_ink_edits
                                 .entry(layer.clone())
                                 .or_default()
-                                .entry(id)
-                                .or_insert(None);
+                                .insert(id);
                         }
                     }
-                }
-                (Event::Map(map), Some(page_ink::HOMES), Some(home)) => {
-                    let Ok(home) = home.parse() else { continue };
-                    let edits = self.page_ink_edits.entry(layer).or_default();
-                    if let Some(id) = key(3) {
-                        if let Ok(id) = id.parse() {
-                            edits.insert(id, Some(home));
-                        }
-                    } else {
-                        edits.extend(
-                            map.keys(txn)
-                                .keys()
-                                .filter_map(|id| Some((id.parse().ok()?, Some(home)))),
-                        );
-                    }
-                }
-                (_, Some(page_ink::HOMES), _) => {
-                    self.page_ink.insert(layer);
                 }
                 (Event::Map(m), Some(placement::ACTIVE), None) => {
                     self.placement
@@ -454,7 +434,6 @@ fn parse_layer(
     m: &MapRef,
     metadata: &MapRef,
     epoch: u64,
-    routes: &destinations::Routes,
 ) -> Layer {
     let mut bases = strokes::Bases::default();
     let mut placements = placement::Placements::default();
@@ -473,37 +452,6 @@ fn parse_layer(
             .collect()
     });
     let sources = stroke_bounds.len() as u32;
-    if let Some(Out::YMap(homes)) = m.get(txn, page_ink::HOMES) {
-        let mut cut_parents = None;
-        for (&ink, route) in routes {
-            if !route.page_home || route.owner != id || bases.position(ink).is_some() {
-                continue;
-            }
-            let Some((source, home, _)) =
-                page_ink::source_page_home(txn, m, &homes, ink, None, &mut cut_parents)
-            else {
-                continue;
-            };
-            if bases.position(source).is_some() {
-                continue;
-            }
-            let Some(Out::Any(Any::Buffer(points))) = home.get(txn, "points") else {
-                continue;
-            };
-            if !stroke::valid_geometry(&points) {
-                continue;
-            }
-            // The samples stay with the page's own copy of the record.
-            let Some(body) = stroke::Body::parse(&points) else {
-                continue;
-            };
-            let value = stroke_blob_bytes(source, &body.header_and_line());
-            stroke_bounds.push(stroke_bounds_for_wire(&points));
-            bases.push(&value);
-            bases.homed.insert(source);
-        }
-    }
-    let virtual_sources = stroke_bounds.len() as u32 != sources;
     strokes::Properties::read(txn, m).load(txn, &mut bases);
     for &id in bases.edits.keys() {
         if let Some(i) = bases.position(id) {
@@ -511,11 +459,6 @@ fn parse_layer(
         }
     }
     bases.expand(txn, m, &mut stroke_bounds);
-    if virtual_sources {
-        bases
-            .physical
-            .get_or_insert_with(|| (0..stroke_bounds.len() as u32).collect());
-    }
     bases.park_shadowed(&mut stroke_bounds);
     placements.refresh(txn, m, None);
     let mut blocks = Vec::new();
@@ -543,6 +486,7 @@ fn parse_layer(
         stroke_bounds,
         bases,
         imports: HashMap::new(),
+        attached: Vec::new(),
         sources,
         placements,
         removed: Vec::new(),
@@ -836,13 +780,6 @@ impl Document {
             let Ok(owner) = key.parse::<Id>() else {
                 continue;
             };
-            if self
-                .routes
-                .values()
-                .any(|route| route.page_home && route.owner == owner)
-            {
-                rebuild.insert(key.clone());
-            }
             let awaiting = self.awaiting_ink.get(key);
             for op in ops {
                 match op {
@@ -857,11 +794,7 @@ impl Document {
                                 continue;
                             };
                             if awaiting.contains(&id) {
-                                p.page_ink_edits
-                                    .entry(key.clone())
-                                    .or_default()
-                                    .entry(id)
-                                    .or_insert(None);
+                                p.page_ink_edits.entry(key.clone()).or_default().insert(id);
                             }
                             if layer.is_some_and(|layer| layer.bases.cut_sources.contains(&id))
                             {
@@ -884,14 +817,11 @@ impl Document {
         }
         let mut pending_release = Vec::new();
         for (key, edits) in &p.page_ink_edits {
-            if self.awaiting_ink.contains_key(key) && edits.values().any(Option::is_some) {
-                p.page_ink.insert(key.clone());
-            }
             let Ok(owner) = key.parse::<Id>() else {
                 continue;
             };
             let register = self.ink_placement(&txn, owner);
-            for &id in edits.keys() {
+            for &id in edits {
                 let Some(entry) = self
                     .registered_ink
                     .get(&id)
@@ -903,9 +833,7 @@ impl Document {
                     .as_ref()
                     .and_then(|map| map.get(&txn, &id.to_string()));
                 let Some(Out::Any(Any::Buffer(bytes))) = value else {
-                    if entry.packed() {
-                        rebuild.insert(key.clone());
-                    }
+                    rebuild.insert(key.clone());
                     continue;
                 };
                 if page_ink::AttachedInk::decode(&bytes).is_some() {
@@ -916,7 +844,7 @@ impl Document {
                         .is_some_and(|route| route.owner == owner && route.target != owner)
                 {
                     pending_release.push((key.clone(), id));
-                } else if entry.packed() {
+                } else {
                     rebuild.insert(key.clone());
                 }
             }
@@ -925,34 +853,10 @@ impl Document {
             for &id in ids {
                 if let Some(entry) = self.registered_ink.get(&id) {
                     let edits = p.page_ink_edits.entry(key.clone()).or_default();
-                    edits.entry(entry.source()).or_insert(None);
-                    edits.entry(id).or_insert(None);
+                    edits.extend([entry.source(), id]);
                 }
             }
         }
-        p.cuts.retain(|key, ids| {
-            let Ok(owner) = key.parse::<Id>() else {
-                return true;
-            };
-            if self.awaiting_ink.contains_key(key)
-                || self
-                    .routes
-                    .values()
-                    .any(|route| route.page_home && route.owner == owner)
-                || !ids.iter().all(|id| {
-                    self.registered_ink
-                        .get(id)
-                        .is_some_and(|entry| entry.owner == owner && !entry.packed())
-                })
-            {
-                return true;
-            }
-            let edits = p.page_ink_edits.entry(key.clone()).or_default();
-            for &id in &*ids {
-                edits.entry(id).or_insert(None);
-            }
-            false
-        });
         for owner in p.cuts.keys() {
             if self
                 .registered_ink
@@ -1234,17 +1138,13 @@ impl Document {
                 _ if self.routed.contains(key)
                     || p.page_ink.contains(key)
                     || p.page_ink_edits.contains_key(key)
-                    || self
-                        .registered_ink
-                        .values()
-                        .any(|entry| entry.packed() && entry.owner == id) =>
+                    || self.registered_ink.values().any(|entry| entry.owner == id) =>
                 {
                     m.clone()
                 }
                 _ => continue,
             };
-            let mut layer =
-                parse_layer(&txn, key.clone(), id, &m, &meta, self.epoch, &self.routes);
+            let mut layer = parse_layer(&txn, key.clone(), id, &m, &meta, self.epoch);
             for b in &mut layer.blocks {
                 if let BlockKind::Page(p) = &mut b.kind {
                     let was = old
@@ -1340,6 +1240,7 @@ impl Document {
                 p.page_ink.insert(key.clone());
             }
         }
+        let mut rehang = None;
         let reproject_pages = ((!rebuild.is_empty() || !p.blocks.is_empty())
             && !self.registered_ink.is_empty())
             || (!node_dirty.is_empty() && self.projected_ink.len() < self.registered_ink.len());
@@ -1352,6 +1253,7 @@ impl Document {
                 &p.page_ink,
                 p.page_ink_edits,
                 &mut self.origins,
+                p.page_ink_fresh,
             );
             if reproject_pages || !changed.is_empty() {
                 let parked = if reproject_pages {
@@ -1370,6 +1272,7 @@ impl Document {
                         !rebuild.contains(&layer.key) || live.contains(&layer.id)
                     });
                 }
+                let rehang_ids = (!reproject_pages).then(|| changed.clone());
                 Self::project_registered_ink(
                     &txn,
                     &self.buckets,
@@ -1379,6 +1282,7 @@ impl Document {
                     &mut self.origins,
                     (!reproject_pages).then_some(changed),
                 );
+                rehang = Some(rehang_ids);
                 blocks_changed = true;
             }
         }
@@ -1387,6 +1291,12 @@ impl Document {
                 .retain(|layer| !rebuild.contains(&layer.key) || live.contains(&layer.id));
         }
         drop(txn);
+        // A block moved in place takes its frame's ink along without reprojecting it.
+        if moved && !self.registered_ink.is_empty() {
+            self.hang_ink(None);
+        } else if let Some(ids) = rehang {
+            self.hang_ink(ids.as_ref());
+        }
         let node_pages: Vec<_> = node_dirty
             .into_iter()
             .filter(|(k, _)| !rebuild.contains(&k.0) && !p.blocks.contains(k))
@@ -1515,7 +1425,6 @@ impl Document {
             (strokes::CUTS, In::from(MapPrelim::default())),
             (placement::ACTIVE, In::from(MapPrelim::default())),
             (destinations::INK_PLACEMENT, In::from(MapPrelim::default())),
-            (page_ink::HOMES, In::from(MapPrelim::default())),
             ("blocks", In::from(MapPrelim::default())),
         ]);
         let key: Arc<str> = id.to_string().into();
@@ -1533,6 +1442,7 @@ impl Document {
             stroke_bounds: Vec::new(),
             bases: strokes::Bases::default(),
             imports: HashMap::new(),
+            attached: Vec::new(),
             sources: 0,
             placements: placement::Placements::default(),
             removed: Vec::new(),
@@ -1750,23 +1660,6 @@ impl Document {
                 .and_then(|color| self.color_entry(color)),
             _ => None,
         };
-        if self
-            .routes
-            .values()
-            .any(|route| route.page_home && route.owner == id)
-            && let Some(map) = self.bucket_map(id)
-        {
-            let mut txn = self.doc.transact_mut_with(CUT);
-            if let Some(array) = stroke_array(&txn, &map) {
-                if let Some(color) = &color {
-                    color.write(&mut txn);
-                }
-                array.push_back(&mut txn, value);
-            }
-            drop(txn);
-            self.project_pending();
-            return;
-        }
         let (Some(map), Some(layer)) = (
             self.bucket_map(id),
             self.layers.iter_mut().find(|l| l.id == id),
@@ -2182,7 +2075,7 @@ impl Document {
             }
         });
         let row = blocks.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields));
-        Self::create_shared(&mut txn, &map, &row, id, &kind, &self.peer);
+        Self::create_shared(&mut txn, &row, &kind, &self.peer);
         self.layers
             .iter_mut()
             .find(|l| l.id == layer)?
@@ -2208,9 +2101,7 @@ impl Document {
     /// The containers a kind's concurrent first writes must share, and a recording slot's owner.
     fn create_shared(
         txn: &mut yrs::TransactionMut,
-        bucket: &MapRef,
         row: &MapRef,
-        id: BlockId,
         kind: &BlockKind,
         peer: &str,
     ) {
@@ -2236,11 +2127,6 @@ impl Document {
                     block::NODE_ORDER,
                     In::from(yrs::ArrayPrelim::default()),
                 );
-                if let Some(Out::YMap(homes)) = bucket.get(txn, page_ink::HOMES)
-                    && homes.get(txn, &id.to_string()).is_none()
-                {
-                    homes.insert(txn, id.to_string(), MapPrelim::default());
-                }
             }
             _ => {}
         }
@@ -2275,9 +2161,6 @@ impl Document {
         let Some(map) = self.block_map(layer, id) else {
             return;
         };
-        let Some(bucket) = self.bucket_map(self.owner(layer, id)) else {
-            return;
-        };
         let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) else {
             return;
         };
@@ -2302,7 +2185,7 @@ impl Document {
             wrote = true;
         });
         if was != std::mem::discriminant(&el.kind) {
-            Self::create_shared(&mut txn, &bucket, &map, id, &el.kind, &self.peer);
+            Self::create_shared(&mut txn, &map, &el.kind, &self.peer);
         }
         drop(txn);
         if before != el.stack_key() {
@@ -2749,7 +2632,14 @@ impl Document {
         } else {
             Vec::new()
         };
-        let pdf_ink = if strokes { self.pdf_ink() } else { Vec::new() };
+        let pdf_ink: HashMap<_, _> = if strokes {
+            self.pdf_ink()
+                .into_iter()
+                .map(|ink| (ink.id, ink))
+                .collect()
+        } else {
+            HashMap::new()
+        };
         for l in self.layers.iter().rev().filter(|l| l.visible) {
             for ink in fallback.iter().rev().filter(|ink| ink.layer == l.id) {
                 if near(&ink.bounds)
@@ -2780,51 +2670,25 @@ impl Document {
                         }
                     }
                     PaintRun::Block(id) => {
-                        let b = blocks[&id];
+                        if hits(blocks[&id]) {
+                            return Some(ElementHandle::Block(id));
+                        }
+                    }
+                    PaintRun::Ink(page, ids) if strokes => {
+                        let b = blocks[&page];
                         // Ink hung on a transformed frame is tested in the frame's layout space.
-                        let (world, tol, near_frame) = match b.affine() {
-                            None => (world, tol, true),
+                        let (world, tol) = match b.affine() {
+                            None => (world, tol),
                             Some(affine) => match affine.inverse() {
                                 Some(inverse) => {
                                     let [sx, sy] = affine.stretch();
-                                    (inverse.apply(world), tol / sx.min(sy), true)
+                                    (inverse.apply(world), tol / sx.min(sy))
                                 }
-                                None => (world, tol, false),
+                                None => continue,
                             },
                         };
-                        let strokes = strokes && near_frame;
-                        let near = |b: &[f32; 4]| {
-                            world[0] >= b[0] - tol
-                                && world[0] <= b[2] + tol
-                                && world[1] >= b[1] - tol
-                                && world[1] <= b[3] + tol
-                        };
-                        if strokes
-                            && matches!(b.kind, BlockKind::Pdf { .. })
-                            && let Some(ink) = pdf_ink
-                                .iter()
-                                .rev()
-                                .filter(|ink| ink.page == id)
-                                .find(|ink| {
-                                    near(&ink.bounds)
-                                        && if ink.wide.is_empty() {
-                                            stroke::hits(&ink.points, world, tol)
-                                        } else {
-                                            stroke::Geometry::Wide(ink.wide.clone())
-                                                .hits(world, tol)
-                                        }
-                                })
-                        {
-                            return Some(ElementHandle::Ink {
-                                page: id,
-                                id: ink.id,
-                            });
-                        }
-                        if strokes && let Some(ink) = self.hit_ink(b, world, tol) {
-                            return Some(ink);
-                        }
-                        if hits(b) {
-                            return Some(ElementHandle::Block(id));
+                        if let Some(id) = self.hit_ink(b, &pdf_ink, &ids, world, tol) {
+                            return Some(ElementHandle::Ink { page, id });
                         }
                     }
                     _ => {}

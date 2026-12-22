@@ -289,7 +289,8 @@ fn stroke_keeps_uuid_through_geometry_and_anchor_changes() {
         .flatten()
         .map(|index| d.stroke_id(layer, index).unwrap())
         .collect();
-    assert_eq!(order, [neighbor, id]);
+    // Releasing keeps its place in the stack.
+    assert_eq!(order, [id, neighbor]);
 }
 
 #[test]
@@ -514,20 +515,17 @@ fn concurrent_reanchor_uses_one_owner_record_and_preserves_concurrent_style() {
     };
     let placement = myelin_core::anchor::PageInkPlacement::decode(&bytes).unwrap();
     assert_eq!(placement.page, winner);
-    let Some(Out::YMap(homes)) = bucket.get(&txn, "pageInk") else {
+    let Some(Out::YArray(strokes)) = bucket.get(&txn, "strokes") else {
         panic!()
     };
-    let Some(Out::YMap(home)) = homes.get(&txn, &original.to_string()) else {
-        panic!()
-    };
-    let Some(Out::YMap(record)) = home.get(&txn, &id.to_string()) else {
-        panic!()
-    };
-    let Some(Out::Any(Any::Buffer(geometry))) = record.get(&txn, "points") else {
-        panic!()
-    };
+    let geometry = yrs::Array::iter(&strokes, &txn)
+        .find_map(|value| match value {
+            Out::Any(Any::Buffer(b)) if b.starts_with(id.as_bytes()) => Some(b[16..].to_vec()),
+            _ => None,
+        })
+        .unwrap();
     assert_eq!(
-        geometry.as_ref(),
+        &geometry[..],
         bytemuck::cast_slice::<_, u8>(&line(150., 300.))
     );
     a.remove_layer(owner);
@@ -773,49 +771,6 @@ fn raw_yrs_undo_and_redo_restore_page_ink_placement() {
     }
 }
 
-#[test]
-fn owner_home_replacement_invalidates_cached_page_ink_membership() {
-    use yrs::{
-        Any, Doc, In, Map, MapPrelim, Out, ReadTxn, Transact, Update, updates::decoder::Decode,
-    };
-
-    let (mut peer, frame) = page(&["original"]);
-    let owner = peer.layers()[0].id;
-    let handle = peer
-        .add_anchored_stroke(frame, &line(150., 300.), 0, [0., 20.], false, 0.)
-        .unwrap();
-    let ElementHandle::Ink { id, .. } = handle else {
-        panic!("expected page ink")
-    };
-    let raw = Doc::new();
-    let buckets = raw.get_or_insert_map("buckets");
-    let mut txn = raw.transact_mut();
-    txn.apply_update(Update::decode_v1(&peer.encode()[Document::FORMAT.len()..]).unwrap())
-        .unwrap();
-    let Some(Out::YMap(bucket)) = buckets.get(&txn, &owner.to_string()) else {
-        panic!()
-    };
-    let points = line(200., 350.);
-    let member = MapPrelim::from_iter([(
-        "points",
-        In::from(Any::Buffer(bytemuck::cast_slice::<_, u8>(&points).into())),
-    )]);
-    let members = MapPrelim::from_iter([(id.to_string(), In::from(member))]);
-    let homes = MapPrelim::from_iter([(frame.to_string(), In::from(members))]);
-    bucket.insert(&mut txn, "pageInk", homes);
-
-    let mut session = peer.session(Document::FORMAT).unwrap();
-    session
-        .apply_update(&txn.encode_state_as_update_v1(&session.state_vector()))
-        .unwrap();
-    let reopened = Document::load(&peer.encode()).unwrap();
-    near(
-        peer.bounds(&handle).unwrap(),
-        reopened.bounds(&handle).unwrap(),
-    );
-    assert!(peer.bounds(&handle).unwrap()[0] > 195.);
-}
-
 fn stored_ink_geometry(doc: &Document, id: myelin_core::block::Id) -> Vec<Vec<u8>> {
     use yrs::{Any, Array, Doc, Map, Out, ReadTxn, Transact, Update, updates::decoder::Decode};
     let raw = Doc::new();
@@ -834,16 +789,6 @@ fn stored_ink_geometry(doc: &Document, id: myelin_core::block::Id) -> Vec<Vec<u8
                     && bytes.starts_with(id.as_bytes())
                 {
                     records.push(bytes[16..].to_vec());
-                }
-            }
-        }
-        if let Some(Out::YMap(homes)) = bucket.get(&txn, "pageInk") {
-            for (_, value) in homes.iter(&txn) {
-                if let Out::YMap(members) = value
-                    && let Some(Out::YMap(record)) = members.get(&txn, &id.to_string())
-                    && let Some(Out::Any(Any::Buffer(bytes))) = record.get(&txn, "points")
-                {
-                    records.push(bytes.to_vec());
                 }
             }
         }

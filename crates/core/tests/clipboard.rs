@@ -439,6 +439,7 @@ fn paste_keeps_stacking_and_leaves_locked_layers_and_others_alone() {
             .into_iter()
             .map(|run| match run {
                 myelin_core::doc::PaintRun::Strokes(r) => format!("strokes {}", r.len()),
+                myelin_core::doc::PaintRun::Ink(_, ids) => format!("ink {}", ids.len()),
                 myelin_core::doc::PaintRun::Block(id) => {
                     let block = d.find_block(id).unwrap().1;
                     format!("{:?}", std::mem::discriminant(&block.kind))

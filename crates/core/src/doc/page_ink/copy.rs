@@ -9,6 +9,8 @@ pub(in crate::doc) struct InkCopy {
     pub locked: bool,
     /// Its old frame and page ids are replaced on paste; `fallback` is where it showed.
     placement: AttachedInk,
+    /// How many of the copied items paint below it.
+    pub after: usize,
 }
 
 impl InkCopy {
@@ -22,8 +24,8 @@ pub(in crate::doc) struct PastedFrame {
     pub layer: Id,
     pub frame: Id,
     pub pdf_pages: HashMap<[u8; 16], Id>,
-    /// The new node order, read only for text pages.
-    pub nodes: Option<(ArrayRef, MapRef)>,
+    /// The new node order and where each node sits in it, read only for text pages.
+    pub nodes: Option<(ArrayRef, HashMap<Id, u32>)>,
     pub shift: [f32; 2],
 }
 
@@ -123,90 +125,57 @@ impl Document {
             body,
             locked: entry.explicitly_locked(txn),
             placement,
+            after: 0,
         })
     }
 
-    /// Writes the copies onto their pasted frame in their source order, as new elements, with their locks.
-    pub(in crate::doc) fn paste_page_inks(
+    /// Places one copy on its pasted frame as a new element: its placement, and the record the
+    /// caller puts into the layer's array where the copy paints.
+    pub(in crate::doc) fn paste_page_ink(
         &self,
         txn: &mut TransactionMut,
         to: &PastedFrame,
-        inks: &[InkCopy],
+        ink: &InkCopy,
+        // Where it comes among its frame's ink.
+        order: u32,
         recolor: impl Fn(u8) -> u8,
-    ) -> Vec<(Id, bool)> {
-        // PDF ink paints in id order.
-        let mut ids: Vec<Id> = inks.iter().map(|_| Id::new()).collect();
-        ids.sort_unstable();
-        let markers: HashMap<Id, u32> =
-            to.nodes
-                .as_ref()
-                .map_or_else(HashMap::new, |(order, records)| {
-                    crate::doc::placement::ordered(txn, order, records)
-                        .into_iter()
-                        .filter_map(|(id, at, _)| Some((id, at?)))
-                        .collect()
-                });
-        let mut positions = HashMap::new();
+    ) -> Option<(Id, Any)> {
+        let id = Id::new();
         let [dx, dy] = to.shift;
-        let mut pasted = Vec::with_capacity(inks.len());
-        for (order, (ink, id)) in inks.iter().zip(ids).enumerate() {
-            let mut placement = ink.placement.clone();
-            match &mut placement {
-                AttachedInk::Text(place) => {
-                    place.page = to.frame;
-                    place.previous = PreviousInkLocation::Layer(to.layer);
-                    place.order = order as u32;
-                    place.fallback = [place.fallback[0] + dx, place.fallback[1] + dy];
-                    let pos = &mut place.placement.pos;
-                    if let (Some((array, _)), Some(node)) = (&to.nodes, pos.node)
-                        && let Some(&at) = markers.get(&node)
-                    {
-                        pos.sticky = positions
-                            .entry((node, pos.trailing))
-                            .or_insert_with(|| {
-                                let (at, assoc) = if pos.trailing {
-                                    (at + 1, Assoc::Before)
-                                } else {
-                                    (at, Assoc::After)
-                                };
-                                array.sticky_index(txn, at, assoc)
-                            })
-                            .clone();
-                    }
-                }
-                AttachedInk::Pdf(place) => {
-                    let Some(&page) = to.pdf_pages.get(place.page.as_bytes()) else {
-                        continue;
+        let mut placement = ink.placement.clone();
+        match &mut placement {
+            AttachedInk::Text(place) => {
+                place.page = to.frame;
+                place.previous = PreviousInkLocation::Layer(to.layer);
+                place.order = order;
+                place.fallback = [place.fallback[0] + dx, place.fallback[1] + dy];
+                let pos = &mut place.placement.pos;
+                if let (Some((array, markers)), Some(node)) = (&to.nodes, pos.node)
+                    && let Some(&at) = markers.get(&node)
+                {
+                    let (at, assoc) = if pos.trailing {
+                        (at + 1, Assoc::Before)
+                    } else {
+                        (at, Assoc::After)
                     };
-                    place.frame = to.frame;
-                    place.page = page;
-                    place.previous = PreviousInkLocation::Layer(to.layer);
-                    place.fallback = [place.fallback[0] + dx, place.fallback[1] + dy];
+                    pos.sticky = array.sticky_index(txn, at, assoc);
                 }
             }
-            let bytes = match &placement {
-                AttachedInk::Text(place) => place.encode(),
-                AttachedInk::Pdf(place) => place.encode(),
-            };
-            let color = ink.color().filter(|&c| recolor(c) != c).map(&recolor);
-            let Some(body) = stroke::posed(&ink.body, 1., [0.; 2], color, None) else {
-                continue;
-            };
-            if let Some(bytes) = bytes
-                && self
-                    .write_page_ink(
-                        txn,
-                        to.layer,
-                        to.frame,
-                        id,
-                        &body,
-                        Any::Buffer(bytes.into()),
-                    )
-                    .is_some()
-            {
-                pasted.push((id, ink.locked));
+            AttachedInk::Pdf(place) => {
+                place.page = *to.pdf_pages.get(place.page.as_bytes())?;
+                place.frame = to.frame;
+                place.previous = PreviousInkLocation::Layer(to.layer);
+                place.fallback = [place.fallback[0] + dx, place.fallback[1] + dy];
             }
         }
-        pasted
+        let bytes = match &placement {
+            AttachedInk::Text(place) => place.encode(),
+            AttachedInk::Pdf(place) => place.encode(),
+        }?;
+        let color = ink.color().filter(|&c| recolor(c) != c).map(&recolor);
+        let body = stroke::posed(&ink.body, 1., [0.; 2], color, None)?;
+        let register = self.ink_placement(txn, to.layer)?;
+        register.insert(txn, id.to_string(), Any::Buffer(bytes.into()));
+        Some((id, stroke_blob_bytes(id, &body)))
     }
 }

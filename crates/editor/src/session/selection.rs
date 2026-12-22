@@ -213,7 +213,8 @@ fn swept(
     };
     let mut out = Vec::new();
     let fallback = doc.fallback_ink();
-    let pdf_ink = doc.pdf_ink();
+    let pdf = doc.pdf_ink();
+    let pdf_ink: HashMap<_, _> = pdf.iter().map(|ink| (ink.id, ink)).collect();
     let collect = |ink: &myelin_core::doc::FallbackInk| {
         let [x, y, right, bottom] = ink.bounds;
         let handle = ElementHandle::Ink {
@@ -245,6 +246,21 @@ fn swept(
                     continue;
                 }
                 PaintRun::Block(id) => blocks[&id],
+                PaintRun::Ink(frame, ids) => {
+                    let page = matches!(blocks[&frame].kind, BlockKind::Page(_));
+                    for &id in ids.iter() {
+                        if page {
+                            let e = ElementHandle::Ink { page: frame, id };
+                            if doc.bounds(&e).is_some_and(|r| catches(r)) && !doc.is_locked(&e)
+                            {
+                                out.push(e);
+                            }
+                        } else {
+                            out.extend(pdf_ink.get(&id).copied().and_then(collect));
+                        }
+                    }
+                    continue;
+                }
             };
             let e = ElementHandle::Block(b.id);
             let rect = rects.get(&b.id).copied().unwrap_or(b.rect);
@@ -270,22 +286,6 @@ fn swept(
             };
             if covered && catches(bounds) && !doc.is_locked(&e) {
                 out.push(e);
-            }
-            if let BlockKind::Page(p) = &b.kind {
-                let ink = p.ink.iter().map(|i| ElementHandle::Ink {
-                    page: b.id,
-                    id: i.id,
-                });
-                out.extend(ink.filter(|e| {
-                    doc.bounds(e).is_some_and(|r| catches(r)) && !doc.is_locked(e)
-                }));
-            } else if matches!(b.kind, BlockKind::Pdf { .. }) {
-                out.extend(
-                    pdf_ink
-                        .iter()
-                        .filter(|ink| ink.page == b.id)
-                        .filter_map(collect),
-                );
             }
         }
         out.extend(

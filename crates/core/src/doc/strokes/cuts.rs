@@ -116,6 +116,10 @@ impl Piece {
         self.write(txn, cuts, std::slice::from_ref(&self.span), &[], None);
     }
 
+    pub(in crate::doc) fn start(&self) -> u64 {
+        self.span.start
+    }
+
     pub(in crate::doc) fn key(&self, id: Id) -> String {
         format!("{id}/{}", self.revision)
     }
@@ -425,9 +429,7 @@ impl Bases {
                 };
                 self.slots.pop();
                 self.positions.remove(&id);
-                if self.homed.remove(&id) {
-                    self.homed.extend(children.iter().map(|child| child.0));
-                }
+
                 self.edits.remove(&id);
                 self.pieces.remove(&id);
                 for (child, span, points, aliases, inherited) in children.into_iter().rev() {
@@ -617,14 +619,6 @@ impl Document {
                     piece.write(txn, &cuts, std::slice::from_ref(&piece.span), &[], None);
                 }
                 continue;
-            } else if self.routes.get(&id).is_some_and(|route| route.page_home) {
-                if let Some(Out::YMap(bucket)) = self.buckets.get(txn, &owner.to_string())
-                    && let Some(Out::YMap(homes)) = bucket.get(txn, page_ink::HOMES)
-                    && let Some((_, members)) = page_ink::page_home(txn, &homes, id, None)
-                {
-                    members.remove(txn, &id.to_string());
-                    Properties::read(txn, &bucket).remove(txn, id);
-                }
             } else {
                 by_owner.entry(owner).or_default().insert(id);
             }
@@ -690,10 +684,9 @@ impl Document {
         };
         if !l.imports.is_empty()
             || indices.iter().any(|&index| {
-                l.bases.get(index).is_some_and(|(id, _)| {
-                    l.bases.duplicated.contains(&id)
-                        || self.routes.get(&id).is_some_and(|route| route.page_home)
-                })
+                l.bases
+                    .get(index)
+                    .is_some_and(|(id, _)| l.bases.duplicated.contains(&id))
             })
         {
             self.erase_routed(&mut txn, l, indices.iter().copied());

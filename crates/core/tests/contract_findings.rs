@@ -38,6 +38,7 @@ fn stack(d: &Document) -> Vec<Vec<Id>> {
             .flat_map(|run| match run {
                 PaintRun::Strokes(r) => r.filter_map(|i| d.stroke_id(l.id, i)).collect(),
                 PaintRun::Block(id) => vec![id],
+                PaintRun::Ink(_, ids) => ids.to_vec(),
             })
             .collect()
     };
@@ -385,7 +386,16 @@ fn shown(d: &Document, page: Id) -> (Vec<Vec<(Id, [i32; 4])>>, Vec<Id>) {
             ids.into_iter()
                 .map(|id| match l.stroke_index(id) {
                     Some(index) => (id, at(&stroke(l.id, index))),
-                    None => (id, at(&ElementHandle::Block(id))),
+                    None if d.find_block(id).is_some() => (id, at(&ElementHandle::Block(id))),
+                    None => {
+                        let mut blocks = d.layers().iter().flat_map(|l| d.blocks(l.id));
+                        let on = |b: &&Block| match &b.kind {
+                            BlockKind::Page(p) => p.ink.iter().any(|i| i.id == id),
+                            _ => false,
+                        };
+                        let page = blocks.find(on).unwrap().id;
+                        (id, at(&ElementHandle::Ink { page, id }))
+                    }
                 })
                 .collect()
         })

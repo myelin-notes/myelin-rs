@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use myelin_core::{
     anchor::Ink,
     block::{BlockId, BlockKind, Page},
-    doc::{Document, ElementHandle},
+    doc::{Document, ElementHandle, PaintRun},
     node::{Kind, NodeData},
     stroke,
 };
@@ -131,11 +131,21 @@ fn ink_copied_with_its_pdf_follows_the_fresh_page() {
         let geometry = stroke::Geometry::Packed(line(100. + 200. * n as f32, color));
         d.add_pdf_ink(pdf, pages[n].id, layer, &geometry).unwrap();
     }
+    // Bottom to top.
     let looks = |d: &Document, frame: BlockId| -> Vec<_> {
-        d.pdf_ink()
+        let inks = d.pdf_ink();
+        d.layers()[0]
+            .paint_order()
             .into_iter()
-            .filter(|i| i.page == frame)
-            .map(|i| (i.bounds, stroke::unpack(i.points[0]).1))
+            .filter_map(|run| match run {
+                PaintRun::Ink(at, ids) if at == frame => Some(ids),
+                _ => None,
+            })
+            .flat_map(|ids| ids.to_vec())
+            .map(|id| {
+                let ink = inks.iter().find(|i| i.id == id).unwrap();
+                (ink.bounds, stroke::unpack(ink.points[0]).1)
+            })
             .collect()
     };
     let clip = d.copy_elements(&[ElementHandle::Block(pdf)], &HashMap::new());
