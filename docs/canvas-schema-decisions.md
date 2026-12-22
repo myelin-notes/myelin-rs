@@ -463,3 +463,31 @@ A placement's fallback holds a position and a uniform scale. Ink attached to a r
 ## D99 — Table cell `colwidth`
 
 The owner keeps the field. Tauri stores one px width per column a cell covers and, when `colRatios` is unset, sizes the table from the first row. A stores that array on the cell. B stores one number per covered column under the column's key in the row record. Selected B. Both cost nothing for cells without widths. B needs about 40 more bytes for each extra column of a merged cell, but stays aligned when peers add, move or remove columns, and two peers' edits to different columns merge. In memory a table holds a list with one entry per stored width. Tauri lets a table wider than the page run off it. Rust shrinks it to fit, so no text leaves the page or the export.
+
+## D100 — Moving one piece of an erased stroke
+
+Pieces without a placement of their own follow their parent piece, so moving or attaching one half took the other along. A pins every observed, unselected piece that would inherit, by writing its current placement when the parent moves. B writes a placement for each piece at every cut and drops inheritance. Selected A. It costs about 48 bytes and a key per pinned piece, only when a piece moves. B pays that on every cut, keeps one entry per piece in memory, and leaves pieces behind when a move races a cut.
+
+## D101 — Text of a node whose kind changes
+
+A keeps the shared text through every kind change, and kinds without text ignore it. B removes it and shows a text kind without text as empty. Selected A. When two peers changed a kind concurrently, removal hid the node with its words. A keeps those bytes on disk and in memory; speed is the same. Converting to code, math or a diagram also keeps the text item when the plain text does not change, so two peers converting together do not write it twice.
+
+## D102 — Two records with one stroke UUID
+
+Two peers undoing one erase each reinsert the stroke. A shows the first valid record and removes all of them on deletion. B restores through a keyed register. Selected A. It costs one lookup per stroke on load and nothing on disk. B adds register entries and much more code.
+
+## D103 — A cut whose parent piece is gone
+
+Undoing a cut can remove the piece a peer's later cut names as parent. A continues the search for a placement at the source stroke. B drops the inherited layer. Selected A. Both cost the same, and B made ink jump layers.
+
+## D104 — Equal cut boundaries
+
+When two peers start a piece at one boundary the greater UUID wins. A makes the others aliases of it, as for other superseded pieces. B loses edits made to them. Selected A, for a few bytes of memory per tie.
+
+## D105 — Segment length in wide cuts
+
+Sample counts along wide ink used `hypot`, whose rounding may differ between platforms. A defines the length as the f64 square root of `dx*dx + dy*dy`, which IEEE 754 rounds exactly. B requires a correctly rounded `hypot` of our own, which is slower. Selected A.
+
+## D106 — Readers for older development forms
+
+The PDF `pages` and `blob` keys, audio `blob` and `transcript`, media references as plain strings, a canvas tile as a map and a `color` in a page ink record are read as fallbacks beside the current form of the same value. Selected removal of each one that no edit needs, as in D96, once its writers are traced. Unknown keys stay in the bytes.
