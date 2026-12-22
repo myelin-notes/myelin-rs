@@ -247,6 +247,23 @@ impl Lods {
     }
 }
 
+fn fit(words: &[[u32; 2]], len: usize, mut tolerance: f32) -> Vec<[u32; 2]> {
+    let points: Vec<P3> = words.iter().map(|w| unpack(*w).0).collect();
+    let color = unpack(words[0]).1;
+    let (mut out, mut stack) = (Vec::new(), Vec::new());
+    loop {
+        tolerance *= 2.0;
+        rdp(&points, tolerance, &mut out, &mut stack);
+        if out.len() <= len {
+            return out
+                .iter()
+                .enumerate()
+                .map(|(i, p)| pack(*p, color, i > 0))
+                .collect();
+        }
+    }
+}
+
 // Bounds the per-batch Lods held at once while building in parallel.
 const BATCH: usize = 4096;
 const PAR_MIN: usize = 64;
@@ -383,9 +400,18 @@ impl Ink {
             let Some(range) = self.slot_range(index, k) else {
                 return false;
             };
-            let words = if k == 0 { points } else { &lods.levels[k - 1] };
+            let mut words = if k == 0 { points } else { &lods.levels[k - 1] };
+            // ponytail: a thicker stroke can keep more vertices than its coarse slot holds; it is
+            // simplified harder until the next rebuild, rather than rebuilding the layer now.
+            let fitted;
             if range.len() < words.len() {
-                return false;
+                // `fit` joins what it is given, so a broken stroke is rebuilt instead.
+                let broken = words.iter().skip(1).any(|w| !unpack(*w).2);
+                if k == 0 || range.len() < 2 || broken {
+                    return false;
+                }
+                fitted = fit(words, range.len(), TOL[k - 1]);
+                words = &fitted;
             }
             let pad = range.len() - words.len();
             shortened |= pad != 0;

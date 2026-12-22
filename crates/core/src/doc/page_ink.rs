@@ -437,7 +437,7 @@ impl Document {
         owner: Id,
         page: Id,
         id: Id,
-        points: &stroke::Geometry,
+        body: &[u8],
         placement: Any,
     ) -> Option<()> {
         let register = self.ink_placement(txn, owner)?;
@@ -456,10 +456,7 @@ impl Document {
         members.insert(
             txn,
             key.clone(),
-            MapPrelim::from_iter([(
-                "points",
-                In::from(Any::Buffer(Arc::from(points.bytes().as_ref()))),
-            )]),
+            MapPrelim::from_iter([("points", In::from(Any::Buffer(Arc::from(body))))]),
         );
         register.insert(txn, key, placement);
         Some(())
@@ -1087,35 +1084,45 @@ impl Document {
         self.write_registered_placement(entry.owner, id, page, placement)
     }
 
-    fn home_points(txn: &impl ReadTxn, entry: &RegisteredInk) -> Option<stroke::Geometry> {
-        if let Some(bytes) = entry.properties(txn).geometry {
-            return stroke::Geometry::read(&bytes);
-        }
+    /// The record in effect: the geometry override, else the cut piece, else the backing.
+    fn home_record(txn: &impl ReadTxn, entry: &RegisteredInk) -> Option<Arc<[u8]>> {
+        entry
+            .properties(txn)
+            .geometry
+            .or_else(|| Self::backing_record(txn, entry))
+    }
+
+    fn backing_record(txn: &impl ReadTxn, entry: &RegisteredInk) -> Option<Arc<[u8]>> {
         if let Some(cut) = &entry.cut {
-            return stroke::Geometry::read(strokes::record(&cut.points)?.1);
+            return Some(strokes::record(&cut.points)?.1.into());
         }
         match &entry.backing {
-            Backing::Page { home, .. } => {
-                let Out::Any(Any::Buffer(bytes)) = home.get(txn, "points")? else {
-                    return None;
-                };
-                stroke::Geometry::read(&bytes)
-            }
+            Backing::Page { home, .. } => match home.get(txn, "points")? {
+                Out::Any(Any::Buffer(bytes)) => Some(bytes),
+                _ => None,
+            },
             Backing::Packed {
                 array,
                 slot,
                 source,
-            } => with_packed(txn, array, slot, *source, |_, points| {
-                stroke::Geometry::read(points)
-            })?,
+            } => with_packed(txn, array, slot, *source, |_, body| Arc::from(body)),
         }
     }
 
-    fn posed_points(
+    /// `home_record`, with the samples a resize override left behind.
+    fn resampled_record(txn: &impl ReadTxn, entry: &RegisteredInk) -> Option<Arc<[u8]>> {
+        let record = Self::home_record(txn, entry)?;
+        let resampled = Self::backing_record(txn, entry)
+            .and_then(|backing| stroke::resampled(&record, &backing));
+        Some(resampled.map_or(record, Into::into))
+    }
+
+    /// The colour and width registers in effect, and the offset after `affine`.
+    fn posed_registers(
         txn: &impl ReadTxn,
         entry: &RegisteredInk,
-        (offset, scale): ([f32; 2], f32),
-    ) -> Option<stroke::Geometry> {
+        offset: [f32; 2],
+    ) -> ([f32; 2], Option<u8>, Option<f32>) {
         let props = entry.properties(txn);
         let color = props.color.or_else(|| match &entry.backing {
             Backing::Page { home, .. } => number(home.get(txn, "color"))
@@ -1124,7 +1131,27 @@ impl Document {
             _ => None,
         });
         let [x, y] = props.offset;
-        Self::home_points(txn, entry)?.placed([offset[0] + x, offset[1] + y], scale, color)
+        ([offset[0] + x, offset[1] + y], color, props.width)
+    }
+
+    fn posed_points(
+        txn: &impl ReadTxn,
+        entry: &RegisteredInk,
+        (offset, scale): ([f32; 2], f32),
+    ) -> Option<stroke::Geometry> {
+        let (offset, color, width) = Self::posed_registers(txn, entry, offset);
+        stroke::Body::parse(&Self::home_record(txn, entry)?)?
+            .display(width)?
+            .placed(offset, scale, color)
+    }
+
+    /// Registered ink as a world record, for copying; `None` for inline page ink.
+    pub(super) fn detached_ink(&self, txn: &impl ReadTxn, id: Id) -> Option<Vec<u8>> {
+        let entry = self.registered_ink.get(&id)?;
+        let (offset, scale) = self.registered_world_affine(txn, entry)?;
+        let (offset, color, width) = Self::posed_registers(txn, entry, offset);
+        let record = Self::resampled_record(txn, entry)?;
+        Some(stroke::posed(&record, scale, offset, color, width)?.into_owned())
     }
 
     pub(super) fn registered_ink_home(
@@ -1218,11 +1245,13 @@ impl Document {
         true
     }
 
-    pub(super) fn set_registered_geometry(
+    /// Resizes anchored ink between two rects of its current coordinate space.
+    pub(super) fn resize_registered_ink(
         &mut self,
         page: Id,
         id: Id,
-        points: &stroke::Geometry,
+        from: [f32; 4],
+        to: [f32; 4],
     ) -> bool {
         let txn = self.doc.transact();
         if !self.registered_ink_visible_in(&txn, page, id) {
@@ -1239,22 +1268,67 @@ impl Document {
                 .unwrap_or_else(|| entry.placement.fallback()),
         };
         let [dx, dy] = entry.properties(&txn).offset;
-        drop(txn);
-        let mut txn = self.doc.transact_mut_with(CUT);
-        let Some(points) = points.mapped(
-            |[a, b, r]| [(a - x - dx) / scale, (b - y - dy) / scale, r / scale],
-            None,
-        ) else {
+        let local = |[a, b, w, h]: [f32; 4]| {
+            [
+                (a - x - dx) / scale,
+                (b - y - dy) / scale,
+                w / scale,
+                h / scale,
+            ]
+        };
+        let Some(body) = Self::home_record(&txn, entry)
+            .and_then(|bytes| strokes::resized_record(&bytes, local(from), local(to)))
+        else {
             return true;
         };
+        drop(txn);
+        let mut txn = self.doc.transact_mut_with(CUT);
         let key = entry
             .cut
             .as_ref()
             .map_or_else(|| id.to_string(), |piece| piece.piece.key(id));
-        strokes::Properties::read(&txn, &entry.bucket).write_geometry(&mut txn, key, &points);
+        strokes::Properties::read(&txn, &entry.bucket).write_geometry(&mut txn, key, &body);
         drop(txn);
         self.project_pending();
         true
+    }
+
+    /// Rendered nib width; `None` for bare geometry and ink that isn't shown.
+    pub(super) fn registered_thickness(&self, page: Id, id: Id) -> Option<f32> {
+        let entry = self.registered_ink.get(&id)?;
+        if entry.placement.frame() != page {
+            return None;
+        }
+        let txn = self.doc.transact();
+        let (_, scale) = self.registered_world_affine(&txn, entry)?;
+        let style = stroke::Body::parse(&Self::home_record(&txn, entry)?)?.style?;
+        Some(entry.properties(&txn).width.unwrap_or(style.width) * style.scale * scale)
+    }
+
+    pub(super) fn thicken_registered_ink(&mut self, targets: &[(Id, Id)], thickness: f32) {
+        let txn = self.doc.transact();
+        let writes: Vec<_> = targets
+            .iter()
+            .filter_map(|&(page, id)| {
+                let entry = self.registered_ink.get(&id)?;
+                let current = self.registered_thickness(page, id)?;
+                let width = entry.properties(&txn).width;
+                let style = stroke::Body::parse(&Self::home_record(&txn, entry)?)?.style?;
+                let width = width.unwrap_or(style.width) * (thickness / current);
+                (width > 0.).then_some((id, width.min(stroke::MAX_WIDTH)))
+            })
+            .collect();
+        drop(txn);
+        if writes.is_empty() {
+            return;
+        }
+        let mut txn = self.doc.transact_mut_with(CUT);
+        for (id, width) in writes {
+            let entry = &self.registered_ink[&id];
+            strokes::Properties::read(&txn, &entry.bucket).write_width(&mut txn, id, width);
+        }
+        drop(txn);
+        self.project_pending();
     }
 
     pub(super) fn recolor_registered_ink(&mut self, page: Id, id: Id, color: u8) -> bool {
@@ -1316,10 +1390,16 @@ impl Document {
         {
             &cut.piece
         } else {
-            let Some(points) = Self::home_points(&txn, entry) else {
+            let Some(bytes) = Self::home_record(&txn, entry) else {
                 return true;
             };
-            owned = strokes::Piece::from_points(id, points);
+            let Some(body) = stroke::Body::parse(&bytes) else {
+                return true;
+            };
+            let Some(line) = body.line() else {
+                return true;
+            };
+            owned = strokes::Piece::from_points(id, line, body.style);
             &owned
         };
         let children = piece.erase(&mut txn, &cuts, id, &edit, &local);
@@ -1592,11 +1672,12 @@ impl Document {
         frame: BlockId,
         page: Id,
         layer: LayerId,
-        world: &stroke::Geometry,
+        world: &impl stroke::Record,
     ) -> Option<ElementHandle> {
+        let body = world.record();
         if self.layer_locked(layer)
             || self.is_locked(&ElementHandle::Block(frame))
-            || !stroke::valid_geometry(&world.bytes())
+            || !stroke::valid_geometry(&body)
         {
             return None;
         }
@@ -1607,15 +1688,12 @@ impl Document {
             PreviousInkLocation::Layer(layer),
             ([0.; 2], 1.),
         )?;
-        let color = world
-            .samples()
-            .next()
-            .and_then(|p| self.color_entry(p.color));
+        let color = stroke::first_color(&body).and_then(|color| self.color_entry(color));
         let mut txn = self.doc.transact_mut_with(CUT);
         if let Some(color) = &color {
             color.write(&mut txn);
         }
-        self.write_page_ink(&mut txn, layer, frame, id, world, placement)?;
+        self.write_page_ink(&mut txn, layer, frame, id, &body, placement)?;
         drop(txn);
         self.project_pending();
         Some(ElementHandle::Ink { page: frame, id })

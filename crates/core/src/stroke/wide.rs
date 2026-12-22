@@ -106,7 +106,12 @@ impl Geometry {
         }
     }
 
+    /// What a record body draws with its own style.
     pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
+        Body::parse(bytes)?.display(None)
+    }
+
+    pub(super) fn read_bare(bytes: &[u8]) -> Option<Self> {
         if is_packed(bytes) {
             return Some(Self::Packed(sample_words(bytes)));
         }
@@ -194,10 +199,11 @@ impl Geometry {
         &self,
         span: Range<u64>,
         circles: &[([f32; 2], f32)],
+        factor: f32,
     ) -> Vec<Range<u64>> {
         match self {
-            Self::Packed(w) => erased_intervals(w, span, circles),
-            Self::Wide(samples) => erase_wide(samples, span, circles),
+            Self::Packed(w) => erased_intervals(w, span, circles, factor),
+            Self::Wide(samples) => erase_wide(samples, span, circles, factor),
         }
     }
 
@@ -285,12 +291,15 @@ pub fn from_pen_points(points: &[P3], color: u8, dashed: Option<f32>) -> Option<
 }
 
 pub(crate) fn is_packed(bytes: &[u8]) -> bool {
-    bytes.len() >= 16 && bytes.len().is_multiple_of(8)
+    bytes.len() >= 16 && bytes.len().is_multiple_of(8) && !record::is_styled(bytes)
 }
 
 pub(crate) fn valid_geometry(bytes: &[u8]) -> bool {
-    is_packed(bytes)
-        || wide_samples(bytes).is_some_and(|mut points| points.all(|p| p.is_some()))
+    Body::parse(bytes).is_some()
+}
+
+pub(super) fn valid_wide(bytes: &[u8]) -> bool {
+    wide_samples(bytes).is_some_and(|mut points| points.all(|p| p.is_some()))
 }
 
 fn read_wide(bytes: &[u8]) -> Option<Vec<Sample>> {
@@ -376,12 +385,14 @@ fn erase_wide(
     samples: &[Sample],
     span: Range<u64>,
     circles: &[([f32; 2], f32)],
+    factor: f32,
 ) -> Vec<Range<u64>> {
     let mut cursor = 0;
     let mut gaps = Vec::new();
     for (a, b, steps) in segments(samples) {
         for &(center, radius) in circles {
-            for [lo, hi] in circle_ranges(a, b.point, center, radius) {
+            let wide = |[x, y, r]: P3| [x, y, r * factor];
+            for [lo, hi] in circle_ranges(wide(a), wide(b.point), center, radius) {
                 let first = ((lo * steps as f64).ceil() as u64).max(1);
                 let last = ((hi * steps as f64).floor() as u64).min(steps);
                 if first <= last {

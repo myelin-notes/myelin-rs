@@ -458,7 +458,7 @@ impl Session {
                 let flag = b.pen().color & stroke::HIGHLIGHT;
                 b.set_color(palette::declare(doc, rgb) | flag);
             }
-            if let Some((geometry, ends)) = b.finish_geometry() {
+            if let Some((geometry, ends)) = b.finish_record() {
                 let anchored = ends.iter().find_map(|p| {
                     let at = [p[0], p[1]];
                     match anchor_site(doc, None, [at[0], at[1], 0., 0.])? {

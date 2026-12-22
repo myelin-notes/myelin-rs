@@ -5,6 +5,7 @@ mod copy;
 mod destinations;
 mod flags;
 mod history;
+mod ink_style;
 mod locks;
 mod nodes;
 mod page_ink;
@@ -386,6 +387,14 @@ pub(crate) fn number(v: Option<Out>) -> Option<f64> {
     }
 }
 
+fn stroke_bounds_of(value: &Any) -> [f32; 4] {
+    match value {
+        Any::Buffer(bytes) => strokes::record(bytes)
+            .map_or([f32::NAN; 4], |(_, body)| stroke_bounds_for_wire(body)),
+        _ => [f32::NAN; 4],
+    }
+}
+
 fn stroke_bounds(v: &Out) -> [f32; 4] {
     let Out::Any(Any::Buffer(bytes)) = v else {
         return [f32::NAN; 4];
@@ -396,16 +405,19 @@ fn stroke_bounds(v: &Out) -> [f32; 4] {
     stroke_bounds_for_wire(samples)
 }
 
-fn stroke_bounds_for_wire(samples: &[u8]) -> [f32; 4] {
-    if stroke::is_packed(samples) {
-        stroke::sample_bounds(samples)
-    } else {
-        stroke::Geometry::read(samples).map_or([f32::NAN; 4], |geometry| geometry.bounds())
-    }
+fn stroke_bounds_for_wire(body: &[u8]) -> [f32; 4] {
+    stroke::Body::parse(body)
+        .and_then(|body| body.bounds(None))
+        .unwrap_or([f32::NAN; 4])
 }
 
 fn stroke_blob(id: Id, points: &[[u32; 2]]) -> Any {
     stroke_blob_bytes(id, stroke::sample_bytes(points).as_ref())
+}
+
+/// An erased outline fragment, restylable like pen ink.
+fn fragment_blob(id: Id, points: &[[u32; 2]]) -> Any {
+    stroke_blob_bytes(id, &stroke::constant_width(points))
 }
 
 fn stroke_blob_bytes(id: Id, samples: &[u8]) -> Any {
@@ -450,8 +462,8 @@ fn parse_layer(
                     placements.markers.push(marker);
                     return None;
                 }
-                bases.append(&v);
-                Some(stroke_bounds(&v))
+                let bounds = bases.append(&v).and_then(|body| body.bounds(None));
+                Some(bounds.unwrap_or([f32::NAN; 4]))
             })
             .collect()
     });
@@ -476,7 +488,11 @@ fn parse_layer(
             if !stroke::valid_geometry(&points) {
                 continue;
             }
-            let value = stroke_blob_bytes(source, &points);
+            // The samples stay with the page's own copy of the record.
+            let Some(body) = stroke::Body::parse(&points) else {
+                continue;
+            };
+            let value = stroke_blob_bytes(source, &body.header_and_line());
             stroke_bounds.push(stroke_bounds_for_wire(&points));
             bases.push(&value);
         }
@@ -1458,6 +1474,7 @@ impl Document {
             (strokes::FIELDS[0], In::from(MapPrelim::default())),
             (strokes::FIELDS[1], In::from(MapPrelim::default())),
             (strokes::FIELDS[2], In::from(MapPrelim::default())),
+            (strokes::FIELDS[3], In::from(MapPrelim::default())),
             (strokes::CUTS, In::from(MapPrelim::default())),
             (placement::ACTIVE, In::from(MapPrelim::default())),
             (destinations::INK_PLACEMENT, In::from(MapPrelim::default())),
@@ -1674,17 +1691,15 @@ impl Document {
     pub fn add_stroke_geometry(
         &mut self,
         layer: LayerId,
-        geometry: &stroke::Geometry,
+        geometry: &impl stroke::Record,
     ) -> Option<Id> {
-        let bytes = geometry.bytes();
-        if self.layer_locked(layer)
-            || !stroke::valid_geometry(&bytes)
-            || !self.layers.iter().any(|entry| entry.id == layer)
-        {
+        let bytes = geometry.record();
+        let bounds = stroke::Body::parse(&bytes)?.bounds(None)?;
+        if self.layer_locked(layer) || !self.layers.iter().any(|entry| entry.id == layer) {
             return None;
         }
         let id = Id::new();
-        self.insert_stroke_record(layer, stroke_blob_bytes(id, &bytes), geometry.bounds());
+        self.insert_stroke_record(layer, stroke_blob_bytes(id, &bytes), bounds);
         Some(id)
     }
 
@@ -1694,9 +1709,8 @@ impl Document {
         }
         let color = match &value {
             Any::Buffer(bytes) if self.declared_color.is_some() => strokes::record(bytes)
-                .and_then(|(_, samples)| stroke::Geometry::read(samples))
-                .and_then(|geometry| geometry.samples().next())
-                .and_then(|sample| self.color_entry(sample.color)),
+                .and_then(|(_, body)| stroke::first_color(body))
+                .and_then(|color| self.color_entry(color)),
             _ => None,
         };
         if self
@@ -1816,17 +1830,19 @@ impl Document {
         if let Some(run) = pending {
             remove(run);
         }
+        let added: Vec<_> = added
+            .iter()
+            .map(|l0| fragment_blob(Id::new(), l0))
+            .collect();
         layer
             .stroke_bounds
-            .extend(added.iter().map(|l0| stroke::bounds(l0)));
+            .extend(added.iter().map(stroke_bounds_of));
         let len = strokes.len(&txn);
         strokes.insert_range(
             &mut txn,
             len,
-            added.iter().map(|l0| {
-                let value = stroke_blob(Id::new(), l0);
-                layer.bases.push(&value);
-                value
+            added.into_iter().inspect(|value| {
+                layer.bases.push(value);
             }),
         );
     }
@@ -1950,33 +1966,20 @@ impl Document {
             ElementHandle::Ink { page, id } => {
                 if self.pdf_ink_target(*page, *id).is_some() {
                     let from = self.bounds(e)?;
-                    let txn = self.doc.transact();
-                    let ink = self
-                        .read_pdf_ink(&txn, *id, &mut Default::default())
-                        .or_else(|| {
-                            self.read_fallback_ink(&txn, *id, &mut Default::default())
-                        })?;
-                    drop(txn);
-                    let geometry = if ink.wide.is_empty() {
-                        stroke::Geometry::Packed(ink.points)
-                    } else {
-                        stroke::Geometry::Wide(ink.wide)
-                    };
                     return self
-                        .set_registered_geometry(
-                            *page,
-                            *id,
-                            &geometry.mapped(stroke::remap(from, rect), None)?,
-                        )
+                        .resize_registered_ink(*page, *id, from, rect)
                         .then(|| e.clone());
                 }
                 let ([ox, oy], ink) = self.ink_origin(*page, *id)?;
                 let b = ink.bounds;
-                let map = stroke::remap(
-                    [b[0], b[1], b[2] - b[0], b[3] - b[1]],
-                    [rect[0] - ox, rect[1] - oy, rect[2], rect[3]],
-                );
-                let geometry = ink.geometry().mapped(map, None)?;
+                let from = [b[0], b[1], b[2] - b[0], b[3] - b[1]];
+                let to = [rect[0] - ox, rect[1] - oy, rect[2], rect[3]];
+                let geometry = ink.geometry();
+                if self.resize_registered_ink(*page, *id, from, to) {
+                    return Some(e.clone());
+                }
+                let map = stroke::remap(from, to);
+                let geometry = geometry.mapped(map, None)?;
                 self.set_ink_geometry(*page, *id, geometry);
                 Some(e.clone())
             }
@@ -2595,7 +2598,7 @@ impl Document {
                         for index in range.rev() {
                             if near(&l.stroke_bounds[index as usize])
                                 && l.bases
-                                    .display(index)
+                                    .solid(index)
                                     .is_some_and(|geometry| geometry.hits(world, tol))
                             {
                                 return Some(ElementHandle::Stroke { layer: l.id, index });

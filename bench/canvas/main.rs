@@ -7,6 +7,11 @@ mod memory;
 mod ordering;
 mod page_heavy;
 mod pdf_scale;
+mod pen;
+// The bench drives only part of it.
+#[allow(dead_code)]
+#[path = "../../crates/editor/src/pen.rs"]
+mod pen_source;
 mod placement;
 use myelin_core::stroke;
 use std::time::Instant;
@@ -51,6 +56,9 @@ mod rust;
 mod workload;
 fn main() {
     let args: Vec<_> = std::env::args().collect();
+    if args[1] == "pen" {
+        return pen::run(&args);
+    }
     if args[1] == "cross-layer" {
         return cross_layer::run();
     }

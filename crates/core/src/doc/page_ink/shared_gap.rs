@@ -23,10 +23,12 @@ impl Document {
         };
         let mut next = observed.clone();
         if next.placement.shared.is_none() {
-            let Some(points) = Self::home_points(txn, entry) else {
+            let width = entry.properties(txn).width;
+            let Some([_, top, _, bottom]) = Self::home_record(txn, entry)
+                .and_then(|record| stroke::Body::parse(&record)?.bounds(width))
+            else {
                 return;
             };
-            let [_, top, _, bottom] = points.bounds();
             let Some(seed) = observed.encode() else {
                 return;
             };

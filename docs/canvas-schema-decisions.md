@@ -421,3 +421,9 @@ A keeps nested maps created on first use, where two peers setting different firs
 ## D89 — When a column resize is written
 
 A writes widths on every pointer move. B previews locally and writes once on release, as Tauri does. Selected B. A drag of 200 moves grew a saved 2.8 KB document to 30.8 KB until it was reopened, and sent 175 bytes per move to peers. B adds one preview value to page flow.
+
+## D90 — Detail kept for thin pressure ink
+
+A simplifies the stored centreline at the authored width. B simplifies at a width of at least 12. Selected A. Raising a 1-wide pressure nib to 40 by changing only the width moves the outline by up to 14.5 px, and to 12 by up to 4.3 px. B lowers that error but stores about 20% more points for every thin stroke, in the file, in memory and at load. The retained samples rebuild the stroke with any nib, with a 99th percentile error of at most 0.66 px, so the exact result stays available without paying for it in every document.
+
+Measured on 100,000 strokes at 120 Hz: 338.6 bytes per stroke before, 361.6 with the style header and 564.0 with samples. At 240 Hz: 425.1, 448.1 and 786.9. Loading with samples rose from 12.9 to 16.8 ms and from 13.9 to 18.1 ms, and heap from 51 to 77 MB and from 61 to 101 MB. Commit and erase times stayed close to their old values. These are preliminary timings from a shared machine.

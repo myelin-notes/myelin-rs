@@ -1,5 +1,5 @@
 use super::*;
-use crate::stroke::{Geometry, palette_index};
+use crate::stroke::{self, Geometry, palette_index};
 use yrs::{
     In,
     types::{AsPrelim, Delta},
@@ -27,7 +27,8 @@ pub struct Clip {
 #[derive(Clone)]
 enum Item {
     Stroke {
-        geometry: Geometry,
+        /// A world record, keeping the pen style and any retained samples.
+        body: Vec<u8>,
         locked: bool,
     },
     /// The raw record, so fields this version does not read are copied too.
@@ -56,10 +57,9 @@ fn block_color(fields: &MapPrelim) -> Option<u8> {
 impl Item {
     fn colors(&self) -> impl Iterator<Item = u8> {
         let (own, ink) = match self {
-            Self::Stroke { geometry, .. } => (
-                geometry.samples().next().map(|s| palette_index(s.color)),
-                &[][..],
-            ),
+            Self::Stroke { body, .. } => {
+                (stroke::first_color(body).map(palette_index), &[][..])
+            }
             Self::Block { fields, ink, .. } => (block_color(fields), &ink[..]),
         };
         own.into_iter()
@@ -105,13 +105,16 @@ impl Document {
                     .is_some_and(|map| locks::is_set(&txn, &map, "locked"))
         };
         let world = |ink: &FallbackInk, items: &mut Vec<Item>| {
-            let geometry = if ink.wide.is_empty() {
-                Geometry::Packed(ink.points.clone())
-            } else {
-                Geometry::Wide(ink.wide.clone())
-            };
+            let body = self.detached_ink(&txn, ink.id).unwrap_or_else(|| {
+                let geometry = if ink.wide.is_empty() {
+                    Geometry::Packed(ink.points.clone())
+                } else {
+                    Geometry::Wide(ink.wide.clone())
+                };
+                geometry.bytes().into_owned()
+            });
             items.push(Item::Stroke {
-                geometry,
+                body,
                 locked: ink_locked(ink.page, ink.id),
             });
         };
@@ -125,9 +128,9 @@ impl Document {
                                 let Some((id, _)) = layer.bases.get(index) else {
                                     continue;
                                 };
-                                if let Some(geometry) = layer.bases.display(index) {
+                                if let Some(body) = layer.bases.detached(index) {
                                     clip.items.push(Item::Stroke {
-                                        geometry,
+                                        body,
                                         locked: self.stroke_lock(&txn, layer, id),
                                     });
                                 }
@@ -164,12 +167,15 @@ impl Document {
                         }
                         let [x, y] = self.origin(ink.id);
                         let (x, y) = (block.rect[0] + x, block.rect[1] + y);
-                        if let Some(geometry) = ink
-                            .geometry()
-                            .mapped(|[px, py, r]| [px + x, py + y, r], None)
-                        {
+                        let inline = || {
+                            let world = ink
+                                .geometry()
+                                .mapped(|[px, py, r]| [px + x, py + y, r], None)?;
+                            Some(world.bytes().into_owned())
+                        };
+                        if let Some(body) = self.detached_ink(&txn, ink.id).or_else(inline) {
                             free.push(Item::Stroke {
-                                geometry,
+                                body,
                                 locked: ink_locked(id, ink.id),
                             });
                         }
@@ -310,26 +316,17 @@ impl Document {
         let mut pasted = Vec::new();
         for item in &clip.items {
             match item {
-                Item::Stroke { geometry, locked } => {
+                Item::Stroke { body, locked } => {
                     let color = item
                         .colors()
                         .next()
                         .filter(|&c| paste_color(c) != c)
                         .map(paste_color);
-                    let moved;
-                    let geometry = if [dx, dy] == [0.; 2] && color.is_none() {
-                        geometry
-                    } else {
-                        let Some(next) =
-                            geometry.mapped(|[x, y, r]| [x + dx, y + dy, r], color)
-                        else {
-                            continue;
-                        };
-                        moved = next;
-                        &moved
+                    let Some(body) = stroke::posed(body, 1., [dx, dy], color, None) else {
+                        continue;
                     };
                     let id = Id::new();
-                    values.push(stroke_blob_bytes(id, &geometry.bytes()));
+                    values.push(stroke_blob_bytes(id, &body));
                     if *locked {
                         map.insert(&mut txn, format!("locked:{id}"), true);
                     }

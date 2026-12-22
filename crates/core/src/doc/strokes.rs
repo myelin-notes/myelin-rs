@@ -32,23 +32,27 @@ impl Bases {
         self.labels.reserve(n);
     }
 
-    pub(super) fn push(&mut self, value: &Any) {
+    /// Returns the parsed body so a loader needn't read the record twice.
+    pub(super) fn push<'a>(&mut self, value: &'a Any) -> Option<stroke::Body<'a>> {
         let label = self
             .labels
             .last()
             .map_or(0, |last| ((last >> 32) + 1) << 32);
         self.labels.push(label);
+        let mut body = None;
         let record = match value {
-            Any::Buffer(bytes) => record(bytes).map(|(id, _)| {
+            Any::Buffer(bytes) => parsed(bytes).map(|(id, read)| {
                 self.positions.insert(id, label);
+                body = Some(read);
                 bytes.clone()
             }),
             _ => None,
         };
         self.slots.push(record);
+        body
     }
 
-    pub(super) fn append(&mut self, value: &Out) {
+    pub(super) fn append<'a>(&mut self, value: &'a Out) -> Option<stroke::Body<'a>> {
         match value {
             Out::Any(v) => self.push(v),
             _ => self.push(&Any::Null),
@@ -93,12 +97,15 @@ impl Bases {
     }
 }
 
+fn parsed(bytes: &[u8]) -> Option<(Id, stroke::Body<'_>)> {
+    let (id, body) = bytes.split_first_chunk::<16>()?;
+    let body = stroke::Body::parse(body)?;
+    Some((Id::from_bytes(*id)?, body))
+}
+
 pub(super) fn record(bytes: &[u8]) -> Option<(Id, &[u8])> {
-    let (id, samples) = bytes.split_first_chunk::<16>()?;
-    if !stroke::valid_geometry(samples) {
-        return None;
-    }
-    Some((Id::from_bytes(*id)?, samples))
+    let (id, _) = parsed(bytes)?;
+    Some((id, &bytes[16..]))
 }
 
 impl Layer {
@@ -109,9 +116,14 @@ impl Layer {
 
 // Allocate the shared containers when the layer is created. Concurrent first
 // writes must target the same map, even when they edit different UUIDs.
-pub(super) const FIELDS: [&str; 3] = ["strokeOffsets", "strokeColors", "strokeGeometry"];
+pub(super) const FIELDS: [&str; 4] = [
+    "strokeOffsets",
+    "strokeColors",
+    "strokeGeometry",
+    "strokeWidths",
+];
 
-pub(super) struct Properties([Option<MapRef>; 3]);
+pub(super) struct Properties([Option<MapRef>; 4]);
 
 fn decode_offset(value: Option<Out>) -> Option<[f32; 2]> {
     let Out::Any(Any::Buffer(b)) = value? else {
@@ -129,6 +141,12 @@ fn decode_color(value: Option<Out>) -> Option<u8> {
     number(value)
         .filter(|v| (0.0..=127.0).contains(v) && v.fract() == 0.)
         .map(|v| v as u8)
+}
+
+fn decode_width(value: Option<Out>) -> Option<f32> {
+    number(value)
+        .filter(|&v| v > 0. && v <= f64::from(stroke::MAX_WIDTH))
+        .map(|v| v as f32)
 }
 
 impl Properties {
@@ -168,6 +186,9 @@ impl Properties {
         let color = keys()
             .find_map(|key| decode_color(value(1, key)))
             .or(inherited.color);
+        let width = keys()
+            .find_map(|key| decode_width(value(3, key)))
+            .or(inherited.width);
         let geometry = keys().find_map(|key| {
             let address = piece.map_or_else(|| key.to_string(), |p| p.key(key));
             let map = self.0[2].as_ref()?;
@@ -182,7 +203,7 @@ impl Properties {
                 _ => None,
             }
         });
-        if offset == [0.; 2] && color.is_none() && geometry.is_none() {
+        if offset == [0.; 2] && color.is_none() && width.is_none() && geometry.is_none() {
             bases.edits.remove(&id);
         } else {
             bases.edits.insert(
@@ -190,6 +211,7 @@ impl Properties {
                 Edit {
                     offset,
                     color,
+                    width,
                     geometry,
                 },
             );
@@ -206,18 +228,20 @@ impl Properties {
         Edit {
             offset: decode_offset(value(0)).unwrap_or_default(),
             color: decode_color(value(1)),
+            width: decode_width(value(3)),
             geometry,
         }
     }
 
-    pub(super) fn write_geometry(
-        &self,
-        txn: &mut TransactionMut,
-        key: String,
-        points: &stroke::Geometry,
-    ) {
+    pub(super) fn write_geometry(&self, txn: &mut TransactionMut, key: String, body: &[u8]) {
         if let Some(map) = &self.0[2] {
-            map.insert(txn, key, Any::Buffer(Arc::from(points.bytes().as_ref())));
+            map.insert(txn, key, Any::Buffer(Arc::from(body)));
+        }
+    }
+
+    pub(super) fn write_width(&self, txn: &mut TransactionMut, id: Id, width: f32) {
+        if let Some(map) = &self.0[3] {
+            map.insert(txn, id.to_string(), f64::from(width));
         }
     }
 
@@ -239,6 +263,8 @@ impl Properties {
 pub(super) struct Edit {
     pub(super) offset: [f32; 2],
     pub(super) color: Option<u8>,
+    /// Nib width register over a styled record.
+    pub(super) width: Option<f32>,
     pub(super) geometry: Option<Arc<[u8]>>,
 }
 
@@ -250,11 +276,42 @@ impl Bases {
         }
     }
 
-    pub(super) fn display(&self, index: u32) -> Option<stroke::Geometry> {
+    /// The record in effect for a stroke: its geometry override, else its immutable backing.
+    pub(super) fn body(&self, index: u32) -> Option<(Id, stroke::Body<'_>)> {
         let (id, base) = self.get(index)?;
         let edit = self.edits.get(&id);
         let bytes = edit.and_then(|e| e.geometry.as_deref()).unwrap_or(base);
-        let geometry = stroke::Geometry::read(bytes)?;
+        Some((id, stroke::Body::parse(bytes)?))
+    }
+
+    pub(super) fn display(&self, index: u32) -> Option<stroke::Geometry> {
+        let (id, body) = self.body(index)?;
+        let width = self.edits.get(&id).and_then(|edit| edit.width);
+        self.placed(id, body.display(width)?)
+    }
+
+    /// What is shown, as a record that no longer depends on the registers, for copying.
+    pub(super) fn detached(&self, index: u32) -> Option<Vec<u8>> {
+        let (id, base) = self.get(index)?;
+        let edit = self.edits.get(&id);
+        let resized = edit.and_then(|e| e.geometry.as_deref());
+        let resampled = resized.and_then(|r| stroke::resampled(r, base));
+        let bytes = resampled.as_deref().or(resized).unwrap_or(base);
+        let (offset, scale) = self.display_transform(id, edit);
+        let color = edit.and_then(|edit| edit.color);
+        let width = edit.and_then(|edit| edit.width);
+        Some(stroke::posed(bytes, scale, offset, color, width)?.into_owned())
+    }
+
+    /// `display` before dashes, for hit testing.
+    pub(super) fn solid(&self, index: u32) -> Option<stroke::Geometry> {
+        let (id, body) = self.body(index)?;
+        let width = self.edits.get(&id).and_then(|edit| edit.width);
+        self.placed(id, body.solid(width)?)
+    }
+
+    fn placed(&self, id: Id, geometry: stroke::Geometry) -> Option<stroke::Geometry> {
+        let edit = self.edits.get(&id);
         let (offset, scale) = self.display_transform(id, edit);
         let color = edit.and_then(|edit| edit.color);
         if offset == [0.; 2] && scale == 1. && color.is_none() {
@@ -354,6 +411,8 @@ enum Mutation<'a> {
     Translate([f32; 2]),
     Recolor(u8),
     Geometry(&'a [u8]),
+    /// Rendered thickness; each stroke stores the width that gives it.
+    Thickness(f32),
 }
 
 impl Mutation<'_> {
@@ -362,6 +421,7 @@ impl Mutation<'_> {
             Self::Translate(_) => FIELDS[0],
             Self::Recolor(_) => FIELDS[1],
             Self::Geometry(_) => FIELDS[2],
+            Self::Thickness(_) => FIELDS[3],
         }
     }
 
@@ -381,6 +441,10 @@ impl Mutation<'_> {
                 let bytes: Arc<[u8]> = points.into();
                 edit.geometry = Some(bytes.clone());
                 Any::Buffer(bytes)
+            }
+            Self::Thickness(width) => {
+                edit.width = Some(width);
+                Any::from(f64::from(width))
             }
         }
     }
@@ -449,7 +513,22 @@ impl Document {
             } else {
                 &props
             };
-            let v = mutation.apply(l.bases.edits.entry(id).or_default());
+            // Thickness is rendered; the register is in the record's own units.
+            let own = match mutation {
+                Mutation::Thickness(thickness) => {
+                    let Some(scale) = l.bases.thickness_scale(i) else {
+                        continue;
+                    };
+                    Some(Mutation::Thickness(
+                        (thickness / scale).min(stroke::MAX_WIDTH),
+                    ))
+                }
+                _ => None,
+            };
+            let v = own
+                .as_ref()
+                .unwrap_or(&mutation)
+                .apply(l.bases.edits.entry(id).or_default());
             let key = if matches!(mutation, Mutation::Geometry(_)) {
                 l.bases.geometry_key(id)
             } else {
@@ -497,7 +576,17 @@ impl Document {
         )
     }
 
-    /// Packed samples before translation and palette overrides, suitable
+    /// Set the rendered nib width of pen strokes; bare geometry has none and is left alone.
+    pub(super) fn thicken_strokes(
+        &mut self,
+        layer: LayerId,
+        indices: &[u32],
+        thickness: f32,
+    ) -> u32 {
+        self.edit_strokes(layer, indices, Mutation::Thickness(thickness))
+    }
+
+    /// Packed centreline before translation, palette and width overrides, suitable
     /// for editing with set_stroke_geometry.
     pub fn stroke_geometry(&self, layer: LayerId, index: u32) -> Option<Vec<[u32; 2]>> {
         let bases = &self.layers.iter().find(|l| l.id == layer)?.bases;
@@ -507,7 +596,10 @@ impl Document {
             .get(&id)
             .and_then(|e| e.geometry.as_deref())
             .unwrap_or(base);
-        stroke::is_packed(bytes).then(|| stroke::sample_words(bytes))
+        match stroke::Body::parse(bytes)?.line()? {
+            stroke::Geometry::Packed(words) => Some(words),
+            stroke::Geometry::Wide(_) => None,
+        }
     }
 
     /// Replace packed geometry in the original local coordinates. Concurrent
@@ -521,11 +613,14 @@ impl Document {
         if points.len() < 2 {
             return false;
         }
-        self.edit_strokes(
-            layer,
-            &[index],
-            Mutation::Geometry(stroke::sample_bytes(points).as_ref()),
-        ) == 1
+        let style = self
+            .layers
+            .iter()
+            .find(|l| l.id == layer)
+            .and_then(|l| l.bases.body(index)?.1.style);
+        let body =
+            stroke::encode_record(style, &stroke::Geometry::Packed(points.to_vec()), &[]);
+        self.edit_strokes(layer, &[index], Mutation::Geometry(&body.0)) == 1
     }
 
     pub(super) fn resize_stroke(
@@ -545,18 +640,48 @@ impl Document {
         let ([x, y], scale) = l.bases.display_transform(id, edit);
         let local =
             |[a, b, w, h]: [f32; 4]| [(a - x) / scale, (b - y) / scale, w / scale, h / scale];
-        let map = stroke::remap(local(from), local(to));
         let bytes = edit.and_then(|e| e.geometry.as_deref()).unwrap_or(base);
-        let Some(geometry) =
-            stroke::Geometry::read(bytes).and_then(|geometry| geometry.mapped(map, None))
-        else {
+        let Some(body) = resized_record(bytes, local(from), local(to)) else {
             return false;
         };
-        self.edit_strokes(layer, &[index], Mutation::Geometry(&geometry.bytes())) == 1
+        self.edit_strokes(layer, &[index], Mutation::Geometry(&body)) == 1
     }
 }
 
+/// A uniform resize of a record. Styled ink keeps its reference radii and grows its scale, so a
+/// later width change still composes with it.
+pub(super) fn resized_record(bytes: &[u8], from: [f32; 4], to: [f32; 4]) -> Option<Vec<u8>> {
+    let body = stroke::Body::parse(bytes)?;
+    let map = stroke::remap(from, to);
+    let Some(mut style) = body.style else {
+        return Some(body.line()?.mapped(map, None)?.bytes().into_owned());
+    };
+    let grown = map([0., 0., 1.])[2];
+    // Stays readable however far repeated resizes push it.
+    style.scale = (style.scale * grown).clamp(f32::MIN_POSITIVE, stroke::MAX_WIDTH);
+    let line = body.line()?.mapped(
+        |p| {
+            let [x, y, _] = map(p);
+            [x, y, p[2]]
+        },
+        None,
+    )?;
+    Some(stroke::encode_record(Some(style), &line, &[]).0)
+}
+
 impl Bases {
+    /// Rendered thickness per unit of the width register.
+    pub(super) fn thickness_scale(&self, index: u32) -> Option<f32> {
+        let (id, body) = self.body(index)?;
+        Some(body.style?.scale * self.display_scale(id))
+    }
+
+    pub(super) fn thickness(&self, index: u32) -> Option<f32> {
+        let (id, body) = self.body(index)?;
+        let width = self.edits.get(&id).and_then(|edit| edit.width);
+        Some(width.unwrap_or(body.style?.width) * self.thickness_scale(index)?)
+    }
+
     // Moved slots share their immutable packed storage. The bucket's original
     // physical slot remains authoritative for cutting or removing the stroke.
     pub(super) fn transfer(&mut self, i: u32, id: Id, to: &mut Bases, end: u32) {

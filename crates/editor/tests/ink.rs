@@ -1,6 +1,6 @@
 use editor::ink::*;
 use myelin_core::doc::{Document, LayerId};
-use myelin_core::stroke::{P3, simplify, unpack};
+use myelin_core::stroke::{P3, pack, simplify, unpack};
 
 #[test]
 fn adjacent_chunk_ranges_merge() {
@@ -853,5 +853,69 @@ fn a_dashed_line_keeps_its_gaps_at_every_level() {
     ink.add(words);
     for k in 0..LEVELS {
         assert_eq!(starts(ink.staged(k).1), starts(words), "level {k}");
+    }
+}
+
+#[test]
+fn a_thicker_stroke_patches_its_coarse_slots_instead_of_rebuilding_the_layer() {
+    use editor::pen::{Pen, StrokeBuilder};
+    use myelin_core::doc::ElementHandle;
+
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    let mut builder = StrokeBuilder::new(Pen::default(), 0.5);
+    for i in 0..300 {
+        let t = i as f32 * 0.2;
+        builder.point(
+            [t * 6.0, (t * 0.4).sin() * 3.0],
+            0.5 + 0.4 * (t * 2.0).sin(),
+            4.0,
+            false,
+        );
+    }
+    let (record, _) = builder.finish_record().unwrap();
+    doc.add_stroke_geometry(layer, &record).unwrap();
+    let mut ink = Ink::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    ink.clear_staged();
+
+    doc.set_ink_thickness(&[ElementHandle::Stroke { layer, index: 0 }], 40.0);
+    let mut rebuilt = Ink::default();
+    rebuilt.sync(&doc, &doc.layers()[0]);
+    assert!(
+        (1..LEVELS).any(|k| rebuilt.total(k) > ink.total(k)),
+        "the case needs a coarse level that outgrows its slot"
+    );
+    let before: [u32; LEVELS] = std::array::from_fn(|k| ink.total(k));
+    ink.sync(&doc, &doc.layers()[0]);
+    assert_eq!(std::array::from_fn(|k| ink.total(k)), before);
+    assert!(ink.staged(0).1.is_empty(), "nothing was rebuilt");
+    assert!(ink.take_patches().iter().all(|level| !level.is_empty()));
+}
+
+#[test]
+fn a_broken_stroke_that_outgrows_a_coarse_slot_is_rebuilt_with_its_gaps() {
+    let dashes = |height: f32| -> Vec<[u32; 2]> {
+        (0..3)
+            .flat_map(|d| {
+                (0..20).map(move |i| {
+                    let x = (d * 100 + i * 3) as f32;
+                    pack([x, (i % 2) as f32 * height, 2.0], 1, i > 0)
+                })
+            })
+            .collect()
+    };
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    doc.add_stroke(layer, &dashes(0.0));
+    let mut ink = Ink::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    ink.clear_staged();
+
+    assert!(doc.set_stroke_geometry(layer, 0, &dashes(60.0)));
+    ink.sync(&doc, &doc.layers()[0]);
+    let starts = |w: &[[u32; 2]]| w.iter().filter(|w| !unpack(**w).2).count();
+    for k in 0..LEVELS {
+        assert_eq!(starts(ink.staged(k).1), 3, "level {k}");
     }
 }

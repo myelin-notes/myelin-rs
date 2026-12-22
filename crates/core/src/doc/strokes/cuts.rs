@@ -7,7 +7,9 @@ pub(in crate::doc) const CUTS: &str = "strokeCuts";
 pub(in crate::doc) struct Piece {
     source: Id,
     revision: Arc<str>,
+    /// The source's solid centreline, at the reference width when `style` is set.
     samples: Arc<stroke::Geometry>,
+    style: Option<stroke::Style>,
     span: Range<u64>,
     pub(super) inherited: Inherited,
     pub(super) alternate_revisions: Arc<[Arc<str>]>,
@@ -17,6 +19,7 @@ pub(in crate::doc) struct Piece {
 pub(super) struct Inherited {
     pub(super) offset: [f32; 2],
     pub(super) color: Option<u8>,
+    pub(super) width: Option<f32>,
 }
 
 #[derive(Default, Clone)]
@@ -41,12 +44,18 @@ fn revision(id: Id, samples: &stroke::Geometry) -> Arc<str> {
 }
 
 impl Piece {
-    pub(in crate::doc) fn from_points(id: Id, points: stroke::Geometry) -> Self {
+    pub(in crate::doc) fn from_points(
+        id: Id,
+        points: stroke::Geometry,
+        style: Option<stroke::Style>,
+    ) -> Self {
         let samples = Arc::new(points);
         Self {
             source: id,
+            // Style is left out, so restyling never changes which cuts apply.
             revision: revision(id, &samples),
             samples,
+            style,
             span: 0..u64::MAX,
             inherited: Inherited::default(),
             alternate_revisions: Arc::default(),
@@ -56,8 +65,10 @@ impl Piece {
     fn erasures(
         &self,
         circles: &[([f32; 2], f32)],
+        width: Option<f32>,
     ) -> Option<(Vec<Range<u64>>, Vec<(u64, Id)>)> {
-        let gaps = self.samples.erased(self.span.clone(), circles);
+        let factor = stroke::factor(self.style.as_ref(), width);
+        let gaps = self.samples.erased(self.span.clone(), circles, factor);
         if gaps.is_empty() {
             return None;
         }
@@ -86,7 +97,7 @@ impl Piece {
         edit: &Edit,
         circles: &[([f32; 2], f32)],
     ) -> Option<Vec<Id>> {
-        let (gaps, starts) = self.erasures(circles)?;
+        let (gaps, starts) = self.erasures(circles, edit.width)?;
         self.write(txn, cuts, &gaps, &starts, Some((id, Some(edit))));
         Some(starts.into_iter().map(|(_, id)| id).collect())
     }
@@ -143,6 +154,9 @@ impl Piece {
                 if let Some(color) = edit.color {
                     fields.insert("color".into(), Any::from(color as f64));
                 }
+                if let Some(width) = edit.width {
+                    fields.insert("width".into(), Any::from(f64::from(width)));
+                }
             }
         }
         cuts.insert(txn, Id::new().to_string(), Any::Map(Arc::new(fields)));
@@ -164,6 +178,7 @@ fn read(value: Out) -> Option<(Arc<str>, Cuts)> {
     let inherited = Inherited {
         offset: decode_offset(m.get("offset").cloned().map(Out::Any)).unwrap_or_default(),
         color: decode_color(m.get("color").cloned().map(Out::Any)),
+        width: decode_width(m.get("width").cloned().map(Out::Any)),
     };
     let geometry_source = source.split_once('/')?.0.parse::<Id>().ok()?;
     let parent = match m.get("parent") {
@@ -246,18 +261,11 @@ impl Bases {
         {
             return Some(piece.clone());
         }
-        let samples = Arc::new(stroke::Geometry::read(geometry.unwrap_or(base))?);
+        let body = stroke::Body::parse(geometry.unwrap_or(base))?;
+        let inherited = self.pieces.get(&id).map(|p| p.inherited);
         Some(Piece {
-            source: id,
-            revision: revision(id, &samples),
-            alternate_revisions: Arc::default(),
-            samples,
-            span: 0..u64::MAX,
-            inherited: self
-                .pieces
-                .get(&id)
-                .map(|p| p.inherited)
-                .unwrap_or_default(),
+            inherited: inherited.unwrap_or_default(),
+            ..Piece::from_points(id, body.line()?, body.style)
         })
     }
 
@@ -412,8 +420,8 @@ impl Bases {
                         }
                         self.aliases.insert(child, aliases);
                     }
-                    let Any::Buffer(bytes) = stroke_blob_bytes(child, points.bytes().as_ref())
-                    else {
+                    let body = stroke::encode_record(piece.style, &points, &[]);
+                    let Any::Buffer(bytes) = stroke_blob_bytes(child, &body.0) else {
                         unreachable!()
                     };
                     self.pieces.insert(
@@ -503,7 +511,8 @@ impl Document {
             let Some(piece) = l.bases.piece(i) else {
                 continue;
             };
-            let Some((gaps, starts)) = piece.erasures(&local) else {
+            let width = l.bases.edits.get(&id).and_then(|edit| edit.width);
+            let Some((gaps, starts)) = piece.erasures(&local, width) else {
                 continue;
             };
             if let Some(&owner) = l.imports.get(&id) {
@@ -654,7 +663,7 @@ impl Document {
         {
             self.erase_routed(&mut txn, l, indices.iter().copied());
             for words in added {
-                array.push_back(&mut txn, stroke_blob(Id::new(), words));
+                array.push_back(&mut txn, fragment_blob(Id::new(), words));
             }
             drop(txn);
             self.project_pending();
@@ -696,7 +705,7 @@ impl Document {
             self.remove_ink_route(&mut txn, layer, id);
         }
         for words in added {
-            array.push_back(&mut txn, stroke_blob(Id::new(), words));
+            array.push_back(&mut txn, fragment_blob(Id::new(), words));
         }
         drop(txn);
         self.project_pending();
@@ -769,7 +778,7 @@ impl Layer {
             props.refresh(txn, &mut sub, root);
             let mut bounds = vec![stroke_bounds(&item)];
             if sub.edits.contains_key(&root) {
-                bounds[0] = stroke::bounds(&sub.points(0).unwrap());
+                bounds[0] = sub.display(0).map_or([f32::NAN; 4], |p| p.bounds());
             }
             if let Some(cuts) = &cuts {
                 sub.expand_with(txn, map, cuts, &mut bounds);

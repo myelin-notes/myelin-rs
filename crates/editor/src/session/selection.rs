@@ -982,7 +982,7 @@ impl Session {
         self.set_ink_color(doc, index);
     }
 
-    /// The first unlocked shape's outline width.
+    /// The first unlocked shape's outline width, else the first pen ink's rendered nib width.
     pub fn thickness_ui(&self, doc: &Document) -> Option<f32> {
         self.target_handles(doc)
             .filter(|e| !doc.is_locked(e))
@@ -995,16 +995,22 @@ impl Session {
                     _ => None,
                 }
             })
+            .or_else(|| {
+                self.target_handles(doc)
+                    .filter(|e| !doc.is_locked(e))
+                    .find_map(|e| doc.ink_thickness(e))
+            })
     }
 
-    /// Restyles the outline width of every unlocked shape selected.
+    /// Gives every unlocked shape outline and pen stroke selected one width.
     pub fn set_thickness(&mut self, doc: &mut Document, width: f32) {
         let width = width.clamp(*THICKNESS.start(), *THICKNESS.end());
-        for (e, _) in self.targets(doc) {
-            if doc.is_locked(&e) {
+        let targets: Vec<_> = self.targets(doc).into_iter().map(|t| t.0).collect();
+        for e in &targets {
+            if doc.is_locked(e) {
                 continue;
             }
-            let ElementHandle::Block(id) = e else {
+            let &ElementHandle::Block(id) = e else {
                 continue;
             };
             let Some((_, block)) = doc.find_block(id) else {
@@ -1016,6 +1022,9 @@ impl Session {
                 doc.set_kind(id, kind);
             }
         }
+        // Lands in the same undo step: the capture window merges the two writes.
+        doc.set_ink_thickness(&targets, width);
+        self.retarget(doc, targets);
     }
 
     /// Recolours the strokes and shapes among the targets; text boxes and formulas only when there are none.

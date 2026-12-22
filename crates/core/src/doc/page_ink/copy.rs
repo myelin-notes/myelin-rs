@@ -1,10 +1,11 @@
 use super::*;
-use crate::stroke::{Geometry, palette_index};
+use crate::stroke::{self, palette_index};
 
 /// Ink that travels with its copied page or PDF, in backing coordinates.
 #[derive(Clone)]
 pub(in crate::doc) struct InkCopy {
-    pub geometry: Geometry,
+    /// The pen record with its registers folded in, keeping style and samples.
+    pub body: Vec<u8>,
     pub locked: bool,
     /// Its old frame and page ids are replaced on paste; `fallback` is where it showed.
     placement: AttachedInk,
@@ -12,10 +13,7 @@ pub(in crate::doc) struct InkCopy {
 
 impl InkCopy {
     pub(in crate::doc) fn color(&self) -> Option<u8> {
-        self.geometry
-            .samples()
-            .next()
-            .map(|s| palette_index(s.color))
+        stroke::first_color(&self.body).map(palette_index)
     }
 }
 
@@ -116,13 +114,13 @@ impl Document {
         entry: &RegisteredInk,
         placement: AttachedInk,
     ) -> Option<InkCopy> {
-        let geometry = Self::posed_points(txn, entry, ([0.; 2], 1.))?;
-        let color = geometry.samples().next()?.color;
-        // `posed_points` also applies the edit offset, which the placement now carries.
-        let geometry =
-            Self::home_points(txn, entry)?.mapped(|p| p, Some(palette_index(color)))?;
+        // The offset register is left out: the placement now carries it.
+        let (_, color, width) = Self::posed_registers(txn, entry, [0.; 2]);
+        let record = Self::resampled_record(txn, entry)?;
+        let color = color.map(palette_index);
+        let body = stroke::posed(&record, 1., [0.; 2], color, width)?.into_owned();
         Some(InkCopy {
-            geometry,
+            body,
             locked: entry.explicitly_locked(txn),
             placement,
         })
@@ -191,16 +189,8 @@ impl Document {
                 AttachedInk::Pdf(place) => place.encode(),
             };
             let color = ink.color().filter(|&c| recolor(c) != c).map(&recolor);
-            let recolored;
-            let geometry = match color {
-                Some(color) => {
-                    let Some(next) = ink.geometry.mapped(|p| p, Some(color)) else {
-                        continue;
-                    };
-                    recolored = next;
-                    &recolored
-                }
-                None => &ink.geometry,
+            let Some(body) = stroke::posed(&ink.body, 1., [0.; 2], color, None) else {
+                continue;
             };
             if let Some(bytes) = bytes
                 && self
@@ -209,7 +199,7 @@ impl Document {
                         to.layer,
                         to.frame,
                         id,
-                        geometry,
+                        &body,
                         Any::Buffer(bytes.into()),
                     )
                     .is_some()

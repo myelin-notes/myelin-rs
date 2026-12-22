@@ -1,7 +1,19 @@
-use myelin_core::stroke::{self, COMMIT_TOL, P3, STROKE_WIDTH, radius, rdp};
+use myelin_core::stroke::{
+    self, COMMIT_TOL, Encoded, InputSample, P3, PIPELINE, REFERENCE_WIDTH, STROKE_WIDTH, Style,
+    radius, rdp,
+};
 
 const SETTLE_PX: f32 = 8.0;
 const WINDOW_MAX: usize = 64;
+
+/// Runs retained samples through the pipeline again, under any nib.
+pub fn replay(pen: Pen, zoom: f32, samples: &[InputSample]) -> Option<StrokeBuilder> {
+    let mut builder = StrokeBuilder::new(pen, samples.first()?.pressure);
+    for sample in samples {
+        builder.point(sample.pos, sample.pressure, zoom, false);
+    }
+    Some(builder)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pen {
@@ -36,6 +48,9 @@ pub struct StrokeBuilder {
     ema: f32,
     input: [f32; 2],
     tail_input: [f32; 2],
+    /// What arrived, kept with the stroke so it can be rebuilt with another nib.
+    samples: Vec<InputSample>,
+    zoom: f32,
 }
 
 impl StrokeBuilder {
@@ -50,6 +65,8 @@ impl StrokeBuilder {
             ema: if pen.pressure { pressure } else { 0.5 },
             input: [0.0; 2],
             tail_input: [0.0; 2],
+            samples: Vec::new(),
+            zoom: 1.0,
         }
     }
 
@@ -73,6 +90,13 @@ impl StrokeBuilder {
             self.tail_input = world;
             self.tail.push([p[0], p[1], r]);
         } else {
+            if self.samples.is_empty() {
+                self.zoom = zoom;
+            }
+            self.samples.push(InputSample {
+                pos: world,
+                pressure,
+            });
             self.ema = ema;
             self.input = world;
             self.tail.clear();
@@ -104,7 +128,15 @@ impl StrokeBuilder {
         Some((words, ends))
     }
 
-    pub fn finish_geometry(mut self) -> Option<(stroke::Geometry, [P3; 2])> {
+    /// What the committed stroke draws.
+    pub fn finish_geometry(self) -> Option<(stroke::Geometry, [P3; 2])> {
+        let (record, ends) = self.finish_record()?;
+        let body = stroke::Body::parse(&record.0)?;
+        Some((body.display(None)?, ends))
+    }
+
+    /// The record to commit: a solid centreline, the nib and the input samples.
+    pub fn finish_record(mut self) -> Option<(Encoded, [P3; 2])> {
         // Streamline lags behind the pointer; land the stroke where the input actually ended.
         if let Some(&[.., r]) = self.window.last() {
             self.push([self.input[0], self.input[1], r]);
@@ -112,12 +144,25 @@ impl StrokeBuilder {
         let mut pts = self.settled;
         pts.extend_from_slice(self.simp.get(1..).unwrap_or(&[]));
         let ends = [*pts.first()?, pts[pts.len() - 1]];
-        let geometry = stroke::from_pen_points(
-            &pts,
-            self.pen.color,
-            self.pen.dashed.then_some(self.pen.width),
-        )?;
-        Some((geometry, ends))
+        let style = Style {
+            width: self.pen.width.clamp(f32::MIN_POSITIVE, stroke::MAX_WIDTH),
+            pressure: self.pen.pressure,
+            dashed: self.pen.dashed,
+            streamline_px: self.pen.streamline_px,
+            zoom: self.zoom,
+            scale: 1.0,
+            pipeline: PIPELINE,
+        };
+        // Simplified at the authored width above; stored at the reference width.
+        let to_reference = REFERENCE_WIDTH / style.width;
+        for p in &mut pts {
+            p[2] *= to_reference;
+        }
+        let line = stroke::from_pen_points(&pts, self.pen.color, None)?;
+        Some((
+            stroke::encode_record(Some(style), &line, &self.samples),
+            ends,
+        ))
     }
 
     fn resimplify(&mut self) {

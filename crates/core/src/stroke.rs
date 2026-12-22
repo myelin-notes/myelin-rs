@@ -2,7 +2,13 @@ pub const COMMIT_TOL: f32 = 0.1;
 
 pub type P3 = [f32; 3];
 
+mod record;
 mod wide;
+pub use record::{
+    Body, Encoded, InputSample, MAX_WIDTH, PIPELINE, REFERENCE_WIDTH, Record, Style,
+    encode_record, factor,
+};
+pub(crate) use record::{constant_width, first_color, posed, resampled};
 pub use wide::{Geometry, Sample, from_pen_points};
 pub(crate) use wide::{is_packed, valid_geometry};
 
@@ -343,6 +349,7 @@ pub(crate) fn erased_intervals(
     source: &[[u32; 2]],
     span: std::ops::Range<u64>,
     circles: &[([f32; 2], f32)],
+    factor: f32,
 ) -> Vec<std::ops::Range<u64>> {
     let mut index = 0;
     let mut erased: Vec<std::ops::Range<u64>> = Vec::new();
@@ -352,7 +359,7 @@ pub(crate) fn erased_intervals(
         if span.contains(&i)
             && circles
                 .iter()
-                .any(|&([cx, cy], radius)| (x - cx).hypot(y - cy) <= radius + r)
+                .any(|&([cx, cy], radius)| (x - cx).hypot(y - cy) <= radius + r * factor)
         {
             if let Some(last) = erased.last_mut()
                 && last.end == i
@@ -451,14 +458,14 @@ mod cut_tests {
     fn overlapping_intervals_preserve_both_gaps_and_resampling_positions() {
         let line = pack_stroke(&[[0., 0., 1.], [200., 0., 1.]], 2);
         let mut gaps =
-            erased_intervals(&line, 0..u64::MAX, &[([50., 0.], 5.), ([150., 0.], 5.)]);
-        gaps.extend(erased_intervals(&line, 0..u64::MAX, &[([56., 0.], 5.)]));
+            erased_intervals(&line, 0..u64::MAX, &[([50., 0.], 5.), ([150., 0.], 5.)], 1.);
+        gaps.extend(erased_intervals(&line, 0..u64::MAX, &[([56., 0.], 5.)], 1.));
         gaps.sort_by_key(|r| r.start);
         let runs = surviving_runs(&line, &gaps);
         assert_eq!(runs.len(), 3);
         assert_eq!(unpack(runs[1].1[0]).0[0], 64.);
         assert_eq!(unpack(*runs[1].1.last().unwrap()).0[0], 142.);
-        let only_middle = erased_intervals(&line, runs[1].0.clone(), &[([100., 0.], 110.)]);
+        let only_middle = erased_intervals(&line, runs[1].0.clone(), &[([100., 0.], 110.)], 1.);
         assert_eq!(only_middle, vec![runs[1].0.clone()]);
     }
 }

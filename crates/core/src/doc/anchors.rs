@@ -375,9 +375,6 @@ impl Document {
     }
 
     pub(super) fn set_ink_geometry(&mut self, page: BlockId, id: Id, points: stroke::Geometry) {
-        if self.set_registered_geometry(page, id, &points) {
-            return;
-        }
         let stroke::Geometry::Packed(points) = points else {
             return;
         };
@@ -468,7 +465,7 @@ impl Document {
     pub fn add_anchored_stroke_geometry(
         &mut self,
         page: BlockId,
-        world: &stroke::Geometry,
+        world: &impl stroke::Record,
         node: usize,
         origin: [f32; 2],
     ) -> Option<ElementHandle> {
@@ -479,7 +476,7 @@ impl Document {
         &mut self,
         id: Id,
         page: BlockId,
-        world: &stroke::Geometry,
+        world: &impl stroke::Record,
         node: usize,
         origin: [f32; 2],
         makes_space: bool,
@@ -498,10 +495,8 @@ impl Document {
             shared: None,
         };
         let displacement = [-frame[0] - origin[0], -frame[1] - origin[1]];
-        if !stroke::valid_geometry(&world.bytes()) {
-            return None;
-        }
-        world.mapped(
+        let body = world.record();
+        stroke::Body::parse(&body)?.display(None)?.mapped(
             |[x, y, r]| [x + displacement[0], y + displacement[1], r],
             None,
         )?;
@@ -514,15 +509,12 @@ impl Document {
             [0.; 2],
             1.,
         )?;
-        let color = world
-            .samples()
-            .next()
-            .and_then(|p| self.color_entry(p.color));
+        let color = stroke::first_color(&body).and_then(|color| self.color_entry(color));
         let mut txn = self.doc.transact_mut_with(CUT);
         if let Some(color) = &color {
             color.write(&mut txn);
         }
-        self.write_page_ink(&mut txn, owner, page, id, world, placement)?;
+        self.write_page_ink(&mut txn, owner, page, id, &body, placement)?;
         drop(txn);
         self.origins.insert(id, origin);
         self.project_pending();

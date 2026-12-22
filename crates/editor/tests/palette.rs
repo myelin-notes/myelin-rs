@@ -124,7 +124,7 @@ fn text_boxes_and_formulas_take_a_custom_colour() {
 }
 
 #[test]
-fn thickness_restyles_unlocked_shapes_and_no_strokes() {
+fn thickness_restyles_unlocked_shapes_and_ink_in_one_step() {
     let (mut d, mut s) = (Document::new(), Session::default());
     d.enable_canvas_history();
     let layer = d.add_layer();
@@ -143,7 +143,8 @@ fn thickness_restyles_unlocked_shapes_and_no_strokes() {
         .unwrap();
     d.set_locked(&ElementHandle::Block(locked), true);
     draw(&mut s, &mut d, 160.0);
-    let strokes = d.strokes(layer, 0);
+    let ink = ElementHandle::Stroke { layer, index: 0 };
+    let authored = d.ink_thickness(&ink).unwrap();
     d.canvas_undo_boundary();
 
     s.set_tool(Tool::Select);
@@ -155,7 +156,8 @@ fn thickness_restyles_unlocked_shapes_and_no_strokes() {
     assert_eq!(s.thickness_ui(&d), Some(60.0));
     let kind = |d: &Document, id| d.find_block(id).unwrap().1.kind.clone();
     assert_eq!(kind(&d, locked), shape);
-    assert_eq!(d.strokes(layer, 0), strokes);
+    assert_eq!(d.ink_thickness(&ink), Some(60.0));
     assert!(d.canvas_undo(false));
     assert_eq!(kind(&d, id), shape);
+    assert_eq!(d.ink_thickness(&ink), Some(authored));
 }

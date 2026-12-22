@@ -120,8 +120,7 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
                     if !removed.contains(&i)
                         && near(b, c, r)
                         && !doc.is_locked(&ElementHandle::Stroke { layer, index: i })
-                        && let Some(geometry) = doc.display_stroke(layer, i)
-                        && geometry.hits(c, r)
+                        && doc.stroke_hits(layer, i, c, r)
                     {
                         removed.insert(i);
                     }

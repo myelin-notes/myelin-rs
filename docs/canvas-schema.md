@@ -50,6 +50,7 @@ The buckets root is a Y.Map of storage buckets keyed by the UUID of the creating
 | strokeOffsets | Y.Map of UUID to 8 bytes | [0, 0] |
 | strokeColors | Y.Map of UUID to palette index | original color |
 | strokeGeometry | Y.Map of geometry key to packed samples | original geometry |
+| strokeWidths | Y.Map of UUID to nib width | authored width |
 | strokeCuts | Y.Map of operation UUID to atomic interval record | no cuts |
 | blocks | Y.Map of block maps keyed by ID | no blocks |
 | locked:\<stroke UUID\> | optional boolean on the owning bucket | false |
@@ -228,3 +229,36 @@ See [decisions](canvas-schema-decisions.md), [parity](canvas-schema-parity.md) a
 The atomic anchorTarget field starts with kind and version bytes. Version 1 text (kind 1) stores a space flag, frame UUID, four little-endian f32 values for text-relative displacement and world fallback, an f32 reserved gap, a 16-byte node UUID or zero, a little-endian u16 length and the position. Flag bit 0 reserves space, bit 1 marks a trailing boundary and bit 2, only together with bit 0, appends the 20-byte shared gap of the ink placement after the position. PDF (kind 2) stores the frame UUID, page UUID, two page-point coordinates, positive reference scale and an authored world rectangle. Its seven floats are little-endian f32. Resolved page ordering and scale project position and dimensions in memory. A missing PDF or page uses the authored world rectangle. Blank and original PDF pages use the same target format. Registered page ink continues to use its separate permanent placement register.
 
 When a PDF page is missing, an explicit edit applies the world movement delta to the page-point origin at the stored reference scale and updates the authored fallback rectangle in one record. Restoring the page uses the updated origin and dimensions at the current PDF scale.
+
+## Pen stroke records
+
+A record body follows the 16 UUID bytes in the strokes array, and is also what pageInk `points` and a strokeGeometry override hold. It is either bare geometry (packed or wide, radii literal, no width) or a styled pen record. All integers and floats are little-endian.
+
+| offset | bytes | field |
+|---|---|---|
+| 0 | 3 | `49 4B 53` ("IKS") |
+| 3 | 1 | codec version, 1 |
+| 4 | 1 | pipeline version, 1 |
+| 5 | 1 | flags: bit 0 pressure, bit 1 dashed, bit 2 scale present. Other bits are zero |
+| 6 | 1 | zero |
+| 7 | 1 | `80`. No packed geometry has this bit, which keeps the two forms apart |
+| 8 | 4 | f32 authored width, greater than 0 and at most 10,000 |
+| 12 | 4 | f32 streamline length in screen px, at least 0 |
+| 16 | 4 | f32 zoom at the first sample, greater than 0 |
+| 20 | 4 | f32 scale, only with flag bit 2, greater than 0 and at most 10,000. Absent means 1 |
+| next | varint | centreline byte length |
+| next | length | solid centreline as packed or wide geometry, radii at a reference width of 40 |
+| next | varint | sample count, at most 1,000,000 |
+| next | 3 varints each | zigzag deltas of x, y and pressure from the previous sample, the first from zero |
+
+Varints are unsigned LEB128 of at most five bytes. Zigzag maps a signed delta d to `(d << 1) ^ (d >> 63)`. Positions are in 1/64 local unit with magnitude at most 2²⁹ steps. Pressure is 0 through 1023 for 0 to 1, and is the pressure received even when the pen ignored it. Samples are the accepted input events after ruler projection and before streamline, in the centreline's coordinate space. Predicted events are not stored.
+
+The effective radius of a centreline point is `stored radius × scale × width / 40`, where width is the strokeWidths register or the authored width. Packed radii are rounded to 1/16 as `floor(r × factor + 0.5)` in f32; a result above 1023/16 turns the drawn geometry wide. Dashes are cut at projection from the effective solid centreline with the on and off lengths of the effective width times scale, restarting on every piece. Erasing and hit testing use the solid centreline with effective radii. Geometry revisions for cuts hash the centreline bytes alone, so neither the header, the samples nor a register changes which cuts apply.
+
+A record with an unknown codec version, unknown flags, a nonzero byte 6, an out of range header value or an invalid centreline is hidden on its own; neighbours are unaffected. An unknown pipeline version still draws. Replay must check the version before trusting that it reproduces the centreline. Samples are not read when a document is opened, drawn or erased. A damaged sample list (truncated, trailing bytes, a count larger than a third of the remaining bytes, values out of range) leaves the stroke drawn and makes the samples unavailable.
+
+strokeWidths holds a number greater than 0 and at most 10,000 in the record's local units; other values are ignored. It is inherited by cut pieces like the palette override, through the optional `width` entry of a strokeCuts value. The rendered thickness is `width × scale × conversion scale`, and a thickness edit writes `thickness / (scale × conversion scale)`. A uniform resize writes a strokeGeometry override with the positions mapped, the stored radii unchanged, the header scale multiplied and no samples. Records derived in memory for cut pieces and page sources carry the header without samples.
+
+The header holds no colour. Palette indices, custom ones included, stay in the centreline points and resolve against the document palette.
+
+A paste writes a new record in the destination's world coordinates with the registers folded in: the effective width becomes the header width, any placement scale multiplies the header scale and divides the zoom, and offsets move the centreline and samples together. An uncut stroke keeps its samples. After a uniform resize, the copy takes them from the immutable backing and applies the same map; a geometry override that is not a uniform resize of its backing pastes without samples. A cut piece pastes with its centreline and header but no samples.
