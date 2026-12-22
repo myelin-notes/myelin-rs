@@ -16,7 +16,8 @@ use crate::blocks::latex;
 /// Screen px from the selection outline up to the rotate knob.
 const KNOB_PX: f32 = 20.0;
 const ROTATE_SNAP: f32 = PI / 12.0;
-const MIN_GROUP_SCALE: f32 = 0.05;
+/// The pin's `MIN_SCALE`.
+pub(super) const MIN_SCALE: f32 = 0.05;
 /// World units per em of a formula at scale 1, which its font size is counted in.
 const LATEX_BASE: f32 = 16.0;
 pub const LATEX_SIZE: std::ops::RangeInclusive<f32> = 12.0..=72.0;
@@ -147,10 +148,7 @@ impl Grip {
                     .reduce(|a, b| if b.abs() > a.abs() { b } else { a });
                 Similarity {
                     center: anchor,
-                    by: by
-                        .filter(|v| v.is_finite())
-                        .unwrap_or(1.0)
-                        .max(MIN_GROUP_SCALE),
+                    by: by.filter(|v| v.is_finite()).unwrap_or(1.0).max(MIN_SCALE),
                     ..Similarity::IDENTITY
                 }
             }
@@ -325,8 +323,8 @@ impl Session {
                 .filter(|_| self.sel.fresh(doc, e))?
                 .affine(),
             gesture => {
-                let (base, rect) = gesture.dragged(e)?;
-                (base != rect).then(|| Affine::between(base, rect))
+                let (base, rect, map) = gesture.dragged(e)?;
+                map.or_else(|| (base != rect).then(|| Affine::between(base, rect)))
             }
         };
         // Asked last: nearly every call finds no gesture, and a lock lookup is not free.

@@ -33,7 +33,7 @@ impl CanvasView {
     }
 
     fn box_selection(&self, id: BlockId, cx: &App) -> Option<std::ops::Range<usize>> {
-        self.gpu.as_ref()?.edit.selection(id, cx)
+        self.edit.selection(id, cx)
     }
 
     /// Box values, overridden by those of the first selected run.

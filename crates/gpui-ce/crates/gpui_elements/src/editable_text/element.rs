@@ -32,6 +32,7 @@ pub fn editable_text(id: impl Into<ElementId>) -> EditableTextElement {
         caret_blink_interval: None,
         caret_width: px(2.),
         caret_height: relative(1.).into(),
+        document: None,
     };
     this.interactivity.element_id = Some(id.into());
 
@@ -90,7 +91,11 @@ pub struct EditableTextElement {
     /// `relative(1.)`, which makes the caret as tall as the line.
     #[setters(generate, rename = "caret_h", into)]
     caret_height: DefiniteLength,
+    document: Option<DocumentProvider>,
 }
+
+/// Lays out the typed text in place of the element's single style, and gives its natural size.
+pub type DocumentProvider = Rc<dyn Fn(&str, &mut Window) -> (ShapedText, Size<Pixels>)>;
 
 /// EditableText styling that goes beyond what Style/StyleRefinement supports
 struct EditableTextColors {
@@ -128,6 +133,12 @@ impl EditableTextElement {
     /// If no state is configured, one will be linked to this element on first render via `Window::use_keyed_state`.
     pub fn state(self, state: WeakEntity<EditableTextState>) -> Self {
         *self.state_entity.borrow_mut() = state;
+        self
+    }
+
+    /// Takes over layout; a document without visual lines leaves the glyphs to the caller.
+    pub fn document(mut self, provider: DocumentProvider) -> Self {
+        self.document = Some(provider);
         self
     }
 
@@ -207,6 +218,7 @@ struct PrelayoutState {
     placeholder_color: Hsla,
     supports_multiline: bool,
     accepts_input: bool,
+    document: Option<DocumentProvider>,
 }
 
 #[doc(hidden)]
@@ -334,6 +346,7 @@ impl Element for EditableTextElement {
                 placeholder_color: self.colors.placeholder,
                 supports_multiline: self.supports_multiline,
                 accepts_input: self.accepts_input,
+                document: self.document.clone(),
             };
             (
                 prelayout,
@@ -700,6 +713,7 @@ impl PrelayoutState {
                 };
 
                 if let Some(size) = self.prev_layout_state.size
+                    && self.document.is_none()
                     && truncation.width.is_none()
                     && self.storage_version == self.prev_layout_state.last_seen_storage_version
                     && self.prev_layout_state.options == options
@@ -720,14 +734,23 @@ impl PrelayoutState {
                     window,
                     cx,
                 );
-                let document = window
-                    .text_system()
-                    .shape_text_with_options(text, font_size, &runs, options)
-                    .ok()
-                    .map(Arc::new);
-                let size = document
-                    .as_ref()
-                    .map_or_else(Size::default, |document| document.size(line_height));
+                let (document, size) = match &self.document {
+                    Some(provider) => {
+                        let (document, size) = provider(&text, window);
+                        (Some(Arc::new(document)), size)
+                    }
+                    None => {
+                        let document = window
+                            .text_system()
+                            .shape_text_with_options(text, font_size, &runs, options)
+                            .ok()
+                            .map(Arc::new);
+                        let size = document
+                            .as_ref()
+                            .map_or_else(Size::default, |document| document.size(line_height));
+                        (document, size)
+                    }
+                };
                 let document_offset = if element_direction.is_rtl() {
                     document.as_deref().map_or_else(Point::default, |document| {
                         editable_document_offset(document, line_height)
@@ -812,7 +835,7 @@ impl PrepaintElements {
         }
 
         let document_origin = prepaint.document_origin();
-        let quads = |range: Range<usize>, color, offset_y| {
+        let quads = |range: Range<usize>, color, offset_y: Option<Pixels>| {
             let start = range.start.min(document.text.len());
             let end = range.end.min(document.text.len());
 
@@ -820,6 +843,7 @@ impl PrepaintElements {
                 .selection_bounds(start..end, line_height)
                 .into_iter()
                 .map(move |bounds| {
+                    let offset_y = offset_y.map_or(Pixels::ZERO, |above| bounds.size.height - above);
                     PaintQuad::new(Bounds::from_corners(
                         document_origin + bounds.origin + point(Pixels::ZERO, offset_y),
                         document_origin + bounds.bottom_right(),
@@ -833,20 +857,21 @@ impl PrepaintElements {
         elements.selection.extend(quads(
             state.selected_byte_range(),
             colors.selection,
-            Pixels::ZERO,
+            None,
         ));
 
         if let Some(range) = state.marked_range() {
             elements
                 .ime_marked
-                .extend(quads(range, colors.ime_underline, line_height - px(2.)));
+                .extend(quads(range, colors.ime_underline, Some(px(2.))));
         }
 
         if prepaint.caret_visible {
-            let caret_point = document_origin
-                + document
-                    .visual_position_for_caret(state.visible_caret(), line_height)
-                    .unwrap_or_default();
+            let row = document
+                .platform_layout
+                .caret_bounds(state.visible_caret(), line_height);
+            let caret_point = document_origin + row.map_or_else(Point::default, |row| row.origin);
+            let line_height = row.map_or(line_height, |row| row.size.height);
             let caret_height = caret_height.to_pixels(line_height.into(), window.rem_size());
             let vertical_offset = (line_height - caret_height) / 2.;
             elements.caret = Some(

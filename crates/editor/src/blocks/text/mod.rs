@@ -5,10 +5,9 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ColorExt, Entity, FontId, FontWeight, GlyphId, GlyphRenderMode, Hsla,
-    IntoElement, ParentElement, PreparedRasterStyle, RasterizedGlyphFormat, RenderGlyphParams,
-    Rgba, SharedString, Styled, WindowTextSystem, div, prelude::FluentBuilder, px, relative,
-    rgb_to_hsla,
+    AnyElement, ColorExt, Entity, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement,
+    ParentElement, PreparedRasterStyle, RasterizedGlyphFormat, RenderGlyphParams, Rgba,
+    SharedString, Styled, WindowTextSystem, div, px, relative, rgb_to_hsla,
 };
 use gpui_elements::editable_text::{EditableTextState, text_area};
 use gpui_wgpu::wgpu;
@@ -21,13 +20,14 @@ use myelin_core::{
 use super::{
     PrepareCtx, RendererInit,
     page::{
-        LINK, css_family,
+        LINK,
         layout::{Deco, ShapedLine, text_decos},
         para::{Style, face_id, mark_style},
         shape_lines,
     },
 };
 use crate::{
+    palette::Palette,
     render::{Quad, QuadSrc},
     session::Session,
     textures,
@@ -36,6 +36,7 @@ use crate::{
 pub mod atlas;
 pub mod cache;
 pub mod controls;
+mod editing;
 
 use atlas::{Atlas, GlyphKey, Slot, bucket, bucket_px, nearest};
 use cache::Cache;
@@ -87,8 +88,6 @@ pub struct TextRenderer {
     built: HashMap<BlockId, Built>,
     heights: Vec<(BlockId, f32)>,
     pending: bool,
-    palette: [[f32; 4]; 256],
-    srgb: bool,
 }
 
 /// The runs a box draws: each run's own marks over the box's face.
@@ -340,8 +339,6 @@ impl TextRenderer {
             built: HashMap::new(),
             heights: Vec::new(),
             pending: false,
-            palette: [[0.0; 4]; 256],
-            srgb: init.format.is_srgb(),
         }
     }
 
@@ -350,13 +347,11 @@ impl TextRenderer {
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx, doc: &Document) {
-        self.palette = *ctx.colors;
         let ppu = ctx.px_per_unit();
         for it in ctx.blocks {
             let BlockKind::Text { text, size, color } = &it.el.kind else {
                 continue;
             };
-            let editing = ctx.editing == Some(it.el.id);
             let runs = doc.text_block_runs(it.el.id).unwrap_or_default();
             let face = doc.text_face(it.el.id);
             let mut hasher = DefaultHasher::new();
@@ -378,7 +373,6 @@ impl TextRenderer {
                 k,
                 tint.map(f32::to_bits),
                 self.glyphs.atlas.generation,
-                editing,
                 style,
             )
                 .hash(&mut hasher);
@@ -406,7 +400,7 @@ impl TextRenderer {
             let mut quads = Vec::new();
             let mut incomplete = false;
             let own = |color: u16| color.checked_sub(1).map_or(tint, |c| ctx.color(c.into()));
-            for d in layout.decos.iter().filter(|_| !editing) {
+            for d in &layout.decos {
                 let c = if d.link { LINK } else { own(d.color) };
                 let [dx, dy, dw, dh] = d.rect;
                 quads.push(Quad::solid(
@@ -414,7 +408,7 @@ impl TextRenderer {
                     c.map(|v| v * d.alpha),
                 ));
             }
-            for g in layout.glyphs.iter().filter(|_| !editing) {
+            for g in &layout.glyphs {
                 let link = g.color == 0 && g.link;
                 let color = if link { LINK } else { own(g.color) };
                 let (quad, partial) = self.glyphs.quad(
@@ -483,16 +477,6 @@ impl TextRenderer {
         self.layouts.evict(MAX_LAYOUTS);
     }
 
-    fn ink(&self, idx: u32) -> Hsla {
-        to_hsla(
-            self.palette
-                .get(idx as usize)
-                .copied()
-                .unwrap_or(self.palette[0]),
-            self.srgb,
-        )
-    }
-
     pub fn take_heights(&mut self) -> std::vec::Drain<'_, (BlockId, f32)> {
         self.heights.drain(..)
     }
@@ -500,46 +484,46 @@ impl TextRenderer {
     pub fn take_pending(&mut self) -> bool {
         std::mem::take(&mut self.pending)
     }
+}
 
-    pub fn editor(
-        &self,
-        id: BlockId,
-        state: &Entity<EditableTextState>,
-        doc: &Document,
-        session: &Session,
-    ) -> Option<AnyElement> {
-        let (_, el) = doc.find_block(id)?;
-        let BlockKind::Text { size, color, .. } = el.kind else {
-            return None;
-        };
-        let rect = session.block_rect(el);
-        let key = SharedString::from(format!("text-edit-{id}"));
+/// The input over the box being edited; `ink` is the theme's.
+pub(crate) fn editor(
+    id: BlockId,
+    state: &Entity<EditableTextState>,
+    doc: &Document,
+    session: &Session,
+    ink: [u8; 3],
+) -> Option<AnyElement> {
+    let (_, el) = doc.find_block(id)?;
+    let BlockKind::Text { size, color, .. } = el.kind else {
+        return None;
+    };
+    let rect = session.block_rect(el);
+    let key = SharedString::from(format!("text-edit-{id}"));
 
-        let ink = self.ink(color);
-        let face = doc.text_face(id);
-        let family = face.family.as_deref().unwrap_or(DEFAULT_FAMILY);
-        let (o, z) = session.block_view(el);
-        Some(
-            div()
-                .absolute()
-                .left(px((rect[0] + o[0]) * z))
-                .top(px((rect[1] + o[1]) * z))
-                .w(px(rect[2] * z))
-                .child(
-                    text_area(key)
-                        .state(state.downgrade())
-                        .w_full()
-                        .font_family(SharedString::from(css_family(family)))
-                        .when(face.bold, |t| t.font_weight(FontWeight::BOLD))
-                        .when(face.italic, |t| t.italic())
-                        .text_color(ink)
-                        .text_size(px(size * z))
-                        .line_height(relative(LINE_HEIGHT))
-                        .whitespace_normal()
-                        .caret_color(ink)
-                        .selection_color(ink.opacity(0.3)),
-                )
-                .into_any_element(),
-        )
-    }
+    let ink = controls::srgb(Palette::of(doc).rgb(color as u8, ink));
+    let face = doc.text_face(id);
+    let runs = doc.text_block_runs(id).unwrap_or_default();
+    let (o, z) = session.block_view(el);
+    Some(
+        div()
+            .absolute()
+            .left(px((rect[0] + o[0]) * z))
+            .top(px((rect[1] + o[1]) * z))
+            .w(px(rect[2] * z))
+            .child(
+                // The glyphs are the canvas's own; the input only places the caret, selection and composition over them.
+                text_area(key)
+                    .state(state.downgrade())
+                    .document(editing::document(face, runs, size, rect[2], z))
+                    .w_full()
+                    .text_size(px(size * z))
+                    .line_height(relative(LINE_HEIGHT))
+                    .whitespace_normal()
+                    .caret_color(ink)
+                    .marked_color(ink)
+                    .selection_color(ink.opacity(0.3)),
+            )
+            .into_any_element(),
+    )
 }

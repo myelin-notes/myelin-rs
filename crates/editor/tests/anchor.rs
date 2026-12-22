@@ -456,3 +456,50 @@ fn a_dragged_group_of_free_strokes_page_ink_and_a_block_moves_each_once() {
         near(b[1], a[1] + 300.0);
     }
 }
+
+#[test]
+fn strokes_attached_together_hang_where_each_would_alone() {
+    let build = || {
+        let (mut d, s, id) = setup(5);
+        let layer = d.layers()[0].id;
+        text_block(&mut d, [220.0, 0.0, 40.0, 20.0]);
+        for row in [3.0, 0.0, 4.0, 1.0] {
+            let y = 20.0 + row * PARA + 10.0;
+            d.add_stroke(
+                layer,
+                &stroke::pack_stroke(&[[30.0, y, 1.5], [60.0, y, 1.5]], 1),
+            );
+        }
+        (d, s, id, layer)
+    };
+    let slots = |d: &Document, id| {
+        let mut out: Vec<_> = d
+            .page_slots(id)
+            .iter()
+            .map(|s| (s.node, s.gap.is_some()))
+            .collect();
+        out.sort();
+        out
+    };
+
+    let (mut alone, mut s, id, layer) = build();
+    for index in [3, 2, 1, 0] {
+        s.selected = Some(ElementHandle::Stroke { layer, index });
+        s.toggle_anchor(&mut alone);
+    }
+    let want = slots(&alone, id);
+    assert_eq!(want, [(0, false), (1, false), (3, false), (3, false)]);
+
+    let (mut together, mut s, id, _) = build();
+    s.set_tool(Tool::Select);
+    for (phase, at) in [
+        (Phase::Started, [-20.0, -20.0]),
+        (Phase::Moved, [190.0, 220.0]),
+        (Phase::Ended, [190.0, 220.0]),
+    ] {
+        s.pointer(&mut together, 1, phase, at, 0.5, false);
+    }
+    assert_eq!(s.group().len(), 4);
+    s.toggle_anchor(&mut together);
+    assert_eq!(slots(&together, id), want);
+}

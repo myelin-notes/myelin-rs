@@ -7,7 +7,7 @@ use std::{
 
 use gpui::{
     AnyElement, AppContext, CaretAffinity, CaretPosition, Context, Entity, Font, FontWeight,
-    InlineLayoutRequest, InlineTextMetrics, InlineTextStyle, InlineVisualLine,
+    InlineLayoutRequest, InlineTextMetrics, InlineTextStyle, InlineVisualLine, LineLayout,
     ShapedTextLayout, SharedString, TextLayoutOptions, TextRun, Window, WindowTextSystem,
     black, font, px,
 };
@@ -140,6 +140,18 @@ pub(crate) fn shape_lines(
     line_h: f32,
     width: f32,
 ) -> Vec<ShapedLine> {
+    shape_document(system, text, runs, size, line_h, width).map_or_else(Vec::new, |(_, l)| l)
+}
+
+/// `shape_lines` with the layout they were read from.
+pub(crate) fn shape_document(
+    system: &WindowTextSystem,
+    text: &str,
+    runs: &[(usize, Style)],
+    size: f32,
+    line_h: f32,
+    width: f32,
+) -> Option<(Arc<LineLayout>, Vec<ShapedLine>)> {
     let run = |len: usize, s: Style, letter_spacing: Option<gpui::Pixels>| TextRun {
         len,
         font: font_for(s),
@@ -186,7 +198,7 @@ pub(crate) fn shape_lines(
             Some(px(width.max(1.0))),
             None,
         ) else {
-            return Vec::new();
+            return None;
         };
         plain = text;
         &plain
@@ -203,7 +215,7 @@ pub(crate) fn shape_lines(
     for (len, _) in runs_in {
         starts.push(starts.last().unwrap() + len);
     }
-    shaped
+    let lines = shaped
         .visual_lines()
         .iter()
         .enumerate()
@@ -272,7 +284,8 @@ pub(crate) fn shape_lines(
                 stops,
             }
         })
-        .collect()
+        .collect();
+    Some((shaped.layout.clone(), lines))
 }
 
 /// `shape_text` has one size; a paragraph with sized runs is laid out as an inline document.

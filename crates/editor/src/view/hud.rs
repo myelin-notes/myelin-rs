@@ -1,4 +1,5 @@
 use crate::blocks::{image::ImageFetcher, text::controls::TextDefaults};
+use gpui_elements::editable_text::EditableTextState;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -180,6 +181,11 @@ impl Editor {
             c.headless_page = Some(page);
             cx.notify();
         });
+    }
+
+    /// The input open over a text box or formula, for tests that drive composition.
+    pub fn text_input(&self, cx: &App) -> Option<Entity<EditableTextState>> {
+        self.canvas.read(cx).edit.input()
     }
 
     /// Replaces the saved swatches with the repository's `colors` setting.

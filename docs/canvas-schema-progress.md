@@ -308,7 +308,7 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [ ] An image on the clipboard cannot be pasted while a page is being edited.
 - [x] D67 is implemented. Custom colours persist for ink, shapes, text boxes and formulas, and the entry is written with the first object that uses it. A coloured stroke stores nothing extra. The first custom colour adds about 60 bytes to a document and each further one about 20. Palette changes do not touch layer epochs or geometry.
 - [x] Toolbar swatches are saved per tool in the repository in Tauri's format. Selected shapes can change thickness.
-- [ ] Colours still open: a default colour for the text tool, swatches added before the repository opens, swatches on web, and a test of the client's repository binding.
+- [x] Swatches added before the repository opens are kept, web saves swatches in its preferences, and the client's repository binding is tested (client `swatches`). The web build compiles.
 - [x] D75 is implemented. A held invalid item no longer blocks the valid update it waits for.
 - [x] D76 is implemented. Canvas elements copy, cut and paste within and between documents with every stored field, including fields this version does not read. A paste is one undo step. Custom colours are matched to the destination's palette. Undo now checks the lock of every stroke in a joined run, where it had checked only the first.
 - [ ] Copying between two real windows is untested.
@@ -337,20 +337,22 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] Text boxes, page text, captions and table cells store colour, size, family and link titles, with bold and italic that can be switched off inside a bold or italic box. Custom colours are remapped when copied between documents. An independent yrs reader checks the stored attributes.
 - [x] Figures store width, shape and a rich caption, and can be resized. Mentions and note links draw their label. Hard breaks and task checkboxes can be authored.
 - [x] A deletion range past the last clock in a damaged snapshot or update is rejected. It used to panic in debug builds and wrap in optimized ones.
-- [ ] Mentions and note links cannot be inserted from the editor, and note links do not open. Tauri has no mention picker. Styled runs look plain while a text box is being edited.
+- [ ] Mentions and note links cannot be inserted from the editor, and note links do not open. Tauri has no mention picker.
+- [x] Styled runs keep their look while a text box is edited, with the caret on the drawn glyphs (`text_box_ui`). Not checked on screen.
+- [ ] Emoji are not drawn in page text or text boxes.
 
 ### Transforms and contract sync
 
 - [x] Rotated and scaled blocks are drawn, hit-tested, edited, copied and exported, with 791 tests passing across 104 targets. Pen ink on a turned PDF was stored in the wrong space and is fixed with a regression test. A GPU test covers a rotated ink layer. The look of rotated text and shapes on screen is unchecked.
 - [x] The contract covers custom colours, the metadata seed, held updates, undo exceptions and a PDF with every page removed.
 - [x] D94 ink rotation and scale, from the knob to reload, replicas, undo, cuts, restyling, paste, and attaching across turned frames.
-- [ ] Tauri also stretches strokes in one direction with side handles or Shift. The format stores that; the editor still offers uniform corners only.
+- [x] Strokes stretch in one direction with side handles or Shift, as in Tauri, with one undo step (`stretch`). The nib grows evenly where Tauri deforms it (D94).
 - [x] D96 is implemented. The old anchor keys and the in-page `ink` map are no longer read, and stay in the bytes like any unknown field (`admission` superseded_anchor_and_ink_keys_are_ignored_and_kept). Before removal, panics placed on every old path were never reached by the core and editor suites.
 - [x] D93 transcription claims, and reload and replica tests for fields that had none (`crates/core/tests/fields.rs`). A generated transcript is no longer an undo step, as in Tauri.
 - [x] D101 and D106, from the independent contract review: a node keeps its text through concurrent kind changes, two peers converting one paragraph keep one copy, a block turned into a page survives a reload, and writers refuse what a reader hides (`contract_findings`, `page_nodes`, `admission`). Readers for the older PDF, audio, tile, media string and text string forms are gone. Setting an audio block back to an earlier recording shows that recording's captions at once, as a reload does (`blocks` shared_captions_merge_and_stay_with_their_recording). 846 tests pass.
 - [x] D100 and D102 to D105: a moved piece leaves its siblings, repeated records of one UUID read the same live and after a reload, a piece whose parent cut was undone follows the source stroke, equal boundaries become aliases, and wide lengths no longer use `hypot` (`contract_findings`, random runs in `contract`). 860 tests pass.
 - [x] Pieces that move together are not written for each other. In a release build with every piece placed, attaching 2,000 cut pieces takes 2.29 s against 2.44 s before D100, with the same bytes, and one move in a 4,000-piece layer 2.9 ms against 2.4 ms. Dragging free strokes together with page ink no longer moves the wrong stroke (`contract_findings`, `anchor`). 892 tests pass.
-- [x] Attaching and releasing many strokes is no longer quadratic. In core, 2,000 cut pieces on a page take 13 ms each way, from 1.8 s and 13.2 s, and on a PDF 19 and 48 ms (`ink_order`). The button itself was not timed.
+- [x] Attaching and releasing many strokes is no longer quadratic. In core, 2,000 cut pieces on a page take 13 ms each way, from 1.8 s and 13.2 s, and on a PDF 19 and 48 ms (`ink_order`). Through the selection bar's action, 2,000 strokes attach in 16 ms to a page that holds 10,000, from 455 ms.
 - [x] Raise and lower in the selection bar, and images from a web address with their `sourceUrl` (`reorder`, `authoring_ui`, `fetch_image`). 870 tests pass. Not checked in the running app or over real HTTPS.
 - [x] D109: ink drawn over an image on a page or PDF is above it, and attached ink can be raised and lowered (`ink_order`, editor `reorder`, random ink runs in `contract`). `pageInk` is removed. 905 tests pass. Not checked on screen.
 - [x] Page export draws ink in the on-screen order (`page_export`). Replacing a PDF's source updates its attached ink at once, as a reload does (`ink_order`).

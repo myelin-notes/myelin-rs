@@ -36,3 +36,7 @@ ui = { workspace = true, features = ["test-support"] }
 [[test]]
 name = "settings"
 harness = false
+
+[[test]]
+name = "swatches"
+harness = false

@@ -65,6 +65,21 @@ impl Document {
         (angle.sin().abs() > 1e-4).then_some(angle)
     }
 
+    /// How far ink's own two axes have been scaled from how it was drawn.
+    pub fn ink_scale(&self, element: &ElementHandle) -> [f32; 2] {
+        let map = match *element {
+            ElementHandle::Stroke { layer, index } => self
+                .layers
+                .iter()
+                .find(|l| l.id == layer)
+                .and_then(|l| Some(l.bases.body(index)?.1.style?.linear())),
+            ElementHandle::Ink { page, id } => self.registered_map(page, id),
+            ElementHandle::Block(_) => None,
+        };
+        let [a, b, c, d] = map.unwrap_or([1., 0., 0., 1.]);
+        [a.hypot(b), c.hypot(d)]
+    }
+
     /// Whether `point` is within `tolerance` of a free stroke, dash gaps included; `solid_ink` is its anchored counterpart.
     pub fn stroke_hits(
         &self,

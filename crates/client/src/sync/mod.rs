@@ -30,7 +30,6 @@ use myelin_core::repository::{
     },
 };
 
-use crate::prefs::Prefs;
 use auth::Browser;
 use http::Http;
 pub(crate) use http::install_provider;
@@ -364,6 +363,32 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
     }
 }
 
+/// `saved` plus what `toolbar` gained over `shown`; a repository's own list is never carried to another.
+fn add_colors(
+    mut saved: serde_json::Value,
+    toolbar: &serde_json::Value,
+    shown: &serde_json::Value,
+) -> serde_json::Value {
+    let Some(lists) = saved.as_object_mut() else {
+        return saved;
+    };
+    for (tool, list) in toolbar.as_object().into_iter().flatten() {
+        let old = shown[tool].as_array();
+        for color in list.as_array().into_iter().flatten() {
+            if old.is_some_and(|old| old.contains(color)) {
+                continue;
+            }
+            let have = lists.entry(tool).or_insert_with(|| serde_json::json!([]));
+            if let Some(have) = have.as_array_mut()
+                && !have.contains(color)
+            {
+                have.push(color.clone());
+            }
+        }
+    }
+    saved
+}
+
 /// Keeps the editor's saved swatches and the repository's `colors` setting in step.
 pub fn bind_swatches(editor: &Entity<editor::Editor>, cx: &mut App) {
     cx.set_global(editor::SwatchStore(|colors, cx| {
@@ -371,38 +396,21 @@ pub fn bind_swatches(editor: &Entity<editor::Editor>, cx: &mut App) {
     }));
     let editor = editor.clone();
     let load = move |sync: Entity<RepositorySync>, cx: &mut App| {
-        let Some(repo) = sync.read(cx).repository() else {
-            return;
-        };
-        let colors = repo.lock().unwrap().settings().colors.clone();
-        editor.update(cx, |editor, cx| editor.set_swatches(colors, cx));
+        if let Some(colors) = sync.update(cx, |sync, cx| sync.load_colors(cx)) {
+            editor.update(cx, |editor, cx| editor.set_swatches(colors, cx));
+        }
     };
     load(global(cx), cx);
     cx.observe(&global(cx), load).detach();
-}
-
-/// The text tool's options, stored as the pin's `toolOptions.text` preference.
-pub fn bind_text_style(editor: &Entity<editor::Editor>, cx: &mut App) {
-    cx.set_global(editor::TextStore(|style, cx| {
-        let prefs = cx.global_mut::<Prefs>();
-        let mut options: serde_json::Value = prefs.get("toolOptions").unwrap_or_default();
-        // Indexing panics on anything else, and the stored value may be damaged.
-        if !options.is_object() {
-            options = serde_json::json!({});
-        }
-        options["text"] = style.clone();
-        prefs.set("toolOptions", options);
-    }));
-    let stored: Option<serde_json::Value> = cx.global::<Prefs>().get("toolOptions");
-    if let Some(options) = stored {
-        editor.update(cx, |editor, cx| editor.set_text_style(&options["text"], cx));
-    }
 }
 
 pub struct RepositorySync {
     status: RepositoryStatus,
     root: Option<PathBuf>,
     repository: Option<SharedRepository>,
+    /// The swatches the toolbar was last given, and what it held when there was nowhere to save it.
+    shown_colors: serde_json::Value,
+    unsaved_colors: Option<serde_json::Value>,
     main: Main,
     http: Http,
     epoch: u64,
@@ -446,6 +454,8 @@ impl RepositorySync {
             status: RepositoryStatus::new(config),
             root: platform_adapter::app_data_dir(),
             repository: None,
+            shown_colors: Default::default(),
+            unsaved_colors: None,
             main: Main(tx),
             http: Http::new(cx.background_executor().clone()),
             epoch: 0,
@@ -515,8 +525,24 @@ impl RepositorySync {
         self.start(cx);
     }
 
+    /// The repository's swatches, with any added before it opened saved into them.
+    fn load_colors(&mut self, cx: &mut Context<Self>) -> Option<serde_json::Value> {
+        let repo = self.repository.as_ref()?;
+        let mut colors = repo.lock().unwrap().settings().colors.clone();
+        if let Some(unsaved) = self.unsaved_colors.take() {
+            let merged = add_colors(colors.clone(), &unsaved, &self.shown_colors);
+            if merged != colors {
+                colors = merged.clone();
+                self.save_colors(merged, cx);
+            }
+        }
+        self.shown_colors = colors.clone();
+        Some(colors)
+    }
+
     fn save_colors(&mut self, colors: serde_json::Value, cx: &mut Context<Self>) {
         let Some(repo) = &self.repository else {
+            self.unsaved_colors = Some(colors);
             return;
         };
         let saved = repo

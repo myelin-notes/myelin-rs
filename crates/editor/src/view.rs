@@ -42,7 +42,7 @@ use crate::{
         page::PageRenderer,
         pdf::{PdfRenderer, chrome::PdfUi},
         shape,
-        text::TextRenderer,
+        text::{self, TextRenderer},
     },
     gpu::GpuInk,
     ink::{self, Ink},
@@ -113,7 +113,6 @@ struct Gpu {
     pdf: PdfRenderer,
     audio: AudioRenderer,
     page: PageRenderer,
-    edit: Edit,
     layers: HashMap<LayerId, LayerGpu>,
 }
 
@@ -146,6 +145,7 @@ pub struct CanvasView {
     gpu: Option<Gpu>,
     /// Stands in for the GPU's page renderer so headless tests reach page controls.
     pub(crate) headless_page: Option<PageRenderer>,
+    edit: Edit,
     pub(crate) doc: Document,
     pub(crate) session: Session,
     live: Vec<[u32; 2]>,
@@ -263,6 +263,7 @@ impl CanvasView {
             touch_buf: Vec::new(),
             gpu: None,
             headless_page: None,
+            edit: Edit::default(),
             doc: {
                 let mut doc = Document::new();
                 if let Some(peer) = cx.try_global::<audio::PeerId>() {
@@ -350,7 +351,6 @@ impl CanvasView {
                 pdf,
                 audio: AudioRenderer::default(),
                 page,
-                edit: Edit::default(),
                 layers: HashMap::new(),
             });
         }
@@ -1278,24 +1278,31 @@ impl Render for CanvasView {
                 }
                 let page = g.page.overlay(&mut self.doc, &mut self.session, window, cx);
                 chrome = g.page.chrome(&mut self.doc, &mut self.session, window, cx);
-                let text = g
+                let edited = self
                     .edit
-                    .frame(&mut self.doc, &mut self.session, window, cx)
-                    .and_then(|(id, state)| {
-                        g.text
-                            .editor(id, &state, &self.doc, &self.session)
-                            .or_else(|| {
-                                g.latex
-                                    .editor(id, &state, &self.doc, &self.session, &th, cx)
-                            })
-                    });
+                    .frame(&mut self.doc, &mut self.session, window, cx);
+                let text = edited.and_then(|(id, state)| {
+                    let ink = palette::ink(&th);
+                    text::editor(id, &state, &self.doc, &self.session, ink).or_else(|| {
+                        g.latex
+                            .editor(id, &state, &self.doc, &self.session, &th, cx)
+                    })
+                });
                 text.or(page)
             }
             None => self.headless_page.as_mut().and_then(|page| {
                 self.session.flow.set_shaper(page.shaper(&self.doc.blobs));
                 let overlay = page.overlay(&mut self.doc, &mut self.session, window, cx);
                 chrome = page.chrome(&mut self.doc, &mut self.session, window, cx);
-                overlay
+                let edited = self
+                    .edit
+                    .frame(&mut self.doc, &mut self.session, window, cx);
+                let ink = palette::ink(&th);
+                edited
+                    .and_then(|(id, state)| {
+                        text::editor(id, &state, &self.doc, &self.session, ink)
+                    })
+                    .or(overlay)
             }),
         };
 

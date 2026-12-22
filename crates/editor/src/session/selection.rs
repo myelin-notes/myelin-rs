@@ -1,19 +1,33 @@
-use super::transform::{Grip, Similarity};
+use super::transform::{Grip, MIN_SCALE, Similarity};
 use super::*;
 use crate::{
-    blocks::flag,
+    blocks::{flag, page::layout::Laid},
     ink::StrokeDrag,
     palette::{self, SwatchTool},
 };
 use myelin_core::block::{OutputEdit, OutputPlacement};
 use myelin_core::doc::PaintRun;
-use myelin_core::transform::Affine;
+use myelin_core::transform::{Affine, Transform};
 
 pub const THICKNESS: std::ops::RangeInclusive<f32> = 1.0..=60.0;
 
 pub(super) enum AnchorSite {
     Text(BlockId, [f32; 2]),
     Pdf(BlockId, Id),
+}
+
+/// `Session::attach` for a loose stroke, against a layout taken before the batch.
+fn hang_stroke(
+    doc: &mut Document,
+    e: &ElementHandle,
+    page: BlockId,
+    at: [f32; 2],
+    laid: &Laid,
+) -> Option<ElementHandle> {
+    let rect = doc.find_block(page)?.1.rect;
+    let at = doc.frame_point(page, at)?;
+    let node = laid.hit([at[0] - rect[0], at[1] - rect[1]]).pos.node;
+    doc.anchor(e, page, node, [0.0, laid.node_top(node)], false)
 }
 
 pub(super) fn anchor_site(
@@ -473,6 +487,22 @@ fn stretched(base: [f32; 4], handle: Handle, d: [f32; 2]) -> [f32; 4] {
     [nx, ny, nw, nh]
 }
 
+/// The map of ink stretched from `handle` along each axis of `boxed`, never mirrored: an axis stops
+/// at the pin's `MIN_SCALE` of its drawn size.
+fn stretch(boxed: [f32; 4], handle: Handle, d: [f32; 2], scaled: [f32; 2]) -> Option<Affine> {
+    let [x, y, w, h] = boxed;
+    let at = handle.at();
+    let by = [(w, 0), (h, 1)].map(|(len, i)| {
+        let s = at[i] * 2.0 - 1.0;
+        if s == 0.0 {
+            return 1.0;
+        }
+        (1.0 + s * d[i] / len.max(1e-3)).max(MIN_SCALE / scaled[i].max(1e-6))
+    });
+    let anchor = [x + w * (1.0 - at[0]), y + h * (1.0 - at[1])];
+    Transform::new([0.0; 2], by, 0.0)?.around(anchor)
+}
+
 /// `base` dragged by `d` from `handle`, the opposite edge or corner staying put. Width-only elements stretch sideways; the rest keep their aspect.
 fn resized(
     base: [f32; 4],
@@ -507,6 +537,10 @@ pub(super) struct Drag {
     resize: Option<Handle>,
     /// Turned ink at grab: its rotation and the box along its own axes.
     turned: Option<(Affine, [f32; 4])>,
+    /// How far ink's own axes are already scaled, which bounds how far a stretch may shrink them.
+    scaled: [f32; 2],
+    /// The world map of ink being stretched, which `rect` alone cannot describe.
+    pub(super) map: Option<Affine>,
     start: [f32; 2],
     base: [f32; 4],
     scale: [f32; 2],
@@ -534,10 +568,13 @@ pub(super) enum Gesture {
 }
 
 impl Gesture {
-    /// The base and current rect of a handle or body drag on `e`.
-    pub(super) fn dragged(&self, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
+    /// The base and current rect of a handle or body drag on `e`, and the map of an ink stretch.
+    pub(super) fn dragged(
+        &self,
+        e: &ElementHandle,
+    ) -> Option<([f32; 4], [f32; 4], Option<Affine>)> {
         match self {
-            Self::Drag(d) if d.target == *e => Some((d.base, d.rect)),
+            Self::Drag(d) if d.target == *e => Some((d.base, d.rect, d.map)),
             _ => None,
         }
     }
@@ -638,7 +675,7 @@ impl Session {
                 Some(BlockKind::Page(_)) => &SIDES,
                 _ => &CORNERS,
             },
-            _ => &CORNERS,
+            _ => &ALL,
         };
         let compact = self
             .outline(doc)
@@ -916,19 +953,8 @@ impl Session {
         if doc.is_locked(e) {
             return None;
         }
-        if by.turn() != 0.0 {
-            let map = by.affine()?;
-            match *e {
-                ElementHandle::Stroke { layer, index } => {
-                    doc.transform_strokes(layer, &[index], map);
-                    return Some(e.clone());
-                }
-                ElementHandle::Ink { page, id } => {
-                    doc.transform_ink(&[(page, id)], map);
-                    return Some(self.rehang(doc, e.clone()));
-                }
-                ElementHandle::Block(_) => {}
-            }
+        if by.turn() != 0.0 && !matches!(e, ElementHandle::Block(_)) {
+            return self.commit_map(doc, e, by.affine()?);
         }
         let base = self.base_bounds(doc, e)?;
         let mut rect = base;
@@ -952,6 +978,29 @@ impl Session {
         }
         let e = self.commit_rect(doc, e, rect, edit)?;
         Some(self.rehang(doc, e))
+    }
+
+    /// Writes a world map onto a stroke or anchored ink.
+    fn commit_map(
+        &mut self,
+        doc: &mut Document,
+        e: &ElementHandle,
+        map: Affine,
+    ) -> Option<ElementHandle> {
+        if doc.is_locked(e) {
+            return None;
+        }
+        match *e {
+            ElementHandle::Stroke { layer, index } => {
+                doc.transform_strokes(layer, &[index], map);
+                Some(e.clone())
+            }
+            ElementHandle::Ink { page, id } => {
+                doc.transform_ink(&[(page, id)], map);
+                Some(self.rehang(doc, e.clone()))
+            }
+            ElementHandle::Block(_) => None,
+        }
     }
 
     /// The selection and its rect; `None` once it no longer exists as selected.
@@ -1302,6 +1351,7 @@ impl Session {
             target: target @ ElementHandle::Stroke { layer, index },
             base,
             rect,
+            map,
             ..
         }) = &self.sel.gesture
         {
@@ -1314,7 +1364,7 @@ impl Session {
                     index: *index,
                     base: *base,
                     rect: *rect,
-                    turn: None,
+                    turn: *map,
                 }]
             } else {
                 Vec::new()
@@ -1402,6 +1452,8 @@ impl Session {
             return;
         };
         let targets = self.targets(doc);
+        // Loose strokes reserve no room, so one layout of a page serves all of them.
+        let mut laid = HashMap::new();
         let next = doc.attach_together(targets, |doc, e, rect| {
             let moved = 'moved: {
                 if doc.is_locked(&e) {
@@ -1411,6 +1463,14 @@ impl Session {
                     Some(_) if ui.anchored => doc.unanchor(&e),
                     Some(_) => None,
                     None => match anchor_site(doc, Some(&e), doc.bounds(&e).unwrap_or(rect)) {
+                        Some(AnchorSite::Text(page, at))
+                            if matches!(e, ElementHandle::Stroke { .. }) =>
+                        {
+                            laid.entry(page)
+                                .or_insert_with(|| self.flow.laid_of(doc, page))
+                                .as_deref()
+                                .and_then(|laid| hang_stroke(doc, &e, page, at, laid))
+                        }
                         Some(AnchorSite::Text(page, at)) => {
                             let space =
                                 matches!(e, ElementHandle::Block(id) if !is_flag(doc, id));
@@ -1651,6 +1711,8 @@ impl Session {
             Some(Drag {
                 affine: block.and_then(|id| doc.find_block(id)?.1.affine()),
                 turned: self.turned_box(doc, e),
+                scaled: doc.ink_scale(e),
+                map: None,
                 target: e.clone(),
                 resize,
                 start: world,
@@ -1734,6 +1796,21 @@ impl Session {
                     d.rect = [x + dx, y + dy, w, h];
                     return;
                 };
+                d.map = None;
+                // Ink stretches along its own axes by a side handle, or by a corner with Shift.
+                if !matches!(d.target, ElementHandle::Block(_))
+                    && (shift || handle.at().contains(&0.5))
+                {
+                    let (turn, boxed) = d
+                        .turned
+                        .unwrap_or((Affine::between(d.base, d.base), d.base));
+                    let Some(back) = turn.inverse() else { return };
+                    let delta = back.vector([dx, dy]);
+                    let stretch = stretch(boxed, handle, delta, d.scaled);
+                    d.map = stretch.map(|s| back.then(s).then(turn));
+                    d.rect = d.map.map_or(d.base, |m| m.bounds(d.base));
+                    return;
+                }
                 if let Some((turn, boxed)) = d.turned {
                     let Some(back) = turn.inverse() else { return };
                     let delta = back.vector([dx, dy]);
@@ -1824,6 +1901,17 @@ impl Session {
                 if let ElementHandle::Block(id) = d.target {
                     self.edit_at = Some(d.start);
                     self.set_editing(doc, Some(id));
+                }
+            }
+            Gesture::Drag(Drag {
+                target,
+                map: Some(map),
+                ..
+            }) => {
+                if self.sel.fresh(doc, &target)
+                    && let Some(e) = self.commit_map(doc, &target, map)
+                {
+                    self.select(doc, Some(e));
                 }
             }
             Gesture::Drag(d) => {

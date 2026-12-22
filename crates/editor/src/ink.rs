@@ -75,7 +75,7 @@ pub struct StrokeDrag {
     pub index: u32,
     pub base: [f32; 4],
     pub rect: [f32; 4],
-    /// Set for a rotation, which the rects alone cannot describe.
+    /// Set for a rotation or a stretch, which the rects alone cannot describe.
     pub turn: Option<Affine>,
 }
 
@@ -146,14 +146,19 @@ impl DragPlan {
                 moved.push(hole);
             } else if let Some(l0) = doc.stroke(layer, d.index) {
                 match d.turn {
-                    Some(turn) => mapped_records(
-                        &l0,
-                        |[x, y, r]| {
-                            let [x, y] = turn.apply([x, y]);
-                            [x, y, r]
-                        },
-                        &mut self.preview,
-                    ),
+                    Some(turn) => {
+                        // The nib grows evenly, as the stored map draws it.
+                        let [a, b, c, e] = turn.linear();
+                        let k = (a * e - b * c).abs().sqrt();
+                        mapped_records(
+                            &l0,
+                            |[x, y, r]| {
+                                let [x, y] = turn.apply([x, y]);
+                                [x, y, r * k]
+                            },
+                            &mut self.preview,
+                        )
+                    }
                     None => {
                         mapped_records(&l0, stroke::remap(d.base, d.rect), &mut self.preview)
                     }
