@@ -512,7 +512,7 @@ On a page or PDF, an unreadable placement of a cut piece ended the search and th
 
 ## D111 — One UUID in two buckets
 
-No known writer produces this, but an importer could, and attached ink then differed between two loads of one file. A lets the bucket with the smallest UUID hold the element, separately for strokes and blocks. B makes bucket and UUID together the identity. Selected A, because locks, anchors, selection and undo address elements by UUID alone. It stores nothing. The check must not add noticeably to load time.
+No known writer produces this, but an importer could, and attached ink then differed between two loads of one file. A lets the bucket with the smallest UUID hold the element, separately for strokes and blocks. B makes bucket and UUID together the identity. Selected A, because locks, anchors, selection and undo address elements by UUID alone. Only copies that show count, so deleting the layer of one copy lets the other appear, the same live and after reopening. It stores nothing. The check must not add noticeably to load time.
 
 ## D112 — Pasting into pages and tables
 
