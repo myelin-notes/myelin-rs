@@ -736,9 +736,9 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
     }
     let kind = match string(m.get(txn, "kind"))?.as_str() {
         "text" => BlockKind::Text {
-            text: match m.get(txn, "text") {
-                Some(Out::YText(value)) => value.get_string(txn),
-                value => string(value)?,
+            text: match m.get(txn, "text")? {
+                Out::YText(value) => value.get_string(txn),
+                _ => return None,
             },
             size: f("size").filter(|s| *s > 0.0)?,
             color: color(txn, m),
