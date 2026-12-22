@@ -435,3 +435,11 @@ A stores the link as a `{href, title}` map when it has a title and as a plain st
 ## D92 — Figure shape
 
 A writes `aspect` only when a figure is resized. B writes it when the picture first loads, as Tauri does. Selected B. It costs about 10 bytes and one write per figure, outside undo and only while the field is missing, so peers do not keep rewriting it. With A, every open lays the page out with a guessed shape and shifts the text once the picture loads. Unlike Tauri, a stored shape is not rewritten when a later load differs.
+
+## D93 — Transcription claim
+
+D51 keeps transcription jobs transient. Tauri also stores the claiming device in `transcribingPeerId`. The device that holds the claim resumes after a restart, and other devices show that it is transcribing. A drops the claim and loses both. B stores it as an optional string on the audio block while a transcription is unfinished. Selected B. It costs about 60 bytes and two small writes per transcription, and nothing for other audio. The job itself stays transient. The claim is outside undo, a paste clears it, and it means nothing once a transcript exists.
+
+## D94 — Rotated and scaled ink
+
+Tauri stores a signed scale per axis and a rotation on every stroke. A stores a sparse transform register per ink and applies it on projection. B maps the geometry and keeps the accumulated linear map in the styled record header behind a flag. Selected B. Drawing, erasing, hit testing and cuts read final geometry, as a resize already does, so there is no cost at load or per frame, and untransformed ink gains no bytes. A transformed stroke gains 16 bytes in the override it already writes. A would add a map to every one of those paths. With B, two people transforming the same stroke at once keep one result, as with resizing today.

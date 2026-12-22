@@ -1,176 +1,292 @@
-# Canvas field parity
+# Canvas schema parity
 
-Unresolved entries are blockers. Paths refer to Tauri ceb5b5f5 and Rust abbee1b with working-tree updates through D17. No field has approval for removal.
+Rust at `0ed844b`. Tauri pinned at `ceb5b5f5`. This compares what each side stores. No tests were run for this document. A named test was opened and read, not executed.
 
-## Document, identity and geometry
+No field removal has been approved.
 
-Tauri sources under packages/editor/src include ydoc-manager.ts, canvas-document-binding.ts, elements/{element-type,drawable-element,stroke-element}.ts and clipboard/drawable-canvas-adapter.ts. Rust sources under crates/core/src include doc.rs, block.rs, anchor.rs and stroke.rs.
+Path prefixes: `C/` is `crates/core/src/`, `Ed/` is `crates/editor/src/`, `CT/` is `crates/core/tests/`, `ET/` is `crates/editor/tests/`, `E/` is Tauri `packages/editor/src/`.
 
-| Tauri fields | Rust representation | Classification and risk |
+## Blockers
+
+These Tauri fields, or some of their values, have no Rust home.
+
+| ID | Field | What would be lost |
 |---|---|---|
-| elements array, type 0 through 9 | layers with separate blocks and strokes | Different structure. Unresolved admission and unknown kinds. The snapshot header excludes unmarked snapshots. No legacy update ingestion. |
-| uuid | UUIDv4 for new objects, binary UUID prefix for free strokes | Direct identity for valid source UUIDs. Duplication and external addressing remain open. An array index changes on deletion. |
-| zOrder, array index, type | layerOrder, layer placement token and mixed element markers | D12 preserves the background band per layer. For conversion, follow canvas-document-binding.ts rebuildElementOrderFromYDoc and elements/element-type.ts isBackgroundElement. Sort PDFs and page frames first, then finite order with array index fallback and tie break. Preserve the evaluated sequence rather than assigning raw fractional ranks as integers. D13 encodes the final order with implicit stroke positions and explicit block references. No durable group ID found in editor writers. |
-| offsetX, offsetY, scaleX, scaleY, rotation | block rectangle or sparse strokeOffsets plus local geometry | Unresolved. Scale local coordinates independently, rotate around local zero in radians, then translate. Bounding boxes alone lose flips and orientation. |
-| locked | layer visible is a separate property | Unresolved. A hidden layer and a locked drawable have different behavior. |
-| points, hasPressure, simulatePressure, stabilization | simplified points with radii | Unresolved. Tauri stores a flat atomic sequence of x, y and pressure triples. Neither pressure nor original samples can be recovered from committed radii. |
-| color, size, dashed | palette index, highlight bit, radius and continuation | Unresolved. Preserve custom colors and authored style. Dash gaps alone cannot recover source geometry or dashed intent. |
+| G5 | `scaleX`, `scaleY` on ink strokes | Signed non-uniform scale on a stroke. A converter can bake it into points, but the value is gone and a non-uniform nib cannot be kept. Blocks have `transformScale`. |
+| G6 | `rotation` on ink strokes | The rotation value. Baking keeps the look only. Blocks have `transformRotation`. |
+| U7 | `transcribingPeerId` | Which device is transcribing, and which one resumes after a restart. D93 gives it a home. Not implemented yet. |
+| B4 | table cell `colwidth` | Pixel column widths, if present. Tauri has no column resize plugin that writes it. Pasted HTML can. `colRatios` is stored. |
 
-The baseline packs x and y as signed 22-bit integers at 1/16 world unit, range −131072 through 131071.9375. Word one adds 10 radius bits, maximum 63.9375. Word two adds color in bits 22–29 and continuation in bit 30. Native casts leave byte order implicit. In crates/core/src/doc/strokes.rs, sparse palette edits and translations leave membership and stacking intact. Geometry replacement preserves UUID and placement.
+## Partial losses
 
-Tauri tools/eraser-tool.ts retains the UUID of the first surviving piece and creates independently editable neighbors. Free ink in session/eraser.rs now follows this rule. Preserve existing separate UUIDs when converting previously split drawings. D8 merges simultaneous cuts using source intervals. D9–10 resolve superseded boundaries as aliases for free ink. Pending work includes shared reserved gaps for page-relative fragments, rotation and scale inheritance.
+The field has a home, but some values do not survive.
 
-## Standalone text and page content
-
-Paths here use Tauri `packages/editor/src` and Rust `crates/core/src`. Status describes the audited baseline. A mapping describes the content a future conversion must preserve.
-
-### Text boxes
-
-Sources include `elements/text/element.ts` (getYMapProps, bindToYMap, editable), `elements/text/rich-text.ts` and Rust `block.rs`.
-
-| Tauri fields | Rust representation and status |
+| ID | Case |
 |---|---|
-| text | Direct for plain text in BlockKind::Text.text. Derived from valid richText, fallback for absent or invalid JSON. Preserve malformed originals for recovery. |
-| richText.doc with text and hardBreak | Unresolved. Tauri stores atomic ProseMirror JSON. Newlines recover breaks in plain text but lose mark boundaries. Rust stores an atomic string, so concurrent string replacements compete. |
-| color, fontSize, fontFamily, bold, italic | Different for color and size (packed color and size). Unresolved family and base emphasis. |
-| richText textStyle.color, fontSize, fontFamily, bold, italic | Unresolved. Null inherits the box style. Explicit false can disable inherited emphasis. Flattening to effective styles loses later inheritance. |
-| boxWidth, boxHeight | Different via rectangle w,h subject to transform semantics. Preserve unscaled dimensions and verify zero or automatic sizing separately. |
-| editable, editing, wrapped lines | Constant capability, transient focus and derived layout respectively. No persisted editable or wrapping switch in this writer. Width and scale affect wrapping. |
+| N5 | `orderedListItem.order` is kept only on the head of a run. Irregular numbers on later items become consecutive (D69). |
+| N17 | `figure.alt` null and `""` both become `""`. |
+| A4 | PDF anchor `scaleX` and `scaleY` become one `reference_scale` (D63). Unequal values are lost. |
+| S6, H2, T3, T5, M9 | CSS colour strings become palette indices. Custom entries 9 to 127 serve ink, so there are at most 119. A full palette falls back to the nearest colour. |
+| S1, S5 | Points and pressure are quantised. Stabilisation has a different filter, so replayed geometry differs. |
 
-### Frames and ProseMirror
+## Pending: rotated and scaled blocks
 
-Sources include `ydoc-manager.ts`, `elements/page-frame-element.ts`, `elements/page-frame-constants.ts`, `page-frame/{content-format,line-spacing,pm/schema}.ts` and Rust `block.rs`, `node.rs`, `table.rs`.
+Another agent is working on this. Storage exists: `transformTranslation` and `transformScale` (two little-endian f32 each) and `transformRotation` (number) on the block map. Identity is omitted (`C/doc/transforms.rs`, `C/transform.rs`). At `0ed844b` no editor code calls `edit_block_transform`, and drawing, hit testing and selection ignore the fields. Display and editing are pending. Ink has no affine fields.
 
-| Tauri fields | Rust representation and status |
-|---|---|
-| displayName, pageWidth, pageHeight, pageMargin, showPageNumbers | Different via name, rect.w, page_h, margin, page_numbers. Default custom dimensions 680 × 880 CSS px with margin 48. Frame content height differs from paper height. |
-| pagePreset, pageLayout | Different via preset (letter 816 × 1056, a4 794 × 1123, null custom) and layout. Tauri normalizes horizontal to vertical, continuous remains continuous. |
-| lineSpacing, block lineSpacing | Unresolved. Frame default normal, other choices compact, relaxed and double. Null on paragraph, heading, list item or blockquote inherits the frame value. |
-| contentFormat, pf-${uuid} XML fragment | Different representation. Format 3 identifies ProseMirror content. Older source formats require normalization before mapping to Page.nodes. The frame UUID connects separate roots. |
-| doc, paragraph, heading.level, blockquote.calloutType | Different via ordered nodes Para, Heading, Quote with nullable callout. Preserve heading level and callout identifier. |
-| bulletListItem.indent, orderedListItem.indent/order, checkListItem.indent/checked | Different via Bullet, Ordered, Task levels and checked. Both use flat items. Unresolved explicit order and any indent beyond Rust MAX_LEVEL 4. |
-| text, bold, italic, underline, strikethrough, code, link.href | Different via shared text runs and Marks (strike, link). Preserve non-inclusive link boundaries and exclusive code semantics on editing. |
-| link.title, fontFamily.family, fontSize.size, textColor.color | Unresolved. Scalar node styles cannot distinguish adjacent spans. |
-| hardBreak, mention.id/label, noteLink.title/noteId/pageFrameId | Unresolved. Preserve authored escaped path independently of nullable resolved IDs, including external document targets. Labels alone lose identity. |
-| codeBlock.language/blockId, text | Different via Code.lang, Node.id and shared text. Preserve raw fence aliases, null plain language and lazy ID mapping. Mermaid uses code language in this schema. Mapping to Kind::Mermaid needs to preserve authored metadata. |
-| mathBlock, mathInline | Different via Math and inline formula objects. Inline source is a text child in XML and an embed in Rust. Concurrent edits within a formula remain unresolved. |
-| horizontalRule, pageBreak | Different via Rule and Break. Keep explicit breaks separate from computed pagination. |
-| figure.src, alt, width, aspect, inline caption | Partial via Figure.src, alt, caption. Unresolved nullable alt, width as column fraction, nullable aspect and rich caption. Preserve media targets. |
-| table.colRatios, table_row, table_cell/table_header, colspan, rowspan, colwidth, textblock+ | Unresolved beyond simple rectangular plain cells. Rust rows use shared texts keyed by column ID, with a single header projection. Preserve header placement, widths, merged regions, multiple blocks, marks and inline objects. |
+## Statuses
 
-Rust Pos.at counts UTF-8 bytes. XML and ProseMirror positions count UTF-16 units plus structural tokens. Conversion needs a position mapping through structural edits including embeds. Test astral characters, combining sequences and adjacent formatted runs. Replacing a shared subtree can disconnect concurrent edits and sticky positions.
+- **same**: same meaning.
+- **form**: different form. The row says how to convert.
+- **derived**: computed, not stored.
+- **missing**: no Rust home for the field or for some of its values that matter.
+- **unreachable**: stored, but the editor cannot author or change it where Tauri could, or at all.
 
-### Anchors
+Tests are listed only if they check the field after reload, snapshot load or replica. "no test" means none was found.
 
-Sources include `elements/anchorable-element.ts`, Rust `anchor.rs` and `doc/anchors.rs`.
+## Common element fields
 
-| Tauri fields | Rust representation and status |
-|---|---|
-| pageAnchor.frameId, x, y | Different via BlockAnchor.frame and d (world displacement) or page-owned Ink. Preserve fallback canvas coordinates when unresolved. |
-| position, blockPosition | Unresolved. Tauri has a text-relative position and deletion fallback. Document::page_anchor produces a single StickyIndex on the nodes array. Resolve both against source XML before creating positions on a new tree. |
-| spaceBefore, makesSpace | Different via space_before in CSS px and makes_space. Tauri absent makesSpace means true except strokes, Rust missing means false. Materialize effective behavior. |
-| sharedGap.id/height | Unresolved. Erased fragments share one reservation until reanchored. Independent gaps inflate layout. |
-| pageAnchor.kind=pdf, frameId, page, x, y, scaleX, scaleY | Typed block target stores the PDF frame and stable page UUID, page-point origin, reference scale and world fallback. The conversion maps original indices or blank-page IDs to stable page IDs. PDF ink placement remains open. |
+| ID | Tauri field (source) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| G1 | `type` 0..9 (`E/ydoc-manager.ts`) | Block map `kind` string. Strokes are entries in the bucket `strokes` array (`C/block.rs`). To Tauri: map kind back to the number. | form | `CT/blocks.rs` round_trip_all_kinds |
+| G2 | `uuid` string (`E/ydoc-manager.ts`) | Canonical UUID text as the block or ink key. 16 bytes leading each stroke record. Non-UUID source ids need a new id and a consistent mapping. | same | `CT/blocks.rs` round_trip_all_kinds; `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits |
+| G3 | `zOrder` number (`E/canvas-document-binding.ts`) | 33-byte placement markers in the `strokes` array, winner in `placements` (`C/doc/placement.rs`). Convert: sort by zOrder (non-finite uses array index), insert in that order. Back: number by paint order. `Document::reorder` has no editor caller. | unreachable | `CT/placement.rs` repeated_moves_match_tauri_for_every_selection_of_mixed_elements |
+| G4 | `offsetX`, `offsetY` (`E/canvas-document-binding.ts`) | Blocks: `x`, `y` numbers. Strokes: packed points, plus `strokeOffsets` (8 bytes). Convert: add the offset into position. Back: write offset 0. | form | `CT/blocks.rs` round_trip_all_kinds (blocks only; no test for stroke offset) |
+| G5 | `scaleX`, `scaleY` (`E/elements/drawable-element.ts`) | Blocks: `transformScale`. Strokes: none; a uniform resize rewrites `strokeGeometry`. | missing | `CT/transform.rs` block_transform_fields_merge_without_changing_layout_extents (blocks only) |
+| G6 | `rotation` radians (`E/elements/drawable-element.ts`) | Blocks: `transformRotation` number. Strokes: none. | missing | same as G5 (blocks only) |
+| G7 | `locked` bool (`E/elements/drawable-element.ts`) | `locked: true` on block or ink map; `locked:<uuid>` on the bucket for free strokes. Absent is false. | same | `CT/canvas_locks.rs` routed_stroke_uses_projected_layer_lock_and_preserves_explicit_lock |
+| G8 | `pageAnchor.frameId` (`E/elements/anchorable-element.ts`) | Frame UUID in block `anchorTarget` buffer (kind 1) or in the ink placement in `inkPlacement` (`C/anchor.rs`). | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame |
+| G9 | `pageAnchor.x`, `.y` frame-local (same) | Two f32 displacement from a node boundary, plus two f32 world fallback. Converting either way needs page layout to find the node's origin. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame |
+| G10 | `pageAnchor.position` relative-position bytes (same) | 16-byte node UUID, side bit and a yrs sticky position on `nodeOrder`. Convert: resolve the Tauri position to a node in the fragment, then anchor to that node. Back: create a relative position at the node. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame |
+| G11 | `pageAnchor.blockPosition` (same) | Not stored. The sticky position and world fallback cover its deletion fallback. | derived | no test |
+| G12 | `pageAnchor.spaceBefore` number (same) | f32 reserved gap in the block anchor or ink placement. | same | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame |
+| G13 | `makesSpace` bool (same) | Space flag bit in the anchor buffer or placement. Tauri absent means true unless a stroke. Apply that default when converting. | same | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame |
+| G14 | `pageAnchor.sharedGap {id, height}` (`E/tools/eraser-tool.ts`) | 20 bytes: reservation UUID and f32 height, on ink placements and text block anchors (`C/anchor.rs`, `C/doc/page_ink/shared_gap.rs`). | form | `CT/shared_gap.rs` cutting_space_ink_keeps_one_reservation_through_reload_peers_and_undo |
 
-### Code output
+## Stroke
 
-Sources include `elements/code-output/element.tsx`, `page-frame/pm/code-block/run-store.ts`, `code-runner/contract.ts` and Rust `block.rs`, `code.rs`.
+Styled record: magic `IKS`, codec 1, header, solid centreline, input samples (`C/stroke/record.rs`; writer `Ed/pen.rs` finish_record). A record can also be bare geometry, which has no style or samples.
 
-| Tauri fields | Rust representation and status |
-|---|---|
-| frameUuid, blockId, detached | Different via page, code, detached and OutputSource::Live. Remap both IDs. Detaching position alone retains the link. Preserve dangling pairs. Empty strings mean absent. |
-| autoSize, width, height | Different via auto_size and rect.w,h. Retain manual dimensions and automatic mode independently. |
-| savedOutput.language, items, dropped, result | Different via saved JSON and Snapshot. Tauri saves a detached snapshot with both IDs cleared. Legacy simultaneous snapshot and link lose provenance on Rust reconstruction. Unresolved for mixed data. |
-| items[].kind=line, stream, text or kind=display, data, metadata | Different via RunItem with stdout/stderr or arbitrary MIME dictionaries. Unknown item kinds and unknown languages unresolved. A JSON parse failure currently hides the card through block parsing. |
-| result.exitCode, durationMs, error, cancelled | Different via nullable RunResult, including nullable exit code and error. Preserve null result. |
-| running, startedAt, stop, live session items | Transient per run-store. Only the saved copy is durable. |
+| ID | Tauri field (`E/elements/stroke-element.ts`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| S1 | `points` flat [x, y, pressure] | Centreline: packed words (x, y at 1/16, radius) or wide f32 records. Samples: x, y at 1/64. Convert: Tauri points become samples; build the centreline with the pen pipeline. Back: decode samples. | form | `CT/stroke_style.rs` a_paste_keeps_pen_style_and_the_samples_of_uncut_strokes |
+| S2 | pressure in `points` | Sample pressure, 10 bits, stored even when the pen ignored it. Cut pieces and resized records have no samples; only radius remains. | form | `ET/pen_source.rs` restyles_after_reload_match_the_full_precision_pipeline |
+| S3 | `hasPressure` | Header flag bit 0 `pressure` (pen used pressure). Convert: `hasPressure` true with `simulatePressure` not false gives true. | form | `ET/pen_source.rs` restyles_after_reload_match_the_full_precision_pipeline |
+| S4 | `simulatePressure` | `false` is header flag `pressure=false`. Absent is `pressure=true`. Tauri then simulates pressure when `hasPressure` is false, which holds when no sample differs from 0 and 0.5 (`addPoint`). The retained samples give the same answer. Cut pieces keep only the radii. Rust draws such strokes at constant pressure and has no velocity simulation. | form | no test |
+| S5 | `stabilization` 0..1, default 0.5 | f32 `streamline_px` in screen px. The UI slider is 0..10 and px = slider × 0.6. Convert: px = stabilization × 6. Back: px / 6. The filters differ. | form | `CT/stroke_style.rs` a_paste_keeps_pen_style_and_the_samples_of_uncut_strokes |
+| S6 | `color` CSS string, default black | Palette index in each centreline point, bit 7 highlighter. `strokeColors` overrides. Custom RGBA in `layers._metadata.colors` (`C/doc/palette.rs`). Back: look up the RGBA. | form | `CT/palette.rs` an_entry_is_stored_with_first_use_and_reused |
+| S7 | `size`, default 12 | f32 header `width`; `strokeWidths` overrides. Editable from the selection toolbar. | same | `CT/stroke_style.rs` thickness_is_a_register_over_the_stored_centreline |
+| S8 | `dashed`, only if true | Header flag bit 1. Dashes are cut at projection. Set at creation, as in Tauri. | same | `CT/stroke_style.rs` a_paste_keeps_pen_style_and_the_samples_of_uncut_strokes |
 
-## Media, visual elements and canvas overrides
+## Text box
 
-Baseline mapping before schema decisions. Tauri paths start at `packages/editor/src`, Rust at `crates/core/src`. Rust variants below refer to `block.rs`. All unresolved fields require a decision or implementation before cutover. Common drawable transforms and anchors apply in addition to the fields listed here.
+| ID | Tauri field (`E/elements/text/element.ts`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| T1 | `text` string | Block `text` Y.Text (`C/doc/text.rs`). Back: take the string. | form | `CT/blocks.rs` round_trip_all_kinds |
+| T2 | `richText` JSON doc | The same Y.Text with format attributes; hardBreak is `\n`. Convert: flatten runs. Back: build the JSON from runs. | form | `CT/rich_marks.rs` box_runs_and_face_are_sparse_attributes_that_merge |
+| T3 | run `color`, `fontSize`, `fontFamily` | Attributes `color` (palette int), `fontSize` (int, px), `fontFamily` (string). Absent inherits. | form | `CT/rich_marks.rs` box_runs_and_face_are_sparse_attributes_that_merge |
+| T4 | run `bold`, `italic`; false disables | Attributes `bold`, `italic` bool; false stored. | same | `CT/rich_marks.rs` box_runs_and_face_are_sparse_attributes_that_merge |
+| T5 | box `color`, default `#1a1a1a` | Block `color` number, palette index. | form | `CT/blocks.rs` round_trip_all_kinds |
+| T6 | box `fontSize`, default 24 | Block `size` f32. | same | `CT/blocks.rs` round_trip_all_kinds |
+| T7 | box `fontFamily`, default `sans-serif` | Block `fontFamily` string. Absent is the default family: omit `sans-serif`. | form | no test for the box field |
+| T8 | box `bold`, `italic` | Block `bold: true`, `italic: true`; absent is false. | same | `CT/rich_marks.rs` box_runs_and_face_are_sparse_attributes_that_merge (bold only) |
+| T9 | `boxWidth`, `boxHeight` | Block `w`, `h`. | form | `CT/clipboard.rs` every_kind_and_unread_field_survives_a_paste_into_another_document |
 
-| Tauri source and persisted fields | Rust baseline and classification | Conversion requirements and risks |
+## Page frame settings
+
+| ID | Tauri field (`E/elements/page-frame-element.ts`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| P1 | `displayName` | `name` string. | same | no test |
+| P2 | `pageWidth` | Block `w`. | form | `CT/clipboard.rs` every_kind_and_unread_field_survives_a_paste_into_another_document |
+| P3 | `pageHeight`, default 880 | `page_h` number. | same | `CT/clipboard.rs` every_kind_... (A4 value only) |
+| P4 | `pageMargin`, 0..192 | `margin` number. | same | `CT/page.rs` page_settings_round_trip_and_set_kind_keeps_nodes |
+| P5 | `pagePreset` letter, a4 or null | `preset` string; `""` is custom. | form | `CT/clipboard.rs` every_kind_... (a4) |
+| P6 | `pageLayout` vertical, continuous | `layout` string. | same | no test |
+| P7 | `showPageNumbers` | `page_numbers` bool. | same | no test |
+| P8 | `lineSpacing` compact, normal, relaxed, double | `lineSpacing` string (`C/block.rs`). | same | `ET/anchor.rs` page_spacing_inherits_frame_preset_and_reflows_for_node_override |
+| P9 | `contentFormat`=3 and XML fragment `pf-<uuid>` | `nodes` map and `nodeOrder` array on the block. The snapshot header versions the format. Convert: parse the fragment into nodes. Back: build the fragment and set 3. | derived | `CT/page.rs` nodes_insert_move_remove_convert_and_round_trip |
+
+## Page nodes
+
+Record fields are in `nodes[<uuid>]` (`C/node.rs`, `C/doc/nodes.rs`). The Tauri source is `E/page-frame/pm/schema.ts`.
+
+| ID | Tauri node or attr | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| N1 | paragraph | kind `p` with shared `text`. | same | `CT/page.rs` nodes_insert_move_remove_convert_and_round_trip |
+| N2 | heading.level 1..3 | kind `h`, level 1..6. | same | `CT/table_cells.rs` every_cell_field_persists_reloads_and_reaches_a_peer (cell only) |
+| N3 | block `lineSpacing` | `style.lineSpacing`; absent inherits. | same | `ET/anchor.rs` page_spacing_inherits_frame_preset_and_reflows_for_node_override |
+| N4 | bulletListItem.indent | kind `bullet`, level up to 4. | same | no test |
+| N5 | orderedListItem.order | `start` integer on the run head; 1 omitted. Back: head start plus position. | form | no test (`CT/page_nodes.rs` checks numbering without reload) |
+| N6 | orderedListItem.indent | kind `ordered`, level. | same | no test |
+| N7 | checkListItem.checked, indent | kind `task`, level, `checked` bool. | same | `CT/table_cells.rs` every_cell_field_persists_reloads_and_reaches_a_peer (cell only) |
+| N8 | blockquote.calloutType | kind `quote`, optional callout string. Lines after a callout are plain quotes. | same | no test |
+| N9 | hardBreak | Embed `{type:"hardBreak"}`. | same | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy |
+| N10 | codeBlock.language | kind `code`, `lang` string. | same | `CT/table_cells.rs` every_cell_field_... (cell only) |
+| N11 | codeBlock.blockId | The node UUID. Convert: reuse a UUID blockId as node id. | form | `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits |
+| N12 | mathBlock | kind `math`, text. | same | no test |
+| N13 | mathInline | Embed `{latex}`. | same | `CT/table_cells.rs` every_cell_field_... (cell only) |
+| N14 | horizontalRule | kind `rule`. | same | no test |
+| N15 | pageBreak | kind `break`. | same | no test |
+| N16 | figure.src | `src` string; a `blob:` source becomes a media reference. | form | no test |
+| N17 | figure.alt, null default | `alt` string; null is `""`. | form | no test |
+| N18 | figure.width fraction, default 1 | `width` in [0.15, 1); absent is 1. | form | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone |
+| N19 | figure.aspect | `aspect` positive number. | same | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone |
+| N20 | figure caption inline content | `caption` Y.Text with marks and embeds; absent when empty. | same | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone |
+| N21 | mention {id, label} | Embed with `type`, `id`, `label`. Drawn as `@label`. No editor command creates one; Tauri creates one only from parsed HTML. | unreachable | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy |
+| N22 | noteLink {title, noteId, pageFrameId} | Embed with `type`, `title`, `noteId`, `pageFrameId` (nullable). Created from `[[..]]` Markdown; no autocomplete sets the ids. | unreachable | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy |
+
+## Marks
+
+Same attributes in page text, captions, cells and boxes (`C/node.rs`).
+
+| ID | Tauri mark | Rust attribute | Status | Test |
+|---|---|---|---|---|
+| M1 | bold, italic | `bold`, `italic` bool | same | `CT/page.rs` inserted_marks_do_not_leak_from_neighbours |
+| M2 | underline | `underline` bool | same | no test |
+| M3 | strikethrough | `strike` bool | same | no test |
+| M4 | code (excludes others) | `code` bool; reads as code alone | same | no test |
+| M5 | link.href | `link` string | same | `CT/rich_marks.rs` a_custom_colour_and_link_title_survive_copy_between_documents |
+| M6 | link.title | `link` map `{href, title}` | form | same as M5 |
+| M7 | fontFamily | `fontFamily` string | same | same as M5 |
+| M8 | fontSize, pt | `fontSize` int, pt on a page | same | same as M5 |
+| M9 | textColor, with adaptive ink sentinel | `color` palette int; theme ink when no entry. Convert the sentinel to theme ink (absent attribute). | form | same as M5 |
+
+## Tables
+
+Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:head`, cell `<col>` Y.Text with `<col>:h`, `:ls`, `:k`, `:cols`, `:rows` (`C/table.rs`, `C/doc/tables.rs`).
+
+| ID | Tauri (`E/page-frame/pm/schema.ts`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| B1 | rows, columns, cell text | Column and row UUIDs; one Y.Text per cell. | form | `CT/table_cells.rs` every_cell_field_persists_reloads_and_reaches_a_peer |
+| B2 | `table_header` cells anywhere | Row `head` flag and per-cell `<col>:h` override. | form | same |
+| B3 | `colRatios` array | `colRatios` map column UUID to number. Applies only with every column present. Back: list in column order. | form | same |
+| B4 | `colwidth` | None. | missing | no test |
+| B5 | `colspan`, `rowspan` | `<col>:cols`, `<col>:rows` list covered UUIDs. Back: count them. No command creates or splits merged cells. | unreachable | `CT/table_cells.rs` removing_the_first_column_or_row_of_a_merged_cell_keeps_its_content |
+| B6 | several textblocks per cell | Embeds `{block: kind}` split the cell text; `<col>:k` is the first block's kind. | form | `CT/table_cells.rs` every_cell_field_... |
+| B7 | marks and inline atoms in cells | Attributes and embeds on the cell text. | same | `CT/table_cells.rs` every_cell_field_... |
+
+## PDF anchor
+
+| ID | Tauri (`E/elements/anchorable-element.ts`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| A1 | `kind: 'pdf'` | Blocks: `anchorTarget` kind 2, 62 bytes. Ink: tag 3 placement, 76 bytes (`C/anchor/pdf_ink.rs`). | form | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/pdf_ink_projection.rs` scaled_ink_round_trips_between_a_blank_pdf_page_free_ink_and_text |
+| A2 | `frameId`, `page` number or blank id | Frame UUID and page UUID. Convert: map the page number to that page's UUID. Back: map to source index or blank id. | form | `CT/pdf_order.rs` pdf_attachment_resolves_... |
+| A3 | `x`, `y` page points | Two f32 page points (ink: displacement). | same | `CT/pdf_order.rs` pdf_attachment_resolves_... |
+| A4 | `scaleX`, `scaleY` | One f32 `reference_scale`. See partial losses. | form | `CT/pdf_order.rs` pdf_attachment_resolves_... |
+
+## PDF
+
+| ID | Tauri (`E/elements/pdf/`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| F1 | `pdfData` bytes | `pdfSource[0]` media reference. Convert: store the bytes as a blob. | form | `CT/blocks.rs` pdf_original_identities_survive_metadata_edits_and_reload |
+| F2 | `pageSizes [{w,h}]` | `pdfSource[1]`: 24 bytes per page (UUID, f32 w, f32 h). | form | same |
+| F3 | `fileName` | `pdfFileName` string. | same | `ET/pdf_ui.rs` import_names_the_file_and_stores_each_pages_text |
+| F4 | `pageLayout` horizontal or vertical | `pdfLayout = "horizontal"`; absent is vertical. | form | `ET/pdf_ui.rs` the_frame_menu_switches_between_pages_and_columns |
+| F5 | `pageOrderCustom` | Implied by `pdfOrder` entries. | derived | `CT/pdf_order.rs` pdf_page_order_retains_original_identity_and_ignores_old_source_edits |
+| F6 | `pageOrder` pdf entries | `pdfOrder` markers, active and removed sets keyed by page UUID. Back: emit source indices in marker order. | form | same |
+| F7 | `pageOrder` blank entries | `pdfOrder.blanks`: UUID with home page and two f32. Size fallback is 612 × 792. | form | same |
+| F8 | `pdfText` string array | `pdfPageText` map by page UUID. Back: array by source index. | form | `CT/blocks.rs` original_pdf_extraction_validates_page_identity_and_survives_reload |
+
+## Image
+
+| ID | Tauri (`E/elements/image-element.ts`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| I1 | `imageData` bytes | `blob` media reference. | form | `CT/blocks.rs` image_crop_and_flag_references_survive_peer_projection_and_reload |
+| I2 | `naturalWidth`, `naturalHeight` | `sourceWidth`, `sourceHeight`. | same | same |
+| I3 | `cropX`, `cropY`, `cropW`, `cropH` | Same names, source px. | same | same |
+| I4 | `sourceUrl`, http(s) only | `sourceUrl` string or null. Any string is stored; only http(s) is opened. No command sets it, as for a plain Tauri insert. | same | same |
+
+## Shape
+
+| ID | Tauri (`E/elements/shape-element.ts`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| H1 | `shapeType`, `geom` flat | `shape` name (line, rect, ellipse, triangle, quad), `pts` f32 buffer in the unit box; rect is `w`, `h`. Convert: normalise geom to the box. | form | `CT/shape.rs` round_trip_every_shape |
+| H2 | `color` CSS | `color` palette index. | form | same |
+| H3 | `size` | `size` number. Editable. | same | same |
+| H4 | `dashed` | `dashed` bool. | same | same |
+| H5 | `filled` | `filled` bool. | same | same |
+
+## LaTeX
+
+| ID | Tauri (`E/elements/latex/element.ts`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| L1 | `latex` | `src` string. Rust also stores `color`. Size is the rect width over natural width. | same | `CT/blocks.rs` round_trip_all_kinds |
+
+## Audio
+
+| ID | Tauri (`E/elements/audio/element.tsx`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| U1 | `audioData` bytes | `audio_source[0]` media reference. Codec is `encoded` for imported bytes. | form | `CT/blocks.rs` audio_source_keeps_original_media_through_caption_updates_and_reload |
+| U2 | `mimeType` | `audio_source[2]` string. | same | same |
+| U3 | `duration` | `audio_source[4]` f64 seconds. | same | same |
+| U4 | `fileName` | `audio_source[3]` string. | same | same |
+| U5 | `transcriptSegments` | `audioCaptions["<digest>/<uuid>"]` = start, end, `text` Y.Text. Convert: key by the new blob digest. Back: sort by start. | form | `ET/audio_state.rs` an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload |
+| U6 | `creatorPeerId` | `creatorPeerId` string on the block. | same | `CT/audio_owner.rs` an_empty_recording_slot_stays_with_its_creating_device_and_a_copy_goes_to_the_paster |
+| U7 | `transcribingPeerId` | Not stored. Paste removes the key. | missing | no test |
+
+## Code output
+
+| ID | Tauri (`E/elements/code-output/element.tsx`) | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| O1 | `frameUuid`, `blockId` | `page`, `code` UUID strings; `provenance` 32 bytes on a snapshot. | form | `CT/code.rs` code_output_round_trips_with_saved_output |
+| O2 | `detached` | `detached` bool. | same | `CT/code.rs` moving_a_card_pins_it_and_resizing_stops_auto_fit |
+| O3 | `autoSize`, absent true | `auto_size` bool. | same | same |
+| O4 | `width`, `height` | `w`, `h`. | form | `CT/clipboard.rs` every_kind_... |
+| O5 | `savedOutput` object | `saved` JSON string. | form | `CT/code.rs` code_output_round_trips_with_saved_output |
+
+## Flags
+
+| ID | Tauri | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| K1 | `label` (`E/elements/flag-element.ts`) | `label` string. | same | `ET/insert.rs` flags_are_edited_by_id_after_reload_and_stepped_in_reading_order |
+| K2 | `flagTypeId` | `flagTypeId` string. | same | same |
+| K3 | `FlagType {id, name, color}` (`E/sync/repo/types.ts`) | Repository `Settings.flag_types` JSON (`C/repository/manifest.rs`). | same | `ET/flag_types.rs` types_are_added_renamed_recoloured_and_deleted_with_their_flags_everywhere |
+
+## Canvas style
+
+`layers._metadata.style` (`C/doc/style.rs`). Rust writes only the edited field. Tauri's first edit copies the whole style into `canvasStyle` (`E/canvas-style.ts`). Convert: copy the stored values. Edits are outside undo (D79).
+
+| ID | Tauri | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| V1 | `pattern` | `pattern` | form | `ET/canvas_style.rs` each_field_is_authored_alone_survives_reload_and_returns_to_inherited |
+| V2 | `backgroundColorMode`, `backgroundColor` | `backgroundMode`, `background` | form | same |
+| V3 | `patternColorMode`, `patternColor` | `patternMode`, `patternColor` | form | same |
+| V4 | `image` {data URL, width, height} | `tile` [media reference, width, height], or null to suppress. Convert: decode the data URL into a blob. | form | `ET/canvas_style.rs` the_image_is_scaled_stored_as_a_blob_suppressed_or_inherited |
+| V5 | device preferences `canvas-background*` | Same keys (`crates/client/src/prefs.rs`). | same | `crates/client/tests/settings.rs` canvas_style_defaults_are_device_prefs_that_the_canvas_inherits |
+
+## Completeness of the field list
+
+The Tauri writers persist three roots: the `elements` array (`E/ydoc-manager.ts`), the `canvasStyle` map and the `pf-<uuid>` fragments. The element writers, `getYMapProps` methods, clipboard adapter, MCP writers, page-frame migration and editor schema were read. No persisted field was found outside the rows above. Some rows group related keys, such as `offsetX` and `offsetY`.
+
+## Where the docs contradict the code
+
+In `docs/canvas-schema.md`:
+
+| Doc | Doc says | Code |
 |---|---|---|
-| `elements/image-element.ts` — `imageData`, `naturalWidth`, `naturalHeight` | Unresolved. No image block | Preserve the encoded bytes, intrinsic pixels and source metadata independently of display size. A decoded bitmap is derived. |
-| Same — `cropX`, `cropY`, `cropW`, `cropH`, `sourceUrl` | Unresolved | Crop uses source pixels, initially the full natural extent. Keep fractional crop and display transform separate. Only HTTP(S) URLs are accepted by the current external-link binding. Inspect the live map as setters add bytes and URL outside getYMapProps. |
-| `elements/pdf/document-model.ts`, `pdf-renderer.ts` — `pdfData`, `pageSizes[{w,h}]` | Different representation. Pdf.blob and Pdf.pages | Retain original bytes and page sizes in original index order. Rust uses positive finite f32 pairs in PDF points, currently cast from native bytes. Verify units, rounding, byte order and missing metadata. |
-| Same — `fileName`, `pageLayout`, `pageOrderCustom`, `pageOrder` | Unresolved | Layout defaults to vertical and may be horizontal. Entries are pdf with zero-based originalIndex or blank with size and optional id. Preserve blank IDs, even after a move. Legacy blanks acquire an ID at first anchor. Custom order allows omitted originals. An empty order or duplicate original resets to default in Tauri. Never use display position as annotation identity. |
-| `elements/pdf/index.ts` — `pdfText` | Unresolved | String array indexed by original page. An async result used for library search even without pdf.js. Verify extraction parity and availability of originals before classifying as rebuildable. Layout offsets and rendered thumbnails are derived. |
-| `elements/audio/element.tsx` — `audioData`, `mimeType`, `duration`, `fileName` | Unresolved except absent bytes represented by Audio.blob = None | Preserve original encoding including MIME parameters, duration and name. Existing Rust playback expects raw little-endian 16 kHz mono i16. Encoded recordings cannot safely use that path. Waveform is derived. |
-| Same and `elements/audio/segments.ts` — `transcriptSegments[{startSeconds,endSeconds,text}]` | Different representation. Audio.transcript with Segment.start, end and text | Preserve playback order, seconds and text. Tauri trims for presentation and drops invalid entries. Rust projects an atomic array to f32 times and skips malformed entries. Assess precision and avoid conflating a partial decode with a complete transcript. |
-| Same and `elements/audio/{player-view.tsx,transcription-claims.ts}` — `creatorPeerId`, `transcribingPeerId` | Unresolved | Creator gates starting recording and waiting for remote audio. Clipboard resets creator in `clipboard/drawable-canvas-adapter.ts`. Decide empty-recording ownership separately from the transcription claim, a live peer coordination field written to Yjs. Recording owner, player position and in-progress microphone state are transient outside this map. |
-| `elements/shape-element.ts` — `shapeType`, `geom` | Different representation. `shape.rs` Shape in unit block coordinates | Convert local vertices for line and triangle. Expand four-value rect [x,y,w,h] as normalizeGeom does. Edited eight-value rect may require Quad to retain concavity. Ellipse uses [x,y,w,h]. Handle zero-width lines, flips and rotation before normalization. |
-| Same — `color`, `size`, `dashed`, `filled` | Different representation. Shape color u32 and size f32, directly supported booleans | Absent flags mean false. Verify color string conversion and stroke width under independent scales. Geometry is a single atomic value in Tauri. |
-| `elements/latex/element.ts` — `latex` | Directly supported by Latex.src | Preserve source literally. No separate color in the element-specific map. Rust requires color. Resolve theme default and natural formula size with drawable transforms. Raster is derived. |
-| `elements/flag-element.ts` — `label`, `flagTypeId` | Unresolved. No flag block | Preserve both strings including empty and dangling IDs. Renderer falls back to DEFAULT_FLAG_COLOR and makesSpace is false. `sync/repo/types.ts` defines repository id, name and color. Rust `repository/manifest.rs` holds flag_types as generic JSON. Tauri `src-tauri/src/repository_engine/flags.rs` matches numeric type 9 and uuid for bulk removal, type change or rename. Future conversion must retain addressability. |
-| `canvas-style.ts` — root canvasStyle keys `pattern`, `backgroundColorMode`, `backgroundColor`, `patternColorMode`, `patternColor` | Unresolved | Preserve partial overrides including explicit theme versus custom modes, stored inactive colors and grid, dots, lines, blank or image pattern. Missing values inherit user preferences. This map is outside Tauri element undo. |
-| Same — `image` null or {src,width,height} | Unresolved | Distinguish missing from explicit null. Keep the tile even when pattern changes. PNG data URL, positive tile dimensions up to 256 world units each. Authoring limits the longest bitmap edge to 512 px. Do not fetch arbitrary URLs. |
+| line 130 | Free stroke buffers hold a UUID followed by packed samples. | The pen writes a styled `IKS` record (`C/stroke/record.rs:378`, `Ed/session.rs:463`). Line 253 of the same doc agrees with the code. |
+| line 153 | Source pressure remains open. | Sample pressure is stored (`C/stroke/record.rs:106`). |
 
-### Binary reference dependencies
+The bucket table at lines 46 to 56 also omits `pageInk` and `inkPlacement`, which lines 68 and 76 describe.
 
-Tauri `src-tauri/src/repository_engine/media.rs` externalizes binary values of at least 65,536 bytes in production as a NUL byte, ASCII `myelin-media:` and a SHA-256 hex digest. Handle both inline bytes and unresolved markers. Hashing an unresolved marker as new content would corrupt the reference. A canvas tile string is outside this binary rule.
+In `docs/canvas-schema-decisions.md`, these entries are a log of their time. The "open" text is now out of date.
 
-Rust `block.rs` and `repository/mod.rs` already separate content IDs from bytes. save_document stages available blobs before content, read_media checks digests and load skips missing or corrupt media. stage_media skips existing paths without rechecking their bytes. The refs function takes every 64-byte window of lowercase hex runs, including unrelated user text. Reference enumeration, opaque fields, validation, retention of versions and pending writes, and retry semantics remain open. Test deduplication, missing blobs, corrupted existing paths, unrelated edits and history before relying on cleanup.
-
-## Identity update after D3 and D4
-
-The baseline comparison above describes abbee1b. In the working tree UUIDv4 replaces the client/counter identifiers. A future converter can retain canonical source UUIDs directly. Inventory noncanonical strings before deciding normalization and keep external note IDs separate from element IDs. Tauri src/lib/sync/repo/note-link-index.ts and rename-page-frame-references.ts use pageFrameId across files. The future converter must check these references and embedded note targets together. The block target of a live code card requires both the correct frame UUID and node UUID.
-
-Tauri packages/editor/src/clipboard/drawable-canvas-adapter.ts clones each element map, replaces uuid, clears pageAnchor, shifts offsetX and offsetY and copies frame XML under the new frame ID. A pasted audio slot resets creatorPeerId to the local peer and clears transcribingPeerId. The adapter does not establish a general source-to-copy mapping for inter-element references. The desired behavior when copying linked elements together remains open.
-
-Rust crates/core/src/doc/nodes.rs assigns fresh UUIDs to inserted nodes and table columns on paste. Moving a node retains its UUID and column IDs. The current array move removes and recreates the node, so concurrent changes to its previous shared text can still be lost. This is unresolved for collaborative page structure. Whole-canvas selection duplication and external links remain separate work.
-
-### Foreground order and selection
-
-Tauri packages/editor/src/element-ordering.ts moves a selected run by one unselected neighbor in its band. Higher scans backward and lower scans forward. Preserve the selection's internal order and the relative order of unselected elements, including independent fragments. canvas-document-binding.ts rewrites zOrder for every element in one undo group and rebuilds sorted order on remote structure or rank changes. These rewrites are implementation costs, not conversion requirements. canvas-renderer.ts draws in order, with DOM card and front-canvas exceptions. ink-tile-cache.ts caches only the longest contiguous finished stroke run, subject to a 1,000-stroke threshold.
-
-Before D13, Rust doc.rs hit_where prioritized free ink, then anchored ink, then blocks. D13 uses Layer::paint_order for reverse hit testing, sweep selection and drawing. Page-local ink currently follows its frame. Anchor parity still requires review. A placement between two fragments of the same source is an explicit parity case. Keep transient dragging distinct from persisted moves.
-
-### Layers
-
-Tauri element-ordering.ts derives two bands by kind and has no per-element user-layer rank in that stack. Preserve the evaluated two-band order within a Rust layer. D15 uses the layerOrder sequence and a matching layer placement token. Do not copy element zOrder to the Rust layer. Concrete conversion remains outside this phase.
-
-Tauri packages/editor/src/elements/drawable-element.ts reads locked as true only for the boolean true, defaults to false and clears the cached lock when the shared key is removed. setLocked writes to the element map. Preserve lock state independently of layer visibility. Rechecking packages/editor/src and src/lib/mcp found no persisted groupId, groupUuid or group_id and no group/ungroup mutation. Selection movement in element-ordering.ts uses the selected UUID set for that operation.
-
-### Storage ownership after D16–D17
-
-A Tauri drawable initially needs no destination record. A future converter can create a layer and its same-ID bucket, insert each original UUID once and preserve the evaluated order. The layers root stores metadata. The buckets root owns geometry, blocks and text. A user moving a block or free stroke later adds a sparse destinations record and destination marker. Enumerate visible content through projected layers. Do not count an original bucket and a projected copy as two independent objects. A removed layer can still own content visible elsewhere. Future blob enumeration and history retention must account for this distinction.
-
-### Lock policy after D18
-
-Tauri packages/editor/src/tools/select-tool.ts allows direct selection of locked drawables, excludes them from sweep selection and filters them from geometry edits. Its selected-click path checks editable and entersEditOnSelectedClick. In elements/text/element.ts and elements/page-frame-element.ts, editable is true and enterEditMode enables an editable view regardless of the drawable lock. Rust D18 preserves sparse drawable lock state and direct inspection while blocking locally authored text edits on an effectively locked page or standalone text block.
-
-Rust persists layers' visibility and locks as independent values. A layer lock protects the objects currently projected there, including imported ones, without rewriting their stored locks. Free ink uses a key on its owning bucket. Blocks and page-local ink store the lock with their map. Page-local ink also inherits its page's lock. These states need field-level coverage when the broader parity audit is repeated.
-
-### Anchors and transforms after D20–D25
-
-Rust retains independent layer membership for an anchored block and resolves a hidden target page when a visible dependent needs its layout. Page-local ink remains owned by the page. Rust now stores an authored world origin for missing text anchor targets, preserving the resolved target relationship for late arrivals. PDF block attachments now have page-relative scale and authored world fallback. PDF ink attachments remain open.
-
-Both formats aim to preserve signed scale and rotation about local zero. D21 and D25 settle the target transform convention. The Rust renderer and wire fields still need implementation. A two-peer probe found duplicate ownership after a concurrent reanchor of a single UUID to different pages. D24 approves sparse ownership arbitration. No durable group identity was found in the audited Tauri writers.
-
-### Source comparison after D34–D49
-
-| Area | Rust implementation | Remaining evidence or complete path |
+| Doc | Doc says | Code |
 |---|---|---|
-| Standalone text and page content | Shared standalone text with range marks. Shared page inline objects and inherited frame line spacing. | Standalone box typography and rendering, full inline behavior and rich nested tables. |
-| Code output | Source UUID pair remains when a live output becomes saved. Unknown valid saved JSON is retained. | Check MIME richness, rendering and sizing across save, detach and copy. |
-| Images | Original blob dependency, dimensions, pixel crop and source URL persist. Rendering applies the crop in texture coordinates. | Shared affine geometry and end-to-end crop authoring. |
-| Flags and canvas style | Flag type ID and label, definition lookup and fallback, sparse inherited canvas style. | Connect definition presentation and all override fields to the editor. |
-| Media retention | Exact typed references are enumerated from snapshot updates, including pending data. | Verify retained undo, journal and version cases together. |
-| PDF and audio | PDF source identities and dimensions are stable. Audio preserves original bytes, source metadata and digest-bound shared caption segments. | Automatic PDF extraction and direct PDF ink attachments. Audio extraction for supported encodings, transcript management and retention. |
+| line 35 (D3) | Cross-type ordering remains open. | `C/doc/placement.rs` |
+| line 55 (D7) | Page-relative fragments remain open. | `C/doc/page_ink.rs:1363` cut_registered_inks |
+| line 135 (D24) | Storage and implementation remain open. | `C/doc/page_ink.rs` |
+| line 155 (D28) | Page placement authoring and projection remain open. | `C/doc/page_ink.rs` |
+| line 237 (D49) | Retained source is not decided. | `C/stroke/record.rs:25-140` (D78) |
+| line 269 (D57) | The wide variant and its coverage remain open. | `C/stroke/wide.rs` |
+| line 391 (D82) | The current code pastes copied page ink as free strokes. | `C/doc/page_ink/copy.rs:61`; `CT/gap_paste.rs:43` ink_copied_with_its_page_stays_attached_at_the_same_nodes |
 
-Table move tests confirm that a stable shared row preserves concurrent cell text edits. Widths, spans, rich cells and equivalent column-move conflicts remain part of the field audit. Original and inserted blank PDF pages have stable IDs. Existing Tauri playback reads original encoded media while Rust playback accepts native PCM capture. Shared audio storage now retains original encodings for future decoders.
+## Historical
 
-Core block transforms persist sparse signed scale, rotation and translation independently from layout extents. Editor transform rendering, handles and full hit-test parity remain open.
+These describe earlier code. They matter only for reading old development data and old claims.
 
-Rust now stores the original PDF file name and accepts extracted text by stable page ID. The import path extracts dimensions. Automatic text extraction and its presentation are still needed. Table cell range marks survive shared edits and copy. The editor cell toolbar and merged-cell layout remain open.
-
-Canvas style now feeds the renderer, including repeating typed tiles. Wiring device preferences and authoring controls remains part of the override audit. The stroke codec comparison found in-range fidelity within one half of a packed step per sample component, with separate far-coordinate and oversized-radius erase failures. D57 keeps the current format in range and requires a full-precision variant for outliers.
-
-Page-to-free transitions now preserve the original packed or page-home geometry record. Rust applies the same cut revisions before rendering and shares the placement register across routing and anchoring. The latest regressions cover concurrent route and anchor winners, delayed membership, retained owner buckets and nested ancestry. GPU performance and all interactions of geometry revisions, aliases and late updates remain part of the final audit.
-
-Standalone text uses saved bold, italic and code-font runs when shaping its glyphs. Box typography, remaining mark rendering and controls remain open.
-
-D57 implements the full-precision outlier variant through authoring, display and erasing. Packed in-range strokes retain their wire layout. Shader specialization validation and core/editor CPU regressions cover the sparse path. GPU output, real pressure data and the permanent D49 codec freeze remain open.
-
-At pinned Tauri ceb5b5f5, the PDF model stores custom page order separately from original source order. Rust now projects that distinction using stable page IDs and sparse markers. Original source indices still select raster content, and blank pages occupy their document positions. D47 and D63 implement PDF-targeted block attachments with page-point origins, PDF-relative dimensions and a world fallback. The stable-ID path covers originals and blanks. Direct PDF ink attachment, imported annotations and automatic extraction remain open.
+- Baseline packing (still the packed geometry form): x and y are signed 22-bit values at 1/16, range -131072 to 131071.9375. Radius is 10 bits at 1/16, at most 63.9375. Colour is bits 22 to 29. Bit 30 marks a continued segment. Ink outside these limits now uses the wide form (D57).
+- The baseline packed words used native byte order. Current records are little-endian.
+- The baseline stored no pressure, style or samples, and had no image or flag blocks, transforms, or canvas style.
+- The baseline found media by scanning for 64-character hex text. Typed media references replaced this (D36).
+- Tauri can externalise large values as `myelin-media:` markers in its repository (`src-tauri/src/repository_engine/media.rs`). A converter must resolve them before reading `pdfData`, `imageData` or `audioData`.
+- No converter exists. Rows that say "convert" describe what one must do.
