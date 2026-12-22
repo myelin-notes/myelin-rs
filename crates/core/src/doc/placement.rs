@@ -383,6 +383,21 @@ impl Layer {
             })
     }
 
+    /// Imported and page-born strokes draw above the array's records unless a marker places
+    /// them, whatever their index, so a later append reads the same as after a reload.
+    fn above(&self) -> Vec<u32> {
+        let at = |id: &Id| {
+            let i = self.stroke_index(*id)?;
+            (self.bases.get(i)?.0 == *id).then_some(i)
+        };
+        let mut homed: Vec<_> = self.bases.homed.iter().filter_map(at).collect();
+        homed.sort_unstable();
+        let mut imported: Vec<_> = self.imports.keys().filter(|&id| at(id).is_some()).collect();
+        imported.sort_unstable();
+        homed.extend(imported.into_iter().filter_map(at));
+        homed
+    }
+
     // Only explicit placements and block references require lookup. Gaps are
     // emitted as whole ranges even when the layer has millions of strokes.
     pub(super) fn stack(&self) -> Vec<(PaintRun, Option<u32>)> {
@@ -429,7 +444,12 @@ impl Layer {
         for &(i, _, k) in &moved {
             winners[k] = Some(i);
         }
-        let mut skips = moved.into_iter().map(|m| m.0).peekable();
+        let mut skips: Vec<_> = moved.into_iter().map(|m| m.0).collect();
+        let mut above = self.above();
+        above.retain(|i| skips.binary_search(i).is_err());
+        skips.extend(&above);
+        skips.sort_unstable();
+        let mut skips = skips.into_iter().peekable();
         let mut gap = |end: u32, out: &mut Vec<_>| {
             while let Some(i) = skips.next_if(|&i| i < end) {
                 if at < i {
@@ -461,6 +481,11 @@ impl Layer {
             front.push((run, Some(m.at)));
         }
         gap(self.strokes(), &mut front);
+        front.extend(
+            above
+                .into_iter()
+                .map(|i| (PaintRun::Strokes(i..i + 1), None)),
+        );
         for b in &self.blocks {
             if !seen.contains(&b.id) {
                 let band = if b.kind.is_background() {
@@ -476,7 +501,11 @@ impl Layer {
     }
 
     pub fn paint_order(&self) -> Vec<PaintRun> {
-        if self.placements.markers.is_empty() && self.blocks.is_empty() {
+        if self.placements.markers.is_empty()
+            && self.blocks.is_empty()
+            && self.imports.is_empty()
+            && self.bases.homed.is_empty()
+        {
             return if self.strokes() == 0 {
                 Vec::new()
             } else {
@@ -511,10 +540,18 @@ impl Layer {
 struct Moves {
     gaps: BTreeMap<u32, Vec<Id>>,
     splits: BTreeMap<u32, BTreeMap<u32, Vec<Id>>>,
+    /// Inserted among the unmarked strokes above the array, by how many of them stay below.
+    lifted: BTreeMap<usize, Vec<Id>>,
 }
 
 impl Layer {
-    fn plan_moves(&self, selected: &[ElementHandle], higher: bool) -> BTreeMap<u32, Vec<Id>> {
+    fn plan_moves(
+        &self,
+        selected: &[ElementHandle],
+        higher: bool,
+        // The length of the shared array.
+        len: u32,
+    ) -> BTreeMap<u32, Vec<Id>> {
         let mut blocks = HashSet::new();
         let mut strokes = BTreeSet::new();
         for e in selected {
@@ -532,6 +569,21 @@ impl Layer {
         let back = self.blocks.partition_point(|b| b.kind.is_background());
         let mut moves = Moves::default();
         let mut explicit = HashSet::new();
+        // The unmarked ones among `above` end the stack.
+        let unmarked: HashSet<_> = order
+            .iter()
+            .filter_map(|run| match run {
+                (PaintRun::Strokes(r), None) => Some(r.clone()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        let above: Vec<u32> = self
+            .above()
+            .into_iter()
+            .filter(|i| unmarked.contains(i))
+            .collect();
+        let rank: HashMap<u32, usize> = above.iter().copied().zip(0..).collect();
         let (background, foreground) = order.split_at_mut(back);
         for band in [background, foreground] {
             if !higher {
@@ -550,6 +602,14 @@ impl Layer {
                     let side = u32::from(higher);
                     let gap = if let Some(at) = marker {
                         *at + side
+                    } else if let Some(&k) = index.and_then(|i| rank.get(&i)) {
+                        match k + side as usize {
+                            0 => len,
+                            under => {
+                                moves.lifted.entry(under).or_default().append(pending);
+                                return;
+                            }
+                        }
                     } else if let Some(i) = index {
                         let slot = self.source_slot(i);
                         let boundary = i + side;
@@ -605,6 +665,7 @@ impl Layer {
             .gaps
             .values()
             .chain(moves.splits.values().flat_map(|m| m.values()))
+            .chain(moves.lifted.values())
             .flatten()
             .copied()
             .collect();
@@ -615,12 +676,25 @@ impl Layer {
                     gap.extend(ids);
                 }
                 if !explicit.contains(&i)
+                    && !rank.contains_key(&i)
                     && let Some((id, _)) = self.bases.get(i)
                     && !moved.contains(&id)
                 {
                     gap.push(id);
                 }
             }
+        }
+        if !moves.lifted.is_empty() {
+            let gap = moves.gaps.entry(len).or_default();
+            for (k, &i) in above.iter().enumerate() {
+                gap.extend(moves.lifted.remove(&k).unwrap_or_default());
+                if let Some((id, _)) = self.bases.get(i)
+                    && !moved.contains(&id)
+                {
+                    gap.push(id);
+                }
+            }
+            gap.extend(moves.lifted.into_values().flatten());
         }
         moves.gaps
     }
@@ -648,13 +722,19 @@ impl Document {
                 .cloned()
                 .collect()
         };
-        let moves = l.plan_moves(&unlocked, higher);
-        if moves.is_empty() {
-            return false;
-        }
         let Some(map) = self.bucket_map(layer) else {
             return false;
         };
+        let moves = {
+            let txn = self.doc.transact();
+            let Some(array) = stroke_array(&txn, &map) else {
+                return false;
+            };
+            l.plan_moves(&unlocked, higher, array.len(&txn))
+        };
+        if moves.is_empty() {
+            return false;
+        }
         let mut txn = self.doc.transact_mut_with(CUT);
         let Some(array) = stroke_array(&txn, &map) else {
             return false;

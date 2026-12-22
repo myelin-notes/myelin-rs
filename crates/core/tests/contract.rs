@@ -630,7 +630,7 @@ fn edit_ink(d: &mut Document, pick: &mut dyn FnMut(usize) -> usize) {
         1 => _ = d.recolor_strokes(layer, &[i], pick(9) as u8),
         2 => _ = d.transform_strokes(layer, &[i], affine),
         3 => _ = d.move_to_layer(&e, other),
-        4 => _ = d.reorder(layer, &[e], false),
+        4 => _ = d.reorder(layer, &[e], pick(2) == 0),
         5 => d.set_ink_thickness(&[e], 1. + x / 10.),
         6 => _ = d.canvas_undo(pick(3) == 0),
         _ => _ = d.cut_strokes(layer, &[([x, y], 12.), ([y, x], 12.)]),
@@ -889,7 +889,6 @@ fn canvas_with_blocks() -> (Document, [Id; 3]) {
 /// `SEEDS=<n>` runs more.
 fn meet_at_random(
     start: impl Fn() -> Document,
-    live: bool,
     mut edit: impl FnMut(&mut Document, &mut dyn FnMut(usize) -> usize),
 ) {
     let seeds: u64 = std::env::var("SEEDS").map_or(30, |s| s.parse().unwrap());
@@ -912,11 +911,7 @@ fn meet_at_random(
             }
             sync(&mut a, &mut b);
             let [ra, rb] = [&a, &b].map(|d| Document::load(&d.encode()).unwrap());
-            for d in if live {
-                vec![&ra, &rb, &a, &b]
-            } else {
-                vec![&ra, &rb]
-            } {
+            for d in [&ra, &rb, &a, &b] {
                 let found = differences(d);
                 assert!(
                     found.is_empty(),
@@ -928,7 +923,6 @@ fn meet_at_random(
     }
 }
 
-// The live stack of pieces that inherit a layer can differ from a reload, so ink checks reloads only.
 #[test]
 fn random_concurrent_ink_edits_read_the_same_without_our_codecs() {
     let start = || {
@@ -936,7 +930,7 @@ fn random_concurrent_ink_edits_read_the_same_without_our_codecs() {
         (d.add_layer(), d.add_layer());
         d
     };
-    meet_at_random(start, false, edit_ink);
+    meet_at_random(start, edit_ink);
 }
 
 #[test]
@@ -947,9 +941,7 @@ fn random_concurrent_block_and_page_edits_read_the_same_without_our_codecs() {
         frames.set(Some(ids));
         d
     };
-    meet_at_random(start, true, |d, pick| {
-        edit_blocks(d, frames.get().unwrap(), pick)
-    });
+    meet_at_random(start, |d, pick| edit_blocks(d, frames.get().unwrap(), pick));
 }
 
 // Documents written from the text alone, through yrs.

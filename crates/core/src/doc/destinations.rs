@@ -30,6 +30,10 @@ impl Route {
     }
 
     pub(super) fn write(self, txn: &mut TransactionMut, map: &MapRef, id: Id) {
+        map.insert(txn, id.to_string(), Any::Buffer(self.encode()));
+    }
+
+    fn encode(self) -> Arc<[u8]> {
         let scaled = self.ink && self.scale != 1f32.to_bits();
         let extended = self.ink && (self.page_home || self.offset() != [0.; 2] || scaled);
         let mut data = Vec::with_capacity(if scaled {
@@ -52,7 +56,7 @@ impl Route {
         if scaled {
             data.extend(self.scale.to_le_bytes());
         }
-        map.insert(txn, id.to_string(), Any::Buffer(data.into()));
+        data.into()
     }
 
     fn read(value: Out, ink: bool) -> Option<Self> {
@@ -153,6 +157,10 @@ impl Document {
             }
             _ => self.destinations.clone(),
         };
+        if matches!(element, ElementHandle::Stroke { .. }) {
+            let pins = self.pin_followers(&mut txn, owner, id);
+            self.pinned.extend(pins);
+        }
         self.forget_routes_markers(&mut txn, &HashSet::from([id]));
         let at = array.len(&txn);
         placement::Marker::write(&mut txn, &array, &active, at, id);
@@ -186,6 +194,105 @@ impl Document {
         drop(txn);
         self.project_pending();
         true
+    }
+
+    /// Before `moved` gets a new placement, writes its current one for every other piece of a cut
+    /// stroke that follows it (D100). Returns what was written.
+    pub(super) fn pin_followers(
+        &self,
+        txn: &mut TransactionMut,
+        owner: Id,
+        moved: Id,
+    ) -> Vec<(Id, Arc<[u8]>)> {
+        let mut pinned = Vec::new();
+        let Some(Out::YMap(bucket)) = self.buckets.get(txn, &owner.to_string()) else {
+            return pinned;
+        };
+        let parents = strokes::recorded_cut_parents(txn, &bucket);
+        let Some(register) = self.ink_placement(txn, owner) else {
+            return pinned;
+        };
+        if parents.is_empty() {
+            return pinned;
+        }
+        let aliases: HashMap<Id, &[Id]> = self
+            .layers
+            .iter()
+            .flat_map(|layer| &layer.bases.aliases)
+            .map(|(&id, aliases)| (id, aliases.as_slice()))
+            .chain(
+                self.registered_ink
+                    .iter()
+                    .map(|(&id, entry)| (id, entry.cut_aliases())),
+            )
+            .filter(|(_, aliases)| !aliases.is_empty())
+            .collect();
+        let winners: HashMap<Id, Id> = aliases
+            .iter()
+            .flat_map(|(&id, aliases)| aliases.iter().map(move |&alias| (alias, id)))
+            .collect();
+        let winner = |id| winners.get(&id).copied().unwrap_or(id);
+        let own = |txn: &TransactionMut, id: Id| {
+            std::iter::once(id)
+                .chain(aliases.get(&id).into_iter().flat_map(|a| a.iter().copied()))
+                .find_map(|key| match register.get(txn, &key.to_string()) {
+                    Some(Out::Any(Any::Buffer(bytes)))
+                        if Route::decode(&bytes, true).is_some_and(|r| r.owner == owner)
+                            || page_ink::AttachedInk::decode(&bytes).is_some() =>
+                    {
+                        Some(bytes)
+                    }
+                    _ => None,
+                })
+        };
+        let moved = winner(moved);
+        let mut at = moved;
+        let mut current = own(txn, at);
+        for _ in 0..parents.len() {
+            let Some(&parent) = parents.get(&at).filter(|_| current.is_none()) else {
+                break;
+            };
+            at = winner(parent);
+            current = own(txn, at);
+        }
+        // Ink that never moved is pinned by a route back to its owner.
+        let current = current.unwrap_or_else(|| {
+            Route {
+                owner,
+                previous: owner,
+                target: owner,
+                ink: true,
+                conversion: [0; 2],
+                page_home: false,
+                scale: 1f32.to_bits(),
+            }
+            .encode()
+        });
+        let mut children = HashMap::<Id, Vec<Id>>::new();
+        for (&child, &parent) in &parents {
+            if winner(child) == child {
+                children.entry(winner(parent)).or_default().push(child);
+            }
+        }
+        let mut pending = vec![moved];
+        let mut seen = HashSet::from([moved]);
+        while let Some(id) = pending.pop() {
+            for &child in children.get(&id).into_iter().flatten() {
+                if !seen.insert(child) || own(txn, child).is_some() {
+                    continue;
+                }
+                pending.push(child);
+                let shown = self.registered_ink.contains_key(&child)
+                    || self.layers.iter().any(|l| l.stroke_index(child).is_some());
+                if shown {
+                    pinned.push((child, current.clone()));
+                }
+            }
+        }
+        for (id, value) in &pinned {
+            register.insert(txn, id.to_string(), Any::Buffer(value.clone()));
+        }
+        pinned
     }
 
     pub(super) fn forget_routes_markers(&self, txn: &mut TransactionMut, ids: &HashSet<Id>) {

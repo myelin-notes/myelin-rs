@@ -9,6 +9,7 @@ pub use record::{
     encode_record, factor,
 };
 pub(crate) use record::{constant_width, first_color, posed, resampled};
+pub(crate) use wide::MAX_COORD;
 pub use wide::{Geometry, Sample, from_pen_points};
 pub(crate) use wide::{is_packed, valid_geometry};
 
@@ -143,6 +144,12 @@ pub fn remap(from: [f32; 4], to: [f32; 4]) -> impl Fn(P3) -> P3 {
     }
 }
 
+/// `hypot` may round differently between platforms; this rounds exactly (D105).
+pub(crate) fn length(dx: f32, dy: f32) -> f32 {
+    let (dx, dy) = (f64::from(dx), f64::from(dy));
+    (dx * dx + dy * dy).sqrt() as f32
+}
+
 /// Whether `p` is within `tol` of the stroke's body (polyline with linearly interpolated radius).
 pub fn hits(l0: &[[u32; 2]], p: [f32; 2], tol: f32) -> bool {
     l0.windows(2).any(|w| {
@@ -201,7 +208,7 @@ pub fn erase_runs(l0: &[[u32; 2]], c: [f32; 2], r: f32) -> Option<Vec<Vec<[u32; 
     let mut runs: Vec<(Vec<P3>, u8)> = Vec::new();
     let (mut open, mut erased) = (false, false);
     let mut visit = |p: P3, color: u8, cont: bool| {
-        if (p[0] - c[0]).hypot(p[1] - c[1]) <= r + p[2] {
+        if length(p[0] - c[0], p[1] - c[1]) <= r + p[2] {
             (open, erased) = (false, true);
             return;
         }
@@ -234,7 +241,7 @@ pub fn radius(width: f32, ema: &mut f32, raw: f32) -> f32 {
 pub fn dedupe(pts: &mut Vec<P3>) {
     let mut n = 0;
     for i in 0..pts.len() {
-        if n == 0 || (pts[i][0] - pts[n - 1][0]).hypot(pts[i][1] - pts[n - 1][1]) >= 1.0 / 16.0
+        if n == 0 || length(pts[i][0] - pts[n - 1][0], pts[i][1] - pts[n - 1][1]) >= 1.0 / 16.0
         {
             pts[n] = pts[i];
             n += 1;
@@ -317,7 +324,7 @@ pub fn dash(pts: &[P3], on: f32, off: f32) -> Vec<(P3, bool)> {
     let (mut drawing, mut left) = (true, on);
     for w in pts.windows(2) {
         let (a, b) = (w[0], w[1]);
-        let len = (b[0] - a[0]).hypot(b[1] - a[1]);
+        let len = length(b[0] - a[0], b[1] - a[1]);
         let mut d = 0.0;
         while len - d > left {
             d += left;
@@ -359,7 +366,7 @@ pub(crate) fn erased_intervals(
         if span.contains(&i)
             && circles
                 .iter()
-                .any(|&([cx, cy], radius)| (x - cx).hypot(y - cy) <= radius + r * factor)
+                .any(|&([cx, cy], radius)| length(x - cx, y - cy) <= radius + r * factor)
         {
             if let Some(last) = erased.last_mut()
                 && last.end == i

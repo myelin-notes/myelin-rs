@@ -484,7 +484,7 @@ fn steps(a: &Point, b: &Point, wide: bool) -> u64 {
     }
     let d = [0, 1].map(|i| f64::from(b.at[i]) - f64::from(a.at[i]));
     if wide {
-        return ((d[0].hypot(d[1]) / 2.).ceil() as u64).max(1);
+        return (((d[0] * d[0] + d[1] * d[1]).sqrt() / 2.).ceil() as u64).max(1);
     }
     let [x, y] = d.map(|v| (v * 16.) as i64);
     let squared = (x * x + y * y) as u64;
@@ -735,10 +735,13 @@ impl Bucket {
             let mut aliases = Vec::new();
             if own > 1 {
                 let at = starts[own - 1].0;
-                if let Some(c) = clusters.iter().find(|c| c[1] >= at).filter(|c| c[0] < at) {
-                    let lost = starts[..own - 1].iter().rev().take_while(|s| s.0 > c[0]);
-                    aliases.extend(lost.map(|s| s.1).filter(|a| *a != p.id && seen.insert(*a)));
-                }
+                let gap = clusters.iter().find(|c| c[1] >= at).filter(|c| c[0] < at);
+                // Starts at the same boundary lose to the greatest UUID, as do overlapped ones.
+                let lost = starts[..own - 1]
+                    .iter()
+                    .rev()
+                    .take_while(|s| s.0 == at || gap.is_some_and(|c| s.0 > c[0]));
+                aliases.extend(lost.map(|s| s.1).filter(|a| *a != p.id && seen.insert(*a)));
             }
             let cut = cuts.iter().find(|c| c.starts.iter().any(|s| s.1 == id));
             out.push(Piece {
@@ -779,10 +782,13 @@ impl Bucket {
                 .iter()
                 .filter(|c| c.starts.iter().any(|s| s.1 == id));
             let parent = parents.map(|c| c.parent).min()?;
-            id = all
+            let parent = all
                 .iter()
                 .find(|p| p.aliases.contains(&parent))
                 .map_or(parent, |p| p.id);
+            // A parent whose cut is gone sends the search on at the source stroke.
+            let cut = |id| self.cuts.iter().any(|c| c.starts.iter().any(|s| s.1 == id));
+            id = if cut(parent) { parent } else { source };
         }
     }
 
@@ -1517,10 +1523,15 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
             .homes
             .iter()
             .map(|(id, (b, locked))| (*id, b.clone(), None, *locked));
+        // The first valid record of a UUID is the stroke; later ones are not shown.
+        let mut taken = BTreeSet::new();
         for (source, body, slot, locked) in packed.chain(homes) {
             let Some(body) = record(&body).filter(|_| source != 0) else {
                 continue;
             };
+            if !taken.insert(source) {
+                continue;
+            }
             let pieces = bucket.pieces(source, body);
             for (n, p) in pieces.iter().enumerate() {
                 let locked = locked && p.id == source;

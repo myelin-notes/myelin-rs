@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::hash_map::Entry;
 mod cuts;
 pub(super) use cuts::{CUTS, CutIndex, Piece, cut_source, recorded_cut_parents};
 
@@ -9,6 +10,11 @@ pub(super) struct Bases {
     // Only cut layers need a mapping from visible slots to source array indices.
     pub(super) physical: Option<Vec<u32>>,
     pub(super) foreign_sources: HashMap<Id, u32>,
+    /// Strokes read from their page's own copy, after the array's records.
+    pub(super) homed: HashSet<Id>,
+    /// UUIDs with more than one record, and the later slots still to be hidden (D102).
+    pub(super) duplicated: HashSet<Id>,
+    pub(super) shadowed: Vec<u32>,
     pieces: HashMap<Id, cuts::Piece>,
     canonical: HashMap<Id, Id>,
     pub(super) aliases: HashMap<Id, Vec<Id>>,
@@ -41,11 +47,20 @@ impl Bases {
         self.labels.push(label);
         let mut body = None;
         let record = match value {
-            Any::Buffer(bytes) => parsed(bytes).map(|(id, read)| {
-                self.positions.insert(id, label);
-                body = Some(read);
-                bytes.clone()
-            }),
+            Any::Buffer(bytes) => {
+                parsed(bytes).and_then(|(id, read)| match self.positions.entry(id) {
+                    Entry::Vacant(entry) => {
+                        entry.insert(label);
+                        body = Some(read);
+                        Some(bytes.clone())
+                    }
+                    Entry::Occupied(_) => {
+                        self.duplicated.insert(id);
+                        self.shadowed.push(self.slots.len() as u32);
+                        None
+                    }
+                })
+            }
             _ => None,
         };
         self.slots.push(record);
@@ -97,6 +112,22 @@ impl Bases {
         );
         remove_sorted(&mut self.labels, gone);
         remove_sorted(&mut self.slots, gone);
+    }
+
+    /// Parks the records that lost to an earlier one of their UUID.
+    pub(super) fn park_shadowed(&mut self, bounds: &mut Vec<[f32; 4]>) {
+        if self.shadowed.is_empty() {
+            return;
+        }
+        let gone: Vec<u32> = std::mem::take(&mut self.shadowed)
+            .into_iter()
+            .map(|at| {
+                let physical = self.physical.as_ref();
+                physical.map_or(at, |p| p.partition_point(|&s| s < at) as u32)
+            })
+            .collect();
+        self.park(&gone);
+        remove_sorted(bounds, &gone);
     }
 
     pub(super) fn is_piece(&self, id: Id) -> bool {
@@ -453,6 +484,18 @@ impl Mutation<'_> {
         }
     }
 
+    fn leaves_range(&self, [x0, y0, x1, y1]: [f32; 4]) -> bool {
+        let to = match *self {
+            Self::Translate([dx, dy]) => [x0 + dx, y0 + dy, x1 + dx, y1 + dy],
+            Self::Map(map) => {
+                let [x, y, w, h] = map.bounds([x0, y0, x1 - x0, y1 - y0]);
+                [x, y, x + w, y + h]
+            }
+            _ => return false,
+        };
+        to.iter().any(|v| v.abs() > stroke::MAX_COORD)
+    }
+
     fn apply(&self, edit: &mut Edit) -> Any {
         match *self {
             Self::Translate([dx, dy]) => {
@@ -487,6 +530,15 @@ impl Document {
             return 0;
         }
         let indices = self.unlocked_strokes(layer, indices);
+        // A move past what geometry can hold would hide the stroke, so all of it is refused.
+        if let Some(l) = self.layers.iter().find(|l| l.id == layer)
+            && indices.iter().any(|&i| {
+                let bounds = l.stroke_bounds.get(i as usize);
+                bounds.is_some_and(|&bounds| mutation.leaves_range(bounds))
+            })
+        {
+            return 0;
+        }
         let color = match mutation {
             Mutation::Recolor(color) if !indices.is_empty() => self.color_entry(color),
             _ => None,

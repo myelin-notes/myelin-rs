@@ -1,8 +1,8 @@
 use super::*;
 use std::ops::Range;
 
+pub(crate) const MAX_COORD: f32 = (1 << 23) as f32;
 const TAG: &[u8; 4] = b"IKW\x01";
-const MAX_COORD: f32 = (1 << 23) as f32;
 const MAX_POINTS: usize = 1_000_000;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -235,7 +235,7 @@ pub fn from_pen_points(points: &[P3], color: u8, dashed: Option<f32>) -> Option<
         let period = on + off;
         let length: f32 = points
             .windows(2)
-            .map(|w| (w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]))
+            .map(|w| length(w[1][0] - w[0][0], w[1][1] - w[0][1]))
             .sum();
         if 2. * length / period + points.len() as f32 > MAX_POINTS as f32 {
             return None;
@@ -325,7 +325,11 @@ fn segments(samples: &[Sample]) -> impl Iterator<Item = (P3, Sample, u64)> + '_ 
         }
         let a = samples[i - 1].point;
         let [x, y, _] = b.point;
-        let length = (f64::from(x) - f64::from(a[0])).hypot(f64::from(y) - f64::from(a[1]));
+        let (dx, dy) = (
+            f64::from(x) - f64::from(a[0]),
+            f64::from(y) - f64::from(a[1]),
+        );
+        let length = (dx * dx + dy * dy).sqrt();
         (a, *b, ((length / 2.).ceil() as u64).max(1))
     })
 }

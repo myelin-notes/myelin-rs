@@ -532,6 +532,8 @@ impl Document {
                 )?;
                 let mut txn = self.doc.transact_mut_with(CUT);
                 let register = self.ink_placement(&txn, owner)?;
+                let pins = self.pin_followers(&mut txn, owner, id);
+                self.pinned.extend(pins);
                 self.forget_routes_markers(&mut txn, &HashSet::from([id]));
                 register.insert(&mut txn, id.to_string(), placement);
                 if let Some(write) = write {

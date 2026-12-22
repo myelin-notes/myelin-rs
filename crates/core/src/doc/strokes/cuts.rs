@@ -38,6 +38,16 @@ fn merge_parents(into: &mut HashMap<Id, Id>, from: HashMap<Id, Id>) {
     }
 }
 
+/// A parent whose cut was undone is replaced by the source stroke, where the search goes on (D103).
+fn reroot(parents: &mut HashMap<Id, Id>, root: impl Fn(Id) -> Id) {
+    let orphans: Vec<_> = parents
+        .iter()
+        .filter(|(_, parent)| !parents.contains_key(parent))
+        .map(|(&child, _)| (child, root(child)))
+        .collect();
+    parents.extend(orphans);
+}
+
 fn revision(id: Id, samples: &stroke::Geometry) -> Arc<str> {
     let hash = block::sha256_hex(samples.bytes().as_ref());
     format!("{id}/{hash}").into()
@@ -161,6 +171,10 @@ impl Piece {
         }
         cuts.insert(txn, Id::new().to_string(), Any::Map(Arc::new(fields)));
     }
+}
+
+fn slot_id(slot: &Option<Arc<[u8]>>) -> Option<Id> {
+    Some(record(slot.as_deref()?)?.0)
 }
 
 fn read(value: Out) -> Option<(Arc<str>, Cuts)> {
@@ -304,6 +318,8 @@ impl Bases {
         let mut pending = Vec::new();
         for (original, (slot, b)) in old_slots.into_iter().zip(old_bounds).enumerate() {
             pending.push((slot, Some(b)));
+            let root = slot_id(&pending[0].0);
+            let mut parents = HashMap::new();
             while let Some((slot, initial)) = pending.pop() {
                 let index = self.slots.len() as u32;
                 self.slots.push(slot);
@@ -341,7 +357,7 @@ impl Bases {
                     if group.ranges.is_empty() {
                         return None;
                     }
-                    merge_parents(&mut self.cut_parents, group.parents);
+                    merge_parents(&mut parents, group.parents);
                     group.ranges.sort_unstable_by_key(|r| r.start);
                     group.starts.sort_unstable();
                     // Only strictly overlapping gaps create aliases. Deleting
@@ -376,20 +392,18 @@ impl Bases {
                         if pos > 1 {
                             let boundary = group.starts[pos - 1].0;
                             let cluster = clusters.partition_point(|g| g.end < boundary);
-                            if let Some(gap) =
-                                clusters.get(cluster).filter(|g| g.start < boundary)
+                            let gap = clusters.get(cluster).filter(|g| g.start < boundary);
+                            // Starts at one boundary lose to the greatest UUID too (D104).
+                            for &(_, alias) in
+                                group.starts[..pos - 1].iter().rev().take_while(|(at, _)| {
+                                    *at == boundary || gap.is_some_and(|g| *at > g.start)
+                                })
                             {
-                                for &(_, alias) in group.starts[..pos - 1]
-                                    .iter()
-                                    .rev()
-                                    .take_while(|(at, _)| *at > gap.start)
+                                if alias != id
+                                    && !self.positions.contains_key(&alias)
+                                    && used.insert(alias)
                                 {
-                                    if alias != id
-                                        && !self.positions.contains_key(&alias)
-                                        && used.insert(alias)
-                                    {
-                                        aliases.push(alias);
-                                    }
+                                    aliases.push(alias);
                                 }
                             }
                         }
@@ -411,6 +425,9 @@ impl Bases {
                 };
                 self.slots.pop();
                 self.positions.remove(&id);
+                if self.homed.remove(&id) {
+                    self.homed.extend(children.iter().map(|child| child.0));
+                }
                 self.edits.remove(&id);
                 self.pieces.remove(&id);
                 for (child, span, points, aliases, inherited) in children.into_iter().rev() {
@@ -437,6 +454,10 @@ impl Bases {
                     pending.push((Some(bytes), None));
                 }
             }
+            if let Some(root) = root {
+                reroot(&mut parents, |_| root);
+            }
+            merge_parents(&mut self.cut_parents, parents);
         }
         let mut rank = 0u32;
         self.labels = physical
@@ -670,7 +691,8 @@ impl Document {
         if !l.imports.is_empty()
             || indices.iter().any(|&index| {
                 l.bases.get(index).is_some_and(|(id, _)| {
-                    self.routes.get(&id).is_some_and(|route| route.page_home)
+                    l.bases.duplicated.contains(&id)
+                        || self.routes.get(&id).is_some_and(|route| route.page_home)
                 })
             })
         {
@@ -733,11 +755,46 @@ pub(in crate::doc) fn recorded_cut_parents(
         return HashMap::new();
     };
     let mut parents = HashMap::new();
+    let mut sources = HashMap::new();
+    // Not `read`: this runs for every piece that moves, and only needs who started whom.
     for (_, value) in cuts.iter(txn) {
-        if let Some((_, cut)) = read(value) {
-            merge_parents(&mut parents, cut.parents);
+        let Out::Any(Any::Map(fields)) = value else {
+            continue;
+        };
+        let Some(Any::Buffer(starts)) = fields.get("starts") else {
+            continue;
+        };
+        let Some(Any::String(source)) = fields.get("source") else {
+            continue;
+        };
+        let Some(Ok(source)) = source.split_once('/').map(|(id, _)| id.parse::<Id>()) else {
+            continue;
+        };
+        let parent = match fields.get("parent") {
+            Some(Any::Buffer(bytes)) => bytes.as_ref().try_into().ok().and_then(Id::from_bytes),
+            _ => Some(source),
+        };
+        let Some(parent) = parent else {
+            continue;
+        };
+        for start in starts.chunks_exact(24) {
+            if let Some(child) = start[8..].try_into().ok().and_then(Id::from_bytes) {
+                sources.insert(child, source);
+                let old = parents.entry(child).or_insert(parent);
+                *old = parent.min(*old);
+            }
         }
     }
+    // A resized piece is the geometry source of its own pieces, so follow to the stroke.
+    reroot(&mut parents, |mut id| {
+        for _ in 0..sources.len() {
+            match sources.get(&id) {
+                Some(&source) if source != id => id = source,
+                _ => break,
+            }
+        }
+        id
+    });
     parents
 }
 

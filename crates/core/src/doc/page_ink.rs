@@ -191,6 +191,10 @@ impl RegisteredInk {
                 if *source == self.id && locks::is_set(txn, home, "locked"))
     }
 
+    pub(super) fn cut_aliases(&self) -> &[Id] {
+        self.cut.as_ref().map_or(&[], |cut| &cut.aliases)
+    }
+
     fn properties(&self, txn: &impl ReadTxn) -> strokes::Edit {
         self.cut.as_ref().map_or_else(
             || strokes::Properties::read(txn, &self.bucket).direct(txn, self.id),
@@ -593,6 +597,18 @@ impl Document {
                         })
                         .or_else(|| {
                             locate_packed(txn, bucket, layers, owner_id, id, &mut reads)
+                        })
+                        .or_else(|| {
+                            // A superseded piece has no record; its source's lets the survivor
+                            // inherit the placement (D104).
+                            let parents = cut_parents.get_or_insert_with(|| {
+                                strokes::recorded_cut_parents(txn, bucket)
+                            });
+                            let mut root = *parents.get(&id)?;
+                            for _ in 0..parents.len() {
+                                root = parents.get(&root).copied().unwrap_or(root);
+                            }
+                            locate_packed(txn, bucket, layers, owner_id, root, &mut reads)
                         })?;
                     Some(RegisteredInk {
                         id,
@@ -627,6 +643,18 @@ impl Document {
             }
         }
         Self::refresh_cut_placements(txn, records, &mut changed);
+        // A piece whose cut was undone is not its whole source stroke. It waits for a redo.
+        for &id in &changed {
+            if let Some(entry) = records.get(&id)
+                && entry.cut.is_none()
+                && !entry.suppressed
+                && entry.source() != id
+            {
+                let owner = Arc::from(entry.owner.to_string());
+                awaiting.entry(owner).or_default().insert(id);
+                records.remove(&id);
+            }
+        }
         changed
     }
 
@@ -1435,7 +1463,7 @@ impl Document {
     }
 
     fn dead_page_inks(&self, txn: &mut TransactionMut, ids: &[Id]) {
-        let mut packed: Vec<(&ArrayRef, HashMap<yrs::ID, Id>)> = Vec::new();
+        let mut packed: Vec<(&ArrayRef, HashSet<Id>)> = Vec::new();
         for &id in ids {
             let Some(entry) = self.registered_ink.get(&id) else {
                 continue;
@@ -1453,36 +1481,28 @@ impl Document {
                 Backing::Page { members, .. } => {
                     members.remove(txn, &id.to_string());
                 }
-                Backing::Packed {
-                    array,
-                    slot,
-                    source,
-                } => {
-                    if let Some(item) = slot.item_id(txn) {
-                        match packed.iter_mut().find(|(other, _)| *other == array) {
-                            Some((_, items)) => {
-                                items.insert(item, *source);
-                            }
-                            None => packed.push((array, HashMap::from([(item, *source)]))),
+                Backing::Packed { array, source, .. } => {
+                    match packed.iter_mut().find(|(other, _)| *other == array) {
+                        Some((_, sources)) => {
+                            sources.insert(*source);
                         }
+                        None => packed.push((array, HashSet::from([*source]))),
                     }
                 }
             }
             strokes::Properties::read(txn, &entry.bucket).remove(txn, id);
             self.remove_ink_route(txn, entry.owner, id);
         }
-        for (array, mut items) in packed {
+        for (array, sources) in packed {
             let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
-            array.for_each_binary(txn, |at, item, bytes| {
-                if items.remove(&item).is_some_and(|id| {
-                    strokes::record(bytes).is_some_and(|(found, _)| found == id)
-                }) {
+            array.for_each_binary(txn, |at, _, bytes| {
+                if strokes::record(bytes).is_some_and(|(id, _)| sources.contains(&id)) {
                     match runs.last_mut() {
                         Some(run) if run.end == at => run.end += 1,
                         _ => runs.push(at..at + 1),
                     }
                 }
-                !items.is_empty()
+                true
             });
             for run in runs.into_iter().rev() {
                 array.remove_range(txn, run.start, run.end - run.start);
@@ -1579,6 +1599,8 @@ impl Document {
         let Some(Out::YMap(active)) = bucket.get(&txn, placement::ACTIVE) else {
             return None;
         };
+        let pins = self.pin_followers(&mut txn, owner, id);
+        self.pinned.extend(pins);
         self.forget_routes_markers(&mut txn, &HashSet::from([id]));
         let at = array.len(&txn);
         Marker::write(&mut txn, &array, &active, at, id);
@@ -1868,6 +1890,8 @@ impl Document {
         let placement = self.prepare_pdf_ink(frame, page, previous, affine)?;
         let mut txn = self.doc.transact_mut_with(CUT);
         let register = self.ink_placement(&txn, owner)?;
+        let pins = self.pin_followers(&mut txn, owner, id);
+        self.pinned.extend(pins);
         self.forget_routes_markers(&mut txn, &HashSet::from([id]));
         register.insert(&mut txn, id.to_string(), placement);
         if let Some(write) = write {
@@ -1921,6 +1945,8 @@ impl Document {
     ) -> Option<ElementHandle> {
         let mut txn = self.doc.transact_mut_with(CUT);
         let map = self.ink_placement(&txn, owner)?;
+        let pins = self.pin_followers(&mut txn, owner, id);
+        self.pinned.extend(pins);
         map.insert(&mut txn, id.to_string(), placement);
         if let Some(write) = write {
             write_override(&mut txn, write);

@@ -351,6 +351,8 @@ pub struct Document {
     projected_ink: HashMap<Id, Id>,
     unprojected_ink: BTreeSet<Id>,
     routed: HashSet<Arc<str>>,
+    /// Placements written for pieces that did not move, which a lock on them must not hold back.
+    pinned: HashSet<(Id, Arc<[u8]>)>,
     layer_order: ArrayRef,
     layers: Vec<Layer>,
     peer: Arc<str>,
@@ -496,15 +498,14 @@ fn parse_layer(
             let value = stroke_blob_bytes(source, &body.header_and_line());
             stroke_bounds.push(stroke_bounds_for_wire(&points));
             bases.push(&value);
+            bases.homed.insert(source);
         }
     }
     let virtual_sources = stroke_bounds.len() as u32 != sources;
     strokes::Properties::read(txn, m).load(txn, &mut bases);
     for &id in bases.edits.keys() {
-        if let Some(i) = bases.position(id)
-            && let Some(geometry) = bases.display(i)
-        {
-            stroke_bounds[i as usize] = geometry.bounds();
+        if let Some(i) = bases.position(id) {
+            stroke_bounds[i as usize] = bases.display(i).map_or([f32::NAN; 4], |g| g.bounds());
         }
     }
     bases.expand(txn, m, &mut stroke_bounds);
@@ -513,6 +514,7 @@ fn parse_layer(
             .physical
             .get_or_insert_with(|| (0..stroke_bounds.len() as u32).collect());
     }
+    bases.park_shadowed(&mut stroke_bounds);
     placements.refresh(txn, m, None);
     let mut blocks = Vec::new();
     if let Some(Out::YMap(em)) = m.get(txn, "blocks") {
@@ -634,6 +636,7 @@ impl Document {
             projected_ink: HashMap::new(),
             unprojected_ink: BTreeSet::new(),
             routed: HashSet::new(),
+            pinned: HashSet::new(),
             layer_order,
             layers: Vec::new(),
             peer: Id::new().to_string().into(),
@@ -805,6 +808,7 @@ impl Document {
         {
             return false;
         }
+        let mut seen = HashSet::new();
         stroke_array(txn, &bucket).is_some_and(|array| {
             array.len(txn) as usize
                 == at as usize + added.len() + layer.placements.markers.len()
@@ -816,6 +820,7 @@ impl Document {
                 !self.routes.contains_key(&id)
                     && !layer.bases.cut_sources.contains(&id)
                     && layer.stroke_index(id).is_none()
+                    && seen.insert(id)
             })
         })
     }
@@ -1141,6 +1146,10 @@ impl Document {
                             }
                         }
                         i += v.len();
+                        if !l.bases.shadowed.is_empty() {
+                            rebuild.insert(key.clone());
+                            break;
+                        }
                     }
                     Change::Added(_) => {
                         rebuild.insert(key.clone());

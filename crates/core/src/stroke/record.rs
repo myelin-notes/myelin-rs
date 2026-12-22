@@ -374,7 +374,7 @@ pub(crate) fn resampled(resized: &[u8], backing: &[u8]) -> Option<Vec<u8>> {
     // Each transform rounds to a sixteenth, so allow many of them to add up.
     let moved = a.iter().zip(&b).all(|(a, b)| {
         let [x, y] = at([b.point[0], b.point[1]]);
-        (a.point[0] - x).hypot(a.point[1] - y) <= DRIFT_TOL
+        length(a.point[0] - x, a.point[1] - y) <= DRIFT_TOL
     });
     if !moved {
         return None;

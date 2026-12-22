@@ -231,7 +231,14 @@ impl Document {
                         id(3).map_or_else(|| layer_lock(owner), membership_lock)
                     }
                     Some(destinations::INK_PLACEMENT) => {
-                        stroke_lock(id(2)?).or_else(|| route_lock(true)(content))
+                        let piece = id(2)?;
+                        let pinned = find_buffer(content, |bytes| {
+                            self.pinned.contains(&(piece, bytes.into())).then_some(())
+                        });
+                        if pinned.is_some() {
+                            return None;
+                        }
+                        stroke_lock(piece).or_else(|| route_lock(true)(content))
                     }
                     Some("strokes") => {
                         let check = |bytes: &[u8]| {

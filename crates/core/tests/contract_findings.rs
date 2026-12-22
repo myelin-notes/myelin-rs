@@ -9,6 +9,7 @@ use myelin_core::{
     node::*,
     shape::Shape,
     stroke::*,
+    transform::Affine,
 };
 
 fn line(y: f32) -> Vec<[u32; 2]> {
@@ -48,7 +49,6 @@ fn reload(d: &Document) -> Document {
 }
 
 #[test]
-#[ignore = "the unselected half follows the selected one"]
 fn moving_one_half_of_an_erased_stroke_leaves_the_other_half() {
     let (mut d, low, high) = halves();
     assert!(d.move_to_layer(&stroke(low, 0), high));
@@ -56,7 +56,6 @@ fn moving_one_half_of_an_erased_stroke_leaves_the_other_half() {
 }
 
 #[test]
-#[ignore = "both halves attach"]
 fn attaching_one_half_of_an_erased_stroke_leaves_the_other_half() {
     let (mut d, low, _) = halves();
     let page = BlockKind::Page(Page::preset(Preset::A4));
@@ -66,7 +65,6 @@ fn attaching_one_half_of_an_erased_stroke_leaves_the_other_half() {
 }
 
 #[test]
-#[ignore = "panics: index outside the range of the stroke array"]
 fn a_moved_half_can_be_raised_past_the_other() {
     let (mut d, low, high) = halves();
     d.move_to_layer(&stroke(low, 0), high);
@@ -75,7 +73,6 @@ fn a_moved_half_can_be_raised_past_the_other() {
 }
 
 #[test]
-#[ignore = "the live stack differs from a reload"]
 fn moved_halves_stack_the_same_live_and_after_reload() {
     let (mut a, low, high) = halves();
     let mut b = reload(&a);
@@ -86,7 +83,6 @@ fn moved_halves_stack_the_same_live_and_after_reload() {
 }
 
 #[test]
-#[ignore = "the half jumps back to the original layer"]
 fn undoing_a_cut_keeps_a_peers_later_piece_on_its_layer() {
     let mut a = Document::new();
     let (low, high) = (a.add_layer(), a.add_layer());
@@ -130,7 +126,6 @@ fn converting_the_same_paragraph_twice_keeps_one_copy() {
 }
 
 #[test]
-#[ignore = "two strokes share one UUID, and live and reload edit different ones"]
 fn undoing_the_same_erase_twice_restores_one_stroke() {
     let mut a = Document::new();
     let layer = a.add_layer();
@@ -148,7 +143,6 @@ fn undoing_the_same_erase_twice_restores_one_stroke() {
 }
 
 #[test]
-#[ignore = "one peer's piece has no alias, so its edit is lost"]
 fn concurrent_cuts_before_a_pen_lift_keep_edits_to_the_far_run() {
     let mut a = Document::new();
     let l = a.add_layer();
@@ -217,4 +211,164 @@ fn a_block_turned_into_a_page_survives_a_reload() {
     let id = d.add_block(layer, [0., 0., 100., 100.], kind).unwrap();
     d.set_kind(id, BlockKind::Page(Page::preset(Preset::A4)));
     assert!(reload(&d).find_block(id).is_some());
+}
+
+#[test]
+fn a_piece_inherited_concurrently_can_be_raised_and_lowered() {
+    let mut a = Document::new();
+    let (low, high) = (a.add_layer(), a.add_layer());
+    a.add_stroke(low, &line(0.));
+    let mut b = reload(&a);
+    a.move_to_layer(&stroke(low, 0), high);
+    b.cut_strokes(low, &[([60., 0.], 9.), ([140., 0.], 9.)]);
+    sync(&mut a, &mut b);
+    assert_eq!(a.layers()[1].strokes(), 3);
+    // The pieces without a marker sit above the array's records.
+    for (from, higher) in [(0, true), (2, false), (1, true), (0, true)] {
+        let id = stack(&a)[1][from];
+        let index = a.layers()[1].stroke_index(id).unwrap();
+        assert!(a.reorder(high, &[stroke(high, index)], higher));
+        let at = if higher { from + 1 } else { from - 1 };
+        assert_eq!(stack(&a)[1].iter().position(|&s| s == id), Some(at));
+        assert_eq!(stack(&a), stack(&reload(&a)));
+    }
+}
+
+#[test]
+fn a_locked_half_neither_blocks_nor_follows_a_move_or_its_undo() {
+    let (mut d, low, high) = halves();
+    d.set_locked(&stroke(low, 1), true);
+    d.enable_canvas_history();
+    let other = d.stroke_id(low, 1).unwrap();
+    assert!(d.move_to_layer(&stroke(low, 0), high));
+    assert_eq!(d.layers()[0].stroke_index(other), Some(0));
+    assert!(d.canvas_undo(false));
+    assert_eq!(d.layers()[0].strokes(), 2);
+    assert!(d.canvas_undo(true));
+    assert_eq!(reload(&d).layers()[0].strokes(), 1);
+}
+
+#[test]
+fn halves_on_a_page_stay_when_one_is_reattached_or_released() {
+    let (mut d, low, _) = halves();
+    let page = |d: &mut Document, x| {
+        let kind = BlockKind::Page(Page::preset(Preset::A4));
+        d.add_block(low, [x, 0., 300., 400.], kind).unwrap()
+    };
+    let (first, second) = (page(&mut d, 500.), page(&mut d, 900.));
+    let ids = [0, 1].map(|i| d.stroke_id(low, i).unwrap());
+    for index in [1, 0] {
+        d.anchor(&stroke(low, index), first, 0, [0., 0.], false)
+            .unwrap();
+    }
+    let left = ElementHandle::Ink {
+        page: first,
+        id: ids[0],
+    };
+    let right = ElementHandle::Ink {
+        page: first,
+        id: ids[1],
+    };
+    let kept = d.bounds(&right);
+    d.anchor(&left, second, 0, [0., 0.], false).unwrap();
+    for d in [&d, &reload(&d)] {
+        assert_eq!(d.page_slots(first).len(), 1);
+        assert_eq!(d.bounds(&right), kept);
+    }
+    d.unanchor(&ElementHandle::Ink {
+        page: second,
+        id: ids[0],
+    })
+    .unwrap();
+    for d in [&d, &reload(&d)] {
+        assert_eq!(d.layers()[0].strokes(), 1);
+        assert_eq!(d.bounds(&right), kept);
+    }
+}
+
+#[test]
+fn removing_a_restored_stroke_removes_every_record_of_it() {
+    let mut a = Document::new();
+    let layer = a.add_layer();
+    a.add_stroke(layer, &line(0.));
+    let mut b = reload(&a);
+    for d in [&mut a, &mut b] {
+        d.enable_canvas_history();
+        d.remove_stroke(layer, 0);
+        d.canvas_undo(false);
+    }
+    sync(&mut a, &mut b);
+    assert_eq!(a.layers()[0].strokes(), 1);
+    a.remove_stroke(layer, 0);
+    sync(&mut a, &mut b);
+    for d in [&a, &b, &reload(&a)] {
+        assert_eq!(d.layers()[0].strokes(), 0);
+    }
+}
+
+#[test]
+fn a_move_past_what_geometry_holds_is_refused() {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    d.add_stroke(layer, &line(0.));
+    d.add_stroke(layer, &line(50.));
+    assert_eq!(d.translate_strokes(layer, &[0], [1e6, 0.]), 1);
+    let at = d.layers()[0].stroke_bounds().to_vec();
+    assert_eq!(d.translate_strokes(layer, &[0, 1], [1e7, 0.]), 0);
+    let far = Affine::between([0., 0., 1., 1.], [1e7, 0., 1., 1.]);
+    assert_eq!(d.transform_strokes(layer, &[0, 1], far), 0);
+    for d in [&d, &reload(&d)] {
+        assert_eq!(d.layers()[0].stroke_bounds(), at);
+    }
+}
+
+#[test]
+fn a_placed_piece_whose_cut_is_undone_leaves_no_second_copy() {
+    let mut a = Document::new();
+    let layer = a.add_layer();
+    a.add_stroke(layer, &line(0.));
+    let kind = BlockKind::Page(Page::preset(Preset::A4));
+    let page = a.add_block(layer, [0., 0., 300., 400.], kind).unwrap();
+    let id = a.stroke_id(layer, 0).unwrap();
+    a.anchor(&stroke(layer, 0), page, 0, [0., 0.], false)
+        .unwrap();
+    let mut b = reload(&a);
+    b.enable_canvas_history();
+    b.cut_registered_ink(page, id, &[([100., 0.], 9.)]);
+    sync(&mut a, &mut b);
+    let piece = a.page_slots(page).iter().find(|s| s.id != id).unwrap().id;
+    let piece = ElementHandle::Ink { page, id: piece };
+    a.anchor(&piece, page, 0, [5., 5.], false).unwrap();
+    sync(&mut a, &mut b);
+    assert!(b.canvas_undo(false));
+    sync(&mut a, &mut b);
+    assert_eq!(a.page_slots(page).len(), 1);
+    assert_eq!(b.page_slots(page).len(), 1);
+    assert!(b.canvas_undo(true));
+    sync(&mut a, &mut b);
+    assert_eq!(a.page_slots(page).len(), 2);
+    assert_eq!(a.page_slots(page), reload(&a).page_slots(page));
+}
+
+#[test]
+fn a_page_placement_on_a_superseded_piece_reaches_the_survivor() {
+    let mut a = Document::new();
+    let l = a.add_layer();
+    let page = BlockKind::Page(Page::preset(Preset::A4));
+    let page = a.add_block(l, [0., 0., 300., 400.], page).unwrap();
+    a.add_stroke(l, &pack_stroke(&[[0., 0., 2.], [200., 0., 2.]], 1));
+    let mut b = reload(&a);
+    // The overlapping cut starts later, so its far run survives.
+    a.cut_strokes(l, &[([90., 0.], 9.)]);
+    b.cut_strokes(l, &[([105., 0.], 9.)]);
+    a.anchor(&stroke(l, 1), page, 0, [0., 0.], false).unwrap();
+    sync(&mut a, &mut b);
+    for d in [&a, &b, &reload(&a)] {
+        assert_eq!((d.layers()[0].strokes(), d.page_slots(page).len()), (1, 1));
+    }
+    let id = a.page_slots(page)[0].id;
+    a.remove_ink(page, id);
+    for d in [&a, &reload(&a)] {
+        assert_eq!((d.layers()[0].strokes(), d.page_slots(page).len()), (1, 0));
+    }
 }
