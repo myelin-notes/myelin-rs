@@ -491,3 +491,7 @@ Sample counts along wide ink used `hypot`, whose rounding may differ between pla
 ## D106 — Readers for older development forms
 
 The PDF `pages` and `blob` keys, audio `blob` and `transcript`, media references as plain strings, a canvas tile as a map and a `color` in a page ink record are read as fallbacks beside the current form of the same value. Selected removal of each one that no edit needs, as in D96, once its writers are traced. Unknown keys stay in the bytes.
+
+## D107 — Code blocks run inside a table cell
+
+Tauri can run a code block inside a cell and gives it a `blockId` that an output card links to. Rust cell blocks have no id. A lets the link go and pins the saved output. B adds an optional `id` to the block's kind map. Selected B, because A loses part of a stored field. Only a block that has been run holds one, about 45 bytes on disk. Other cells cost nothing on disk or in memory, and drawing does not read it. The extra work is keeping the id while the block stays code and renewing it where a copy needs a fresh one.

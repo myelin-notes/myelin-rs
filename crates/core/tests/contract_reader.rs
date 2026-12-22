@@ -877,6 +877,9 @@ pub struct Table {
     pub columns: Vec<String>,
     pub align: Vec<String>,
     pub ratios: Vec<f64>,
+    pub style: Vec<BTreeMap<String, Any>>,
+    /// Stored cell widths by shown row and column.
+    pub widths: BTreeMap<(usize, usize), u32>,
     pub rows: Vec<Id>,
     pub head: Vec<usize>,
     pub cells: Vec<Vec<Cell>>,
@@ -908,6 +911,18 @@ fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
     if ratios.len() != columns.len() {
         ratios.clear();
     }
+    let style = columns
+        .iter()
+        .map(|c| {
+            let prefix = format!("col.{c}.");
+            f.iter()
+                .filter_map(|(k, v)| match v {
+                    Out::Any(v) => Some((k.strip_prefix(&prefix)?.to_string(), v.clone())),
+                    _ => None,
+                })
+                .collect()
+        })
+        .collect();
     let stored = records(m, t, "rowOrder", "rowRecords");
     let gone = |r: &Entries| r.contains_key(":gone");
     let live: Vec<_> = stored.iter().filter(|r| !gone(&r.1)).collect();
@@ -931,6 +946,17 @@ fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
         .iter()
         .map(|(_, r)| columns.iter().map(|c| cell(r, c)).collect())
         .collect();
+
+    let width = |r: &Entries, c: &str| {
+        number(r, &format!("{c}:w"))
+            .filter(|w| w.fract() == 0. && (1. ..=u32::MAX.into()).contains(w))
+            .map(|w| w as u32)
+    };
+    let mut widths = BTreeMap::new();
+    for (i, (_, r)) in live.iter().enumerate() {
+        let row = columns.iter().enumerate();
+        widths.extend(row.filter_map(|(c, k)| Some(((i, c), width(r, k)?))));
+    }
 
     // Merged cells: (first position, row UUID, column) decides who takes contested positions.
     let mut merged = Vec::new();
@@ -1012,7 +1038,11 @@ fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
             for c in at.1..at.1 + span[0] {
                 claimed.insert((r, c));
                 cells[r][c] = Cell::default();
+                widths.remove(&(r, c));
             }
+        }
+        for i in at.1..at.1 + span[0] {
+            widths.extend(width(r, &columns[i]).map(|w| ((at.0, i), w)));
         }
         cells[at.0][at.1] = Cell { span, ..cell(r, c) };
     }
@@ -1023,6 +1053,8 @@ fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
         columns,
         align,
         ratios,
+        style,
+        widths,
         rows,
         head,
         cells,
@@ -1140,6 +1172,7 @@ pub struct Block {
     pub nodes: Vec<Node>,
     /// Shown PDF pages: UUID, source index unless blank, size in points.
     pub pages: Vec<(Id, Option<usize>, [f32; 2])>,
+    pub page_text: BTreeMap<String, Any>,
     pub captions: Vec<(Id, [f64; 2], String)>,
     pub anchor: Option<Anchor>,
     pub ink: Vec<PageInk>,
@@ -1163,6 +1196,23 @@ pub fn digest(v: &Any) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// The digest, codec, MIME type, file name and duration of an `audio_source`.
+pub fn recording(a: &[Any]) -> Option<(String, [String; 3], f64)> {
+    let [
+        media,
+        Any::String(codec),
+        Any::String(mime),
+        Any::String(name),
+        length,
+    ] = a
+    else {
+        return None;
+    };
+    let length = num(length).filter(|d| *d >= 0.)?;
+    let names = [codec, mime, name].map(|s| s.to_string());
+    (!codec.is_empty() && !mime.is_empty()).then_some((digest(media)?, names, length))
 }
 
 fn pdf_pages<T: ReadTxn>(
@@ -1293,7 +1343,7 @@ fn block<T: ReadTxn>(id: Id, m: &MapRef, t: &T) -> Option<Block> {
         }
         "audio" => {
             let current = match plain(&f, "audio_source") {
-                Some(Any::Array(a)) if a.len() == 5 => digest(&a[0]),
+                Some(Any::Array(a)) => recording(&a).map(|r| r.0),
                 _ => None,
             };
             for (k, v) in entries(map(m, t, "audioCaptions"), t) {
@@ -1320,7 +1370,14 @@ fn block<T: ReadTxn>(id: Id, m: &MapRef, t: &T) -> Option<Block> {
             captions.sort_by(|a, b| (a.1[0], a.0).partial_cmp(&(b.1[0], b.0)).unwrap());
             true
         }
-        "code_output" => true,
+        "code_output" => {
+            let part = |k: &str| text(&f, k).filter(|s| !s.is_empty());
+            match (part("saved"), part("page"), part("code")) {
+                (Some(saved), ..) => serde_json::from_str::<serde_json::Value>(&saved).is_ok(),
+                (None, Some(page), Some(code)) => id_of(&page).and(id_of(&code)).is_some(),
+                (None, page, code) => page.or(code).is_none(),
+            }
+        }
         "shape" => {
             let n = match text(&f, "shape")?.as_str() {
                 "rect" | "ellipse" => 0,
@@ -1362,6 +1419,13 @@ fn block<T: ReadTxn>(id: Id, m: &MapRef, t: &T) -> Option<Block> {
         text: body,
         nodes,
         pages,
+        page_text: entries(map(m, t, "pdfPageText"), t)
+            .into_iter()
+            .filter_map(|(k, v)| match v {
+                Out::Any(v) => Some((k, v)),
+                _ => None,
+            })
+            .collect(),
         captions,
         anchor: None,
         ink: vec![],

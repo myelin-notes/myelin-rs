@@ -4,14 +4,15 @@ use contract_reader::{self as raw, Anchor, Block as RawBlock, Item, Runs};
 use myelin_core::{
     anchor::{BlockAnchorTarget, Slot},
     block::*,
+    code::{Lang, RunItem, RunOutput, RunResult, Stream},
     doc::*,
     node::*,
     shape::Shape,
     stroke::*,
-    table::Table,
+    table::{Align, Table},
     transform::Affine,
 };
-use std::collections::BTreeMap;
+use std::{collections::BTreeMap, num::NonZeroU32};
 use yrs::{
     Any, Array, ArrayPrelim, In, Map, MapPrelim, ReadTxn, StateVector, Text, TextPrelim,
     Transact,
@@ -99,7 +100,102 @@ impl Diff {
             });
             self.check(|| format!("{what} formula {latex}"), found);
         }
+        for (at, theirs) in &theirs.inline {
+            let mine = objects.iter().find(|o| o.0 == *at).map(|o| &o.1);
+            let same = mine.is_some_and(|v| match (theirs, inline_of(v)) {
+                (InlineObject::Opaque(b), None) => {
+                    let mut b = yrs::encoding::read::Cursor::new(b);
+                    Any::decode(&mut b).ok().as_ref() == Some(v)
+                }
+                (theirs, mine) => Some(theirs) == mine.as_ref(),
+            });
+            self.check(|| format!("{what} {theirs:?}, reader {mine:?}"), same);
+        }
     }
+}
+
+fn inline_of(v: &Any) -> Option<InlineObject> {
+    let Any::Map(m) = v else { return None };
+    let text = |k: &str| match m.get(k) {
+        Some(Any::String(s)) => Some(s.to_string()),
+        _ => None,
+    };
+    let maybe = |k: &str| match m.get(k)? {
+        Any::Null => Some(None),
+        _ => text(k).map(Some),
+    };
+    match (&*text("type")?, m.len()) {
+        ("hardBreak", 1) => Some(InlineObject::HardBreak),
+        ("mention", 3) => Some(InlineObject::Mention {
+            id: text("id")?,
+            label: text("label")?,
+        }),
+        ("noteLink", 4) => Some(InlineObject::NoteLink {
+            title: text("title")?,
+            note_id: maybe("noteId")?,
+            page_frame_id: maybe("pageFrameId")?,
+        }),
+        _ => None,
+    }
+}
+
+/// A text kind as the node table describes it, from a record's or a cell block's fields.
+fn kind_of(name: &str, get: &dyn Fn(&str) -> Option<Any>) -> Option<Kind> {
+    let text = |k: &str| match get(k) {
+        Some(Any::String(s)) => s.to_string(),
+        _ => String::new(),
+    };
+    let number = |k: &str| match get(k) {
+        Some(Any::Number(n)) => n.as_f64().filter(|n| n.is_finite()),
+        _ => None,
+    };
+    let level =
+        |lo: f64, hi: f64| number("level").map_or(lo, |v| v.trunc().clamp(lo, hi)) as u8;
+    Some(match name {
+        "p" => Kind::Para,
+        "h" => Kind::Heading(level(1., 6.)),
+        "quote" => Kind::Quote {
+            callout: Some(text("callout")).filter(|c| !c.is_empty()),
+        },
+        "bullet" => Kind::Bullet {
+            level: level(0., 4.),
+        },
+        "ordered" => Kind::Ordered {
+            level: level(0., 4.),
+            start: number("start")
+                .filter(|n| n.fract() == 0. && (0. ..=u32::MAX.into()).contains(n))
+                .map_or(1, |n| n as u32),
+        },
+        "task" => Kind::Task {
+            level: level(0., 4.),
+            checked: get("checked") == Some(Any::Bool(true)),
+        },
+        "code" => Kind::Code { lang: text("lang") },
+        "math" => Kind::Math,
+        "mermaid" => Kind::Mermaid,
+        _ => return None,
+    })
+}
+
+fn cell_kind(v: &Any) -> Kind {
+    let get = |k: &str| match v {
+        Any::Map(m) => m.get(k).cloned(),
+        _ => None,
+    };
+    match get("kind") {
+        Some(Any::String(name)) => kind_of(&name, &get),
+        _ => None,
+    }
+    .unwrap_or(Kind::Para)
+}
+
+fn props(p: &Props) -> BTreeMap<String, Any> {
+    let value = |p: &Prop| match p {
+        Prop::Num(n) => Any::from(*n),
+        Prop::Str(s) => Any::from(s.as_str()),
+        Prop::Bool(b) => Any::from(*b),
+    };
+    p.iter().map(|(k, p)| (k.clone(), value(p))).collect()
 }
 
 fn marks_of(attrs: &BTreeMap<String, Any>) -> Marks {
@@ -159,12 +255,42 @@ fn differences(doc: &Document) -> Vec<String> {
         Some(Any::String(s)) => Some(s.to_string()),
         _ => None,
     };
+    let one_of = |k: &str, known: &[&str]| named(k).filter(|v| known.contains(&&**v));
+    let modes = ["theme", "custom"];
     d.eq(
-        "pattern",
-        style.pattern.map(|p| p.name().to_owned()),
-        named("pattern"),
+        "canvas style",
+        [
+            style.pattern.map(|p| p.name().to_owned()),
+            style.background_mode.map(|m| m.name().to_owned()),
+            style.background,
+            style.pattern_mode.map(|m| m.name().to_owned()),
+            style.pattern_color,
+        ],
+        [
+            one_of("pattern", &["grid", "dots", "lines", "blank", "image"]),
+            one_of("backgroundMode", &modes),
+            named("background"),
+            one_of("patternMode", &modes),
+            named("patternColor"),
+        ],
     );
-    d.eq("background", style.background.clone(), named("background"));
+    let tile = match canvas.style.get("tile") {
+        Some(Any::Null) => Some(None),
+        Some(Any::Array(a)) => match &a[..] {
+            [media, Any::Number(w), Any::Number(h)] => {
+                let size = [w, h].map(|v| v.as_f64().unwrap() as f32);
+                raw::digest(media)
+                    .filter(|_| size.iter().all(|v| *v > 0. && *v <= 256.))
+                    .map(|blob| Some((blob, size)))
+            }
+            _ => None,
+        },
+        _ => None,
+    };
+    let theirs = style
+        .tile
+        .map(|t| t.map(|t| (t.blob.to_string(), t.world_size)));
+    d.eq("canvas tile", theirs, tile);
     for (l, mine) in doc.layers().iter().zip(&canvas.layers) {
         let mut theirs = Vec::new();
         for run in l.paint_order() {
@@ -267,6 +393,7 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
         Some(Any::String(s)) => s.to_string(),
         _ => String::new(),
     };
+    let yes = |k: &str| mine.fields.get(k) == Some(&Any::Bool(true));
     d.eq(
         &format!("{what} transform"),
         (
@@ -283,23 +410,55 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
                 close(&theirs.rect, &mine.rect),
             );
         }
-        (Some(a), Some(Anchor::Pdf { frame, page, .. })) => {
+        (
+            Some(a),
+            Some(Anchor::Pdf {
+                frame,
+                page,
+                at,
+                reference,
+                world,
+            }),
+        ) => {
             let BlockAnchorTarget::Pdf(p) = &a.target else {
                 panic!()
             };
-            d.eq("PDF anchor", (u(a.frame), u(p.page)), (*frame, *page));
+            d.eq(
+                "PDF anchor",
+                (u(a.frame), u(p.page), p.point, p.reference_scale, p.world),
+                (*frame, *page, *at, *reference, *world),
+            );
         }
         (
             Some(a),
             Some(Anchor::Text {
-                frame, at, world, ..
+                frame,
+                node,
+                gap,
+                before,
+                shared,
+                at,
+                world,
             }),
         ) => {
+            let BlockAnchorTarget::Text(p) = &a.target else {
+                panic!()
+            };
             d.eq(
                 "anchor",
-                (u(a.frame), a.d, a.fallback),
-                (*frame, *at, *world),
+                (u(a.frame), a.d, a.fallback, p.space_before),
+                (*frame, *at, *world, *before),
             );
+            let theirs = p.shared.as_ref().map(|s| (u(s.id), s.height));
+            d.eq(
+                "anchor space",
+                (p.makes_space, theirs),
+                (gap.is_some(), shared.zip(gap.flatten())),
+            );
+            let slots = doc.page_slots(a.frame);
+            if let Some(slot) = slots.iter().find(|s| s.id == id) {
+                d.eq("anchor node", slot.node, node.unwrap_or(0));
+            }
         }
         (a, b) => d.0.push(format!("{what} anchor {a:?} {}", b.is_some())),
     }
@@ -327,6 +486,12 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
                 [*size, *color as f32],
                 [number("size"), number("color")],
             );
+            let face = doc.text_face(id);
+            d.eq(
+                &what,
+                (face.family.as_deref().unwrap_or(""), face.bold, face.italic),
+                (&*string("fontFamily"), yes("bold"), yes("italic")),
+            );
         }
         BlockKind::Latex { src, color } => {
             d.eq(
@@ -348,27 +513,114 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             );
             let crop = ["cropX", "cropY", "cropW", "cropH"].map(number);
             d.eq(&what, i.crop, crop);
-        }
-        BlockKind::Shape { shape, size, .. } => {
             d.eq(
                 &what,
-                (shape.name().to_owned(), *size),
-                (string("shape"), number("size")),
+                i.source_size.map(|v| v as f32),
+                ["sourceWidth", "sourceHeight"].map(number),
             );
+            let url = Some(string("sourceUrl")).filter(|u| !u.is_empty());
+            d.eq(&what, &i.source_url, &url);
         }
-        BlockKind::Audio { transcript, .. } => d.eq(
-            &what,
-            transcript
-                .iter()
-                .map(|s| (s.start, s.text.clone()))
-                .collect::<Vec<_>>(),
-            mine.captions
-                .iter()
-                .map(|c| (c.1[0] as f32, c.2.clone()))
-                .collect(),
-        ),
-        BlockKind::CodeOutput { .. } => {}
-        BlockKind::Pdf { .. } => {
+        BlockKind::Shape {
+            shape,
+            color,
+            size,
+            dashed,
+            filled,
+        } => {
+            d.eq(
+                &what,
+                (shape.name().to_owned(), *size, *color as f32),
+                (string("shape"), number("size"), number("color")),
+            );
+            d.eq(&what, (*dashed, *filled), (yes("dashed"), yes("filled")));
+            let points = match mine.fields.get("pts") {
+                Some(Any::Buffer(b)) => b
+                    .chunks(4)
+                    .map(|c| f32::from_le_bytes(c.try_into().unwrap()))
+                    .collect(),
+                _ => vec![],
+            };
+            d.eq(&what, shape.unit_points(), points);
+        }
+        BlockKind::Audio { transcript, .. } => {
+            d.eq(
+                &what,
+                transcript
+                    .iter()
+                    .map(|s| (s.start, s.end, s.text.clone()))
+                    .collect::<Vec<_>>(),
+                mine.captions
+                    .iter()
+                    .map(|c| (c.1[0] as f32, c.1[1] as f32, c.2.clone()))
+                    .collect(),
+            );
+            let theirs = doc.audio_source(id).map(|s| {
+                let names = [s.codec, s.mime_type, s.file_name];
+                (s.blob.to_string(), names, s.duration)
+            });
+            let source = match mine.fields.get("audio_source") {
+                Some(Any::Array(a)) => raw::recording(a),
+                _ => None,
+            };
+            d.eq(&what, theirs, source);
+            let claim = Some(string("transcribingPeerId"))
+                .filter(|c| !c.is_empty() && mine.captions.is_empty());
+            d.eq(&what, doc.audio_claim(id).map(|c| c.to_string()), claim);
+            let creator = string("creatorPeerId");
+            let own = !creator.is_empty() && creator == doc.peer_id();
+            d.eq(&what, doc.is_local_audio(id), own);
+        }
+        BlockKind::CodeOutput { source, sizing } => {
+            let saved = Some(string("saved")).filter(|s| !s.is_empty());
+            let link = raw::id_of(&string("page")).zip(raw::id_of(&string("code")));
+            let pinned = saved.is_some() || yes("detached");
+            let manual = mine.fields.get("auto_size") == Some(&Any::Bool(false));
+            d.eq(
+                &what,
+                (
+                    source.placement() == OutputPlacement::Pinned,
+                    *sizing == Sizing::Manual,
+                ),
+                (pinned, manual),
+            );
+            let live = match source {
+                OutputSource::Live { frame, node, .. } => Some((u(*frame), u(*node))),
+                _ => None,
+            };
+            d.eq(&what, live, link.filter(|_| saved.is_none()));
+            if let OutputSource::Snapshot(run) = source {
+                let mine = saved.as_deref().map(|s| serde_json::from_str(s).unwrap());
+                d.eq(&what, serde_json::to_value(run).ok(), mine);
+            }
+            d.eq(&what, doc.saved_output_payload(id), saved);
+            let authored = match mine.fields.get("provenance") {
+                Some(Any::Buffer(b)) if b.len() == 32 => {
+                    let id = |b: &[u8]| u128::from_be_bytes(b.try_into().unwrap());
+                    Some((id(&b[..16]), id(&b[16..]))).filter(|p| p.0 != 0 && p.1 != 0)
+                }
+                _ => None,
+            };
+            let theirs = doc.output_provenance(id).map(|p| (u(p.frame), u(p.node)));
+            d.eq(&what, theirs, authored.or(live));
+        }
+        BlockKind::Pdf { blob, .. } => {
+            let media = match &mine.fields["pdfSource"] {
+                Any::Array(a) => raw::digest(&a[0]),
+                _ => None,
+            };
+            d.eq(&what, Some(blob.to_string()), media);
+            let name = doc.pdf_file_name(id).unwrap_or_default();
+            d.eq(&what, name, string("pdfFileName"));
+            let row = string("pdfLayout") == "horizontal";
+            d.eq(&what, doc.pdf_horizontal(id), row);
+            for p in doc.pdf_original_pages(id).unwrap() {
+                let mine = match mine.page_text.get(&p.id.to_string()) {
+                    Some(Any::String(s)) => Some(s.to_string()),
+                    _ => None,
+                };
+                d.eq(&what, doc.pdf_extracted_text(id, p.id), mine);
+            }
             let pages = doc.pdf_pages(id).unwrap();
             d.eq(
                 &what,
@@ -398,6 +650,28 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
                 &what,
                 (p.page_h, p.margin),
                 (number("page_h"), number("margin")),
+            );
+            let name = Some(string("name")).filter(|n| !n.trim().is_empty());
+            let spacing = LineSpacing::parse(&string("lineSpacing"));
+            let layout = match string("layout").as_str() {
+                "continuous" => Layout::Continuous,
+                _ => Layout::Vertical,
+            };
+            let preset = match string("preset").as_str() {
+                "letter" => Some(Preset::Letter),
+                "a4" => Some(Preset::A4),
+                _ => None,
+            };
+            d.eq(
+                &what,
+                (&*p.name, p.preset, p.layout, p.page_numbers, p.line_spacing),
+                (
+                    name.as_deref().unwrap_or("Page Frame"),
+                    preset,
+                    layout,
+                    yes("page_numbers"),
+                    spacing.unwrap_or_default(),
+                ),
             );
             d.eq(
                 &what,
@@ -447,13 +721,39 @@ fn node(d: &mut Diff, n: &Node, m: &raw::Node) {
         shown.iter_mut().for_each(|run| run.1.clear());
     }
     d.runs(&what, &n.data(), &shown, n.kind.is_rich());
-    d.eq(
-        &what,
-        n.style.iter().map(|s| s.0.clone()).collect::<Vec<_>>(),
-        m.style.keys().cloned().collect(),
-    );
-    if let Kind::Figure { caption, .. } = &n.kind {
+    d.eq(&what, props(&n.style), m.style.clone());
+    let field = |k: &str| m.fields.get(k).cloned();
+    if let Some(kind) = kind_of(&m.kind, &field) {
+        d.eq(&what, &n.kind, &kind);
+    }
+    if let Kind::Figure {
+        src,
+        alt,
+        width,
+        aspect,
+        caption,
+    } = &n.kind
+    {
         d.runs("caption", caption, &m.caption, true);
+        let text = |k: &str| match field(k) {
+            Some(Any::String(s)) => s.to_string(),
+            Some(v) => raw::digest(&v).map_or(String::new(), |d| format!("blob:{d}")),
+            None => String::new(),
+        };
+        let number = |k: &str| match field(k) {
+            Some(Any::Number(n)) => n.as_f64().map(|v| v as f32),
+            _ => None,
+        };
+        d.eq(
+            &what,
+            (src, alt, *width, *aspect),
+            (
+                &text("src"),
+                &text("alt"),
+                number("width").filter(|w| (0.15..1.).contains(w)),
+                number("aspect").filter(|a| a.is_finite() && *a > 0.),
+            ),
+        );
     }
     let (Kind::Table(t), Some(m)) = (&n.kind, &m.table) else {
         return;
@@ -461,6 +761,23 @@ fn node(d: &mut Diff, n: &Node, m: &raw::Node) {
     d.eq("columns", &t.columns, &m.columns);
     d.eq("ratios", &t.ratios, &m.ratios);
     d.eq("head", &t.head, &m.head);
+    let align = t.align.iter().map(|a| match a {
+        Align::None => "",
+        Align::Left => "left",
+        Align::Center => "center",
+        Align::Right => "right",
+    });
+    d.eq("align", align.collect::<Vec<_>>(), {
+        let known = |a: &'_ String| ["left", "center", "right"].into_iter().find(|k| k == a);
+        m.align.iter().map(|a| known(a).unwrap_or("")).collect()
+    });
+    d.eq(
+        "column style",
+        t.col_style.iter().map(props).collect(),
+        m.style.clone(),
+    );
+    let widths = m.widths.iter().map(|((r, c), w)| (*r, *c, *w)).collect();
+    d.eq("widths", &t.widths, &widths);
     d.eq("rows", t.row_count(), m.rows.len().max(1));
     for (r, row) in m.cells.iter().enumerate() {
         for (c, cell) in row.iter().enumerate() {
@@ -477,6 +794,23 @@ fn node(d: &mut Diff, n: &Node, m: &raw::Node) {
             d.eq("cell header", data.and_then(|d| d.header), cell.header);
             let spacing = data.and_then(|d| d.spacing).map(|s| s.as_str().to_owned());
             d.eq("cell spacing", spacing, cell.spacing.clone());
+            let mut at = 0;
+            let mut kinds = vec![(0, cell.kind.as_ref().map_or(Kind::Para, cell_kind))];
+            for (content, _) in &cell.runs {
+                if let Err(Any::Map(m)) = content
+                    && let Some(kind) = m.get("block")
+                {
+                    kinds.push((at, cell_kind(kind)));
+                }
+                at += content.as_ref().map_or(1, String::len);
+            }
+            let first = data.and_then(|d| d.kind.clone()).unwrap_or(Kind::Para);
+            let breaks = data.into_iter().flat_map(|d| d.breaks.iter().cloned());
+            d.eq(
+                "cell kinds",
+                [(0, first)].into_iter().chain(breaks).collect(),
+                kinds,
+            );
         }
     }
 }
@@ -647,6 +981,151 @@ fn figure() -> Kind {
     }
 }
 
+fn merged() -> Table {
+    let mut t = Table::blank(2, 3);
+    t.data_mut(0, 1).span = [2, 2];
+    t.widths = vec![(0, 0, 70), (0, 1, 80), (0, 2, 90)];
+    t
+}
+
+fn add_media(
+    d: &mut Document,
+    layer: LayerId,
+    [x, y]: [f32; 2],
+    page: Id,
+    pick: &mut dyn FnMut(usize) -> usize,
+) {
+    let kind = match pick(4) {
+        0 => BlockKind::Shape {
+            shape: [
+                Shape::Line([[0., 1.], [1., 0.25]]),
+                Shape::Triangle([[0., 1.], [1., 1.], [0.3, 0.]]),
+                Shape::Quad([[0., 0.2], [1., 0.], [0.9, 1.], [0.1, 0.8]]),
+                Shape::Ellipse,
+            ][pick(4)]
+            .clone(),
+            color: pick(9) as u32,
+            size: 1. + y,
+            dashed: pick(2) == 0,
+            filled: pick(2) == 0,
+        },
+        1 => BlockKind::Image(ImageBlock {
+            blob: d.blobs.insert(b"image".as_slice().into()),
+            source_size: [640, 480],
+            crop: [x, y, 20.5, 30.],
+            source_url: (pick(2) == 0).then(|| format!("https://a.b/{x}.png")),
+        }),
+        2 => BlockKind::Audio {
+            blob: None,
+            transcript: vec![],
+        },
+        _ => {
+            let node = d
+                .find_block(page)
+                .and_then(|_| d.nodes(page).first().map(|n| n.id));
+            let placement = OutputPlacement::Attached;
+            BlockKind::CodeOutput {
+                source: match node {
+                    Some(node) => OutputSource::Live {
+                        frame: page,
+                        node,
+                        placement,
+                    },
+                    None => OutputSource::Empty { placement },
+                },
+                sizing: Sizing::Automatic,
+            }
+        }
+    };
+    d.add_block(layer, [x, y, 40., 30.], kind);
+}
+
+fn edit_media(d: &mut Document, pick: &mut dyn FnMut(usize) -> usize) {
+    let media: Vec<_> = d
+        .layers()
+        .iter()
+        .flat_map(|l| d.blocks(l.id))
+        .cloned()
+        .filter(|b| {
+            matches!(
+                b.kind,
+                BlockKind::Audio { .. } | BlockKind::CodeOutput { .. }
+            )
+        })
+        .collect();
+    let Some(b) = media.get(pick(media.len().max(1))) else {
+        return;
+    };
+    let rect = [b.rect[0], b.rect[1] + 3., b.rect[2] + 5., b.rect[3]];
+    match (&b.kind, pick(3)) {
+        (BlockKind::Audio { blob: None, .. }, 0) => _ = d.claim_audio_transcription(b.id),
+        (
+            BlockKind::Audio {
+                blob: Some(blob), ..
+            },
+            0 | 1,
+        ) => {
+            let said = |start: f32| Segment {
+                start,
+                end: start + 1.25,
+                text: format!("at {start}"),
+            };
+            d.publish_audio_transcript(b.id, &blob, &[said(0.), said(2.5)]);
+        }
+        (BlockKind::Audio { .. }, i) => {
+            let source = AudioSource {
+                blob: d.blobs.insert([b'a', i as u8].as_slice().into()),
+                codec: "encoded".into(),
+                mime_type: "audio/mpeg".into(),
+                file_name: format!("{i}.mp3"),
+                duration: 3.75,
+            };
+            d.set_audio_source(b.id, source);
+        }
+        (_, 0) => d.set_output_rect(b.id, rect, OutputEdit::Pin),
+        (_, 1) => d.set_output_rect(b.id, rect, OutputEdit::Resize),
+        _ => _ = d.snapshot_output(b.id, rect, run()),
+    }
+}
+
+fn run() -> RunOutput {
+    RunOutput {
+        language: Lang::Python,
+        items: vec![RunItem::Line {
+            stream: Stream::Stderr,
+            text: "héllo".into(),
+        }],
+        dropped: 2,
+        result: Some(RunResult {
+            exit_code: Some(1),
+            duration_ms: 1234,
+            error: Some("failed".into()),
+            cancelled: false,
+        }),
+    }
+}
+
+fn style_edit(d: &mut Document, pick: &mut dyn FnMut(usize) -> usize) -> CanvasStyleEdit {
+    let mode = [
+        None,
+        Some(CanvasColorMode::Theme),
+        Some(CanvasColorMode::Custom),
+    ][pick(3)];
+    let color = (pick(3) > 0).then(|| format!("#0000{:02x}", pick(256)));
+    let tile = CanvasTile {
+        blob: d.blobs.insert(b"tile".as_slice().into()),
+        world_size: [1. + pick(200) as f32, 12.5],
+    };
+    match pick(6) {
+        0 => CanvasStyleEdit::Pattern([None, Some(CanvasPattern::Image)][pick(2)]),
+        1 => CanvasStyleEdit::BackgroundMode(mode),
+        2 => CanvasStyleEdit::Background(color),
+        3 => CanvasStyleEdit::PatternMode(mode),
+        4 => CanvasStyleEdit::PatternColor(color),
+        _ => CanvasStyleEdit::Tile([None, Some(None), Some(Some(tile))][pick(3)].clone()),
+    }
+}
+
 fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) -> usize) {
     let [page, pdf, text] = frames;
     let layers: Vec<_> = d.layers().iter().map(|l| (l.id, l.strokes())).collect();
@@ -669,7 +1148,7 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
         },
         Kind::Math,
         Kind::Rule,
-        Kind::Table(Box::new(Table::blank(1, 2))),
+        Kind::Table(Box::new(merged())),
     ];
     let kind = kinds[pick(9)].clone();
     let nodes = if d.find_block(page).is_some() {
@@ -683,7 +1162,7 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
         .copied()
         .filter(|b| *b != page && *b != pdf)
         .nth(pick(4));
-    let op = pick(28);
+    let op = pick(45);
     let node = pick(nodes.max(1));
     match op {
         0 | 1 => {
@@ -814,6 +1293,60 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
         }
         25 => _ = d.set_node_kind(page, node, kind),
         26 => _ = d.insert_object(page, Pos { node, at: 0 }, "y"),
+        28..=33 => add_media(d, layer, [x, y], page, pick),
+        34 | 35 => edit_media(d, pick),
+        36 => {
+            let edit = style_edit(d, pick);
+            d.edit_canvas_style(edit);
+        }
+        37 => {
+            let spacing = [None, Some(LineSpacing::Compact), Some(LineSpacing::Relaxed)];
+            d.set_node_line_spacing(page, node, spacing[pick(3)]);
+            d.set_node_style(page, node, "later", Some(Prop::Num(x.into())));
+        }
+        38 => {
+            let family = MarkEdit::Family(Some("serif".into()));
+            let edits = [family, MarkEdit::Bold(true), MarkEdit::Italic(pick(2) == 0)];
+            d.style_text_block(text, &edits[pick(3)]);
+        }
+        39 => {
+            d.set_pdf_file_name(pdf, ["a.pdf", "b.pdf"][pick(2)]);
+            d.set_pdf_horizontal(pdf, pick(2) == 0);
+            if let Some(p) = d
+                .pdf_original_pages(pdf)
+                .and_then(|p| p.get(pick(3)).copied())
+            {
+                d.set_pdf_extracted_text(pdf, &[(p.id, format!("page {x}"))]);
+            }
+        }
+        40 => {
+            let mut p = [Page::custom(), Page::preset(Preset::Letter)][pick(2)].clone();
+            (p.name, p.margin, p.page_numbers) = (format!("P{x}"), x / 2., pick(2) == 0);
+            if pick(2) == 0 {
+                (p.layout, p.line_spacing) = (Layout::Continuous, LineSpacing::Double);
+            }
+            d.set_kind(page, BlockKind::Page(p));
+        }
+        41 => {
+            let object = [
+                InlineObject::HardBreak,
+                InlineObject::Mention {
+                    id: "m".into(),
+                    label: "Ada".into(),
+                },
+                InlineObject::NoteLink {
+                    title: "Lab".into(),
+                    note_id: Some("n".into()),
+                    page_frame_id: None,
+                },
+            ][pick(3)]
+            .clone();
+            d.insert_inline_object(page, Pos { node, at: 0 }, object);
+        }
+        42 => {
+            d.set_figure_width(page, node, Some(x / 300.));
+            d.set_figure_aspect(page, node, y / 100.);
+        }
         _ => {
             let table = (0..nodes).find(|i| matches!(d.nodes(page)[*i].kind, Kind::Table(_)));
             let Some(node) = table else {
@@ -826,7 +1359,7 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
             let (rows, cols) = (t.row_count(), t.columns.clone());
             let (row, c) = (pick(rows), pick(cols.len().max(1)));
             let Some(col) = cols.get(c) else { return };
-            match pick(10) {
+            match pick(16) {
                 0 => _ = d.table_add_row(page, node, row),
                 1 => _ = d.table_remove_row(page, node, row),
                 2 => _ = d.table_move_row(page, node, row, pick(rows)),
@@ -844,6 +1377,12 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
                         &vec![1. / cols.len() as f64; cols.len()],
                     )
                 }
+                9 | 10 => _ = d.set_table_cell_kind(page, node, row, col, 0, &kind),
+                11 | 12 => _ = d.split_table_cell(page, node, row, col, 0, &kind),
+                13 => {
+                    _ = d.set_table_width(page, node, row, c, NonZeroU32::new(pick(200) as u32))
+                }
+                14 => _ = d.set_col_style(page, node, col, "later", Some(Prop::Num(x.into()))),
                 _ => _ = d.edit_table_cell(page, node, row, col, 0..0, "cell\n"),
             }
         }
@@ -1242,7 +1781,7 @@ fn every_block_kind_written_from_the_key_table_is_shown_beside_a_broken_one() {
                 ("cropY", n(0.)),
                 ("cropW", n(crop)),
                 ("cropH", n(32.)),
-                ("sourceUrl", Any::Null.into()),
+                ("sourceUrl", t("https://a.b/i.png")),
             ],
         )
     };
@@ -1319,6 +1858,8 @@ fn every_block_kind_written_from_the_key_table_is_shown_beside_a_broken_one() {
         Any::from("a.wav"),
         Any::from(3.),
     ];
+    let mut unnamed = recording.clone();
+    unnamed[1] = Any::from("");
     let shape = |points: &[f32]| {
         block_of(
             "shape",
@@ -1329,10 +1870,26 @@ fn every_block_kind_written_from_the_key_table_is_shown_beside_a_broken_one() {
                 ("color", n(1.)),
                 ("size", n(2.)),
                 ("dashed", on(false)),
-                ("filled", on(false)),
+                ("filled", on(true)),
             ],
         )
     };
+    let card = |page: In, saved: &str| {
+        block_of(
+            "code_output",
+            7.,
+            [
+                ("page", page),
+                ("code", t(&raw::id_text(1))),
+                ("detached", on(true)),
+                ("saved", t(saved)),
+                ("auto_size", on(false)),
+                ("provenance", b(ids(&[0x20, 2]))),
+            ],
+        )
+    };
+    let frame = || t(&raw::id_text(0x20));
+    let run = r#"{"language":"python","items":[{"kind":"line","stream":"stdout","text":"hi"}],"dropped":3,"result":{"exitCode":null,"durationMs":5,"error":"killed","cancelled":true}}"#;
     let anchor = |bits: u8, node: u128, d: f32| {
         let numbers = floats(&[d, 2., 3., 4., 1.]);
         b([
@@ -1394,6 +1951,10 @@ fn every_block_kind_written_from_the_key_table_is_shown_beside_a_broken_one() {
                     ("pdfSource", source(300.)),
                     ("pdfOrder", order),
                     ("pdfFileName", t("a.pdf")),
+                    (
+                        "pdfPageText",
+                        keyed([(0x51, t("one")), (0x52, n(2.)), (0x99, t("unknown"))]),
+                    ),
                     ("pdfLayout", t("horizontal")),
                 ],
             ),
@@ -1426,9 +1987,28 @@ fn every_block_kind_written_from_the_key_table_is_shown_beside_a_broken_one() {
                 [
                     ("audio_source", Any::from(recording.to_vec()).into()),
                     ("audioCaptions", captions.into()),
+                    ("creatorPeerId", t("laptop")),
+                    ("transcribingPeerId", t("phone")),
                 ],
             ),
         ),
+        (
+            0x22,
+            block_of(
+                "audio",
+                6.,
+                [
+                    ("audio_source", Any::from(unnamed.to_vec()).into()),
+                    ("transcribingPeerId", t("phone")),
+                ],
+            ),
+        ),
+        (0x23, card(frame(), "")),
+        (0x24, card(frame(), run)),
+        (0x25, card(t("junk"), r#"{"later":[1]}"#)),
+        (0x26, card(t(""), "")),
+        (0x27, card(t("junk"), "")),
+        (0x28, card(frame(), "not JSON")),
         (
             0x1d,
             block_of(
@@ -1457,7 +2037,13 @@ fn every_block_kind_written_from_the_key_table_is_shown_beside_a_broken_one() {
             ),
         ),
     ];
-    let expect = [0x10, 0x12, 0x14, 0x15, 0x17, 0x19, 0x1a, 0x1c, 0x1d];
+    let expect = [
+        0x10, 0x12, 0x14, 0x15, 0x17, 0x19, 0x1a, 0x1c, 0x1d, 0x22, 0x23, 0x24, 0x25,
+    ];
+    let In::Any(blob) = media() else {
+        unreachable!()
+    };
+    let tile = Any::from(vec![blob, Any::from(256.), Any::from(0.5)]);
     let doc = write(
         vec![],
         blocks,
@@ -1467,6 +2053,9 @@ fn every_block_kind_written_from_the_key_table_is_shown_beside_a_broken_one() {
                 ("pattern", t("dots")),
                 ("background", t("#123456")),
                 ("patternMode", t("later")),
+                ("backgroundMode", t("custom")),
+                ("patternColor", t("#abcdef")),
+                ("tile", tile.into()),
             ]);
             let colors = m([
                 ("9", b([1, 2, 3, 4])),
@@ -1503,6 +2092,9 @@ fn every_block_kind_written_from_the_key_table_is_shown_beside_a_broken_one() {
     assert_eq!(heard, ["first", "second"]);
     assert_eq!(doc.colors(), [(9, [1, 2, 3, 4]), (127, [5; 4])]);
     assert_eq!(doc.canvas_style().pattern_mode, None);
+    assert_eq!(doc.audio_source(get(0x22)), None);
+    let live = |id| u(doc.output_provenance(get(id)).unwrap().node);
+    assert_eq!([live(0x23), live(0x24)], [2, 2]);
 }
 
 #[test]
@@ -1521,6 +2113,14 @@ fn page_nodes_written_from_the_key_table_are_shown_beside_broken_ones() {
     let [c1, c2, c3] = [0xc1u128, 0xc2, 0xc3].map(raw::id_text);
     let key = |c: &str, field: &str| -> &'static str { format!("{c}:{field}").leak() };
     let c = [c1.clone().leak(), c2.clone().leak(), c3.clone().leak()].map(|c: &mut str| &*c);
+    let kind = |name: &str, level: f64| {
+        let fields = [
+            ("kind", name.into()),
+            ("level", level.into()),
+            ("checked", true.into()),
+        ];
+        object(fields.map(|(k, v): (&str, Any)| (k.to_owned(), v)))
+    };
     let rows = keyed([
         row(
             vec![
@@ -1529,6 +2129,9 @@ fn page_nodes_written_from_the_key_table_are_shown_beside_broken_ones() {
                 (":head", on(true)),
                 (key(c[0], "h"), on(false)),
                 (key(c[1], "ls"), t("double")),
+                (key(c[1], "w"), n(120.)),
+                (key(c[2], "w"), n(0.)),
+                (key(c[0], "k"), In::Any(kind("task", 3.))),
             ],
             0xd1,
         ),
@@ -1541,7 +2144,11 @@ fn page_nodes_written_from_the_key_table_are_shown_beside_broken_ones() {
             0xd2,
         ),
         row(
-            vec![(c[2], y("z")), (key(c[2], "cols"), t("nonsense"))],
+            vec![
+                (c[2], y("z")),
+                (key(c[2], "cols"), t("nonsense")),
+                (key(c[0], "w"), n(33.)),
+            ],
             0xd3,
         ),
         row(vec![(c[0], y("deleted")), (":gone", on(true))], 0xd4),
@@ -1554,6 +2161,9 @@ fn page_nodes_written_from_the_key_table_are_shown_beside_broken_ones() {
         ),
         ("rowRecords", rows),
         (format!("align.{c2}").leak() as &str, t("right")),
+        (format!("align.{c3}").leak(), t("later")),
+        (format!("col.{c1}.shade").leak(), n(0.5)),
+        (format!("col.{c1}.map").leak(), m([])),
         (
             "colRatios",
             In::Any(object([
@@ -1614,7 +2224,10 @@ fn page_nodes_written_from_the_key_table_are_shown_beside_broken_ones() {
         f.extend([
             ("page_h".into(), n(400.)),
             ("margin".into(), n(20.)),
-            ("name".into(), t("P")),
+            ("name".into(), t(" ")),
+            ("preset".into(), t("a4")),
+            ("layout".into(), t("continuous")),
+            ("lineSpacing".into(), t("relaxed")),
             ("page_numbers".into(), on(true)),
         ]);
         f.extend(fields.into_iter().map(|(k, v)| (k.to_owned(), v)));
@@ -1683,6 +2296,37 @@ fn page_nodes_written_from_the_key_table_are_shown_beside_broken_ones() {
             object([("type".to_owned(), Any::from("hardBreak"))]),
         );
         text.insert_embed(txn, 6, object([("type".to_owned(), Any::from("later"))]));
+        let typed = |fields: Vec<(&str, Any)>| {
+            object(fields.into_iter().map(|(k, v)| (k.to_owned(), v)))
+        };
+        let mention = vec![
+            ("type", "mention".into()),
+            ("id", "1".into()),
+            ("label", "Ada".into()),
+        ];
+        let link = vec![
+            ("type", "noteLink".into()),
+            ("title", "Lab".into()),
+            ("noteId", Any::Null),
+            ("pageFrameId", "f".into()),
+        ];
+        // One key too many makes it a later form.
+        let extra = [link.clone(), vec![("more", Any::Null)]].concat();
+        for (i, fields) in [mention, link, extra].into_iter().enumerate() {
+            text.insert_embed(txn, 7 + i as u32, typed(fields));
+        }
+        let mut at = page;
+        for key in [&raw::id_text(11), "rowRecords", &raw::id_text(0xd1)] {
+            let Some(yrs::Out::YMap(next)) = at.get(txn, key) else {
+                unreachable!()
+            };
+            at = next;
+        }
+        let Some(yrs::Out::YText(cell)) = at.get(txn, &raw::id_text(0xc1)) else {
+            unreachable!()
+        };
+        cell.insert_embed(txn, 1, object([("block".to_owned(), kind("h", 9.))]));
+        cell.insert(txn, 2, "tail");
     });
     agree(&doc);
     let page = raw::id_text(0x20).parse().unwrap();
