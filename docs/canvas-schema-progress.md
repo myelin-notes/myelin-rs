@@ -324,3 +324,4 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] D68 is implemented. Pieces of erased ink share one gap through reload, peers, undo and concurrent cuts, so erasing does not lengthen a page.
 - [x] D82 is implemented. Ink copied with a page or PDF stays attached to the copy, and unresolved ink pastes as a free stroke where it showed. Plain text pastes as a text box.
 - [ ] `page_slots` reads about 0.06 microseconds slower per ink in a debug build. Measure it in release with the final benchmarks. The whole-stroke eraser still deletes attached ink one stroke at a time.
+- [x] Dashed ink stays dashed when zoomed out. Below 100% zoom the renderer joined the dashes of each stroke into a solid line.

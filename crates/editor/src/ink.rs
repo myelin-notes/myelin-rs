@@ -225,23 +225,20 @@ impl Lods {
 
     fn build(&mut self, l0: &[[u32; 2]], s: &mut Scratch) {
         let color = unpack(l0[0]).1;
-        s.pts[0].clear();
-        s.pts[0].extend(l0.iter().map(|w| unpack(*w).0));
-        for k in 1..LEVELS {
-            let mut out = std::mem::take(&mut s.pts[k]);
-            rdp(&s.pts[k - 1], TOL[k - 1], &mut out, &mut s.stack);
-            s.pts[k] = out;
+        self.levels.iter_mut().for_each(Vec::clear);
+        // Each dash is simplified alone, or a zoomed-out dashed line would join up.
+        for run in l0.chunk_by(|_, next| unpack(*next).2) {
+            s.pts[0].clear();
+            s.pts[0].extend(run.iter().map(|w| unpack(*w).0));
+            for k in 1..LEVELS {
+                let mut out = std::mem::take(&mut s.pts[k]);
+                rdp(&s.pts[k - 1], TOL[k - 1], &mut out, &mut s.stack);
+                self.levels[k - 1]
+                    .extend(out.iter().enumerate().map(|(i, p)| pack(*p, color, i > 0)));
+                s.pts[k] = out;
+            }
         }
-        self.bounds(s.pts[0].iter().copied());
-        for k in 1..LEVELS {
-            self.levels[k - 1].clear();
-            self.levels[k - 1].extend(
-                s.pts[k]
-                    .iter()
-                    .enumerate()
-                    .map(|(i, p)| pack(*p, color, i > 0)),
-            );
-        }
+        self.bounds(l0.iter().map(|w| unpack(*w).0));
         // Each level is checked, as simplifying can fold a stroke that wasn't.
         let highlight = is_highlight(l0[0]);
         self.overlaps = std::array::from_fn(|k| {

@@ -833,3 +833,25 @@ fn reordered_strokes_keep_their_relative_order_during_group_drag() {
         ]
     );
 }
+
+#[test]
+fn a_dashed_line_keeps_its_gaps_at_every_level() {
+    let line: Vec<P3> = (0..=100).map(|i| [i as f32 * 10.0, 0.0, 2.0]).collect();
+    let dashed = myelin_core::stroke::from_pen_points(&line, 1, Some(4.0)).unwrap();
+    let myelin_core::stroke::Geometry::Packed(words) = &dashed else {
+        panic!("packed")
+    };
+    let starts = |w: &[[u32; 2]]| -> Vec<P3> {
+        w.iter()
+            .map(|w| unpack(*w))
+            .filter(|u| !u.2)
+            .map(|u| u.0)
+            .collect()
+    };
+    assert!(starts(words).len() > 10);
+    let mut ink = Ink::default();
+    ink.add(words);
+    for k in 0..LEVELS {
+        assert_eq!(starts(ink.staged(k).1), starts(words), "level {k}");
+    }
+}
