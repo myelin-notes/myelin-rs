@@ -1,10 +1,10 @@
 # Canvas storage contract
 
-Draft under review. No format has been approved for migration.
+This document defines canvas major version 1. It is a draft until its golden fixtures are checked in.
 
 ## Compatibility boundary
 
-Only the new format may enter normal document loading and synchronization. New-format peers must support incremental updates. Reject unmarked snapshots including empty CRDT updates. Create fresh documents explicitly. Legacy interpretation belongs exclusively to a future one-way Tauri converter. Existing development snapshots require no recovery path.
+Only the new format may enter normal document loading and synchronization. New-format peers must support incremental updates. Reject unmarked snapshots including empty CRDT updates. Create fresh documents explicitly. Legacy interpretation belongs exclusively to a future one-way Tauri converter.
 
 ## Snapshot boundary
 
@@ -19,15 +19,15 @@ A complete snapshot is the following byte sequence. The header is fixed at eight
 
 The empty document is exactly `4d 59 45 4c 49 4e 01 01 00 00`. Missing files, zero bytes and raw `00 00` are distinct from this snapshot. Unsupported header values, truncated updates and trailing bytes are rejected. Ordinary additive fields retain the same major version. Repository metadata versions, the CRDT encoding and element payload codecs have separate meanings.
 
-Document::load constructs from a snapshot. Document::apply_snapshot merges a complete snapshot into a replica of the same document. The repository uses snapshots for sync, history and journaled file writes. An absent remote file allows first publication. An existing empty file fails admission. The decoder verifies framing, yrs syntax and root item shapes. Values inside the roots are checked when they are projected, as described under Admission.
+A snapshot either constructs a document or merges into a replica of the same document. The repository uses snapshots for sync, history and journaled file writes. An absent remote file allows first publication. An existing empty file fails admission. The decoder verifies framing, yrs syntax and root item shapes. Values inside the roots are checked when they are projected, as described under Admission.
 
 ## Collaboration
 
-Exchange Document::FORMAT during session setup. The transport must authenticate and route the peer to the correct document, supply its actual advertised format to Document::session and exclude incompatible clients. A format match alone cannot establish document identity. Do not infer the format from arbitrary update bytes.
+Exchange the major version and encoding bytes during session setup. The transport must authenticate and route the peer to the correct document, check its advertised format and exclude incompatible clients. A format match alone cannot establish document identity. Do not infer the format from arbitrary update bytes.
 
-Within that admitted context CanvasSession::state_vector and update_since generate differences, including deletes. CanvasSession::apply_update accepts exactly one raw update-v1 with no header. Duplicate delivery is supported. Pending changes must survive a checkpoint before their missing dependencies arrive. An independently persisted delta journal would need its own format and document binding before replay. There is no such journal in the Rust implementation today.
+Within that admitted context peers exchange state vectors and differences, including deletes. An incoming message is exactly one raw update-v1 with no header. Duplicate delivery is supported. Pending changes must survive a checkpoint before their missing dependencies arrive. An independently persisted delta journal would need its own format and document binding before replay.
 
-## Existing layer projection
+## Layers and buckets
 
 The layers root is a Y.Map keyed by UUID. Each layer is a Y.Map. The layerOrder root is a Y.Array of 33-byte placement markers in bottom-to-top order. Use the same tag and UUID layout as an element marker, with the layer UUID as target. Only a live layer whose placement token matches its marker participates at that position. Take the first matching marker, ignoring stale and duplicate references. Layers with absent or mismatched tokens follow marked layers in UUID order until a matching marker arrives. This fallback can limit moves involving malformed layers.
 
@@ -35,7 +35,7 @@ Create the layer and its marker in one transaction. To move, remove observed mar
 
 The layers map holds metadata only.
 
-| Key | Type | Current missing-field behavior |
+| Key | Type | When missing |
 |---|---|---|
 | placement | 16-byte UUID buffer | unresolved layer position |
 | visible | boolean | true |
@@ -43,7 +43,7 @@ The layers map holds metadata only.
 
 The buckets root is a Y.Map of storage buckets keyed by the UUID of the creating layer. Each bucket holds the following entries.
 
-| Key | Type | Current missing-field behavior |
+| Key | Type | When missing |
 |---|---|---|
 | strokes | Y.Array of geometry and placement buffers | no strokes or markers |
 | placements | Y.Map from element UUID to 16-byte winning marker UUID | no active placements |
@@ -75,13 +75,13 @@ Deleting layer X removes its visible record, observed layer placements and eleme
 
 ### Anchors and transforms
 
-An anchored block retains its own layer, visibility, stacking and lock through cross-layer movement. A hidden frame still supplies layout to independently visible dependent blocks. Its attached ink follows the page. Locally authored ink attachment, reattachment and release commit in one transaction and preserve the UUID and representable world placement. An owner bucket allocates pageInk and inkPlacement maps. Page-born geometry remains in the per-home-page UUID map in pageInk through conversion in either direction. Free-born geometry stays in its original packed array record. Anchor and release both write only the winning placement plus paint-order markers. Sparse geometry, palette, offset and lock edits stay in the owner bucket. The conversion offset and any independent sparse offset are applied in the current placement's coordinate space. Each authored page placement writes one atomic value in inkPlacement under the ink UUID. Reanchoring updates that value without replacing the geometry record. A placement alone cannot resurrect deleted geometry. Observed deletion removes the placed ink's membership, while deleting its original owner layer retains the bucket if that ink now belongs elsewhere.
+An anchored block retains its own layer, visibility, stacking and lock through cross-layer movement. A hidden frame still supplies layout to independently visible dependent blocks. Its attached ink follows the page. Locally authored ink attachment, reattachment and release commit in one transaction and preserve the UUID and representable world placement. An owner bucket allocates pageInk and inkPlacement maps. Page-born geometry stays in `pageInk`, keyed by ink UUID, through conversion in either direction. Free-born geometry stays in its original packed array record. Anchor and release both write only the winning placement plus paint-order markers. Sparse geometry, palette, offset and lock edits stay in the owner bucket. The conversion offset and any independent sparse offset are applied in the current placement's coordinate space. Each authored page placement writes one atomic value in inkPlacement under the ink UUID. Reanchoring updates that value without replacing the geometry record. A placement alone cannot resurrect deleted geometry. Observed deletion removes the placed ink's membership, while deleting its original owner layer retains the bucket if that ink now belongs elsewhere.
 
 An anchored block's displacement, target and last authored world position live in one atomic `anchorTarget` value, described under Typed block attachments. Its `x` and `y` must still be finite, but do not place it while that value is valid. A missing target uses the authored fallback and retains the anchor. Derived reflow never writes the fallback. When locks permit, an observed deletion unlinks surviving dependents at their current world position in the same transaction. Unlinking removes `anchorTarget` and writes the world rectangle. `anchorTarget` is the only stored block anchor, and `pageInk` with `inkPlacement` the only stored attached ink. A block's `frame`, `pos`, `space_before`, `makes_space`, `fallbackX` and `fallbackY` keys and a page block's `ink` map are unknown fields: ignored and preserved.
 
-D21 and D25 approve a shared sparse affine convention with signed independent scaling, rotation in radians about local zero, then translation. Layout extents remain local and independent. Identity stays implicit. Packed free ink remains in local coordinates, with a GPU transform for display. Inverse-local hit testing and conservative world bounds are required. Collapsed zero-scale ink retains authored values and finite inspection bounds. Sparse block transforms are stored, drawn and hit-tested. Ink carries no transform register; rotated and scaled ink keeps its linear map in the styled record header (D94, under Pen stroke records). D24 and D26–D28 separately require one permanent geometry identity and sparse winning ink placements in the owning bucket. Page-born ink geometry lives independently of its original page block within that bucket. Free-stroke cross-layer moves now use that register. The page variant uses an atomic binary payload. Its codec is implemented. Page placement is authored and projected through the owner register. A page anchor resolves by node UUID as described under Page anchors. Free/page conversions preserve the original backing and arbitrate with routing through the same owner register.
+Block transforms are sparse and affine: signed independent scaling, then rotation in radians about local zero, then translation. An absent field is the identity. Layout extents stay local and are not transformed. Ink carries no transform register; rotated and scaled ink keeps its linear map in the styled record header, under Pen stroke records.
 
-Block affine fields: `transformTranslation` and `transformScale` are eight-byte buffers of two little-endian finite f32 values, and `transformRotation` is a finite number in radians. A layout point `p` of a block with layout rect origin `o` shows at `o + translation + R(S(p − o))`, with signed scale. An identity value is removed, and a malformed value reads as absent. Shown bounds are computed, never stored. A flag uses only the translation. A block anchored to a transformed page or PDF takes its position from the frame's map, not its rotation or size. Rotating a block writes the translation and rotation and leaves `x`, `y`, `w` and `h` alone, so a concurrent move survives. Scaling a selection resizes layout rects, except that a code card stores `transformScale` and a page only moves (D95).
+Block affine fields: `transformTranslation` and `transformScale` are eight-byte buffers of two little-endian finite f32 values, and `transformRotation` is a finite number in radians. A layout point `p` of a block with layout rect origin `o` shows at `o + translation + R(S(p − o))`, with signed scale. An identity value is removed, and a malformed value reads as absent. Shown bounds are computed, never stored. A flag uses only the translation. A block anchored to a transformed page or PDF takes its position from the frame's map, not its rotation or size. Rotating a block writes the translation and rotation and leaves `x`, `y`, `w` and `h` alone, so a concurrent move survives. Scaling a selection resizes layout rects, except that a code card stores `transformScale` and a page only moves.
 
 | Page placement bytes | Value |
 |---|---|
@@ -115,21 +115,21 @@ Ink attached to a PDF page uses a fixed 76-byte value in the same register.
 
 A backing point g appears at page origin + page scale × displacement + (page scale ÷ reference scale) × g. Without its target it appears at fallback scale × g + fallback. The free, text and PDF variants compete for one register entry, so exactly one of them wins. The free conversion and PDF variants share their first two bytes and differ in length.
 
-When a winning page target is unavailable, the D31 projection uses the authored fallback in the prior live location or owner layer. The core retains unavailable assignments and exposes them through unresolved_ink, with explicit page reassignment through reassign_unresolved_ink. A late target can restore projection without a CRDT write. The content never moves automatically into an unrelated layer.
+When a winning page target is unavailable, projection uses the authored fallback in the prior live location or owner layer. An unavailable assignment is kept and can be reassigned explicitly. A late target can restore projection without a CRDT write. The content never moves automatically into an unrelated layer.
 
 ### Mixed stacking and reordering
 
 The shared strokes array carries implicit stroke positions and explicit references. Every block gets a marker on insertion. Ordinary handwriting adds no ordering bytes. A marker is exactly 33 bytes, tag 0x01 followed by the element UUID and a fresh placement UUID (16 bytes each). This length is disjoint from a packed stroke. The winning placement UUID resides in placements under the element UUID. Publish both in one transaction. Ignore stale, duplicated and dangling references. A missing target cannot be resurrected by a marker. An unplaced stroke appears at its geometry slot. Unplaced blocks follow marked elements within their band.
 
-Read the sequence in yrs order. Skip implicit positions for explicitly placed strokes. Emit each active marker once. Preserve relative order within each band. For example, geometry A, block marker X and geometry B draw A X B. Moving B down one step places a marker before X and leaves B’s geometry at its original slot. The visible order becomes A B X. Concurrent moves of B follow the shared map winner. D10 alias precedence applies. Document::reorder crosses one unselected neighbor per selected run inside each band. Layer::paint_order exposes the resulting block references and contiguous stroke ranges. Physical GPU ranges and projected indices are transient.
+Read the sequence in yrs order. Skip implicit positions for explicitly placed strokes. Emit each active marker once. Preserve relative order within each band. For example, geometry A, block marker X and geometry B draw A X B. Moving B down one step places a marker before X and leaves B’s geometry at its original slot. The visible order becomes A B X. Concurrent moves of B follow the shared map winner. Alias precedence, described under Free stroke cut records, applies. Raising or lowering crosses one unselected neighbour per selected run inside each band.
 
-D13 materializes individual sibling placements when inserting inside a split source slot. Under D14 newly cut pieces use the position observed by the cutter. Implicit pieces expand in source order. On explicitly placed pieces the eraser writes independent child markers directly after the observed marker. A concurrent reorder only moves the selected UUIDs. A cut and move can leave visible pieces on opposite sides of an image. The insertion, cut and property records replicate via normal yrs deltas.
+Inserting inside a split source slot writes individual placements for the sibling pieces. Newly cut pieces use the position observed by the cutter. Implicit pieces expand in source order. On explicitly placed pieces the eraser writes independent child markers directly after the observed marker. A concurrent reorder only moves the selected UUIDs. A cut and move can leave visible pieces on opposite sides of an image. The insertion, cut and property records replicate via normal yrs deltas.
 
 ## Identity
 
 Generate UUIDv4 with a random source. Accept non-nil UUIDs in canonical lowercase hyphenated text form, for example `00112233-4455-4677-8899-aabbccddeeff`. The corresponding binary form is `00 11 22 33 44 55 46 77 88 99 aa bb cc dd ee ff`. Client IDs remain internal to yrs. A UUID carries neither creator identity nor z-order. An audio block stores the creating device's id in the optional string `creatorPeerId`, and only that device may record into the empty block. A paste stores the pasting device's id. An absent or empty value belongs to no device.
 
-Layers, blocks including frames, anchored ink and newly inserted table columns use UUID strings. Page nodes are keyed by UUID. Frame, code and node references use the same spelling. Content hashes remain separate from object identity. A future converter can preserve valid source UUIDs. No legacy parsing occurs at load time.
+Layers, blocks including frames, anchored ink and newly inserted table columns use UUID strings. Page nodes are keyed by UUID. Frame, code and node references use the same spelling. Content hashes remain separate from object identity. No legacy parsing occurs at load time.
 
 Free stroke buffers start with 16 UUID bytes followed by a record body, described under "Pen stroke records". Anchored ink uses its map key for identity. Geometry edits, translation, recoloring, anchoring and release preserve the UUID. Array indices are transient handles. Moving, recoloring and resizing free strokes leave the base array and stacking order unchanged. Separate properties converge independently. Competing assignments to one property use the yrs map winner. A losing geometry assignment cannot create an additional array entry.
 
@@ -156,8 +156,6 @@ The first point is ordinal zero. Each connected segment contributes the ceiling 
 
 Group operations by source revision and sort by interval start. Ignore intervals for a different geometry revision. Subtract their union from the source in traversal order. A piece retains its existing UUID until a new boundary begins another piece. Concurrent equal boundaries select the greatest UUID. Strictly overlapping gaps can allocate several IDs for a single survivor. Resolve superseded boundaries in that overlap cluster as aliases of the survivor. Touching gaps alone do not redirect references. For each property use the canonical explicit value first, then the first explicit alias in descending boundary and UUID order. A later edit clears observed alias entries for that property. A cut may supply inherited defaults for newly created pieces via optional offset (two little-endian f32 values, default zero) and color (palette number, default source). Explicit edits take precedence. Subsequent geometry replacement on a piece uses `piece UUID/source revision` so that the original geometry used by siblings remains intact. Further cuts on the replacement use the piece UUID and the replacement geometry digest. In-memory indices and revision lookups can be reconstructed. Each packed sample is two little-endian 32-bit words. Geometry revisions hash those bytes without the UUID. Outlier ink uses a separate payload beginning with bytes 49 4b 57 01 in hex. Each following 16-byte record contains little-endian f32 x, y and radius followed by a little-endian u32 with palette bits 0–7 and connection bit 8. The first point is disconnected. The reader accepts 2 to 1,000,000 records with finite coordinates of magnitude at most 2²³ and a nonnegative radius at most 2²³. Packed payloads keep their original form. Selection occurs before quantization. Wide cuts intersect the swept circle against authored segments and retain intervals using virtual samples spaced at most two world units apart, without materializing intermediate samples. Device fidelity and codec freeze remain open.
 
-The renderer resolves updated UUIDs after removals. It patches matching or smaller ranges at all four levels of detail, clearing unused suffix records. Growing past capacity or missing a bounded edit window rebuilds the affected layer. A single observed cut batch can replace affected chunks in logical order while appending their new records at the physical tail. Missing batches or excessive obsolete records trigger a rebuild. No GPU records, lookup labels or edit cursors are durable.
-
 ## Admission and extension rules
 
 The reserved roots are `layers`, `layerOrder`, `buckets` and `destinations`. Root-map items are keyed, layer-order items are unkeyed binary values, and destination items are keyed binary values. Reject foreign roots and incompatible root item shapes before applying the decoded update. When a parent is missing, retain pending changes and check their ancestry again when the parent arrives. Unknown nested additive values survive within recognized roots.
@@ -166,13 +164,15 @@ A rejected update changes nothing. If an update fails the root check only becaus
 
 Values inside the roots never cause rejection. A malformed value reads as absent or hides only its own object, its neighbours still draw, and its bytes stay in the document.
 
+Version 1 readers reject any fifth root. Additions go under `layers._metadata` or under keys that are not canonical UUIDs, which version 1 ignores.
+
 ## Media and canvas metadata
 
 A typed media reference is one atomic buffer made of the 13 bytes `MYELIN-MEDIA\x01` and 32 digest bytes. The repository exposes digests as canonical lowercase SHA-256 hex. Media dependency inspection visits binary values in decoded updates, including pending items and nested atomic values. Every media value is this buffer, and a string in its place is no reference. Ordinary digest text carries no dependency. Unreadable or invalid snapshots stop collection. Media writes verify existing bytes at the digest before reusing them.
 
-The reserved `layers._metadata.style` branch stores sparse style overrides. A deterministic reserved CRDT origin initializes the same branch on replicas so concurrent first edits merge on separate keys. An absent tile inherits. An explicit null suppresses an inherited tile. An explicit tile is an atomic ordered record with a typed blob reference and two world dimensions, each greater than 0 and at most 256. Renderer tiles repeat in both axes. Document style updates leave unrelated layer projection epochs unchanged. The other keys are strings: `pattern` (`grid`, `dots`, `lines`, `blank` or `image`), `backgroundMode` and `patternMode` (`theme` or `custom`), `background` and `patternColor`.
+The reserved `layers._metadata.style` branch stores sparse style overrides. A deterministic reserved CRDT origin initializes the same branch on replicas so concurrent first edits merge on separate keys. An absent tile inherits. An explicit null suppresses an inherited tile. An explicit `tile` is an atomic array [media, width, height] with world dimensions, each greater than 0 and at most 256. Renderer tiles repeat in both axes. Document style updates leave unrelated layer projection epochs unchanged. The other keys are strings: `pattern` (`grid`, `dots`, `lines`, `blank` or `image`), `backgroundMode` and `patternMode` (`theme` or `custom`), `background` and `patternColor`.
 
-The branch is created by one fixed update that every peer applies before its first metadata write. Client 0 inserts, in this order, the map `_metadata` in `layers`, then the maps `style` and `colors` inside it. The order fixes the item clocks, so a later version may append a branch but never reorder these.
+The branch is created by one fixed update that every peer applies before its first metadata write. Client 0 inserts, in this order, the map `_metadata` in `layers`, then the maps `style` and `colors` inside it. The order fixes the item clocks, so a later version may append a branch but never reorder these. Client 0 is reserved for this update, and no writer may use it as its own.
 
 ### Custom colours
 
@@ -181,6 +181,28 @@ The branch is created by one fixed update that every peer applies before its fir
 A new colour first reuses the index of an equal entry. Otherwise it starts at `9 + (h mod 119)`, where h is the 32-bit FNV-1a hash of the four bytes, and takes the next index without a key, wrapping from 127 to 9. When every index is taken it uses the entry with the smallest squared distance over the four bytes, the lowest index on a tie. The entry is written in the transaction that first uses it. Two colours that contend for one index follow the yrs map winner. An entry of the wrong type or length draws as theme ink and its key is never overwritten. A paste looks each colour up again in the destination.
 
 ## Element fields
+
+In these tables a number is any finite yrs number, a text is a Y.Text and media is the 45-byte reference above. R marks a key without which, or with an invalid value of which, the object is hidden. The value in brackets is read when a key is missing or invalid.
+
+| Key on every block | Type |
+|---|---|
+| `kind` | string R |
+| `x`, `y`, `w`, `h` | number R, `w` and `h` at least 0 |
+| `order` | integer 0 to 4294967295 (0) |
+| `locked` | boolean (false) |
+| `anchorTarget`, `transformTranslation`, `transformScale`, `transformRotation` | described under Typed block attachments and Anchors and transforms (absent) |
+
+| Block `kind` | Keys |
+|---|---|
+| `text` | `text` text R; `size` number above 0 R; `color` number (0); `fontFamily` string; `bold`, `italic` boolean |
+| `image` | `blob` media R; `sourceWidth`, `sourceHeight` integer 1 to 4294967295 R; `cropX`, `cropY`, `cropW`, `cropH` numbers inside the source, with width and height above 0, R; `sourceUrl` string or null |
+| `flag` | `flagTypeId`, `label` string ("") |
+| `latex` | `src` string R; `color` number (0) |
+| `page` | `nodes` map R; `nodeOrder` array R; `page_h` number above 0 R; `name` string ("Page Frame", also when blank); `preset` `letter`, `a4` or "" (""); `margin` 0 to 192 (48); `layout` `vertical` or `continuous` (`vertical`); `page_numbers` boolean (false); `lineSpacing` `compact`, `normal`, `relaxed` or `double` (`normal`) |
+| `pdf` | `pdfSource` atomic array [media, page records] R; `pdfFileName`, `pdfLayout` string; `pdfPageText` map from page UUID to string; `pdfOrder` map |
+| `shape` | `shape` `line`, `rect`, `ellipse`, `triangle` or `quad` R; `pts` buffer of little-endian f32 pairs, fractions of the rectangle, of 16, 0, 0, 24 or 32 bytes respectively R, where a missing key is 0 bytes; `size` number above 0 R; `color` number (0); `dashed`, `filled` boolean (false) |
+| `audio` | `audio_source` atomic array [media, codec, MIME type, file name, duration at least 0]; `audioCaptions` map from `digest/UUID` to a map of `start` at least 0, `end` at least `start` and `text` text; `creatorPeerId`, `transcribingPeerId` string |
+| `code_output` | `page`, `code` UUID strings, both set or both ""; `detached` boolean (false); `saved` JSON string or ""; `auto_size` boolean (true); `provenance` 32 bytes, the source frame UUID then node UUID |
 
 A block's kind can change in place. The change creates, where missing, what a new block of that kind holds: a page's `nodes` and `nodeOrder`, a PDF's `pdfOrder` and extracted-text map, and an audio block's `creatorPeerId` and `audioCaptions`. A page changed back shows its earlier nodes. A kind that cannot hold the block's anchor clears it and keeps the rectangle it showed. Writers refuse what a reader hides, such as a page height, size or PDF dimension that is not above 0, a non-finite shape point or a malformed media reference. A blank page name is written as the default name and a page margin outside 0 to 192 as 48, which is what a reader shows for them.
 
@@ -204,9 +226,27 @@ A text block may hold `fontFamily`, `bold: true` and `italic: true` beside `size
 
 ### Figures
 
-A figure record may hold `width`, a fraction of the column in [0.15, 1), where absent means full width. `aspect` is a positive ratio of width to height, written once when the picture first loads and outside undo, so layout can reserve its space. `caption` is shared text with marks and inline objects, absent when empty. An invalid `width` or `aspect` is ignored. An edited caption replaces the whole caption text, so concurrent caption edits can combine.
+A figure record may hold `width`, a fraction of the column in [0.15, 1), where absent means full width. `aspect` is a positive ratio of width to height, written once when the picture first loads and outside undo, so layout can reserve its space. `caption` is shared text with marks and inline objects, absent when empty. An invalid `width` or `aspect` is ignored. Concurrent edits to an existing caption can combine. When two peers create the first caption concurrently, one caption wins.
 
 ### Page nodes
+
+Every record has `placement` and `kind`. A text kind without its `text` is hidden, as is a node of an unknown kind. Levels are truncated to an integer and clamped.
+
+| Node `kind` | Holds `text` | Other keys |
+|---|---|---|
+| `p` | yes | |
+| `h` | yes | `level` 1 to 6 (1) |
+| `quote` | yes | `callout` string |
+| `bullet` | yes | `level` 0 to 4 (0) |
+| `ordered` | yes | `level` 0 to 4 (0); `start` |
+| `task` | yes | `level` 0 to 4 (0); `checked` boolean (false) |
+| `code` | yes, plain | `lang` string |
+| `math`, `mermaid` | yes, plain | |
+| `figure` | no | `src` media or URL string; `alt` string; `width`; `aspect`; `caption` text |
+| `rule`, `break` | no | |
+| `table` | no | described under PDF, audio and table records |
+
+Rich text holds these embeds, and any other embed is kept as one opaque character: `{latex: string}` with no other key, `{type: "hardBreak"}`, `{type: "mention", id, label}` and `{type: "noteLink", title, noteId, pageFrameId}`, whose last two are strings or null.
 
 A page block holds `nodes`, a map from node UUID to a record, and `nodeOrder`, an array of 33-byte placement markers. Both are created with the block, and a block lacking either is not a page. A record holds a 16-byte `placement` token, `kind` and its fields, shared `text` for text kinds, optional style properties with one `style.<name>` entry each, and the table containers for tables. The key is the identity. Order is the first marker per node whose token equals the record's, followed by records with no effective marker in UUID order. A move removes observed markers, inserts a fresh one and replaces the token. Deletion removes the record and its observed markers, and a late marker cannot restore it. A kind change edits the record in place and never removes its shared `text`. Kinds without text ignore it, so typing that happens concurrently survives and shows again if the node returns to a text kind, and a copy leaves it out. Code, math and mermaid keep the same text item: the change only clears marks and replaces each inline object with its plain form, `$latex$` for a formula. Rich text reads a stored `\n` or `\r` as a space.
 
@@ -228,23 +268,23 @@ A precise erasure that splits space-reserving text ink into two or more pieces w
 
 Ink copied with its page or PDF is pasted attached to the new frame with a fresh UUID. It keeps its geometry, scale, space reservation, lock and paint order. A text page keeps its node UUIDs, so the placement keeps its node and side and takes a new position in the pasted `nodeOrder`. A deleted node is replaced by the boundary the ink shows at. A PDF placement moves to the fresh UUID of its page. Ink whose placement does not resolve, or copied without its frame, is pasted as a free stroke where it showed. Blocks lose their anchors. External plain text becomes a 200-wide, size 24 text block in palette colour 0, centred on the view as if 80 high, with `\r\n` read as `\n`.
 
-## Temporary page ink fallback
+## Page ink fallback
 
 Unresolved winning placements draw from their retained geometry at the authored world offset. Use the previous live layer or the current live layer of the previous page, then the surviving owner layer. Follow ordinary layer visibility and stacking. Within that layer, append a derived foreground run in UUID order and test hits in reverse. There are no durable fallback markers or geometry copies. When no eligible layer exists, retain the UUID for explicit reassignment. Remove fallback geometry when the sticky target resolves.
 
 ## PDF, audio and table records
 
-A PDF block is stored in `pdfSource` alone. The source is an atomic pair of the original typed media reference and packed original page records. Each 24-byte page record has the 16-byte UUID followed by little-endian f32 width and height in PDF points. Its zero-based position is the source index. The block's stored width divided by the widest source page gives the scale, so removing, adding or rearranging pages never rescales the rest. The optional `pdfLayout` string `horizontal` arranges pages in a row. An absent or unknown value stacks them vertically. Pages sit 40 points apart and are centred across the stacking axis. Editing dimensions keeps IDs. Creating a new block or replacing the media source allocates fresh IDs. The optional import file name is retained. Shared extracted text is keyed by original page UUID, and a replacement source rejects results addressed to old page IDs. Display order uses the sparse pdfOrder record. Original source indices still identify the original raster after reordering. Blanks use stable UUIDs and finite positive dimensions. A blank home stores the first original UUID of its source generation and two little-endian f32 dimensions. A placement marker extends the 33-byte mixed marker by a 16-byte original-page UUID, with zero indicating the tail. Observed removals hide a page without reassigning any original index. When removals leave no page, the first original page is shown although its removal record exists. Inserting a page in that state also clears that record in the same transaction. Source replacement changes the first original UUID and excludes earlier order records.
+A PDF block is stored in `pdfSource` alone. The source is an atomic pair of the original typed media reference and packed original page records. Each 24-byte page record has the 16-byte UUID followed by little-endian f32 width and height in PDF points. Its zero-based position is the source index. The block's stored width divided by the widest source page gives the scale, so removing, adding or rearranging pages never rescales the rest. The optional `pdfLayout` string `horizontal` arranges pages in a row. An absent or unknown value stacks them vertically. Pages sit 40 points apart and are centred across the stacking axis. Editing dimensions keeps IDs. Creating a new block or replacing the media source allocates fresh IDs. The optional import file name is retained. Shared extracted text is keyed by original page UUID, and a replacement source rejects results addressed to old page IDs. Display order uses the sparse `pdfOrder` record. Its four entries are `markers`, an array of placement markers, `active`, a map from page UUID to its 16-byte winning token, `removed`, a map from page UUID to true, and `blanks`, a map from page UUID to its home. Without all four the record is ignored. Original source indices still identify the original raster after reordering. Blanks use stable UUIDs and finite positive dimensions. A blank home stores the first original UUID of its source generation and two little-endian f32 dimensions. A placement marker extends the 33-byte mixed marker by a 16-byte original-page UUID, with zero indicating the tail. Its page shows before the named original, and a marker that names an unknown original is ignored. Observed removals hide a page without reassigning any original index. When removals leave no page, the first original page is shown although its removal record exists. Inserting a page in that state also clears that record in the same transaction. Source replacement changes the first original UUID and excludes earlier order records.
 
 An audio block's recording is `audio_source` alone, and its transcript the records of `audioCaptions`. Audio's atomic original source stores the typed reference, codec name, MIME type, file name and duration in seconds. Imported audio keeps its original bytes under the codec name `encoded`, and each platform decodes them for playback. A duration of zero means the importing device could not decode it. The recording digest prefixes shared caption record keys and each record has a UUID, start and end times and shared text. Project captions only for the current source, sorting by start time and then UUID. Transcription jobs remain session-local.
 
 While a transcription is unfinished, the audio block may hold the optional string `transcribingPeerId`, the id of the device doing it. That device writes it when a recording with transcription or an on-demand run starts, and removes it when the run ends without a transcript. Publishing a transcript removes it in the same transaction. An absent, empty or non-string value is no claim, and a claim on a block with a transcript for its current source means nothing. Another device's claim is active only while that device is in the live session, and an inactive claim stops nobody from transcribing. The claiming device resumes an unfinished transcription it has no running job for. A locked block accepts no claim change, and a paste drops the key.
 
-A table node holds `columns`, an array of column UUIDs, `rowOrder`, an array in the layer marker layout, and `rowRecords`, a map from row UUID to a record. Every row is stored this way, including the first. A row's `placement` token selects its effective marker. Moving a row replaces its observed markers and leaves its cells in place. Rows without an effective marker follow the placed rows in UUID order. A repeated column UUID counts once.
+A table node holds `columns`, an array of column UUIDs, `rowOrder`, an array in the layer marker layout, and `rowRecords`, a map from row UUID to a record. Every row is stored this way, including the first. A row's `placement` token selects its effective marker. Moving a row replaces its observed markers and leaves its cells in place. Rows without an effective marker follow the placed rows in UUID order. A repeated column UUID counts once. If one peer removes a column while another moves it, the column survives. Concurrent removals may leave none. A table with no live rows shows one blank header row.
 
-Table settings are flat keys on the node: `align.<column>`, `col.<column>.<property>` and `colRatios`, one atomic map from column UUID to relative width. `colRatios` applies only with exactly one finite positive entry per column. Otherwise columns take the stored widths of the first row, where it has any: a column with a width is that many page units wide, columns without one share the rest of the text width, and a table whose columns all have one is as wide as their sum. Widths that do not fit the text width shrink in proportion, leaving each column without one up to 6% of it. With neither, columns are even.
+Table settings are flat keys on the node: `align.<column>` (`left`, `center` or `right`), `col.<column>.<property>` and `colRatios`, one atomic map from column UUID to relative width. `colRatios` applies only with exactly one finite positive entry per column. Otherwise columns take the stored widths of the first row, where it has any: a column with a width is that many page units wide, columns without one share the rest of the text width, and a table whose columns all have one is as wide as their sum. Widths that do not fit the text width shrink in proportion, leaving each column without one up to 6% of it. With neither, columns are even.
 
-In a row record, `<column>` is the cell's shared text, created on first use when missing. A writer creates it outside undo, as one update holding a single text item at clock 0 with no neighbours, whose client ID is the top 53 bits of SHA-256 over `myelin-cell`, the record map's item ID (client as u64 and clock as u32, little-endian) and the column key, read as a little-endian u64, or 1 when that is zero. Peers creating it concurrently therefore create the same item. If that item already exists and was deleted, the writer inserts an ordinary text. A plain `\n` is a line break inside a code, math or mermaid block. An embed `{block: kind}` starts another block and reads as `\n`. Inline objects are embeds as in node text. Cell fields are flat entries written only when they differ from a plain cell: `<column>:h` (header override), `<column>:ls` (line spacing), `<column>:k` (kind of the first block, absent for a paragraph), `<column>:w` (width in px, an integer from 1 through 4,294,967,295), and `<column>:cols` and `<column>:rows` (UUIDs of the other columns and rows a merged cell covers). A merged cell has one width per column it covers, each under that column's key in the record that holds its content; widths under its other rows are ignored. `:head` marks a header row. A malformed field is ignored without affecting its neighbours.
+In a row record, `<column>` is the cell's shared text, created on first use when missing. A writer creates it outside undo, as one update holding a single text item at clock 0 with no neighbours, whose client ID is the top 53 bits of SHA-256 over `myelin-cell`, the record map's item ID (client as u64 and clock as u32, little-endian) and the column key, read as a little-endian u64, or 1 when that is zero. Peers creating it concurrently therefore create the same item. If that item already exists and was deleted, the writer inserts an ordinary text. A plain `\n` is a line break inside a code, math or mermaid block. An embed `{block: kind}` starts another block and reads as `\n`. Inline objects are embeds as in node text. Cell fields are flat entries written only when they differ from a plain cell: `<column>:h` (boolean header override), `<column>:ls` (line spacing string), `<column>:k` (kind of the first block, an atomic map of `kind` and that kind's keys, absent for a paragraph), `<column>:w` (width in px, an integer from 1 through 4,294,967,295), and `<column>:cols` and `<column>:rows` (atomic arrays of the UUID strings of the other columns and rows a merged cell covers). A merged cell has one width per column it covers, each under that column's key in the record that holds its content; widths under its other rows are ignored. `:head` with the value true marks a header row. A malformed field is ignored without affecting its neighbours.
 
 A merged cell is projected and never repaired by a write. It covers the hull of its own row and column and its listed members that survive. It never covers a position that holds other text or that an earlier merged cell claimed. Merged cells are taken in order of position, row UUID and column UUID. Removing its first row or column leaves the content where it was stored and shows it in the surviving area. A removed row that stores such content keeps its record, marked `:gone` and without a marker. Rows and columns inserted strictly inside a merged cell become part of it. A row or column inside a merged span cannot be moved. No command creates or splits merged cells.
 
@@ -263,11 +303,30 @@ These writes stay outside undo:
 
 Before a step is replayed, the current locks of everything it touches are checked, including a lock on the layer that owns the backing of ink shown elsewhere. A blocked step stays available for retry. A lock that the step itself created does not block it.
 
-See [decisions](canvas-schema-decisions.md), [parity](canvas-schema-parity.md) and [verification](canvas-schema-progress.md).
+## Typed block attachments
 
-### Typed block attachments
+`anchorTarget` is one atomic buffer. Integers and floats are little-endian and floats are finite. A page cannot be anchored, and a PDF cannot be anchored to a PDF.
 
-The atomic anchorTarget field starts with kind and version bytes. Version 1 text (kind 1) stores a space flag, frame UUID, four little-endian f32 values for text-relative displacement and world fallback, an f32 reserved gap, a 16-byte node UUID or zero, a little-endian u16 length and the position. Flag bit 0 reserves space, bit 1 marks a trailing boundary and bit 2, only together with bit 0, appends the 20-byte shared gap of the ink placement after the position. PDF (kind 2) stores the frame UUID, page UUID, two page-point coordinates, positive reference scale and an authored world rectangle. Its seven floats are little-endian f32. Resolved page ordering and scale project position and dimensions in memory. A missing PDF or page uses the authored world rectangle. Blank and original PDF pages use the same target format. Registered page ink continues to use its separate permanent placement register.
+| Text target bytes | Value |
+|---|---|
+| 0–2 | Kind 1, version 1, flags. Bit 0 reserves space, bit 1 marks a trailing boundary and bit 2, only with bit 0, denotes a shared gap. Other bits are zero. |
+| 3–18 | Frame UUID |
+| 19–34 | Four f32: displacement x and y from the text, world fallback x and y |
+| 35–38 | f32 reserved gap, at least 0 |
+| 39–54 | Node UUID, or zero |
+| 55–56 | u16 length of the position |
+| 57 onward | Position, then the 20-byte shared gap of the ink placement with flag bit 2 |
+
+| PDF target bytes, exactly 62 | Value |
+|---|---|
+| 0–1 | Kind 2, version 1. There is no flags byte. |
+| 2–17 | Frame UUID |
+| 18–33 | Original or blank page UUID |
+| 34–41 | Two f32 page-point coordinates |
+| 42–45 | f32 reference scale, above 0 |
+| 46–61 | Four f32: authored world x, y, width and height, the last two at least 0 |
+
+The current page order and scale give the position and dimensions. A missing PDF or page uses the authored world rectangle.
 
 When a PDF page is missing, an explicit edit applies the world movement delta to the page-point origin at the stored reference scale and updates the authored fallback rectangle in one record. Restoring the page uses the updated origin and dimensions at the current PDF scale.
 
@@ -295,16 +354,18 @@ A record body follows the 16 UUID bytes in the strokes array, and is also what p
 
 Varints are unsigned LEB128 of at most five bytes. Zigzag maps a signed delta d to `(d << 1) ^ (d >> 63)`. Positions are in 1/64 local unit with magnitude at most 2²⁹ steps. Pressure is 0 through 1023 for 0 to 1, and is the pressure received even when the pen ignored it. Samples are the accepted input events after ruler projection and before streamline, in the centreline's coordinate space. Predicted events are not stored.
 
-With a map, `scale` is not stored: it is sqrt(|det|) of the map, clamped to the smallest positive f32 through 10,000, and drives radii, dashes and thickness as a stored scale would. A one direction stretch therefore grows the nib evenly instead of deforming it. A writer whose map is a positive uniform scale without rotation or shear (within 1e-5) writes the scale form, or nothing at 1, so untransformed and uniformly resized ink keeps those bytes. Samples are in current space; replaying them means unmapping by the inverse, running the pipeline at `zoom × scale`, and mapping the centreline. A singular map draws but cannot be replayed.
+With a map, `scale` is not stored: it is sqrt(|det|) of the map, computed in f64 and clamped to 2⁻¹²⁶ (the smallest normal f32) through 10,000, and drives radii, dashes and thickness as a stored scale would. A one direction stretch therefore grows the nib evenly instead of deforming it. A writer whose map is a positive uniform scale without rotation or shear (within 1e-5) writes the scale form, or nothing at 1, so untransformed and uniformly resized ink keeps those bytes. Samples are in current space; replaying them means unmapping by the inverse, running the pipeline at `zoom × scale`, and mapping the centreline. A singular map draws but cannot be replayed.
 
 Rotating, stretching or mirroring ink maps the centreline and writes a strokeGeometry override without samples, as a resize does; readers recover the samples from the backing with the relative map of the two headers. Each such write rounds positions to 1/16, and an override more than 1 unit from the mapped backing is taken to be different geometry. Bare records keep no map: only their points and radii change. Attaching ink to a transformed page or PDF maps it into the frame's layout space the same way, and detaching maps it out. Removing a page of a transformed PDF also rewrites each of its inks' fallback, and their override, so that they stay where they show.
 
 The effective radius of a centreline point is `stored radius × scale × width / 40`, where width is the strokeWidths register or the authored width. Packed radii are rounded to 1/16 as `floor(r × factor + 0.5)` in f32; a result above 1023/16 turns the drawn geometry wide. Dashes are cut at projection from the effective solid centreline with the on and off lengths of the effective width times scale, restarting on every piece. Erasing and hit testing use the solid centreline with effective radii. Geometry revisions for cuts hash the centreline bytes alone, so neither the header, the samples nor a register changes which cuts apply.
 
-A record with an unknown codec version, unknown flags, a nonzero byte 6, an out of range header value or an invalid centreline is hidden on its own; neighbours are unaffected. An unknown pipeline version still draws. Replay must check the version before trusting that it reproduces the centreline. Samples are not read when a document is opened, drawn or erased. A damaged sample list (truncated, trailing bytes, a count larger than a third of the remaining bytes, values out of range) leaves the stroke drawn and makes the samples unavailable.
+A record with an unknown codec version, unknown flags, a nonzero byte 6, an out of range header value or an invalid centreline is hidden on its own; neighbours are unaffected. An unknown pipeline version still draws. Replay must check the version before trusting that it reproduces the centreline. Samples are not read when a document is opened, drawn or erased. A damaged sample list (truncated, trailing bytes, a count larger than a third of the remaining bytes, values out of range) leaves the stroke drawn and makes the samples unavailable. The sample count itself is required, and is 0 when there are no samples. A record that ends before it is hidden.
 
 strokeWidths holds a number greater than 0 and at most 10,000 in the record's local units; other values are ignored. It is inherited by cut pieces like the palette override, through the optional `width` entry of a strokeCuts value. The rendered thickness is `width × scale × conversion scale`, and a thickness edit writes `thickness / (scale × conversion scale)`. A uniform resize writes a strokeGeometry override with the positions mapped, the stored radii unchanged, the header scale (or map) multiplied and no samples. Records derived in memory for cut pieces and page sources carry the header without samples.
 
 The header holds no colour. Palette indices, custom ones included, stay in the centreline points and resolve against the document palette.
 
 A paste writes a new record in the destination's world coordinates with the registers folded in: the effective width becomes the header width, any placement scale multiplies the header scale (or map) and divides the zoom, and offsets move the centreline and samples together. An uncut stroke keeps its samples. After a resize or transform, the copy takes them from the immutable backing and applies the same map; a geometry override that is not an affine image of its backing pastes without samples. A cut piece pastes with its centreline and header but no samples.
+
+See [decisions](canvas-schema-decisions.md), [parity](canvas-schema-parity.md) and [verification](canvas-schema-progress.md).
