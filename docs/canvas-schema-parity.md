@@ -1,6 +1,6 @@
 # Canvas schema parity
 
-Rust at `3fb2e62`. Tauri pinned at `ceb5b5f5`. This compares what each side stores. Every named test was read and run, and passed.
+Rust at `3c1dbee`. Tauri pinned at `ceb5b5f5`. This compares what each side stores. Every named test was read and run, and passed.
 
 No field removal has been approved.
 
