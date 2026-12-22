@@ -787,7 +787,7 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
                 let c: String = c
                     .chars()
                     .map(|c| {
-                        if c == OBJECT || (rich && c == '\n') {
+                        if c == OBJECT || (rich && matches!(c, '\n' | '\r')) {
                             ' '
                         } else {
                             c
@@ -1142,16 +1142,42 @@ pub(crate) fn insert_record(
     value
 }
 
+/// Drops from shared text what `kind` cannot hold, in place so two peers converting keep one copy.
+fn conform(txn: &mut TransactionMut, t: &TextRef, old: &Kind, kind: &Kind) {
+    let rich = kind.is_rich();
+    if !rich {
+        let (_, _, objects, inline) = read_text(txn, t, true);
+        let mut flat: Vec<_> = objects
+            .into_iter()
+            .map(|(at, latex)| (at, format!("${latex}$")))
+            .chain(inline.into_iter().map(|(at, v)| (at, v.plain().to_owned())))
+            .collect();
+        flat.sort_unstable_by_key(|f| std::cmp::Reverse(f.0));
+        // ponytail: two peers flattening one formula both write it; only plain words stay single.
+        for (at, plain) in flat {
+            t.remove_range(txn, at as u32, 1);
+            t.insert_with_attributes(txn, at as u32, &plain, Attrs::new());
+        }
+    }
+    let len = t.len(txn);
+    if len > 0 && (!rich || (old.is_text() && !old.is_rich())) {
+        let none = MARK_KEYS.map(|k| (k.into(), Any::Null));
+        t.format(txn, 0, len, Attrs::from(none));
+    }
+}
+
 /// Changes a record's kind in place, keeping its id, position, style and unknown fields.
 pub(crate) fn set_kind(txn: &mut TransactionMut, m: &MapRef, old: &Kind, kind: &Kind) {
     if let Kind::Table(_) = old {
         table::clear(txn, m);
     }
     set_kind_fields(txn, m, kind);
-    if !kind.is_text() {
-        m.remove(txn, "text");
-    } else if !old.is_text() {
-        m.insert(txn, "text", TextPrelim::new(""));
+    // Kinds without text keep it, unread, so a peer's typing survives.
+    if kind.is_text() {
+        match m.get(txn, "text") {
+            Some(Out::YText(text)) => conform(txn, &text, old, kind),
+            _ => drop(m.insert(txn, "text", TextPrelim::new(""))),
+        }
     }
     if let Kind::Table(t) = kind {
         for (key, value) in std::mem::take(&mut *table::prelim(t, &t.columns)) {

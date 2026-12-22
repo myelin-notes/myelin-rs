@@ -89,20 +89,6 @@ impl CanvasTile {
                     ],
                 }))
             }
-            Any::Map(fields) => {
-                let Any::Buffer(bytes) = fields.get("blob")? else {
-                    return None;
-                };
-                let blob = block::media_digest(bytes)?.into();
-                let dimension = |key| match fields.get(key)? {
-                    Any::Number(value) => Self::dimension(value.as_f64()? as f32),
-                    _ => None,
-                };
-                Some(Some(Self {
-                    blob,
-                    world_size: [dimension("width")?, dimension("height")?],
-                }))
-            }
             _ => None,
         }
     }

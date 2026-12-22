@@ -355,12 +355,13 @@ fn nodes_insert_move_remove_convert_and_round_trip() {
     .unwrap();
     d.set_figure(id, 0, "s2", "a2", "c2").unwrap();
     d.set_node_kind(id, 0, Kind::Para).unwrap();
-    assert_eq!(d.nodes(id)[0].text, "");
+    // The words kept behind the figure are back, newlines read as spaces.
+    assert_eq!(d.nodes(id)[0].text, "fn main() {} let a$y$;");
     assert_eq!(
         d.insert(id, p(0, 0), "x\ny", &Marks::default()),
         Some(p(0, 3))
     );
-    assert_eq!(d.nodes(id)[0].text, "x y");
+    assert_eq!(d.nodes(id)[0].text, "x yfn main() {} let a$y$;");
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(shape(&loaded, id), shape(&d, id));
     assert_eq!(

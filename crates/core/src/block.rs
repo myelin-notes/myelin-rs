@@ -1,6 +1,6 @@
 use std::{collections::HashMap, sync::Arc};
 
-use yrs::{Any, ArrayPrelim, GetString, In, Map, MapPrelim, MapRef, Out, ReadTxn};
+use yrs::{Any, GetString, Map, MapRef, Out, ReadTxn};
 
 use crate::{
     anchor::{BlockAnchor, BlockAnchorTarget, Ink},
@@ -81,13 +81,13 @@ pub(crate) fn media_digest(bytes: &[u8]) -> Option<String> {
 fn blob_field(v: Option<Out>) -> Option<BlobId> {
     match v? {
         Out::Any(Any::Buffer(bytes)) => media_digest(&bytes).map(Into::into),
-        Out::Any(Any::String(value)) if !value.is_empty() => Some(value),
         _ => None,
     }
 }
 
 fn write_blob(id: &str) -> Any {
-    media_reference(id).unwrap_or_else(|| Any::from(id))
+    // Writers check the digest first.
+    media_reference(id).unwrap_or(Any::Null)
 }
 
 /// Sample rate of stored audio, whisper's input rate so transcription needs no resample.
@@ -151,36 +151,6 @@ pub struct Segment {
     pub start: f32,
     pub end: f32,
     pub text: String,
-}
-
-impl Segment {
-    fn read(v: &Any) -> Option<Self> {
-        let Any::Map(m) = v else { return None };
-        let n = |k| match m.get(k)? {
-            Any::Number(n) => n.as_f64().map(|v| v as f32).filter(|v| v.is_finite()),
-            _ => None,
-        };
-        let Any::String(text) = m.get("text")? else {
-            return None;
-        };
-        Some(Self {
-            start: n("start")?,
-            end: n("end")?,
-            text: text.to_string(),
-        })
-    }
-
-    fn write(&self) -> Any {
-        let map: HashMap<String, Any> = [
-            ("start", Any::from(f64::from(self.start))),
-            ("end", Any::from(f64::from(self.end))),
-            ("text", Any::from(self.text.as_str())),
-        ]
-        .into_iter()
-        .map(|(k, v)| (k.to_owned(), v))
-        .collect();
-        Any::from(map)
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -315,6 +285,16 @@ impl Page {
     }
 
     pub const PX_PER_INCH: f32 = 96.0;
+
+    /// What a reader shows for a blank name or a margin out of range.
+    fn settle(&mut self) {
+        if self.name.trim().is_empty() {
+            self.name = Self::custom().name;
+        }
+        if !(0.0..=Self::MAX_MARGIN).contains(&self.margin) {
+            self.margin = Self::custom().margin;
+        }
+    }
 
     /// A trimmed name, or the default when empty.
     pub fn clean_name(name: &str) -> String {
@@ -524,20 +504,29 @@ pub(crate) fn read_pdf_source(value: Out) -> Option<(BlobId, Vec<PdfOriginalPage
     Some((blob, pages))
 }
 
-/// Whether the reader will accept what this writes; anything else would vanish on reload.
-pub(crate) fn authorable(kind: &BlockKind) -> bool {
+fn positive(v: f32) -> bool {
+    v.is_finite() && v > 0.
+}
+
+/// Puts `kind` in the form the reader returns; false when the reader would hide it.
+pub(crate) fn admit(kind: &mut BlockKind) -> bool {
     match kind {
+        BlockKind::Page(page) => {
+            page.settle();
+            positive(page.page_h)
+        }
         BlockKind::Image(image) => image.valid(),
-        BlockKind::Text { size, .. } | BlockKind::Shape { size, .. } => {
-            size.is_finite() && *size > 0.
+        BlockKind::Text { size, .. } => positive(*size),
+        BlockKind::Shape { shape, size, .. } => {
+            positive(*size) && Shape::from_parts(shape.name(), &shape.unit_points()).is_some()
         }
-        BlockKind::Pdf { pages, .. } => {
-            u32::try_from(pages.len()).is_ok()
-                && pages
-                    .iter()
-                    .flatten()
-                    .all(|size| size.is_finite() && *size > 0.)
+        BlockKind::Pdf { blob, pages } => {
+            media_reference(blob).is_some()
+                && u32::try_from(pages.len()).is_ok()
+                && pages.iter().flatten().all(|&v| positive(v))
         }
+        // A recording and its captions have their own writers.
+        BlockKind::Audio { blob, transcript } => blob.is_none() && transcript.is_empty(),
         _ => true,
     }
 }
@@ -572,7 +561,7 @@ pub enum BlockKind {
         filled: bool,
     },
     // ponytail: the blob is raw little-endian i16 mono PCM at `AUDIO_RATE` (32 KB/s); move to Opus when long recordings matter.
-    /// `blob` is `None` until the creator has recorded; `transcript` is in playback order.
+    /// `blob` is `None` until `set_audio_source`; `transcript` is in playback order.
     Audio {
         blob: Option<BlobId>,
         transcript: Vec<Segment>,
@@ -781,10 +770,7 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
         },
         "page" => {
             let (order, records) = node_storage(txn, m)?;
-            let page_h = f("page_h").filter(|h| *h > 0.0)?;
-            let margin = f("margin")
-                .filter(|m| (0.0..=Page::MAX_MARGIN).contains(m))
-                .unwrap_or(48.0);
+            let page_h = f("page_h").filter(|&h| positive(h))?;
             let preset = match string(m.get(txn, "preset")).as_deref() {
                 Some("letter") => Some(Preset::Letter),
                 Some("a4") => Some(Preset::A4),
@@ -795,17 +781,14 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
             } else {
                 Layout::Vertical
             };
-            let name = string(m.get(txn, "name"))
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or_else(|| Page::custom().name);
             let page_numbers =
                 matches!(m.get(txn, "page_numbers"), Some(Out::Any(Any::Bool(true))));
             let nodes = node::read_nodes(txn, &order, &records);
-            BlockKind::Page(Page {
-                name,
+            let mut page = Page {
+                name: string(m.get(txn, "name")).unwrap_or_default(),
                 preset,
                 page_h,
-                margin,
+                margin: f("margin").unwrap_or(f32::NAN),
                 layout,
                 page_numbers,
                 line_spacing: string(m.get(txn, "lineSpacing"))
@@ -813,50 +796,28 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
                     .unwrap_or_default(),
                 nodes,
                 ink: Vec::new(),
-            })
+            };
+            page.settle();
+            BlockKind::Page(page)
         }
-        "pdf" if m.get(txn, "pdfSource").is_some() => {
+        "pdf" => {
             let (blob, originals) = read_pdf_source(m.get(txn, "pdfSource")?)?;
             BlockKind::Pdf {
                 blob,
                 pages: originals.into_iter().map(|page| page.size).collect(),
             }
         }
-        "pdf" => {
-            let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "pages") else {
-                return None;
-            };
-            if b.len() % 8 != 0 {
-                return None;
-            }
-            let pages: Vec<[f32; 2]> = bytemuck::pod_collect_to_vec(&b);
-            if pages.iter().flatten().any(|v| !v.is_finite() || *v <= 0.0) {
-                return None;
-            }
-            BlockKind::Pdf {
-                blob: blob_field(m.get(txn, "blob"))?,
-                pages,
-            }
-        }
         "audio" => {
             let blob = m
                 .get(txn, "audio_source")
                 .and_then(AudioSource::read)
-                .map(|source| source.blob)
-                .or_else(|| blob_field(m.get(txn, "blob")));
-            let shared = blob.as_deref().map_or_else(Vec::new, |blob| {
+                .map(|source| source.blob);
+            let transcript = blob.as_deref().map_or_else(Vec::new, |blob| {
                 crate::doc::read_audio_transcript(txn, m, blob)
+                    .into_iter()
+                    .map(|record| record.segment)
+                    .collect()
             });
-            let transcript = if shared.is_empty() {
-                match m.get(txn, "transcript") {
-                    Some(Out::Any(Any::Array(a))) => {
-                        a.iter().filter_map(Segment::read).collect()
-                    }
-                    _ => Vec::new(),
-                }
-            } else {
-                shared.into_iter().map(|record| record.segment).collect()
-            };
             BlockKind::Audio { blob, transcript }
         }
         "code_output" => {
@@ -921,12 +882,7 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
     };
     let anchor = match m.get(txn, "anchorTarget") {
         Some(Out::Any(Any::Buffer(bytes))) => {
-            BlockAnchor::decode(&bytes).filter(|a| match a.target {
-                BlockAnchorTarget::Text(_) => !matches!(kind, BlockKind::Page(_)),
-                BlockAnchorTarget::Pdf(_) => {
-                    !matches!(kind, BlockKind::Page(_) | BlockKind::Pdf { .. })
-                }
-            })
+            BlockAnchor::decode(&bytes).filter(|a| anchor_fits(&a.target, &kind))
         }
         _ => None,
     };
@@ -938,6 +894,13 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
         anchor,
         transform: crate::transform::read(txn, m),
     })
+}
+
+pub(crate) fn anchor_fits(target: &BlockAnchorTarget, kind: &BlockKind) -> bool {
+    match target {
+        BlockAnchorTarget::Text(_) => !matches!(kind, BlockKind::Page(_)),
+        BlockAnchorTarget::Pdf(_) => !kind.is_background(),
+    }
 }
 
 pub(crate) fn valid_rect(rect: [f32; 4]) -> bool {
@@ -1010,14 +973,7 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
             ("lineSpacing", Any::from(p.line_spacing.as_str())),
         ],
         BlockKind::Pdf { .. } => vec![("kind", Any::from("pdf"))],
-        BlockKind::Audio { blob, transcript } => vec![
-            ("kind", Any::from("audio")),
-            ("blob", blob.as_deref().map_or(Any::Null, write_blob)),
-            (
-                "transcript",
-                Any::from(transcript.iter().map(Segment::write).collect::<Vec<_>>()),
-            ),
-        ],
+        BlockKind::Audio { .. } => vec![("kind", Any::from("audio"))],
         BlockKind::CodeOutput { source, sizing } => {
             let (page, code, saved) = match source {
                 OutputSource::Live { frame, node, .. } => {
@@ -1088,15 +1044,4 @@ pub(crate) fn node_storage(
         (Some(Out::YArray(order)), Some(Out::YMap(records))) => Some((order, records)),
         _ => None,
     }
-}
-
-/// Created with the page so that concurrent first nodes share them.
-pub(crate) fn page_nodes_prelim(k: &BlockKind) -> Vec<(&'static str, In)> {
-    if !matches!(k, BlockKind::Page(_)) {
-        return Vec::new();
-    }
-    vec![
-        (NODES, In::from(MapPrelim::default())),
-        (NODE_ORDER, In::from(ArrayPrelim::default())),
-    ]
 }

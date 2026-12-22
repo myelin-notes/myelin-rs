@@ -840,11 +840,6 @@ impl Document {
                 return None;
             }
             let m = v.map(txn, node)?;
-            if n.kind.is_text() && kind.is_text() && n.kind.is_rich() != kind.is_rich() {
-                let t = v.text(txn, node)?;
-                t.remove_range(txn, 0, n.text.len() as u32);
-                write_frag(txn, &t, 0, &n.data().retarget(&kind));
-            }
             node::set_kind(txn, &m, &n.kind, &kind);
             Some(((), Sync::one(node, n.id)))
         })

@@ -3,8 +3,8 @@ mod common;
 use common::{new_page, page, sync};
 use myelin_core::{
     block::{
-        BlockKind, ImageBlock, OutputPlacement, OutputSource, Page, Preset, Segment, Sizing,
-        sha256_hex,
+        AudioSource, BlockKind, ImageBlock, OutputPlacement, OutputSource, Page, Preset,
+        Segment, Sizing, sha256_hex,
     },
     doc::Document,
     node::{InlineObject, Kind, MarkEdit, Marks, NodeData, Pos},
@@ -181,7 +181,7 @@ fn observed_deletion_beats_a_concurrent_edit_for_every_block_kind() {
             pages: vec![[1., 1.]],
         },
         BlockKind::Audio {
-            blob: Some(blob),
+            blob: None,
             transcript: Vec::new(),
         },
         BlockKind::Shape {
@@ -207,6 +207,16 @@ fn observed_deletion_beats_a_concurrent_edit_for_every_block_kind() {
     };
     a.insert_node(frame, 0, NodeData::plain(Kind::Para, "node"))
         .unwrap();
+    assert!(a.set_audio_source(
+        audio,
+        AudioSource {
+            blob,
+            codec: "encoded".into(),
+            mime_type: "audio/mpeg".into(),
+            file_name: "a.mp3".into(),
+            duration: 1.,
+        }
+    ));
     assert!(a.publish_audio_transcript(audio, &digest, &[segment]));
     let mut b = Document::load(&a.encode()).unwrap();
     for &id in &ids {

@@ -1138,14 +1138,8 @@ impl Document {
         offset: [f32; 2],
     ) -> ([f32; 2], Option<u8>, Option<f32>) {
         let props = entry.properties(txn);
-        let color = props.color.or_else(|| match &entry.backing {
-            Backing::Page { home, .. } => number(home.get(txn, "color"))
-                .filter(|&v| (0. ..=127.).contains(&v))
-                .map(|v| v as u8),
-            _ => None,
-        });
         let [x, y] = props.offset;
-        ([offset[0] + x, offset[1] + y], color, props.width)
+        ([offset[0] + x, offset[1] + y], props.color, props.width)
     }
 
     fn posed_points(

@@ -8,6 +8,7 @@ use myelin_core::{
     node::*,
     shape::Shape,
     stroke::*,
+    table::Table,
     transform::Affine,
 };
 use std::collections::BTreeMap;
@@ -68,7 +69,11 @@ impl Diff {
             match content {
                 Ok(s) => {
                     let s = s.replace('\u{1}', " ");
-                    text += &if rich { s.replace('\n', " ") } else { s };
+                    text += &if rich {
+                        s.replace(['\n', '\r'], " ")
+                    } else {
+                        s
+                    };
                 }
                 Err(Any::Map(m)) if m.contains_key("block") => text.push('\n'),
                 Err(v) => {
@@ -436,7 +441,12 @@ fn node(d: &mut Diff, n: &Node, m: &raw::Node) {
         Kind::Table(_) => ("table", 0),
     };
     d.eq(&what, (name, level), (&*m.kind, m.level));
-    d.runs(&what, &n.data(), &m.runs, n.kind.is_rich());
+    // Kinds that are not rich ignore attributes a concurrent edit left on their text.
+    let mut shown = m.runs.clone();
+    if !n.kind.is_rich() {
+        shown.iter_mut().for_each(|run| run.1.clear());
+    }
+    d.runs(&what, &n.data(), &shown, n.kind.is_rich());
     d.eq(
         &what,
         n.style.iter().map(|s| s.0.clone()).collect::<Vec<_>>(),
@@ -657,8 +667,11 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
         Kind::Code {
             lang: "rust".into(),
         },
+        Kind::Math,
+        Kind::Rule,
+        Kind::Table(Box::new(Table::blank(1, 2))),
     ];
-    let kind = kinds[pick(6)].clone();
+    let kind = kinds[pick(9)].clone();
     let nodes = if d.find_block(page).is_some() {
         d.nodes(page).len()
     } else {
@@ -670,7 +683,7 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
         .copied()
         .filter(|b| *b != page && *b != pdf)
         .nth(pick(4));
-    let op = pick(26);
+    let op = pick(28);
     let node = pick(nodes.max(1));
     match op {
         0 | 1 => {
@@ -799,6 +812,8 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
                 d.set_locked(&ElementHandle::Block(b), on);
             }
         }
+        25 => _ = d.set_node_kind(page, node, kind),
+        26 => _ = d.insert_object(page, Pos { node, at: 0 }, "y"),
         _ => {
             let table = (0..nodes).find(|i| matches!(d.nodes(page)[*i].kind, Kind::Table(_)));
             let Some(node) = table else {

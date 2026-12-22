@@ -2089,7 +2089,7 @@ impl Document {
         mut kind: BlockKind,
         extra: Vec<(&'static str, Any)>,
     ) -> Option<BlockId> {
-        if self.layer_locked(layer) || !block::authorable(&kind) || !block::valid_rect(rect) {
+        if self.layer_locked(layer) || !block::admit(&mut kind) || !block::valid_rect(rect) {
             return None;
         }
         if let BlockKind::Page(p) = &mut kind {
@@ -2135,33 +2135,19 @@ impl Document {
                 BlockKind::Pdf { blob, pages } => {
                     Some(("pdfSource", block::write_pdf_source(blob, pages, None)))
                 }
-                BlockKind::Audio { .. } => Some((audio::CREATOR, Any::from(&*self.peer))),
                 _ => None,
             });
-        let fields = fields
-            .map(|(k, v)| {
-                if k == "text"
-                    && let Any::String(value) = &v
-                {
-                    (k, In::from(yrs::TextPrelim::new(value.as_ref())))
-                } else {
-                    (k, In::from(v))
-                }
-            })
-            .chain(block::page_nodes_prelim(&kind));
+        let fields = fields.map(|(k, v)| {
+            if k == "text"
+                && let Any::String(value) = &v
+            {
+                (k, In::from(yrs::TextPrelim::new(value.as_ref())))
+            } else {
+                (k, In::from(v))
+            }
+        });
         let row = blocks.insert(&mut txn, id.to_string(), MapPrelim::from_iter(fields));
-        if matches!(kind, BlockKind::Audio { .. }) {
-            row.insert(&mut txn, audio::CAPTIONS, MapPrelim::default());
-        }
-        if matches!(kind, BlockKind::Pdf { .. }) {
-            row.insert(&mut txn, pdf::PAGE_TEXT, MapPrelim::default());
-            row.insert(&mut txn, pdf::ORDER, pdf::order_prelim());
-        }
-        if matches!(kind, BlockKind::Page(_))
-            && let Some(Out::YMap(homes)) = map.get(&txn, page_ink::HOMES)
-        {
-            homes.insert(&mut txn, id.to_string(), MapPrelim::default());
-        }
+        Self::create_shared(&mut txn, &map, &row, id, &kind, &self.peer);
         self.layers
             .iter_mut()
             .find(|l| l.id == layer)?
@@ -2182,6 +2168,47 @@ impl Document {
         );
         self.blocks_rev += 1;
         Some(id)
+    }
+
+    /// The containers a kind's concurrent first writes must share, and a recording slot's owner.
+    fn create_shared(
+        txn: &mut yrs::TransactionMut,
+        bucket: &MapRef,
+        row: &MapRef,
+        id: BlockId,
+        kind: &BlockKind,
+        peer: &str,
+    ) {
+        let mut ensure = |map: &MapRef, key: &str, value: In| {
+            if map.get(txn, key).is_none() {
+                map.insert(txn, key, value);
+            }
+        };
+        let empty = || In::from(MapPrelim::default());
+        match kind {
+            BlockKind::Audio { .. } => {
+                ensure(row, audio::CREATOR, In::from(Any::from(peer)));
+                ensure(row, audio::CAPTIONS, empty());
+            }
+            BlockKind::Pdf { .. } => {
+                ensure(row, pdf::PAGE_TEXT, empty());
+                ensure(row, pdf::ORDER, In::from(pdf::order_prelim()));
+            }
+            BlockKind::Page(_) => {
+                ensure(row, block::NODES, empty());
+                ensure(
+                    row,
+                    block::NODE_ORDER,
+                    In::from(yrs::ArrayPrelim::default()),
+                );
+                if let Some(Out::YMap(homes)) = bucket.get(txn, page_ink::HOMES)
+                    && homes.get(txn, &id.to_string()).is_none()
+                {
+                    homes.insert(txn, id.to_string(), MapPrelim::default());
+                }
+            }
+            _ => {}
+        }
     }
 
     fn block_map(&self, layer: LayerId, id: BlockId) -> Option<MapRef> {
@@ -2213,6 +2240,9 @@ impl Document {
         let Some(map) = self.block_map(layer, id) else {
             return;
         };
+        let Some(bucket) = self.bucket_map(self.owner(layer, id)) else {
+            return;
+        };
         let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) else {
             return;
         };
@@ -2225,22 +2255,20 @@ impl Document {
         }
         let mut wrote = false;
         let before = el.stack_key();
+        let was = std::mem::discriminant(&el.kind);
         f(el, &mut |k, v| {
             if k == "text"
                 && let Any::String(value) = &v
             {
                 Self::write_block_text(&mut txn, &map, value);
             } else {
-                if k == "pdfSource"
-                    && !matches!(v, Any::Null)
-                    && map.get(&txn, pdf::ORDER).is_none()
-                {
-                    map.insert(&mut txn, pdf::ORDER, pdf::order_prelim());
-                }
                 map.insert(&mut txn, k, v);
             }
             wrote = true;
         });
+        if was != std::mem::discriminant(&el.kind) {
+            Self::create_shared(&mut txn, &bucket, &map, id, &el.kind, &self.peer);
+        }
         drop(txn);
         if before != el.stack_key() {
             l.placements.order.take();
@@ -2443,23 +2471,25 @@ impl Document {
             .and_then(block::AudioSource::read)
     }
 
-    /// Saves the original encoded source and clears captions from a replaced recording.
+    /// Saves the original encoded source and shows the captions stored for it.
     pub fn set_audio_source(&mut self, id: BlockId, source: block::AudioSource) -> bool {
         let Some(value) = source.wire() else {
             return false;
         };
         let mut written = false;
+        // Captions stay with their recording, so an earlier one comes back with its own.
+        let captions = self
+            .find_block(id)
+            .and_then(|(layer, _)| self.block_map(layer, id))
+            .map(|map| audio::read_audio_transcript(&self.doc.transact(), &map, &source.blob))
+            .unwrap_or_default();
         self.edit_block(id, LOCAL, |block, write| {
             let BlockKind::Audio { blob, transcript } = &mut block.kind else {
                 return;
             };
-            if blob.as_ref() != Some(&source.blob) {
-                transcript.clear();
-                write("transcript", Any::from(Vec::<Any>::new()));
-            }
+            *transcript = captions.into_iter().map(|record| record.segment).collect();
             *blob = Some(source.blob);
             write("audio_source", value);
-            write("blob", Any::Null);
             written = true;
         });
         written
@@ -2478,7 +2508,7 @@ impl Document {
 
     /// A page's nodes are never touched here; edit them with the node methods.
     pub fn set_kind(&mut self, id: BlockId, mut kind: BlockKind) {
-        if !block::authorable(&kind) {
+        if !block::admit(&mut kind) {
             return;
         }
         if !matches!(kind, BlockKind::Page(_))
@@ -2499,10 +2529,29 @@ impl Document {
             None
         };
         self.block_color = self.block_kind_color(&kind);
+        let mut became_page = false;
         self.edit_block(id, LOCAL, |el, write| {
-            if let (BlockKind::Page(new), BlockKind::Page(old)) = (&mut kind, &el.kind) {
-                new.nodes.clone_from(&old.nodes);
-                new.ink.clone_from(&old.ink);
+            if let BlockKind::Page(new) = &mut kind {
+                if let BlockKind::Page(old) = &el.kind {
+                    new.nodes.clone_from(&old.nodes);
+                    new.ink.clone_from(&old.ink);
+                } else {
+                    new.nodes.clear();
+                    new.ink.clear();
+                    became_page = true;
+                }
+            }
+            // The reader drops an anchor the new kind cannot hold; keep the block where it shows.
+            if el
+                .anchor
+                .as_ref()
+                .is_some_and(|a| !block::anchor_fits(&a.target, &kind))
+            {
+                el.anchor = None;
+                write("anchorTarget", Any::Null);
+                for (k, v) in block::rect_fields(el.rect) {
+                    write(k, v);
+                }
             }
             if let BlockKind::Audio { blob: old, .. } = &el.kind
                 && !matches!(&kind, BlockKind::Audio { blob, .. } if old == blob)
@@ -2549,6 +2598,10 @@ impl Document {
             }
             el.kind = kind;
         });
+        // A block that was a page before still has its nodes.
+        if became_page && let Some((layer, _)) = self.find_block(id) {
+            self.reorder_nodes(layer, id, None);
+        }
         self.relocate();
         if let Some(owner) = changed_page_kind
             && !self.registered_ink.is_empty()

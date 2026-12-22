@@ -291,6 +291,8 @@ pub fn enter(doc: &mut Document, id: BlockId, at: Pos, soft: bool) -> Option<Pos
         _ if soft => doc.insert_inline_object(id, at, InlineObject::HardBreak),
         Kind::Para if at.at == len => {
             if text == "---" {
+                // The marker is consumed, not kept behind the rule.
+                doc.delete(id, Pos { node, at: 0 }, at)?;
                 doc.set_node_kind(id, node, Kind::Rule)?;
                 return exit_after(doc, id, node);
             }

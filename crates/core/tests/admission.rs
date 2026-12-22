@@ -1,9 +1,10 @@
 mod common;
 use myelin_core::{
-    block::{BlockKind, Page, Preset, Segment},
-    doc::{Document, ElementHandle},
+    block::{AudioSource, BlockKind, Id, Page, Preset, Segment},
+    doc::{CanvasStyleEdit, Document, ElementHandle},
     node::{Kind, MarkEdit, NodeData, Pos},
     shape::Shape,
+    stroke::pack_stroke,
 };
 use yrs::{
     Any, Array, ArrayPrelim, ArrayRef, Doc, Map, MapPrelim, MapRef, Out, ReadTxn, StateVector,
@@ -250,7 +251,7 @@ fn rich() -> Document {
             pages: vec![[1., 1.]],
         },
         BlockKind::Audio {
-            blob: Some(blob),
+            blob: None,
             transcript: Vec::new(),
         },
         BlockKind::Shape {
@@ -270,6 +271,16 @@ fn rich() -> Document {
         .unwrap()
         .id;
     let digest = myelin_core::block::sha256_hex(b"media");
+    assert!(d.set_audio_source(
+        audio,
+        AudioSource {
+            blob,
+            codec: "encoded".into(),
+            mime_type: "audio/mpeg".into(),
+            file_name: "a.mp3".into(),
+            duration: 1.,
+        }
+    ));
     assert!(d.publish_audio_transcript(
         audio,
         &digest,
@@ -450,6 +461,150 @@ fn superseded_anchor_and_ink_keys_are_ignored_and_kept() {
         panic!("ink map");
     };
     assert_eq!(ink.len(&txn), 1);
+}
+
+#[test]
+fn superseded_media_keys_and_forms_are_ignored_and_kept() {
+    let mut canvas = Document::new();
+    let layer = canvas.add_layer();
+    let blob = canvas.blobs.insert(b"media".to_vec().into());
+    let page = BlockKind::Page(Page::preset(Preset::A4));
+    let page = canvas
+        .add_block(layer, [0., 0., 794., 1123.], page)
+        .unwrap();
+    let line = pack_stroke(&[[10., 10., 2.], [20., 10., 2.]], 1);
+    canvas
+        .add_anchored_stroke(page, &line, 0, [0., 0.], false, 0.)
+        .unwrap();
+    let empty = BlockKind::Audio {
+        blob: None,
+        transcript: Vec::new(),
+    };
+    let audio = canvas
+        .add_block(layer, [0., 0., 10., 10.], empty.clone())
+        .unwrap();
+    let pdf = BlockKind::Pdf {
+        blob: blob.clone(),
+        pages: vec![[10., 10.]],
+    };
+    let [old_pdf, text_pdf] = [0, 1].map(|_| {
+        canvas
+            .add_block(layer, [0., 0., 10., 10.], pdf.clone())
+            .unwrap()
+    });
+    assert!(canvas.edit_canvas_style(CanvasStyleEdit::Pattern(None)));
+    assert!(canvas.edit_canvas_style(CanvasStyleEdit::Background(Some("#000000".into()))));
+    let ink = |d: &Document| match &d.find_block(page).unwrap().1.kind {
+        BlockKind::Page(p) => p.ink[0].points.clone(),
+        _ => panic!("page"),
+    };
+    let points = ink(&canvas);
+
+    let mut bytes = b"MYELIN-MEDIA\x01".to_vec();
+    bytes.extend([7; 32]);
+    let buffer = Any::Buffer(bytes.into());
+    let map = |fields: Vec<(&str, Any)>| {
+        Any::from(
+            fields
+                .into_iter()
+                .map(|(k, v)| (k.to_string(), v))
+                .collect::<std::collections::HashMap<_, _>>(),
+        )
+    };
+    let segment = map(vec![
+        ("start", 0.into()),
+        ("end", 1.into()),
+        ("text", "old".into()),
+    ]);
+    let pages: Vec<u8> = [10f32, 10.]
+        .into_iter()
+        .flat_map(f32::to_le_bytes)
+        .collect();
+    let tile = map(vec![
+        ("blob", buffer.clone()),
+        ("width", 8.into()),
+        ("height", 8.into()),
+    ]);
+    let string_source = Any::from(vec![Any::from(&*blob), Any::Buffer(vec![].into())]);
+    let old: [(Id, Vec<(&str, Any)>); 3] = [
+        (
+            audio,
+            vec![
+                ("blob", buffer.clone()),
+                ("transcript", Any::from(vec![segment])),
+            ],
+        ),
+        (
+            old_pdf,
+            vec![("pages", Any::Buffer(pages.into())), ("blob", buffer)],
+        ),
+        (text_pdf, vec![("pdfSource", string_source)]),
+    ];
+    let peer = replica(&canvas.encode());
+    let find = |doc: &Doc, key: &str| {
+        let found = maps(doc)
+            .into_iter()
+            .find(|map| map.get(&doc.transact(), key).is_some());
+        found.unwrap()
+    };
+    let block = |doc: &Doc, id: Id| {
+        let blocks = find(doc, "blocks");
+        let txn = doc.transact();
+        let Some(Out::YMap(blocks)) = blocks.get(&txn, "blocks") else {
+            panic!("blocks");
+        };
+        match blocks.get(&txn, &id.to_string()) {
+            Some(Out::YMap(map)) => map,
+            _ => panic!("block"),
+        }
+    };
+    let style = |doc: &Doc| {
+        let layers = doc.get_or_insert_map("layers");
+        let txn = doc.transact();
+        let Some(Out::YMap(meta)) = layers.get(&txn, "_metadata") else {
+            panic!("metadata");
+        };
+        match meta.get(&txn, "style") {
+            Some(Out::YMap(style)) => style,
+            _ => panic!("style"),
+        }
+    };
+    for (id, fields) in &old {
+        let row = block(&peer, *id);
+        let mut txn = peer.transact_mut();
+        if *id == old_pdf {
+            row.remove(&mut txn, "pdfSource");
+        }
+        for (key, value) in fields {
+            row.insert(&mut txn, *key, value.clone());
+        }
+    }
+    let (home, meta) = (find(&peer, "points"), style(&peer));
+    home.insert(&mut peer.transact_mut(), "color", 5);
+    meta.insert(&mut peer.transact_mut(), "tile", tile.clone());
+
+    let loaded = Document::load(&framed(&peer)).unwrap();
+    assert_eq!(loaded.find_block(audio).unwrap().1.kind, empty);
+    assert!(loaded.find_block(old_pdf).is_none());
+    assert!(loaded.find_block(text_pdf).is_none());
+    assert_eq!(loaded.canvas_style().tile, None);
+    assert_eq!(ink(&loaded), points);
+
+    let saved = replica(&loaded.encode());
+    for (id, fields) in old {
+        let row = block(&saved, id);
+        for (key, value) in fields {
+            assert_eq!(
+                row.get(&saved.transact(), key),
+                Some(Out::Any(value)),
+                "{key}"
+            );
+        }
+    }
+    let (home, meta) = (find(&saved, "points"), style(&saved));
+    let txn = saved.transact();
+    assert_eq!(home.get(&txn, "color"), Some(Out::Any(5.into())));
+    assert_eq!(meta.get(&txn, "tile"), Some(Out::Any(tile)));
 }
 
 #[test]

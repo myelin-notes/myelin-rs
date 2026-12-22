@@ -102,7 +102,6 @@ fn undoing_a_cut_keeps_a_peers_later_piece_on_its_layer() {
 }
 
 #[test]
-#[ignore = "the node is hidden with its text whenever the text kind wins"]
 fn concurrent_kind_changes_never_hide_a_node() {
     for _ in 0..30 {
         let (mut a, mut b, page) = pair(&["keep me", "x"]);
@@ -114,7 +113,6 @@ fn concurrent_kind_changes_never_hide_a_node() {
 }
 
 #[test]
-#[ignore = "the text is written twice"]
 fn converting_the_same_paragraph_twice_keeps_one_copy() {
     let (mut a, mut b, page) = pair(&["let x"]);
     for d in [&mut a, &mut b] {
@@ -171,7 +169,6 @@ fn concurrent_cuts_before_a_pen_lift_keep_edits_to_the_far_run() {
 }
 
 #[test]
-#[ignore = "accepted and shown, then hidden or changed by a reload"]
 fn a_writer_refuses_what_a_reader_hides() {
     let page = Page::preset(Preset::A4);
     let kinds = [
@@ -209,7 +206,6 @@ fn a_writer_refuses_what_a_reader_hides() {
 }
 
 #[test]
-#[ignore = "the page is missing after a reload"]
 fn a_block_turned_into_a_page_survives_a_reload() {
     let mut d = Document::new();
     let layer = d.add_layer();

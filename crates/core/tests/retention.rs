@@ -51,11 +51,21 @@ fn every_reference() -> (Document, Vec<String>) {
     )
     .unwrap();
     let id = blob(&mut d, "recording");
-    let audio = BlockKind::Audio {
-        blob: Some(id),
+    let empty = BlockKind::Audio {
+        blob: None,
         transcript: Vec::new(),
     };
-    d.add_block(layer, rect, audio).unwrap();
+    let recorded = d.add_block(layer, rect, empty).unwrap();
+    assert!(d.set_audio_source(
+        recorded,
+        AudioSource {
+            blob: id,
+            codec: AudioSource::RECORDING_CODEC.into(),
+            mime_type: "application/octet-stream".into(),
+            file_name: "recording.pcm".into(),
+            duration: 1.,
+        }
+    ));
     let id = blob(&mut d, "encoded audio");
     let block = d
         .add_block(

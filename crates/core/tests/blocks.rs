@@ -2,8 +2,13 @@ mod common;
 
 use common::KEYS;
 use myelin_core::{
-    block::{BlockKind, Segment},
+    block::{
+        AudioSource, BlockKind, ImageBlock, OutputPlacement, OutputSource, Page, Preset,
+        Segment, Sizing,
+    },
     doc::{Document, ElementHandle},
+    node::{Kind, NodeData},
+    shape::Shape,
 };
 use yrs::{Any, Doc, In, Map, MapPrelim, ReadTxn, StateVector, Transact};
 
@@ -27,7 +32,7 @@ fn round_trip_all_kinds() {
     let mut d = Document::new();
     let l = d.add_layer();
     let pdf = BlockKind::Pdf {
-        blob: "b-1".into(),
+        blob: d.blobs.insert(b"pdf".to_vec().into()),
         pages: vec![[612.0, 792.0], [595.0, 842.0]],
     };
     let transcript = vec![
@@ -42,10 +47,7 @@ fn round_trip_all_kinds() {
             text: "wörld".into(),
         },
     ];
-    let audio = BlockKind::Audio {
-        blob: Some("b-2".into()),
-        transcript,
-    };
+    let recording = d.blobs.insert(b"speech".to_vec().into());
     let ids = [
         d.add_block(l, [1.0, 2.0, 30.0, 4.0], text("hi")).unwrap(),
         d.add_block(l, [5.0, 6.0, 70.0, 8.0], latex()).unwrap(),
@@ -61,7 +63,21 @@ fn round_trip_all_kinds() {
         )
         .unwrap(),
     ];
-    d.set_kind(ids[3], audio.clone());
+    assert!(d.set_audio_source(
+        ids[3],
+        AudioSource {
+            blob: recording.clone(),
+            codec: "opus".into(),
+            mime_type: "audio/webm".into(),
+            file_name: "a.webm".into(),
+            duration: 3.0,
+        }
+    ));
+    assert!(d.publish_audio_transcript(ids[3], &recording, &transcript));
+    let audio = BlockKind::Audio {
+        blob: Some(recording),
+        transcript,
+    };
     d.set_kind(ids[0], text("edited"));
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(loaded.blocks(l), d.blocks(l));
@@ -217,7 +233,7 @@ fn earlier_text_stays_above_later_pdf() {
     let l = d.add_layer();
     let top = d.add_block(l, [0.0, 0.0, 50.0, 50.0], text("a")).unwrap();
     let pdf = BlockKind::Pdf {
-        blob: "b-1".into(),
+        blob: "b1".repeat(32).into(),
         pages: vec![[10.0, 10.0]],
     };
     let back = d.add_block(l, [20.0, 20.0, 50.0, 50.0], pdf).unwrap();
@@ -232,72 +248,6 @@ fn earlier_text_stays_above_later_pdf() {
 }
 
 #[test]
-fn malformed_transcript_entries_are_dropped() {
-    let yd = Doc::new();
-    let layers = yd.get_or_insert_map("layers");
-    let buckets = yd.get_or_insert_map("buckets");
-    {
-        let mut txn = yd.transact_mut();
-        let seg = |s: f64, e: Any, t: Any| {
-            Any::from(std::collections::HashMap::from([
-                ("start".to_string(), s.into()),
-                ("end".to_string(), e),
-                ("text".to_string(), t),
-            ]))
-        };
-        let transcript = Any::from(vec![
-            seg(0.0, 1.0.into(), "ok".into()),
-            seg(1.0, "x".into(), "bad end".into()),
-            seg(f64::NAN, 2.0.into(), "nan".into()),
-            seg(2.0, 3.0.into(), 7.0.into()),
-            Any::from(5.0),
-        ]);
-        let fields = [
-            ("kind", "audio".into()),
-            ("x", 0.0.into()),
-            ("y", 0.0.into()),
-            ("w", 1.0.into()),
-            ("h", 1.0.into()),
-            ("transcript", transcript),
-        ];
-        layers.insert(&mut txn, KEYS[9], MapPrelim::default());
-        let bucket = buckets.insert(&mut txn, KEYS[9], MapPrelim::default());
-        let blocks = bucket.insert(&mut txn, "blocks", MapPrelim::default());
-        blocks.insert(
-            &mut txn,
-            KEYS[0],
-            MapPrelim::from_iter(
-                fields
-                    .into_iter()
-                    .map(|(k, v)| (k.to_string(), In::from(v))),
-            ),
-        );
-    }
-    let d = Document::load(
-        &[
-            b"MYELIN\x01\x01".as_slice(),
-            &yd.transact()
-                .encode_state_as_update_v1(&StateVector::default()),
-        ]
-        .concat(),
-    )
-    .unwrap();
-    let BlockKind::Audio { blob, transcript } = &d.blocks(KEYS[9].parse().unwrap())[0].kind
-    else {
-        panic!()
-    };
-    assert_eq!(*blob, None);
-    assert_eq!(
-        *transcript,
-        [Segment {
-            start: 0.0,
-            end: 1.0,
-            text: "ok".into()
-        }]
-    );
-}
-
-#[test]
 fn background_bands_follow_layers_concurrent_inserts_and_kind_changes() {
     use myelin_core::block::Page;
     let mut a = Document::new();
@@ -305,7 +255,7 @@ fn background_bands_follow_layers_concurrent_inserts_and_kind_changes() {
     let upper = a.add_layer();
     let rect = [0., 0., 100., 100.];
     let pdf = || BlockKind::Pdf {
-        blob: "b-1".into(),
+        blob: "b1".repeat(32).into(),
         pages: vec![[10., 10.]],
     };
     let front = a.add_block(lower, rect, text("front")).unwrap();
@@ -478,15 +428,16 @@ fn audio_source_keeps_original_media_through_caption_updates_and_reload() {
     };
     assert!(doc.set_audio_source(id, source.clone()));
     peer.apply_snapshot(&doc.encode()).unwrap();
+    let speech = Segment {
+        start: 0.5,
+        end: 1.25,
+        text: "speech".into(),
+    };
+    assert!(peer.publish_audio_transcript(id, &source.blob, std::slice::from_ref(&speech)));
     let captioned = BlockKind::Audio {
         blob: Some(source.blob.clone()),
-        transcript: vec![Segment {
-            start: 0.5,
-            end: 1.25,
-            text: "speech".into(),
-        }],
+        transcript: vec![speech],
     };
-    peer.set_kind(id, captioned.clone());
     doc.apply_snapshot(&peer.encode()).unwrap();
     for view in [&doc, &peer, &Document::load(&doc.encode()).unwrap()] {
         assert_eq!(view.find_block(id).unwrap().1.kind, captioned);
@@ -601,7 +552,7 @@ fn shared_captions_merge_and_stay_with_their_recording() {
         id,
         AudioSource {
             blob: replacement,
-            ..source
+            ..source.clone()
         }
     ));
     let old = &expected[0].segment;
@@ -615,6 +566,13 @@ fn shared_captions_merge_and_stay_with_their_recording() {
             .audio_transcript(id)
             .is_empty()
     );
+
+    // The first recording's captions are still stored, so going back shows them as a reload does.
+    assert!(left.set_audio_source(id, source));
+    let shown = &left.find_block(id).unwrap().1.kind;
+    let reloaded = Document::load(&left.encode()).unwrap();
+    assert_eq!(shown, &reloaded.find_block(id).unwrap().1.kind);
+    assert!(matches!(shown, BlockKind::Audio { transcript, .. } if transcript.len() == 1));
 }
 
 #[test]
@@ -659,4 +617,101 @@ fn original_pdf_extraction_validates_page_identity_and_survives_reload() {
     );
     assert!(!doc.set_pdf_extracted_text(id, &[(first, "late extraction".into())]));
     assert!(doc.pdf_extracted_text(id, first).is_none());
+}
+
+#[test]
+fn every_kind_change_matches_a_reload() {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    let blob = d.blobs.insert(b"media".to_vec().into());
+    let image = BlockKind::Image(ImageBlock {
+        blob: blob.clone(),
+        source_size: [4, 4],
+        crop: [0., 0., 4., 4.],
+        source_url: None,
+    });
+    let kinds = [
+        text("hi"),
+        latex(),
+        image,
+        BlockKind::Page(Page::preset(Preset::A4)),
+        BlockKind::Pdf {
+            blob,
+            pages: vec![[10., 10.]],
+        },
+        BlockKind::Audio {
+            blob: None,
+            transcript: Vec::new(),
+        },
+        BlockKind::Flag {
+            type_id: "t".into(),
+            label: "l".into(),
+        },
+        BlockKind::CodeOutput {
+            source: OutputSource::Empty {
+                placement: OutputPlacement::Pinned,
+            },
+            sizing: Sizing::Manual,
+        },
+        BlockKind::Shape {
+            shape: Shape::Rect,
+            color: 1,
+            size: 2.,
+            dashed: false,
+            filled: true,
+        },
+    ];
+    for from in &kinds {
+        for to in &kinds {
+            let id = d
+                .add_block(layer, [0., 0., 100., 100.], from.clone())
+                .unwrap();
+            d.set_kind(id, to.clone());
+            // And back, so what a first visit left behind is read again.
+            for _ in 0..2 {
+                let loaded = Document::load(&d.encode()).unwrap();
+                let seen = |d: &Document| {
+                    let mut block = d.find_block(id).unwrap().1.clone();
+                    if let BlockKind::Page(page) = &mut block.kind {
+                        page.nodes.iter_mut().for_each(|n| n.rev = 0);
+                    }
+                    block
+                };
+                assert_eq!(seen(&loaded), seen(&d), "{from:?} {to:?}");
+                if matches!(d.find_block(id).unwrap().1.kind, BlockKind::Page(_)) {
+                    d.insert_node(id, 0, NodeData::plain(Kind::Para, "n"))
+                        .unwrap();
+                }
+                let now = d.find_block(id).unwrap().1.kind.clone();
+                d.set_kind(id, from.clone());
+                d.set_kind(id, now);
+            }
+            d.remove_block(id);
+        }
+    }
+}
+
+#[test]
+fn a_kind_that_cannot_hold_the_anchor_drops_it_live() {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    let page = BlockKind::Page(Page::preset(Preset::A4));
+    let frame = d
+        .add_block(layer, [0., 0., 794., 1123.], page.clone())
+        .unwrap();
+    let id = d.add_block(layer, [10., 10., 40., 40.], latex()).unwrap();
+    d.anchor(&ElementHandle::Block(id), frame, 0, [0., 0.], false)
+        .unwrap();
+    d.set_kind(id, page);
+    d.set_kind(id, latex());
+    let block = d.find_block(id).unwrap().1;
+    assert!(block.anchor.is_none());
+    assert_eq!(
+        Document::load(&d.encode())
+            .unwrap()
+            .find_block(id)
+            .unwrap()
+            .1,
+        block
+    );
 }

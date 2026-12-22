@@ -39,6 +39,18 @@ impl Clip {
     }
 }
 
+/// A node without text may still hold the words it had; a copy leaves them behind.
+fn drop_hidden_text(fields: &mut MapPrelim, nodes: &[crate::node::Node]) {
+    let Some(In::Map(records)) = fields.get_mut(block::NODES) else {
+        return;
+    };
+    for node in nodes.iter().filter(|n| !n.kind.is_text()) {
+        if let Some(In::Map(record)) = records.get_mut(node.id.to_string().as_str()) {
+            record.remove("text");
+        }
+    }
+}
+
 fn block_color(fields: &MapPrelim) -> Option<u8> {
     let Some(In::Any(Any::Number(color))) = fields.get("color") else {
         return None;
@@ -245,7 +257,10 @@ impl Document {
                     }
                 }
                 if whole && let Some(map) = self.block_map(layer.id, id) {
-                    let fields = map.as_prelim(&txn);
+                    let mut fields = map.as_prelim(&txn);
+                    if let BlockKind::Page(page) = &block.kind {
+                        drop_hidden_text(&mut fields, &page.nodes);
+                    }
                     for value in fields.values() {
                         self.collect_media(value, &mut blobs, &mut clip.media);
                     }
@@ -288,7 +303,6 @@ impl Document {
                                 add(&id);
                             }
                         }
-                        Any::String(id) if id.len() == 64 => add(id),
                         Any::Array(values) => stack.extend(values.iter()),
                         Any::Map(values) => stack.extend(values.values()),
                         _ => {}

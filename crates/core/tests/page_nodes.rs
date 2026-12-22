@@ -5,8 +5,9 @@ use myelin_core::{
     block::{BlockId, BlockKind},
     doc::{Document, ElementHandle, HistoryResult},
     markdown,
-    node::{Kind, NodeData, Numbering, Pos},
+    node::{Kind, MarkEdit, Marks, NodeData, Numbering, OBJECT, Pos},
     stroke,
+    table::Table,
 };
 use yrs::{Array, Doc, Map, MapRef, Out, ReadTxn, Transact, Update, updates::decoder::Decode};
 
@@ -65,6 +66,54 @@ fn a_kind_change_keeps_a_concurrent_move() {
     for d in [&a, &b] {
         assert_eq!(d.nodes(page)[1].kind, Kind::Rule);
     }
+}
+
+#[test]
+fn a_kind_without_text_hides_the_words_and_keeps_them() {
+    let (mut a, mut b, page) = pair(&["keep"]);
+    a.enable_canvas_history();
+    a.set_marks(page, p(0, 0), p(0, 4), &MarkEdit::Bold(true))
+        .unwrap();
+    a.insert_object(page, p(0, 4), "x").unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
+    let before = a.nodes(page)[0].data();
+    a.page_undo_boundary(page);
+    let table = Kind::Table(Box::new(Table::blank(1, 2)));
+    a.set_node_kind(page, 0, table).unwrap();
+    assert_eq!(a.nodes(page)[0].text, "");
+
+    b.insert(page, p(0, 0), "typed ", &Marks::default())
+        .unwrap();
+    sync(&mut a, &mut b);
+    assert_eq!(texts(&a, page), [""]);
+    assert!(a.page_undo(page, false));
+    assert_eq!(a.nodes(page)[0].text, format!("typed keep{OBJECT}"));
+    assert_eq!(a.nodes(page)[0].kind, before.kind);
+
+    // Going to a plain kind flattens the formula in place; marks go.
+    a.set_node_kind(page, 0, Kind::Rule).unwrap();
+    let lang = String::new();
+    a.set_node_kind(page, 0, Kind::Code { lang }).unwrap();
+    let node = &a.nodes(page)[0];
+    assert_eq!((&*node.text, node.objects.len()), ("typed keep$x$", 0));
+    assert!(node.marks.iter().all(|m| m.1 == Marks::default()));
+}
+
+#[test]
+fn a_copied_rule_leaves_its_hidden_words_behind() {
+    let (mut d, page) = new_page(&["secret", "shown"]);
+    d.set_node_kind(page, 0, Kind::Rule).unwrap();
+    let clip = d.copy_elements(&[ElementHandle::Block(page)], &Default::default());
+    let mut to = Document::new();
+    let layer = to.add_layer();
+    let pasted = to.paste_elements(&clip, layer, [0., 0.]);
+    let [ElementHandle::Block(copy)] = pasted[..] else {
+        panic!("{pasted:?}");
+    };
+    to.set_node_kind(copy, 0, Kind::Para).unwrap();
+    assert_eq!(texts(&to, copy), ["", "shown"]);
+    let saved = to.encode();
+    assert!(!saved.windows(6).any(|w| w == b"secret"));
 }
 
 /// Drops the marker at `at`, as no single client would.
