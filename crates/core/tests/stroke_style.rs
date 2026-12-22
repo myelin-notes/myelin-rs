@@ -18,6 +18,7 @@ fn style(width: f32) -> Style {
         streamline_px: 3.0,
         zoom: 1.0,
         scale: 1.0,
+        map: None,
         pipeline: stroke::PIPELINE,
     }
 }

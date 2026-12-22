@@ -124,6 +124,7 @@ fn a_dash_gap_of_page_and_pdf_ink_erases_like_one_of_free_ink() {
         streamline_px: 0.,
         zoom: 1.,
         scale: 1.,
+        map: None,
         pipeline: stroke::PIPELINE,
     };
     let dashed = |y: f32| {

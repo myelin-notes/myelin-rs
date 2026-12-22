@@ -16,10 +16,14 @@ const MARK: u8 = 0x80;
 const PRESSURE: u8 = 1;
 const DASHED: u8 = 2;
 const SCALED: u8 = 4;
+const MAPPED: u8 = 8;
+// Rotating back within this is the untransformed record again.
+const UNIFORM_TOL: f32 = 1e-5;
 const POSITION_STEP: f32 = 64.0;
 const PRESSURE_STEP: f32 = 1023.0;
 const MAX_POSITION: i64 = 1 << 29;
 const MAX_SAMPLES: usize = 1_000_000;
+const DRIFT_TOL: f32 = 1.;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Style {
@@ -31,7 +35,60 @@ pub struct Style {
     pub zoom: f32,
     /// Product of the uniform resizes since authoring; radii and dashes follow it.
     pub scale: f32,
+    /// Authored to current geometry, column-major, when rotated, stretched or mirrored; `scale` is then sqrt|det|.
+    pub map: Option<[f32; 4]>,
     pub pipeline: u8,
+}
+
+impl Style {
+    pub fn linear(&self) -> [f32; 4] {
+        self.map.unwrap_or([self.scale, 0., 0., self.scale])
+    }
+
+    /// `m` applied after what the ink already went through.
+    pub fn transformed(self, m: [f32; 4]) -> Self {
+        let [a, b, c, d] = m;
+        // Uniform resizes of unrotated ink stay a plain product.
+        if self.map.is_none() && b == 0. && c == 0. && a == d && a > 0. {
+            return Self {
+                scale: (self.scale * a).clamp(f32::MIN_POSITIVE, MAX_WIDTH),
+                ..self
+            };
+        }
+        let [a, b, c, d] = m.map(f64::from);
+        let [e, f, g, h] = self.linear().map(f64::from);
+        let map = [a * e + c * f, b * e + d * f, a * g + c * h, b * g + d * h]
+            .map(|v| (v as f32).clamp(f32::MIN, f32::MAX));
+        Self {
+            map: Some(map),
+            ..self
+        }
+        .canonical()
+    }
+
+    fn canonical(mut self) -> Self {
+        let Some(map @ [a, b, c, d]) = self.map else {
+            return self;
+        };
+        let s = a * 0.5 + d * 0.5;
+        let near = |v: f32| v.abs() <= UNIFORM_TOL * s;
+        if a > 0. && d > 0. && near(a - d) && near(b) && near(c) {
+            self.map = None;
+            self.scale = if (s - 1.).abs() <= UNIFORM_TOL {
+                1.
+            } else {
+                s.clamp(f32::MIN_POSITIVE, MAX_WIDTH)
+            };
+        } else {
+            self.scale = map_scale(map);
+        }
+        self
+    }
+}
+
+pub(crate) fn map_scale(map: [f32; 4]) -> f32 {
+    let [a, b, c, d] = map.map(f64::from);
+    ((a * d - b * c).abs().sqrt() as f32).clamp(f32::MIN_POSITIVE, MAX_WIDTH)
 }
 
 /// One input sample as the pen pipeline received it.
@@ -148,6 +205,15 @@ pub struct Body<'a> {
     samples: &'a [u8],
 }
 
+// Out of line: nearly no ink is transformed, and every document open runs the parser.
+#[cold]
+fn map_entries(bytes: &[u8; 16]) -> Option<[f32; 4]> {
+    let entries: [f32; 4] = std::array::from_fn(|i| {
+        f32::from_le_bytes(bytes[i * 4..i * 4 + 4].try_into().unwrap())
+    });
+    entries.iter().all(|v| v.is_finite()).then_some(entries)
+}
+
 #[inline]
 pub(super) fn is_styled(bytes: &[u8]) -> bool {
     bytes.len() > 7 && bytes.starts_with(TAG) && bytes[7] == MARK
@@ -155,7 +221,7 @@ pub(super) fn is_styled(bytes: &[u8]) -> bool {
 
 impl<'a> Body<'a> {
     /// Checks the header and centreline; the samples stay undecoded.
-    #[inline]
+    #[inline(always)]
     pub fn parse(bytes: &'a [u8]) -> Option<Self> {
         if !is_styled(bytes) {
             return (is_packed(bytes) || valid_wide(bytes)).then_some(Self {
@@ -167,21 +233,32 @@ impl<'a> Body<'a> {
         // Fixed offsets: this runs several times for every stroke of a document being opened.
         let (head, rest) = bytes.split_first_chunk::<20>()?;
         let flags = head[5];
-        if head[3] != CODEC || head[6] != 0 || flags & !(PRESSURE | DASHED | SCALED) != 0 {
+        if head[3] != CODEC
+            || head[6] != 0
+            || flags & !(PRESSURE | DASHED | SCALED | MAPPED) != 0
+            || flags & (SCALED | MAPPED) == SCALED | MAPPED
+        {
             return None;
         }
         let float = |at: usize| f32::from_le_bytes(head[at..at + 4].try_into().unwrap());
-        let (scale, mut rest) = if flags & SCALED != 0 {
+        let mut map = None;
+        let (scale, mut rest) = if flags & (SCALED | MAPPED) == 0 {
+            (1., rest)
+        } else if flags & SCALED != 0 {
             let (scale, rest) = rest.split_first_chunk::<4>()?;
             (f32::from_le_bytes(*scale), rest)
         } else {
-            (1., rest)
+            let (bytes, rest) = rest.split_first_chunk::<16>()?;
+            let entries = map_entries(bytes)?;
+            map = Some(entries);
+            (map_scale(entries), rest)
         };
         let style = Style {
             width: float(8),
             streamline_px: float(12),
             zoom: float(16),
             scale,
+            map,
             pressure: flags & PRESSURE != 0,
             dashed: flags & DASHED != 0,
             pipeline: head[4],
@@ -274,24 +351,30 @@ pub(crate) fn first_color(body: &[u8]) -> Option<u8> {
     Some(Body::parse(body)?.line()?.samples().next()?.color)
 }
 
-/// A resize override with its backing's samples moved the same way; `None` when `resized` is
-/// anything but a uniform resize of `backing`.
+/// A transformed override with its backing's samples moved the same way; `None` when `resized` is
+/// anything but an affine transform of `backing`.
 pub(crate) fn resampled(resized: &[u8], backing: &[u8]) -> Option<Vec<u8>> {
     let (now, was) = (Body::parse(resized)?, Body::parse(backing)?);
-    let (style, scale) = (now.style?, now.style?.scale / was.style?.scale);
+    let (style, base) = (now.style?, was.style?);
+    let m = relative(&style, &base)?;
     let mut samples = was.samples()?;
     let line = now.line()?;
     let (a, b): (Vec<_>, Vec<_>) = (line.samples().collect(), was.line()?.samples().collect());
     if a.len() != b.len() {
         return None;
     }
+    let linear = |[x, y]: [f32; 2]| [m[0] * x + m[2] * y, m[1] * x + m[3] * y];
     let (first, origin) = (a.first()?.point, b.first()?.point);
-    let shift = [0, 1].map(|i| first[i] - origin[i] * scale);
-    let at = |p: [f32; 2]| [0, 1].map(|i| p[i] * scale + shift[i]);
-    // Each resize rounds to a sixteenth, so allow a few of them to add up.
+    let origin = linear([origin[0], origin[1]]);
+    let shift = [0, 1].map(|i| first[i] - origin[i]);
+    let at = |p: [f32; 2]| {
+        let p = linear(p);
+        [p[0] + shift[0], p[1] + shift[1]]
+    };
+    // Each transform rounds to a sixteenth, so allow many of them to add up.
     let moved = a.iter().zip(&b).all(|(a, b)| {
         let [x, y] = at([b.point[0], b.point[1]]);
-        (a.point[0] - x).hypot(a.point[1] - y) <= 0.25
+        (a.point[0] - x).hypot(a.point[1] - y) <= DRIFT_TOL
     });
     if !moved {
         return None;
@@ -300,10 +383,25 @@ pub(crate) fn resampled(resized: &[u8], backing: &[u8]) -> Option<Vec<u8>> {
         sample.pos = at(sample.pos);
     }
     let style = Style {
-        zoom: (style.zoom / scale).clamp(f32::MIN_POSITIVE, f32::MAX),
+        zoom: (style.zoom / map_scale(m)).clamp(f32::MIN_POSITIVE, f32::MAX),
         ..style
     };
     Some(encode_record(Some(style), &line, &samples).0)
+}
+
+/// The linear map that takes `was` geometry to `now` geometry.
+fn relative(now: &Style, was: &Style) -> Option<[f32; 4]> {
+    if now.map.is_none() && was.map.is_none() {
+        let k = now.scale / was.scale;
+        return Some([k, 0., 0., k]);
+    }
+    let [a, b, c, d] = was.linear().map(f64::from);
+    let det = a * d - b * c;
+    if det == 0. {
+        return (now.linear() == was.linear()).then_some([1., 0., 0., 1.]);
+    }
+    let [e, f, g, h] = now.linear().map(f64::from);
+    Some([e * d - g * b, f * d - h * b, g * a - e * c, h * a - f * c].map(|v| (v / det) as f32))
 }
 
 /// `body` scaled then shifted, with the colour and width registers folded in. Samples follow.
@@ -336,7 +434,7 @@ pub(crate) fn posed(
         return Some(Cow::Owned(line.bytes().into_owned()));
     };
     style.width = width.unwrap_or(style.width);
-    style.scale = (style.scale * scale).clamp(f32::MIN_POSITIVE, MAX_WIDTH);
+    style = style.transformed([scale, 0., 0., scale]);
     // Stabilisation is in screen pixels, so it follows the samples through the zoom.
     style.zoom = (style.zoom / scale).clamp(f32::MIN_POSITIVE, f32::MAX);
     let mut samples = parsed.samples().unwrap_or_default();
@@ -353,12 +451,13 @@ pub fn factor(style: Option<&Style>, width: Option<f32>) -> f32 {
 }
 
 fn encode(style: Option<Style>, line: &[u8], samples: &[InputSample]) -> Vec<u8> {
-    let Some(style) = style else {
+    let Some(style) = style.map(Style::canonical) else {
         return line.to_vec();
     };
     let flags = u8::from(style.pressure) * PRESSURE
         | u8::from(style.dashed) * DASHED
-        | u8::from(style.scale != 1.) * SCALED;
+        | u8::from(style.map.is_none() && style.scale != 1.) * SCALED
+        | u8::from(style.map.is_some()) * MAPPED;
     let mut out = Vec::with_capacity(32 + line.len() + samples.len() * 4);
     out.extend_from_slice(TAG);
     out.extend([CODEC, style.pipeline, flags, 0, MARK]);
@@ -367,6 +466,9 @@ fn encode(style: Option<Style>, line: &[u8], samples: &[InputSample]) -> Vec<u8>
     }
     if flags & SCALED != 0 {
         out.extend(style.scale.to_le_bytes());
+    }
+    for value in style.map.iter().flatten() {
+        out.extend(value.to_le_bytes());
     }
     varint(&mut out, line.len() as u64);
     out.extend_from_slice(line);
@@ -402,6 +504,7 @@ pub(crate) fn constant_width(words: &[[u32; 2]]) -> Cow<'_, [u8]> {
         streamline_px: 0.,
         zoom: 1.,
         scale: 1.,
+        map: None,
         pipeline: PIPELINE,
     };
     Cow::Owned(encode(Some(style), &sample_bytes(&line), &[]))

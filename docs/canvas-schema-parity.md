@@ -12,8 +12,6 @@ These Tauri fields, or some of their values, have no Rust home.
 
 | ID | Field | What would be lost |
 |---|---|---|
-| G5 | `scaleX`, `scaleY` on ink strokes | Signed non-uniform scale on a stroke. A converter can bake it into points, but the value is gone and a non-uniform nib cannot be kept. Blocks have `transformScale`. |
-| G6 | `rotation` on ink strokes | The rotation value. Baking keeps the look only. Blocks have `transformRotation`. |
 | B4 | table cell `colwidth` | Pixel column widths, if present. Tauri has no column resize plugin that writes it. Pasted HTML can. `colRatios` is stored. |
 
 ## Partial losses
@@ -26,17 +24,18 @@ The field has a home, but some values do not survive.
 | N17 | `figure.alt` null and `""` both become `""`. |
 | A4 | PDF anchor `scaleX` and `scaleY` become one `reference_scale` (D63). Unequal values are lost. |
 | S6, H2, T3, T5, M9 | CSS colour strings become palette indices. Custom entries 9 to 127 serve ink, so there are at most 119. A full palette falls back to the nearest colour. |
+| G5 | Signed scales on ink are kept in the record header map (D94), but a one direction stretch grows the nib evenly instead of deforming it. Bare records keep the look only. |
+| G6 | Rotation is kept in the same map. Bare records keep the look only. |
 | S1, S5 | Points and pressure are quantised. Stabilisation has a different filter, so replayed geometry differs. |
 
 ## Rotated and scaled blocks
 
-`transformTranslation`, `transformScale` and `transformRotation` on the block map are drawn, hit-tested, copied and exported. The rotate knob turns images and shapes, and corner handles scale a group. Remaining differences from Tauri:
+`transformTranslation`, `transformScale` and `transformRotation` on the block map are drawn, hit-tested, copied and exported. The rotate knob turns ink, images and shapes, and corner handles scale a group. Remaining differences from Tauri:
 
 - A group scale moves pages without scaling them (D95).
 - Code and audio cards, and any block being edited, draw upright.
 - PDF export draws the text of a transformed block upright.
-- Existing ink cannot attach to or detach from a transformed page. New pen strokes can land on one.
-- Ink has no affine fields until D94 is implemented.
+- Ink has no affine fields. Its rotation and scale are mapped into the geometry, with the map in the record header (D94). It attaches to and detaches from transformed pages and PDFs without moving.
 
 ## Statuses
 
@@ -56,8 +55,8 @@ Tests are listed only if they check the field after reload, snapshot load or rep
 | G2 | `uuid` string (`E/ydoc-manager.ts`) | Canonical UUID text as the block or ink key. 16 bytes leading each stroke record. Non-UUID source ids need a new id and a consistent mapping. | same | `CT/blocks.rs` round_trip_all_kinds; `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits |
 | G3 | `zOrder` number (`E/canvas-document-binding.ts`) | 33-byte placement markers in the `strokes` array, winner in `placements` (`C/doc/placement.rs`). Convert: sort by zOrder (non-finite uses array index), insert in that order. Back: number by paint order. `Document::reorder` has no editor caller. | unreachable | `CT/placement.rs` repeated_moves_match_tauri_for_every_selection_of_mixed_elements |
 | G4 | `offsetX`, `offsetY` (`E/canvas-document-binding.ts`) | Blocks: `x`, `y` numbers. Strokes: packed points, plus `strokeOffsets` (8 bytes). Convert: add the offset into position. Back: write offset 0. | form | `CT/blocks.rs` round_trip_all_kinds (blocks); `CT/fields.rs` a_moved_stroke_keeps_its_offset (strokes) |
-| G5 | `scaleX`, `scaleY` (`E/elements/drawable-element.ts`) | Blocks: `transformScale`. Strokes: none; a uniform resize rewrites `strokeGeometry`. | missing | `CT/transform.rs` block_transform_fields_merge_without_changing_layout_extents; `crates/editor/tests/transform.rs` a_formula_resizes_by_font_size (blocks only) |
-| G6 | `rotation` radians (`E/elements/drawable-element.ts`) | Blocks: `transformRotation` number. Strokes: none. | missing | `crates/editor/tests/transform.rs` the_knob_turns_about_the_centre_and_the_turned_box_is_what_is_hit (blocks only) |
+| G5 | `scaleX`, `scaleY` (`E/elements/drawable-element.ts`) | Blocks: `transformScale`. Strokes: the header scale, or the linear map behind flag bit 3, over mapped geometry. Convert by mapping points and samples and writing the map. | form | `CT/ink_transform.rs` a_mirror_and_a_stretch_keep_their_sign_and_samples; `ET/pen_source.rs` restyles_of_turned_and_stretched_ink_match_the_pipeline_under_the_same_map |
+| G6 | `rotation` radians (`E/elements/drawable-element.ts`) | Blocks: `transformRotation` number. Strokes: the linear map in the record header. Convert as G5. | form | `CT/ink_transform.rs` a_rotation_reloads_replicates_and_undoes_exactly; `ET/transform.rs` the_knob_turns_a_stroke_and_its_box_turns_with_it |
 | G7 | `locked` bool (`E/elements/drawable-element.ts`) | `locked: true` on block or ink map; `locked:<uuid>` on the bucket for free strokes. Absent is false. | same | `CT/canvas_locks.rs` routed_stroke_uses_projected_layer_lock_and_preserves_explicit_lock |
 | G8 | `pageAnchor.frameId` (`E/elements/anchorable-element.ts`) | Frame UUID in block `anchorTarget` buffer (kind 1) or in the ink placement in `inkPlacement` (`C/anchor.rs`). | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame |
 | G9 | `pageAnchor.x`, `.y` frame-local (same) | Two f32 displacement from a node boundary, plus two f32 world fallback. Converting either way needs page layout to find the node's origin. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame |

@@ -1,12 +1,16 @@
 use std::f32::consts::PI;
 
 use myelin_core::{
-    block::{Block, BlockKind},
+    block::{Block, BlockId, BlockKind, Id},
     doc::{Document, ElementHandle},
+    stroke::P3,
     transform::{Affine, Transform},
 };
 
-use super::{Handle, Session, selection::Gesture};
+use super::{
+    Handle, Session,
+    selection::{Gesture, anchored_geometry},
+};
 use crate::blocks::latex;
 
 /// Screen px from the selection outline up to the rotate knob.
@@ -42,6 +46,15 @@ impl Similarity {
             self.center[0] + x * cosine - y * sine + self.shift[0],
             self.center[1] + x * sine + y * cosine + self.shift[1],
         ]
+    }
+
+    /// The same as one world map; `None` when nothing changes.
+    pub fn affine(self) -> Option<Affine> {
+        Transform::new(self.shift, [self.by; 2], self.turn)?.around(self.center)
+    }
+
+    pub fn turn(self) -> f32 {
+        self.turn
     }
 
     /// The shift of a plain move.
@@ -303,16 +316,104 @@ impl Session {
             || self.rotate_knob(doc).is_some_and(|(_, knob)| near(knob))
     }
 
+    /// The world map the gesture in flight puts on a stroke or anchored ink.
+    pub(super) fn ink_gesture(&self, doc: &Document, e: &ElementHandle) -> Option<Affine> {
+        let map = match &self.sel.gesture {
+            Gesture::Group { .. } => self
+                .sel
+                .group_by(e)
+                .filter(|_| self.sel.fresh(doc, e))?
+                .affine(),
+            gesture => {
+                let (base, rect) = gesture.dragged(e)?;
+                (base != rect).then(|| Affine::between(base, rect))
+            }
+        };
+        // Asked last: nearly every call finds no gesture, and a lock lookup is not free.
+        map.filter(|_| !doc.is_locked(e))
+    }
+
+    /// The preview of a gesture on anchored ink, in the ink's layout space.
+    pub fn ink_preview(
+        &self,
+        doc: &Document,
+        page: BlockId,
+        id: Id,
+    ) -> Option<impl Fn(P3) -> P3> {
+        let mut map = self.ink_gesture(doc, &ElementHandle::Ink { page, id })?;
+        let [a, b, c, d] = map.linear();
+        let k = (a * d - b * c).abs().sqrt();
+        if let Some(frame) = doc.ink_affine(page, id) {
+            map = frame.then(map).then(frame.inverse()?);
+        }
+        Some(move |[x, y, r]: P3| {
+            let [x, y] = map.apply([x, y]);
+            [x, y, r * k]
+        })
+    }
+
+    /// The box of turned ink along its own axes, and the rotation that shows it.
+    pub(super) fn turned_box(
+        &self,
+        doc: &Document,
+        e: &ElementHandle,
+    ) -> Option<(Affine, [f32; 4])> {
+        let turning = match &self.sel.gesture {
+            Gesture::Group { .. } => self.sel.group_by(e).map_or(0.0, Similarity::turn),
+            _ => 0.0,
+        };
+        let angle = doc.ink_turn(e).unwrap_or(0.0) + turning;
+        if matches!(e, ElementHandle::Block(_)) || angle.sin().abs() <= 1e-4 {
+            return None;
+        }
+        let (geometry, offset, frame) = match e {
+            ElementHandle::Stroke { layer, index } => {
+                (doc.display_stroke(*layer, *index)?, [0.0; 2], None)
+            }
+            ElementHandle::Ink { page, id } => {
+                let geometry = anchored_geometry(doc, *page, *id)?;
+                let (at, b) = (doc.layout_bounds(e)?, geometry.bounds());
+                let offset = [at[0] - b[0], at[1] - b[1]];
+                (geometry, offset, doc.ink_affine(*page, *id))
+            }
+            ElementHandle::Block(_) => return None,
+        };
+        let turn = Transform::new([0.0; 2], [1.0; 2], angle)?.around([0.0; 2])?;
+        let back = turn.inverse()?;
+        let gesture = self.ink_gesture(doc, e);
+        let grown = |a: Affine| {
+            let [x, y] = a.stretch();
+            (x * y).sqrt()
+        };
+        let k = frame.map_or(1.0, grown) * gesture.map_or(1.0, grown);
+        let mut bounds = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for sample in geometry.samples() {
+            let [x, y, r] = sample.point;
+            let mut p = [x + offset[0], y + offset[1]];
+            p = frame.map_or(p, |a| a.apply(p));
+            p = gesture.map_or(p, |a| a.apply(p));
+            let [x, y] = back.apply(p);
+            let r = r * k;
+            bounds = [
+                bounds[0].min(x - r),
+                bounds[1].min(y - r),
+                bounds[2].max(x + r),
+                bounds[3].max(y + r),
+            ];
+        }
+        let [x0, y0, x1, y1] = bounds;
+        Some((turn, [x0, y0, x1 - x0, y1 - y0]))
+    }
+
     /// Whether the rotate knob applies to everything unlocked in the selection.
     pub(super) fn rotatable(&self, doc: &Document) -> bool {
-        // Ink has no stored rotation yet, so only images and shapes turn.
-        let turns = |e: &ElementHandle| {
-            let ElementHandle::Block(id) = e else {
-                return false;
-            };
-            doc.find_block(*id).is_some_and(|(_, b)| {
+        // As in Tauri: ink, images and shapes turn.
+        let turns = |e: &ElementHandle| match e {
+            ElementHandle::Stroke { .. } => true,
+            ElementHandle::Ink { page, id } => doc.fallback_ink_layer(*page, *id).is_none(),
+            ElementHandle::Block(id) => doc.find_block(*id).is_some_and(|(_, b)| {
                 matches!(b.kind, BlockKind::Image(_) | BlockKind::Shape { .. })
-            })
+            }),
         };
         let mut unlocked = self
             .members()
@@ -337,6 +438,12 @@ impl Session {
     /// The box selection handles sit on: along its own axes for one block, the world's otherwise.
     pub fn outline(&self, doc: &Document) -> Option<Outline> {
         if let Some((e, shown)) = self.selected_rect(doc) {
+            if let Some((turn, rect)) = self.turned_box(doc, &e) {
+                return Some(Outline {
+                    rect,
+                    affine: Some(turn),
+                });
+            }
             if let ElementHandle::Block(id) = e
                 && let Some((_, b)) = doc.find_block(id)
                 && !matches!(b.kind, BlockKind::Flag { .. })

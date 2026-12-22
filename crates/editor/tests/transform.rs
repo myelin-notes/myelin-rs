@@ -6,6 +6,7 @@ use myelin_core::{
     block::{BlockId, BlockKind},
     doc::{Document, ElementHandle, LayerId},
     shape::Shape,
+    stroke,
 };
 use web_time::Instant;
 
@@ -308,4 +309,123 @@ fn pen_ink_on_a_turned_frame_shows_where_it_was_drawn() {
     let [x, y, w, h] = d.bounds(&e).unwrap();
     assert!((x + w / 2.0 - 40.0).abs() < 2.0 && (y + h / 2.0 - 300.0).abs() < 2.0);
     assert!((80.0..100.0).contains(&w) && h < 20.0, "{w} x {h}");
+}
+
+/// A horizontal pen stroke from x 100 to 300 at y 200.
+fn draw(s: &mut Session, d: &mut Document) -> ElementHandle {
+    s.set_tool(Tool::Pen);
+    gesture(
+        s,
+        d,
+        &[
+            [100.0, 200.0],
+            [160.0, 200.0],
+            [230.0, 200.0],
+            [300.0, 200.0],
+        ],
+    );
+    s.set_tool(Tool::Select);
+    ElementHandle::Stroke {
+        layer: d.layers()[0].id,
+        index: d.layers()[0].strokes() - 1,
+    }
+}
+
+#[test]
+fn the_knob_turns_a_stroke_and_its_box_turns_with_it() {
+    let (mut d, mut s, _) = setup();
+    let ink = draw(&mut s, &mut d);
+    click(&mut s, &mut d, [160.0, 200.0]);
+    assert_eq!(s.selected, Some(ink.clone()));
+    let flat = d.bounds(&ink).unwrap();
+    let centre = [flat[0] + flat[2] / 2.0, flat[1] + flat[3] / 2.0];
+    let from = knob(&s, &d);
+    let reach = centre[1] - from[1];
+    // 50 degrees with shift held lands on 45.
+    let angle = 50f32.to_radians();
+    let to = [
+        centre[0] + reach * angle.sin(),
+        centre[1] - reach * angle.cos(),
+    ];
+    s.shift = true;
+    d.canvas_undo_boundary();
+    s.pointer(&mut d, 1, Phase::Started, from, 0.5, false);
+    s.pointer(&mut d, 1, Phase::Moved, to, 0.5, false);
+    // Previewed, not yet written.
+    assert_eq!(d.bounds(&ink).unwrap(), flat);
+    assert!(s.stroke_drags(&d)[0].turn.is_some());
+    let previewed = s.outline(&d).unwrap();
+    s.pointer(&mut d, 1, Phase::Ended, to, 0.5, false);
+    d.canvas_undo_boundary();
+    s.shift = false;
+    near([d.ink_turn(&ink).unwrap()], [PI / 4.0]);
+    let outline = s.outline(&d).unwrap();
+    let [w, h] = outline.size();
+    // Turned points round to a sixteenth.
+    assert!(
+        (w - flat[2]).abs() < 0.2 && (h - flat[3]).abs() < 0.2,
+        "{w} x {h}"
+    );
+    let [pw, ph] = previewed.size();
+    assert!((pw - w).abs() < 0.2 && (ph - h).abs() < 0.2);
+    near(outline.point([0.5; 2], 0.0), centre);
+    // The box's own top edge runs along the stroke.
+    let [a, b] = [[0.0, 0.0], [1.0, 0.0]].map(|f| outline.point(f, 0.0));
+    near([(b[1] - a[1]).atan2(b[0] - a[0])], [PI / 4.0]);
+
+    // A corner drag scales along those axes, keeping the angle.
+    let corner = outline.handle(Handle::BottomRight, 6.0);
+    let anchor = outline.point([0.0, 0.0], 0.0);
+    let further = [0, 1].map(|i| anchor[i] + (corner[i] - anchor[i]) * 1.5);
+    gesture(&mut s, &mut d, &[corner, further]);
+    near([d.ink_turn(&ink).unwrap()], [PI / 4.0]);
+    let grown = s.outline(&d).unwrap();
+    assert!(grown.size()[0] > flat[2] * 1.3, "{:?}", grown.size());
+    near(grown.point([0.0, 0.0], 0.0), anchor);
+
+    assert!(d.replay_canvas_history(false) == myelin_core::doc::HistoryResult::Applied);
+    assert!(d.replay_canvas_history(false) == myelin_core::doc::HistoryResult::Applied);
+    assert_eq!(d.bounds(&ink).unwrap(), flat);
+    assert_eq!(d.ink_turn(&ink), None);
+}
+
+#[test]
+fn a_group_of_ink_and_a_shape_turns_as_one_step() {
+    let (mut d, mut s, l) = setup();
+    let ink = draw(&mut s, &mut d);
+    let shaped = shape(&mut d, l, [160.0, 260.0, 80.0, 40.0]);
+    let kind = BlockKind::Page(myelin_core::block::Page::custom());
+    let page = d.add_block(l, [400.0, 0.0, 400.0, 600.0], kind).unwrap();
+    let line = [450, 500, 550].map(|x| stroke::pack([x as f32, 100.0, 1.0], 0, x > 450));
+    let line = stroke::Geometry::Packed(line.to_vec());
+    let ElementHandle::Ink { id: on_page, .. } = d
+        .add_anchored_stroke_geometry(page, &line, 0, [0.0; 2])
+        .unwrap()
+    else {
+        panic!("ink");
+    };
+    let attached = ElementHandle::Ink { page, id: on_page };
+    gesture(&mut s, &mut d, &[[50.0, 50.0], [600.0, 340.0]]);
+    assert_eq!(s.group().len(), 3, "{:?}", s.group());
+    let width = |d: &Document, e: &ElementHandle| d.bounds(e).unwrap();
+    let before = [width(&d, &ink), width(&d, &attached)];
+    let rect = block(&d, shaped).0;
+    let [x, y, w, h] = s.group_rect(&d).unwrap();
+    let centre = [x + w / 2.0, y + h / 2.0];
+    let from = knob(&s, &d);
+    let to = [centre[0] + (centre[1] - from[1]), centre[1]];
+    gesture(&mut s, &mut d, &[from, to]);
+    near([block(&d, shaped).2], [FRAC_PI_2]);
+    let strokes = d.layers()[0].strokes();
+    for (e, was) in s.group().to_vec().iter().zip(before) {
+        if matches!(e, ElementHandle::Block(_)) {
+            continue;
+        }
+        let now = d.bounds(e).unwrap();
+        assert!(now[3] > now[2] * 3.0, "{e:?} {was:?} -> {now:?}");
+    }
+    assert_eq!(strokes, d.layers()[0].strokes());
+    assert!(d.replay_canvas_history(false) == myelin_core::doc::HistoryResult::Applied);
+    assert_eq!([width(&d, &ink), width(&d, &attached)], before);
+    assert_eq!(block(&d, shaped), (rect, [1.0; 2], 0.0));
 }

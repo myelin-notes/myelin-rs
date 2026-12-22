@@ -598,7 +598,10 @@ impl Document {
         if self.is_locked(&ElementHandle::Block(id)) {
             return false;
         }
-        let mut txn = self.doc.transact_mut_with(LOCAL);
+        let baked = self.bake_pdf_fallbacks(id, page);
+        let mut txn = self
+            .doc
+            .transact_mut_with(if baked.is_empty() { LOCAL } else { CUT });
         let Some((_, originals)) = record
             .get(&txn, "pdfSource")
             .and_then(block::read_pdf_source)
@@ -629,6 +632,7 @@ impl Document {
         }
         order.active.remove(&mut txn, &key);
         order.forget_markers(&mut txn, page);
+        self.write_baked(&mut txn, baked);
         drop(txn);
         self.project_pending();
         self.relocate();

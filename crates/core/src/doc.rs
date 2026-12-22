@@ -1931,9 +1931,12 @@ impl Document {
                 _ => self.layout_bounds(e),
             };
         };
+        let ElementHandle::Ink { id, .. } = e else {
+            return None;
+        };
         let bounds = self.layout_bounds(e)?;
         Some(
-            self.frame_affine(*page)
+            self.ink_affine(*page, *id)
                 .map_or(bounds, |affine| affine.bounds(bounds)),
         )
     }
@@ -1998,10 +2001,13 @@ impl Document {
                 changed.then(|| e.clone())
             }
             ElementHandle::Ink { page, id } => {
-                let rect = match self.frame_affine(*page) {
-                    Some(affine) => affine.inverse()?.bounds(rect),
-                    None => rect,
-                };
+                // Layout units run along the frame's axes, so a world rect needs the full map.
+                if self.ink_affine(*page, *id).is_some() {
+                    let from = self.bounds(e)?;
+                    let map = crate::transform::Affine::between(from, rect);
+                    return (from == rect || self.transform_ink(&[(*page, *id)], map) == 1)
+                        .then(|| e.clone());
+                }
                 if self.pdf_ink_target(*page, *id).is_some() {
                     let from = self.layout_bounds(e)?;
                     return self

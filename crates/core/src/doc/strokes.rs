@@ -439,6 +439,8 @@ enum Mutation<'a> {
     Geometry(&'a [u8]),
     /// Rendered thickness; each stroke stores the width that gives it.
     Thickness(f32),
+    /// A world map; each stroke stores the geometry that gives it.
+    Map(crate::transform::Affine),
 }
 
 impl Mutation<'_> {
@@ -446,7 +448,7 @@ impl Mutation<'_> {
         match self {
             Self::Translate(_) => FIELDS[0],
             Self::Recolor(_) => FIELDS[1],
-            Self::Geometry(_) => FIELDS[2],
+            Self::Geometry(_) | Self::Map(_) => FIELDS[2],
             Self::Thickness(_) => FIELDS[3],
         }
     }
@@ -472,6 +474,7 @@ impl Mutation<'_> {
                 edit.width = Some(width);
                 Any::from(f64::from(width))
             }
+            Self::Map(_) => unreachable!("resolved to geometry per stroke"),
         }
     }
 }
@@ -494,7 +497,8 @@ impl Document {
         let Some(l) = self.layers.iter_mut().find(|l| l.id == layer) else {
             return 0;
         };
-        let recut = matches!(mutation, Mutation::Geometry(_))
+        let geometry = matches!(mutation, Mutation::Geometry(_) | Mutation::Map(_));
+        let recut = geometry
             && indices.iter().any(|&i| {
                 l.bases.get(i).is_some_and(|(id, _)| {
                     l.bases.cut_sources.contains(&id)
@@ -540,7 +544,23 @@ impl Document {
                 &props
             };
             // Thickness is rendered; the register is in the record's own units.
+            let body;
             let own = match mutation {
+                Mutation::Map(affine) => {
+                    let edit = l.bases.edits.get(&id);
+                    let (offset, scale) = l.bases.display_transform(id, edit);
+                    let Some(record) = edit
+                        .and_then(|e| e.geometry.as_deref())
+                        .or_else(|| Some(l.bases.get(i)?.1))
+                        .and_then(|bytes| {
+                            affine.seen_from(offset, scale).override_record(bytes)
+                        })
+                    else {
+                        continue;
+                    };
+                    body = record;
+                    Some(Mutation::Geometry(&body))
+                }
                 Mutation::Thickness(thickness) => {
                     let Some(scale) = l.bases.thickness_scale(i) else {
                         continue;
@@ -555,14 +575,14 @@ impl Document {
                 .as_ref()
                 .unwrap_or(&mutation)
                 .apply(l.bases.edits.entry(id).or_default());
-            let key = if matches!(mutation, Mutation::Geometry(_)) {
+            let key = if geometry {
                 l.bases.geometry_key(id)
             } else {
                 id.to_string()
             };
             if let Some(aliases) = l.bases.aliases.get(&id) {
                 for &alias in aliases {
-                    let old = if matches!(mutation, Mutation::Geometry(_)) {
+                    let old = if geometry {
                         l.bases.pieces[&id].key(alias)
                     } else {
                         alias.to_string()
@@ -591,6 +611,19 @@ impl Document {
         }
         let by = d.map(|v| (v * 16.).round() as i32 as f32 / 16.);
         self.edit_strokes(layer, indices, Mutation::Translate(by))
+    }
+
+    /// Rotate, scale or mirror strokes by a world map that doesn't collapse them.
+    pub fn transform_strokes(
+        &mut self,
+        layer: LayerId,
+        indices: &[u32],
+        affine: crate::transform::Affine,
+    ) -> u32 {
+        if affine.inverse().is_none() {
+            return 0;
+        }
+        self.edit_strokes(layer, indices, Mutation::Map(affine))
     }
 
     /// Change only the palette index, preserving the highlighter bit.
@@ -649,6 +682,23 @@ impl Document {
         self.edit_strokes(layer, &[index], Mutation::Geometry(&body.0)) == 1
     }
 
+    /// `map`, given in world space, as an override of a free stroke.
+    pub(super) fn stroke_override(
+        &self,
+        layer: LayerId,
+        index: u32,
+        map: crate::transform::Affine,
+    ) -> Option<page_ink::GeometryWrite> {
+        let l = self.layers.iter().find(|l| l.id == layer)?;
+        let (id, base) = l.bases.get(index)?;
+        let edit = l.bases.edits.get(&id);
+        let (offset, scale) = l.bases.display_transform(id, edit);
+        let bytes = edit.and_then(|e| e.geometry.as_deref()).unwrap_or(base);
+        let body = map.seen_from(offset, scale).override_record(bytes)?;
+        let bucket = self.bucket_map(self.owner(layer, id))?;
+        Some((bucket, l.bases.geometry_key(id), body))
+    }
+
     pub(super) fn resize_stroke(
         &mut self,
         layer: LayerId,
@@ -683,8 +733,7 @@ pub(super) fn resized_record(bytes: &[u8], from: [f32; 4], to: [f32; 4]) -> Opti
         return Some(body.line()?.mapped(map, None)?.bytes().into_owned());
     };
     let grown = map([0., 0., 1.])[2];
-    // Stays readable however far repeated resizes push it.
-    style.scale = (style.scale * grown).clamp(f32::MIN_POSITIVE, stroke::MAX_WIDTH);
+    style = style.transformed([grown, 0., 0., grown]);
     let line = body.line()?.mapped(
         |p| {
             let [x, y, _] = map(p);

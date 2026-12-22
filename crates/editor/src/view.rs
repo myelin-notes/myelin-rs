@@ -28,7 +28,7 @@ use ui::Theme;
 
 use myelin_core::{
     block::BlockKind,
-    doc::{Document, ElementHandle, LayerId, PaintRun},
+    doc::{Document, LayerId, PaintRun},
     stroke,
 };
 
@@ -860,18 +860,11 @@ impl CanvasView {
                         {
                             continue;
                         }
-                        let drag = self.session.drag_of(
-                            doc,
-                            &ElementHandle::Ink {
-                                page: b.id,
-                                id: ink.id,
-                            },
-                        );
-                        let world = drag.map(|(base, to)| stroke::remap(base, to));
+                        let preview = self.session.ink_preview(doc, b.id, ink.id);
                         if let Some(geometry) = ink.geometry().mapped(
                             |p| {
                                 let p = [p[0] + at[0], p[1] + at[1], p[2]];
-                                world.as_ref().map_or(p, |f| f(p))
+                                preview.as_ref().map_or(p, |f| f(p))
                             },
                             None,
                         ) {
@@ -899,10 +892,10 @@ impl CanvasView {
         let fallback_ink = doc.fallback_ink().into_iter().map(|ink| (ink, false));
         for (ink, resolved) in pdf_ink.chain(fallback_ink) {
             let (layer, page, bounds) = (ink.layer, ink.page, ink.bounds);
-            let handle = ElementHandle::Ink { page, id: ink.id };
+            let preview = self.session.ink_preview(doc, page, ink.id);
             let mut geometry = crate::session::world_ink_geometry(ink);
-            let mut bounds = if let Some((base, to)) = self.session.drag_of(doc, &handle) {
-                let Some(preview) = geometry.mapped(stroke::remap(base, to), None) else {
+            let mut bounds = if let Some(map) = preview {
+                let Some(preview) = geometry.mapped(map, None) else {
                     continue;
                 };
                 geometry = preview;

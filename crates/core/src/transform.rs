@@ -175,10 +175,19 @@ impl Affine {
         b == 0. && c == 0. && a == d && a > 0.
     }
 
-    /// A stroke record as this map shows it. Styled ink grows its scale, as a resize does.
+    /// A stroke record as this map shows it, samples included.
     pub fn record(self, bytes: &[u8]) -> Option<Vec<u8>> {
-        let [sx, sy] = self.stretch();
-        let k = (sx * sy).sqrt();
+        self.mapped_record(bytes, true)
+    }
+
+    /// A geometry override: no samples, which are recovered from the backing.
+    pub(crate) fn override_record(self, bytes: &[u8]) -> Option<Vec<u8>> {
+        self.mapped_record(bytes, false)
+    }
+
+    fn mapped_record(self, bytes: &[u8], sampled: bool) -> Option<Vec<u8>> {
+        let [a, b, c, d] = self.m;
+        let k = (a * d - b * c).abs().sqrt() as f32;
         let parsed = stroke::Body::parse(bytes)?;
         let radius = if parsed.style.is_some() { 1. } else { k };
         let line = parsed.line()?.mapped(
@@ -188,17 +197,64 @@ impl Affine {
             },
             None,
         )?;
-        let Some(mut style) = parsed.style else {
+        let Some(style) = parsed.style else {
             return Some(line.bytes().into_owned());
         };
-        style.scale = (style.scale * k).clamp(f32::MIN_POSITIVE, stroke::MAX_WIDTH);
-        // Stabilisation is in screen pixels, so it follows the samples through the zoom.
-        style.zoom = (style.zoom / k).clamp(f32::MIN_POSITIVE, f32::MAX);
-        let mut samples = parsed.samples().unwrap_or_default();
-        for sample in &mut samples {
-            sample.pos = self.apply(sample.pos);
+        let mut style = style.transformed(self.linear());
+        let mut samples = Vec::new();
+        if sampled {
+            // Stabilisation is in screen pixels, so it follows the samples through the zoom.
+            style.zoom = (style.zoom / k).clamp(f32::MIN_POSITIVE, f32::MAX);
+            samples = parsed.samples().unwrap_or_default();
+            for sample in &mut samples {
+                sample.pos = self.apply(sample.pos);
+            }
         }
         Some(stroke::encode_record(Some(style), &line, &samples).0)
+    }
+
+    /// `outer` after this map.
+    pub fn then(self, outer: Self) -> Self {
+        let [a, b, c, d] = outer.m;
+        let [e, f, g, h] = self.m;
+        let [x, y] = self.d;
+        Self {
+            m: [a * e + c * f, b * e + d * f, a * g + c * h, b * g + d * h],
+            d: [a * x + c * y + outer.d[0], b * x + d * y + outer.d[1]],
+        }
+    }
+
+    /// This map as ink shown at `scale * local + offset` must apply it to `local`.
+    pub(crate) fn seen_from(self, offset: [f32; 2], scale: f32) -> Self {
+        let [a, b, c, d] = self.m;
+        let [x, y] = offset.map(f64::from);
+        let s = f64::from(scale);
+        Self {
+            m: self.m,
+            d: [
+                (a * x + c * y + self.d[0] - x) / s,
+                (b * x + d * y + self.d[1] - y) / s,
+            ],
+        }
+    }
+
+    /// Without the translation.
+    pub(crate) fn turning(self) -> Self {
+        Self { d: [0.; 2], ..self }
+    }
+
+    pub(crate) fn is_identity_linear(self) -> bool {
+        self.m == [1., 0., 0., 1.]
+    }
+
+    /// Shows the box `from` at `to`, scaled uniformly by the larger side as ink resizes are.
+    pub fn between(from: [f32; 4], to: [f32; 4]) -> Self {
+        let at = stroke::remap(from, to);
+        let [x, y, k] = at([0., 0., 1.]);
+        Self {
+            m: [f64::from(k), 0., 0., f64::from(k)],
+            d: [f64::from(x), f64::from(y)],
+        }
     }
 
     /// The nearest upright map that keeps `center` where this one shows it.

@@ -105,7 +105,11 @@ pub(super) struct Sweep {
     backdrop: Option<BlockId>,
 }
 
-fn anchored_geometry(doc: &Document, page: BlockId, id: Id) -> Option<stroke::Geometry> {
+pub(super) fn anchored_geometry(
+    doc: &Document,
+    page: BlockId,
+    id: Id,
+) -> Option<stroke::Geometry> {
     if let Some(ink) = doc.ink(page, id) {
         return Some(ink.geometry());
     }
@@ -501,6 +505,8 @@ pub(super) struct Drag {
     /// The block's transform at grab, which resizes are measured through.
     affine: Option<Affine>,
     resize: Option<Handle>,
+    /// Turned ink at grab: its rotation and the box along its own axes.
+    turned: Option<(Affine, [f32; 4])>,
     start: [f32; 2],
     base: [f32; 4],
     scale: [f32; 2],
@@ -525,6 +531,16 @@ pub(super) enum Gesture {
         locked: Vec<ElementHandle>,
     },
     Vertex(PointDrag),
+}
+
+impl Gesture {
+    /// The base and current rect of a handle or body drag on `e`.
+    pub(super) fn dragged(&self, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
+        match self {
+            Self::Drag(d) if d.target == *e => Some((d.base, d.rect)),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -556,7 +572,7 @@ impl Selection {
         self.epoch = doc.epoch();
     }
 
-    fn fresh(&self, doc: &Document, e: &ElementHandle) -> bool {
+    pub(super) fn fresh(&self, doc: &Document, e: &ElementHandle) -> bool {
         !matches!(e, ElementHandle::Stroke { .. }) || self.epoch == doc.epoch()
     }
 
@@ -689,38 +705,30 @@ impl Session {
                     self.output_rects.get(id).copied().unwrap_or(b.rect),
                 ))
             }
-            _ => doc.layout_bounds(e),
+            _ => doc.bounds(e),
         }
     }
 
     /// The world box of `e` as shown, including the current drag preview.
     pub fn rect(&self, doc: &Document, e: &ElementHandle) -> Option<[f32; 4]> {
-        let rect = match (&self.sel.gesture, e) {
-            (_, ElementHandle::Block(id)) => {
-                let block = doc.find_block(*id)?.1;
-                let rect = selection_bounds(doc, block, self.block_rect(block));
-                let Some(affine) = self.block_affine(block) else {
-                    return Some(self.shown(doc, e, rect));
-                };
-                if matches!(block.kind, BlockKind::Flag { .. }) {
-                    let [x, y] = affine.apply([rect[0], rect[1]]);
-                    return Some(self.shown(doc, e, [x, y, rect[2], rect[3]]));
-                }
-                let rect = affine.bounds(rect);
-                return rect.iter().all(|v| v.is_finite()).then_some(rect);
-            }
-            (Gesture::Drag(d), _) if d.target == *e => d.rect,
-            _ => match self.sel.group_by(e).filter(|_| self.sel.fresh(doc, e)) {
-                Some(by) => by.boxed(doc.layout_bounds(e)?),
-                None => return doc.bounds(e),
-            },
+        let ElementHandle::Block(id) = e else {
+            let bounds = doc.bounds(e)?;
+            return Some(
+                self.ink_gesture(doc, e)
+                    .map_or(bounds, |map| map.bounds(bounds)),
+            );
         };
-        Some(match e {
-            ElementHandle::Ink { page, .. } => doc
-                .frame_affine(*page)
-                .map_or(rect, |affine| affine.bounds(rect)),
-            _ => rect,
-        })
+        let block = doc.find_block(*id)?.1;
+        let rect = selection_bounds(doc, block, self.block_rect(block));
+        let Some(affine) = self.block_affine(block) else {
+            return Some(self.shown(doc, e, rect));
+        };
+        if matches!(block.kind, BlockKind::Flag { .. }) {
+            let [x, y] = affine.apply([rect[0], rect[1]]);
+            return Some(self.shown(doc, e, [x, y, rect[2], rect[3]]));
+        }
+        let rect = affine.bounds(rect);
+        rect.iter().all(|v| v.is_finite()).then_some(rect)
     }
 
     /// A flag's rect is its point; what is selected and outlined is the icon around it.
@@ -854,13 +862,20 @@ impl Session {
             .filter(|e| self.sel.fresh(doc, e))
             .collect();
         let mut strokes: Vec<(LayerId, Vec<u32>)> = Vec::new();
+        let mut inks = Vec::new();
         for e in items {
             if doc.is_locked(&e) {
                 self.sel.group.push(e);
                 continue;
             }
+            if let ElementHandle::Ink { page, id } = e
+                && by.turn() != 0.0
+            {
+                inks.push((page, id));
+                continue;
+            }
             if let ElementHandle::Stroke { layer, index } = e
-                && by.moved().is_some()
+                && (by.moved().is_some() || by.turn() != 0.0)
             {
                 match strokes.iter_mut().find(|s| s.0 == layer) {
                     Some(s) => s.1.push(index),
@@ -872,11 +887,15 @@ impl Session {
                 self.sel.group.push(e);
             }
         }
-        let d = by.moved().unwrap_or_default();
         for (layer, mut indices) in strokes {
             indices.sort_unstable();
             indices.dedup();
-            if doc.translate_strokes(layer, &indices, d) as usize != indices.len() {
+            let changed = match (by.moved(), by.affine()) {
+                (Some(d), _) => doc.translate_strokes(layer, &indices, d),
+                (None, Some(map)) => doc.transform_strokes(layer, &indices, map),
+                (None, None) => 0,
+            };
+            if changed as usize != indices.len() {
                 indices.retain(|&index| doc.stroke_id(layer, index).is_some());
             }
             self.sel.group.extend(
@@ -884,6 +903,13 @@ impl Session {
                     .into_iter()
                     .map(|index| ElementHandle::Stroke { layer, index }),
             );
+        }
+        if let Some(map) = by.affine().filter(|_| !inks.is_empty()) {
+            doc.transform_ink(&inks, map);
+        }
+        for (page, id) in inks {
+            let e = self.rehang(doc, ElementHandle::Ink { page, id });
+            self.sel.group.push(e);
         }
         self.sel.stamp(doc);
     }
@@ -896,6 +922,20 @@ impl Session {
     ) -> Option<ElementHandle> {
         if doc.is_locked(e) {
             return None;
+        }
+        if by.turn() != 0.0 {
+            let map = by.affine()?;
+            match *e {
+                ElementHandle::Stroke { layer, index } => {
+                    doc.transform_strokes(layer, &[index], map);
+                    return Some(e.clone());
+                }
+                ElementHandle::Ink { page, id } => {
+                    doc.transform_ink(&[(page, id)], map);
+                    return Some(self.rehang(doc, e.clone()));
+                }
+                ElementHandle::Block(_) => {}
+            }
         }
         let base = self.base_bounds(doc, e)?;
         let mut rect = base;
@@ -1281,39 +1321,29 @@ impl Session {
                     index: *index,
                     base: *base,
                     rect: *rect,
+                    turn: None,
                 }]
             } else {
                 Vec::new()
             };
         }
-        let strokes = self.sel.group.iter().filter_map(|e| match e {
+        let strokes = self.members().iter().filter_map(|e| match e {
             ElementHandle::Stroke { layer, index } => {
                 self.group_drag(doc, e).map(|(base, rect)| StrokeDrag {
                     layer: *layer,
                     index: *index,
                     base,
                     rect,
+                    turn: self
+                        .sel
+                        .group_by(e)
+                        .filter(|by| by.turn() != 0.0)
+                        .and_then(Similarity::affine),
                 })
             }
             _ => None,
         });
         strokes.collect()
-    }
-
-    /// The drag in progress on `e` as (base, rect), once it has moved.
-    pub fn drag_of(&self, doc: &Document, e: &ElementHandle) -> Option<([f32; 4], [f32; 4])> {
-        if let Gesture::Drag(d) = &self.sel.gesture
-            && d.target == *e
-            && !doc.is_locked(e)
-            && d.rect != d.base
-        {
-            return Some((d.base, d.rect));
-        }
-        self.sel
-            .group
-            .contains(e)
-            .then(|| self.group_drag(doc, e))
-            .flatten()
     }
 
     /// The rect the selection toolbar sits by; a page being edited has its own chrome instead.
@@ -1489,19 +1519,25 @@ impl Session {
                 .group_rect(doc)
                 .or_else(|| Some(self.selected_rect(doc)?.1))
         {
-            // A sole block snaps its own angle; a group has none, so it snaps the turn.
+            // A sole element snaps its own angle; a group has none, so it snaps the turn.
             let base = match self.members() {
                 [ElementHandle::Block(id)] => doc
                     .find_block(*id)
                     .map_or(0.0, |(_, b)| b.transform.radians()),
+                [ink] => doc.ink_turn(ink).unwrap_or(0.0),
                 _ => 0.0,
             };
+            // Turned ink pivots on its own box, so repeated turns don't wander.
+            let pivot = self
+                .selected
+                .as_ref()
+                .filter(|_| self.sel.group.is_empty())
+                .and_then(|e| self.turned_box(doc, e))
+                .map_or([x + w / 2.0, y + h / 2.0], |(turn, [x, y, w, h])| {
+                    turn.apply([x + w / 2.0, y + h / 2.0])
+                });
             self.sel.stamp(doc);
-            self.begin_group(
-                doc,
-                world,
-                Grip::rotate([x + w / 2.0, y + h / 2.0], world, base),
-            );
+            self.begin_group(doc, world, Grip::rotate(pivot, world, base));
             return;
         }
         let on_handle = outline.and_then(|o| {
@@ -1621,6 +1657,7 @@ impl Session {
                     .is_some_and(|(_, b)| caps(&b.kind).tool.is_some());
             Some(Drag {
                 affine: block.and_then(|id| doc.find_block(id)?.1.affine()),
+                turned: self.turned_box(doc, e),
                 target: e.clone(),
                 resize,
                 start: world,
@@ -1704,6 +1741,16 @@ impl Session {
                     d.rect = [x + dx, y + dy, w, h];
                     return;
                 };
+                if let Some((turn, boxed)) = d.turned {
+                    let Some(back) = turn.inverse() else { return };
+                    let delta = back.vector([dx, dy]);
+                    let to = handle_drag(None, boxed, handle, delta, d.scale, shift);
+                    d.rect = back
+                        .then(Affine::between(boxed, to))
+                        .then(turn)
+                        .bounds(d.base);
+                    return;
+                }
                 // Resizes run along the block's own axes, in its layout units.
                 let delta = match d.affine {
                     Some(affine) => match affine.inverse() {

@@ -5,6 +5,7 @@ use std::{
 
 use myelin_core::doc::{Document, Layer, LayerId};
 use myelin_core::stroke::{self, P3, dedupe, pack, rdp, unpack};
+use myelin_core::transform::Affine;
 
 pub const LEVELS: usize = 4;
 const TOL: [f32; LEVELS - 1] = [0.5, 10.0, 20.0];
@@ -74,6 +75,8 @@ pub struct StrokeDrag {
     pub index: u32,
     pub base: [f32; 4],
     pub rect: [f32; 4],
+    /// Set for a rotation, which the rects alone cannot describe.
+    pub turn: Option<Affine>,
 }
 
 impl StrokeDrag {
@@ -134,14 +137,27 @@ impl DragPlan {
             };
             self.holes.push(hole.clone());
             let t = d.shift();
-            if d.rect[2] == d.base[2]
+            if d.turn.is_none()
+                && d.rect[2] == d.base[2]
                 && d.rect[3] == d.base[3]
                 && (t[0] - self.by[0]).abs() < 1e-3
                 && (t[1] - self.by[1]).abs() < 1e-3
             {
                 moved.push(hole);
             } else if let Some(l0) = doc.stroke(layer, d.index) {
-                mapped_records(&l0, stroke::remap(d.base, d.rect), &mut self.preview);
+                match d.turn {
+                    Some(turn) => mapped_records(
+                        &l0,
+                        |[x, y, r]| {
+                            let [x, y] = turn.apply([x, y]);
+                            [x, y, r]
+                        },
+                        &mut self.preview,
+                    ),
+                    None => {
+                        mapped_records(&l0, stroke::remap(d.base, d.rect), &mut self.preview)
+                    }
+                }
             }
         }
         exclude(ranges, &mut self.holes);

@@ -1,9 +1,10 @@
 //! D49 evidence: restyling after reload, against the pipeline run on the full-precision input.
 
-use editor::pen::{Pen, StrokeBuilder, replay};
+use editor::pen::{Pen, StrokeBuilder, replay, restyle};
 use myelin_core::{
     doc::Document,
     stroke::{Body, Encoded},
+    transform::Transform,
 };
 
 /// World position and raw pressure of one event.
@@ -241,5 +242,60 @@ fn simplification_uses_the_authored_width() {
         let (authored, reference) = (points(width), points(40.0));
         println!("width {width}: {authored} points, {reference} at the reference width");
         assert!(authored < reference);
+    }
+}
+
+#[test]
+fn restyles_of_turned_and_stretched_ink_match_the_pipeline_under_the_same_map() {
+    let map = Transform::new([30.0, -20.0], [2.0, 0.5], 0.9)
+        .unwrap()
+        .around([120.0, 100.0])
+        .unwrap();
+    let authored = [
+        ("fine", pen(1.0, true, false, 3.0)),
+        ("default", pen(3.0, true, false, 3.0)),
+        ("bold, constant, dashed, raw", pen(12.0, false, true, 0.0)),
+    ];
+    let inputs = streams();
+    for (name, authored) in authored {
+        let mut doc = Document::new();
+        let layer = doc.add_layer();
+        for (events, zoom) in &inputs {
+            doc.add_stroke_geometry(layer, &run(authored, *zoom, events))
+                .unwrap();
+        }
+        let all: Vec<u32> = (0..inputs.len() as u32).collect();
+        doc.transform_strokes(layer, &all, map);
+        let doc = Document::load(&doc.encode()).unwrap();
+        let wider = Pen {
+            width: authored.width * 4.0,
+            ..authored
+        };
+        let mut off = Vec::new();
+        for (i, (events, zoom)) in inputs.iter().enumerate() {
+            let (style, samples) = doc.stroke_source(layer, i as u32).unwrap();
+            assert_eq!(samples.len(), events.len());
+            let again = restyle(wider, &style, &samples).unwrap();
+            let written = Body::parse(&again.0).unwrap().style.unwrap();
+            assert_eq!((written.map, written.dashed), (style.map, authored.dashed));
+            // The original pipeline at the new width, then the same map.
+            let truth: Vec<_> = line(&run(wider, *zoom, events), None)
+                .into_iter()
+                .map(|[x, y, r]| {
+                    let [x, y] = map.apply([x, y]);
+                    [x, y, r]
+                })
+                .collect();
+            let got: Vec<_> = line(&again, None);
+            deviations(&got, &truth, *zoom, &mut off);
+            deviations(&truth, &got, *zoom, &mut off);
+        }
+        let (mut flat, samples) = doc.stroke_source(layer, 0).unwrap();
+        flat.map = Some([1.0; 4]);
+        assert!(restyle(wider, &flat, &samples).is_none());
+        let (p99, max) = summary(off);
+        println!("turned replay {name:>28} p99 {p99:.2} max {max:.2} px");
+        // Twice the untransformed bounds, for the two-fold stretch.
+        assert!(p99 <= 1.4 && max <= 18.0, "{name}: {p99} {max}");
     }
 }

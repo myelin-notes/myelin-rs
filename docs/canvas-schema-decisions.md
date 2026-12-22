@@ -455,3 +455,7 @@ The reader still accepts two layouts from before the owner register: separate `f
 ## D97 — First typing in a cell without text
 
 When two peers add a row and a column at the same time, the cell where they cross has no text. Each peer then created its own on first typing and one was lost. A creates the text as an identical CRDT item on every peer, with a client id hashed from the row record and column. B gives every cell its text when the row and column meet, written by whichever peer sees it first. Selected A. It costs about 10 bytes in the document and in each state vector, only for such cells, and one check per keystroke that ends at once when the cell already shows text. B has the same race between two peers that repair the cell together. Creation is outside undo, so undoing one peer's typing keeps the other's.
+
+## D98 — Fallback of ink on a turned page or PDF
+
+A placement's fallback holds a position and a uniform scale. Ink attached to a rotated page can therefore show unrotated when its target cannot be found. A adds a linear map to the placement. B leaves the format alone and rewrites the fallback and geometry when a page is removed locally. Selected B. A needs a new placement version and 16 bytes per ink on a turned frame, and helps only when a text anchor cannot be found, when one peer removes the page while another turns its ink, or when a removed page returns other than by undo. The ink stays present and editable in all of them.

@@ -6,6 +6,14 @@ use crate::{
 use std::cell::OnceCell;
 use yrs::{Assoc, IndexedSequence};
 
+fn mapped_points(points: &[[u32; 2]], map: crate::transform::Affine) -> Option<Vec<[u32; 2]>> {
+    let body = map.override_record(&stroke::sample_bytes(points))?;
+    match stroke::Body::parse(&body)?.line()? {
+        stroke::Geometry::Packed(words) => Some(words),
+        stroke::Geometry::Wide(_) => None,
+    }
+}
+
 impl Document {
     pub fn origins(&self) -> &HashMap<Id, [f32; 2]> {
         &self.origins
@@ -636,10 +644,6 @@ impl Document {
             Some(affine) => Some(affine.inverse()?),
             None => None,
         };
-        // Ink records cannot carry a frame transform yet, so ink stays where it is.
-        if into_frame.is_some() && !matches!(e, ElementHandle::Block(_)) {
-            return None;
-        }
         let mut bounds = self.bounds(e)?;
         if let Some(inverse) = into_frame {
             bounds = inverse.bounds(bounds);
@@ -670,6 +674,10 @@ impl Document {
                 let owner = self.owner(layer, id);
                 let displacement = [fallback[0] - at[0], fallback[1] - at[1]];
                 world.mapped(|[x, y, r]| [x - at[0], y - at[1], r], None)?;
+                let write = match self.frame_change(None, Some(page))? {
+                    Some(map) => Some(self.stroke_override(layer, index, map)?),
+                    None => None,
+                };
                 let placement = self.prepare_page_ink(
                     page,
                     id,
@@ -683,6 +691,9 @@ impl Document {
                 let register = self.ink_placement(&txn, owner)?;
                 self.forget_routes_markers(&mut txn, &HashSet::from([id]));
                 register.insert(&mut txn, id.to_string(), placement);
+                if let Some(write) = write {
+                    page_ink::write_override(&mut txn, write);
+                }
                 drop(txn);
                 self.origins.insert(id, origin);
                 self.project_pending();
@@ -694,7 +705,11 @@ impl Document {
                 }
                 let (from, ink) = self.ink_origin(previous, id)?;
                 let shift = [from[0] - at[0], from[1] - at[1]];
-                let (_, map, ink) = self.prepare_ink(page, id, &ink.points, shift, place)?;
+                let points = match self.frame_change(Some(previous), Some(page))? {
+                    Some(change) => mapped_points(&ink.points, change.seen_from(from, 1.))?,
+                    None => ink.points.clone(),
+                };
+                let (_, map, ink) = self.prepare_ink(page, id, &points, shift, place)?;
                 let previous_map = self.ink_map(previous)?;
                 let key = id.to_string();
                 let mut txn = self.doc.transact_mut_with(CUT);
@@ -898,15 +913,15 @@ impl Document {
         match e {
             ElementHandle::Stroke { .. } => None,
             ElementHandle::Ink { page, id } => {
-                if self.frame_affine(*page).is_some() {
-                    return None;
-                }
                 if self.registered_ink_visible(*page, *id) {
                     return self.release_registered(*page, *id);
                 }
                 let layer = self.find_block(*page)?.0;
                 let ([ox, oy], ink) = self.ink_origin(*page, *id)?;
-                let world = Self::translate_ink(&ink.points, [ox, oy])?;
+                let mut world = Self::translate_ink(&ink.points, [ox, oy])?;
+                if let Some(affine) = self.frame_affine(*page) {
+                    world = mapped_points(&world, affine)?;
+                }
                 let bucket = self.bucket_map(layer)?;
                 let source = self.ink_map(*page);
                 let key = id.to_string();

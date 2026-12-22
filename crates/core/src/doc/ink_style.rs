@@ -43,6 +43,28 @@ impl Document {
         self.thicken_registered_ink(&ink, thickness);
     }
 
+    /// The angle the ink's own x axis shows at, when its box no longer lies along the world's.
+    pub fn ink_turn(&self, element: &ElementHandle) -> Option<f32> {
+        let [a, b] = match *element {
+            ElementHandle::Stroke { layer, index } => {
+                let bases = &self.layers.iter().find(|l| l.id == layer)?.bases;
+                let [a, b, ..] = bases.body(index)?.1.style?.map?;
+                [a, b]
+            }
+            ElementHandle::Ink { page, id } => {
+                let [a, b, ..] = self.registered_map(page, id).unwrap_or([1., 0., 0., 1.]);
+                match self.ink_affine(page, id) {
+                    Some(frame) => frame.vector([a, b]),
+                    None => [a, b],
+                }
+            }
+            ElementHandle::Block(_) => return None,
+        };
+        let angle = b.atan2(a);
+        // Half a turn leaves the box where it was.
+        (angle.sin().abs() > 1e-4).then_some(angle)
+    }
+
     /// Whether `point` is within `tolerance` of a free stroke, dash gaps included; `solid_ink` is its anchored counterpart.
     pub fn stroke_hits(
         &self,
@@ -64,13 +86,15 @@ impl Document {
         layer: LayerId,
         index: u32,
     ) -> Option<(stroke::Style, Vec<stroke::InputSample>)> {
-        let (_, bytes) = self
-            .layers
-            .iter()
-            .find(|l| l.id == layer)?
-            .bases
-            .get(index)?;
-        let body = stroke::Body::parse(bytes)?;
+        let bases = &self.layers.iter().find(|l| l.id == layer)?.bases;
+        let (id, base) = bases.get(index)?;
+        // Where a resize or rotation has put them.
+        let moved = bases
+            .edits
+            .get(&id)
+            .and_then(|e| e.geometry.as_deref())
+            .and_then(|r| stroke::resampled(r, base));
+        let body = stroke::Body::parse(moved.as_deref().unwrap_or(base))?;
         Some((body.style?, body.samples()?))
     }
 }

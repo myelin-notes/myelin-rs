@@ -1,5 +1,6 @@
 use super::*;
 use crate::anchor::{PageInkPlacement, PdfInkPlacement, Placement, PreviousInkLocation};
+use crate::transform::Affine;
 use yrs::{Assoc, IndexedSequence, StickyIndex};
 
 mod copy;
@@ -196,6 +197,14 @@ impl RegisteredInk {
             |cut| cut.edit.clone(),
         )
     }
+}
+
+/// A geometry override waiting to be written: the owner's bucket, the key and the record.
+pub(super) type GeometryWrite = (MapRef, String, Vec<u8>);
+pub(super) type BakedInk = (Id, Id, Any, Option<GeometryWrite>);
+
+pub(super) fn write_override(txn: &mut TransactionMut, (bucket, key, body): GeometryWrite) {
+    strokes::Properties::read(txn, &bucket).write_geometry(txn, key, &body);
 }
 
 fn packed_value(txn: &impl ReadTxn, array: &ArrayRef, raw: u32, id: Id) -> Option<Arc<[u8]>> {
@@ -1066,6 +1075,11 @@ impl Document {
             fallback[1] - frame[1] - origin[1],
         ];
         Self::posed_points(&txn, entry, (displacement, scale))?;
+        let write = match self.frame_change(None, Some(page))? {
+            Some(map) => Some(Self::mapped_override(&txn, entry, (fallback, scale), map)?),
+            None => None,
+        };
+        let owner = entry.owner;
         drop(txn);
         let placement = self.prepare_page_ink(
             page,
@@ -1081,7 +1095,7 @@ impl Document {
             fallback,
             scale,
         )?;
-        self.write_registered_placement(entry.owner, id, page, placement)
+        self.write_registered_placement(owner, id, page, placement, write)
     }
 
     /// The record in effect: the geometry override, else the cut piece, else the backing.
@@ -1558,6 +1572,9 @@ impl Document {
         let (fallback, scale) = self.registered_world_affine(&self.doc.transact(), record)?;
         let displacement = [fallback[0] - at[0], fallback[1] - at[1]];
         Self::posed_points(&self.doc.transact(), record, (displacement, scale))?;
+        let from = Some(previous).filter(|&p| self.fallback_ink_layer(p, id).is_none());
+        let write = self.moved_between(id, from, Some(page))?;
+        let record = self.registered_ink.get(&id)?;
         let placement = self.prepare_page_ink(
             page,
             id,
@@ -1567,7 +1584,7 @@ impl Document {
             fallback,
             scale,
         )?;
-        self.write_registered_placement(record.owner, id, page, placement)
+        self.write_registered_placement(record.owner, id, page, placement, write)
     }
 
     pub(super) fn release_registered(&mut self, page: Id, id: Id) -> Option<ElementHandle> {
@@ -1580,6 +1597,8 @@ impl Document {
             return None;
         }
         let owner = entry.owner;
+        let from = Some(page).filter(|_| self.fallback_ink_layer(page, id).is_none());
+        let write = self.moved_between(id, from, None)?;
         let route = destinations::Route {
             owner,
             previous: layer,
@@ -1600,6 +1619,9 @@ impl Document {
         let at = array.len(&txn);
         Marker::write(&mut txn, &array, &active, at, id);
         route.write(&mut txn, &register, id);
+        if let Some(write) = write {
+            write_override(&mut txn, write);
+        }
         drop(txn);
         self.project_pending();
         Some(ElementHandle::Stroke {
@@ -1612,17 +1634,213 @@ impl Document {
         })
     }
 
+    /// The frame transform anchored ink is drawn through; none once it shows at its fallback.
+    pub fn ink_affine(&self, page: BlockId, id: Id) -> Option<Affine> {
+        self.frame_affine(page)
+            .filter(|_| self.fallback_ink_layer(page, id).is_none())
+    }
+
+    /// Layout space of `from` into that of `to`, where `None` is the world. The inner `None`
+    /// means nothing moves.
+    pub(super) fn frame_change(
+        &self,
+        from: Option<BlockId>,
+        to: Option<BlockId>,
+    ) -> Option<Option<Affine>> {
+        if from == to {
+            return Some(None);
+        }
+        let out = from.and_then(|frame| self.frame_affine(frame));
+        let into = match to.and_then(|frame| self.frame_affine(frame)) {
+            Some(affine) => Some(affine.inverse()?),
+            None => None,
+        };
+        Some(match (out, into) {
+            (Some(out), Some(into)) => Some(out.then(into)),
+            (out, into) => out.or(into),
+        })
+    }
+
+    /// The geometry override that applies `map`, given in the space the ink is shown in.
+    fn mapped_override(
+        txn: &impl ReadTxn,
+        entry: &RegisteredInk,
+        ([x, y], scale): ([f32; 2], f32),
+        map: Affine,
+    ) -> Option<GeometryWrite> {
+        let [dx, dy] = entry.properties(txn).offset;
+        let body = map
+            .seen_from([x + dx, y + dy], scale)
+            .override_record(&Self::home_record(txn, entry)?)?;
+        let key = entry
+            .cut
+            .as_ref()
+            .map_or_else(|| entry.id.to_string(), |cut| cut.piece.key(entry.id));
+        Some((entry.bucket.clone(), key, body))
+    }
+
+    /// `frame_change` for registered ink: the override to write, if any.
+    fn moved_between(
+        &self,
+        id: Id,
+        from: Option<BlockId>,
+        to: Option<BlockId>,
+    ) -> Option<Option<GeometryWrite>> {
+        let Some(map) = self.frame_change(from, to)? else {
+            return Some(None);
+        };
+        let entry = self.registered_ink.get(&id)?;
+        let txn = self.doc.transact();
+        let affine = self.registered_world_affine(&txn, entry)?;
+        Self::mapped_override(&txn, entry, affine, map).map(Some)
+    }
+
+    /// Rotates, scales or mirrors anchored ink by a world map, in one transaction.
+    pub fn transform_ink(&mut self, targets: &[(BlockId, Id)], affine: Affine) -> u32 {
+        if affine.inverse().is_none() {
+            return 0;
+        }
+        let txn = self.doc.transact();
+        let mut rects = Default::default();
+        let (mut writes, mut inline) = (Vec::new(), Vec::new());
+        for &(page, id) in targets {
+            let element = ElementHandle::Ink { page, id };
+            if self.is_locked_with(&txn, &element, &mut rects) {
+                continue;
+            }
+            let local = match self.frame_affine(page) {
+                Some(frame) => match frame.inverse() {
+                    Some(inverse) => frame.then(affine).then(inverse),
+                    None => continue,
+                },
+                None => affine,
+            };
+            match self.registered_ink.get(&id) {
+                Some(entry) if self.registered_ink_visible_with(&txn, page, id, &mut rects) => {
+                    if self
+                        .fallback_ink_layer_in(&txn, page, id, &mut rects)
+                        .is_none()
+                    {
+                        let at = self.world_affine_with(&txn, entry, &mut rects);
+                        writes.extend(
+                            at.and_then(|at| Self::mapped_override(&txn, entry, at, local)),
+                        );
+                    }
+                }
+                _ => inline.push((page, id, local)),
+            }
+        }
+        drop(txn);
+        let mut count = writes.len() as u32;
+        if !writes.is_empty() {
+            let mut txn = self.doc.transact_mut_with(CUT);
+            for write in writes {
+                write_override(&mut txn, write);
+            }
+            drop(txn);
+            self.project_pending();
+        }
+        for (page, id, local) in inline {
+            let Some(([x, y], ink)) = self.ink_origin(page, id) else {
+                continue;
+            };
+            let [ox, oy] = [x, y];
+            let body = ink.geometry().bytes().into_owned();
+            let Some(line) = local
+                .seen_from([ox, oy], 1.)
+                .override_record(&body)
+                .and_then(|body: Vec<u8>| stroke::Body::parse(&body)?.line())
+            else {
+                continue;
+            };
+            self.set_ink_geometry(page, id, line);
+            count += 1;
+        }
+        count
+    }
+
+    /// The linear part of what is drawn: the record's map and the frame it hangs in.
+    pub(super) fn registered_map(&self, page: BlockId, id: Id) -> Option<[f32; 4]> {
+        let entry = self.registered_ink.get(&id)?;
+        let txn = self.doc.transact();
+        Some(
+            stroke::Body::parse(&Self::home_record(&txn, entry)?)?
+                .style?
+                .linear(),
+        )
+        .filter(|_| entry.placement.frame() == page)
+    }
+
+    /// Before `page` leaves a transformed PDF, moves its ink's fallback to where it shows.
+    pub(super) fn bake_pdf_fallbacks(&self, frame: BlockId, page: Id) -> Vec<BakedInk> {
+        let Some(affine) = self.frame_affine(frame) else {
+            return Vec::new();
+        };
+        let txn = self.doc.transact();
+        let mut rects = Default::default();
+        let mut out = Vec::new();
+        for &id in &self.unprojected_ink {
+            let Some(entry) = self.registered_ink.get(&id) else {
+                continue;
+            };
+            let AttachedInk::Pdf(mut place) = entry.placement else {
+                continue;
+            };
+            if entry.suppressed || place.frame != frame || place.page != page {
+                continue;
+            }
+            let Some(([x, y], scale)) = self.pdf_ink_affine(&txn, &place, &mut rects) else {
+                continue;
+            };
+            let [dx, dy] = entry.properties(&txn).offset;
+            let shown = affine.apply([x + dx, y + dy]);
+            place.fallback = [shown[0] - dx, shown[1] - dy];
+            place.fallback_scale = scale;
+            let turn = affine.turning();
+            let write = (!turn.is_identity_linear())
+                .then(|| {
+                    // About the ink's own zero, the translation being in the fallback.
+                    Self::mapped_override(&txn, entry, ([-dx, -dy], 1.), turn)
+                })
+                .flatten();
+            if let Some(bytes) = place.encode() {
+                out.push((entry.owner, id, Any::Buffer(bytes.into()), write));
+            }
+        }
+        out
+    }
+
+    pub(super) fn write_baked(&self, txn: &mut TransactionMut, baked: Vec<BakedInk>) {
+        for (owner, id, placement, write) in baked {
+            if let Some(register) = self.ink_placement(txn, owner) {
+                register.insert(txn, id.to_string(), placement);
+            }
+            if let Some(write) = write {
+                write_override(txn, write);
+            }
+        }
+    }
+
     fn registered_world_affine(
         &self,
         txn: &impl ReadTxn,
         entry: &RegisteredInk,
     ) -> Option<([f32; 2], f32)> {
-        if !self.registered_ink_visible_in(txn, entry.placement.frame(), entry.id) {
+        self.world_affine_with(txn, entry, &mut Default::default())
+    }
+
+    fn world_affine_with(
+        &self,
+        txn: &impl ReadTxn,
+        entry: &RegisteredInk,
+        rects: &mut pdf::PdfRects,
+    ) -> Option<([f32; 2], f32)> {
+        if !self.registered_ink_visible_with(txn, entry.placement.frame(), entry.id, rects) {
             return None;
         }
         match &entry.placement {
             AttachedInk::Pdf(place) => Some(
-                self.pdf_ink_affine(txn, place, &mut Default::default())
+                self.pdf_ink_affine(txn, place, rects)
                     .unwrap_or_else(|| entry.placement.fallback()),
             ),
             AttachedInk::Text(place) => {
@@ -1669,7 +1887,7 @@ impl Document {
         if self.is_locked(element) || self.is_locked(&ElementHandle::Block(frame)) {
             return None;
         }
-        let (id, owner, previous, affine) = match *element {
+        let (id, owner, previous, affine, write) = match *element {
             ElementHandle::Stroke { layer, index } => {
                 let id = self.stroke_id(layer, index)?;
                 let bases = &self.layers.iter().find(|l| l.id == layer)?.bases;
@@ -1678,11 +1896,17 @@ impl Document {
                     .conversions
                     .get(&id)
                     .map_or([0.; 2], |(offset, _)| *offset);
+                let scale = bases.display_scale(id);
+                let write = match self.frame_change(None, Some(frame))? {
+                    Some(map) => Some(self.stroke_override(layer, index, map)?),
+                    None => None,
+                };
                 (
                     id,
                     self.owner(layer, id),
                     PreviousInkLocation::Layer(layer),
-                    (offset, bases.display_scale(id)),
+                    (offset, scale),
+                    write,
                 )
             }
             ElementHandle::Ink { page, id } => {
@@ -1691,7 +1915,10 @@ impl Document {
                     return None;
                 }
                 let affine = self.registered_world_affine(&self.doc.transact(), entry)?;
-                (id, entry.owner, PreviousInkLocation::Page(page), affine)
+                let from = Some(page).filter(|_| self.fallback_ink_layer(page, id).is_none());
+                let write = self.moved_between(id, from, Some(frame))?;
+                let previous = PreviousInkLocation::Page(page);
+                (id, entry.owner, previous, affine, write)
             }
             ElementHandle::Block(_) => return None,
         };
@@ -1700,6 +1927,9 @@ impl Document {
         let register = self.ink_placement(&txn, owner)?;
         self.forget_routes_markers(&mut txn, &HashSet::from([id]));
         register.insert(&mut txn, id.to_string(), placement);
+        if let Some(write) = write {
+            write_override(&mut txn, write);
+        }
         drop(txn);
         self.project_pending();
         Some(ElementHandle::Ink { page: frame, id })
@@ -1744,10 +1974,14 @@ impl Document {
         id: Id,
         page: Id,
         placement: Any,
+        write: Option<GeometryWrite>,
     ) -> Option<ElementHandle> {
         let mut txn = self.doc.transact_mut_with(CUT);
         let map = self.ink_placement(&txn, owner)?;
         map.insert(&mut txn, id.to_string(), placement);
+        if let Some(write) = write {
+            write_override(&mut txn, write);
+        }
         drop(txn);
         self.project_pending();
         Some(ElementHandle::Ink { page, id })

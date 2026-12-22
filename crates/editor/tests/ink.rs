@@ -350,6 +350,7 @@ fn drag_plan_hides_every_dragged_stroke_and_merges_translated_runs() {
                 base[2] + to[2],
                 base[3] + to[3],
             ],
+            turn: None,
         }
     };
     let total = ink.stroke_range(4, 0).unwrap().end;
@@ -820,6 +821,7 @@ fn reordered_strokes_keep_their_relative_order_during_group_drag() {
         index,
         base: [0., 0., 10., 10.],
         rect: [5., 5., 10., 10.],
+        turn: None,
     });
     let mut plan = DragPlan::default();
     let mut moved = Vec::new();

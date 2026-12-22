@@ -15,6 +15,39 @@ pub fn replay(pen: Pen, zoom: f32, samples: &[InputSample]) -> Option<StrokeBuil
     Some(builder)
 }
 
+/// Retained samples under another nib, turned and stretched as `style` says the stroke was.
+pub fn restyle(pen: Pen, style: &Style, samples: &[InputSample]) -> Option<Encoded> {
+    let [a, b, c, d] = style.linear();
+    let det = a * d - b * c;
+    if det == 0.0 || !det.is_finite() || style.pipeline != PIPELINE {
+        return None;
+    }
+    let authored: Vec<_> = samples
+        .iter()
+        .map(|s| InputSample {
+            pos: [
+                (d * s.pos[0] - c * s.pos[1]) / det,
+                (a * s.pos[1] - b * s.pos[0]) / det,
+            ],
+            ..*s
+        })
+        .collect();
+    // The stored zoom followed the samples through the scale.
+    let zoom = style.zoom * det.abs().sqrt();
+    let (record, _) = replay(pen, zoom, &authored)?.finish_record()?;
+    let body = stroke::Body::parse(&record.0)?;
+    let line = body
+        .line()?
+        .mapped(|[x, y, r]| [a * x + c * y, b * x + d * y, r], None)?;
+    let style = Style {
+        zoom: style.zoom,
+        scale: style.scale,
+        map: style.map,
+        ..body.style?
+    };
+    Some(stroke::encode_record(Some(style), &line, samples))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Pen {
     pub width: f32,
@@ -151,6 +184,7 @@ impl StrokeBuilder {
             streamline_px: self.pen.streamline_px,
             zoom: self.zoom,
             scale: 1.0,
+            map: None,
             pipeline: PIPELINE,
         };
         // Simplified at the authored width above; stored at the reference width.
