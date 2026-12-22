@@ -339,3 +339,10 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] A deletion range past the last clock in a damaged snapshot or update is rejected. It used to panic in debug builds and wrap in optimized ones.
 - [ ] Mentions and note links cannot be inserted from the editor, and note links do not open. Tauri has no mention picker. Styled runs look plain while a text box is being edited.
 - [ ] Mixed text sizes, toolbar placement, link opening and screen readers are checked on real screens before release.
+
+### Transforms and contract sync
+
+- [x] Rotated and scaled blocks are drawn, hit-tested, edited, copied and exported, with 791 tests passing across 104 targets. Pen ink on a turned PDF was stored in the wrong space and is fixed with a regression test. A GPU test covers a rotated ink layer. The look of rotated text and shapes on screen is unchecked.
+- [x] The contract covers custom colours, the metadata seed, held updates, undo exceptions and a PDF with every page removed.
+- [ ] D94 ink rotation and scale.
+- [ ] D96 removal of the superseded anchor and page ink layouts.

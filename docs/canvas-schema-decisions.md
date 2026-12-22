@@ -447,3 +447,7 @@ Tauri stores a signed scale per axis and a rotation on every stroke. A stores a 
 ## D95 — Pages in a group scale
 
 Scaling a selection that holds a page moves the page and leaves its size alone. Tauri stores a scale on the page. Storing one here would cost 16 bytes per scaled page and nothing at run time, but every attached ink and block would then need mapping through the page for attach, detach, reflow and export, and a page scaled by hand no longer matches its paper size. A stored page scale is still read and drawn, so converted Tauri pages keep theirs. This is an authoring choice and can change without touching the format.
+
+## D96 — Superseded anchor and page ink layouts
+
+The reader still accepts two layouts from before the owner register: separate `frame`, `pos`, `space_before`, `makes_space`, `fallbackX` and `fallbackY` keys on a block, and an `ink` map inside a page block. No normal edit creates either. A keeps reading them. B deletes both. Selected B before fixtures freeze. Every value they held has a home in `anchorTarget`, `pageInk` or `inkPlacement`, so no field is lost, and existing Rust development data is disposable. A would freeze two forms of the same record, and each path that touches attached ink keeps a second branch.
