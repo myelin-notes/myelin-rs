@@ -12,10 +12,13 @@ use std::{
 use myelin_core::block::{AUDIO_RATE, Segment};
 use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextParameters};
 
+use super::{Clip, dsp::Downsampler, stream};
+
 const RATE: usize = AUDIO_RATE as usize;
 // Each pass re-encodes the whole window, so a longer minimum trades first-segment latency for fewer redundant passes.
 const MIN_WINDOW: usize = 5 * RATE;
 const MAX_WINDOW: usize = 30 * RATE;
+const MIN_SECONDS: f32 = (MIN_WINDOW / RATE) as f32;
 const MAX_BACKOFF_SHIFT: u32 = 4;
 
 static MODEL: &[u8] = include_bytes!("../../../assets/whisper/ggml-base-q5_1.bin");
@@ -35,6 +38,8 @@ pub struct Windower<F> {
     next_at: usize,
     stalls: u32,
     out: Vec<Segment>,
+    /// Audio already on disk needs no early text, so a pass waits for a full window.
+    stored: bool,
 }
 
 impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
@@ -47,7 +52,14 @@ impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
             next_at: MIN_WINDOW,
             stalls: 0,
             out: Vec::new(),
+            stored: false,
         }
+    }
+
+    /// For audio read from a stored clip: a pass only on a full window, holding back the segment its end may have cut.
+    pub fn stored(mut self) -> Self {
+        (self.stored, self.next_at) = (true, MAX_WINDOW);
+        self
     }
 
     pub fn push(&mut self, samples: &[f32]) -> Result<(), String> {
@@ -62,16 +74,26 @@ impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
 
     fn run(&mut self, end: bool) -> Result<(), String> {
         let len = self.buf.len();
-        let force = end || len >= MAX_WINDOW;
+        let full = len >= MAX_WINDOW;
+        let force = end || full && !self.stored;
         if len == 0 || (!force && len < self.next_at) {
             return Ok(());
         }
         let segs = (self.infer)(&self.buf)?;
-        let emit = if force {
+        let mut emit = if force {
             segs.len()
         } else {
             segs.len().saturating_sub(1)
         };
+        // A stored clip's full window must move well on, or it would grow with the clip or be read over and over.
+        if self.stored && full && (emit == 0 || segs[emit - 1].end < MIN_SECONDS) {
+            emit = segs.len();
+            if emit == 0 {
+                self.advanced += len;
+                self.buf.clear();
+                return Ok(());
+            }
+        }
         if emit == 0 {
             if !force {
                 self.stalls += 1;
@@ -99,7 +121,9 @@ impl<F: FnMut(&[f32]) -> Result<Vec<Segment>, String>> Windower<F> {
         self.buf.drain(..used);
         self.advanced += used;
         self.stalls = 0;
-        self.next_at = if force {
+        self.next_at = if self.stored {
+            MAX_WINDOW
+        } else if force {
             MIN_WINDOW
         } else {
             self.buf.len() + MIN_WINDOW
@@ -187,6 +211,7 @@ fn whisper(
 enum Msg {
     Samples(Vec<f32>),
     Finish,
+    Clip(Clip),
 }
 
 pub type Outcome = Result<Vec<Segment>, String>;
@@ -234,6 +259,10 @@ impl Job {
         let _ = self.tx.send(Msg::Finish);
     }
 
+    pub fn pull(&self, clip: Clip) {
+        let _ = self.tx.send(Msg::Clip(clip));
+    }
+
     pub fn poll(&self) -> Option<Outcome> {
         self.done.try_recv().ok()
     }
@@ -245,6 +274,35 @@ impl Drop for Job {
     }
 }
 
+/// Reads a clip as 16 kHz mono, a decoded block at a time, until it ends or `cancel` is set.
+pub fn speech(
+    clip: &Clip,
+    cancel: &AtomicBool,
+    mut hear: impl FnMut(&[f32]) -> Result<(), String>,
+) -> Result<(), String> {
+    let mut decoder = stream::open(clip)?;
+    let (rate, channels) = (decoder.rate(), decoder.channels());
+    let mut down =
+        (rate != AUDIO_RATE || channels != 1).then(|| Downsampler::new(channels, rate));
+    let mut block = Vec::new();
+    while !cancel.load(Relaxed) {
+        decoder.read(&mut block)?;
+        if block.is_empty() {
+            break;
+        }
+        let float = |s: &[i16]| {
+            s.iter()
+                .map(|s| f32::from(*s) / 32768.0)
+                .collect::<Vec<_>>()
+        };
+        match &mut down {
+            Some(down) => hear(&float(&down.push(&float(&block))))?,
+            None => hear(&float(&block))?,
+        }
+    }
+    Ok(())
+}
+
 fn work(rx: &Receiver<Msg>, cancel: &AtomicBool, model: Option<PathBuf>) -> Outcome {
     let ctx = engine(model)?;
     let mut windower = Windower::new(|s| whisper(&ctx, cancel, s));
@@ -252,6 +310,11 @@ fn work(rx: &Receiver<Msg>, cancel: &AtomicBool, model: Option<PathBuf>) -> Outc
         match rx.recv() {
             Ok(Msg::Samples(s)) if !cancel.load(Relaxed) => windower.push(&s)?,
             Ok(Msg::Finish) => return windower.finish(),
+            Ok(Msg::Clip(clip)) if !cancel.load(Relaxed) => {
+                let mut windower = windower.stored();
+                speech(&clip, cancel, |s| windower.push(s))?;
+                return windower.finish();
+            }
             _ => return Ok(Vec::new()),
         }
     }

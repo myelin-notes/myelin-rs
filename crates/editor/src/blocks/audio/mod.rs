@@ -1,7 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    sync::Arc,
-};
+use std::{collections::HashSet, sync::Arc};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, Hsla, Role,
@@ -9,7 +6,7 @@ use gpui::{
     svg,
 };
 use myelin_core::{
-    block::{BlobId, BlockId, BlockKind},
+    block::{BlockId, BlockKind},
     doc::{Document, ElementHandle},
 };
 use ui::{Theme, icons};
@@ -29,6 +26,8 @@ mod import;
 mod native;
 mod state;
 #[cfg(not(target_family = "wasm"))]
+pub mod stream;
+#[cfg(not(target_family = "wasm"))]
 pub mod transcribe;
 #[cfg(target_family = "wasm")]
 mod web;
@@ -43,7 +42,7 @@ pub struct PeerId(pub String);
 
 impl gpui::Global for PeerId {}
 
-pub use device::{Clip, Decode, Device, Input, Job};
+pub use device::{Clip, Device, Input, Job, Measure, Measured};
 pub(crate) use import::mime_of;
 pub use state::{AudioIo, Button, Captions};
 use state::{Bars, Notice, Status};
@@ -75,7 +74,6 @@ impl CanvasView {
 }
 
 pub struct AudioRenderer {
-    peaks: HashMap<BlobId, (Vec<f32>, bool)>,
     start: Instant,
 }
 
@@ -87,7 +85,6 @@ fn tint(c: Hsla, alpha: f32, srgb: bool) -> [f32; 4] {
 impl Default for AudioRenderer {
     fn default() -> Self {
         Self {
-            peaks: HashMap::new(),
             start: Instant::now(),
         }
     }
@@ -176,20 +173,7 @@ impl AudioRenderer {
                 }
                 Bars::Peaks { progress } => {
                     let blob = blob.as_ref().expect("peaks imply a blob");
-                    let heights = if state::is_pcm(doc, item.el.id) {
-                        let peaks = self.peaks.entry(blob.clone()).or_insert_with(|| {
-                            let pcm = ctx
-                                .blobs
-                                .get(blob)
-                                .map(|b| dsp::decode(&b))
-                                .unwrap_or_default();
-                            (dsp::peaks(&pcm, dsp::BARS), true)
-                        });
-                        peaks.1 = true;
-                        Some(peaks.0.as_slice())
-                    } else {
-                        io.peaks(blob)
-                    };
+                    let heights = io.peaks(blob);
                     let played = tint(p.deep, 1.0, srgb);
                     let gap = (body_w - dsp::BARS as f32 * BAR_W) / (dsp::BARS - 1) as f32;
                     for i in 0..dsp::BARS {
@@ -236,10 +220,6 @@ impl AudioRenderer {
                 tint(color, 1.0, srgb),
             );
         }
-    }
-
-    pub fn end_frame(&mut self) {
-        self.peaks.retain(|_, p| std::mem::take(&mut p.1));
     }
 }
 

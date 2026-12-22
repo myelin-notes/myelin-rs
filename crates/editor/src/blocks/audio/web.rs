@@ -7,13 +7,17 @@ use std::{
     },
 };
 
+use myelin_core::block::AUDIO_RATE;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use web_sys::{
-    AudioContext, AudioProcessingEvent, MediaStream, MediaStreamAudioSourceNode,
-    ScriptProcessorNode,
+    AudioContext, AudioProcessingEvent, HtmlAudioElement, MediaStream,
+    MediaStreamAudioSourceNode, ScriptProcessorNode,
 };
 
-use super::device::{Clip, Decode, Device, Input, Job, Player};
+use super::{
+    device::{Clip, Device, Input, Job, Measure, Measured},
+    dsp,
+};
 
 const BUFFER: u32 = 4096;
 
@@ -39,12 +43,12 @@ impl Live {
     }
 }
 
-pub struct Stream {
+pub struct Capture {
     ctx: AudioContext,
     live: Rc<RefCell<Option<Live>>>,
 }
 
-impl Drop for Stream {
+impl Drop for Capture {
     fn drop(&mut self) {
         if let Some(l) = self.live.borrow_mut().take() {
             l.stop();
@@ -125,40 +129,97 @@ fn input(buf: Arc<Mutex<Vec<f32>>>, failed: Arc<AtomicBool>) -> Result<Input<Str
         }
     });
     Ok(Input {
-        stream: Stream { ctx, live },
+        stream: Stream::Mic(Capture { ctx, live }),
         rate,
         channels: 1,
     })
 }
 
-fn output(clip: Clip, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Stream, String> {
-    let ctx = context()?;
-    let channels = clip.channels as u32;
-    let node = node(&ctx, 0, channels)?;
-    let mut player = Player::new(clip, pos, done, ctx.sample_rate().into());
-    let on_audio =
-        Closure::<dyn FnMut(AudioProcessingEvent)>::new(move |e: AudioProcessingEvent| {
-            let Ok(out) = e.output_buffer() else { return };
-            let frames: Vec<[f32; 2]> = (0..out.length()).map(|_| player.next()).collect();
-            player.store();
-            for channel in 0..channels {
-                let data: Vec<f32> = frames.iter().map(|f| f[channel as usize]).collect();
-                let _ = out.copy_to_channel(&data, channel as i32);
-            }
-        });
-    node.set_onaudioprocess(Some(on_audio.as_ref().unchecked_ref()));
-    node.connect_with_audio_node(&ctx.destination())
-        .map_err(err)?;
-    let live = Live {
-        media: None,
-        source: None,
-        node,
-        _on_audio: on_audio,
+/// The 44 bytes that make the recorder's PCM a file the browser plays.
+fn wav_header(pcm: usize) -> [u8; 44] {
+    let mut h = [0; 44];
+    let fields: [&[u8]; 11] = [
+        b"RIFF",
+        &(36 + pcm as u32).to_le_bytes(),
+        b"WAVEfmt ",
+        &16u32.to_le_bytes(),
+        &[1, 0, 1, 0],
+        &AUDIO_RATE.to_le_bytes(),
+        &(AUDIO_RATE * 2).to_le_bytes(),
+        &[2, 0],
+        &[16, 0],
+        b"data",
+        &(pcm as u32).to_le_bytes(),
+    ];
+    let mut at = 0;
+    for field in fields {
+        h[at..at + field.len()].copy_from_slice(field);
+        at += field.len();
+    }
+    h
+}
+
+/// The browser streams and seeks the file itself, as in the Tauri app's web player.
+pub struct Playing {
+    audio: HtmlAudioElement,
+    url: String,
+    pos: Arc<AtomicUsize>,
+    _on_time: Closure<dyn FnMut()>,
+    _on_end: Closure<dyn FnMut()>,
+}
+
+fn millis(audio: &HtmlAudioElement) -> usize {
+    (audio.current_time() * 1000.0) as usize
+}
+
+impl Drop for Playing {
+    fn drop(&mut self) {
+        self.pos.store(millis(&self.audio), Relaxed);
+        self.audio.set_ontimeupdate(None);
+        self.audio.set_onended(None);
+        let _ = self.audio.pause();
+        let _ = web_sys::Url::revoke_object_url(&self.url);
+    }
+}
+
+fn output(clip: Clip, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Playing, String> {
+    let parts = web_sys::js_sys::Array::new();
+    if clip.pcm {
+        let header = wav_header(clip.bytes.len());
+        parts.push(&web_sys::js_sys::Uint8Array::from(&header[..]));
+    }
+    parts.push(&web_sys::js_sys::Uint8Array::from(&clip.bytes[..]));
+    let blob = web_sys::Blob::new_with_u8_array_sequence(&parts).map_err(err)?;
+    let url = web_sys::Url::create_object_url_with_blob(&blob).map_err(err)?;
+    let audio = HtmlAudioElement::new_with_src(&url).map_err(err)?;
+    audio.set_current_time(pos.load(Relaxed) as f64 / 1000.0);
+    let (element, at) = (audio.clone(), pos.clone());
+    let on_time = Closure::<dyn FnMut()>::new(move || at.store(millis(&element), Relaxed));
+    let ended = done.clone();
+    let on_end = Closure::<dyn FnMut()>::new(move || ended.store(true, Relaxed));
+    audio.set_ontimeupdate(Some(on_time.as_ref().unchecked_ref()));
+    audio.set_onended(Some(on_end.as_ref().unchecked_ref()));
+    let started = audio.play().map_err(err)?;
+    let playing = Playing {
+        audio,
+        url,
+        pos,
+        _on_time: on_time,
+        _on_end: on_end,
     };
-    Ok(Stream {
-        ctx,
-        live: Rc::new(RefCell::new(Some(live))),
-    })
+    wasm_bindgen_futures::spawn_local(async move {
+        if let Err(e) = wasm_bindgen_futures::JsFuture::from(started).await {
+            // A pause before playback starts rejects too, and by then nothing reads `done`.
+            log::warn!("playback did not start: {e:?}");
+            done.store(true, Relaxed);
+        }
+    });
+    Ok(playing)
+}
+
+pub enum Stream {
+    Mic(Capture),
+    File(Playing),
 }
 
 pub struct NoJob;
@@ -166,6 +227,7 @@ pub struct NoJob;
 impl Job for NoJob {
     fn push(&self, _: Vec<f32>) {}
     fn finish(&self) {}
+    fn pull(&self, _: Clip) {}
     fn poll(&self) -> Option<Result<Vec<myelin_core::block::Segment>, String>> {
         None
     }
@@ -177,7 +239,7 @@ pub struct Web;
 impl Device for Web {
     type Stream = Stream;
     type Job = NoJob;
-    type Decode = Decoding;
+    type Measure = Measuring;
     const TRANSCRIBES: bool = false;
 
     fn input(
@@ -193,51 +255,60 @@ impl Device for Web {
         pos: Arc<AtomicUsize>,
         done: Arc<AtomicBool>,
     ) -> Result<Stream, String> {
-        output(clip, pos, done)
+        output(clip, pos, done).map(Stream::File)
     }
     fn job(&self) -> NoJob {
         NoJob
     }
-    fn decode(&self, bytes: Arc<[u8]>) -> Decoding {
-        let done: Rc<RefCell<Option<Result<Clip, String>>>> = Rc::default();
+    fn measure(&self, clip: Clip) -> Measuring {
+        let done: Rc<RefCell<Option<Result<Measured, String>>>> = Rc::default();
         let slot = done.clone();
         wasm_bindgen_futures::spawn_local(async move {
-            let clip = decode(&bytes).await;
-            *slot.borrow_mut() = Some(clip);
+            let measured = measure(&clip).await;
+            *slot.borrow_mut() = Some(measured);
         });
-        Decoding(done)
+        Measuring(done)
     }
 }
 
-/// The browser's decoder, as the Tauri app's web build used.
-async fn decode(bytes: &[u8]) -> Result<Clip, String> {
+// ponytail: `decodeAudioData` only decodes whole files, so measuring holds the PCM for a moment, as the Tauri app's waveform did; streaming it needs WebCodecs and a demuxer.
+async fn measure(clip: &Clip) -> Result<Measured, String> {
+    if clip.pcm {
+        let mut meter = dsp::Meter::new(1);
+        for block in clip.bytes.chunks(8192) {
+            meter.push(&dsp::decode(block));
+        }
+        return Ok(Measured {
+            seconds: dsp::duration(&clip.bytes),
+            peaks: meter.peaks(dsp::BARS),
+        });
+    }
     let ctx = AudioContext::new().map_err(err)?;
-    let buffer = web_sys::js_sys::Uint8Array::from(bytes).buffer();
+    let buffer = web_sys::js_sys::Uint8Array::from(&clip.bytes[..]).buffer();
     let decoded =
         wasm_bindgen_futures::JsFuture::from(ctx.decode_audio_data(&buffer).map_err(err)?)
             .await;
     let _ = ctx.close();
     let decoded: web_sys::AudioBuffer = decoded.map_err(err)?.unchecked_into();
-    let channels = decoded.number_of_channels().clamp(1, 2);
-    let mut samples = vec![0i16; (decoded.length() * channels) as usize];
-    for channel in 0..channels {
-        let data = decoded.get_channel_data(channel).map_err(err)?;
-        for (frame, v) in data.into_iter().enumerate() {
-            samples[frame * channels as usize + channel as usize] =
-                (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
-        }
+    let mut meter = dsp::Meter::new(1);
+    let data = decoded.get_channel_data(0).map_err(err)?;
+    for block in data.chunks(8192) {
+        let pcm: Vec<i16> = block
+            .iter()
+            .map(|v| (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16)
+            .collect();
+        meter.push(&pcm);
     }
-    Ok(Clip {
-        samples: samples.into(),
-        rate: decoded.sample_rate() as u32,
-        channels: channels as usize,
+    Ok(Measured {
+        seconds: decoded.duration() as f32,
+        peaks: meter.peaks(dsp::BARS),
     })
 }
 
-pub struct Decoding(Rc<RefCell<Option<Result<Clip, String>>>>);
+pub struct Measuring(Rc<RefCell<Option<Result<Measured, String>>>>);
 
-impl Decode for Decoding {
-    fn poll(&self) -> Option<Result<Clip, String>> {
+impl Measure for Measuring {
+    fn poll(&self) -> Option<Result<Measured, String>> {
         self.0.borrow_mut().take()
     }
 }

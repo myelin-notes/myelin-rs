@@ -151,3 +151,24 @@ fn transcribes_speech_with_the_embedded_model() {
     );
     assert!(segments.iter().all(|s| s.start <= s.end));
 }
+
+#[test]
+fn a_stored_clip_is_taken_a_full_window_at_a_time() {
+    let mut windows = Vec::new();
+    let mut w = Windower::new(|s: &[f32]| {
+        windows.push(s.len());
+        // Speech in the first window, silence after it.
+        Ok(match windows.len() {
+            1 => vec![seg(0.0, 25.0, "a"), seg(25.0, 30.0, "cut")],
+            _ => Vec::new(),
+        })
+    })
+    .stored();
+    for _ in 0..100 {
+        w.push(&secs(1)).unwrap();
+    }
+    let out = w.finish().unwrap();
+    assert_eq!(out.len(), 1);
+    // The cut segment's audio is heard again, and silence does not pile up.
+    assert_eq!(windows, [30, 30, 30, 15].map(|s| s * RATE));
+}

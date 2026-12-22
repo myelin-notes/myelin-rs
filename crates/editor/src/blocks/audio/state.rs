@@ -14,7 +14,7 @@ use myelin_core::{
 use web_time::Instant;
 
 use super::{
-    device::{Clip, Decode, Device, Job},
+    device::{Clip, Device, Job, Measure},
     dsp,
 };
 
@@ -22,14 +22,6 @@ const NOTICE_SECS: f32 = 3.0;
 
 /// Clips shorter than this are an accidental double click, not a recording.
 const MIN_SAMPLES: usize = AUDIO_RATE as usize / 2;
-
-fn recorded(bytes: &[u8]) -> Clip {
-    Clip {
-        samples: dsp::decode(bytes).into(),
-        rate: AUDIO_RATE,
-        channels: 1,
-    }
-}
 
 /// Seconds of a recorded block, from the PCM itself or the duration stored at import.
 pub(super) fn seconds(doc: &Document, id: BlockId) -> f32 {
@@ -100,23 +92,12 @@ pub enum Notice {
     Failed,
 }
 
-/// What to do once a compressed clip has decoded.
-enum Then {
-    Play(f32),
-    Transcribe,
-}
-
-struct Loading<T> {
-    blob: BlobId,
-    job: T,
-    then: Then,
-}
-
 struct Playback<S> {
     id: BlockId,
     /// `None` while paused; the position is kept.
     stream: Option<S>,
     clip: Clip,
+    /// Milliseconds.
     pos: Arc<AtomicUsize>,
     done: Arc<AtomicBool>,
 }
@@ -167,10 +148,9 @@ pub struct AudioIo<D: Device = super::Platform> {
     play: Option<Playback<D::Stream>>,
     failed: HashSet<BlockId>,
     jobs: HashMap<BlockId, Pending<D::Job>>,
-    loading: HashMap<BlockId, Loading<D::Decode>>,
-    /// Waveforms of compressed clips, measured one at a time; empty where one cannot be decoded.
+    /// Waveforms, measured one at a time; empty where a clip cannot be decoded.
     peaks: HashMap<BlobId, Vec<f32>>,
-    measuring: Option<(BlobId, D::Decode)>,
+    measuring: Option<(BlobId, D::Measure)>,
     notices: HashMap<BlockId, (Notice, Instant)>,
     /// Blocks whose transcript is open.
     panels: HashMap<BlockId, Panel>,
@@ -193,7 +173,6 @@ impl<D: Device> AudioIo<D> {
             play: None,
             failed: HashSet::new(),
             jobs: HashMap::new(),
-            loading: HashMap::new(),
             peaks: HashMap::new(),
             measuring: None,
             notices: HashMap::new(),
@@ -241,7 +220,6 @@ impl<D: Device> AudioIo<D> {
         self.rec.is_some()
             || self.play.as_ref().is_some_and(|p| p.stream.is_some())
             || !self.jobs.is_empty()
-            || !self.loading.is_empty()
             || self.measuring.is_some()
             || !self.notices.is_empty()
     }
@@ -277,19 +255,6 @@ impl<D: Device> AudioIo<D> {
         if let Some(r) = &mut self.rec {
             r.pump();
         }
-        let mut decoded = Vec::new();
-        self.loading.retain(|id, l| {
-            if blob_of(*id) != Some(Some(l.blob.clone())) {
-                ended.push(*id);
-                return false;
-            }
-            let Some(clip) = l.job.poll() else {
-                return true;
-            };
-            let then = std::mem::replace(&mut l.then, Then::Transcribe);
-            decoded.push((*id, l.blob.clone(), then, clip));
-            false
-        });
         let mut finished = Vec::new();
         self.jobs.retain(|id, p| {
             if blob_of(*id) != Some(Some(p.blob.clone())) {
@@ -300,25 +265,6 @@ impl<D: Device> AudioIo<D> {
             finished.push((*id, p.blob.clone(), p.show, o));
             false
         });
-        for (id, blob, then, clip) in decoded {
-            if let Ok(clip) = &clip
-                && !self.peaks.contains_key(&blob)
-            {
-                self.set_peaks(blob.clone(), clip);
-            }
-            match (then, clip) {
-                (Then::Play(at), Ok(clip)) if self.rec.is_none() => self.start(id, clip, at),
-                (Then::Play(_), Ok(_)) => {}
-                (Then::Transcribe, Ok(clip)) => self.begin_job(id, blob, &clip),
-                (then, Err(e)) => {
-                    log::error!("audio could not be decoded: {e}");
-                    if matches!(then, Then::Transcribe) {
-                        ended.push(id);
-                        self.notices.insert(id, (Notice::Failed, Instant::now()));
-                    }
-                }
-            }
-        }
         self.measure(doc);
         for (id, blob, show, outcome) in finished {
             match outcome {
@@ -441,20 +387,19 @@ impl<D: Device> AudioIo<D> {
             .filter(|p| !p.is_empty())
     }
 
-    pub(super) fn set_peaks(&mut self, blob: BlobId, clip: &Clip) {
-        self.peaks
-            .insert(blob, dsp::peaks(&clip.samples, dsp::BARS));
+    pub(super) fn set_peaks(&mut self, blob: BlobId, peaks: Vec<f32>) {
+        self.peaks.insert(blob, peaks);
     }
 
     fn measure(&mut self, doc: &Document) {
         if let Some((blob, job)) = &self.measuring {
-            let Some(clip) = job.poll() else { return };
+            let Some(measured) = job.poll() else { return };
             let blob = blob.clone();
             self.measuring = None;
-            match clip {
-                Ok(clip) => self.set_peaks(blob, &clip),
-                Err(_) => drop(self.peaks.insert(blob, Vec::new())),
-            }
+            let peaks = measured
+                .inspect_err(|e| log::warn!("audio could not be decoded: {e}"))
+                .map_or_else(|_| Vec::new(), |m| m.peaks);
+            self.set_peaks(blob, peaks);
         }
         for block in doc.layers().iter().flat_map(|l| doc.blocks(l.id)) {
             let BlockKind::Audio {
@@ -463,20 +408,20 @@ impl<D: Device> AudioIo<D> {
             else {
                 continue;
             };
-            if self.peaks.contains_key(blob) || is_pcm(doc, block.id) {
+            if self.peaks.contains_key(blob) {
                 continue;
             }
             if let Some(bytes) = doc.blobs.get(blob) {
-                self.measuring = Some((blob.clone(), self.dev.decode(bytes)));
+                let pcm = is_pcm(doc, block.id);
+                self.measuring = Some((blob.clone(), self.dev.measure(Clip { bytes, pcm })));
                 return;
             }
         }
     }
 
     fn start(&mut self, id: BlockId, clip: Clip, at: f32) {
-        let frame = (at.max(0.0) * clip.rate as f32) as usize;
         let (pos, done) = (
-            Arc::new(AtomicUsize::new(frame.min(clip.frames()))),
+            Arc::new(AtomicUsize::new((at.max(0.0) * 1000.0) as usize)),
             Arc::new(AtomicBool::new(false)),
         );
         let stream = self
@@ -493,21 +438,14 @@ impl<D: Device> AudioIo<D> {
         });
     }
 
-    /// Plays block `id` from `at` seconds: at once for a recording, after decoding for an import.
+    /// Plays block `id` from `at` seconds.
     fn load(&mut self, doc: &Document, id: BlockId, blob: &BlobId, at: f32) {
         let Some(bytes) = doc.blobs.get(blob) else {
             return;
         };
         self.play = None;
-        self.loading
-            .retain(|_, l| matches!(l.then, Then::Transcribe));
-        if is_pcm(doc, id) {
-            return self.start(id, recorded(&bytes), at);
-        }
-        let job = self.dev.decode(bytes);
-        let then = Then::Play(at);
-        let blob = blob.clone();
-        self.loading.insert(id, Loading { blob, job, then });
+        let pcm = is_pcm(doc, id);
+        self.start(id, Clip { bytes, pcm }, at);
     }
 
     fn toggle_playback(&mut self, doc: &Document, id: BlockId, blob: &BlobId) {
@@ -521,45 +459,7 @@ impl<D: Device> AudioIo<D> {
             }
             return;
         }
-        if self.pending_play(id) {
-            self.loading.remove(&id);
-            return;
-        }
         self.load(doc, id, blob, 0.0);
-    }
-
-    fn pending_play(&self, id: BlockId) -> bool {
-        self.loading
-            .get(&id)
-            .is_some_and(|l| matches!(l.then, Then::Play(_)))
-    }
-
-    fn begin_job(&mut self, id: BlockId, blob: BlobId, clip: &Clip) {
-        let samples: Vec<f32> = clip
-            .samples
-            .iter()
-            .map(|s| f32::from(*s) / 32768.0)
-            .collect();
-        let speech = if clip.rate == AUDIO_RATE && clip.channels == 1 {
-            samples
-        } else {
-            dsp::Downsampler::new(clip.channels, clip.rate)
-                .push(&samples)
-                .into_iter()
-                .map(|s| f32::from(s) / 32768.0)
-                .collect()
-        };
-        let job = self.dev.job();
-        job.push(speech);
-        job.finish();
-        self.jobs.insert(
-            id,
-            Pending {
-                job,
-                blob,
-                show: true,
-            },
-        );
     }
 
     /// Starts a transcription of a recorded block that has no transcript yet.
@@ -577,7 +477,6 @@ impl<D: Device> AudioIo<D> {
         if !D::TRANSCRIBES
             || !transcript.is_empty()
             || self.jobs.contains_key(&id)
-            || self.loading.contains_key(&id)
             || self.remote_claim(doc, id).is_some()
         {
             return;
@@ -587,12 +486,17 @@ impl<D: Device> AudioIo<D> {
         };
         let blob = blob.clone();
         doc.claim_audio_transcription(id);
-        if is_pcm(doc, id) {
-            return self.begin_job(id, blob, &recorded(&bytes));
-        }
-        let job = self.dev.decode(bytes);
-        let then = Then::Transcribe;
-        self.loading.insert(id, Loading { blob, job, then });
+        let job = self.dev.job();
+        let pcm = is_pcm(doc, id);
+        job.pull(Clip { bytes, pcm });
+        self.jobs.insert(
+            id,
+            Pending {
+                job,
+                blob,
+                show: true,
+            },
+        );
     }
 
     /// The captions button: shows or hides an existing transcript, else starts transcribing.
@@ -617,9 +521,8 @@ impl<D: Device> AudioIo<D> {
 
     /// Playback position of block `id` in seconds.
     pub fn position(&self, id: BlockId) -> f32 {
-        self.play.as_ref().filter(|p| p.id == id).map_or(0.0, |p| {
-            p.pos.load(Relaxed) as f32 / p.clip.rate.max(1) as f32
-        })
+        let play = self.play.as_ref().filter(|p| p.id == id);
+        play.map_or(0.0, |p| p.pos.load(Relaxed) as f32 / 1000.0)
     }
 
     /// Jumps block `id` to `secs` and plays from there.
@@ -675,15 +578,17 @@ impl<D: Device> AudioIo<D> {
             (None, None) => plain(None, Status::Waiting, Bars::Flat),
             (Some(_), None) => {
                 let play = self.play.as_ref().filter(|p| p.id == id);
-                let progress = play.map_or(0.0, |p| {
-                    p.pos.load(Relaxed) as f32 / p.clip.frames().max(1) as f32
-                });
-                let button =
-                    if play.is_some_and(|p| p.stream.is_some()) || self.pending_play(id) {
-                        Button::Pause
-                    } else {
-                        Button::Play
-                    };
+                // A clip of unknown length shows no progress.
+                let progress = if total > 0.0 {
+                    (self.position(id) / total).min(1.0)
+                } else {
+                    0.0
+                };
+                let button = if play.is_some_and(|p| p.stream.is_some()) {
+                    Button::Pause
+                } else {
+                    Button::Play
+                };
                 let status = match self.notices.get(&id) {
                     Some((n, _)) => Status::Notice(*n),
                     None => Status::Time(format!(
@@ -698,9 +603,7 @@ impl<D: Device> AudioIo<D> {
                     } else {
                         Captions::Show
                     })
-                } else if self.jobs.contains_key(&id)
-                    || self.loading.contains_key(&id) && !self.pending_play(id)
-                {
+                } else if self.jobs.contains_key(&id) {
                     Some(Captions::Busy)
                 } else if let Some(peer) = self.remote.get(&id) {
                     Some(Captions::Remote(peer.clone()))

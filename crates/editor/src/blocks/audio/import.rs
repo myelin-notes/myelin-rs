@@ -6,7 +6,7 @@ use myelin_core::{
     doc::Document,
 };
 
-use super::{Clip, NATURAL};
+use super::{Measured, NATURAL};
 use crate::{session::Session, view::CanvasView};
 
 /// Codec recorded for imported bytes, which the platform decoder identifies from their content.
@@ -28,17 +28,15 @@ pub(crate) fn mime_of(extension: &str) -> Option<&'static str> {
     })
 }
 
-fn decode(bytes: &[u8]) -> Option<Clip> {
+fn measure(bytes: &std::sync::Arc<[u8]>) -> Option<Measured> {
     #[cfg(not(target_family = "wasm"))]
-    return platform_adapter::audio::decode(bytes)
-        .inspect_err(|e| log::warn!("imported audio could not be decoded: {e}"))
-        .ok()
-        .map(|d| Clip {
-            samples: d.samples.into(),
-            rate: d.rate,
-            channels: d.channels,
-        });
-    // The browser only decodes asynchronously and has no file drop; the card decodes on play.
+    return super::stream::measure(&super::Clip {
+        bytes: bytes.clone(),
+        pcm: false,
+    })
+    .inspect_err(|e| log::warn!("imported audio could not be decoded: {e}"))
+    .ok();
+    // The browser only decodes asynchronously and has no file drop; the card measures itself.
     #[cfg(target_family = "wasm")]
     {
         let _ = bytes;
@@ -80,13 +78,13 @@ impl CanvasView {
         let load = cx.background_executor().spawn(async move {
             let bytes: std::sync::Arc<[u8]> = std::fs::read(&path).ok()?.into();
             let name = path.file_name()?.to_string_lossy().into_owned();
-            let clip = decode(&bytes);
-            Some((bytes, name, clip))
+            let measured = measure(&bytes);
+            Some((bytes, name, measured))
         });
         cx.spawn(async move |this, cx| {
             let loaded = load.await;
             let _ = this.update(cx, |view, cx| {
-                let Some((bytes, file_name, clip)) = loaded else {
+                let Some((bytes, file_name, measured)) = loaded else {
                     ui::toast_error(ui::t!(cx, canvas.embedComposer.errors.embedFailed), cx);
                     return;
                 };
@@ -99,11 +97,11 @@ impl CanvasView {
                         codec: IMPORTED_CODEC.into(),
                         mime_type: mime.into(),
                         file_name,
-                        duration: clip.as_ref().map_or(0.0, |c| f64::from(c.seconds())),
+                        duration: measured.as_ref().map_or(0.0, |m| f64::from(m.seconds)),
                     }
                 });
-                if let (Some(blob), Some(clip)) = (blob, clip) {
-                    view.audio.set_peaks(blob, &clip);
+                if let (Some(blob), Some(measured)) = (blob, measured) {
+                    view.audio.set_peaks(blob, measured.peaks);
                 }
                 cx.notify();
             });

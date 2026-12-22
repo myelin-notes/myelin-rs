@@ -91,6 +91,54 @@ pub fn peaks(pcm: &[i16], bars: usize) -> Vec<f32> {
         .collect()
 }
 
+/// Finest slices kept while measuring, many per waveform bar.
+const SLICES: usize = 4096;
+
+/// `peaks` of audio fed block by block, in memory that does not grow with its length.
+pub struct Meter {
+    channels: usize,
+    slices: Vec<i16>,
+    /// Frames each slice covers; doubles whenever the slices are full.
+    width: u64,
+    frames: u64,
+}
+
+impl Meter {
+    pub fn new(channels: usize) -> Self {
+        Self {
+            channels: channels.max(1),
+            slices: Vec::new(),
+            width: 1,
+            frames: 0,
+        }
+    }
+
+    pub fn push(&mut self, interleaved: &[i16]) {
+        for frame in interleaved.chunks_exact(self.channels) {
+            let loud = frame.iter().fold(0, |m, s| m.max(s.saturating_abs()));
+            let at = (self.frames / self.width) as usize;
+            if at < self.slices.len() {
+                self.slices[at] = self.slices[at].max(loud);
+            } else if at < SLICES {
+                self.slices.push(loud);
+            } else {
+                self.slices = self.slices.chunks(2).map(|p| p[0].max(p[1])).collect();
+                self.width *= 2;
+                self.slices.push(loud);
+            }
+            self.frames += 1;
+        }
+    }
+
+    pub fn frames(&self) -> u64 {
+        self.frames
+    }
+
+    pub fn peaks(&self, bars: usize) -> Vec<f32> {
+        peaks(&self.slices, bars)
+    }
+}
+
 /// Seconds of audio in a stored blob.
 pub fn duration(bytes: &[u8]) -> f32 {
     (bytes.len() / 2) as f32 / AUDIO_RATE as f32

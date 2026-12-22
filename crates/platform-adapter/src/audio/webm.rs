@@ -1,5 +1,7 @@
 //! Core Audio decodes Opus but cannot open WebM, the recording format of the Tauri app, so its packets are rewrapped as CAF.
 
+use std::ops::Range;
+
 const OPUS_RATE: f64 = 48_000.0;
 /// Elements whose children are read in place, which also covers the unknown sizes a live recorder writes.
 const MASTERS: [u32; 5] = [0x1853_8067, 0x1654_AE6B, 0xAE, 0x1F43_B675, 0xA0];
@@ -58,8 +60,14 @@ fn chunk(out: &mut Vec<u8>, kind: &[u8; 4], body: &[u8]) {
     out.extend_from_slice(body);
 }
 
+/// A CAF file whose audio data stays in the WebM: `head`, then the bytes of each packet range.
+pub struct Caf {
+    pub head: Vec<u8>,
+    pub packets: Vec<Range<usize>>,
+}
+
 /// The first Opus track as a CAF file, or `None` for any other content, laced blocks or a damaged header.
-pub fn opus_to_caf(bytes: &[u8]) -> Option<Vec<u8>> {
+pub fn opus_to_caf(bytes: &[u8]) -> Option<Caf> {
     let mut at = 0;
     let (mut track, mut codec_is_opus, mut head) = (0, false, None);
     let mut opus = None;
@@ -136,8 +144,17 @@ pub fn opus_to_caf(bytes: &[u8]) -> Option<Vec<u8>> {
         }
     }
     chunk(&mut out, b"pakt", &pakt);
-    let mut data = vec![0; 4];
-    data.extend(packets.concat());
-    chunk(&mut out, b"data", &data);
-    Some(out)
+    // The data chunk: its length, a zero edit count, and the packets that follow `head`.
+    let length: usize = packets.iter().map(|p| p.len()).sum();
+    out.extend_from_slice(b"data");
+    out.extend((length as i64 + 4).to_be_bytes());
+    out.extend([0; 4]);
+    let packets = packets
+        .iter()
+        .map(|p| {
+            let at = p.as_ptr() as usize - bytes.as_ptr() as usize;
+            at..at + p.len()
+        })
+        .collect();
+    Some(Caf { head: out, packets })
 }

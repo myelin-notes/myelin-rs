@@ -7,7 +7,9 @@ use std::{
     },
 };
 
-use editor::blocks::audio::{AudioIo, Button, Captions, Clip, Decode, Device, Input, Job};
+use editor::blocks::audio::{
+    AudioIo, Button, Captions, Clip, Device, Input, Job, Measure, Measured,
+};
 use myelin_core::{
     block::{AudioSource, BlockId, BlockKind, Segment},
     doc::{Document, ElementHandle},
@@ -21,7 +23,7 @@ struct World {
     streams: Vec<Weak<()>>,
     done: Option<Arc<AtomicBool>>,
     outcome: Rc<RefCell<Option<Outcome>>>,
-    decoded: Rc<RefCell<Option<Clip>>>,
+    pulled: Rc<RefCell<Vec<Clip>>>,
     played: Vec<(Clip, Arc<AtomicUsize>)>,
     heard: Rc<RefCell<usize>>,
 }
@@ -29,13 +31,20 @@ struct World {
 #[derive(Clone, Default)]
 struct Fake(Rc<RefCell<World>>);
 
-struct FakeJob(Rc<RefCell<Option<Outcome>>>, Rc<RefCell<usize>>);
+struct FakeJob(
+    Rc<RefCell<Option<Outcome>>>,
+    Rc<RefCell<usize>>,
+    Rc<RefCell<Vec<Clip>>>,
+);
 
-struct FakeDecode(Rc<RefCell<Option<Clip>>>);
+struct FakeMeasure;
 
-impl Decode for FakeDecode {
-    fn poll(&self) -> Option<Result<Clip, String>> {
-        self.0.borrow().clone().map(Ok)
+impl Measure for FakeMeasure {
+    fn poll(&self) -> Option<Result<Measured, String>> {
+        Some(Ok(Measured {
+            seconds: 2.0,
+            peaks: vec![1.0; 80],
+        }))
     }
 }
 
@@ -44,6 +53,13 @@ impl Job for FakeJob {
         *self.1.borrow_mut() += samples.len();
     }
     fn finish(&self) {}
+    fn pull(&self, clip: Clip) {
+        // A recording's two bytes are one sample.
+        if clip.pcm {
+            *self.1.borrow_mut() += clip.bytes.len() / 2;
+        }
+        self.2.borrow_mut().push(clip);
+    }
     fn poll(&self) -> Option<Outcome> {
         self.0.borrow_mut().take()
     }
@@ -52,7 +68,7 @@ impl Job for FakeJob {
 impl Device for Fake {
     type Stream = Rc<()>;
     type Job = FakeJob;
-    type Decode = FakeDecode;
+    type Measure = FakeMeasure;
     const TRANSCRIBES: bool = true;
 
     fn input(
@@ -87,11 +103,11 @@ impl Device for Fake {
 
     fn job(&self) -> FakeJob {
         let w = self.0.borrow();
-        FakeJob(w.outcome.clone(), w.heard.clone())
+        FakeJob(w.outcome.clone(), w.heard.clone(), w.pulled.clone())
     }
 
-    fn decode(&self, _: Arc<[u8]>) -> FakeDecode {
-        FakeDecode(self.0.borrow().decoded.clone())
+    fn measure(&self, _: Clip) -> FakeMeasure {
+        FakeMeasure
     }
 }
 
@@ -264,7 +280,7 @@ fn a_job_for_a_replaced_clip_is_discarded() {
 }
 
 #[test]
-fn an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload() {
+fn an_imported_clip_streams_to_play_seek_and_transcribe_and_edits_survive_reload() {
     let (fake, mut io, mut doc, id) = setup();
     let import = |doc: &mut Document, bytes: &[u8]| {
         let blob = doc.blobs.insert(bytes.to_vec().into());
@@ -282,27 +298,30 @@ fn an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload
     import(&mut doc, b"first");
     assert_eq!(button(&io, &doc, id), Some(Button::Play));
     io.toggle(&mut doc, id);
-    assert_eq!(button(&io, &doc, id), Some(Button::Pause), "while decoding");
-    assert!(io.animating() && fake.0.borrow().played.is_empty());
-
-    // Two seconds of 48 kHz stereo.
-    *fake.0.borrow().decoded.borrow_mut() = Some(Clip {
-        samples: vec![8_000; 192_000].into(),
-        rate: 48_000,
-        channels: 2,
-    });
-    io.sync(&mut doc);
-    assert_eq!(fake.0.borrow().played[0].0.rate, 48_000);
-    fake.0.borrow().played[0].1.store(24_000, Relaxed);
+    assert_eq!(button(&io, &doc, id), Some(Button::Pause));
+    let (clip, pos) = fake.0.borrow().played[0].clone();
+    assert!(
+        !clip.pcm && *clip.bytes == *b"first",
+        "the stored bytes, undecoded"
+    );
+    pos.store(500, Relaxed);
     assert_eq!(io.position(id), 0.5);
+    // A seek during playback replaces the stream, which starts where asked.
     io.seek(&doc, id, 1.5);
     assert_eq!(io.position(id), 1.5);
+    assert!(fake.0.borrow().streams[0].upgrade().is_none());
+    assert_eq!(fake.0.borrow().played[1].1.load(Relaxed), 1500);
+    assert_eq!(button(&io, &doc, id), Some(Button::Pause));
+    io.toggle(&mut doc, id);
+    io.toggle(&mut doc, id);
+    assert_eq!(fake.0.borrow().played[2].1.load(Relaxed), 1500, "resumes");
+    io.sync(&mut doc);
+    io.sync(&mut doc);
     assert_eq!(io.peaks(&kind(&doc, id).0.unwrap()).unwrap().len(), 80);
 
     io.toggle_captions(&mut doc, id);
-    io.sync(&mut doc);
-    let heard = *fake.0.borrow().heard.borrow();
-    assert_eq!(heard, 32_000, "the engine hears 16 kHz mono");
+    let pulled = fake.0.borrow().pulled.borrow().clone();
+    assert!(pulled.len() == 1 && !pulled[0].pcm && *pulled[0].bytes == *b"first");
     let said = Segment {
         start: 0.0,
         end: 1.0,

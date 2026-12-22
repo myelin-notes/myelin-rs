@@ -948,7 +948,6 @@ impl CanvasView {
             }
         }
         gpu.pdf.end_frame();
-        gpu.audio.end_frame();
         gpu.text.end_frame();
         gpu.page.end_frame(&self.session.flow);
         gpu.textures.end_frame();

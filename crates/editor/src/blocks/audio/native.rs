@@ -5,7 +5,8 @@ use std::sync::{
 };
 
 use super::{
-    device::{Clip, Decode, Device, Input, Player},
+    device::{Clip, Device, Input, Measure, Measured},
+    stream::{self, Player},
     transcribe,
 };
 use cpal::{
@@ -110,7 +111,7 @@ pub struct Cpal;
 impl Device for Cpal {
     type Stream = Stream;
     type Job = transcribe::Job;
-    type Decode = Decoding;
+    type Measure = Measuring;
     const TRANSCRIBES: bool = true;
 
     fn input(
@@ -131,23 +132,19 @@ impl Device for Cpal {
     fn job(&self) -> transcribe::Job {
         transcribe::Job::start()
     }
-    fn decode(&self, bytes: Arc<[u8]>) -> Decoding {
+    fn measure(&self, clip: Clip) -> Measuring {
         let (send, receive) = mpsc::channel();
         std::thread::spawn(move || {
-            let _ = send.send(platform_adapter::audio::decode(&bytes).map(|d| Clip {
-                samples: d.samples.into(),
-                rate: d.rate,
-                channels: d.channels,
-            }));
+            let _ = send.send(stream::measure(&clip));
         });
-        Decoding(receive)
+        Measuring(receive)
     }
 }
 
-pub struct Decoding(mpsc::Receiver<Result<Clip, String>>);
+pub struct Measuring(mpsc::Receiver<Result<Measured, String>>);
 
-impl Decode for Decoding {
-    fn poll(&self) -> Option<Result<Clip, String>> {
+impl Measure for Measuring {
+    fn poll(&self) -> Option<Result<Measured, String>> {
         match self.0.try_recv() {
             Ok(done) => Some(done),
             Err(mpsc::TryRecvError::Empty) => None,
@@ -162,6 +159,9 @@ impl super::device::Job for transcribe::Job {
     }
     fn finish(&self) {
         self.finish();
+    }
+    fn pull(&self, clip: Clip) {
+        self.pull(clip);
     }
     fn poll(&self) -> Option<Result<Vec<myelin_core::block::Segment>, String>> {
         self.poll()
