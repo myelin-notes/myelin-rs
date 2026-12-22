@@ -99,7 +99,7 @@ fn config(backing: &str, pages: usize, per_page: usize, trials: usize) {
         r.step(&mut record, "precise_erase_one", n + 1, |doc| {
             let x = 600. * 2. + (mid % 10) as f32 * 40. + 21.;
             let y = (mid / 10) as f32 * 6. + 10.;
-            assert!(doc.cut_registered_ink(f.pages[2], f.inks[2][mid], &[([x, y], 2.)]));
+            doc.cut_registered_ink(f.pages[2], f.inks[2][mid], &[([x, y], 2.)]);
         });
         // Page 2 gained one piece from the erase.
         let after = n + 1 - (per_page + 1);

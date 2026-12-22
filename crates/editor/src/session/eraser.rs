@@ -1,6 +1,6 @@
 use std::{
     borrow::Cow,
-    collections::{BTreeSet, HashMap, HashSet},
+    collections::{BTreeSet, HashMap},
     ops::RangeInclusive,
 };
 
@@ -128,23 +128,21 @@ fn transforms(doc: &Document) -> HashMap<BlockId, Affine> {
 }
 
 /// Cuts anchored ink, the ink of each transformed frame in that frame's own space.
-/// Returns what has no registered record and is left to cut by hand.
 fn cut_inks(
     doc: &mut Document,
     frames: &HashMap<BlockId, Affine>,
     inks: &[(BlockId, Id)],
     circles: &[([f32; 2], f32)],
-) -> Vec<(BlockId, Id)> {
+) {
     let (turned, plain): (Vec<_>, Vec<_>) = inks
         .iter()
         .copied()
         .partition(|(page, _)| frames.contains_key(page));
-    let mut left = doc.cut_registered_inks(&plain, circles);
+    doc.cut_registered_inks(&plain, circles);
     for ink in turned {
         let circles = within_frame(frames.get(&ink.0).copied(), circles);
-        left.extend(doc.cut_registered_inks(&[ink], &circles));
+        doc.cut_registered_inks(&[ink], &circles);
     }
-    left
 }
 
 /// Outline records as the shape's transform shows them.
@@ -300,21 +298,15 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
     doc.remove_inks(&gone);
 }
 
-/// Ink hung in the layer's pages: points are relative to the page and the ink's origin, so circles are moved into that space.
+/// Ink hung in the layer's pages: bounds are relative to the page and the ink's origin, so circles are moved into that space.
 fn erase_ink(
     doc: &mut Document,
     layer: LayerId,
     circles: &[([f32; 2], f32)],
     mode: EraserMode,
 ) {
-    struct Cut {
-        page: BlockId,
-        id: Id,
-        at: [f32; 2],
-        frags: Vec<Vec<[u32; 2]>>,
-    }
     let frames = transforms(doc);
-    let mut cuts: Vec<Cut> = Vec::new();
+    let mut cuts = Vec::new();
     for b in doc.blocks(layer) {
         let BlockKind::Page(p) = &b.kind else {
             continue;
@@ -332,112 +324,21 @@ fn erase_ink(
             let reaches = circles
                 .iter()
                 .any(|&(c, r)| near(&ink.bounds, [c[0] - at[0], c[1] - at[1]], r));
-            if !reaches {
-                continue;
-            }
             // Anchored ink is tested on its solid centreline, like free ink.
-            if let Some(solid) = doc.solid_ink(b.id, ink.id) {
-                if mode == EraserMode::Precise || circles.iter().any(|&(c, r)| solid.hits(c, r))
-                {
-                    cuts.push(Cut {
-                        page: b.id,
-                        id: ink.id,
-                        at,
-                        frags: Vec::new(),
-                    });
-                }
-                continue;
-            }
-            if !ink.wide.is_empty() {
-                if circles.iter().any(|&(c, r)| {
-                    let c = [c[0] - at[0], c[1] - at[1]];
-                    near(&ink.bounds, c, r) && ink.hits(c, r)
-                }) {
-                    cuts.push(Cut {
-                        page: b.id,
-                        id: ink.id,
-                        at,
-                        frags: Vec::new(),
-                    });
-                }
-                continue;
-            }
-            let mut cut: Option<Cut> = None;
-            for &(c, r) in circles {
-                let c = [c[0] - at[0], c[1] - at[1]];
-                match &mut cut {
-                    None if near(&ink.bounds, c, r) => match mode {
-                        EraserMode::Stroke if stroke::hits(&ink.points, c, r) => {
-                            cut = Some(Cut {
-                                page: b.id,
-                                id: ink.id,
-                                at,
-                                frags: Vec::new(),
-                            })
-                        }
-                        EraserMode::Precise => {
-                            if let Some(frags) = stroke::erase_runs(&ink.points, c, r) {
-                                cut = Some(Cut {
-                                    page: b.id,
-                                    id: ink.id,
-                                    at,
-                                    frags,
-                                });
-                            }
-                        }
-                        EraserMode::Stroke => {}
-                    },
-                    Some(cut) => {
-                        cut.frags = std::mem::take(&mut cut.frags)
-                            .into_iter()
-                            .flat_map(|f| {
-                                stroke::erase_runs(&f, c, r).unwrap_or_else(|| vec![f])
-                            })
-                            .collect();
-                    }
-                    None => {}
-                }
-            }
-            cuts.extend(cut);
-        }
-    }
-    let all: Vec<_> = cuts.iter().map(|cut| (cut.page, cut.id)).collect();
-    if mode == EraserMode::Stroke {
-        doc.remove_inks(&all);
-        return;
-    }
-    let legacy: HashSet<_> = cut_inks(doc, &frames, &all, circles).into_iter().collect();
-    for cut in cuts
-        .into_iter()
-        .filter(|cut| legacy.contains(&(cut.page, cut.id)))
-    {
-        let Some(ink) = doc.ink(cut.page, cut.id) else {
-            continue;
-        };
-        if mode == EraserMode::Precise && !ink.wide.is_empty() {
-            continue;
-        }
-        let place = ink.place.clone();
-        let (node, origin) = (doc.page_resolve(cut.page, &place.pos), doc.origin(cut.id));
-        doc.remove_ink(cut.page, cut.id);
-        let Some(node) = node else { continue };
-        for frag in cut.frags {
-            let world: Vec<[u32; 2]> = frag
-                .iter()
-                .map(|w| {
-                    let (p, color, cont) = stroke::unpack(*w);
-                    stroke::pack([p[0] + cut.at[0], p[1] + cut.at[1], p[2]], color, cont)
+            if reaches
+                && doc.solid_ink(b.id, ink.id).is_some_and(|solid| {
+                    mode == EraserMode::Precise
+                        || circles.iter().any(|&(c, r)| solid.hits(c, r))
                 })
-                .collect();
-            doc.add_anchored_stroke(
-                cut.page,
-                &world,
-                node,
-                origin,
-                place.makes_space,
-                place.space_before,
-            );
+            {
+                cuts.push((b.id, ink.id));
+            }
         }
+    }
+    if mode == EraserMode::Stroke {
+        doc.remove_inks(&cuts);
+    } else {
+        cut_inks(doc, &frames, &cuts, circles);
     }
 }
 

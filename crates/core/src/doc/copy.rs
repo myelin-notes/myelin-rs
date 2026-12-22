@@ -8,16 +8,6 @@ use yrs::{
     types::{AsPrelim, Delta},
 };
 
-const ANCHOR_FIELDS: [&str; 7] = [
-    "anchorTarget",
-    "frame",
-    "pos",
-    "space_before",
-    "makes_space",
-    "fallbackX",
-    "fallbackY",
-];
-
 /// Detached copies of elements in drawing order, with the media they reference.
 #[derive(Clone, Default)]
 pub struct Clip {
@@ -160,9 +150,6 @@ impl Document {
             }
             let rects = &mut *rects.borrow_mut();
             self.registered_stroke_lock(&txn, page, id, rects)
-                || self
-                    .ink_record(&txn, page, id, rects)
-                    .is_some_and(|map| locks::is_set(&txn, &map, "locked"))
         };
         let world = |ink: &FallbackInk, affine: Option<Affine>, items: &mut Vec<Item>| {
             let body = self.detached_ink(&txn, ink.id).unwrap_or_else(|| {
@@ -232,15 +219,7 @@ impl Document {
                             attached.push(copy);
                             continue;
                         }
-                        let [x, y] = self.origin(ink.id);
-                        let (x, y) = (block.rect[0] + x, block.rect[1] + y);
-                        let inline = || {
-                            let world = ink
-                                .geometry()
-                                .mapped(|[px, py, r]| [px + x, py + y, r], None)?;
-                            Some(world.bytes().into_owned())
-                        };
-                        let body = self.detached_ink(&txn, ink.id).or_else(inline);
+                        let body = self.detached_ink(&txn, ink.id);
                         let affine = block.affine();
                         if let Some(body) = body.and_then(|body| match affine {
                             Some(affine) => affine.record(&body),
@@ -266,9 +245,7 @@ impl Document {
                     }
                 }
                 if whole && let Some(map) = self.block_map(layer.id, id) {
-                    let mut fields = map.as_prelim(&txn);
-                    // Ink is copied from the projection, not from the record.
-                    fields.remove("ink");
+                    let fields = map.as_prelim(&txn);
                     for value in fields.values() {
                         self.collect_media(value, &mut blobs, &mut clip.media);
                     }
@@ -411,9 +388,7 @@ impl Document {
                     }
                     let id = Id::new();
                     let mut fields = fields.clone();
-                    for key in ANCHOR_FIELDS {
-                        fields.remove(key);
-                    }
+                    fields.remove("anchorTarget");
                     for (key, value) in block::rect_fields(rect) {
                         fields.insert(key.into(), value.into());
                     }

@@ -1159,30 +1159,13 @@ impl Document {
             .placed(offset, scale, color)
     }
 
-    /// Registered ink as a world record, for copying; `None` for inline page ink.
+    /// Registered ink as a world record, for copying.
     pub(super) fn detached_ink(&self, txn: &impl ReadTxn, id: Id) -> Option<Vec<u8>> {
         let entry = self.registered_ink.get(&id)?;
         let (offset, scale) = self.registered_world_affine(txn, entry)?;
         let (offset, color, width) = Self::posed_registers(txn, entry, offset);
         let record = Self::resampled_record(txn, entry)?;
         Some(stroke::posed(&record, scale, offset, color, width)?.into_owned())
-    }
-
-    pub(super) fn registered_ink_home(
-        &self,
-        txn: &impl ReadTxn,
-        page: Id,
-        id: Id,
-        rects: &mut pdf::PdfRects,
-    ) -> Option<MapRef> {
-        let entry = self.registered_ink.get(&id)?;
-        if let Backing::Page { home, source, .. } = &entry.backing
-            && *source == id
-            && self.registered_ink_visible_with(txn, page, id, rects)
-        {
-            return Some(home.clone());
-        }
-        None
     }
 
     pub(super) fn registered_ink_visible(&self, page: Id, id: Id) -> bool {
@@ -1362,33 +1345,21 @@ impl Document {
     }
 
     /// Cuts an anchored stroke in its backing coordinate space.
-    /// Returns false for legacy page-local records handled by the caller.
-    pub fn cut_registered_ink(
-        &mut self,
-        page: BlockId,
-        id: Id,
-        circles: &[([f32; 2], f32)],
-    ) -> bool {
-        self.cut_registered_inks(&[(page, id)], circles).is_empty()
+    pub fn cut_registered_ink(&mut self, page: BlockId, id: Id, circles: &[([f32; 2], f32)]) {
+        self.cut_registered_inks(&[(page, id)], circles);
     }
 
     /// `cut_registered_ink` for many strokes, in one transaction and one projection.
-    /// Returns the legacy page-local records among them, which the caller cuts.
-    pub fn cut_registered_inks(
-        &mut self,
-        inks: &[(BlockId, Id)],
-        circles: &[([f32; 2], f32)],
-    ) -> Vec<(BlockId, Id)> {
+    pub fn cut_registered_inks(&mut self, inks: &[(BlockId, Id)], circles: &[([f32; 2], f32)]) {
         let txn = self.doc.transact();
         let mut rects = Default::default();
-        let (mut targets, mut legacy) = (Vec::new(), Vec::new());
+        let mut targets = Vec::new();
         for &(page, id) in inks {
             let Some(entry) = self
                 .registered_ink
                 .get(&id)
                 .filter(|entry| entry.placement.frame() == page && !entry.suppressed)
             else {
-                legacy.push((page, id));
                 continue;
             };
             if self.is_locked_with(&txn, &ElementHandle::Ink { page, id }, &mut rects) {
@@ -1400,7 +1371,7 @@ impl Document {
         }
         drop(txn);
         if targets.is_empty() {
-            return legacy;
+            return;
         }
         let mut txn = self.doc.transact_mut_with(CUT);
         let mut changed = false;
@@ -1449,10 +1420,9 @@ impl Document {
         if changed {
             self.project_pending();
         }
-        legacy
     }
 
-    /// Anchored ink's centreline in world coordinates, dash gaps filled; `None` for legacy page-local records.
+    /// Anchored ink's centreline in world coordinates, dash gaps filled.
     pub fn solid_ink(&self, page: BlockId, id: Id) -> Option<stroke::Geometry> {
         let entry = self
             .registered_ink
@@ -1702,7 +1672,7 @@ impl Document {
         }
         let txn = self.doc.transact();
         let mut rects = Default::default();
-        let (mut writes, mut inline) = (Vec::new(), Vec::new());
+        let mut writes = Vec::new();
         for &(page, id) in targets {
             let element = ElementHandle::Ink { page, id };
             if self.is_locked_with(&txn, &element, &mut rects) {
@@ -1715,23 +1685,18 @@ impl Document {
                 },
                 None => affine,
             };
-            match self.registered_ink.get(&id) {
-                Some(entry) if self.registered_ink_visible_with(&txn, page, id, &mut rects) => {
-                    if self
-                        .fallback_ink_layer_in(&txn, page, id, &mut rects)
-                        .is_none()
-                    {
-                        let at = self.world_affine_with(&txn, entry, &mut rects);
-                        writes.extend(
-                            at.and_then(|at| Self::mapped_override(&txn, entry, at, local)),
-                        );
-                    }
-                }
-                _ => inline.push((page, id, local)),
+            if let Some(entry) = self.registered_ink.get(&id)
+                && self.registered_ink_visible_with(&txn, page, id, &mut rects)
+                && self
+                    .fallback_ink_layer_in(&txn, page, id, &mut rects)
+                    .is_none()
+            {
+                let at = self.world_affine_with(&txn, entry, &mut rects);
+                writes.extend(at.and_then(|at| Self::mapped_override(&txn, entry, at, local)));
             }
         }
         drop(txn);
-        let mut count = writes.len() as u32;
+        let count = writes.len() as u32;
         if !writes.is_empty() {
             let mut txn = self.doc.transact_mut_with(CUT);
             for write in writes {
@@ -1739,22 +1704,6 @@ impl Document {
             }
             drop(txn);
             self.project_pending();
-        }
-        for (page, id, local) in inline {
-            let Some(([x, y], ink)) = self.ink_origin(page, id) else {
-                continue;
-            };
-            let [ox, oy] = [x, y];
-            let body = ink.geometry().bytes().into_owned();
-            let Some(line) = local
-                .seen_from([ox, oy], 1.)
-                .override_record(&body)
-                .and_then(|body: Vec<u8>| stroke::Body::parse(&body)?.line())
-            else {
-                continue;
-            };
-            self.set_ink_geometry(page, id, line);
-            count += 1;
         }
         count
     }

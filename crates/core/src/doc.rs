@@ -550,10 +550,6 @@ fn parse_layer(
     }
 }
 
-fn blob_bytes(l0: &[[u32; 2]]) -> Any {
-    Any::Buffer(Arc::from(stroke::sample_bytes(l0).as_ref()))
-}
-
 impl Default for Document {
     fn default() -> Self {
         Self::new()
@@ -2018,14 +2014,8 @@ impl Document {
                 let b = ink.bounds;
                 let from = [b[0], b[1], b[2] - b[0], b[3] - b[1]];
                 let to = [rect[0] - ox, rect[1] - oy, rect[2], rect[3]];
-                let geometry = ink.geometry();
-                if self.resize_registered_ink(*page, *id, from, to) {
-                    return Some(e.clone());
-                }
-                let map = stroke::remap(from, to);
-                let geometry = geometry.mapped(map, None)?;
-                self.set_ink_geometry(*page, *id, geometry);
-                Some(e.clone())
+                self.resize_registered_ink(*page, *id, from, to)
+                    .then(|| e.clone())
             }
         }
     }
@@ -2570,10 +2560,6 @@ impl Document {
                 .insert((Arc::from(owner.to_string()), Arc::from(id.to_string())));
             self.project_pending();
         }
-    }
-
-    fn page_mut(&mut self, layer: LayerId, id: BlockId) -> Option<&mut Page> {
-        page_of_mut(&mut self.layers, layer, id)
     }
 
     pub fn remove_block(&mut self, id: BlockId) {

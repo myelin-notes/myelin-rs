@@ -87,7 +87,7 @@ fn cut(d: &mut Document, page: myelin_core::block::BlockId, at: [f32; 2]) {
             i.hits([at[0] - o[0], at[1] - o[1]], 1.)
         })
         .expect("ink under the eraser");
-    assert!(d.cut_registered_ink(page, ink.id, &[(at, 5.)]));
+    d.cut_registered_ink(page, ink.id, &[(at, 5.)]);
 }
 
 /// Each reservation the page's flow holds once, by id.

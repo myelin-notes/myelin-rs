@@ -343,7 +343,7 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] The contract covers custom colours, the metadata seed, held updates, undo exceptions and a PDF with every page removed.
 - [x] D94 ink rotation and scale, from the knob to reload, replicas, undo, cuts, restyling, paste, and attaching across turned frames.
 - [ ] Tauri also stretches strokes in one direction with side handles or Shift. The format stores that; the editor still offers uniform corners only.
-- [ ] D96 removal of the superseded anchor and page ink layouts.
+- [x] D96 is implemented. The old anchor keys and the in-page `ink` map are no longer read, and stay in the bytes like any unknown field (`admission` superseded_anchor_and_ink_keys_are_ignored_and_kept). Before removal, panics placed on every old path were never reached by the core and editor suites.
 - [x] D93 transcription claims, and reload and replica tests for fields that had none (`crates/core/tests/fields.rs`). A generated transcript is no longer an undo step, as in Tauri.
 - [ ] The app must call `CanvasView::set_live_peers` once it has a live session. Until then another device's claim never shows as active. Resuming after a restart is tested below the UI only.
 

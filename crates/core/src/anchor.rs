@@ -2,12 +2,12 @@ mod pdf_ink;
 pub use pdf_ink::PdfInkPlacement;
 
 use yrs::{
-    Any, Assoc, Map, MapRef, Out, ReadTxn, StickyIndex,
+    Any, Assoc, StickyIndex,
     updates::{decoder::Decode, encoder::Encode},
 };
 
 use crate::{
-    block::{BlockId, Id, number},
+    block::{BlockId, Id},
     stroke,
 };
 
@@ -63,23 +63,6 @@ impl Anchor {
             trailing,
         })
     }
-
-    fn to_any(&self) -> Any {
-        let mut bytes = vec![u8::from(self.trailing)];
-        bytes.extend(self.node_bytes());
-        bytes.extend(self.sticky_bytes());
-        Any::Buffer(bytes.into())
-    }
-
-    fn from_out(v: Option<Out>) -> Option<Self> {
-        let Some(Out::Any(Any::Buffer(b))) = v else {
-            return None;
-        };
-        let (head, sticky) = b.split_first_chunk::<17>()?;
-        (head[0] <= 1)
-            .then(|| Self::read(&head[1..], sticky, head[0] == 1))
-            .flatten()
-    }
 }
 
 /// One flow reservation shared by the fragments of erased ink.
@@ -117,7 +100,7 @@ impl SharedGap {
     }
 }
 
-/// Where an element hangs in a page's text flow; stored beside the element's own fields.
+/// Where an element hangs in a page's text flow.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
     pub pos: Anchor,
@@ -127,30 +110,6 @@ pub struct Placement {
     pub makes_space: bool,
     /// Replaces that height; only with `makes_space`. Boxed, as almost no ink has one.
     pub shared: Option<Box<SharedGap>>,
-}
-
-impl Placement {
-    pub(crate) fn read(txn: &impl ReadTxn, m: &MapRef) -> Option<Self> {
-        let space_before = number(m.get(txn, "space_before")).map_or(0.0, |v| v as f32);
-        Some(Self {
-            pos: Anchor::from_out(m.get(txn, "pos"))?,
-            space_before: if space_before.is_finite() {
-                space_before.max(0.0)
-            } else {
-                0.0
-            },
-            makes_space: matches!(m.get(txn, "makes_space"), Some(Out::Any(Any::Bool(true)))),
-            shared: None,
-        })
-    }
-
-    pub(crate) fn fields(&self) -> [(&'static str, Any); 3] {
-        [
-            ("pos", self.pos.to_any()),
-            ("space_before", Any::from(f64::from(self.space_before))),
-            ("makes_space", Any::from(self.makes_space)),
-        ]
-    }
 }
 
 /// A block hanging in a page's flow: its stored `x`, `y` are the displacement `d` from the anchor's origin, and `Block::rect` is the resolved world rect.
@@ -304,7 +263,7 @@ impl BlockAnchor {
         }
     }
 }
-/// A stroke stored in a page's `ink` map, in coordinates relative to its anchor's origin, which moves with its node.
+/// Anchored ink projected onto its page, in coordinates relative to its anchor's origin, which moves with its node.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Ink {
     pub id: Id,
@@ -317,18 +276,6 @@ pub struct Ink {
 }
 
 impl Ink {
-    pub(crate) fn read(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Self> {
-        let Some(Out::Any(Any::Buffer(b))) = m.get(txn, "points") else {
-            return None;
-        };
-        Some(Self::from_geometry(
-            id,
-            crate::block::insertion_order(txn, m),
-            Placement::read(txn, m)?,
-            stroke::Geometry::read(&b)?,
-        ))
-    }
-
     pub(crate) fn from_geometry(
         id: Id,
         order: u32,

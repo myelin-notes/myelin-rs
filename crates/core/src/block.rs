@@ -3,7 +3,7 @@ use std::{collections::HashMap, sync::Arc};
 use yrs::{Any, ArrayPrelim, GetString, In, Map, MapPrelim, MapRef, Out, ReadTxn};
 
 use crate::{
-    anchor::{BlockAnchor, BlockAnchorTarget, Ink, Placement},
+    anchor::{BlockAnchor, BlockAnchorTarget, Ink},
     code::RunOutput,
     node::{self, Node},
     shape::Shape,
@@ -801,20 +801,6 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
             let page_numbers =
                 matches!(m.get(txn, "page_numbers"), Some(Out::Any(Any::Bool(true))));
             let nodes = node::read_nodes(txn, &order, &records);
-            let mut ink: Vec<Ink> = match m.get(txn, "ink") {
-                Some(Out::YMap(im)) => im
-                    .iter(txn)
-                    .filter_map(|(k, v)| {
-                        if let Out::YMap(e) = v {
-                            Ink::read(txn, k.parse().ok()?, &e)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect(),
-                _ => Vec::new(),
-            };
-            ink.sort_by_key(|i| (i.order, i.id));
             BlockKind::Page(Page {
                 name,
                 preset,
@@ -826,7 +812,7 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
                     .and_then(|value| LineSpacing::parse(&value))
                     .unwrap_or_default(),
                 nodes,
-                ink,
+                ink: Vec::new(),
             })
         }
         "pdf" if m.get(txn, "pdfSource").is_some() => {
@@ -933,31 +919,16 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
         }
         _ => return None,
     };
-    let anchor = if let Some(Out::Any(Any::Buffer(bytes))) = m.get(txn, "anchorTarget") {
-        BlockAnchor::decode(&bytes).filter(|a| match a.target {
-            BlockAnchorTarget::Text(_) => !matches!(kind, BlockKind::Page(_)),
-            BlockAnchorTarget::Pdf(_) => {
-                !matches!(kind, BlockKind::Page(_) | BlockKind::Pdf { .. })
-            }
-        })
-    } else {
-        match (
-            string(m.get(txn, "frame")).and_then(|f| f.parse().ok()),
-            Placement::read(txn, m),
-        ) {
-            (Some(frame), Some(place)) if !matches!(kind, BlockKind::Page(_)) => {
-                Some(BlockAnchor {
-                    frame,
-                    target: BlockAnchorTarget::Text(place),
-                    d: [rect[0], rect[1]],
-                    fallback: match (f("fallbackX"), f("fallbackY")) {
-                        (Some(x), Some(y)) => [x, y],
-                        _ => [rect[0], rect[1]],
-                    },
-                })
-            }
-            _ => None,
+    let anchor = match m.get(txn, "anchorTarget") {
+        Some(Out::Any(Any::Buffer(bytes))) => {
+            BlockAnchor::decode(&bytes).filter(|a| match a.target {
+                BlockAnchorTarget::Text(_) => !matches!(kind, BlockKind::Page(_)),
+                BlockAnchorTarget::Pdf(_) => {
+                    !matches!(kind, BlockKind::Page(_) | BlockKind::Pdf { .. })
+                }
+            })
         }
+        _ => None,
     };
     Some(Block {
         id,

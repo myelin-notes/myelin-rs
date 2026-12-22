@@ -40,22 +40,6 @@ impl Document {
         true
     }
 
-    pub(super) fn ink_record(
-        &self,
-        txn: &impl ReadTxn,
-        page: Id,
-        id: Id,
-        rects: &mut pdf::PdfRects,
-    ) -> Option<MapRef> {
-        if let Some(home) = self.registered_ink_home(txn, page, id, rects) {
-            return Some(home);
-        }
-        match self.ink_map(page)?.get(txn, &id.to_string()) {
-            Some(Out::YMap(map)) => Some(map),
-            _ => None,
-        }
-    }
-
     fn stroke_owner_record(&self, txn: &impl ReadTxn, layer: &Layer, id: Id) -> Option<MapRef> {
         let owner = layer.imports.get(&id).map(ToString::to_string);
         match self
@@ -148,11 +132,7 @@ impl Document {
                         || self.is_locked_in(txn, &ElementHandle::Block(page)),
                         |layer| self.layer_locked(layer),
                     );
-                inherited
-                    || self.registered_stroke_lock(txn, page, id, rects)
-                    || self
-                        .ink_record(txn, page, id, rects)
-                        .is_some_and(|map| is_set(txn, &map, LOCKED))
+                inherited || self.registered_stroke_lock(txn, page, id, rects)
             }
         }
     }
@@ -171,16 +151,9 @@ impl Document {
                 write_lock(&mut self.doc.transact_mut_with(LOCAL), &map, LOCKED, locked);
             }
             ElementHandle::Ink { page, id } => {
-                if self.set_registered_stroke_lock(page, id, locked) {
-                    self.canvas_undo_boundary();
-                    return true;
-                }
-                let Some(map) =
-                    self.ink_record(&self.doc.transact(), page, id, &mut Default::default())
-                else {
+                if !self.set_registered_stroke_lock(page, id, locked) {
                     return false;
-                };
-                write_lock(&mut self.doc.transact_mut_with(LOCAL), &map, LOCKED, locked);
+                }
             }
             ElementHandle::Stroke { layer, index } => {
                 let Some(l) = self.layers.iter().find(|l| l.id == layer) else {

@@ -371,9 +371,7 @@ fn concurrent_precise_cut_and_pdf_attachment_keep_each_survivor_once() {
             place(&f, &mut a, id, Place::Pdf(f.pages[0]));
             match birth {
                 Born::Free => b.cut_strokes(f.owner, &[([120., 40.], 5.)]),
-                Born::Page => {
-                    assert!(b.cut_registered_ink(f.text[0], id, &[([120., 40.], 5.)]))
-                }
+                Born::Page => b.cut_registered_ink(f.text[0], id, &[([120., 40.], 5.)]),
             }
             if cut_wins_delivery {
                 sync(&mut b, &mut a);
@@ -762,7 +760,7 @@ fn peer_lock_on_the_display_layer_or_element_blocks_history_until_released() {
                     doc.cut_strokes(layer, &circle)
                 }
                 (Edit::Cut, ElementHandle::Ink { page, id }) => {
-                    assert!(doc.cut_registered_ink(page, id, &circle), "{case}");
+                    doc.cut_registered_ink(page, id, &circle);
                 }
                 _ => unreachable!(),
             }

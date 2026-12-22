@@ -106,11 +106,6 @@ impl Geometry {
         }
     }
 
-    /// What a record body draws with its own style.
-    pub(crate) fn read(bytes: &[u8]) -> Option<Self> {
-        Body::parse(bytes)?.display(None)
-    }
-
     pub(super) fn read_bare(bytes: &[u8]) -> Option<Self> {
         if is_packed(bytes) {
             return Some(Self::Packed(sample_words(bytes)));

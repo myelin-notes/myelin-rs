@@ -131,7 +131,7 @@ fn config(pdfs: usize, page_count: usize, total: usize, trials: usize) -> [f64; 
             // Page 0 of frame 0 started at the origin, so the authored world point is page-local.
             let [ox, oy] = erased.3;
             let at = [x + (ox + 11.) * scale, y + oy * scale];
-            assert!(doc.cut_registered_ink(frame, erased.2, &[(at, 2. * scale)]));
+            doc.cut_registered_ink(frame, erased.2, &[(at, 2. * scale)]);
         });
         // Ink on a removed page stays visible through the fallback path.
         r.step(&mut record, "remove_page", n + 1, |doc| {

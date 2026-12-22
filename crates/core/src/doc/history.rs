@@ -211,14 +211,6 @@ impl Document {
                         let Some(block) = id(2) else {
                             return layer_lock(owner);
                         };
-                        if key(3) == Some("ink") {
-                            if key(5) == Some("locked") {
-                                return None;
-                            }
-                            if let Some(ink) = id(4) {
-                                return ink_lock(block, ink);
-                            }
-                        }
                         if key(3) == Some("locked") {
                             return None;
                         }

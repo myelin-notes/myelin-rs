@@ -1119,7 +1119,7 @@ fn page_born_cut_pieces_share_geometry_through_release_and_reanchor() {
     let ElementHandle::Ink { id, .. } = ink else {
         panic!("ink");
     };
-    assert!(doc.cut_registered_ink(frame, id, &[([120., 250.], 5.)]));
+    doc.cut_registered_ink(frame, id, &[([120., 250.], 5.)]);
     let BlockKind::Page(page) = &doc.find_block(frame).unwrap().1.kind else {
         panic!("page");
     };
@@ -1263,7 +1263,7 @@ fn full_precision_page_ink_keeps_identity_and_geometry_when_cut_and_released() {
     let ink = doc.anchor(&free, frame, 0, [0., 0.], false).unwrap();
     assert_eq!(ink, ElementHandle::Ink { page: frame, id });
     assert_eq!(doc.bounds(&ink), Some(bounds));
-    assert!(doc.cut_registered_ink(frame, id, &[([150_250.5, 390.], 8.)]));
+    doc.cut_registered_ink(frame, id, &[([150_250.5, 390.], 8.)]);
     let mut doc = Document::load(&doc.encode()).unwrap();
     let released = doc.unanchor(&ink).unwrap();
     let ElementHandle::Stroke { layer, index } = released else {

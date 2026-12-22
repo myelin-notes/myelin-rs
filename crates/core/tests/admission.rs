@@ -382,6 +382,77 @@ fn table_column(
 }
 
 #[test]
+fn superseded_anchor_and_ink_keys_are_ignored_and_kept() {
+    let mut canvas = Document::new();
+    let layer = canvas.add_layer();
+    let rect = [0., 0., 794., 1123.];
+    let page = BlockKind::Page(Page::preset(Preset::A4));
+    let page = canvas.add_block(layer, rect, page).unwrap();
+    let latex = BlockKind::Latex {
+        src: "x".into(),
+        color: 1,
+    };
+    let latex = canvas.add_block(layer, [1., 2., 30., 40.], latex).unwrap();
+
+    // The old readers accepted these values: an end-of-page boundary and two packed points.
+    let place = [
+        ("pos", Any::Buffer(vec![0; 17].into())),
+        ("space_before", 4.into()),
+        ("makes_space", true.into()),
+    ];
+    let mut anchor = place.to_vec();
+    anchor.extend([
+        ("frame", Any::from(page.to_string())),
+        ("fallbackX", 5.into()),
+        ("fallbackY", 6.into()),
+    ]);
+    let peer = replica(&canvas.encode());
+    let block = |doc: &Doc, kind: &str| {
+        let kind = Some(Out::Any(Any::from(kind)));
+        let found = maps(doc)
+            .into_iter()
+            .find(|map| map.get(&doc.transact(), "kind") == kind);
+        found.unwrap()
+    };
+    let (page_map, latex_map) = (block(&peer, "page"), block(&peer, "latex"));
+    {
+        let mut txn = peer.transact_mut();
+        for (key, value) in &anchor {
+            latex_map.insert(&mut txn, *key, value.clone());
+        }
+        let ink = page_map.insert(&mut txn, "ink", MapPrelim::default());
+        let id = latex.to_string();
+        let record = ink.insert(&mut txn, id, MapPrelim::default());
+        record.insert(&mut txn, "points", Any::Buffer(vec![0; 16].into()));
+        for (key, value) in place {
+            record.insert(&mut txn, key, value);
+        }
+    }
+
+    let mut loaded = Document::load(&framed(&peer)).unwrap();
+    let block_of = loaded.find_block(latex).unwrap().1;
+    assert!(block_of.anchor.is_none());
+    assert_eq!(block_of.rect, [1., 2., 30., 40.]);
+    let BlockKind::Page(found) = &loaded.find_block(page).unwrap().1.kind else {
+        panic!("page");
+    };
+    assert!(found.ink.is_empty());
+
+    let block_handle = ElementHandle::Block(latex);
+    assert!(loaded.set_rect(&block_handle, [7., 8., 30., 40.]).is_some());
+    let saved = replica(&loaded.encode());
+    let (page_map, latex_map) = (block(&saved, "page"), block(&saved, "latex"));
+    let txn = saved.transact();
+    for (key, value) in anchor {
+        assert_eq!(latex_map.get(&txn, key), Some(Out::Any(value)), "{key}");
+    }
+    let Some(Out::YMap(ink)) = page_map.get(&txn, "ink") else {
+        panic!("ink map");
+    };
+    assert_eq!(ink.len(&txn), 1);
+}
+
+#[test]
 fn malformed_block_values_stay_in_the_bytes_without_hiding_valid_neighbours() {
     let mut canvas = Document::new();
     let layer = canvas.add_layer();
