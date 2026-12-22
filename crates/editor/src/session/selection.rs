@@ -604,9 +604,7 @@ impl Session {
         if !self.can_delete_selected(doc) {
             return;
         }
-        for (e, _) in self.targets(doc) {
-            doc.remove(&e);
-        }
+        super::clipboard::remove_all(doc, self.targets(doc).into_iter().map(|(e, _)| e));
         self.sel.group.clear();
         self.selected = None;
         self.set_editing(doc, None);

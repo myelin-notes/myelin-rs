@@ -828,11 +828,23 @@ pub(crate) fn insert_node(
     d: &NodeData,
     style: &Props,
 ) {
-    let (marker, value) = Marker::new(at, id);
+    let value = insert_record(txn, records, id, d, style);
+    order.insert(txn, at, value);
+}
+
+/// The record alone, returning the order marker it names; many markers go into the array at once.
+pub(crate) fn insert_record(
+    txn: &mut TransactionMut,
+    records: &MapRef,
+    id: Id,
+    d: &NodeData,
+    style: &Props,
+) -> Any {
+    // The index is not part of the marker's bytes.
+    let (marker, value) = Marker::new(0, id);
     let mut p = prelim(d, style);
     p.insert(TOKEN.into(), In::from(marker.token_bytes()));
     let m = records.insert(txn, id.to_string(), p);
-    order.insert(txn, at, value);
     if let Kind::Table(table) = &d.kind {
         crate::table::restore_cell_marks(txn, &m, table);
     }
@@ -841,6 +853,7 @@ pub(crate) fn insert_node(
     {
         write_frag(txn, &t, 0, d);
     }
+    value
 }
 
 /// Changes a record's kind in place, keeping its id, position, style and unknown fields.

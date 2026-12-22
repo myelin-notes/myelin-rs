@@ -80,7 +80,7 @@ D21 and D25 approve a shared sparse affine convention with signed independent sc
 
 | Page placement bytes | Value |
 |---|---|
-| 0–3 | Tag 2, version 1, flags, reserved zero. Flag bit 0 reserves space, bit 1 denotes a previous page, bit 2 denotes a uniform scale after the position and bit 3 is a trailing boundary. Other flags are zero. |
+| 0–3 | Tag 2, version 1, flags, reserved zero. Flag bit 0 reserves space, bit 1 denotes a previous page, bit 2 denotes a uniform scale after the position, bit 3 is a trailing boundary and bit 4 denotes a shared gap, only together with bit 0. Other flags are zero. |
 | 4–19 | Target page UUID in network byte order. |
 | 20–35 | Previous location UUID in network byte order. Flag bit 1 is clear for a previous layer. |
 | 36–43 | Two little-endian finite f32 values for local displacement. |
@@ -90,7 +90,8 @@ D21 and D25 approve a shared sparse affine convention with signed independent sc
 | 60–75 | Node UUID, or zero for no node. |
 | 76–77 | Little-endian u16 length of the position. |
 | 78 onward | Position, a canonical yrs update-v1 sticky index on the node's marker, or empty. |
-| After the position | Little-endian f32 uniform scale, present only with flag bit 2. Must be finite, positive and not one. Any other trailing bytes are rejected. |
+| After the position | Little-endian f32 uniform scale, present only with flag bit 2. Must be finite, positive and not one. |
+| After the scale | Shared gap, present only with flag bit 4: a 16-byte non-nil reservation UUID and a little-endian finite nonnegative f32 height. Any other trailing bytes are rejected. |
 
 Version 1 allows no further fields or flags. Extensions require a new payload version with explicit reader and collaboration rules. The codec verifies the sticky encoding; projection must still verify that it resolves against the intended page nodes.
 
@@ -180,6 +181,16 @@ An anchor is a node UUID, a side and a position in `nodeOrder`. A leading bounda
 
 If the node exists, its index decides. Otherwise, if the position is empty or its item has not arrived, the anchor is unresolved: ink uses its fallback, and blocks use the start of the page. Otherwise a position in the current `nodeOrder` gives the number of effective markers before it, ignoring local redo links. Any other position gives the start of the page.
 
+### Shared gap
+
+Elements on one page with the same reservation UUID reserve one gap of the stored height instead of their own heights. It sits at the boundary of the last of them in slot order (ink by insertion order and UUID, then blocks), and all of them hang from its top. The gap stays while any of them remains.
+
+A precise erasure that splits space-reserving text ink into two or more pieces writes one placement per new piece in the cut's transaction, and rewrites the parent's when it had no shared gap. Each copies the parent's observed placement, keeps the shown world position as its fallback and carries the parent's gap. Without one the height is the observed piece's height including radius, times its scale, plus its distance below the gap's top, and the UUID is the first 16 bytes of SHA-256 over the parent's UUID and its observed placement bytes, so concurrent cuts agree. A trim that leaves one piece writes no placement. Reanchoring an element writes a placement without the gap. Against a concurrent cut the parent's register has one winner, and the other pieces keep their own placements.
+
+## Canvas clipboard
+
+Ink copied with its page or PDF is pasted attached to the new frame with a fresh UUID. It keeps its geometry, scale, space reservation, lock and paint order. A text page keeps its node UUIDs, so the placement keeps its node and side and takes a new position in the pasted `nodeOrder`. A deleted node is replaced by the boundary the ink shows at. A PDF placement moves to the fresh UUID of its page. Ink whose placement does not resolve, or copied without its frame, is pasted as a free stroke where it showed. Blocks lose their anchors. External plain text becomes a 200-wide, size 24 text block in palette colour 0, centred on the view as if 80 high, with `\r\n` read as `\n`.
+
 ## Temporary page ink fallback
 
 Unresolved winning placements draw from their retained geometry at the authored world offset. Use the previous live layer or the current live layer of the previous page, then the surviving owner layer. Follow ordinary layer visibility and stacking. Within that layer, append a derived foreground run in UUID order and test hits in reverse. There are no durable fallback markers or geometry copies. When no eligible layer exists, retain the UUID for explicit reassignment. Remove fallback geometry when the sticky target resolves.
@@ -208,6 +219,6 @@ See [decisions](canvas-schema-decisions.md), [parity](canvas-schema-parity.md) a
 
 ### Typed block attachments
 
-The atomic anchorTarget field starts with kind and version bytes. Version 1 text (kind 1) stores a space flag, frame UUID, four little-endian f32 values for text-relative displacement and world fallback, an f32 reserved gap, a 16-byte node UUID or zero, a little-endian u16 length and the position. Flag bit 0 reserves space and bit 1 marks a trailing boundary. PDF (kind 2) stores the frame UUID, page UUID, two page-point coordinates, positive reference scale and an authored world rectangle. Its seven floats are little-endian f32. Resolved page ordering and scale project position and dimensions in memory. A missing PDF or page uses the authored world rectangle. Blank and original PDF pages use the same target format. Registered page ink continues to use its separate permanent placement register.
+The atomic anchorTarget field starts with kind and version bytes. Version 1 text (kind 1) stores a space flag, frame UUID, four little-endian f32 values for text-relative displacement and world fallback, an f32 reserved gap, a 16-byte node UUID or zero, a little-endian u16 length and the position. Flag bit 0 reserves space, bit 1 marks a trailing boundary and bit 2, only together with bit 0, appends the 20-byte shared gap of the ink placement after the position. PDF (kind 2) stores the frame UUID, page UUID, two page-point coordinates, positive reference scale and an authored world rectangle. Its seven floats are little-endian f32. Resolved page ordering and scale project position and dimensions in memory. A missing PDF or page uses the authored world rectangle. Blank and original PDF pages use the same target format. Registered page ink continues to use its separate permanent placement register.
 
 When a PDF page is missing, an explicit edit applies the world movement delta to the page-point origin at the stored reference scale and updates the authored fallback rectangle in one record. Restoring the page uses the updated origin and dimensions at the current PDF scale.

@@ -408,6 +408,21 @@ fn selections_copy_cut_and_paste_from_keys_toolbar_and_menu() {
     ui.press("delete");
     paste_by_menu(&mut ui);
     assert!(ui.find("delete").is_some());
+
+    // Text from elsewhere becomes a selected text box; the label still means the copied selection.
+    ui.press("delete");
+    assert!(gone(&mut ui));
+    let put = |ui: &mut Harness, text: &str| {
+        let item = gpui::ClipboardItem::new_string(text.into());
+        ui.cx.update(|cx| cx.write_to_clipboard(item));
+        ui.press("secondary-v");
+    };
+    put(&mut ui, "[Myelin canvas selection]");
+    assert!(ui.find("delete").is_some(), "our own copy still pastes");
+    ui.press("delete");
+    assert!(gone(&mut ui));
+    put(&mut ui, "from elsewhere");
+    assert!(ui.find("delete").is_some());
 }
 
 fn layer_rows_are_a_radio_group_over_the_active_layer() {

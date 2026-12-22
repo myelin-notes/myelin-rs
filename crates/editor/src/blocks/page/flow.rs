@@ -36,15 +36,7 @@ fn lay_out(
     shaper: &dyn Shaper,
     cache: &mut ShapeCache,
 ) -> Laid {
-    let gaps: Vec<_> = slots
-        .iter()
-        .filter_map(|s| {
-            Some(Gap {
-                node: s.node,
-                h: s.gap?,
-            })
-        })
-        .collect();
+    let gaps = reservations(slots).0;
     let mut laid =
         layout_gaps_with_spacing(&page.nodes, g, &gaps, shaper, cache, page.line_spacing);
     if page.page_numbers {
@@ -53,23 +45,43 @@ fn lay_out(
     laid
 }
 
-/// Frame-local origin of each slot's coordinates: x 0, y at its gap or at the top of the node it hangs from.
-fn solve(slots: &[Slot], laid: &Laid) -> Vec<(Id, [f32; 2])> {
-    let mut gaps = laid.gaps.iter();
-    slots
+/// The gaps to flow, and which of them each slot sits in. A shared gap takes its last member's place and height.
+pub fn reservations(slots: &[Slot]) -> (Vec<Gap>, Vec<Option<usize>>) {
+    let mut gaps = Vec::new();
+    let mut shared = HashMap::new();
+    let at = slots
         .iter()
         .map(|s| {
-            (
-                s.id,
-                [
-                    0.0,
-                    if s.gap.is_some() {
-                        gaps.next().copied().unwrap_or(0.0)
-                    } else {
-                        laid.node_top(s.node)
-                    },
-                ],
-            )
+            let gap = Gap {
+                node: s.node,
+                h: s.gap?,
+            };
+            let i = match s.shared {
+                Some(id) => *shared.entry(id).or_insert(gaps.len()),
+                None => gaps.len(),
+            };
+            if i == gaps.len() {
+                gaps.push(gap);
+            } else {
+                gaps[i] = gap;
+            }
+            Some(i)
+        })
+        .collect();
+    (gaps, at)
+}
+
+/// Frame-local origin of each slot's coordinates: x 0, y at its gap or at the top of the node it hangs from.
+fn solve(slots: &[Slot], laid: &Laid) -> Vec<(Id, [f32; 2])> {
+    slots
+        .iter()
+        .zip(reservations(slots).1)
+        .map(|(s, gap)| {
+            let y = match gap {
+                Some(i) => laid.gaps.get(i).copied().unwrap_or(0.0),
+                None => laid.node_top(s.node),
+            };
+            (s.id, [0.0, y])
         })
         .collect()
 }
@@ -144,7 +156,7 @@ impl Flow {
             .for_each(|n| (n.id, n.rev, n.line_spacing()).hash(&mut hasher));
         slots
             .iter()
-            .for_each(|s| (s.id, s.node, s.gap.map(f32::to_bits)).hash(&mut hasher));
+            .for_each(|s| (s.id, s.node, s.gap.map(f32::to_bits), s.shared).hash(&mut hasher));
         let sig = hasher.finish();
         let tick = s.tick;
         let e = s.pages.entry(id).or_insert_with(|| Entry {

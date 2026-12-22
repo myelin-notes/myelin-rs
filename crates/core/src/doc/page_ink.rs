@@ -2,6 +2,11 @@ use super::*;
 use crate::anchor::{PageInkPlacement, PdfInkPlacement, Placement, PreviousInkLocation};
 use yrs::{Assoc, IndexedSequence, StickyIndex};
 
+mod copy;
+mod remove;
+mod shared_gap;
+pub(super) use copy::{InkCopy, PastedFrame};
+
 pub(super) const HOMES: &str = "pageInk";
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1073,6 +1078,7 @@ impl Document {
                 pos: self.page_anchor(page, node, true)?,
                 space_before,
                 makes_space,
+                shared: None,
             },
             displacement,
             fallback,
@@ -1316,9 +1322,12 @@ impl Document {
             owned = strokes::Piece::from_points(id, points);
             &owned
         };
-        let erased = piece.erase(&mut txn, &cuts, id, &edit, &local);
+        let children = piece.erase(&mut txn, &cuts, id, &edit, &local);
+        if let Some(children) = &children {
+            self.share_gap(&mut txn, entry, children);
+        }
         drop(txn);
-        if erased {
+        if children.is_some() {
             self.project_pending();
         }
         true

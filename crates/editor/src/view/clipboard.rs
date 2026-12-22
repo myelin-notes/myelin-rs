@@ -33,22 +33,23 @@ impl CanvasView {
         }
     }
 
-    /// Pastes a canvas selection, or else the clipboard's images.
+    /// Pastes a canvas selection, or else the clipboard's images, or else its text.
     pub(super) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let ours = cx
-            .read_from_clipboard()
-            .and_then(|item| item.text())
-            .is_some_and(|text| text == LABEL);
-        let Some(copied) = cx
+        let text = cx.read_from_clipboard().and_then(|item| item.text());
+        let ours = text.as_deref() == Some(LABEL);
+        let size = window.viewport_size();
+        let center = [size.width.as_f32() / 2.0, size.height.as_f32() / 2.0];
+        if let Some(copied) = cx
             .try_global::<Copied>()
             .filter(|_| ours)
             .map(|c| c.0.clone())
-        else {
-            self.paste_images(window, cx);
-            return;
-        };
-        let size = window.viewport_size();
-        let center = [size.width.as_f32() / 2.0, size.height.as_f32() / 2.0];
-        self.session.paste(&mut self.doc, &copied, center);
+        {
+            self.session.paste(&mut self.doc, &copied, center);
+        } else if !self.paste_images(window, cx)
+            && !ours
+            && let Some(text) = text
+        {
+            self.session.paste_text(&mut self.doc, &text, center);
+        }
     }
 }

@@ -380,16 +380,14 @@ fn insert_all(
 ) -> Option<(Pos, Sync)> {
     let none = Props::new();
     let mut ids = Vec::with_capacity(data.len());
+    let mut markers = Vec::with_capacity(data.len());
     for (k, d) in data.iter().enumerate() {
         ids.push(Id::new());
-        v.insert(
-            txn,
-            slot + k as u32,
-            ids[k],
-            d,
-            if k == 0 { first_style } else { &none },
-        );
+        let style = if k == 0 { first_style } else { &none };
+        markers.push(node::insert_record(txn, &v.records, ids[k], d, style));
     }
+    // One insert: yrs walks the array from the start for every separate one.
+    v.order.insert_range(txn, slot, markers);
     let last = data.last()?;
     let caret = Pos {
         node: at + data.len() - 1,

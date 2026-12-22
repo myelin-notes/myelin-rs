@@ -92,10 +92,13 @@ fn cut_spares_locked_elements_and_a_locked_layer_refuses_a_paste() {
 
     assert!(s.paste(&mut d, &copied, CENTER));
     // The locked copy is left out of the group selection, as in the reference.
-    assert_eq!(d.layers()[0].strokes(), 3);
-    assert_eq!(s.group().len(), 2);
-    assert!(s.group().iter().all(|e| !d.is_locked(e)));
+    // The page's ink comes back attached to the pasted page, which alone is selected.
+    assert_eq!(d.layers()[0].strokes(), 2);
+    let pasted = ElementHandle::Block(d.blocks(l)[0].id);
+    assert_eq!((s.group().len(), &s.selected), (0, &Some(pasted)));
     let reopened = Document::load(&d.encode()).unwrap();
     assert_eq!(reopened.blocks(l).len(), 1);
-    assert_eq!(reopened.layers()[0].strokes(), 3);
+    assert_eq!(reopened.layers()[0].strokes(), 2);
+    let pasted = reopened.blocks(l)[0].id;
+    assert_eq!(reopened.page_slots(pasted).len(), 1);
 }

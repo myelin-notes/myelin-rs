@@ -85,12 +85,10 @@ impl Piece {
         id: Id,
         edit: &Edit,
         circles: &[([f32; 2], f32)],
-    ) -> bool {
-        let Some((gaps, starts)) = self.erasures(circles) else {
-            return false;
-        };
+    ) -> Option<Vec<Id>> {
+        let (gaps, starts) = self.erasures(circles)?;
         self.write(txn, cuts, &gaps, &starts, Some((id, Some(edit))));
-        true
+        Some(starts.into_iter().map(|(_, id)| id).collect())
     }
 
     pub(in crate::doc) fn delete(&self, txn: &mut TransactionMut, cuts: &MapRef) {

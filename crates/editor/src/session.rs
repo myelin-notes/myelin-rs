@@ -20,7 +20,7 @@ mod selection;
 use crate::{
     blocks::{
         caps, latex,
-        page::flow::Flow,
+        page::flow::{Flow, reservations},
         shape::{self as shape_block, PointDrag},
     },
     palette::{self, SwatchTool, Swatches},
@@ -876,13 +876,13 @@ impl Session {
         let slots = doc.page_slots(page);
         let laid = self.flow.laid(page, p, rect[2], &slots)?;
         let n = laid.paras.len();
+        // As the pin, a shared gap stays while one of its members is dragged.
         let own = own.and_then(|id| {
             let k = slots
                 .iter()
-                .filter(|s| s.gap.is_some())
-                .position(|s| s.id == id)?;
-            let s = slots.iter().find(|s| s.id == id)?;
-            Some((s.node.min(n), s.gap?, *laid.gaps.get(k)?))
+                .position(|s| s.id == id && s.shared.is_none())?;
+            let (s, gap) = (&slots[k], reservations(&slots).1[k]?);
+            Some((s.node.min(n), s.gap?, *laid.gaps.get(gap)?))
         });
         let mut local = [at[0] - rect[0], at[1] - rect[1]];
         if let Some((_, h, top)) = own.filter(|o| local[1] >= o.2 && local[1] < o.2 + o.1) {

@@ -34,6 +34,8 @@ enum Item {
     Block {
         rect: [f32; 4],
         fields: MapPrelim,
+        /// The ink attached to a copied page or PDF.
+        ink: Vec<page_ink::InkCopy>,
     },
 }
 
@@ -52,13 +54,16 @@ fn block_color(fields: &MapPrelim) -> Option<u8> {
 }
 
 impl Item {
-    fn color(&self) -> Option<u8> {
-        match self {
-            Self::Stroke { geometry, .. } => {
-                geometry.samples().next().map(|s| palette_index(s.color))
-            }
-            Self::Block { fields, .. } => block_color(fields),
-        }
+    fn colors(&self) -> impl Iterator<Item = u8> {
+        let (own, ink) = match self {
+            Self::Stroke { geometry, .. } => (
+                geometry.samples().next().map(|s| palette_index(s.color)),
+                &[][..],
+            ),
+            Self::Block { fields, ink, .. } => (block_color(fields), &ink[..]),
+        };
+        own.into_iter()
+            .chain(ink.iter().filter_map(page_ink::InkCopy::color))
     }
 }
 
@@ -90,6 +95,9 @@ impl Document {
         let mut blobs = HashSet::new();
         let rects = std::cell::RefCell::new(pdf::PdfRects::default());
         let ink_locked = |page, id| {
+            if let Some(locked) = self.projected_ink_locked(&txn, page, id) {
+                return locked;
+            }
             let rects = &mut *rects.borrow_mut();
             self.registered_stroke_lock(&txn, page, id, rects)
                 || self
@@ -133,29 +141,34 @@ impl Document {
                 let Some(block) = by_id.get(&id) else {
                     continue;
                 };
-                if whole && let Some(map) = self.block_map(layer.id, id) {
-                    let mut fields = map.as_prelim(&txn);
-                    // Projected ink is copied as free strokes below.
-                    fields.remove("ink");
-                    for value in fields.values() {
-                        self.collect_media(value, &mut blobs, &mut clip.media);
-                    }
-                    let rect = displayed.get(&id).copied().unwrap_or(block.rect);
-                    clip.items.push(Item::Block { rect, fields });
-                }
+                let mut attached = Vec::new();
+                let mut free = Vec::new();
                 if let BlockKind::Page(page) = &block.kind {
-                    for ink in &page.ink {
+                    let (nodes, slots): (HashSet<_>, _) = if whole {
+                        let nodes = page.nodes.iter().map(|n| n.id).collect();
+                        (nodes, self.page_slots(id))
+                    } else {
+                        Default::default()
+                    };
+                    // `page_slots` lists the ink first, in the page's order.
+                    for (i, ink) in page.ink.iter().enumerate() {
                         if !whole && !inks.contains(&(id, ink.id)) {
                             continue;
                         }
-                        let Some(([x, y], _)) = self.ink_origin(id, ink.id) else {
+                        if whole
+                            && let Some(copy) =
+                                self.copy_page_ink(&txn, block, &nodes, ink, slots[i].node)
+                        {
+                            attached.push(copy);
                             continue;
-                        };
+                        }
+                        let [x, y] = self.origin(ink.id);
+                        let (x, y) = (block.rect[0] + x, block.rect[1] + y);
                         if let Some(geometry) = ink
                             .geometry()
                             .mapped(|[px, py, r]| [px + x, py + y, r], None)
                         {
-                            clip.items.push(Item::Stroke {
+                            free.push(Item::Stroke {
                                 geometry,
                                 locked: ink_locked(id, ink.id),
                             });
@@ -163,10 +176,32 @@ impl Document {
                     }
                 }
                 for ink in pdf.iter().filter(|ink| ink.page == id) {
+                    if whole {
+                        let rects = &mut *rects.borrow_mut();
+                        if let Some(copy) = self.copy_pdf_ink(&txn, id, ink.id, rects) {
+                            attached.push(copy);
+                            continue;
+                        }
+                    }
                     if whole || inks.contains(&(id, ink.id)) {
-                        world(ink, &mut clip.items);
+                        world(ink, &mut free);
                     }
                 }
+                if whole && let Some(map) = self.block_map(layer.id, id) {
+                    let mut fields = map.as_prelim(&txn);
+                    // Ink is copied from the projection, not from the record.
+                    fields.remove("ink");
+                    for value in fields.values() {
+                        self.collect_media(value, &mut blobs, &mut clip.media);
+                    }
+                    let rect = displayed.get(&id).copied().unwrap_or(block.rect);
+                    clip.items.push(Item::Block {
+                        rect,
+                        fields,
+                        ink: attached,
+                    });
+                }
+                clip.items.append(&mut free);
             }
             for ink in fallback.iter().filter(|ink| ink.layer == layer.id) {
                 if blocks.contains(&ink.page) || inks.contains(&(ink.page, ink.id)) {
@@ -174,7 +209,7 @@ impl Document {
                 }
             }
         }
-        let used: HashSet<_> = clip.items.iter().filter_map(Item::color).collect();
+        let used: HashSet<_> = clip.items.iter().flat_map(Item::colors).collect();
         clip.colors = self.colors();
         clip.colors.retain(|c| used.contains(&c.0));
         clip
@@ -218,8 +253,9 @@ impl Document {
         }
     }
 
-    /// Appends `clip` above `layer` in one undo step, moved by `shift`. Anchors are dropped and
-    /// every copy gets a new UUID. Returns nothing when the layer is missing or locked.
+    /// Appends `clip` above `layer` in one undo step, moved by `shift`. Anchors are dropped except
+    /// for ink that travels with its page or PDF, and every copy gets a new UUID. Returns nothing
+    /// when the layer is missing or locked; a page or PDF carries its ink, which is not listed.
     pub fn paste_elements(
         &mut self,
         clip: &Clip,
@@ -276,7 +312,8 @@ impl Document {
             match item {
                 Item::Stroke { geometry, locked } => {
                     let color = item
-                        .color()
+                        .colors()
+                        .next()
                         .filter(|&c| paste_color(c) != c)
                         .map(paste_color);
                     let moved;
@@ -298,7 +335,7 @@ impl Document {
                     }
                     pasted.push((id, false));
                 }
-                Item::Block { rect, fields } => {
+                Item::Block { rect, fields, ink } => {
                     let rect = [rect[0] + dx, rect[1] + dy, rect[2], rect[3]];
                     if !block::valid_rect(rect) {
                         continue;
@@ -321,8 +358,9 @@ impl Document {
                         Some(In::Any(Any::String(kind))) => kind.clone(),
                         _ => "".into(),
                     };
+                    let mut pdf_pages = HashMap::new();
                     match &*kind {
-                        "pdf" => fresh_pdf_pages(&mut fields),
+                        "pdf" => pdf_pages = fresh_pdf_pages(&mut fields),
                         // The paster owns an empty recording slot; transcription stays with
                         // the source.
                         "audio" => {
@@ -331,7 +369,7 @@ impl Document {
                         }
                         _ => {}
                     }
-                    blocks.insert(&mut txn, id.to_string(), fields);
+                    let record = blocks.insert(&mut txn, id.to_string(), fields);
                     if kind.as_ref() == "page"
                         && let Some(Out::YMap(homes)) = map.get(&txn, page_ink::HOMES)
                     {
@@ -341,6 +379,19 @@ impl Document {
                     active.insert(&mut txn, id.to_string(), marker.token_bytes());
                     values.push(value);
                     pasted.push((id, true));
+                    if !ink.is_empty() {
+                        let frame = page_ink::PastedFrame {
+                            layer,
+                            frame: id,
+                            pdf_pages,
+                            nodes: block::node_storage(&txn, &record),
+                            shift: [dx, dy],
+                        };
+                        let new = self.paste_page_inks(&mut txn, &frame, ink, paste_color);
+                        for (ink_id, _) in new.into_iter().filter(|(_, locked)| *locked) {
+                            map.insert(&mut txn, format!("locked:{ink_id}"), true);
+                        }
+                    }
                 }
             }
         }
@@ -365,8 +416,9 @@ impl Document {
     }
 }
 
-/// D52: a copied PDF gets new page UUIDs, with its order, blanks and text following them.
-fn fresh_pdf_pages(fields: &mut MapPrelim) {
+/// D52: a copied PDF gets new page UUIDs, with its order, blanks and text following them. Returns
+/// each old page id's replacement.
+fn fresh_pdf_pages(fields: &mut MapPrelim) -> HashMap<[u8; 16], Id> {
     let mut ids = HashMap::<[u8; 16], Id>::new();
     let fresh = |ids: &mut HashMap<[u8; 16], Id>, bytes: &mut [u8]| {
         if let Ok(old) = <[u8; 16]>::try_from(&*bytes)
@@ -376,10 +428,10 @@ fn fresh_pdf_pages(fields: &mut MapPrelim) {
         }
     };
     let Some(In::Any(Any::Array(source))) = fields.get("pdfSource") else {
-        return;
+        return ids;
     };
     let [blob, Any::Buffer(records)] = source.as_ref() else {
-        return;
+        return ids;
     };
     let (blob, mut records) = (blob.clone(), records.to_vec());
     for record in records.chunks_exact_mut(24) {
@@ -432,6 +484,7 @@ fn fresh_pdf_pages(fields: &mut MapPrelim) {
     if let Some(In::Map(text)) = fields.get_mut(pdf::PAGE_TEXT) {
         rekey(text, &ids);
     }
+    ids
 }
 
 fn rekey(map: &mut MapPrelim, ids: &HashMap<[u8; 16], Id>) {

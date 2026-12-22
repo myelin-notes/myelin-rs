@@ -120,7 +120,7 @@ impl Document {
         self.is_locked_with(txn, element, &mut Default::default())
     }
 
-    fn is_locked_with(
+    pub(super) fn is_locked_with(
         &self,
         txn: &impl ReadTxn,
         element: &ElementHandle,

@@ -1,11 +1,17 @@
-use std::rc::Rc;
+use std::{collections::HashMap, rc::Rc};
 
-use myelin_core::doc::{Clip, Document, ElementHandle};
+use myelin_core::{
+    block::BlockKind,
+    doc::{Clip, Document, ElementHandle},
+};
 
 use super::Session;
 
 /// World units each repeated paste cascades by.
 const PASTE_NUDGE: f32 = 24.0;
+
+/// The pin's default text box; its height then follows the text.
+const TEXT_BOX: [f32; 2] = [200.0, 80.0];
 
 /// Copied elements and the box they were copied from; independent of any document.
 pub struct Clipboard {
@@ -74,6 +80,28 @@ impl Session {
         pasted
     }
 
+    /// External plain text as a text box centred on `center`.
+    pub fn paste_text(&mut self, doc: &mut Document, text: &str, center: [f32; 2]) -> bool {
+        if self.editing().is_some() || text.trim().is_empty() {
+            return false;
+        }
+        let [x, y] = self.camera.screen_to_world(center);
+        let [w, h] = TEXT_BOX;
+        let layer = self.target_layer(doc);
+        let kind = BlockKind::Text {
+            text: text.replace("\r\n", "\n"),
+            size: 24.0,
+            color: 0,
+        };
+        doc.canvas_undo_boundary();
+        let id = doc.add_block(layer, [x - w / 2.0, y - h / 2.0, w, h], kind);
+        doc.canvas_undo_boundary();
+        if let Some(id) = id {
+            self.select_all_of(doc, vec![ElementHandle::Block(id)]);
+        }
+        id.is_some()
+    }
+
     /// A nudged copy of the selection that leaves the clipboard alone.
     pub fn duplicate(&mut self, doc: &mut Document) -> bool {
         self.copy(doc)
@@ -100,5 +128,29 @@ impl Session {
         let sole = (elements.len() == 1).then(|| elements.remove(0));
         self.sel.group = elements;
         self.select(doc, sole);
+    }
+}
+
+/// Strokes go first while their indices still hold, one edit per layer.
+pub(super) fn remove_all(doc: &mut Document, elements: impl Iterator<Item = ElementHandle>) {
+    let mut strokes = HashMap::<_, Vec<u32>>::new();
+    let (mut inks, mut blocks) = (Vec::new(), Vec::new());
+    for e in elements {
+        match e {
+            ElementHandle::Stroke { layer, index } => {
+                strokes.entry(layer).or_default().push(index)
+            }
+            ElementHandle::Ink { page, id } => inks.push((page, id)),
+            ElementHandle::Block(id) => blocks.push(id),
+        }
+    }
+    for (layer, mut indices) in strokes {
+        indices.sort_unstable();
+        indices.dedup();
+        doc.replace_strokes(layer, &indices, &[]);
+    }
+    doc.remove_inks(&inks);
+    for id in blocks {
+        doc.remove_block(id);
     }
 }

@@ -315,9 +315,12 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] D76 is implemented. Canvas elements copy, cut and paste within and between documents with every stored field, including fields this version does not read. A paste is one undo step. Custom colours are matched to the destination's palette. Undo now checks the lock of every stroke in a joined run, where it had checked only the first.
 - [ ] Clipboard still open: D82, plain text pasted as a text element as Tauri does, two real windows, and pasted media through a repository save. Cutting many strokes grows faster than linearly.
 - [x] D69, D73 and D74 are implemented. Concurrent moves and edits of one node both survive, and page deletion followed by undo resolves attached ink and blocks the same way on peers and after reload.
-- [ ] Next in this area: D82, D68, then D70 with D80. Pasting 16,000 paragraphs at once takes about 2 s in a debug build and grows faster than linearly.
+- [x] Pasting paragraphs and deleting strokes in bulk grow linearly. In a debug build 16,000 paragraphs paste in about 0.2 s, down from about 3 s, and 4,000 strokes delete in about 15 ms, down from about 80 ms.
 - [x] D81 is implemented. Flag types can be added, renamed, recoloured and deleted, and deleting one that is in use asks first and then removes its flags from every saved canvas and the open one.
 - [x] Imported MP3, M4A and WebM audio plays, seeks and transcribes through the operating system's decoder with its original bytes kept. Recording rights use the stored `creatorPeerId`, as in Tauri. The macOS decoder is tested on real files.
 - [x] Images, tiles, PDFs and audio, including pasted ones, survive a repository save, cleanup and reopen, and unreferenced media is removed. Saved code output redraws from reopened bytes.
 - [ ] Media still open: the iOS, Android and Windows decoders have not run. A decoded clip is held whole in memory, about 11 MB per stereo minute at 48 kHz. Bulk flag edits must reach open canvases once the app loads them from the repository, which must also set the device id.
 - [x] The editor compiles for the web with the nightly toolchain, including the browser audio decoder. It has not been run in a browser.
+- [x] D68 is implemented. Pieces of erased ink share one gap through reload, peers, undo and concurrent cuts, so erasing does not lengthen a page.
+- [x] D82 is implemented. Ink copied with a page or PDF stays attached to the copy, and unresolved ink pastes as a free stroke where it showed. Plain text pastes as a text box.
+- [ ] `page_slots` reads about 0.06 microseconds slower per ink in a debug build. Measure it in release with the final benchmarks. The whole-stroke eraser still deletes attached ink one stroke at a time.

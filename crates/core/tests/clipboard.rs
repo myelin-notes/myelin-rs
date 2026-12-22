@@ -283,14 +283,14 @@ fn every_kind_and_unread_field_survives_a_paste_into_another_document() {
     let mut peer = Document::load(&target.encode()).unwrap();
     let empty = target.encode();
     let pasted = target.paste_elements(&clip, to, [10., 20.]);
-    assert_eq!(pasted.len(), 10);
+    assert_eq!(pasted.len(), 9);
     assert_eq!(
         target.blobs.get(&sha256_hex(b"media")).unwrap()[..],
         *b"media"
     );
 
     assert_eq!(summary(&target, to), summary(&source, from));
-    // The anchored stroke becomes a free one where it was shown.
+    // The anchored stroke stays attached to its copied page.
     let page = source.blocks(from)[0].id;
     let BlockKind::Page(p) = &source.blocks(from)[0].kind else {
         panic!()
@@ -301,9 +301,13 @@ fn every_kind_and_unread_field_survives_a_paste_into_another_document() {
             id: p.ink[0].id,
         })
         .unwrap();
-    let ink = ElementHandle::Stroke {
-        layer: to,
-        index: 0,
+    let copy = target.blocks(to)[0].id;
+    let BlockKind::Page(p) = &target.blocks(to)[0].kind else {
+        panic!()
+    };
+    let ink = ElementHandle::Ink {
+        page: copy,
+        id: p.ink[0].id,
     };
     let got = target.bounds(&ink).unwrap();
     assert_eq!(got, [shown[0] + 10., shown[1] + 20., shown[2], shown[3]]);

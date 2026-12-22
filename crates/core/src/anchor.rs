@@ -82,6 +82,41 @@ impl Anchor {
     }
 }
 
+/// One flow reservation shared by the fragments of erased ink.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SharedGap {
+    pub id: Id,
+    pub height: f32,
+}
+
+impl SharedGap {
+    const LEN: usize = 20;
+
+    fn valid(&self) -> bool {
+        self.height.is_finite() && self.height >= 0.
+    }
+
+    fn bytes(&self) -> [u8; Self::LEN] {
+        let mut bytes = [0; Self::LEN];
+        bytes[..16].copy_from_slice(self.id.as_bytes());
+        bytes[16..].copy_from_slice(&self.height.to_le_bytes());
+        bytes
+    }
+
+    /// Splits the reservation off a payload's tail when its flag bit says it is there.
+    fn split(bytes: &[u8], flagged: bool) -> Option<(&[u8], Option<Self>)> {
+        if !flagged {
+            return Some((bytes, None));
+        }
+        let (rest, tail) = bytes.split_last_chunk::<{ Self::LEN }>()?;
+        let shared = Self {
+            id: Id::from_bytes(tail[..16].try_into().ok()?)?,
+            height: f32::from_le_bytes(tail[16..].try_into().ok()?),
+        };
+        shared.valid().then_some((rest, Some(shared)))
+    }
+}
+
 /// Where an element hangs in a page's text flow; stored beside the element's own fields.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Placement {
@@ -90,6 +125,8 @@ pub struct Placement {
     pub space_before: f32,
     /// Reserves `height + space_before` in the text flow at `pos`.
     pub makes_space: bool,
+    /// Replaces that height; only with `makes_space`. Boxed, as almost no ink has one.
+    pub shared: Option<Box<SharedGap>>,
 }
 
 impl Placement {
@@ -103,6 +140,7 @@ impl Placement {
                 0.0
             },
             makes_space: matches!(m.get(txn, "makes_space"), Some(Out::Any(Any::Bool(true)))),
+            shared: None,
         })
     }
 
@@ -197,18 +235,29 @@ impl BlockAnchor {
             self.fallback[1],
             placement.space_before,
         ];
-        if !floats.iter().all(|v| v.is_finite()) || placement.space_before < 0. {
+        if !floats.iter().all(|v| v.is_finite())
+            || placement.space_before < 0.
+            || !placement
+                .shared
+                .as_deref()
+                .is_none_or(|s| placement.makes_space && s.valid())
+        {
             return None;
         }
         let sticky = placement.pos.sticky_bytes();
         let length = u16::try_from(sticky.len()).ok()?;
-        let flags = u8::from(placement.makes_space) | (u8::from(placement.pos.trailing) << 1);
+        let flags = u8::from(placement.makes_space)
+            | (u8::from(placement.pos.trailing) << 1)
+            | (u8::from(placement.shared.is_some()) << 2);
         let mut buf = vec![1, 1, flags];
         buf.extend_from_slice(self.frame.as_bytes());
         buf.extend(floats.into_iter().flat_map(f32::to_le_bytes));
         buf.extend(placement.pos.node_bytes());
         buf.extend(length.to_le_bytes());
         buf.extend(sticky);
+        if let Some(shared) = placement.shared.as_deref() {
+            buf.extend(shared.bytes());
+        }
         Some(Any::Buffer(buf.into()))
     }
 
@@ -222,9 +271,10 @@ impl BlockAnchor {
                 fallback: [pdf.world[0], pdf.world[1]],
             });
         }
-        let (header, sticky) = bytes.split_first_chunk::<57>()?;
+        let (header, body) = bytes.split_first_chunk::<57>()?;
+        let (sticky, shared) = SharedGap::split(body, header[2] & 4 != 0)?;
         if header[..2] != [1, 1]
-            || header[2] > 3
+            || header[2] > 7
             || sticky.len() != u16::from_le_bytes([header[55], header[56]]) as usize
         {
             return None;
@@ -238,6 +288,7 @@ impl BlockAnchor {
                 pos,
                 space_before: f(35),
                 makes_space: header[2] & 1 != 0,
+                shared: shared.map(Box::new),
             }),
             d: [f(19), f(23)],
             fallback: [f(27), f(31)],
@@ -326,6 +377,8 @@ pub struct Slot {
     pub id: Id,
     pub node: usize,
     pub gap: Option<f32>,
+    /// Elements with the same id reserve one gap.
+    pub shared: Option<Id>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -364,6 +417,8 @@ impl PageInkPlacement {
             || !self.scale.is_finite()
             || self.scale <= 0.
             || self.placement.space_before < 0.
+            || !(self.placement.shared.as_deref())
+                .is_none_or(|s| self.placement.makes_space && s.valid())
         {
             return None;
         }
@@ -377,9 +432,11 @@ impl PageInkPlacement {
         let flags = u8::from(self.placement.makes_space)
             | (u8::from(page) << 1)
             | (u8::from(scaled) << 2)
-            | (u8::from(self.placement.pos.trailing) << 3);
-        let mut bytes =
-            Vec::with_capacity(Self::HEADER + sticky.len() + if scaled { 4 } else { 0 });
+            | (u8::from(self.placement.pos.trailing) << 3)
+            | (u8::from(self.placement.shared.is_some()) << 4);
+        let extension = if scaled { 4 } else { 0 }
+            + self.placement.shared.as_ref().map_or(0, |_| SharedGap::LEN);
+        let mut bytes = Vec::with_capacity(Self::HEADER + sticky.len() + extension);
         bytes.extend([Self::TAG, Self::VERSION, flags, 0]);
         bytes.extend(self.page.as_bytes());
         bytes.extend(previous.as_bytes());
@@ -393,17 +450,21 @@ impl PageInkPlacement {
         if scaled {
             bytes.extend(self.scale.to_le_bytes());
         }
+        if let Some(shared) = self.placement.shared.as_deref() {
+            bytes.extend(shared.bytes());
+        }
         Some(bytes)
     }
 
     pub fn decode(bytes: &[u8]) -> Option<Self> {
         let (header, body) = bytes.split_first_chunk::<{ Self::HEADER }>()?;
         let [tag, version, flags, reserved] = header[..4].try_into().ok()?;
-        if tag != Self::TAG || version != Self::VERSION || flags & !15 != 0 || reserved != 0 {
+        if tag != Self::TAG || version != Self::VERSION || flags & !31 != 0 || reserved != 0 {
             return None;
         }
         let length = u16::from_le_bytes(header[76..78].try_into().ok()?) as usize;
         let (sticky, extension) = body.split_at_checked(length)?;
+        let (extension, shared) = SharedGap::split(extension, flags & 16 != 0)?;
         let scale = if flags & 4 != 0 {
             let scale = f32::from_le_bytes(extension.try_into().ok()?);
             if !scale.is_finite() || scale <= 0. || scale == 1. {
@@ -424,7 +485,7 @@ impl PageInkPlacement {
         };
         let space_before = read_float(52)?;
         let pos = Anchor::read(&header[60..76], sticky, flags & 8 != 0)?;
-        if space_before < 0. {
+        if space_before < 0. || (shared.is_some() && flags & 1 == 0) {
             return None;
         }
         Some(Self {
@@ -438,6 +499,7 @@ impl PageInkPlacement {
                 pos,
                 space_before,
                 makes_space: flags & 1 != 0,
+                shared: shared.map(Box::new),
             },
             displacement: [read_float(36)?, read_float(40)?],
             fallback: [read_float(44)?, read_float(48)?],

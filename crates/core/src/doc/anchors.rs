@@ -44,9 +44,18 @@ impl Document {
             return None;
         };
         let o = self.origin(id);
+        // Projected ink is sorted by (order, id), which its placement names.
+        let sorted = match self.registered_ink.get(&id).map(|entry| &entry.placement) {
+            Some(page_ink::AttachedInk::Text(place)) => p
+                .ink
+                .binary_search_by_key(&(place.order, id), |i| (i.order, i.id))
+                .ok()
+                .map(|at| &p.ink[at]),
+            _ => None,
+        };
         Some((
             [rect[0] + o[0], rect[1] + o[1]],
-            p.ink.iter().find(|i| i.id == id)?,
+            sorted.or_else(|| p.ink.iter().find(|i| i.id == id))?,
         ))
     }
 
@@ -274,21 +283,21 @@ impl Document {
             // Only a node that has not arrived is unknown; its element waits at the start.
             .map_or(0, |i| i.min(len))
         };
-        let gap =
-            |place: &Placement, h: f32| place.makes_space.then_some(h + place.space_before);
-        let ink = p.ink.iter().map(|i| Slot {
-            id: i.id,
-            node: resolve(&i.place.pos),
-            gap: gap(&i.place, i.height()),
-        });
+        let slot = |id, place: &Placement, height: f32| {
+            let shared = place.shared.as_deref().filter(|_| place.makes_space);
+            Slot {
+                id,
+                node: resolve(&place.pos),
+                gap: shared
+                    .map(|s| s.height)
+                    .or_else(|| place.makes_space.then_some(height + place.space_before)),
+                shared: shared.map(|s| s.id),
+            }
+        };
+        let ink = p.ink.iter().map(|i| slot(i.id, &i.place, i.height()));
         let blocks = self.layers.iter().flat_map(|l| &l.blocks).filter_map(|b| {
             let a = b.anchor.as_ref().filter(|a| a.frame == page)?;
-            let place = a.text()?;
-            Some(Slot {
-                id: b.id,
-                node: resolve(&place.pos),
-                gap: gap(place, b.rect[3]),
-            })
+            Some(slot(b.id, a.text()?, b.rect[3]))
         });
         ink.chain(blocks).collect()
     }
@@ -486,6 +495,7 @@ impl Document {
             pos: self.page_anchor(page, node, true)?,
             space_before,
             makes_space,
+            shared: None,
         };
         let displacement = [-frame[0] - origin[0], -frame[1] - origin[1]];
         if !stroke::valid_geometry(&world.bytes()) {
@@ -619,6 +629,7 @@ impl Document {
             pos: self.page_anchor(page, node, true)?,
             space_before,
             makes_space,
+            shared: None,
         };
         let at = [frame[0] + origin[0], frame[1] + origin[1]];
         match *e {

@@ -399,3 +399,9 @@ A keeps copied elements in memory and shares them between windows of one process
 Undoing a page deletion recreates the order array, so positions held for nodes that no longer exist go stale. A lets those anchors collapse to the start of the page on every replica. B rewrites affected anchors whenever a node is deleted. Selected A. It costs nothing, while B scans anchors on each deletion and writes one value per affected anchor to cover a rare sequence.
 
 Measured cost of D73 and D74: 71 bytes on disk and about 390 bytes in memory per node, above the 100 bytes first estimated. Loading 10,000 nodes rose from 13.1 to 17.1 ms. Typing there fell from 126 to 4.9 microseconds and a move from 157 to 0.7 ms. These are preliminary timings from a shared machine.
+
+## D85 — Placements of split ink that reserves space
+
+A writes a placement on every new piece of space-reserving text ink. A concurrent reanchor then moves only the parent, and the other pieces keep one shared gap, as in Tauri. B writes only the parent, so pieces follow a concurrent reanchor, lose the gap and each reserve their own height, which grows the page. Selected A. It costs about 100 bytes and one register entry per new piece, only for ink that reserves space. Speed and complexity are close to equal. The reservation UUID is derived from the parent and its observed placement, so peers cutting the same ink agree on one gap.
+
+Ink pasted with its page (D82) adds about 218 bytes per stroke, against 35 as a free stroke, because each copy carries its own placement.
