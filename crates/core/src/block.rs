@@ -734,7 +734,9 @@ pub(crate) fn string(v: Option<Out>) -> Option<String> {
 }
 
 fn color(txn: &impl ReadTxn, m: &MapRef) -> u32 {
-    number(m.get(txn, "color")).map_or(0, |c| c as u32)
+    number(m.get(txn, "color"))
+        .filter(|&c| (c as f32).is_finite())
+        .map_or(0, |c| c as u32)
 }
 
 /// Remote data is untrusted: anything malformed yields `None`.

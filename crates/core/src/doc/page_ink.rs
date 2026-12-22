@@ -472,6 +472,7 @@ impl Document {
         mut edits: HashMap<Arc<str>, HashSet<Id>>,
         origins: &mut HashMap<Id, [f32; 2]>,
         fresh: Option<Id>,
+        shadowed: &HashSet<(Id, Id)>,
     ) -> HashSet<Id> {
         let (records, awaiting) = registry;
         for key in whole {
@@ -509,6 +510,10 @@ impl Document {
             let maps = Self::page_ink_maps(txn, buckets, &owner);
             let mut cut_parents = None;
             for id in ids {
+                // Another bucket holds this UUID; what it registered stays as it is.
+                if shadowed.contains(&(owner_id, id)) {
+                    continue;
+                }
                 let old = records.remove(&id);
                 let key = id.to_string();
                 let placement = maps.as_ref().and_then(|(_, register)| {
@@ -573,14 +578,15 @@ impl Document {
                         awaiting.remove(&owner);
                     }
                 }
-                if let Some(next) = next {
+                // A bucket with a register entry and no record takes nothing from another.
+                if let Some(next) = next.or_else(|| old.filter(|old| old.owner != owner_id)) {
                     records.insert(id, next);
                 }
             }
         }
         // A stroke just drawn is uncut and no piece inherits from it; skip the scan of every record.
         if changed.len() != 1 || !fresh.is_some_and(|id| changed.contains(&id)) {
-            Self::refresh_cut_placements(txn, records, &mut changed);
+            Self::refresh_cut_placements(txn, records, layers, shadowed, &mut changed);
         }
         // A piece whose cut was undone is not its whole source stroke. It waits for a redo.
         for &id in &changed {
@@ -600,6 +606,8 @@ impl Document {
     fn refresh_cut_placements(
         txn: &impl ReadTxn,
         records: &mut HashMap<Id, RegisteredInk>,
+        layers: &[Layer],
+        shadowed: &HashSet<(Id, Id)>,
         changed: &mut HashSet<Id>,
     ) {
         let affected: HashSet<_> = changed.iter().copied().collect();
@@ -652,11 +660,29 @@ impl Document {
             let Some(pieces) = strokes::source_pieces(txn, &bucket, cuts, source, bytes) else {
                 continue;
             };
+            // The layers expanded this source with every other record in view. They void a cut
+            // whose piece UUID exists elsewhere, and then none of them holds a piece of it.
+            let split = |piece: &strokes::SourcePiece| {
+                layers.iter().any(|layer| layer.bases.holds_piece(piece))
+            };
+            if layers.iter().any(|layer| layer.id == owner)
+                && !pieces.items.is_empty()
+                && !pieces.items.iter().any(split)
+            {
+                continue;
+            }
             let Some(Out::YMap(register)) = bucket.get(txn, destinations::INK_PLACEMENT) else {
                 continue;
             };
+            // A route of this bucket ends the search; anything unreadable reads as absent.
             let placement = |id: Id| match register.get(txn, &id.to_string()) {
-                Some(Out::Any(Any::Buffer(bytes))) => Some(AttachedInk::decode(&bytes)),
+                Some(Out::Any(Any::Buffer(bytes))) => {
+                    AttachedInk::decode(&bytes).map(Some).or_else(|| {
+                        destinations::Route::decode(&bytes, true)
+                            .filter(|route| route.owner == owner)
+                            .map(|_| None)
+                    })
+                }
                 _ => None,
             };
             let aliases: HashMap<_, _> = pieces
@@ -713,6 +739,9 @@ impl Document {
                 let Some((Some(placement), inherited)) = assignments.remove(&id) else {
                     continue;
                 };
+                if shadowed.contains(&(owner, id)) {
+                    continue;
+                }
                 records.insert(
                     id,
                     RegisteredInk {

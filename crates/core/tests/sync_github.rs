@@ -582,6 +582,27 @@ fn corrupt_remote_settings_never_overwrite_local_ones() {
 }
 
 #[test]
+fn flag_types_reach_another_device() {
+    let hub = Fake::default();
+    let (mut a, mut b) = (device("a"), device("b"));
+    let types =
+        |name: &str| serde_json::json!([{ "id": "t", "name": name, "color": "#22c55e" }]);
+    let set = |d: &mut Device, name| {
+        d.repo
+            .set_setting(SettingKind::FlagTypes, types(name))
+            .unwrap()
+    };
+    set(&mut a, "To do");
+    a.sync(&hub).unwrap();
+    b.sync(&hub).unwrap();
+    assert_eq!(b.repo.settings().flag_types, types("To do"));
+    set(&mut b, "Done");
+    b.sync(&hub).unwrap();
+    a.sync(&hub).unwrap();
+    assert_eq!(a.repo.settings().flag_types, types("Done"));
+}
+
+#[test]
 fn unknown_sidecar_fields_survive_a_rename() {
     let hub = Fake::default();
     let mut a = device("a");

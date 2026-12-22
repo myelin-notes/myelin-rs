@@ -55,8 +55,7 @@ impl Document {
             .iter(&txn)
             .filter_map(|(key, value)| {
                 let index: u8 = key.parse().ok()?;
-                (FIRST_CUSTOM..stroke::HIGHLIGHT)
-                    .contains(&index)
+                (index.to_string() == key && (FIRST_CUSTOM..stroke::HIGHLIGHT).contains(&index))
                     .then_some((index, entry(value)?))
             })
             .collect();

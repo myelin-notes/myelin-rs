@@ -50,17 +50,17 @@ Each row names a test that checks the value after a reload or on a replica. The 
 
 | ID | Tauri field (source) | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
-| G1 | `type` 0..9 (`E/ydoc-manager.ts`) | Block map `kind` string. Strokes are entries in the bucket `strokes` array (`C/block.rs`). To Tauri: map kind back to the number. | form | `CT/blocks.rs` round_trip_all_kinds |
-| G2 | `uuid` string (`E/ydoc-manager.ts`) | Canonical UUID text as the block or ink key. 16 bytes leading each stroke record. Non-UUID source ids need a new id and a consistent mapping. | same | `CT/blocks.rs` round_trip_all_kinds; `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits |
+| G1 | `type` 0..9 (`E/ydoc-manager.ts`) | Block map `kind` string. Strokes are entries in the bucket `strokes` array (`C/block.rs`). To Tauri: map kind back to the number. | form | `CT/blocks.rs` round_trip_all_kinds; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order, page_frame_settings_persist, a_pdfs_source_name_text_layout_and_page_order_persist, an_audio_blocks_source_and_creator_persist, a_code_cards_link_sizing_and_saved_run_persist |
+| G2 | `uuid` string (`E/ydoc-manager.ts`) | Canonical UUID text as the block or ink key. 16 bytes leading each stroke record. Non-UUID source ids need a new id and a consistent mapping. | same | `CT/blocks.rs` round_trip_all_kinds; `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order, a_strokes_uuid_persists_free_and_on_a_page |
 | G3 | `zOrder` number (`E/canvas-document-binding.ts`) | 33-byte placement markers in the `strokes` array, winner in `placements` (`C/doc/placement.rs`). Convert: sort by zOrder (non-finite uses array index), insert in that order. Back: number by paint order. `Document::reorder`, called by the selection bar's Move forward and Move backward, per layer and as one undo step. Locked elements stay (Tauri moves them). Attached ink takes part in the same order and can be raised and lowered. Pages and PDFs stay in a background band. | form | `CT/placement.rs` repeated_moves_match_tauri_for_every_selection_of_mixed_elements; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order; `CT/ink_order.rs` ink_drawn_over_an_image_is_on_top_and_can_be_lowered |
 | G4 | `offsetX`, `offsetY` (`E/canvas-document-binding.ts`) | Blocks: `x`, `y` numbers. Strokes: packed points, plus `strokeOffsets` (8 bytes). Convert: add the offset into position. Back: write offset 0. | form | `CT/blocks.rs` round_trip_all_kinds (blocks); `CT/fields.rs` a_moved_stroke_keeps_its_offset (strokes); `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order |
 | G5 | `scaleX`, `scaleY` (`E/elements/drawable-element.ts`) | Blocks: `transformScale`. Strokes: the header scale, or the linear map behind flag bit 3, over mapped geometry. Convert by mapping points and samples and writing the map. | form | `CT/ink_transform.rs` a_mirror_and_a_stretch_keep_their_sign_and_samples; `ET/pen_source.rs` restyles_of_turned_and_stretched_ink_match_the_pipeline_under_the_same_map; `CT/fields.rs` pen_style_input_and_a_stretch_persist |
 | G6 | `rotation` radians (`E/elements/drawable-element.ts`) | Blocks: `transformRotation` number. Strokes: the linear map in the record header. Convert as G5. | form | `CT/ink_transform.rs` a_rotation_reloads_replicates_and_undoes_exactly; `ET/transform.rs` the_knob_turns_a_stroke_and_its_box_turns_with_it |
-| G7 | `locked` bool (`E/elements/drawable-element.ts`) | `locked: true` on block or ink map; `locked:<uuid>` on the bucket for free strokes. Absent is false. | same | `CT/canvas_locks.rs` routed_stroke_uses_projected_layer_lock_and_preserves_explicit_lock; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order |
+| G7 | `locked` bool (`E/elements/drawable-element.ts`) | `locked: true` on the block map; `locked:<uuid>` on the owning bucket for strokes, free or attached. Absent is false. | same | `CT/canvas_locks.rs` routed_stroke_uses_projected_layer_lock_and_preserves_explicit_lock; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order |
 | G8 | `pageAnchor.frameId` (`E/elements/anchorable-element.ts`) | Frame UUID in block `anchorTarget` buffer (kind 1) or in the ink placement in `inkPlacement` (`C/anchor.rs`). | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
 | G9 | `pageAnchor.x`, `.y` frame-local (same) | Two f32 displacement from a node boundary, plus two f32 world fallback. Converting either way needs page layout to find the node's origin. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
 | G10 | `pageAnchor.position` relative-position bytes (same) | 16-byte node UUID, side bit and a yrs sticky position on `nodeOrder`. Convert: resolve the Tauri position to a node in the fragment, then anchor to that node. Back: create a relative position at the node. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
-| G11 | `pageAnchor.blockPosition` (same) | Not stored. The sticky position and world fallback cover its deletion fallback. | derived | no test |
+| G11 | `pageAnchor.blockPosition` (same) | Not stored. The sticky position and world fallback cover its deletion fallback. | derived | `CT/fields.rs` what_hangs_at_a_removed_node_stays_at_its_place |
 | G12 | `pageAnchor.spaceBefore` number (same) | f32 reserved gap in the block anchor or ink placement. | same | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
 | G13 | `makesSpace` bool (same) | Space flag bit in the anchor buffer or placement. Tauri absent means true unless a stroke, and a flag is always false. Apply that default when converting. | same | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
 | G14 | `pageAnchor.sharedGap {id, height}` (`E/tools/eraser-tool.ts`) | 20 bytes: reservation UUID and f32 height, on ink placements and text block anchors (`C/anchor.rs`, `C/doc/page_ink/shared_gap.rs`). | form | `CT/shared_gap.rs` cutting_space_ink_keeps_one_reservation_through_reload_peers_and_undo |
@@ -101,12 +101,12 @@ Styled record: magic `IKS`, codec 1, header, solid centreline, input samples (`C
 | P1 | `displayName` | `name` string. | same | `CT/fields.rs` page_frame_settings_persist |
 | P2 | `pageWidth` | Block `w`. | form | `CT/clipboard.rs` every_kind_and_unread_field_survives_a_paste_into_another_document |
 | P3 | `pageHeight`, default 880 | `page_h` number. | same | `CT/fields.rs` page_frame_settings_persist |
-| P4 | `pageMargin`, 0..192 | `margin` number. | same | `CT/page.rs` page_settings_round_trip_and_set_kind_keeps_nodes |
+| P4 | `pageMargin`, 0..192 | `margin` number. | same | `CT/page.rs` page_settings_round_trip_and_set_kind_keeps_nodes; `CT/fields.rs` page_frame_settings_persist |
 | P5 | `pagePreset` letter, a4 or null | `preset` string; `""` is custom. | form | `CT/fields.rs` page_frame_settings_persist |
 | P6 | `pageLayout` vertical, continuous | `layout` string. | same | `CT/fields.rs` page_frame_settings_persist |
 | P7 | `showPageNumbers` | `page_numbers` bool. | same | `CT/fields.rs` page_frame_settings_persist |
-| P8 | `lineSpacing` compact, normal, relaxed, double | `lineSpacing` string (`C/block.rs`). | same | `ET/anchor.rs` page_spacing_inherits_frame_preset_and_reflows_for_node_override |
-| P9 | `contentFormat`=3 and XML fragment `pf-<uuid>` | `nodes` map and `nodeOrder` array on the block. The snapshot header versions the format. Convert: parse the fragment into nodes. Back: build the fragment and set 3. | derived | `CT/page.rs` nodes_insert_move_remove_convert_and_round_trip |
+| P8 | `lineSpacing` compact, normal, relaxed, double | `lineSpacing` string (`C/block.rs`). | same | `CT/fields.rs` page_frame_settings_persist; `ET/anchor.rs` page_spacing_inherits_frame_preset_and_reflows_for_node_override |
+| P9 | `contentFormat`=3 and XML fragment `pf-<uuid>` | `nodes` map and `nodeOrder` array on the block. The snapshot header versions the format. Convert: parse the fragment into nodes. Back: build the fragment and set 3. | derived | `CT/page.rs` nodes_insert_move_remove_convert_and_round_trip; `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 
 ## Page nodes
 
@@ -114,7 +114,7 @@ Record fields are in `nodes[<uuid>]` (`C/node.rs`, `C/doc/nodes.rs`). The Tauri 
 
 | ID | Tauri node or attr | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
-| N1 | paragraph | kind `p` with shared `text`. | same | `CT/page.rs` nodes_insert_move_remove_convert_and_round_trip |
+| N1 | paragraph | kind `p` with shared `text`. | same | `CT/page.rs` nodes_insert_move_remove_convert_and_round_trip; `CT/fields.rs` every_mark_and_a_stored_picture_persist |
 | N2 | heading.level 1..3 | kind `h`, level 1..6. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N3 | block `lineSpacing` | `style.lineSpacing`; absent inherits. In a table cell `<col>:ls`, see partial losses. | same | `ET/anchor.rs` page_spacing_inherits_frame_preset_and_reflows_for_node_override; `CT/fields.rs` every_mark_and_a_stored_picture_persist |
 | N4 | bulletListItem.indent | kind `bullet`, level up to 4. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
@@ -122,7 +122,7 @@ Record fields are in `nodes[<uuid>]` (`C/node.rs`, `C/doc/nodes.rs`). The Tauri 
 | N6 | orderedListItem.indent | kind `ordered`, level. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N7 | checkListItem.checked, indent | kind `task`, level, `checked` bool. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N8 | blockquote.calloutType | kind `quote`, optional callout string. Lines after a callout are plain quotes. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
-| N9 | hardBreak | Embed `{type:"hardBreak"}`. | same | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy |
+| N9 | hardBreak | Embed `{type:"hardBreak"}`. | same | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy; `CT/fields.rs` hard_breaks_mentions_and_note_links_persist |
 | N10 | codeBlock.language | kind `code`, `lang` string. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N11 | codeBlock.blockId | Page code: the node UUID. Convert: reuse a UUID blockId as node id. Table cell code: `id` in the block's kind map. Convert: copy a UUID blockId there. | form | `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits; `CT/cell_code.rs` an_id_is_minted_once_and_reaches_a_reload_and_a_replica |
 | N12 | mathBlock | kind `math`, text. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
@@ -134,8 +134,8 @@ Record fields are in `nodes[<uuid>]` (`C/node.rs`, `C/doc/nodes.rs`). The Tauri 
 | N18 | figure.width fraction, default 1 | `width` in [0.15, 1); absent is 1. | form | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone; `CT/fields.rs` every_mark_and_a_stored_picture_persist |
 | N19 | figure.aspect | `aspect` positive number. | same | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone; `CT/fields.rs` every_mark_and_a_stored_picture_persist |
 | N20 | figure caption inline content | `caption` Y.Text with marks and embeds; absent when empty. | same | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone; `CT/fields.rs` every_mark_and_a_stored_picture_persist |
-| N21 | mention {id, label} | Embed with `type`, `id`, `label`. Drawn as `@label`. No editor command creates one; Tauri creates one only from parsed HTML. | unreachable | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy |
-| N22 | noteLink {title, noteId, pageFrameId} | Embed with `type`, `title`, `noteId`, `pageFrameId` (nullable). Created from `[[..]]` Markdown with both ids null. Tauri's autocomplete sets `noteId` (`E/page-frame/pm/autocomplete/note-link.ts`); Rust has none. | unreachable | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy |
+| N21 | mention {id, label} | Embed with `type`, `id`, `label`. Drawn as `@label`. No editor command creates one; Tauri creates one only from parsed HTML. | unreachable | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy; `CT/fields.rs` hard_breaks_mentions_and_note_links_persist |
+| N22 | noteLink {title, noteId, pageFrameId} | Embed with `type`, `title`, `noteId`, `pageFrameId` (nullable). Created from `[[..]]` Markdown with both ids null. Tauri's autocomplete sets `noteId` (`E/page-frame/pm/autocomplete/note-link.ts`); Rust has none. | unreachable | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy; `CT/fields.rs` hard_breaks_mentions_and_note_links_persist |
 
 ## Marks
 
@@ -163,18 +163,18 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 | B2 | `table_header` cells anywhere | Row `head` flag and per-cell `<col>:h` override. | form | same |
 | B3 | `colRatios` array | `colRatios` map column UUID to number. Applies only with every column present. Back: list in column order. | form | same |
 | B4 | `colwidth` array or null | `<col>:w` px integer for each covered column that has a width. Back: list the widths of the covered columns with 0 for none, or null when all are absent. Sizes the columns when `colRatios` does not apply, as in Tauri, but shrinks to fit the page where Tauri overflows it. | form | `CT/table_cells.rs` cell_widths_follow_their_columns_through_merges_peers_undo_and_reload; `ET/page_table_cells.rs` stored_cell_widths_size_the_table_until_its_boundary_is_dragged |
-| B5 | `colspan`, `rowspan` | `<col>:cols`, `<col>:rows` list covered UUIDs. Back: count them. No command creates or splits merged cells. | unreachable | `CT/table_cells.rs` removing_the_first_column_or_row_of_a_merged_cell_keeps_its_content |
-| B6 | several textblocks per cell | Embeds `{block: kind}` split the cell text; `<col>:k` is the first block's kind. | form | `CT/table_cells.rs` every_cell_field_... |
-| B7 | marks and inline atoms in cells | Attributes and embeds on the cell text. | same | `CT/table_cells.rs` every_cell_field_... |
+| B5 | `colspan`, `rowspan` | `<col>:cols`, `<col>:rows` list covered UUIDs. Back: count them. Pasting creates and splits merged cells (D112). | same | `CT/table_cells.rs` merged_cells_reach_a_peer_by_updates_alone_and_reload, removing_the_first_column_or_row_of_a_merged_cell_keeps_its_content; `ET/page_paste.rs` |
+| B6 | several textblocks per cell | Embeds `{block: kind}` split the cell text; `<col>:k` is the first block's kind. | form | `CT/table_cells.rs` every_cell_field_persists_reloads_and_reaches_a_peer |
+| B7 | marks and inline atoms in cells | Attributes and embeds on the cell text. | same | `CT/table_cells.rs` every_cell_field_persists_reloads_and_reaches_a_peer |
 
 ## PDF anchor
 
 | ID | Tauri (`E/elements/anchorable-element.ts`) | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
 | A1 | `kind: 'pdf'` | Blocks: `anchorTarget` kind 2, 62 bytes. Ink: tag 3 placement, 76 bytes (`C/anchor/pdf_ink.rs`). | form | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/pdf_ink_projection.rs` scaled_ink_round_trips_between_a_blank_pdf_page_free_ink_and_text; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
-| A2 | `frameId`, `page` number or blank id | Frame UUID and page UUID. Convert: map the page number to that page's UUID. Back: map to source index or blank id. | form | `CT/pdf_order.rs` pdf_attachment_resolves_...; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
-| A3 | `x`, `y` page points | Two f32 page points (ink: displacement). | same | `CT/pdf_order.rs` pdf_attachment_resolves_...; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
-| A4 | `scaleX`, `scaleY` | One f32 `reference_scale`. See partial losses. | form | `CT/pdf_order.rs` pdf_attachment_resolves_...; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
+| A2 | `frameId`, `page` number or blank id | Frame UUID and page UUID. Convert: map the page number to that page's UUID. Back: map to source index or blank id. | form | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
+| A3 | `x`, `y` page points | Two f32 page points (ink: displacement). | same | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
+| A4 | `scaleX`, `scaleY` | One f32 `reference_scale`. See partial losses. | form | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
 
 ## PDF
 
@@ -222,7 +222,7 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 | U2 | `mimeType` | `audio_source[2]` string. | same | same |
 | U3 | `duration` | `audio_source[4]` f64 seconds. | same | same |
 | U4 | `fileName` | `audio_source[3]` string. | same | same |
-| U5 | `transcriptSegments` | `audioCaptions["<digest>/<uuid>"]` = start, end, `text` Y.Text. Convert: key by the new blob digest. Back: sort by start. Neither side has a command that edits a segment. | form | `ET/audio_state.rs` an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload; `ET/audio_state.rs` a_recording_is_claimed_until_its_transcription_ends |
+| U5 | `transcriptSegments` | `audioCaptions["<digest>/<uuid>"]` = start, end, `text` Y.Text. Convert: key by the new blob digest. Back: sort by start. Neither side has a command that edits a segment. | form | `CT/fields.rs` a_transcription_claim_persists_until_a_transcript_and_stays_outside_undo; `CT/blocks.rs` shared_captions_merge_and_stay_with_their_recording; `ET/audio_state.rs` an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload, a_recording_is_claimed_until_its_transcription_ends |
 | U6 | `creatorPeerId` | `creatorPeerId` string on the block. | same | `CT/audio_owner.rs` an_empty_recording_slot_stays_with_its_creating_device_and_a_copy_goes_to_the_paster; `CT/fields.rs` an_audio_blocks_source_and_creator_persist |
 | U7 | `transcribingPeerId` | Optional `transcribingPeerId` string on the audio block while a transcription is unfinished (D93). Convert: drop `""`. | same | `CT/fields.rs` a_transcription_claim_persists_until_a_transcript_and_stays_outside_undo; `ET/audio_state.rs` an_interrupted_transcription_resumes_on_its_device_and_shows_on_live_peers |
 
@@ -233,7 +233,7 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 | O1 | `frameUuid`, `blockId` | `page`, `code` UUID strings; `code` names a node or a cell block of that frame; `provenance` 32 bytes on a snapshot. | form | `CT/code.rs` code_output_round_trips_with_saved_output; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist; `CT/cell_code.rs` a_repeated_id_names_the_first_block_in_document_order |
 | O2 | `detached` | `detached` bool. | same | `CT/code.rs` moving_a_card_pins_it_and_resizing_stops_auto_fit; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |
 | O3 | `autoSize`, absent true | `auto_size` bool. | same | same |
-| O4 | `width`, `height` | `w`, `h`. | form | `CT/clipboard.rs` every_kind_...; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |
+| O4 | `width`, `height` | `w`, `h`. | form | `CT/clipboard.rs` every_kind_and_unread_field_survives_a_paste_into_another_document; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |
 | O5 | `savedOutput` object | `saved` JSON string. | form | `CT/code.rs` code_output_round_trips_with_saved_output; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |
 
 ## Flags
@@ -242,7 +242,7 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 |---|---|---|---|---|
 | K1 | `label` (`E/elements/flag-element.ts`) | `label` string. | same | `ET/insert.rs` flags_are_edited_by_id_after_reload_and_stepped_in_reading_order; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order |
 | K2 | `flagTypeId` | `flagTypeId` string. | same | same |
-| K3 | `FlagType {id, name, color}` (`E/sync/repo/types.ts`) | Repository `Settings.flag_types` JSON (`C/repository/manifest.rs`). | same | `ET/flag_types.rs` types_are_added_renamed_recoloured_and_deleted_with_their_flags_everywhere |
+| K3 | `FlagType {id, name, color}` (`E/sync/repo/types.ts`) | Repository `Settings.flag_types` JSON (`C/repository/manifest.rs`). | same | `CT/repository.rs` flag_types_survive_reopening; `CT/sync_github.rs` flag_types_reach_another_device; `ET/flag_types.rs` types_are_added_renamed_recoloured_and_deleted_with_their_flags_everywhere |
 
 ## Canvas style
 

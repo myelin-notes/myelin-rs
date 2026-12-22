@@ -216,6 +216,16 @@ fn settings_ops_coalesce_per_kind() {
 }
 
 #[test]
+fn flag_types_survive_reopening() {
+    let s = Arc::new(MemStorage::default());
+    let types = serde_json::json!([{ "id": "todo", "name": "To do", "color": "#22c55e" }]);
+    tracked(&s)
+        .set_setting(SettingKind::FlagTypes, types.clone())
+        .unwrap();
+    assert_eq!(tracked(&s).settings().flag_types, types);
+}
+
+#[test]
 fn ack_keeps_ops_requeued_after_capture() {
     let s = Arc::new(MemStorage::default());
     let mut r = tracked(&s);

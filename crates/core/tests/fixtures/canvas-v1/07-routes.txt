@@ -1,0 +1,13 @@
+layer #a visible true locked false
+  stroke #15 [palette 1 radius 2] (0, 40)-(100, 40)
+  stroke #16 [palette 1 radius 2] (0, 50)-(100, 50)
+  stroke #17 [palette 1 radius 2] (0, 60)-(100, 60)
+layer #b visible true locked false
+  stroke #11 [palette 1 radius 2] (0, 0)-(100, 0)
+  stroke #12 [palette 1 radius 2] (7, 18)-(107, 18)
+  stroke #13 [palette 1 radius 6] (107, 68)-(407, 68)
+  stroke #14 [palette 1 radius 2] (0, 30)-(100, 30)
+  stroke #18 [palette 1 radius 2] (0, 50)-(18, 50)
+  stroke #28 [palette 1 radius 2] (40, 50)-(100, 50)
+style {}
+palette {}

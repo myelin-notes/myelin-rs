@@ -3,9 +3,12 @@
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use yrs::{
-    Any, Array, ArrayRef, Doc, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef, Transact,
-    Update,
-    updates::decoder::{Decode, Decoder, DecoderV1},
+    Any, Array, ArrayRef, Assoc, Doc, Map, MapRef, Out, ReadTxn, StickyIndex, Text, TextRef,
+    Transact, Update,
+    updates::{
+        decoder::{Decode, Decoder, DecoderV1},
+        encoder::Encode,
+    },
 };
 
 pub type Id = u128;
@@ -110,6 +113,10 @@ fn ordered<T: ReadTxn>(order: &ArrayRef, t: &T, live: &BTreeMap<Id, Option<Id>>)
 
 #[derive(Clone)]
 pub struct Header {
+    pub pressure: bool,
+    pub streamline: f32,
+    pub zoom: f32,
+    pub pipeline: u8,
     pub width: f32,
     pub dashed: bool,
     pub scale: f32,
@@ -159,7 +166,8 @@ fn samples(mut b: &[u8]) -> Option<Vec<[i64; 3]>> {
 }
 
 pub fn geometry(b: &[u8]) -> Option<Vec<Point>> {
-    if let Some(wide) = b.strip_prefix(b"IKW\x01") {
+    // Packed points can start with the same four bytes; only the length tells the two apart.
+    if let Some(wide) = b.strip_prefix(b"IKW\x01").filter(|_| b.len() % 8 != 0) {
         let ok = |v: f32| v.is_finite() && v.abs() <= 8_388_608.;
         let n = wide.len() / 16;
         if wide.len() % 16 != 0 || !(2..=1_000_000).contains(&n) {
@@ -192,14 +200,16 @@ pub fn geometry(b: &[u8]) -> Option<Vec<Point>> {
     let signed = |w: u32| ((w << 10) as i32 >> 10) as f32 / 16.;
     Some(
         b.chunks(8)
-            .map(|c| {
+            .enumerate()
+            .map(|(i, c)| {
                 let [x, y] =
                     [0, 4].map(|at| u32::from_le_bytes(c[at..at + 4].try_into().unwrap()));
                 Point {
                     at: [signed(x), signed(y)],
                     radius: (x >> 22) as f32 / 16.,
                     palette: (y >> 22) as u8,
-                    connected: y >> 30 & 1 == 1,
+                    // There is nothing before the first point to connect to.
+                    connected: i > 0 && y >> 30 & 1 == 1,
                 }
             })
             .collect(),
@@ -222,6 +232,10 @@ pub fn record(b: &[u8]) -> Option<Record> {
     let mut at = 20;
     let mut header = Header {
         width: f(b, 8),
+        pressure: bits & 1 != 0,
+        streamline: f(b, 12),
+        zoom: f(b, 16),
+        pipeline: b[4],
         dashed: bits & 2 != 0,
         scale: 1.,
         map: None,
@@ -295,9 +309,25 @@ fn finite<const N: usize>(b: &[u8], at: usize) -> Option<[f32; N]> {
     v.iter().all(|v| v.is_finite()).then_some(v)
 }
 
+/// A position is empty, or one item of the node order with the association of its side.
+fn position(b: &[u8], node: Id, trailing: bool) -> Option<()> {
+    if b.is_empty() {
+        return Some(());
+    }
+    let at = StickyIndex::decode_v1(b).ok()?;
+    let side = if trailing {
+        Assoc::Before
+    } else {
+        Assoc::After
+    };
+    (node != 0 && at.id().is_some() && at.assoc == side && at.encode_v1() == b).then_some(())
+}
+
 pub fn placement(b: &[u8]) -> Option<Placement> {
     let id = |at: usize| id_bytes(&b[at..at + 16]);
+    let named = |at: &[usize]| at.iter().all(|at| id(*at) != 0);
     if b.len() == 48 {
+        named(&[0, 16, 32]).then_some(())?;
         return Some(Placement::Route([id(0), id(16), id(32)], [0.; 2], 1.));
     }
     if b.len() < 60 || b[1] != 1 || b[3] != 0 {
@@ -306,14 +336,16 @@ pub fn placement(b: &[u8]) -> Option<Placement> {
     let bits = b[2];
     let scaled = |v: f32| (v.is_finite() && v > 0. && v != 1.).then_some(v);
     match (b[0], b.len()) {
-        (3, 60 | 64) if bits & !2 == 0 && (bits & 2 != 0) == (b.len() == 64) => {
+        (3, 60 | 64)
+            if bits & !2 == 0 && (bits & 2 != 0) == (b.len() == 64) && named(&[4, 20, 36]) =>
+        {
             Some(Placement::Route(
                 [id(4), id(20), id(36)],
                 finite(b, 52)?,
                 if bits & 2 != 0 { scaled(f(b, 60))? } else { 1. },
             ))
         }
-        (3, 76) if bits < 2 => {
+        (3, 76) if bits < 2 && named(&[4, 20, 36]) => {
             let [reference] = finite(b, 60)?;
             let [scale] = finite(b, 72)?;
             (reference > 0. && scale > 0.).then_some(Placement::Pdf {
@@ -327,9 +359,10 @@ pub fn placement(b: &[u8]) -> Option<Placement> {
                 scale,
             })
         }
-        (2, 78..) if bits < 32 && (bits & 16 == 0 || bits & 1 != 0) => {
+        (2, 78..) if bits < 32 && (bits & 16 == 0 || bits & 1 != 0) && named(&[4, 20]) => {
             let len = usize::from(u16::from_le_bytes([b[76], b[77]]));
-            let position = b.get(78..78 + len)?.to_vec();
+            let at_node = b.get(78..78 + len)?.to_vec();
+            position(&at_node, id(60), bits & 8 != 0)?;
             let mut rest = &b[78 + len..];
             let mut scale = 1.;
             if bits & 4 != 0 {
@@ -354,7 +387,7 @@ pub fn placement(b: &[u8]) -> Option<Placement> {
                 order: u32::from_le_bytes(b[56..60].try_into().unwrap()),
                 node: id(60),
                 trailing: bits & 8 != 0,
-                position,
+                position: at_node,
                 scale,
                 shared,
             })
@@ -566,10 +599,13 @@ pub struct Ink {
     pub aliases: Vec<Id>,
     /// Effective solid centreline where it shows.
     pub points: Vec<Point>,
+    /// Off when a coordinate or radius passes 2^23, which leaves nothing to draw.
+    pub drawn: bool,
     pub dashed: bool,
     pub locked: bool,
     pub thickness: Option<f32>,
-    pub has_samples: bool,
+    /// How the pen drew it, for a record that is neither cut nor replaced.
+    pub pen: Option<(Header, Option<Vec<[f32; 3]>>)>,
 }
 
 #[derive(Clone)]
@@ -580,9 +616,11 @@ struct Piece {
     revisions: Vec<String>,
     look: Look,
     body: Record,
+    untouched: bool,
 }
 
 struct Bucket {
+    id: Id,
     fields: Entries,
     maps: HashMap<&'static str, Entries>,
     sequence: Vec<Vec<u8>>,
@@ -597,7 +635,7 @@ fn hex(b: &[u8]) -> String {
 }
 
 impl Bucket {
-    fn read<T: ReadTxn>(m: MapRef, t: &T) -> Self {
+    fn read<T: ReadTxn>(id: Id, m: MapRef, t: &T) -> Self {
         let mut sequence = Vec::new();
         if let Some(Out::YArray(a)) = m.get(t, "strokes") {
             sequence.extend(a.iter(t).map(|v| match v {
@@ -615,8 +653,11 @@ impl Bucket {
             "inkPlacement",
         ];
         let maps: HashMap<_, _> = names.map(|k| (k, entries(map(&m, t, k), t))).into();
-        let cuts = maps["strokeCuts"].values().filter_map(cut).collect();
+        let cuts = (maps["strokeCuts"].iter())
+            .filter_map(|(k, v)| id_of(k).and(cut(v)))
+            .collect();
         Self {
+            id,
             sequence,
             cuts,
             maps,
@@ -649,7 +690,7 @@ impl Bucket {
     }
 
     /// What survives of one backing record, in its drawing order.
-    fn pieces(&self, id: Id, body: Record) -> Vec<Piece> {
+    fn pieces(&self, id: Id, body: Record, taken: &BTreeSet<Id>) -> Vec<Piece> {
         let mut out = Vec::new();
         let mut used = BTreeSet::new();
         let whole = Piece {
@@ -658,18 +699,20 @@ impl Bucket {
             revisions: vec![],
             look: Look::default(),
             body,
+            untouched: true,
         };
         let mut work = vec![whole];
         while let Some(mut p) = work.pop() {
             let replaced = self.overridden(&p);
             let fresh = replaced.is_some() || p.revisions.is_empty();
             if let Some(body) = replaced {
+                p.untouched = false;
                 p.body = Record {
                     samples: p.body.samples.take(),
                     ..body
                 };
             }
-            match fresh.then(|| self.divide(&p, &mut used)).flatten() {
+            match fresh.then(|| self.divide(&p, &mut used, taken)).flatten() {
                 Some(children) => work.extend(children.into_iter().rev()),
                 None => out.push(p),
             }
@@ -677,7 +720,12 @@ impl Bucket {
         out
     }
 
-    fn divide(&self, p: &Piece, used: &mut BTreeSet<String>) -> Option<Vec<Piece>> {
+    fn divide(
+        &self,
+        p: &Piece,
+        used: &mut BTreeSet<String>,
+        taken: &BTreeSet<Id>,
+    ) -> Option<Vec<Piece>> {
         let digest = hex(&p.body.centreline);
         let revisions: Vec<_> = std::iter::once(p.id)
             .chain(p.aliases.iter().copied())
@@ -710,7 +758,7 @@ impl Bucket {
         for (from, points) in survivors(&p.body.points, wide, &gaps) {
             let own = starts.partition_point(|s| s.0 <= from);
             let id = own.checked_sub(1).map_or(p.id, |i| starts[i].1);
-            if !seen.insert(id) {
+            if !seen.insert(id) || (id != p.id && taken.contains(&id)) {
                 return None;
             }
             let mut aliases = Vec::new();
@@ -722,7 +770,10 @@ impl Bucket {
                     .iter()
                     .rev()
                     .take_while(|s| s.0 == at || gap.is_some_and(|c| s.0 > c[0]));
-                aliases.extend(lost.map(|s| s.1).filter(|a| *a != p.id && seen.insert(*a)));
+                aliases.extend(
+                    lost.map(|s| s.1)
+                        .filter(|a| *a != p.id && !taken.contains(a) && seen.insert(*a)),
+                );
             }
             let cut = cuts.iter().find(|c| c.starts.iter().any(|s| s.1 == id));
             out.push(Piece {
@@ -736,6 +787,7 @@ impl Bucket {
                     points,
                     samples: None,
                 },
+                untouched: false,
             });
         }
         Some(out)
@@ -751,7 +803,10 @@ impl Bucket {
                 .find(|p| p.id == id)
                 .map_or(&[][..], |p| &p.aliases);
             let mut own = std::iter::once(id).chain(aliases.iter().copied());
-            if let Some(found) = own.find_map(|id| placement(&bytes(register, &id_text(id))?)) {
+            // A route that names another bucket as the owner is no assignment here.
+            let ours = |p: &Placement| !matches!(p, Placement::Route(r, ..) if r[0] != self.id);
+            let read = |id| placement(&bytes(register, &id_text(id))?).filter(ours);
+            if let Some(found) = own.find_map(read) {
                 return Some(found);
             }
             if id == source || left == 0 {
@@ -794,11 +849,24 @@ impl Bucket {
         Ink {
             id: p.id,
             aliases: p.aliases.clone(),
+            drawn: points.iter().all(|q| {
+                [q.at[0], q.at[1], q.radius]
+                    .iter()
+                    .all(|v| v.abs() <= 8_388_608.)
+            }),
             points,
             dashed: header.is_some_and(|h| h.dashed),
             locked: keys.any(|id| yes(&self.fields, &format!("locked:{}", id_text(id)))),
             thickness: thickness.map(|t| t * conversion),
-            has_samples: p.body.samples.as_ref().is_some_and(|s| !s.is_empty()),
+            pen: header.filter(|_| p.untouched).map(|h| {
+                let input = p.body.samples.as_ref().map(|samples| {
+                    let unit = |[x, y, p]: &[i64; 3]| {
+                        [*x as f32 / 64., *y as f32 / 64., *p as f32 / 1023.]
+                    };
+                    samples.iter().map(unit).collect()
+                });
+                (h.clone(), input)
+            }),
         }
     }
 }
@@ -874,6 +942,7 @@ pub struct Cell {
     pub span: [usize; 2],
 }
 
+#[derive(Default)]
 pub struct Table {
     pub columns: Vec<String>,
     pub align: Vec<String>,
@@ -886,15 +955,24 @@ pub struct Table {
     pub cells: Vec<Vec<Cell>>,
 }
 
+/// A style property is a finite number, a string or a boolean.
+fn property(v: Any) -> Option<Any> {
+    match &v {
+        Any::String(_) | Any::Bool(_) => Some(v),
+        _ => num(&v).map(|_| v),
+    }
+}
+
 fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
     let mut columns: Vec<String> = Vec::new();
-    if let Some(Out::YArray(a)) = m.get(t, "columns") {
-        for v in a.iter(t) {
-            if let Out::Any(Any::String(s)) = v
-                && !columns.iter().any(|c| **c == *s)
-            {
-                columns.push(s.to_string());
-            }
+    let Some(Out::YArray(a)) = m.get(t, "columns") else {
+        return Table::default();
+    };
+    for v in a.iter(t) {
+        if let Out::Any(Any::String(s)) = v
+            && !columns.iter().any(|c| **c == *s)
+        {
+            columns.push(s.to_string());
         }
     }
     let f = entries(Some(m.clone()), t);
@@ -918,7 +996,9 @@ fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
             let prefix = format!("col.{c}.");
             f.iter()
                 .filter_map(|(k, v)| match v {
-                    Out::Any(v) => Some((k.strip_prefix(&prefix)?.to_string(), v.clone())),
+                    Out::Any(v) => {
+                        Some((k.strip_prefix(&prefix)?.to_string(), property(v.clone())?))
+                    }
                     _ => None,
                 })
                 .collect()
@@ -1118,8 +1198,16 @@ fn node<T: ReadTxn>(id: Id, r: &Entries, m: &MapRef, t: &T) -> Option<Node> {
         Some(Out::YText(x)) => runs(x, t),
         _ => return None,
     };
+    // A string spelling a stored file is no reference.
+    let spelled = |k: &str, v: &Any| {
+        let digest = match v {
+            Any::String(v) if *kind == *"figure" && k == "src" => v.strip_prefix("blob:"),
+            _ => None,
+        };
+        digest.is_some_and(|d| d.len() == 64 && d.bytes().all(|b| b.is_ascii_hexdigit()))
+    };
     let fields = r.iter().filter_map(|(k, v)| match v {
-        Out::Any(v) => Some((k.clone(), v.clone())),
+        Out::Any(v) if !spelled(k, v) => Some((k.clone(), v.clone())),
         _ => None,
     });
     Some(Node {
@@ -1132,7 +1220,7 @@ fn node<T: ReadTxn>(id: Id, r: &Entries, m: &MapRef, t: &T) -> Option<Node> {
         },
         style: fields
             .clone()
-            .filter_map(|(k, v)| Some((k.strip_prefix("style.")?.to_string(), v)))
+            .filter_map(|(k, v)| Some((k.strip_prefix("style.")?.to_string(), property(v)?)))
             .collect(),
         table: (kind == "table").then(|| table(m, t)),
         fields: fields.collect(),
@@ -1246,8 +1334,15 @@ fn pdf_pages<T: ReadTxn>(
     let Some(order) = map(m, t, "pdfOrder") else {
         return Some((originals, widest));
     };
-    let get = |k| entries(map(&order, t, k), t);
-    let (active, removed, blanks) = (get("active"), get("removed"), get("blanks"));
+    let get = |k| map(&order, t, k).map(|m| entries(Some(m), t));
+    let (Some(active), Some(removed), Some(blanks), Some(Out::YArray(markers))) = (
+        get("active"),
+        get("removed"),
+        get("blanks"),
+        order.get(t, "markers"),
+    ) else {
+        return Some((originals, widest));
+    };
     let mut live: BTreeMap<Id, _> = originals.iter().map(|p| (p.0, *p)).collect();
     for k in blanks.keys() {
         if let (Some(id), Some(b)) = (
@@ -1261,21 +1356,19 @@ fn pdf_pages<T: ReadTxn>(
     }
     live.retain(|id, _| !yes(&removed, &id_text(*id)));
     let mut gaps: BTreeMap<Id, Vec<_>> = BTreeMap::new();
-    if let Some(Out::YArray(markers)) = order.get(t, "markers") {
-        for v in markers.iter(t) {
-            let Out::Any(Any::Buffer(b)) = v else {
-                continue;
-            };
-            let Some((id, won)) = (b.len() == 49).then(|| marker(&b[..33])).flatten() else {
-                continue;
-            };
-            let before = id_bytes(&b[33..]);
-            if (before == 0 || originals.iter().any(|p| p.0 == before))
-                && token(bytes(&active, &id_text(id))) == Some(won)
-                && let Some(page) = live.remove(&id)
-            {
-                gaps.entry(before).or_default().push(page);
-            }
+    for v in markers.iter(t) {
+        let Out::Any(Any::Buffer(b)) = v else {
+            continue;
+        };
+        let Some((id, won)) = (b.len() == 49).then(|| marker(&b[..33])).flatten() else {
+            continue;
+        };
+        let before = id_bytes(&b[33..]);
+        if (before == 0 || originals.iter().any(|p| p.0 == before))
+            && token(bytes(&active, &id_text(id))) == Some(won)
+            && let Some(page) = live.remove(&id)
+        {
+            gaps.entry(before).or_default().push(page);
         }
     }
     let mut out = Vec::new();
@@ -1352,12 +1445,10 @@ fn block<T: ReadTxn>(id: Id, m: &MapRef, t: &T) -> Option<Block> {
                     continue;
                 };
                 let r = entries(Some(r), t);
-                if let (Some(id), Some(from), Some(to), Some(Out::YText(x))) = (
-                    id_of(id),
-                    number(&r, "start"),
-                    number(&r, "end"),
-                    r.get("text"),
-                ) && Some(source) == current.as_deref()
+                let seconds = |k| number(&r, k).filter(|v| (*v as f32).is_finite());
+                if let (Some(id), Some(from), Some(to), Some(Out::YText(x))) =
+                    (id_of(id), seconds("start"), seconds("end"), r.get("text"))
+                    && Some(source) == current.as_deref()
                     && from >= 0.
                     && to >= from
                 {
@@ -1387,7 +1478,10 @@ fn block<T: ReadTxn>(id: Id, m: &MapRef, t: &T) -> Option<Block> {
                 "quad" => 32,
                 _ => return None,
             };
-            let points = bytes(&f, "pts").unwrap_or_default();
+            let points = match f.get("pts") {
+                None => vec![],
+                Some(_) => bytes(&f, "pts")?,
+            };
             points.len() == n
                 && points.chunks(4).all(|c| finite::<1>(c, 0).is_some())
                 && positive("size").is_some()
@@ -1450,14 +1544,16 @@ fn boundary<T: ReadTxn>(
     if let Some(i) = nodes.iter().position(|n| n.id == node) {
         return Some(i + usize::from(trailing));
     }
-    if map(page, t, "nodes")?.contains_key(t, &id_text(node)) {
-        return Some(0);
-    }
-    let at = StickyIndex::decode_v1(position).ok()?;
-    let item = *at.id()?;
-    if t.state_vector().get(&item.client) <= item.clock {
-        return None;
-    }
+    // A node that is stored but hidden still holds what hangs on it.
+    let stored = map(page, t, "nodes")?.contains_key(t, &id_text(node));
+    let at = StickyIndex::decode_v1(position).ok();
+    let arrived = at.filter(|at| {
+        at.id()
+            .is_some_and(|item| t.state_vector().get(&item.client) > item.clock)
+    });
+    let Some(at) = arrived else {
+        return stored.then_some(0);
+    };
     let Some(Out::YArray(order)) = page.get(t, "nodeOrder") else {
         return None;
     };
@@ -1518,6 +1614,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
     let colors = branch("colors");
     let palette = colors.keys().filter_map(|k| {
         let i: u8 = k.parse().ok().filter(|i| (9..128).contains(i))?;
+        (i.to_string() == **k).then_some(())?;
         Some((i, bytes(&colors, k)?.try_into().ok()?))
     });
     let palette = palette.collect();
@@ -1538,7 +1635,10 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
     let buckets: BTreeMap<Id, Bucket> = bucket_map
         .iter(&t)
         .filter_map(|(k, v)| match v {
-            Out::YMap(m) => Some((id_of(k)?, Bucket::read(m, &t))),
+            Out::YMap(m) => {
+                let id = id_of(k)?;
+                Some((id, Bucket::read(id, m, &t)))
+            }
             _ => None,
         })
         .collect();
@@ -1551,6 +1651,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
     // Blocks where they show, with their raw maps for anchors.
     let routes = entries(t.get_map("destinations"), &t);
     let mut blocks: BTreeMap<Id, (Id, u32, Block, MapRef)> = BTreeMap::new();
+    // BTreeMap order: the bucket with the smallest UUID holds a repeated UUID.
     for owner in buckets.keys() {
         let raw = map(&map(&bucket_map, &t, &id_text(*owner))?, &t, "blocks");
         for (k, v) in entries(raw, &t) {
@@ -1570,7 +1671,36 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                 _ => 0,
             };
             if let Some(layer) = landing(&route) {
-                blocks.insert(id, (layer, rank, b, m));
+                blocks.entry(id).or_insert((layer, rank, b, m));
+            }
+        }
+    }
+
+    let ids: Vec<Id> = blocks.keys().copied().collect();
+    for id in ids {
+        let m = blocks[&id].3.clone();
+        let anchor = buf(&m, &t, "anchorTarget").and_then(|b| {
+            anchor(&b, |frame, node, trailing, position| {
+                let (_, _, page, m) = blocks.get(&frame).filter(|b| b.2.kind == "page")?;
+                boundary(&t, m, &page.nodes, node, trailing, position)
+            })
+        });
+        let b = &mut blocks.get_mut(&id).unwrap().2;
+        b.anchor = anchor.filter(|a| match a {
+            Anchor::Text { .. } => b.kind != "page",
+            Anchor::Pdf { .. } => b.kind != "page" && b.kind != "pdf",
+        });
+    }
+    // Where anchored blocks show; the layout of the page's text, which is not stored, is left out.
+    // A PDF may hang on a page, so what hangs on a PDF comes last.
+    for on_pdf in [false, true] {
+        let ids: Vec<Id> = blocks.keys().copied().collect();
+        for id in ids {
+            let b = &blocks[&id].2;
+            let frame =
+                |frame: &Id, kind: &str| Some(&blocks.get(frame)?.2).filter(|f| f.kind == kind);
+            if let Some(rect) = anchored_rect(b, on_pdf, frame) {
+                blocks.get_mut(&id).unwrap().2.rect = rect;
             }
         }
     }
@@ -1581,7 +1711,26 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
     let mut on_page: Vec<(Id, PageInk)> = Vec::new();
     // Resolved attached ink: frame, ink, the names a marker may use, owner, record index, piece.
     let mut attached: Vec<(Id, Id, Vec<Id>, Id, usize, usize)> = Vec::new();
+    // Strokes and pieces that already belong to a smaller bucket.
+    let mut held = BTreeSet::new();
     for (owner, bucket) in &buckets {
+        let valid = |bytes: &Vec<u8>| {
+            if marker(bytes).is_some() || bytes.len() <= 16 {
+                return None;
+            }
+            let source = id_bytes(&bytes[..16]);
+            record(&bytes[16..])
+                .filter(|_| source != 0)
+                .map(|body| (source, body))
+        };
+        // A cut may not take the UUID of a record or of another record's piece.
+        let mut names: BTreeSet<Id> = bucket
+            .sequence
+            .iter()
+            .filter_map(valid)
+            .map(|v| v.0)
+            .collect();
+        let mut shown = BTreeSet::new();
         // The first valid record of a UUID is the stroke; later ones are not shown.
         let mut taken = BTreeSet::new();
         for (slot, bytes) in bucket.sequence.iter().enumerate() {
@@ -1595,8 +1744,13 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
             if !taken.insert(source) {
                 continue;
             }
-            let pieces = bucket.pieces(source, body);
+            let pieces = bucket.pieces(source, body, &names);
+            names.extend(pieces.iter().map(|p| p.id));
             for (n, p) in pieces.iter().enumerate() {
+                if held.contains(&p.id) {
+                    continue;
+                }
+                shown.insert(p.id);
                 let at = |offset, scale| bucket.show(p, offset, scale);
                 let mut hang = |frame| {
                     let ids = std::iter::once(p.id).chain(p.aliases.iter().copied());
@@ -1606,7 +1760,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                 let (previous, is_page, world, scale) = match place {
                     None | Some(Placement::Route(..)) => {
                         let (route, offset, scale) = match place {
-                            Some(Placement::Route(r, o, s)) if r[0] == *owner => (r, o, s),
+                            Some(Placement::Route(r, o, s)) => (r, o, s),
                             _ => ([*owner; 3], [0.; 2], 1.),
                         };
                         let Some(layer) = landing(&route) else {
@@ -1644,6 +1798,10 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                                 boundary(&t, m, &b.nodes, node, trailing, &position)
                         {
                             let ink = at(d, scale);
+                            // Undrawable ink reserves no space in the text.
+                            if !ink.drawn {
+                                continue;
+                            }
                             let own =
                                 ink.points.iter().fold([f32::MAX, f32::MIN], |[lo, hi], p| {
                                     [lo.min(p.at[1] - p.radius), hi.max(p.at[1] + p.radius)]
@@ -1706,25 +1864,13 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                 }
             }
         }
+        if live.contains_key(owner) {
+            held.append(&mut shown);
+        }
     }
     fallback.sort_by_key(|f| f.1.id);
     pdf_ink.sort_by_key(|f| f.1.id);
 
-    let ids: Vec<Id> = blocks.keys().copied().collect();
-    for id in ids {
-        let m = blocks[&id].3.clone();
-        let anchor = buf(&m, &t, "anchorTarget").and_then(|b| {
-            anchor(&b, |frame, node, trailing, position| {
-                let (_, _, page, m) = blocks.get(&frame).filter(|b| b.2.kind == "page")?;
-                boundary(&t, m, &page.nodes, node, trailing, position)
-            })
-        });
-        let b = &mut blocks.get_mut(&id).unwrap().2;
-        b.anchor = anchor.filter(|a| match a {
-            Anchor::Text { .. } => b.kind != "page",
-            Anchor::Pdf { .. } => b.kind != "page" && b.kind != "pdf",
-        });
-    }
     on_page.sort_by_key(|(_, i)| (i.order, i.ink.id));
     for (page, ink) in on_page {
         blocks.get_mut(&page).unwrap().2.ink.push(ink);
@@ -1744,10 +1890,13 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                 won.entry(id).or_insert(i);
             }
         }
+        // An entry shared with a block here places the block.
+        let mut ink_won = won.clone();
+        ink_won.retain(|name, _| blocks.get(name).is_none_or(|b| b.0 != id));
         let spot = |ink: &Ink| {
             std::iter::once(&ink.id)
                 .chain(&ink.aliases)
-                .find_map(|id| won.get(id))
+                .find_map(|id| ink_won.get(id))
                 .copied()
         };
         // Background first; then sequence position, a marker or a geometry slot; the unplaced last.
@@ -1766,7 +1915,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
             if !framed(frame) {
                 continue;
             }
-            let marked = names.iter().find_map(|id| won.get(id));
+            let marked = names.iter().find_map(|id| ink_won.get(id));
             let key = match marked {
                 Some(&i) => (true, i, 0, 0, 0),
                 None if *owner == id => (true, *slot, 0, 0, *n),
@@ -1831,6 +1980,49 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
     })
 }
 
+fn anchored_rect<'a>(
+    b: &Block,
+    on_pdf: bool,
+    of: impl Fn(&Id, &str) -> Option<&'a Block>,
+) -> Option<[f32; 4]> {
+    let finite = |r: &[f32; 4]| r.iter().all(|v| v.is_finite());
+    match b.anchor.as_ref()? {
+        Anchor::Text {
+            frame, at, world, ..
+        } if !on_pdf => {
+            let shown =
+                of(frame, "page").map(|f| carried(f, [f.rect[0] + at[0], f.rect[1] + at[1]]));
+            let [x, y] = shown.unwrap_or(*world);
+            Some([x, y, b.rect[2], b.rect[3]])
+        }
+        Anchor::Pdf {
+            frame,
+            page,
+            at,
+            reference,
+            world,
+        } if on_pdf => {
+            let shown = of(frame, "pdf").and_then(|f| {
+                let ([x, y, ..], s) = (page_rect(f, *page)?, f.page_scale);
+                let [x, y] = carried(f, [x + at[0] * s, y + at[1] * s]);
+                Some([x, y, world[2] * (s / reference), world[3] * (s / reference)])
+            });
+            Some(shown.filter(finite).unwrap_or(*world))
+        }
+        _ => None,
+    }
+}
+
+/// A layout point of `b` where its transform shows it.
+fn carried(b: &Block, p: [f32; 2]) -> [f32; 2] {
+    let [x, y] = [0, 1].map(|i| (p[i] - b.rect[i]) * b.scale[i]);
+    let (sin, cos) = b.rotation.sin_cos();
+    [
+        b.rect[0] + b.translation[0] + x * cos - y * sin,
+        b.rect[1] + b.translation[1] + x * sin + y * cos,
+    ]
+}
+
 /// A shown PDF page's world rect.
 pub fn page_rect(b: &Block, page: Id) -> Option<[f32; 4]> {
     let row = matches!(b.fields.get("pdfLayout"), Some(Any::String(s)) if &**s == "horizontal");
@@ -1842,12 +2034,15 @@ pub fn page_rect(b: &Block, page: Id) -> Option<[f32; 4]> {
             let mut at = [0.; 2];
             (at[main], at[cross]) = (along, (across - p.2[cross]) / 2.);
             let s = b.page_scale;
-            return Some([
+            let rect = [
                 b.rect[0] + at[0] * s,
                 b.rect[1] + at[1] * s,
                 p.2[0] * s,
                 p.2[1] * s,
-            ]);
+            ];
+            // A collapsed or overflowing block shows no pages.
+            return (s > 0. && s.is_finite() && rect.iter().all(|v| v.is_finite()))
+                .then_some(rect);
         }
         along += p.2[main] + 40.;
     }
@@ -1879,6 +2074,7 @@ fn anchor(b: &[u8], index: impl Fn(Id, Id, bool, &[u8]) -> Option<usize>) -> Opt
                 return None;
             }
             let (frame, node) = (id_bytes(&b[3..19]), id_bytes(&b[39..55]));
+            position(&b[57..57 + len], node, b[2] & 2 != 0)?;
             let [before] = finite::<1>(b, 35)?;
             let shared = if shared {
                 let [height] = finite::<1>(b, 73 + len)?;

@@ -14,7 +14,7 @@ use myelin_core::{
         CanvasColorMode, CanvasPattern, CanvasStyle, CanvasStyleEdit, CanvasTile, Document,
         ElementHandle, PdfPageSource, TextFace,
     },
-    node::{Extra, Kind, MarkEdit, Marks, NodeData, Pos},
+    node::{Extra, InlineObject, Kind, MarkEdit, Marks, NodeData, Pos},
     shape::Shape,
     stroke::{InputSample, PIPELINE, Style, encode_record, from_pen_points, pack_stroke},
     transform::Transform,
@@ -944,4 +944,103 @@ fn a_locked_or_malformed_claim_is_refused_and_a_paste_drops_it() {
             .unwrap();
         assert_eq!(read.audio_claim(id), None, "{bad:?}");
     }
+}
+
+#[test]
+fn hard_breaks_mentions_and_note_links_persist() {
+    let (mut a, id) = new_page(&["\u{e9}z"]);
+    let mention = InlineObject::Mention {
+        id: "peer-id".into(),
+        label: "M\u{e9}l".into(),
+    };
+    let link = |note_id: Option<&str>, frame: Option<&str>| InlineObject::NoteLink {
+        title: "Notes/A".into(),
+        note_id: note_id.map(Into::into),
+        page_frame_id: frame.map(Into::into),
+    };
+    let objects = [
+        InlineObject::HardBreak,
+        mention,
+        link(None, Some("frame")),
+        link(Some("note"), None),
+    ];
+    let mut read = Vec::new();
+    let mut at = 2;
+    for object in &objects {
+        read.push((at, object.clone()));
+        at += myelin_core::node::OBJECT.len_utf8();
+    }
+    persisted(
+        &mut a,
+        |d| {
+            for (at, object) in &read {
+                d.insert_inline_object(id, Pos { node: 0, at: *at }, object.clone())
+                    .unwrap();
+            }
+        },
+        |d| assert_eq!(d.nodes(id)[0].inline, read),
+    );
+}
+
+#[test]
+fn a_strokes_uuid_persists_free_and_on_a_page() {
+    let (mut a, page_id) = new_page(&["one"]);
+    let layer = a.layers()[0].id;
+    let ids = std::cell::OnceCell::new();
+    persisted(
+        &mut a,
+        |d| {
+            for x in [900., 950.] {
+                d.add_stroke(layer, &pack_stroke(&[[x, 0., 1.], [x + 9., 9., 1.]], 1));
+            }
+            ids.set([0, 1].map(|i| d.stroke_id(layer, i).unwrap()))
+                .unwrap();
+            let ink = ElementHandle::Stroke { layer, index: 1 };
+            d.anchor(&ink, page_id, 0, [0.; 2], false).unwrap();
+        },
+        |d| {
+            let [free, attached] = *ids.get().unwrap();
+            assert_eq!(d.layers()[0].stroke_index(free), Some(0));
+            assert_eq!(page(d, page_id).ink[0].id, attached);
+        },
+    );
+}
+
+/// Tauri's `blockPosition` places an element whose node is gone; here the position does.
+#[test]
+fn what_hangs_at_a_removed_node_stays_at_its_place() {
+    let (mut a, page_id) = new_page(&["one", "two", "three"]);
+    let layer = a.layers()[0].id;
+    let kind = BlockKind::Flag {
+        type_id: "todo".into(),
+        label: String::new(),
+    };
+    let flag = a.add_block(layer, [60., 60., 20., 20.], kind).unwrap();
+    a.add_stroke(layer, &pack_stroke(&[[60., 60., 1.], [90., 70., 1.]], 1));
+    for e in [
+        ElementHandle::Block(flag),
+        ElementHandle::Stroke { layer, index: 0 },
+    ] {
+        a.anchor(&e, page_id, 1, [0.; 2], false).unwrap();
+    }
+    let slots =
+        |d: &Document| -> Vec<_> { d.page_slots(page_id).iter().map(|s| s.node).collect() };
+    let removed = a.nodes(page_id)[1].id;
+    persisted(
+        &mut a,
+        |d| d.remove_node(page_id, 1).unwrap(),
+        |d| {
+            assert!(d.nodes(page_id).iter().all(|n| n.id != removed));
+            assert_eq!(slots(d), [1, 1]);
+        },
+    );
+    // Its marker is still counted when the nodes around it change.
+    persisted(
+        &mut a,
+        |d| {
+            d.insert_node(page_id, 0, NodeData::plain(Kind::Para, "new"))
+                .unwrap();
+        },
+        |d| assert_eq!(slots(d), [2, 2]),
+    );
 }

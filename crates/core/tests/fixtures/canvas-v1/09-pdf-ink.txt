@@ -1,0 +1,17 @@
+layer #a visible true locked false
+  pdf #30 at [100.0, 100.0, 100.0, 240.0] {pdfSource: [media 07070707.., <000000000000400080000000000000310000c8420000c842000000000000400080000000000000320000c8420000c842>]}
+    page #31 source Some(0) size [100.0, 100.0]
+    page #32 source Some(1) size [100.0, 100.0]
+  attached #15
+  attached #11
+  attached #21
+  attached #12
+  stroke #14 [palette 4 radius 2] (0, 0)-(100, 0)
+layer #b visible true locked false
+on PDF #30 #11 [palette 1 radius 2] (105, 106)-(123, 106)
+on PDF #30 #12 [palette 2 radius 4] (105, 246)-(305, 246)
+on PDF #30 #15 [palette 5 radius 2] (105, 246)-(205, 246)
+on PDF #30 #21 [palette 1 radius 2] (145, 106)-(205, 106)
+fallback in #a #13 [palette 3 radius 2] (105, 106)-(205, 106)
+style {}
+palette {}

@@ -653,3 +653,37 @@ fn a_malformed_cell_width_is_ignored_beside_valid_ones() {
     assert_eq!(read.widths, [(0, 5, 90)]);
     assert_eq!(read.header, ["a", "b", "c", "d", "e", "f"]);
 }
+
+#[test]
+fn merged_cells_reach_a_peer_by_updates_alone_and_reload() {
+    let (mut a, mut b, page) = pair(&[]);
+    let step = |a: &mut Document, b: &mut Document, edit: &dyn Fn(&mut Document)| {
+        let seen = b.session(Document::FORMAT).unwrap().state_vector();
+        edit(a);
+        let update = a.session(Document::FORMAT).unwrap().update_since(&seen);
+        b.session(Document::FORMAT)
+            .unwrap()
+            .apply_update(&update)
+            .unwrap();
+        let read = table(b, page);
+        assert_eq!(read, table(a, page));
+        assert_eq!(read, table(&Document::load(&a.encode()).unwrap(), page));
+        read
+    };
+    let mut t = texts_table(&[&["M", "", "c"], &["", "", "f"], &["g", "h", "i"]]);
+    t.data_mut(0, 0).span = [2, 2];
+    let read = step(&mut a, &mut b, &|d| {
+        let kind = Kind::Table(Box::new(t.clone()));
+        d.insert_node(page, 0, NodeData::new(kind)).unwrap();
+    });
+    assert_eq!(read.span(0, 0), [2, 2]);
+    let first = read.columns[0].clone();
+    let read = step(&mut a, &mut b, &|d| {
+        d.table_remove_col(page, 0, &first).unwrap();
+    });
+    assert_eq!((read.span(0, 0), read.cell(0, 0)), ([1, 2], Some("M")));
+    let read = step(&mut a, &mut b, &|d| {
+        d.table_remove_row(page, 0, 0).unwrap();
+    });
+    assert_eq!((read.span(0, 0), read.cell(0, 0)), ([1, 1], Some("M")));
+}

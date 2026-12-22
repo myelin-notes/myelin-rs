@@ -367,7 +367,7 @@ impl Document {
         let at = array.len(&txn);
         placement::Marker::write(&mut txn, &array, &active, at, id);
         let ink = matches!(element, ElementHandle::Stroke { .. });
-        let previous = self.routes.get(&id).filter(|route| route.ink == ink);
+        let previous = self.routes.get(&(id, ink));
         let (conversion, scale) = self
             .layers
             .iter()
@@ -610,12 +610,13 @@ fn scan_markers(
         .collect()
 }
 
-pub(super) type Routes = BTreeMap<Id, Route>;
+/// Keyed by UUID and whether it is a stroke's: a block may share the UUID.
+pub(super) type Routes = BTreeMap<(Id, bool), Route>;
 
 pub(super) fn read_routes(txn: &impl ReadTxn, blocks: &MapRef, buckets: &MapRef) -> Routes {
     let mut routes: Routes = blocks
         .iter(txn)
-        .filter_map(|(key, v)| Some((key.parse().ok()?, Route::read(v, false)?)))
+        .filter_map(|(key, v)| Some(((key.parse().ok()?, false), Route::read(v, false)?)))
         .collect();
     for (owner, bucket) in buckets.iter(txn) {
         let (Ok(owner), Out::YMap(bucket)) = (owner.parse::<Id>(), bucket) else {
@@ -624,10 +625,17 @@ pub(super) fn read_routes(txn: &impl ReadTxn, blocks: &MapRef, buckets: &MapRef)
         let Some(Out::YMap(placements)) = bucket.get(txn, INK_PLACEMENT) else {
             continue;
         };
-        routes.extend(placements.iter(txn).filter_map(|(key, v)| {
-            let route = Route::read(v, true)?;
-            (route.owner == owner).then_some((key.parse().ok()?, route))
-        }));
+        for (key, v) in placements.iter(txn) {
+            let Some(route) = Route::read(v, true).filter(|r| r.owner == owner) else {
+                continue;
+            };
+            let Ok(id) = key.parse() else { continue };
+            // Of two buckets the smaller holds the stroke (D111), whatever order they come in.
+            let held = routes.entry((id, true)).or_insert(route);
+            if owner < held.owner {
+                *held = route;
+            }
+        }
     }
     routes
 }
@@ -645,7 +653,7 @@ pub(super) fn single_route_change(routes: &Routes, previous: &Routes) -> Option<
     let mut changed = routes
         .iter()
         .filter(|(id, route)| previous.get(id) != Some(route));
-    let (&id, &route) = changed.next()?;
+    let (&(id, _), &route) = changed.next()?;
     if changed.next().is_some() || previous.keys().any(|id| !routes.contains_key(id)) {
         return None;
     }
@@ -824,19 +832,19 @@ pub(super) fn affected_component(
         route.is_none_or(|route| route.stays() && !moving.contains(&route.owner))
     };
     let quiet = |id, old, new| still(old) && still(new) && !repaged(id, old, new);
-    for (&id, &route) in routes {
+    for (&key, &route) in routes {
         connect(route);
-        if let Some(old) = previous.map(|old| old.get(&id))
+        if let Some(old) = previous.map(|old| old.get(&key))
             && old != Some(&route)
-            && !quiet(id, old.copied(), Some(route))
+            && !quiet(key.0, old.copied(), Some(route))
         {
             affected.extend(route.layers());
         }
     }
     if let Some(previous) = previous {
-        for (&id, &route) in previous {
-            let new = routes.get(&id);
-            if new != Some(&route) && !quiet(id, Some(route), new.copied()) {
+        for (&key, &route) in previous {
+            let new = routes.get(&key);
+            if new != Some(&route) && !quiet(key.0, Some(route), new.copied()) {
                 connect(route);
                 affected.extend(route.layers());
             }
@@ -871,7 +879,7 @@ pub(super) fn project(
     // Resolve D10 before moving any slot. An alias can win only when no
     // canonical or higher-priority alias assignment was observed.
     let mut assignments = BTreeMap::new();
-    for (&key, route) in routes {
+    for (&(key, _), route) in routes {
         let Some(&source) = indices.get(&route.owner) else {
             continue;
         };
@@ -897,7 +905,9 @@ pub(super) fn project(
             };
             rank + 1
         };
-        let entry = assignments.entry(canonical).or_insert((rank, route));
+        let entry = assignments
+            .entry((canonical, route.ink))
+            .or_insert((rank, route));
         if rank < entry.0 {
             *entry = (rank, route);
         }
@@ -929,7 +939,7 @@ pub(super) fn project(
         let mut inherited = Vec::new();
         for &child in layer.bases.cut_parents.keys() {
             let child = canonical(child);
-            if assignments.contains_key(&child)
+            if assignments.contains_key(&(child, true))
                 || layer.stroke_index(child).is_none()
                 || page_assigned(child)
             {
@@ -941,8 +951,8 @@ pub(super) fn project(
                 if let Some(found) = resolved.get(&current) {
                     break *found;
                 }
-                if let Some((_, route)) = assignments.get(&current) {
-                    break (route.ink && route.owner == owner).then_some(*route);
+                if let Some((_, route)) = assignments.get(&(current, true)) {
+                    break (route.owner == owner).then_some(*route);
                 }
                 if page_assigned(current) || path.len() > layer.bases.cut_parents.len() {
                     break None;
@@ -963,10 +973,10 @@ pub(super) fn project(
         assignments.extend(
             inherited
                 .into_iter()
-                .map(|(id, route)| (id, (usize::MAX, route))),
+                .map(|(id, route)| ((id, true), (usize::MAX, route))),
         );
     }
-    for (id, (_, route)) in assignments {
+    for ((id, _), (_, route)) in assignments {
         let Some(dest) = [route.target, route.previous, route.owner]
             .into_iter()
             .find(|l| live.contains(l))

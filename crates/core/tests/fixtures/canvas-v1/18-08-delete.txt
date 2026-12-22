@@ -1,0 +1,17 @@
+layer #a visible true locked false
+  stroke #1c [palette 12 radius 2] (0, 0)-(100, 0)
+layer #b visible true locked false
+fallback in #a #11 [palette 1 radius 2] (105, 106)-(123, 106)
+fallback in #a #12 [palette 2 radius 2] (105, 106)-(205, 106)
+fallback in #a #13 [palette 3 radius 2] (105, 106)-(205, 106)
+fallback in #a #14 [palette 4 radius 4] (105, 106)-(305, 106)
+fallback in #a #15 [palette 5 radius 2] (105, 106)-(205, 106)
+fallback in #a #16 [palette 6 radius 2] (105, 106)-(205, 106)
+fallback in #a #17 [palette 7 radius 4] (105, 106)-(305, 106)
+fallback in #a #18 [palette 8 radius 2] (105, 106)-(205, 106)
+fallback in #a #19 [palette 9 radius 2] (105, 106)-(205, 106)
+fallback in #a #1a [palette 10 radius 2] (105, 106)-(205, 106)
+fallback in #a #1b [palette 11 radius 2] (105, 106)-(205, 106)
+fallback in #a #21 [palette 1 radius 2] (145, 106)-(205, 106)
+style {}
+palette {}

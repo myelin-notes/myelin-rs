@@ -1,0 +1,14 @@
+layer #a visible true locked false
+  pdf #30 at [0.0, 0.0, 100.0, 380.0] {pdfFileName: "paper.pdf", pdfLayout: "horizontal", pdfSource: [media 07070707.., <000000000000400080000000000000310000c8420000c842000000000000400080000000000000320000c8420000c842000000000000400080000000000000330000c8420000c842>]}
+    page #3a source None size [50.0, 60.0]
+    page #32 source Some(1) size [100.0, 100.0]
+    page #31 source Some(0) size [100.0, 100.0]
+    page text {#31: "first page", #32: ""}
+  pdf #34 at [200.0, 0.0, 100.0, 240.0] {pdfSource: [media 07070707.., <000000000000400080000000000000350000c8420000c842000000000000400080000000000000360000c8420000c842>]}
+    page #35 source Some(0) size [100.0, 100.0]
+  pdf #37 at [400.0, 0.0, 100.0, 240.0] {pdfSource: [media 07070707.., <000000000000400080000000000000380000c8420000c842000000000000400080000000000000390000c8420000c842>]}
+    page #38 source Some(0) size [100.0, 100.0]
+    page #39 source Some(1) size [100.0, 100.0]
+layer #b visible true locked false
+style {}
+palette {}

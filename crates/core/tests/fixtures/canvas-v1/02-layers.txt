@@ -1,0 +1,12 @@
+layer #a visible true locked false
+  stroke #12 [palette 2 radius 2] (0, 10)-(100, 10)
+  stroke #11 [palette 1 radius 2] (0, 0)-(100, 0)
+  flag #41 at [0.0, 0.0, 20.0, 20.0] {flagTypeId: "todo", label: "stays"}
+  flag #43 at [0.0, 0.0, 20.0, 20.0] {flagTypeId: "todo", label: "back to its owner"}
+layer #b visible true locked false
+  flag #42 at [0.0, 0.0, 20.0, 20.0] {flagTypeId: "todo", label: "moved up"}
+  stroke #13 [palette 3 radius 2] (0, 20)-(100, 20)
+layer #c visible false locked false
+layer #d visible true locked true
+style {}
+palette {}

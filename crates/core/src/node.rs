@@ -896,7 +896,15 @@ pub(crate) fn read_node(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Node> 
                 Some(Out::Any(Any::Buffer(bytes))) => crate::block::media_digest(&bytes)
                     .map(|id| format!("blob:{id}"))
                     .unwrap_or_default(),
-                _ => s("src"),
+                // Only the media buffer is a reference, which is what cleanup counts.
+                _ => Some(s("src"))
+                    .filter(|src| {
+                        let digest = src.strip_prefix("blob:").map(str::to_ascii_lowercase);
+                        digest
+                            .and_then(|d| crate::block::media_reference(&d))
+                            .is_none()
+                    })
+                    .unwrap_or_default(),
             },
             alt: s("alt"),
             width: number(m.get(txn, "width"))

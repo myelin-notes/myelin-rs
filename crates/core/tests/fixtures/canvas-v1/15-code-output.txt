@@ -1,0 +1,10 @@
+layer #a visible true locked false
+  page #20 at [0.0, 0.0, 600.0, 400.0] {page_h: 400}
+    code #1 level 0 {lang: "python"} "1/0"
+  code_output #41 at [700.0, 0.0, 360.0, 220.0] {code: "#1", page: "#20"}
+  code_output #42 at [700.0, 0.0, 360.0, 220.0] {auto_size: false, code: "#1", detached: true, page: "#20"}
+  code_output #43 at [700.0, 0.0, 360.0, 220.0] {code: "", page: "", provenance: <0000000000004000800000000000002000000000000040008000000000000001>, saved: "{\"language\":\"python\",\"items\":[{\"kind\":\"line\",\"stream\":\"stderr\",\"text\":\"no\"},{\"kind\":\"display\",\"data\":{\"text/plain\":\"1\"},\"metadata\":{}}],\"dropped\":2,\"result\":{\"exitCode\":null,\"durationMs\":1234,\"error\":\"failed\",\"cancelled\":true}}"}
+  code_output #44 at [700.0, 0.0, 360.0, 220.0] {saved: "{\"later\":1}"}
+layer #b visible true locked false
+style {}
+palette {}

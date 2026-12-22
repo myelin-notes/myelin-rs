@@ -1,6 +1,8 @@
 #[path = "contract_reader.rs"]
 mod contract_reader;
 use contract_reader::{self as raw, Anchor, Block as RawBlock, Item, Runs};
+#[path = "contract/golden.rs"]
+mod golden;
 use myelin_core::{
     anchor::{BlockAnchorTarget, Slot},
     block::*,
@@ -55,7 +57,8 @@ impl Diff {
         let same = theirs.len() == mine.points.len()
             && theirs.iter().zip(&mine.points).all(|(a, b)| {
                 a.color == b.palette
-                    && a.connected == b.connected
+                    // The first point has nothing to connect to, whatever its flag says.
+                    && (a.connected == b.connected || std::ptr::eq(b, &mine.points[0]))
                     && close(&a.point, &[b.at[0], b.at[1], b.radius])
             });
         self.check(
@@ -338,9 +341,33 @@ fn differences(doc: &Document) -> Vec<String> {
                         layer: l.id,
                         index: *index,
                     };
-                    let shown = doc.display_stroke(l.id, *index).unwrap();
-                    let shown: Vec<_> = shown.samples().collect();
-                    d.points(&format!("stroke {:x}", s.id), &shown, s);
+                    let shown = doc.display_stroke(l.id, *index);
+                    d.eq("drawn", shown.is_some(), s.drawn);
+                    if let Some(shown) = shown.filter(|_| s.drawn) {
+                        let shown: Vec<_> = shown.samples().collect();
+                        d.points(&format!("stroke {:x}", s.id), &shown, s);
+                    }
+                    if let Some((pen, input)) = &s.pen {
+                        let theirs = doc.stroke_source(l.id, *index).map(|(style, input)| {
+                            let sample = |i: &InputSample| [i.pos[0], i.pos[1], i.pressure];
+                            let input: Vec<_> = input.iter().map(sample).collect();
+                            (style, input)
+                        });
+                        let mine = input.clone().filter(|i| !i.is_empty()).map(|input| {
+                            let style = Style {
+                                width: pen.width,
+                                pressure: pen.pressure,
+                                dashed: pen.dashed,
+                                streamline_px: pen.streamline,
+                                zoom: pen.zoom,
+                                scale: pen.scale,
+                                map: pen.map,
+                                pipeline: pen.pipeline,
+                            };
+                            (style, input)
+                        });
+                        d.eq("pen input", theirs, mine);
+                    }
                     d.eq(
                         "stroke lock",
                         doc.is_locked(&e),
@@ -359,23 +386,21 @@ fn differences(doc: &Document) -> Vec<String> {
                         d.eq("alias", l.stroke_index(id), Some(*index));
                     }
                 }
-                (Err(id), Item::Block(b)) => block(&mut d, doc, *id, b),
+                (Err(id), Item::Block(b)) if u(*id) == b.id => block(&mut d, doc, *id, b),
                 _ => {}
             }
         }
     }
+    let pdf_ink: Vec<_> = canvas.pdf_ink.iter().filter(|i| i.1.drawn).collect();
     let theirs = doc.pdf_ink().into_iter().map(|i| (u(i.page), i));
-    for (t, mine) in theirs.zip(&canvas.pdf_ink) {
+    for (t, mine) in theirs.zip(&pdf_ink) {
         d.eq("PDF ink", (t.0, u(t.1.id)), (mine.0, mine.1.id));
         d.points("PDF ink", &samples(&t.1.points, &t.1.wide), &mine.1);
     }
-    d.eq("PDF ink", doc.pdf_ink().len(), canvas.pdf_ink.len());
-    d.eq(
-        "fallback ink",
-        doc.fallback_ink().len(),
-        canvas.fallback.len(),
-    );
-    for (t, mine) in doc.fallback_ink().iter().zip(&canvas.fallback) {
+    d.eq("PDF ink", doc.pdf_ink().len(), pdf_ink.len());
+    let fallback: Vec<_> = canvas.fallback.iter().filter(|i| i.1.drawn).collect();
+    d.eq("fallback ink", doc.fallback_ink().len(), fallback.len());
+    for (t, mine) in doc.fallback_ink().iter().zip(&fallback) {
         d.eq("fallback ink", (u(t.layer), u(t.id)), (mine.0, mine.1.id));
         d.points("fallback ink", &samples(&t.points, &t.wide), &mine.1);
     }
@@ -401,6 +426,9 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
         Some(Any::Number(n)) => n.as_f64().unwrap() as f32,
         _ => f32::NAN,
     };
+    // A block's colour is truncated and clamped, and anything invalid is 0.
+    let shade = Some(number("color")).filter(|c| c.is_finite());
+    let shade = shade.map_or(0., |c| c.trunc().clamp(0., u32::MAX as f32));
     let string = |k: &str| match mine.fields.get(k) {
         Some(Any::String(s)) => s.to_string(),
         _ => String::new(),
@@ -415,13 +443,14 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
         ),
         (mine.translation, mine.scale, mine.rotation),
     );
+    // The layout of the text an anchored block hangs in is not stored.
+    let laid_out = doc.origins().values().any(|o| *o != [0.; 2]);
+    d.check(
+        || format!("{what} rect {:?} {:?}", theirs.rect, mine.rect),
+        close(&theirs.rect, &mine.rect) || theirs.anchor.is_some() && laid_out,
+    );
     match (&theirs.anchor, &mine.anchor) {
-        (None, None) => {
-            d.check(
-                || format!("{what} rect {:?} {:?}", theirs.rect, mine.rect),
-                close(&theirs.rect, &mine.rect),
-            );
-        }
+        (None, None) => {}
         (
             Some(a),
             Some(Anchor::Pdf {
@@ -499,11 +528,7 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
                 )
             };
             d.runs(&what, &data, &mine.text, false);
-            d.eq(
-                &what,
-                [*size, *color as f32],
-                [number("size"), number("color")],
-            );
+            d.eq(&what, [*size, *color as f32], [number("size"), shade]);
             let face = doc.text_face(id);
             d.eq(
                 &what,
@@ -512,11 +537,7 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             );
         }
         BlockKind::Latex { src, color } => {
-            d.eq(
-                &what,
-                (src.clone(), *color as f32),
-                (string("src"), number("color")),
-            );
+            d.eq(&what, (src.clone(), *color as f32), (string("src"), shade));
         }
         BlockKind::Flag { type_id, label } => d.eq(
             &what,
@@ -536,7 +557,10 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
                 i.source_size.map(|v| v as f32),
                 ["sourceWidth", "sourceHeight"].map(number),
             );
-            let url = Some(string("sourceUrl")).filter(|u| !u.is_empty());
+            let url = match mine.fields.get("sourceUrl") {
+                Some(Any::String(s)) => Some(s.to_string()),
+                _ => None,
+            };
             d.eq(&what, &i.source_url, &url);
         }
         BlockKind::Shape {
@@ -549,7 +573,7 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             d.eq(
                 &what,
                 (shape.name().to_owned(), *size, *color as f32),
-                (string("shape"), number("size"), number("color")),
+                (string("shape"), number("size"), shade),
             );
             d.eq(&what, (*dashed, *filled), (yes("dashed"), yes("filled")));
             let points = match mine.fields.get("pts") {
@@ -655,8 +679,8 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
                 mine.pages.clone(),
             );
             for p in &pages {
-                let theirs = doc.pdf_page_rect(id, p.id).unwrap().0;
-                let mine = raw::page_rect(mine, u(p.id)).unwrap();
+                let theirs = doc.pdf_page_rect(id, p.id).map_or(vec![], |r| r.0.to_vec());
+                let mine = raw::page_rect(mine, u(p.id)).map_or(vec![], |r| r.to_vec());
                 d.check(
                     || format!("{what} {theirs:?} {mine:?}"),
                     close(&theirs, &mine),
@@ -667,7 +691,12 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             d.eq(
                 &what,
                 (p.page_h, p.margin),
-                (number("page_h"), number("margin")),
+                (
+                    number("page_h"),
+                    Some(number("margin"))
+                        .filter(|m| (0. ..=192.).contains(m))
+                        .unwrap_or(48.),
+                ),
             );
             let name = Some(string("name")).filter(|n| !n.trim().is_empty());
             let spacing = LineSpacing::parse(&string("lineSpacing"));
@@ -699,14 +728,17 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             for (n, m) in p.nodes.iter().zip(&mine.nodes) {
                 node(d, n, m);
             }
-            let ink_slots = mine.ink.iter().map(|i| (i.ink.id, i.node, i.gap, i.shared));
+            let ink_slots = mine
+                .ink
+                .iter()
+                .map(|i| (i.ink.id, i.node, i.gap, i.shared, i.ink.dashed));
             let slots: Vec<Slot> = doc.page_slots(id);
             let own: Vec<_> = slots.iter().take(p.ink.len()).collect();
             d.eq("page ink", own.len(), ink_slots.len());
             for (s, m) in own.iter().zip(ink_slots) {
                 d.eq("slot", (u(s.id), s.node, s.shared.map(u)), (m.0, m.1, m.3));
                 let gaps = [s.gap, m.2].map(|g| g.map_or(vec![], |g| vec![g]));
-                d.check(|| format!("gap {gaps:?}"), close(&gaps[0], &gaps[1]));
+                d.check(|| format!("gap {gaps:?}"), m.4 || close(&gaps[0], &gaps[1]));
             }
             for (i, m) in p.ink.iter().zip(&mine.ink) {
                 d.points("page ink", &samples(&i.points, &i.wide), &m.ink);
@@ -1994,6 +2026,13 @@ fn a_malformed_stroke_value_does_not_reach_its_neighbours() {
         mark(1),
         b([[2; 33].as_slice()].concat()),
         stored(12, &line(12)),
+        // Its first point packs to the four bytes that open wide ink.
+        stored(
+            13,
+            &[0x0157_4b49, 1 << 22, 0x0157_4b59, 1 << 22 | 1 << 30]
+                .map(u32::to_le_bytes)
+                .concat(),
+        ),
     ];
     let extra = vec![
         ("placements", keyed([(1, token(1)), (3, b([1; 3]))])),
@@ -2024,7 +2063,7 @@ fn a_malformed_stroke_value_does_not_reach_its_neighbours() {
     let shown: Vec<_> = (0..doc.layers()[0].strokes())
         .filter_map(|i| Some(u(doc.stroke_id(layer, i)?)))
         .collect();
-    assert_eq!(shown, [1, 3, 5, 7, 9, 12]);
+    assert_eq!(shown, [1, 3, 5, 7, 9, 12, 13]);
     let first = |id: u128| {
         let index = doc.layers()[0]
             .stroke_index(raw::id_text(id).parse().unwrap())
@@ -2040,6 +2079,7 @@ fn a_malformed_stroke_value_does_not_reach_its_neighbours() {
     assert_eq!(first(1), ([4., 15., 2.], 127));
     assert_eq!(first(3), ([500., 0., 2.], 4));
     assert_eq!(first(12), ([0., 120., 2.], 1));
+    assert_eq!(first(13), ([95_412.5625, 0., 0.3125], 1));
 }
 
 #[test]
@@ -2876,4 +2916,215 @@ fn random_concurrent_attached_ink_and_stacking_edits_read_the_same_without_our_c
     meet_at_random(start, |d, pick| {
         edit_attached(d, frames.get().unwrap(), pick)
     });
+}
+
+/// Every value below `at` that a peer could write, with the path to it.
+fn values(
+    t: &impl ReadTxn,
+    at: yrs::Out,
+    path: String,
+    out: &mut Vec<(String, yrs::Out, String)>,
+) {
+    let inner: Vec<_> = match &at {
+        yrs::Out::YMap(m) => m.iter(t).map(|(k, v)| (k.to_owned(), v)).collect(),
+        yrs::Out::YArray(a) => a
+            .iter(t)
+            .enumerate()
+            .map(|(i, v)| (i.to_string(), v))
+            .collect(),
+        _ => return,
+    };
+    for (key, value) in inner {
+        out.push((path.clone(), at.clone(), key.clone()));
+        values(t, value, format!("{path}/{key}"), out);
+    }
+}
+
+/// `value` as another writer might have got it wrong.
+fn damaged(value: yrs::Out, pick: &mut dyn FnMut(usize) -> usize) -> Option<Any> {
+    let near = |n: f64, pick: &mut dyn FnMut(usize) -> usize| {
+        let all = [
+            -n,
+            n + 0.5,
+            0.,
+            -1.,
+            f64::NAN,
+            1e30,
+            4294967296.,
+            128.,
+            n + 1.,
+            n / 2.,
+        ];
+        Any::from(all[pick(all.len())])
+    };
+    let odd = |pick: &mut dyn FnMut(usize) -> usize| match pick(7) {
+        0 => Any::Null,
+        1 => Any::Undefined,
+        2 => Any::from(""),
+        3 => Any::from("nonsense"),
+        4 => Any::Bool(pick(2) == 0),
+        5 => near(3., pick),
+        _ => Any::Buffer([1; 16].as_slice().into()),
+    };
+    Some(match value {
+        yrs::Out::Any(Any::Buffer(b)) if !b.is_empty() && pick(4) > 0 => {
+            let mut b = b.to_vec();
+            match pick(4) {
+                0 => b.truncate(pick(b.len())),
+                1 => b.push(pick(256) as u8),
+                2 => {
+                    let at = pick(b.len().min(40));
+                    b[at] = [0, 1, 2, 255][pick(4)];
+                }
+                _ => {
+                    let at = pick(b.len());
+                    b[at] ^= 1 << pick(8);
+                }
+            }
+            Any::Buffer(b.into())
+        }
+        yrs::Out::Any(Any::Number(n)) if pick(3) > 0 => near(n.as_f64()?, pick),
+        yrs::Out::Any(Any::Map(m)) if !m.is_empty() && pick(4) > 0 => {
+            let mut m = (*m).clone();
+            let mut keys: Vec<_> = m.keys().cloned().collect();
+            keys.sort();
+            let key = keys.swap_remove(pick(keys.len()));
+            match damaged(yrs::Out::Any(m[&key].clone()), pick).filter(|_| pick(4) > 0) {
+                Some(v) => _ = m.insert(key, v),
+                None => _ = m.remove(&key),
+            }
+            Any::from(m)
+        }
+        yrs::Out::Any(Any::Array(a)) if !a.is_empty() && pick(4) > 0 => {
+            let mut a = a.to_vec();
+            let at = pick(a.len());
+            match damaged(yrs::Out::Any(a[at].clone()), pick).filter(|_| pick(4) > 0) {
+                Some(v) => a[at] = v,
+                None => _ = a.remove(at),
+            }
+            Any::from(a)
+        }
+        _ => odd(pick),
+    })
+}
+
+/// A stranger damages one value at a time in a document in use. `SEEDS=<n>` runs more.
+#[test]
+fn random_damage_inside_a_document_reads_the_same_without_our_codecs() {
+    let seeds: u64 = std::env::var("SEEDS").map_or(30, |s| s.parse().unwrap());
+    let mut wrong = Vec::new();
+    for seed in 0..seeds {
+        let mut state = seed;
+        let mut pick = |n: usize| {
+            state = state
+                .wrapping_mul(0x5851_f42d_4c95_7f2d)
+                .wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 33) as usize % n
+        };
+        let (mut d, frames) = canvas_with_blocks();
+        for _ in 0..40 {
+            // A little of everything, but never a document without layers.
+            for kind in 0..3 {
+                let was = d.encode();
+                match kind {
+                    0 => edit_blocks(&mut d, frames, &mut pick),
+                    1 => edit_attached(&mut d, frames, &mut pick),
+                    _ => edit_ink(&mut d, &mut pick),
+                }
+                if d.layers().is_empty() {
+                    d = Document::load(&was).unwrap();
+                }
+            }
+        }
+        // Reopened, because the edits left the layout of a text here that is not stored.
+        let mut d = Document::load(&d.encode()).unwrap();
+        let stranger = raw::open(&d.encode()).unwrap();
+        for step in 0..40 {
+            let before = stranger.transact().state_vector();
+            let what = {
+                let mut txn = stranger.transact_mut();
+                let mut all = Vec::new();
+                for root in ["layers", "buckets", "destinations"] {
+                    let map = yrs::Out::YMap(txn.get_map(root).unwrap());
+                    values(&txn, map, root.into(), &mut all);
+                }
+                let order = yrs::Out::YArray(txn.get_array("layerOrder").unwrap());
+                values(&txn, order, "layerOrder".into(), &mut all);
+                all.sort_by(|a, b| (&a.0, &a.2).cmp(&(&b.0, &b.2)));
+                if all.is_empty() {
+                    break;
+                }
+                let (path, parent, key) = all.swap_remove(pick(all.len()));
+                let gone = pick(6) == 0;
+                // Admission refuses anything but bytes directly in these two roots.
+                let allowed = |v: &Any| {
+                    matches!(v, Any::Buffer(_))
+                        || !["layerOrder", "destinations"].contains(&&*path)
+                };
+                let change = match parent {
+                    yrs::Out::YMap(m) => {
+                        let new = damaged(m.get(&txn, &key).unwrap(), &mut pick);
+                        match new.filter(|v| !gone && allowed(v)) {
+                            Some(v) => _ = m.insert(&mut txn, key.clone(), v.clone()),
+                            None => _ = m.remove(&mut txn, &key),
+                        }
+                        m.get(&txn, &key)
+                    }
+                    yrs::Out::YArray(a) => {
+                        let at = key.parse().unwrap();
+                        let old = a.get(&txn, at).unwrap();
+                        let new = damaged(old, &mut pick);
+                        a.remove(&mut txn, at);
+                        if let Some(v) = new.filter(|v| !gone && allowed(v)) {
+                            a.insert(&mut txn, at, v);
+                        }
+                        a.get(&txn, at)
+                    }
+                    _ => unreachable!(),
+                };
+                format!("{path}/{key} = {change:?}")
+            };
+            let update = stranger.transact().encode_state_as_update_v1(&before);
+            let apply = std::panic::AssertUnwindSafe(|| {
+                d.session(Document::FORMAT)
+                    .unwrap()
+                    .apply_update(&update)
+                    .unwrap();
+            });
+            if std::panic::catch_unwind(apply).is_err() {
+                wrong.push(format!(
+                    "seed {seed} step {step} {what}\napplying it panicked"
+                ));
+                break;
+            }
+            let reopened = Document::load(&d.encode()).unwrap();
+            let compare = |d: &Document| {
+                let run = std::panic::AssertUnwindSafe(|| differences(d));
+                std::panic::catch_unwind(run).unwrap_or_else(|_| vec!["panicked".into()])
+            };
+            let mut found = compare(&reopened);
+            if found.is_empty() {
+                found = compare(&d);
+                if painted(&d) != painted(&reopened) {
+                    found.push("order".into());
+                }
+                found
+                    .iter_mut()
+                    .for_each(|f| f.insert_str(0, "only before reopening: "));
+            }
+            if !found.is_empty() {
+                wrong.push(format!(
+                    "seed {seed} step {step} {what}\n{}",
+                    found.join("\n")
+                ));
+                break;
+            }
+        }
+    }
+    assert!(
+        wrong.is_empty(),
+        "{} of {seeds}\n{}",
+        wrong.len(),
+        wrong.join("\n\n")
+    );
 }

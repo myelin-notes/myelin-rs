@@ -1,7 +1,7 @@
 use super::*;
 use std::collections::hash_map::Entry;
 mod cuts;
-pub(super) use cuts::{CUTS, CutIndex, Piece, cut_source, recorded_cut_parents};
+pub(super) use cuts::{CUTS, CutIndex, Piece, cut_pieces, cut_source, recorded_cut_parents};
 
 #[derive(Default)]
 pub(super) struct Bases {
@@ -114,6 +114,11 @@ impl Bases {
         );
         remove_sorted(&mut self.labels, gone);
         remove_sorted(&mut self.slots, gone);
+    }
+
+    /// Whether a stroke, not an alias of one, has this UUID.
+    pub(super) fn holds(&self, id: Id) -> bool {
+        self.positions.contains_key(&id)
     }
 
     /// Parks the records that lost to an earlier one of their UUID.
@@ -414,7 +419,7 @@ impl Bases {
     }
 }
 
-pub(super) struct SourcePiece {
+pub(in crate::doc) struct SourcePiece {
     pub id: Id,
     pub points: Arc<[u8]>,
     pub piece: Piece,

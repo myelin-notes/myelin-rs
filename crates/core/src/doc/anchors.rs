@@ -111,6 +111,21 @@ impl Document {
             .filter(|b| b.kind.is_background())
             .filter_map(|b| Some((b.id, b.affine()?)))
             .collect();
+        // What hangs in pages moves first: a PDF may be among it, and blocks hang on PDFs.
+        for b in self.layers.iter_mut().flat_map(|l| &mut l.blocks) {
+            let Some(a) = &b.anchor else { continue };
+            if matches!(a.target, BlockAnchorTarget::Pdf(_)) {
+                continue;
+            }
+            let [x, y] = if let Some(frame) = frames.get(&a.frame) {
+                let origin = self.origins.get(&b.id).copied().unwrap_or_default();
+                let at = [frame[0] + origin[0] + a.d[0], frame[1] + origin[1] + a.d[1]];
+                turned.get(&a.frame).map_or(at, |affine| affine.apply(at))
+            } else {
+                a.fallback
+            };
+            (b.rect[0], b.rect[1]) = (x, y);
+        }
         let pdf: HashMap<_, _> = self
             .layers
             .iter()
@@ -142,17 +157,7 @@ impl Document {
         for b in self.layers.iter_mut().flat_map(|l| &mut l.blocks) {
             if let Some(rect) = pdf.get(&b.id) {
                 b.rect = *rect;
-                continue;
             }
-            let Some(a) = &b.anchor else { continue };
-            let [x, y] = if let Some(frame) = frames.get(&a.frame) {
-                let origin = self.origins.get(&b.id).copied().unwrap_or_default();
-                let at = [frame[0] + origin[0] + a.d[0], frame[1] + origin[1] + a.d[1]];
-                turned.get(&a.frame).map_or(at, |affine| affine.apply(at))
-            } else {
-                a.fallback
-            };
-            (b.rect[0], b.rect[1]) = (x, y);
         }
     }
 

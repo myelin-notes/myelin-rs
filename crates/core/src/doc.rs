@@ -5,6 +5,7 @@ mod copy;
 mod destinations;
 mod flags;
 mod history;
+mod identity;
 mod ink_style;
 mod locks;
 mod nodes;
@@ -187,6 +188,8 @@ struct Pending {
     placement: HashMap<Arc<str>, HashSet<Id>>,
     geometry: HashSet<Arc<str>>,
     cuts: HashMap<Arc<str>, HashSet<Id>>,
+    /// Piece UUIDs of new or changed cut entries, by bucket.
+    pieces: Vec<(Arc<str>, Id)>,
     blocks: HashSet<(Arc<str>, Arc<str>)>,
     nodes: HashMap<(Arc<str>, Arc<str>), Dirty>,
 }
@@ -225,12 +228,19 @@ impl Pending {
                     if m.keys(txn).keys().any(|k| {
                         matches!(
                             &**k,
-                            "strokes" | "blocks" | strokes::CUTS | placement::ACTIVE
+                            "strokes"
+                                | "blocks"
+                                | strokes::CUTS
+                                | placement::ACTIVE
+                                | destinations::INK_PLACEMENT
                         ) || strokes::FIELDS.contains(&&**k)
                     }) {
                         self.layers.insert(layer.clone());
                     }
-                    self.destinations |= m.keys(txn).contains_key(destinations::INK_PLACEMENT);
+                    if m.keys(txn).contains_key(destinations::INK_PLACEMENT) {
+                        self.destinations = true;
+                        self.page_ink.insert(layer.clone());
+                    }
                     self.meta.insert(layer);
                 }
                 (Event::Map(map), Some(destinations::INK_PLACEMENT), None) => {
@@ -269,6 +279,12 @@ impl Pending {
                             }
                             EntryChange::Updated(old, new) => (old, Some(new)),
                         };
+                        let new = match change {
+                            EntryChange::Removed(_) => None,
+                            _ => Some(other.unwrap_or(first)),
+                        };
+                        let pieces = new.into_iter().flat_map(strokes::cut_pieces);
+                        self.pieces.extend(pieces.map(|id| (layer.clone(), id)));
                         for value in std::iter::once(first).chain(other) {
                             if let Some(id) = strokes::cut_source(value.clone()) {
                                 self.cuts.entry(layer.clone()).or_default().insert(id);
@@ -337,6 +353,11 @@ pub struct Document {
     moving_cuts: HashMap<Id, destinations::Cuts>,
     /// While set, attaching and releasing ink waits to be projected.
     deferred: Option<destinations::Deferred>,
+    /// Some UUID is in two buckets (D111). Every change then rebuilds everything, which only a
+    /// broken writer's documents pay for.
+    doubled: bool,
+    /// The `(bucket, UUID)` of the strokes another bucket holds.
+    shadowed: HashSet<(Id, Id)>,
     layer_order: ArrayRef,
     layers: Vec<Layer>,
     peer: Arc<str>,
@@ -587,6 +608,8 @@ impl Document {
             pinned: HashSet::new(),
             moving_cuts: HashMap::new(),
             deferred: None,
+            doubled: false,
+            shadowed: HashSet::new(),
             layer_order,
             layers: Vec::new(),
             peer: Id::new().to_string().into(),
@@ -767,7 +790,7 @@ impl Document {
                 return false;
             };
             strokes::record(bytes).is_some_and(|(id, _)| {
-                !self.routes.contains_key(&id)
+                !self.routes.contains_key(&(id, true))
                     && !layer.bases.cut_sources.contains(&id)
                     && layer.stroke_index(id).is_none()
                     && seen.insert(id)
@@ -781,6 +804,33 @@ impl Document {
         }
         let mut p = std::mem::take(&mut *self.pending.lock().unwrap());
         let txn = self.doc.transact();
+        let everything = !p.layers.is_empty();
+        let settling = self.doubled;
+        if settling {
+            for (key, _) in self.buckets.iter(&txn) {
+                p.layers.insert(key.into());
+                p.page_ink.insert(key.into());
+            }
+        }
+        let mut arrived = std::mem::take(&mut p.pieces);
+        if self.layers.len() > 1 {
+            for (key, ops) in &p.strokes {
+                for op in ops {
+                    let Change::Added(items) = op else {
+                        continue;
+                    };
+                    arrived.extend(items.iter().filter_map(|item| {
+                        let Out::Any(Any::Buffer(bytes)) = item else {
+                            return None;
+                        };
+                        if placement::Marker::read(0, item).is_some() {
+                            return None;
+                        }
+                        Some((key.clone(), strokes::record(bytes)?.0))
+                    }));
+                }
+            }
+        }
         let mut rebuild = p.layers;
         for (key, ops) in &p.strokes {
             let Ok(owner) = key.parse::<Id>() else {
@@ -978,9 +1028,11 @@ impl Document {
                         self.registered_ink
                             .values()
                             .any(|entry| entry.owner == old.owner)
-                            && self
-                                .ink_placement(&txn, old.owner)
-                                .is_some_and(|map| !map.contains_key(&txn, &id.to_string()))
+                            && self.ink_placement(&txn, old.owner).is_some_and(|map| {
+                                !matches!(map.get(&txn, &id.to_string()),
+                                    Some(Out::Any(Any::Buffer(bytes)))
+                                        if page_ink::AttachedInk::decode(&bytes).is_some())
+                            })
                     }
                     (None, None) => false,
                 };
@@ -1165,6 +1217,17 @@ impl Document {
             }
             self.layers.push(layer);
         }
+        if settling {
+            let routed = &self.routed;
+            let taken;
+            (self.shadowed, taken) = identity::settle_repeats(&mut self.layers, |l| {
+                live.contains(&l.id) || routed.contains(&l.key)
+            });
+            self.doubled = taken;
+            // Read again from their registers, less what is shadowed.
+            self.registered_ink.clear();
+            self.awaiting_ink.clear();
+        }
         if !affected.is_empty() {
             destinations::project(
                 &txn,
@@ -1260,6 +1323,7 @@ impl Document {
                 p.page_ink_edits,
                 &mut self.origins,
                 p.page_ink_fresh,
+                &self.shadowed,
             );
             if reproject_pages || !changed.is_empty() {
                 let parked = if reproject_pages {
@@ -1327,6 +1391,10 @@ impl Document {
         self.relocate();
         if p.layer_order || !rebuild.is_empty() || !p.meta.is_empty() {
             self.sort();
+        }
+        if !settling && self.repeated(&arrived, &p.blocks, everything) {
+            self.doubled = true;
+            self.project_pending();
         }
     }
 
@@ -1495,7 +1563,7 @@ impl Document {
                 self.routes
                     .iter()
                     .filter(|(_, route)| route.owner == id)
-                    .map(|(&id, _)| id),
+                    .map(|(&(id, _), _)| id),
             );
         }
         let mut txn = self.doc.transact_mut_with(CUT);
@@ -1504,7 +1572,7 @@ impl Document {
         }
         self.forget_routes_markers(&mut txn, &dead);
         for id in dead {
-            if let Some(route) = self.routes.get(&id) {
+            if let Some(route) = self.routes.get(&(id, true)) {
                 self.remove_ink_route(&mut txn, route.owner, id);
             }
             self.destinations.remove(&mut txn, &id.to_string());
@@ -1781,6 +1849,10 @@ impl Document {
                 layer.bases.push(value);
             }),
         );
+        drop(txn);
+        if self.doubled {
+            self.project_pending();
+        }
     }
 
     /// Does nothing for an out-of-range index.
@@ -1816,6 +1888,11 @@ impl Document {
             layer.bases.drain(index as usize..index as usize + 1);
 
             layer.removed.push(index);
+        }
+        drop(txn);
+        // Another bucket's record of this UUID now shows (D111).
+        if self.doubled {
+            self.project_pending();
         }
     }
 

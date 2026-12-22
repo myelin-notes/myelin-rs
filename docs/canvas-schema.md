@@ -1,6 +1,6 @@
 # Canvas storage contract
 
-This document defines canvas major version 1. It is a draft until its golden fixtures are checked in.
+This document defines canvas major version 1. [Worked byte layouts](canvas-schema-examples.md) and the golden documents in `crates/core/tests/fixtures/canvas-v1` accompany it.
 
 ## Compatibility boundary
 
@@ -120,7 +120,7 @@ When a winning page target is unavailable, projection uses the authored fallback
 
 ### Mixed stacking and reordering
 
-The shared strokes array carries implicit stroke positions and explicit references. Every block gets a marker on insertion. Ordinary handwriting adds no ordering bytes. A marker is exactly 33 bytes, tag 0x01 followed by the element UUID and a fresh placement UUID (16 bytes each). This length is disjoint from a packed stroke. The winning placement UUID resides in placements under the element UUID. Publish both in one transaction. Ignore stale, duplicated and dangling references. A missing target cannot be resurrected by a marker. An unplaced stroke appears at its geometry slot. Unplaced blocks follow marked elements within their band.
+The shared strokes array carries implicit stroke positions and explicit references. Every block gets a marker on insertion. Ordinary handwriting adds no ordering bytes. A marker is exactly 33 bytes, tag 0x01 followed by the element UUID and a fresh placement UUID (16 bytes each). This length is disjoint from a packed stroke. The winning placement UUID resides in placements under the element UUID. Publish both in one transaction. Ignore stale, duplicated and dangling references. A missing target cannot be resurrected by a marker. Writers never give a stroke and a block one UUID. If a layer holds both, they share the entry in `placements`, which then places the block, and the stroke stays at its geometry slot. An unplaced stroke appears at its geometry slot. Unplaced blocks follow marked elements within their band.
 
 Read the sequence in yrs order. Skip implicit positions for explicitly placed strokes. Emit each active marker once. Preserve relative order within each band. For example, geometry A, block marker X and geometry B draw A X B. Moving B down one step places a marker before X and leaves B’s geometry at its original slot. The visible order becomes A B X. Concurrent moves of B follow the shared map winner. Alias precedence, described under Free stroke cut records, applies. Raising or lowering crosses one unselected neighbour per selected run inside each band.
 

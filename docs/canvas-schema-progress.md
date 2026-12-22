@@ -114,7 +114,7 @@ Independent review identified two further issues. Incremental application now gr
 - [x] D9 resolves superseded free-ink identities.
 - [x] Page pieces have their own identity and share one gap (`anchor` page_born_cut_pieces_share_geometry_through_release_and_reanchor, `shared_gap`).
 - [x] Anchor round trips, concurrent overrides, large coordinates and the permanent codec are covered by `anchor`, `fragment_aliases`, `stroke_convergence`, `wide_ink` and `stroke_style`.
-- [ ] Duplicate UUID admission across buckets (D111).
+- [x] A UUID in two buckets is held by the smallest bucket UUID on every load and live (`review_findings`, D111). Load time of 100,000 strokes did not change measurably; a remote stroke costs about 5 to 12 microseconds more at 200 layers.
 
 ### D8 performance and verification
 
@@ -364,7 +364,7 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] The contract gives the key, type, range and default of every block, node, table and anchor field. The tables were written from the code. An independent check of each cell is part of 2.10.
 - [ ] The app must call `CanvasView::set_live_peers` once it has a live session. Until then another device's claim never shows as active. Resuming after a restart is tested below the UI only.
 
-- [ ] Second contract review: seven findings held the freeze. Five were wording and are corrected in the contract. D110, D111 and eight reading defects need code. Weaker evidence rows of the parity table need stronger tests.
+- [x] Second contract review: all findings are resolved. D110, D111 and the reading defects are fixed with a test each in `review_findings`, and weaker parity rows have stronger tests. The extended damage run found one more defect, a piece that did not follow its parent live when the route turned unreadable, which is fixed too. It then passed five runs of 1,000.
 
 ### Release checks on hardware
 

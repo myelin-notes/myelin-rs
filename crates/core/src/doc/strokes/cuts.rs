@@ -239,7 +239,11 @@ impl CutIndex {
         }
         let mut changes: HashMap<Arc<str>, Cuts> = HashMap::new();
         let mut sources = HashSet::new();
-        for (_, value) in cuts.iter(txn) {
+        // Descending, so the smallest operation UUID writes a piece's defaults last.
+        let mut entries: Vec<_> = cuts.iter(txn).collect();
+        entries.retain(|(key, _)| key.parse::<Id>().is_ok());
+        entries.sort_unstable_by(|a, b| b.0.cmp(a.0));
+        for (_, value) in entries {
             let Some((key, cut)) = read(value) else {
                 continue;
             };
@@ -269,6 +273,12 @@ impl Bases {
 
     pub(in crate::doc) fn has_cuts(&self) -> bool {
         self.physical.is_some()
+    }
+
+    pub(in crate::doc) fn holds_piece(&self, piece: &super::SourcePiece) -> bool {
+        self.pieces
+            .get(&piece.id)
+            .is_some_and(|held| held.revision == piece.piece.revision)
     }
 
     fn piece(&self, index: u32) -> Option<Piece> {
@@ -719,7 +729,7 @@ impl Document {
                     continue;
                 }
                 props.remove(&mut txn, id);
-                if self.routes.contains_key(&id) {
+                if self.routes.contains_key(&(id, true)) {
                     dead.insert(id);
                 }
             }
@@ -750,7 +760,10 @@ pub(in crate::doc) fn recorded_cut_parents(
     let mut parents = HashMap::new();
     let mut sources = HashMap::new();
     // Not `read`: this runs for every piece that moves, and only needs who started whom.
-    for (_, value) in cuts.iter(txn) {
+    for (key, value) in cuts.iter(txn) {
+        if key.parse::<Id>().is_err() {
+            continue;
+        }
         let Out::Any(Any::Map(fields)) = value else {
             continue;
         };
@@ -789,6 +802,22 @@ pub(in crate::doc) fn recorded_cut_parents(
         id
     });
     parents
+}
+
+/// The piece UUIDs a cut entry introduces.
+pub(in crate::doc) fn cut_pieces(value: &Out) -> impl Iterator<Item = Id> {
+    let starts = match value {
+        Out::Any(Any::Map(fields)) => match fields.get("starts") {
+            Some(Any::Buffer(starts)) => Some(starts.clone()),
+            _ => None,
+        },
+        _ => None,
+    };
+    let count = starts.as_ref().map_or(0, |s| s.len() / 24);
+    (0..count).filter_map(move |i| {
+        let bytes = starts.as_ref()?.get(i * 24 + 8..i * 24 + 24)?;
+        Id::from_bytes(bytes.try_into().ok()?)
+    })
 }
 
 pub(in crate::doc) fn cut_source(value: Out) -> Option<Id> {
