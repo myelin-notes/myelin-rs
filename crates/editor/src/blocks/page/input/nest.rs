@@ -81,9 +81,12 @@ impl PageEdit {
             }
             Some(Nest::Link { id, from, .. }) => {
                 let node = by_id(*id)?;
-                let n = &nodes[node];
+                let runs = match &self.cell {
+                    Some(_) => self.runs_here(doc),
+                    None => nodes[node].marks.clone(),
+                };
                 let mut end = 0;
-                let url = n.marks.iter().find(|(len, _)| {
+                let url = runs.iter().find(|(len, _)| {
                     end += len;
                     *from < end
                 });
@@ -97,7 +100,8 @@ impl PageEdit {
                         .to_owned(),
                 })
             }
-            None if self.collapsed() && self.cell.is_none() => {
+            None if self.cell.is_some() => self.cell_source(doc),
+            None if self.collapsed() => {
                 let (node, n) = (self.head.node, nodes.get(self.head.node)?);
                 let (kind, text) = match &n.kind {
                     Kind::Math => (NestKind::Display, n.text.clone()),
@@ -179,6 +183,9 @@ impl PageEdit {
     /// Applies the popover's `text`; a blank inline formula is removed.
     pub fn nested_replace(&mut self, doc: &mut Document, text: &str) {
         let Some(n) = self.nested(doc) else { return };
+        if self.cell.is_some() {
+            return self.cell_nested_replace(doc, &n, text);
+        }
         let id = self.id;
         match n.kind {
             NestKind::Inline => {
@@ -231,6 +238,9 @@ impl PageEdit {
 
     /// Leaves the source for the text before it.
     fn nested_before(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return self.cell_nested_leave(doc, true);
+        }
         let Some(n) = self.nested(doc) else { return };
         let nodes = self.nodes(doc);
         let to = match (&self.nest, n.at) {
@@ -322,6 +332,9 @@ impl PageEdit {
 
     /// Out of the source, caret after it: for a block in the paragraph after it, made when there is none.
     pub fn nested_exit(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return self.cell_nested_leave(doc, false);
+        }
         let Some(n) = self.nested(doc) else { return };
         match (&self.nest, n.at) {
             (Some(Nest::Link { to, .. }), _) => self.select(
@@ -352,6 +365,9 @@ impl PageEdit {
 
     /// Backspace in an empty popover: a block becomes an empty paragraph, an inline formula goes.
     pub fn nested_delete(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return self.cell_nested_delete(doc);
+        }
         let Some(n) = self.nested(doc) else { return };
         match n.at {
             Some(at) => self.run(doc, |d, id| {

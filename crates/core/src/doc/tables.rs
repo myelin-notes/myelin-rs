@@ -1,4 +1,5 @@
 use super::{
+    nodes::Sync,
     placement::{TOKEN, remove_markers},
     *,
 };
@@ -9,8 +10,16 @@ use crate::{
         self, Align, GONE, HEAD, Table, block_kind, key, live_rows, row_prelim, row_storage,
     },
 };
+use sha2::{Digest, Sha256};
 use std::ops::Range;
-use yrs::{Text, TextPrelim, TextRef};
+use yrs::{
+    BranchID, Text, TextPrelim, TextRef,
+    block::{BLOCK_ITEM_TYPE_REF_NUMBER, HAS_PARENT_SUB},
+    branch::Branch,
+    encoding::write::Write,
+    types::TYPE_REFS_TEXT,
+    updates::encoder::{Encoder, EncoderV1},
+};
 
 fn array(txn: &impl ReadTxn, m: &MapRef, key: &str) -> Option<ArrayRef> {
     match m.get(txn, key) {
@@ -78,6 +87,32 @@ fn text_of(txn: &mut TransactionMut, record: &MapRef, col: &str) -> TextRef {
     }
 }
 
+/// An update creating the empty text at `record[col]`, byte for byte the same on every replica, so
+/// that peers typing first in one cell edit one text instead of replacing each other's.
+fn text_seed(record: &MapRef, col: &str) -> Option<yrs::Update> {
+    let BranchID::Nested(parent) = AsRef::<Branch>::as_ref(record).id() else {
+        return None;
+    };
+    let mut hash = Sha256::new_with_prefix(b"myelin-cell");
+    hash.update(parent.client.get().to_le_bytes());
+    hash.update(parent.clock.to_le_bytes());
+    hash.update(col.as_bytes());
+    let client = u64::from_le_bytes(hash.finalize()[..8].try_into().ok()?) >> 11;
+    let mut e = EncoderV1::new();
+    // One client with one block at clock 0: a `Y.Text` under a key of the parent; no deletions.
+    e.write_var(1u32);
+    e.write_var(1u32);
+    e.write_var(client.max(1));
+    e.write_var(0u32);
+    e.write_info(BLOCK_ITEM_TYPE_REF_NUMBER | HAS_PARENT_SUB);
+    e.write_parent_info(false);
+    e.write_left_id(&parent);
+    e.write_string(col);
+    e.write_type_ref(TYPE_REFS_TEXT);
+    e.write_var(0u32);
+    Document::decode_update(&e.to_vec()).ok()
+}
+
 fn add_record(
     txn: &mut TransactionMut,
     order: &ArrayRef,
@@ -113,6 +148,72 @@ fn new_header(
 }
 
 impl Document {
+    /// Creates a cell's missing text ahead of an edit to it, outside undo: undoing the edit must not
+    /// take away what a peer typed into the same text.
+    fn seed_cell(&mut self, page: BlockId, node: usize, row: usize, col: &str) {
+        // Text on show has its shared text, and this runs on every keystroke.
+        if let Some(Kind::Table(t)) = self.nodes(page).get(node).map(|n| &n.kind)
+            && let Some(ci) = t.columns.iter().position(|c| c == col)
+            && t.cell(row, ci).is_some_and(|s| !s.is_empty())
+        {
+            return;
+        }
+        self.edit_as(page, REMOTE, |txn, v| {
+            let Kind::Table(t) = &v.nodes.get(node)?.kind else {
+                return None;
+            };
+            let ci = t.columns.iter().position(|c| c == col)?;
+            let m = v.map(txn, node)?;
+            // `home` would add a row to a table whose rows are all gone; that is the edit's to do.
+            let (order, records) = row_storage(txn, &m)?;
+            if live_rows(txn, &order, &records).is_empty() {
+                return None;
+            }
+            let (record, key) = home(txn, &m, t.as_ref(), row, ci)?;
+            if record.contains_key(txn, &key) {
+                return None;
+            }
+            txn.apply_update(text_seed(&record, &key)?).ok()?;
+            Some(((), Sync::one(node, v.nodes[node].id)))
+        });
+    }
+
+    /// Runs `f` on the shared text of a cell that has one.
+    pub(super) fn edit_cell_text<R>(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        ci: usize,
+        f: impl FnOnce(&mut TransactionMut, &TextRef) -> R,
+    ) -> Option<R> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            let (record, key) = home(txn, m, t, row, ci)?;
+            let Out::YText(text) = record.get(txn, &key)? else {
+                return None;
+            };
+            Some(f(txn, &text))
+        })
+    }
+
+    /// The ids of a table's rows as shown, which projected tables leave out.
+    pub fn table_row_ids(&self, page: BlockId, node: usize) -> Vec<Id> {
+        let ids = || {
+            let (layer, _) = self.find_block(page)?;
+            let (_, records) = self.node_storage(layer, page)?;
+            let txn = self.doc.transact();
+            let Out::YMap(m) =
+                records.get(&txn, &self.nodes(page).get(node)?.id.to_string())?
+            else {
+                return None;
+            };
+            let (order, rows) = row_storage(&txn, &m)?;
+            let rows = live_rows(&txn, &order, &rows);
+            Some(rows.into_iter().map(|r| r.0).collect())
+        };
+        ids().unwrap_or_default()
+    }
+
     /// Inserts an empty table of `body_rows` rows below the header as node `index`.
     pub fn insert_table(
         &mut self,
@@ -138,6 +239,7 @@ impl Document {
         range: Range<usize>,
         with: &str,
     ) -> Option<()> {
+        self.seed_cell(page, node, row, col);
         self.edit_table_node(page, node, |txn, m, t| {
             let ci = t.columns.iter().position(|c| c == col)?;
             t.cell(row, ci)?.get(range.clone())?;
@@ -168,6 +270,7 @@ impl Document {
         range: Range<usize>,
         blocks: &[NodeData],
     ) -> Option<usize> {
+        self.seed_cell(page, node, row, col);
         let color = self.node_colors(blocks);
         self.edit_table_node(page, node, |txn, m, t| {
             color.iter().for_each(|c| c.write(txn));
@@ -199,17 +302,21 @@ impl Document {
             let (record, key) = home(txn, m, t, row, ci)?;
             let text = text_of(txn, &record, &key);
             let starts = range.start == before.map_or(0, |b| b + 1);
-            let empties = range.end == value.len()
-                || block_at(t, row, ci, range.end + 1).0 == Some(range.end);
+            // As on a page: at a block's start the first pasted block keeps its kind, else it takes this one's.
+            let takes = starts
+                && blocks.first().is_some_and(|f| {
+                    f.kind != kind && (blocks.len() > 1 || f.kind != Kind::Para)
+                });
+            if !takes
+                && !code
+                && let Some(first) = blocks.first_mut()
+            {
+                *first = std::mem::replace(first, NodeData::new(Kind::Para)).retarget(&kind);
+            }
             if !range.is_empty() {
                 text.remove_range(txn, range.start as u32, (range.end - range.start) as u32);
             }
-            if let Some(first) = blocks.first()
-                && starts
-                && empties
-                && first.kind != kind
-                && (blocks.len() > 1 || first.kind != Kind::Para)
-            {
+            if takes && let Some(first) = blocks.first() {
                 set_kind_at(txn, &record, &key, &text, before, &first.kind);
             }
             Some(table::write_blocks(txn, &text, range.start, &blocks))
@@ -226,6 +333,7 @@ impl Document {
         at: usize,
         kind: &Kind,
     ) -> Option<()> {
+        self.seed_cell(page, node, row, col);
         self.edit_table_node(page, node, |txn, m, t| {
             let ci = t.columns.iter().position(|c| c == col)?;
             t.cell(row, ci)?.get(..at)?;
@@ -247,6 +355,7 @@ impl Document {
         at: usize,
         kind: &Kind,
     ) -> Option<()> {
+        self.seed_cell(page, node, row, col);
         self.edit_table_node(page, node, |txn, m, t| {
             let ci = t.columns.iter().position(|c| c == col)?;
             t.cell(row, ci)?.get(..at)?;
@@ -330,10 +439,11 @@ impl Document {
                 let Some((record, col)) = home(txn, m, t, row, col) else {
                     continue;
                 };
-                let text = text_of(txn, &record, &col);
-                let len = text.len(txn);
-                if len > 0 {
-                    text.remove_range(txn, 0, len);
+                if let Some(Out::YText(text)) = record.get(txn, &col) {
+                    let len = text.len(txn);
+                    if len > 0 {
+                        text.remove_range(txn, 0, len);
+                    }
                 }
                 for field in ["k", "ls"] {
                     record.remove(txn, &key(&col, field));

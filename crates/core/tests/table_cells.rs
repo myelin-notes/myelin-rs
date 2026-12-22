@@ -534,3 +534,41 @@ fn copying_the_frame_carries_merged_and_rich_cells() {
     a.paste_nodes(page, at, at, vec![data]).unwrap();
     assert_eq!(table(&a, page).cells, table(&a, copy).cells);
 }
+
+#[test]
+fn first_typing_in_a_cell_made_by_a_concurrent_row_and_column_keeps_both_peers_text() {
+    let (mut a, mut b, page) = shared(texts_table(&[&["h0"], &["a0"]]));
+    a.table_add_row(page, 0, 2).unwrap();
+    let col = b.table_add_col(page, 0, 1).unwrap();
+    sync(&mut a, &mut b);
+    assert_eq!(grid(&a, page)[2], ["", ""]);
+    a.page_undo_boundary(page);
+    a.edit_table_cell(page, 0, 2, &col, 0..0, "from a").unwrap();
+    b.replace_table_cell(
+        page,
+        0,
+        2,
+        &col,
+        0..0,
+        &[NodeData::plain(Kind::Para, "from b")],
+    )
+    .unwrap();
+    let (before_a, before_b) = (a.encode(), b.encode());
+    sync(&mut a, &mut b);
+    let both = grid(&a, page)[2][1].clone();
+    assert!(both.contains("from a") && both.contains("from b"), "{both}");
+    assert_eq!(table(&a, page), table(&b, page));
+
+    // Delivery order and a reload change nothing.
+    let mut late = Document::load(&before_b).unwrap();
+    late.apply_snapshot(&before_a).unwrap();
+    assert_eq!(table(&late, page), table(&a, page));
+    assert_eq!(
+        table(&Document::load(&a.encode()).unwrap(), page),
+        table(&a, page)
+    );
+
+    // Undoing one peer's typing leaves the other's.
+    assert!(a.page_undo(page, false));
+    assert_eq!(grid(&a, page)[2][1], "from b");
+}

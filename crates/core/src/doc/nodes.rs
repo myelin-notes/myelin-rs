@@ -577,7 +577,7 @@ impl Document {
         self.edit_as(page, LOCAL, f)
     }
 
-    fn edit_as<R>(
+    pub(super) fn edit_as<R>(
         &mut self,
         page: BlockId,
         origin: &'static str,

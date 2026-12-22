@@ -8,7 +8,8 @@ use myelin_core::{
 };
 
 use super::{
-    Dir, PageEdit, Unit, inherit, nest::looks_like_url, next_stop, node_end, prev_stop,
+    CHECKBOX_REACH, Dir, PageEdit, Unit, inherit, nest::looks_like_url, next_stop, node_end,
+    prev_stop,
 };
 use crate::blocks::page::{
     flow::Resizing,
@@ -64,7 +65,7 @@ fn verbatim(kind: &Kind) -> bool {
 }
 
 /// The block of a cell holding byte `at`: its offset and content.
-fn block_at(t: &Table, row: usize, col: usize, at: usize) -> (usize, NodeData) {
+pub(super) fn block_at(t: &Table, row: usize, col: usize, at: usize) -> (usize, NodeData) {
     let mut start = 0;
     let mut blocks = t.blocks(row, col).into_iter().peekable();
     while let Some(b) = blocks.next() {
@@ -141,6 +142,32 @@ impl PageEdit {
         Some((t, cells))
     }
 
+    fn note_grid(&mut self, doc: &Document) {
+        if let (Some(c), Some(t)) = (&self.cell, self.table(doc)) {
+            self.grid = (doc.table_row_ids(self.id, c.node), t.columns.clone());
+        }
+    }
+
+    /// Keeps the caret in its row and column when others move them.
+    pub(super) fn follow_cell(&mut self, doc: &Document) {
+        let (rows, cols) = std::mem::take(&mut self.grid);
+        self.note_grid(doc);
+        let Some(c) = &mut self.cell else { return };
+        let to = |(r, c): (usize, usize)| {
+            Some((
+                self.grid.0.iter().position(|id| rows.get(r) == Some(id))?,
+                self.grid.1.iter().position(|id| cols.get(c) == Some(id))?,
+            ))
+        };
+        let from = c.from.map(to);
+        match (to((c.row, c.col)), from) {
+            (Some(at), None) => (c.row, c.col) = at,
+            (Some(at), Some(Some(from))) => ((c.row, c.col), c.from) = (at, Some(from)),
+            // What was being edited is gone, and the popover must not write into its neighbour.
+            _ => (c.from, self.nest) = (None, None),
+        }
+    }
+
     /// Clamps the cell to the table as it is now, or leaves cell mode when the table is gone.
     pub(super) fn fix_cell(&mut self, doc: &Document) {
         let Some(c) = self.cell.clone() else { return };
@@ -206,11 +233,12 @@ impl PageEdit {
             from: None,
             marks: None,
         });
+        self.note_grid(doc);
         true
     }
 
     /// Out of the table to the node after it or before it; a neighbouring table takes the caret in its first or last cell, and a page that ends here gets a paragraph.
-    fn exit(&mut self, doc: &mut Document, after: bool) {
+    pub(super) fn exit(&mut self, doc: &mut Document, after: bool) {
         let Some(node) = self.cell.as_ref().map(|c| c.node) else {
             return;
         };
@@ -248,7 +276,7 @@ impl PageEdit {
     }
 
     /// Next or previous cell in reading order; false at either end of the table.
-    fn adjacent(&mut self, doc: &mut Document, delta: isize, at: CellAt) -> bool {
+    pub(super) fn adjacent(&mut self, doc: &mut Document, delta: isize, at: CellAt) -> bool {
         let (Some(c), Some(t)) = (self.cell.clone(), self.table(doc)) else {
             return false;
         };
@@ -291,7 +319,7 @@ impl PageEdit {
         }
     }
 
-    fn set_cell(&mut self, anchor: usize, head: usize, vertical: bool) {
+    pub(super) fn set_cell(&mut self, anchor: usize, head: usize, vertical: bool) {
         if let Some(c) = &mut self.cell {
             (c.anchor, c.head, c.from, c.marks) = (anchor, head, None, None);
         }
@@ -494,6 +522,68 @@ impl PageEdit {
         }
     }
 
+    /// Runs the input rules on the character just typed in the cell.
+    pub(super) fn autoformat_cell(&mut self, doc: &mut Document, typed: char) {
+        let (Some(c), Some(t)) = (&self.cell, self.table(doc)) else {
+            return;
+        };
+        let (node, row) = (c.node, c.row);
+        let Some((col, at)) = t
+            .columns
+            .get(c.col)
+            .cloned()
+            .zip(c.head.checked_sub(typed.len_utf8()))
+        else {
+            return;
+        };
+        if let Some(head) = doc.autoformat_cell(self.id, node, row, &col, at, typed) {
+            self.seen = doc.blocks_rev();
+            self.set_cell(head, head, false);
+            if let Some(cell) = &mut self.cell {
+                cell.marks = Some(Marks::default());
+            }
+        }
+    }
+
+    /// Ticks or unticks the task of a cell whose box is at `p`; the caret stays where it is.
+    pub(super) fn toggle_cell_checkbox(
+        &mut self,
+        doc: &mut Document,
+        laid: &Laid,
+        cr: CellRef,
+        p: [f32; 2],
+    ) -> bool {
+        let Some(Kind::Table(t)) = self.nodes(doc).get(cr.node).map(|n| &n.kind) else {
+            return false;
+        };
+        let mut start = 0;
+        let found = t.blocks(cr.row, cr.col).into_iter().find_map(|b| {
+            let at = start;
+            start += b.text.len() + 1;
+            let Kind::Task { level, checked } = b.kind else {
+                return None;
+            };
+            let lines = &laid.cells[laid.cell_lines(cr)];
+            let line = &lines.iter().find(|l| l.line.span.start == at)?.line;
+            let [x, y] = line.pos;
+            ((x - CHECKBOX_REACH..x).contains(&p[0]) && (y..y + line.h).contains(&p[1]))
+                .then_some((at, level, checked))
+        });
+        let Some(((at, level, checked), col)) = found.zip(t.columns.get(cr.col).cloned())
+        else {
+            return false;
+        };
+        let kind = Kind::Task {
+            level,
+            checked: !checked,
+        };
+        doc.page_undo_boundary(self.id);
+        doc.set_table_cell_kind(self.id, cr.node, cr.row, &col, at, &kind);
+        doc.page_undo_boundary(self.id);
+        self.seen = doc.blocks_rev();
+        true
+    }
+
     /// Empties the selected cells, leaving the caret in the last one reached.
     fn clear_cells(&mut self, doc: &mut Document) {
         let Some((_, cells)) = self.cell_selection(doc) else {
@@ -530,6 +620,26 @@ impl PageEdit {
                 return;
             }
         }
+        // A display formula or diagram beside the caret is stepped into, not joined to its source.
+        if sel.is_empty()
+            && let Some(table) = self.table(doc)
+        {
+            let (start, block) = block_at(table, c.row, c.col, h);
+            let next = if back {
+                (start == h && h > 0).then(|| h - 1)
+            } else {
+                (h == start + block.text.len() && h < t.len()).then(|| h + 1)
+            };
+            if let Some(next) = next
+                && !block.text.is_empty()
+                && matches!(
+                    block_at(table, c.row, c.col, next).1.kind,
+                    Kind::Math | Kind::Mermaid
+                )
+            {
+                return self.set_cell(next, next, false);
+            }
+        }
         let r = if !sel.is_empty() {
             sel
         } else {
@@ -552,6 +662,22 @@ impl PageEdit {
         let Some(c) = self.cell.clone() else { return };
         let Some(t) = self.table(doc) else { return };
         let (start, block) = block_at(t, c.row, c.col, c.head);
+        // As on a page, Enter after ``` or $$ alone in a paragraph makes the block.
+        if !soft
+            && c.from.is_none()
+            && c.anchor == c.head
+            && block.kind == Kind::Para
+            && c.head == start + block.text.len()
+            && let Some(kind) = keys::fence_kind(&block.text)
+            && let Some(col) = t.columns.get(c.col).cloned()
+        {
+            doc.page_undo_boundary(self.id);
+            doc.edit_table_cell(self.id, c.node, c.row, &col, start..c.head, "");
+            doc.set_table_cell_kind(self.id, c.node, c.row, &col, start, &kind);
+            doc.page_undo_boundary(self.id);
+            self.seen = doc.blocks_rev();
+            return self.set_cell(start, start, false);
+        }
         if !verbatim(&block.kind) || c.from.is_some() {
             if !soft {
                 self.cell_step(doc, true, false);
@@ -739,10 +865,12 @@ impl PageEdit {
             return self.format_cells(doc, &MarkEdit::Link(None));
         }
         let url = self.cell_text(doc).get(self.cell_sel()).unwrap_or_default();
-        // ponytail: the link popover edits page text only, so a cell links a selected address.
         if looks_like_url(url) {
             let edit = MarkEdit::Link(Some(url.into()));
-            self.format_cells(doc, &edit);
+            return self.format_cells(doc, &edit);
+        }
+        if !self.cell_sel().is_empty() {
+            self.open_cell_link(doc, self.cell_sel());
         }
     }
 

@@ -133,6 +133,19 @@ pub fn fence_lang(line: &str) -> Option<&str> {
         .filter(|l| !l.contains(char::is_whitespace) && !l.contains('`'))
 }
 
+/// The block Enter makes of a paragraph that is a fence's opening line or `$$`.
+pub fn fence_kind(line: &str) -> Option<Kind> {
+    Some(match line {
+        "$$" => Kind::Math,
+        t => match fence_lang(t)? {
+            "mermaid" => Kind::Mermaid,
+            lang => Kind::Code {
+                lang: lang.to_owned(),
+            },
+        },
+    })
+}
+
 /// Whether the quote at `i` is a line of a callout, which `Quote { callout: None }` nodes that follow it are.
 pub fn in_callout(nodes: &[Node], i: usize) -> bool {
     nodes[..i]
@@ -277,19 +290,12 @@ pub fn enter(doc: &mut Document, id: BlockId, at: Pos, soft: bool) -> Option<Pos
         k if !k.is_rich() => exit_after(doc, id, node),
         _ if soft => doc.insert_inline_object(id, at, InlineObject::HardBreak),
         Kind::Para if at.at == len => {
-            let kind = match text.as_str() {
-                "$$" => Kind::Math,
-                "---" => {
-                    doc.set_node_kind(id, node, Kind::Rule)?;
-                    return exit_after(doc, id, node);
-                }
-                t => match fence_lang(t) {
-                    Some("mermaid") => Kind::Mermaid,
-                    Some(lang) => Kind::Code {
-                        lang: lang.to_owned(),
-                    },
-                    None => return doc.split(id, at),
-                },
+            if text == "---" {
+                doc.set_node_kind(id, node, Kind::Rule)?;
+                return exit_after(doc, id, node);
+            }
+            let Some(kind) = fence_kind(&text) else {
+                return doc.split(id, at);
             };
             doc.set_node_kind(id, node, kind)?;
             doc.set_node_text(id, node, "")?;

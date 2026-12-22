@@ -1,6 +1,7 @@
 use std::{ops::Range, sync::Arc};
 
 mod cell;
+mod cell_source;
 mod clipboard;
 mod nest;
 mod spacing;
@@ -299,6 +300,8 @@ pub struct PageEdit {
     pub lang_menu: Option<LangMenu>,
     /// The caret is in a table cell; the page selection then sits on the table node.
     pub cell: Option<CellSel>,
+    /// The rows and columns `cell` was last known by, so that it follows them.
+    grid: (Vec<Id>, Vec<String>),
     /// A column boundary being dragged.
     pub resize: Option<Resize>,
     nest: Option<nest::Nest>,
@@ -333,6 +336,7 @@ impl PageEdit {
             seen: 0,
             lang_menu: None,
             cell: None,
+            grid: Default::default(),
             resize: None,
             nest: None,
             nest_sel: None,
@@ -420,6 +424,7 @@ impl PageEdit {
         if let Some(c) = &mut self.cell {
             c.node = self.head.node;
         }
+        self.follow_cell(doc);
         self.fix_cell(doc);
         self.fix_nest(doc);
         self.remember(doc);
@@ -476,9 +481,18 @@ impl PageEdit {
     /// Typed or IME-committed text over `range` of the caret's node (default the composition, else the selection). Typing a character may fire an input rule, which is an undo step of its own after the character's.
     pub fn insert(&mut self, doc: &mut Document, range: Option<Range<usize>>, with: &str) {
         if self.cell.is_some() {
+            let typed =
+                (range.is_none() && self.marked.is_none() && self.cell_sel().is_empty())
+                    .then(|| with.chars().next().filter(|_| with.chars().count() == 1))
+                    .flatten()
+                    .filter(|_| self.cell.as_ref().is_some_and(|c| c.from.is_none()));
             let r =
                 range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.cell_sel()));
-            return self.cell_replace(doc, r, with, true);
+            self.cell_replace(doc, r, with, true);
+            if let Some(c) = typed {
+                self.autoformat_cell(doc, c);
+            }
+            return;
         }
         let n = self.head.node;
         let typed = (range.is_none() && self.marked.is_none() && self.collapsed())
@@ -1062,6 +1076,9 @@ impl PageEdit {
 
     /// Ticks or unticks the task whose box, hung left of its first line, is at `p`.
     fn toggle_checkbox(&mut self, doc: &mut Document, laid: &Laid, p: [f32; 2]) -> bool {
+        if let Some(cr) = laid.cell_at(p) {
+            return self.toggle_cell_checkbox(doc, laid, cr, p);
+        }
         let node = laid.hit(p).pos.node;
         let Some(&Kind::Task { level, checked }) =
             doc.nodes(self.id).get(node).map(|n| &n.kind)

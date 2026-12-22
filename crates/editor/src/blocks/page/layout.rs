@@ -584,6 +584,14 @@ struct CellBlock {
     para: Para,
     lines: Arc<Vec<ShapedLine>>,
     marker: Option<ShapedLine>,
+    /// A display formula or diagram, drawn in place of its source.
+    picture: Option<Box<Picture>>,
+}
+
+struct Picture {
+    boxed: Boxed,
+    id: Id,
+    source: usize,
 }
 
 struct GridCell {
@@ -656,19 +664,6 @@ fn block_para(
     };
     let mut p = para(&node, number);
     p.line_h *= spaced(p.role, spacing);
-    // ponytail: math and diagram blocks in a cell show their source; only inline formulas are drawn.
-    if p.role == Role::Widget {
-        p.role = Role::Body;
-        p.widget = None;
-        p.text = node.text;
-        p.runs = vec![(
-            p.text.len(),
-            Style {
-                mono: true,
-                ..Style::default()
-            },
-        )];
-    }
     if header {
         p.runs.iter_mut().for_each(|r| r.1.bold = true);
     }
@@ -681,6 +676,7 @@ fn shape_grid(
     t: &Table,
     width: f32,
     spacing: LineSpacing,
+    content_h: f32,
     cache: &mut ShapeCache,
     shaper: &dyn Shaper,
 ) -> Grid {
@@ -705,9 +701,29 @@ fn shape_grid(
             let inner = edges[col + span[0]] - edges[col] - 2.0 * CELL_PAD[0];
             let first = blocks.len();
             let mut height = 0.0;
-            let mut push = |at: usize, para: Para| {
-                let part = CELL_PART + blocks.len();
-                let lines = cache.shape(&para, part, (inner - para.indent).max(1.0), shaper);
+            let mut push = |at: usize, source: usize, mut para: Para| {
+                let picture = para.widget.take().map(|w| {
+                    // Each diagram keeps its last picture under an id of its own, not the table's.
+                    let place =
+                        (row as u128) << 64 | (col as u128) << 32 | blocks.len() as u128;
+                    let own = u128::from_be_bytes(*para.id.as_bytes()) ^ (place + 1);
+                    para.id = Id::from_u128(own.max(1));
+                    Box::new(Picture {
+                        boxed: box_widget(&para, &w, inner, content_h, shaper, cache),
+                        id: para.id,
+                        source,
+                    })
+                });
+                let lines = match &picture {
+                    Some(picture) => {
+                        height += picture.boxed.h;
+                        Arc::default()
+                    }
+                    None => {
+                        let part = CELL_PART + blocks.len();
+                        cache.shape(&para, part, (inner - para.indent).max(1.0), shaper)
+                    }
+                };
                 height += lines_height(&lines);
                 let marker = para.marker.as_ref().and_then(|m| {
                     shaper
@@ -726,6 +742,7 @@ fn shape_grid(
                     para,
                     lines,
                     marker,
+                    picture,
                 });
             };
             if data.is_none() {
@@ -741,14 +758,14 @@ fn shape_grid(
                 if p.text.contains(OBJECT) {
                     p.text = p.text.replace(OBJECT, " ");
                 }
-                push(0, p);
+                push(0, p.text.len(), p);
             } else {
                 let own = data.and_then(|d| d.spacing).unwrap_or(spacing);
                 let (mut at, mut numbers) = (0, Numbering::default());
                 for d in t.blocks(row, col) {
                     let len = d.text.len();
                     let number = numbers.step(&d.kind);
-                    push(at, block_para(owner, d, number, own, header, shaper));
+                    push(at, len, block_para(owner, d, number, own, header, shaper));
                     at += len + 1;
                 }
             }
@@ -947,6 +964,38 @@ fn emit_table(
             let p = &block.para;
             let left = cx + CELL_PAD[0] + p.indent;
             let text_w = (cw - 2.0 * CELL_PAD[0] - p.indent).max(1.0);
+            let cell = CellRef {
+                node,
+                row: cell.row,
+                col: cell.col,
+            };
+            if let Some(Picture { boxed, id, source }) = block.picture.as_deref() {
+                let [bx, by, bw, bh] = boxed.rect;
+                let inner = cx + CELL_PAD[0];
+                objects.push(Object {
+                    band,
+                    rect: [inner + bx, y + by, bw, bh],
+                    kind: boxed.kind.clone(),
+                    id: *id,
+                    node,
+                    at: None,
+                    sized: boxed.sized,
+                });
+                // A line without glyphs, so the caret, clicks and highlights have somewhere to be.
+                lines.push(CellLine {
+                    cell,
+                    line: Line {
+                        band,
+                        pos: [left, y],
+                        h: boxed.h,
+                        span: block.at..block.at + source,
+                        runs: Vec::new(),
+                        para: node,
+                        stops: vec![(block.at, 0.0), (block.at + source, text_w)],
+                    },
+                });
+                y += boxed.h;
+            }
             for (i, sl) in block.lines.iter().enumerate() {
                 let spare = (text_w - sl.width).max(0.0);
                 let dx = match align {
@@ -966,11 +1015,7 @@ fn emit_table(
                 }
                 let stops = sl.stops.iter().map(|s| (s.0 + block.at, s.1)).collect();
                 lines.push(CellLine {
-                    cell: CellRef {
-                        node,
-                        row: cell.row,
-                        col: cell.col,
-                    },
+                    cell,
                     line: Line {
                         band,
                         pos,
@@ -1039,7 +1084,7 @@ pub(super) fn layout_gaps_with_spacing(
         .enumerate()
         .map(|(i, p)| {
             (p.role == Role::Table)
-                .then(|| shape_grid(p, table(i), content_w, spacing, cache, shaper))
+                .then(|| shape_grid(p, table(i), content_w, spacing, content_h, cache, shaper))
         })
         .collect();
     let mut prev_bottom = 0.0f32;

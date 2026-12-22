@@ -736,6 +736,7 @@ impl PageEditor {
                         window.paint_quad(underline(q));
                     }
                     if r.is_empty()
+                        && !in_popover
                         && let Some(k) = laid.cell_caret(*cr, c.head)
                     {
                         window.paint_quad(
@@ -1071,6 +1072,11 @@ impl PageEditor {
         const MIN_W: f32 = 240.0;
         let laid = self.ed.laid.as_ref()?;
         let rect = match n.kind {
+            _ if let Some(cr) = self.ed.cell_ref() => {
+                let k = laid.cell_caret(cr, n.at.unwrap_or(self.ed.cell_sel().start))?;
+                let line = &laid.cells[k.line].line;
+                [k.x, k.y, line.stops.last().map_or(0.0, |s| s.1), k.h]
+            }
             NestKind::Link => {
                 let c = laid.caret(self.ed.sel().0, false)?;
                 [c.x, c.y, 0.0, c.h]
@@ -1218,21 +1224,24 @@ impl PageEditor {
             }));
         let hint = match n.kind {
             NestKind::Mermaid => ui::t!(cx, canvas.popover.mermaid),
-            NestKind::Figure => "![alt](source \"caption\")".into(),
+            NestKind::Figure => SharedString::from("![alt](source \"caption\")"),
             NestKind::Link => "https://".into(),
             NestKind::Display | NestKind::Inline => ui::t!(cx, canvas.insert.latex.label),
         };
+        let field = ui::named(div(), Role::Group, "popover-field", hint.clone());
         Some(
             pop.child(
-                text_area("popover-source")
-                    .state(p.state.downgrade())
-                    .placeholder(hint)
-                    .caret_color(ink)
-                    .text_color(ink)
-                    .font_family(super::MONO)
-                    .text_size(px(13.0))
-                    .w_full()
-                    .max_h(px(POPOVER_H - 2.0 * POPOVER_PAD)),
+                field.child(
+                    text_area("popover-source")
+                        .state(p.state.downgrade())
+                        .placeholder(hint)
+                        .caret_color(ink)
+                        .text_color(ink)
+                        .font_family(super::MONO)
+                        .text_size(px(13.0))
+                        .w_full()
+                        .max_h(px(POPOVER_H - 2.0 * POPOVER_PAD)),
+                ),
             ),
         )
     }
