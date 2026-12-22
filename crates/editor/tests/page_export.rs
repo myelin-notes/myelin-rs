@@ -152,7 +152,7 @@ fn anchored_ink_lands_on_the_sheet_it_overlaps() {
             ink: &p.ink[0],
             origin: [0.0, 300.0],
         }],
-        &[],
+        &[Overlay::Anchored(p.ink[0].id)],
         &Palette::default(),
         &Fake,
     );
@@ -217,7 +217,7 @@ fn custom_coloured_anchored_ink_exports_and_uploads_the_same_colour() {
                 ink: &p.ink[0],
                 origin: [0.0, 0.0],
             }],
-            &[],
+            &[Overlay::Anchored(p.ink[0].id)],
             pal,
             &Fake,
         );
@@ -301,6 +301,7 @@ fn markdown_export_writes_tables_as_gfm() {
 fn count(o: &[Overlay]) -> (usize, usize, usize) {
     o.iter().fold((0, 0, 0), |(i, t, l), o| match o {
         Overlay::Ink { .. } => (i + 1, t, l),
+        Overlay::Anchored(_) => (i, t, l),
         Overlay::Text { .. } => (i, t + 1, l),
         Overlay::Latex { .. } => (i, t, l + 1),
     })
@@ -508,4 +509,69 @@ fn a_text_block_emits_its_words_at_their_point_positions() {
     assert!(s[0].items.iter().any(
         |i| matches!(i, Item::Text { x, text, .. } if text == "you" && (*x - 28.5).abs() < 1e-3)
     ));
+}
+
+#[test]
+fn export_paints_ink_and_boxes_in_the_order_the_screen_does() {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    let frame = d
+        .add_block(
+            layer,
+            [0.0, 0.0, 200.0, 440.0],
+            BlockKind::Page(Page {
+                page_h: 200.0,
+                ..Page::custom()
+            }),
+        )
+        .unwrap();
+    let [first, second] = [1, 2].map(|color| {
+        let line = stroke::pack_stroke(&[[50.0, 50.0, 2.0], [100.0, 50.0, 2.0]], color);
+        d.add_anchored_stroke(frame, &line, 0, [0.0; 2], false, 0.0)
+            .unwrap()
+    });
+    let text = BlockKind::Text {
+        text: "box".into(),
+        size: 12.0,
+        color: 0,
+    };
+    d.add_block(layer, [50.0, 40.0, 50.0, 20.0], text).unwrap();
+    let palette = Palette::default();
+    let painted = |d: &Document| {
+        let BlockKind::Page(p) = &d.find_block(frame).unwrap().1.kind else {
+            panic!()
+        };
+        let ink: Vec<_> = p
+            .ink
+            .iter()
+            .map(|ink| Anchored {
+                ink,
+                origin: [0.0; 2],
+            })
+            .collect();
+        sheets(
+            &laid(&[], &G),
+            &G,
+            &ink,
+            &overlays(d, frame),
+            &palette,
+            &Fake,
+        )[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Fill { color, .. } => Some(*color),
+            Item::Text { text, .. } if text == "box" => Some([0; 3]),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+    };
+    let [a, b] = [1, 2].map(|color| palette.resolve(color, [26; 3]).0);
+    assert_eq!(painted(&d), [a, b, [0; 3]]);
+    assert!(d.reorder(layer, std::slice::from_ref(&first), true));
+    assert_eq!(painted(&d), [b, a, [0; 3]]);
+    // Above the box, not only above the other ink.
+    assert!(d.reorder(layer, std::slice::from_ref(&second), true));
+    assert!(d.reorder(layer, std::slice::from_ref(&second), true));
+    assert_eq!(painted(&d), [a, [0; 3], b]);
 }

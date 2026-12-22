@@ -185,9 +185,11 @@ impl Document {
                 locked: ink_locked(ink.page, ink.id),
             });
         };
+        let pdf_by_id: HashMap<_, _> = pdf.iter().map(|ink| (ink.id, ink)).collect();
+        // Each page's ink with its place in `page.ink`, built once however many runs it is in.
+        let mut page_ink = HashMap::new();
         for layer in &self.layers {
             let by_id: HashMap<_, _> = layer.blocks.iter().map(|b| (b.id, b)).collect();
-            let pdf_by_id: HashMap<_, _> = pdf.iter().map(|ink| (ink.id, ink)).collect();
             // Each wholly copied frame's item, the nodes it holds and its page slots.
             let mut frames = HashMap::new();
             for run in layer.paint_order() {
@@ -214,7 +216,7 @@ impl Document {
                             continue;
                         };
                         let frame = frames.get(&id);
-                        let page: HashMap<_, _> = match &block.kind {
+                        let page = page_ink.entry(id).or_insert_with(|| match &block.kind {
                             BlockKind::Page(page) => page
                                 .ink
                                 .iter()
@@ -222,7 +224,7 @@ impl Document {
                                 .map(|(i, k)| (k.id, (i, k)))
                                 .collect(),
                             _ => HashMap::new(),
-                        };
+                        });
                         for &ink_id in run.iter() {
                             if frame.is_none() && !inks.contains(&(id, ink_id)) {
                                 continue;

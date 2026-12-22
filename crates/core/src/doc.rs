@@ -1293,9 +1293,9 @@ impl Document {
         drop(txn);
         // A block moved in place takes its frame's ink along without reprojecting it.
         if moved && !self.registered_ink.is_empty() {
-            self.hang_ink(None);
+            self.hang_ink(None, None);
         } else if let Some(ids) = rehang {
-            self.hang_ink(ids.as_ref());
+            self.hang_ink(ids.as_ref(), p.page_ink_fresh);
         }
         let node_pages: Vec<_> = node_dirty
             .into_iter()
@@ -2437,9 +2437,13 @@ impl Document {
         {
             return;
         }
-        let changed_page_kind = self.find_block(id).and_then(|(layer, block)| {
-            (matches!(block.kind, BlockKind::Page(_)) != matches!(kind, BlockKind::Page(_)))
-                .then(|| self.owner(layer, id))
+        // A new page kind or PDF source changes which attached ink resolves.
+        let reframed = self.find_block(id).and_then(|(layer, block)| {
+            let pdf = matches!(block.kind, BlockKind::Pdf { .. })
+                || matches!(kind, BlockKind::Pdf { .. });
+            (pdf || matches!(block.kind, BlockKind::Page(_))
+                != matches!(kind, BlockKind::Page(_)))
+            .then(|| self.owner(layer, id))
         });
         let originals = if matches!(kind, BlockKind::Pdf { .. }) {
             self.pdf_original_pages(id)
@@ -2521,7 +2525,7 @@ impl Document {
             self.reorder_nodes(layer, id, None);
         }
         self.relocate();
-        if let Some(owner) = changed_page_kind
+        if let Some(owner) = reframed
             && !self.registered_ink.is_empty()
         {
             self.pending
@@ -2640,6 +2644,8 @@ impl Document {
         } else {
             HashMap::new()
         };
+        // Built once per frame however many runs its ink is split into.
+        let mut page_ink = HashMap::new();
         for l in self.layers.iter().rev().filter(|l| l.visible) {
             for ink in fallback.iter().rev().filter(|ink| ink.layer == l.id) {
                 if near(&ink.bounds)
@@ -2687,7 +2693,10 @@ impl Document {
                                 None => continue,
                             },
                         };
-                        if let Some(id) = self.hit_ink(b, &pdf_ink, &ids, world, tol) {
+                        let own = page_ink
+                            .entry(page)
+                            .or_insert_with(|| anchors::page_ink_by_id(b));
+                        if let Some(id) = self.hit_ink(b, own, &pdf_ink, &ids, world, tol) {
                             return Some(ElementHandle::Ink { page, id });
                         }
                     }

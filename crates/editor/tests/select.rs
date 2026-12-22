@@ -2,7 +2,8 @@ use editor::session::{Phase, SelectMode, Session, Tool};
 use myelin_core::{
     block::{BlockKind, Page},
     doc::{Document, ElementHandle, LayerId},
-    stroke::simplify,
+    node::{Kind, NodeData},
+    stroke::{Geometry, simplify},
 };
 
 fn line(x: f32, y: f32) -> Vec<[u32; 2]> {
@@ -269,4 +270,29 @@ fn locked_elements_remain_inspectable_but_do_not_enter_sweep_selections() {
     gesture(&mut session, &mut doc, &[[20., 20.], [190., 100.]]);
     assert!(session.group().is_empty());
     assert_eq!(session.selected, Some(free));
+}
+
+#[test]
+fn marquee_catches_ink_on_pages_and_pdfs() {
+    let (mut d, mut s, l) = setup();
+    let page = BlockKind::Page(Page::preset(myelin_core::block::Preset::A4));
+    let page = d.add_block(l, [0.0, 0.0, 300.0, 400.0], page).unwrap();
+    d.insert_node(page, 0, NodeData::plain(Kind::Para, "a"));
+    let blob = d.blobs.insert(b"pdf".as_slice().into());
+    let pdf = BlockKind::Pdf {
+        blob,
+        pages: vec![[300.0, 400.0]],
+    };
+    let pdf = d.add_block(l, [400.0, 0.0, 300.0, 400.0], pdf).unwrap();
+    let on_page = d
+        .add_anchored_stroke(page, &line(40.0, 50.0), 0, [0.0; 2], false, 0.0)
+        .unwrap();
+    let sheet = d.pdf_pages(pdf).unwrap()[0].id;
+    let points = Geometry::Packed(line(440.0, 50.0));
+    let on_pdf = d.add_pdf_ink(pdf, sheet, l, &points).unwrap();
+    // The boxes start outside the frames, so neither press lands on one.
+    gesture(&mut s, &mut d, &[[-20.0, -20.0], [200.0, 60.0]]);
+    assert_eq!(s.selected, Some(on_page), "{:?}", s.group());
+    gesture(&mut s, &mut d, &[[720.0, 60.0], [420.0, -20.0]]);
+    assert_eq!(s.selected, Some(on_pdf), "{:?}", s.group());
 }

@@ -636,7 +636,7 @@ impl Document {
         drop(txn);
         self.project_pending();
         // Ink on the removed page now resolves to nothing.
-        self.hang_ink(None);
+        self.hang_ink(None, None);
         self.relocate();
         true
     }

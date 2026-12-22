@@ -258,16 +258,52 @@ fn releasing_ink_that_lies_on_its_frame_keeps_it_there() {
 }
 
 #[test]
-fn ink_attached_from_another_layer_shows_with_its_frame() {
+fn ink_attached_from_another_layer_lands_on_top() {
     for kind in [Kind_::Text, Kind_::Pdf] {
         let mut c = canvas(kind);
         let image = c.image(c.layer);
         let stroke = c.free(c.other);
         c.attach(stroke);
-        assert_eq!(c.order(c.layer), [c.frame, stroke, image], "{kind:?}");
+        assert_eq!(c.order(c.layer), [c.frame, image, stroke], "{kind:?}");
         assert!(c.order(c.other).is_empty());
-        c.reorder(c.layer, stroke, true);
-        assert_eq!(c.order(c.layer), [c.frame, image, stroke]);
+        c.reorder(c.layer, stroke, false);
+        assert_eq!(c.order(c.layer), [c.frame, stroke, image]);
+    }
+}
+
+#[test]
+fn ink_reattached_to_a_frame_in_another_layer_lands_on_top() {
+    for kind in [Kind_::Text, Kind_::Pdf] {
+        let mut c = canvas(kind);
+        let ink = c.pen();
+        let image = c.image(c.other);
+        let (frame, sheet) = match kind {
+            Kind_::Text => {
+                let page = BlockKind::Page(Page::preset(Preset::A4));
+                let frame = c.d.add_block(c.other, [0., 0., 300., 400.], page).unwrap();
+                c.d.insert_node(frame, 0, NodeData::plain(Kind::Para, "text"));
+                (frame, None)
+            }
+            Kind_::Pdf => {
+                let blob = c.d.blobs.insert(b"pdf".as_slice().into());
+                let pdf = BlockKind::Pdf {
+                    blob,
+                    pages: vec![[300., 400.]],
+                };
+                let frame = c.d.add_block(c.other, [0., 0., 300., 400.], pdf).unwrap();
+                (frame, Some(c.d.pdf_pages(frame).unwrap()[0].id))
+            }
+        };
+        // The new frame is added after the image and so lies above it.
+        let above = c.image(c.other);
+        let element = c.ink(ink);
+        let moved = match sheet {
+            None => c.d.anchor(&element, frame, 0, [0.; 2], false),
+            Some(sheet) => c.d.anchor_ink_to_pdf(&element, frame, sheet),
+        };
+        assert!(moved.is_some());
+        let order = c.order(c.other);
+        assert_eq!(order[order.len() - 1], ink, "{kind:?} {image:?} {above:?}");
     }
 }
 
@@ -399,4 +435,29 @@ fn neighbouring_ink_of_one_frame_paints_as_one_run() {
         let runs = c.d.layers()[0].paint_order();
         assert_eq!(runs.len(), 2, "{kind:?} {runs:?}");
     }
+}
+
+/// Local page changes write outside the observer, so each must leave the stack as a reload reads it.
+#[test]
+fn pdf_page_changes_keep_the_stack() {
+    let mut c = canvas(Kind_::Pdf);
+    let ink = c.pen();
+    let image = c.image(c.layer);
+    let expected = [c.frame, ink, image];
+    let first = c.d.pdf_pages(c.frame).unwrap()[0].id;
+    assert!(c.d.insert_pdf_blank(c.frame, 0, [300., 400.]).is_some());
+    assert_eq!(c.order(c.layer), expected);
+    assert!(c.d.move_pdf_page(c.frame, first, 2));
+    assert_eq!(c.order(c.layer), expected);
+    assert!(c.d.set_pdf_horizontal(c.frame, true));
+    assert_eq!(c.order(c.layer), expected);
+    let frame = ElementHandle::Block(c.frame);
+    assert!(c.d.set_rect(&frame, [0., 0., 600., 400.]).is_some());
+    assert_eq!(c.order(c.layer), expected);
+    // Another file has other pages, so the ink falls back.
+    let blob = c.d.blobs.insert(b"other".as_slice().into());
+    let pages = vec![[300., 400.]];
+    c.d.set_kind(c.frame, BlockKind::Pdf { blob, pages });
+    assert_eq!(c.order(c.layer), [c.frame, image]);
+    assert_eq!(c.d.fallback_ink()[0].id, ink);
 }

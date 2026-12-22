@@ -385,6 +385,11 @@ impl Document {
         let color = stroke::first_color(body).and_then(|color| self.color_entry(color));
         let map = self.bucket_map(owner)?;
         let record = stroke_blob_bytes(id, body);
+        // Everything that can fail comes before the first change.
+        let placed = match &placement {
+            Any::Buffer(bytes) => AttachedInk::decode(bytes),
+            _ => None,
+        }?;
         // A frame moved away from the owner's layer takes new ink on top of where it shows.
         let moved = self.bucket_map(shows).filter(|_| shows != owner);
         let mut layer = (self.layers.iter_mut()).find(|l| l.id == owner && moved.is_none());
@@ -392,12 +397,12 @@ impl Document {
         let mut txn = self
             .doc
             .transact_mut_with(if layer.is_some() { LOCAL } else { CUT });
-        if let Some(color) = &color {
-            color.write(&mut txn);
-        }
         let Some(Out::YMap(register)) = map.get(&txn, destinations::INK_PLACEMENT) else {
             return None;
         };
+        if let Some(color) = &color {
+            color.write(&mut txn);
+        }
         let array = match map.get(&txn, "strokes") {
             Some(Out::YArray(a)) => a,
             _ => map.insert(&mut txn, "strokes", ArrayPrelim::default()),
@@ -419,10 +424,6 @@ impl Document {
             slot: StickyIndex::from_id(item, Assoc::After),
             source: id,
         };
-        let placed = match &placement {
-            Any::Buffer(bytes) => AttachedInk::decode(bytes),
-            _ => None,
-        }?;
         array.push_back(&mut txn, record);
         register.insert(&mut txn, id.to_string(), placement);
         self.registered_ink.insert(
@@ -438,12 +439,8 @@ impl Document {
                 inherited_from: None,
             },
         );
-        if let Some(map) = &moved
-            && let (Some(array), Some(Out::YMap(active))) =
-                (stroke_array(&txn, map), map.get(&txn, placement::ACTIVE))
-        {
-            let at = array.len(&txn);
-            Marker::write(&mut txn, &array, &active, at, id);
+        if moved.is_some() {
+            Self::mark_top(&self.buckets, &mut txn, shows, id);
         }
         drop(txn);
         if layer.is_some() {
@@ -575,7 +572,10 @@ impl Document {
                 }
             }
         }
-        Self::refresh_cut_placements(txn, records, &mut changed);
+        // A stroke just drawn is uncut and no piece inherits from it; skip the scan of every record.
+        if changed.len() != 1 || !fresh.is_some_and(|id| changed.contains(&id)) {
+            Self::refresh_cut_placements(txn, records, &mut changed);
+        }
         // A piece whose cut was undone is not its whole source stroke. It waits for a redo.
         for &id in &changed {
             if let Some(entry) = records.get(&id)
@@ -842,7 +842,8 @@ impl Document {
 
     /// Lists, for every layer, the resolved attached ink its frames carry. `changed` limits the
     /// work to those strokes; `None` lists everything again.
-    pub(super) fn hang_ink(&mut self, changed: Option<&HashSet<Id>>) {
+    /// A `fresh` stroke is listed nowhere yet, so there is nothing to drop first.
+    pub(super) fn hang_ink(&mut self, changed: Option<&HashSet<Id>>, fresh: Option<Id>) {
         let frames: HashMap<BlockId, usize> = self
             .layers
             .iter()
@@ -898,11 +899,7 @@ impl Document {
         for (layer, mut added) in self.layers.iter_mut().zip(added) {
             let old = layer.attached.len();
             match changed {
-                // The usual case, one pen stroke, needs no hashing per listed ink.
-                Some(ids) if ids.len() == 1 => {
-                    let only = ids.iter().next().copied();
-                    layer.attached.retain(|ink| Some(ink.id) != only);
-                }
+                Some(ids) if ids.len() == 1 && fresh.is_some_and(|id| ids.contains(&id)) => {}
                 Some(ids) => layer.attached.retain(|ink| !ids.contains(&ink.id)),
                 None => layer.attached.clear(),
             }
@@ -1135,7 +1132,7 @@ impl Document {
             fallback,
             scale,
         )?;
-        self.write_registered_placement(owner, id, page, placement, write)
+        self.write_registered_placement(owner, id, page, placement, write, None)
     }
 
     /// The record in effect: the geometry override, else the cut piece, else the backing.
@@ -1464,6 +1461,23 @@ impl Document {
         }
     }
 
+    /// Puts `id` on top of layer `shows`, as a stroke drawn or moved there is.
+    pub(super) fn mark_top(buckets: &MapRef, txn: &mut TransactionMut, shows: Id, id: Id) {
+        if let Some(Out::YMap(map)) = buckets.get(txn, &shows.to_string())
+            && let (Some(array), Some(Out::YMap(active))) =
+                (stroke_array(txn, &map), map.get(txn, placement::ACTIVE))
+        {
+            let at = array.len(txn);
+            Marker::write(txn, &array, &active, at, id);
+        }
+    }
+
+    /// The layer that shows attached ink, or its fallback.
+    pub(super) fn ink_layer(&self, frame: BlockId, id: Id) -> Option<Id> {
+        self.fallback_ink_layer(frame, id)
+            .or_else(|| self.find_block(frame).map(|(layer, _)| layer))
+    }
+
     /// The winning marker ordering attached ink, in the layer showing its frame.
     fn ink_marker(&self, entry: &RegisteredInk) -> Option<(Id, u32)> {
         let (layer, _) = self.find_block(entry.placement.frame())?;
@@ -1587,6 +1601,8 @@ impl Document {
         Self::posed_points(&self.doc.transact(), record, (displacement, scale))?;
         let from = Some(previous).filter(|&p| self.fallback_ink_layer(p, id).is_none());
         let write = self.moved_between(id, from, Some(page))?;
+        let onto = (self.find_block(page).map(|(layer, _)| layer))
+            .filter(|&onto| self.ink_layer(previous, id) != Some(onto));
         let record = self.registered_ink.get(&id)?;
         let placement = self.prepare_page_ink(
             page,
@@ -1597,7 +1613,7 @@ impl Document {
             fallback,
             scale,
         )?;
-        self.write_registered_placement(record.owner, id, page, placement, write)
+        self.write_registered_placement(record.owner, id, page, placement, write, onto)
     }
 
     pub(super) fn release_registered(&mut self, page: Id, id: Id) -> Option<ElementHandle> {
@@ -1887,7 +1903,7 @@ impl Document {
         if self.is_locked(element) || self.is_locked(&ElementHandle::Block(frame)) {
             return None;
         }
-        let (id, owner, previous, affine, write) = match *element {
+        let (id, owner, previous, affine, write, from_layer) = match *element {
             ElementHandle::Stroke { layer, index } => {
                 let id = self.stroke_id(layer, index)?;
                 let bases = &self.layers.iter().find(|l| l.id == layer)?.bases;
@@ -1907,6 +1923,7 @@ impl Document {
                     PreviousInkLocation::Layer(layer),
                     (offset, scale),
                     write,
+                    Some(layer),
                 )
             }
             ElementHandle::Ink { page, id } => {
@@ -1918,7 +1935,8 @@ impl Document {
                 let from = Some(page).filter(|_| self.fallback_ink_layer(page, id).is_none());
                 let write = self.moved_between(id, from, Some(frame))?;
                 let previous = PreviousInkLocation::Page(page);
-                (id, entry.owner, previous, affine, write)
+                let layer = self.ink_layer(page, id);
+                (id, entry.owner, previous, affine, write, layer)
             }
             ElementHandle::Block(_) => return None,
         };
@@ -1932,6 +1950,9 @@ impl Document {
         register.insert(&mut txn, id.to_string(), placement);
         if let Some(write) = write {
             write_override(&mut txn, write);
+        }
+        if let Some(shows) = shows.filter(|&shows| from_layer != Some(shows)) {
+            Self::mark_top(&self.buckets, &mut txn, shows, id);
         }
         drop(txn);
         self.project_pending();
@@ -1973,6 +1994,8 @@ impl Document {
         page: Id,
         placement: Any,
         write: Option<GeometryWrite>,
+        // The layer the ink moves to the top of.
+        onto: Option<Id>,
     ) -> Option<ElementHandle> {
         let mut txn = self.doc.transact_mut_with(CUT);
         let map = self.ink_placement(&txn, owner)?;
@@ -1981,6 +2004,10 @@ impl Document {
         map.insert(&mut txn, id.to_string(), placement);
         if let Some(write) = write {
             write_override(&mut txn, write);
+        }
+        if let Some(onto) = onto {
+            self.forget_markers_outside(&mut txn, &HashSet::from([id]), Some(onto));
+            Self::mark_top(&self.buckets, &mut txn, onto, id);
         }
         drop(txn);
         self.project_pending();

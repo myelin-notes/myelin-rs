@@ -2829,10 +2829,19 @@ fn edit_attached(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) 
         }
         12 => _ = d.canvas_undo(pick(3) == 0),
         13 => {
-            if let Some(at) = pdf_page(d, pdf, pick(3))
-                && pick(4) == 0
-            {
-                d.remove_pdf_page(pdf, at);
+            if let Some(at) = pdf_page(d, pdf, pick(3)) {
+                match pick(8) {
+                    0 => _ = d.remove_pdf_page(pdf, at),
+                    1 => _ = d.insert_pdf_blank(pdf, pick(2), [300., 400.]),
+                    2 => _ = d.move_pdf_page(pdf, at, pick(2)),
+                    3 => _ = d.set_pdf_horizontal(pdf, pick(2) == 0),
+                    4 if pick(4) == 0 => {
+                        let blob = d.blobs.insert(b"other".as_slice().into());
+                        let pages = vec![[300., 400.]; 2];
+                        d.set_kind(pdf, BlockKind::Pdf { blob, pages });
+                    }
+                    _ => {}
+                }
             }
         }
         14 => {

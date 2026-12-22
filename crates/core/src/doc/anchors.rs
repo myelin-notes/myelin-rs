@@ -348,6 +348,8 @@ impl Document {
     pub(super) fn hit_ink(
         &self,
         b: &Block,
+        // `b`'s own ink by id, empty unless it is a page.
+        page: &HashMap<Id, &Ink>,
         pdf: &HashMap<Id, FallbackInk>,
         ids: &[Id],
         world: [f32; 2],
@@ -355,10 +357,6 @@ impl Document {
     ) -> Option<Id> {
         let near = |q: [f32; 2], r: &[f32; 4]| {
             q[0] >= r[0] - tol && q[0] <= r[2] + tol && q[1] >= r[1] - tol && q[1] <= r[3] + tol
-        };
-        let page: HashMap<_, _> = match &b.kind {
-            BlockKind::Page(p) => p.ink.iter().map(|i| (i.id, i)).collect(),
-            _ => HashMap::new(),
         };
         ids.iter().rev().copied().find(|id| {
             if let Some(i) = page.get(id) {
@@ -543,6 +541,9 @@ impl Document {
                 register.insert(&mut txn, id.to_string(), placement);
                 if let Some(write) = write {
                     page_ink::write_override(&mut txn, write);
+                }
+                if let Some(shows) = shows.filter(|&shows| shows != layer) {
+                    Self::mark_top(&self.buckets, &mut txn, shows, id);
                 }
                 drop(txn);
                 self.origins.insert(id, origin);
@@ -750,5 +751,12 @@ impl Document {
                 Some(e.clone())
             }
         }
+    }
+}
+
+pub(super) fn page_ink_by_id(block: &Block) -> HashMap<Id, &Ink> {
+    match &block.kind {
+        BlockKind::Page(page) => page.ink.iter().map(|ink| (ink.id, ink)).collect(),
+        _ => HashMap::new(),
     }
 }

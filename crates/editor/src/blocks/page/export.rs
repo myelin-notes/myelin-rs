@@ -1,7 +1,9 @@
+use std::collections::HashMap;
+
 use myelin_core::{
     anchor::Ink,
-    block::{BlockId, BlockKind, Page},
-    doc::{Document, TextFace},
+    block::{BlockId, BlockKind, Id, Page},
+    doc::{Document, PaintRun, TextFace},
     node::Marks,
     stroke,
 };
@@ -71,6 +73,8 @@ pub enum Overlay {
         origin: [f32; 2],
         bounds: [f32; 4],
     },
+    /// The frame's own stroke, where it comes in the stack; `sheets` takes its points from `ink`.
+    Anchored(Id),
     Text {
         rect: [f32; 4],
         text: String,
@@ -89,6 +93,7 @@ impl Overlay {
     fn bounds(&self) -> [f32; 4] {
         match self {
             Self::Ink { bounds, .. } => *bounds,
+            Self::Anchored(_) => [0.; 4],
             Self::Text {
                 rect: [x, y, w, h], ..
             }
@@ -99,7 +104,7 @@ impl Overlay {
     }
 }
 
-/// What lies over a frame: strokes, text and LaTeX blocks of visible layers that touch it, in layer order, strokes under blocks.
+/// What a frame's sheet draws over its text: its own ink, and the strokes, text and LaTeX blocks of visible layers that touch it, in paint order.
 // ponytail: other page frames and PDF blocks are skipped (the TS app drew neither); rasterize a PDF block's overlap if wanted.
 pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
     let Some((_, f)) = doc.find_block(frame) else {
@@ -118,26 +123,41 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
     let hit = |b: [f32; 4]| b[0] < fx + fw && b[2] > fx && b[1] < fy + fh && b[3] > fy;
     let mut out = Vec::new();
     for l in doc.layers().iter().filter(|l| l.visible) {
-        for (index, b) in l.stroke_bounds().iter().enumerate() {
-            let [x, y, w, h] = in_frame([b[0], b[1], b[2] - b[0], b[3] - b[1]]);
-            let b = [x, y, x + w, y + h];
-            if hit(b)
-                && let Some(mut geometry) = doc.display_stroke(l.id, index as u32)
-            {
-                if let Some(inverse) = back {
-                    let Some(mapped) = into_layout(&geometry, inverse) else {
-                        continue;
-                    };
-                    geometry = mapped;
+        let bounds = l.stroke_bounds();
+        let blocks: HashMap<_, _> = doc.blocks(l.id).iter().map(|b| (b.id, b)).collect();
+        for run in l.paint_order() {
+            let e = match run {
+                PaintRun::Block(id) => blocks[&id],
+                PaintRun::Ink(of, ids) => {
+                    if of == frame {
+                        out.extend(ids.iter().map(|&id| Overlay::Anchored(id)));
+                    }
+                    continue;
                 }
-                out.push(Overlay::Ink {
-                    geometry,
-                    origin: [-fx, -fy],
-                    bounds: [b[0] - fx, b[1] - fy, b[2] - fx, b[3] - fy],
-                });
-            }
-        }
-        for e in doc.blocks(l.id) {
+                PaintRun::Strokes(range) => {
+                    for index in range {
+                        let b = bounds[index as usize];
+                        let [x, y, w, h] = in_frame([b[0], b[1], b[2] - b[0], b[3] - b[1]]);
+                        let b = [x, y, x + w, y + h];
+                        if hit(b)
+                            && let Some(mut geometry) = doc.display_stroke(l.id, index)
+                        {
+                            if let Some(inverse) = back {
+                                let Some(mapped) = into_layout(&geometry, inverse) else {
+                                    continue;
+                                };
+                                geometry = mapped;
+                            }
+                            out.push(Overlay::Ink {
+                                geometry,
+                                origin: [-fx, -fy],
+                                bounds: [b[0] - fx, b[1] - fy, b[2] - fx, b[3] - fy],
+                            });
+                        }
+                    }
+                    continue;
+                }
+            };
             let shown = e.affine().map_or(e.rect, |affine| affine.bounds(e.rect));
             let [x, y, w, h] = in_frame(shown);
             if !hit([x, y, x + w, y + h]) {
@@ -293,15 +313,19 @@ pub fn sheets(
             fill(out, &run, color, origin, limits);
         }
     };
-    for a in ink {
-        draw_ink(
-            &mut out,
-            &a.ink.geometry(),
-            a.origin,
-            [a.origin[1] + a.ink.bounds[1], a.origin[1] + a.ink.bounds[3]],
-        );
-    }
+    let ink: HashMap<_, _> = ink.iter().map(|a| (a.ink.id, a)).collect();
     for o in over {
+        if let Overlay::Anchored(id) = o {
+            if let Some(a) = ink.get(id) {
+                draw_ink(
+                    &mut out,
+                    &a.ink.geometry(),
+                    a.origin,
+                    [a.origin[1] + a.ink.bounds[1], a.origin[1] + a.ink.bounds[3]],
+                );
+            }
+            continue;
+        }
         if let Overlay::Ink {
             geometry,
             origin,
@@ -319,7 +343,7 @@ pub fn sheets(
             }
             let pt = |x: f32, y: f32| [x * PT, (y - top) * PT];
             match o {
-                Overlay::Ink { .. } => {}
+                Overlay::Ink { .. } | Overlay::Anchored(_) => {}
                 Overlay::Text {
                     rect,
                     text,

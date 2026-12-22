@@ -353,8 +353,8 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [ ] Attaching or releasing many strokes is quadratic, as it was before: 2,000 pieces take 2.3 s to attach and about 12 s to release.
 - [x] Raise and lower in the selection bar, and images from a web address with their `sourceUrl` (`reorder`, `authoring_ui`, `fetch_image`). 870 tests pass. Not checked in the running app or over real HTTPS.
 - [x] D109: ink drawn over an image on a page or PDF is above it, and attached ink can be raised and lowered (`ink_order`, editor `reorder`, random ink runs in `contract`). `pageInk` is removed. 905 tests pass. Not checked on screen.
-- [ ] Page export still orders ink by the placement's old `order` number, so it can differ from the screen.
-- [ ] Adding a stroke walks the whole array: 3.7 ms at 100,000 strokes.
+- [x] Page export draws ink in the on-screen order (`page_export`). Replacing a PDF's source updates its attached ink at once, as a reload does (`ink_order`).
+- [x] Adding a stroke no longer walks the whole array: 0.01 ms attached and 0.001 ms free at 100,000 strokes (yrs `the_tail_hint_changes_no_update`). The next draw still rebuilds the paint order, 3.2 to 3.8 ms at 100,000 attached strokes.
 - [ ] Moving a frame to another layer puts its ink directly above it, under images there. The app has no control for such a move yet.
 - [x] D107 and D108: code blocks run inside table cells with linked output cards, and two peers changing one later cell block add no duplicate (`cell_code`, `code_ui`, random runs in `contract`). Not checked on screen.
 - [x] The contract gives the key, type, range and default of every block, node, table and anchor field. The tables were written from the code. An independent check of each cell is part of 2.10.
