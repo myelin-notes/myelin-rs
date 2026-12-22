@@ -294,6 +294,7 @@ fn malformed_remote_tables_render_empty_and_never_panic() {
             rows: vec![vec!["v".into()]],
             col_style: vec![vec![]],
             ratios: Vec::new(),
+            widths: Vec::new(),
             head: vec![0],
             cells: Vec::new(),
         }

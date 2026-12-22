@@ -19,7 +19,7 @@ use super::{
     slash,
 };
 
-pub use cell::{CellAt, CellSel, Resize, TableCmd, resize_ratios};
+pub use cell::{CellAt, CellSel, MIN_COLUMN_RATIO, Resize, TableCmd, resize_ratios};
 pub use nest::{NestKind, Nested};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]

@@ -1,5 +1,7 @@
 mod common;
 
+use std::num::NonZeroU32;
+
 use common::*;
 use myelin_core::{
     block::{BlockId, LineSpacing},
@@ -571,4 +573,74 @@ fn first_typing_in_a_cell_made_by_a_concurrent_row_and_column_keeps_both_peers_t
     // Undoing one peer's typing leaves the other's.
     assert!(a.page_undo(page, false));
     assert_eq!(grid(&a, page)[2][1], "from b");
+}
+
+#[test]
+fn cell_widths_follow_their_columns_through_merges_peers_undo_and_reload() {
+    let mut t = texts_table(&[&["M", "", "c"], &["", "", "f"], &["g", "h", "i"]]);
+    t.data_mut(0, 0).span = [2, 2];
+    t.widths = vec![(0, 0, 120), (0, 1, 80), (0, 2, 60), (2, 1, 80)];
+    let (mut a, mut b, page) = shared(t.clone());
+    assert_eq!(table(&a, page).widths, t.widths);
+    assert_eq!(table(&b, page).widths, t.widths);
+    assert_eq!(fields(&peer(&a)).iter().filter(|f| *f == "w").count(), 4);
+
+    // One peer inserts a column inside the merged cell while the other edits a width.
+    a.table_add_col(page, 0, 1).unwrap();
+    b.page_undo_boundary(page);
+    b.set_table_width(page, 0, 0, 1, NonZeroU32::new(90))
+        .unwrap();
+    sync(&mut a, &mut b);
+    let want = [(0, 0, 120), (0, 2, 90), (0, 3, 60), (2, 2, 80)];
+    for d in [&a, &b, &Document::load(&a.encode()).unwrap()] {
+        assert_eq!(table(d, page).widths, want);
+        assert_eq!(table(d, page).span(0, 0), [3, 2]);
+    }
+    // Under a merged cell only its first row holds widths.
+    assert!(
+        a.set_table_width(page, 0, 1, 1, NonZeroU32::new(5))
+            .is_none()
+    );
+
+    // The content outlives its first row, and its widths go with it.
+    a.table_remove_row(page, 0, 0).unwrap();
+    assert_eq!(
+        table(&a, page).widths,
+        [(0, 0, 120), (0, 2, 90), (1, 2, 80)]
+    );
+    a.set_table_width(page, 0, 0, 0, None).unwrap();
+    assert_eq!(table(&a, page).widths, [(0, 2, 90), (1, 2, 80)]);
+    let copy = table(&a, page).sub((1, 1), (1, 3));
+    assert_eq!(copy.widths, [(0, 1, 80)]);
+
+    assert!(b.page_undo(page, false));
+    assert_eq!(table(&b, page).width(0, 2), Some(80));
+}
+
+#[test]
+fn a_malformed_cell_width_is_ignored_beside_valid_ones() {
+    let (a, _, page) = shared(texts_table(&[&["a", "b", "c", "d", "e", "f"]]));
+    let columns = table(&a, page).columns;
+    let yd = peer(&a);
+    let record = records(&yd).remove(0);
+    {
+        let mut txn = yd.transact_mut();
+        let values = [
+            Any::from(0),
+            Any::from(-5),
+            Any::from(1.5),
+            Any::from(f64::NAN),
+            Any::from("90"),
+            Any::from(90.0),
+        ];
+        for (col, value) in columns.iter().zip(values) {
+            record.insert(&mut txn, format!("{col}:w"), value);
+        }
+    }
+    let update = yd.transact().encode_state_as_update_v1(&Default::default());
+    let mut bytes = a.encode()[..8].to_vec();
+    bytes.extend(update);
+    let read = table(&Document::load(&bytes).unwrap(), page);
+    assert_eq!(read.widths, [(0, 5, 90)]);
+    assert_eq!(read.header, ["a", "b", "c", "d", "e", "f"]);
 }

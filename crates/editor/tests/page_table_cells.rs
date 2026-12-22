@@ -225,3 +225,54 @@ fn dragging_a_boundary_resizes_the_pair_as_one_undo() {
     r.undo();
     assert!(table(&r).ratios.is_empty());
 }
+
+#[test]
+fn stored_cell_widths_size_the_table_until_its_boundary_is_dragged() {
+    let mut t = texts(&[&["a", "b", "c"], &["d", "e", "f"]]);
+    // Only the first row counts.
+    t.widths = vec![(0, 0, 60), (0, 1, 36), (0, 2, 24), (1, 0, 90)];
+    let mut r = rig(t.clone());
+    let full = rig(texts(&[&["a"]])).relayout().table_box(1).unwrap().w;
+    let laid = r.relayout();
+    let tb = laid.table_box(1).unwrap();
+    assert_eq!(
+        (tb.w, &tb.edges[..]),
+        (120.0, &[0.0, 60.0, 96.0, 120.0][..])
+    );
+
+    let edges = |widths: &[(usize, usize, u32)]| {
+        let mut t = t.clone();
+        t.widths = widths.to_vec();
+        rig(t).relayout().table_box(1).unwrap().edges.clone()
+    };
+    let rest = 60.0 + (full - 60.0) / 2.0;
+    assert_eq!(edges(&[(0, 0, 60)]), [0.0, 60.0, rest, full]);
+    // Too wide for the page: shrunk in proportion, and a column without a width keeps some room.
+    let huge = edges(&[(0, 0, 30_000), (0, 1, 10_000)]);
+    assert!((huge[3] - full).abs() < 0.01 && huge[3] - huge[2] > full * 0.05);
+    assert!((huge[1] / huge[2] - 0.75).abs() < 1e-3);
+    assert!(edges(&[(0, 0, 1), (0, 1, 1), (0, 2, 1)])[3] == 3.0);
+
+    r.ed.start_resize(&r.doc, 1, 0, 0.0);
+    r.ed.drag(&mut r.doc, [-30.0, 0.0]);
+    r.ed.end_resize(&mut r.doc);
+    let laid = r.relayout();
+    let tb = laid.table_box(1).unwrap();
+    assert!((tb.w - full).abs() < 0.01 && (tb.edges[1] - full * 0.25).abs() < 0.01);
+    assert_eq!(table(&r).widths, t.widths);
+}
+
+#[test]
+fn a_copied_block_of_cells_brings_its_widths_and_clears_old_ones() {
+    let mut t = texts(&[&["a", "b"], &["c", "d"]]);
+    t.widths = vec![(0, 0, 70), (1, 0, 90), (1, 1, 50)];
+    let mut r = rig(t);
+    r.ed.enter_cell(&mut r.doc, 1, 0, 0, CellAt::End);
+    go(&mut r, Dir::Right, true);
+    let item = r.ed.selected(&r.doc).unwrap();
+    r.ed.enter_cell(&mut r.doc, 1, 1, 0, CellAt::Start);
+    r.ed.paste_clipboard(&mut r.doc, &item);
+    assert_eq!(table(&r).widths, [(0, 0, 70), (1, 0, 70)]);
+    r.undo();
+    assert_eq!(table(&r).widths, [(0, 0, 70), (1, 0, 90), (1, 1, 50)]);
+}

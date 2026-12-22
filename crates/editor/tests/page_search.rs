@@ -100,6 +100,7 @@ fn finds_in_table_cells_in_reading_order() {
         ],
         col_style: vec![Vec::new(); 2],
         ratios: Vec::new(),
+        widths: Vec::new(),
         head: vec![0],
         cells: Vec::new(),
     };

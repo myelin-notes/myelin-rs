@@ -8,11 +8,7 @@ Path prefixes: `C/` is `crates/core/src/`, `Ed/` is `crates/editor/src/`, `CT/` 
 
 ## Blockers
 
-These Tauri fields, or some of their values, have no Rust home.
-
-| ID | Field | What would be lost |
-|---|---|---|
-| B4 | table cell `colwidth` | Pixel column widths, if present. Tauri has no column resize plugin that writes it. Pasted HTML can. `colRatios` is stored. |
+None. Every Tauri field has a Rust home.
 
 ## Partial losses
 
@@ -156,14 +152,14 @@ Same attributes in page text, captions, cells and boxes (`C/node.rs`).
 
 ## Tables
 
-Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:head`, cell `<col>` Y.Text with `<col>:h`, `:ls`, `:k`, `:cols`, `:rows` (`C/table.rs`, `C/doc/tables.rs`).
+Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:head`, cell `<col>` Y.Text with `<col>:h`, `:ls`, `:k`, `:w`, `:cols`, `:rows` (`C/table.rs`, `C/doc/tables.rs`).
 
 | ID | Tauri (`E/page-frame/pm/schema.ts`) | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
 | B1 | rows, columns, cell text | Column and row UUIDs; one Y.Text per cell. | form | `CT/table_cells.rs` every_cell_field_persists_reloads_and_reaches_a_peer |
 | B2 | `table_header` cells anywhere | Row `head` flag and per-cell `<col>:h` override. | form | same |
 | B3 | `colRatios` array | `colRatios` map column UUID to number. Applies only with every column present. Back: list in column order. | form | same |
-| B4 | `colwidth` | None. | missing | no test |
+| B4 | `colwidth` array or null | `<col>:w` px integer for each covered column that has a width. Back: list the widths of the covered columns with 0 for none, or null when all are absent. Sizes the columns when `colRatios` does not apply, as in Tauri, but shrinks to fit the page where Tauri overflows it. | form | `CT/table_cells.rs` cell_widths_follow_their_columns_through_merges_peers_undo_and_reload; `ET/page_table_cells.rs` stored_cell_widths_size_the_table_until_its_boundary_is_dragged |
 | B5 | `colspan`, `rowspan` | `<col>:cols`, `<col>:rows` list covered UUIDs. Back: count them. No command creates or splits merged cells. | unreachable | `CT/table_cells.rs` removing_the_first_column_or_row_of_a_merged_cell_keeps_its_content |
 | B6 | several textblocks per cell | Embeds `{block: kind}` split the cell text; `<col>:k` is the first block's kind. | form | `CT/table_cells.rs` every_cell_field_... |
 | B7 | marks and inline atoms in cells | Attributes and embeds on the cell text. | same | `CT/table_cells.rs` every_cell_field_... |

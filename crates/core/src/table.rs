@@ -26,6 +26,7 @@ pub(crate) const COL: &str = "col.";
 /// Row record keys; cell records are `<column>:<field>` beside the cell's text at `<column>`.
 pub(crate) const HEAD: &str = ":head";
 pub(crate) const GONE: &str = ":gone";
+pub(crate) const WIDTH: &str = ":w";
 
 #[derive(
     serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash,
@@ -70,6 +71,9 @@ pub struct Table {
     /// Relative column widths; empty means even.
     #[serde(default)]
     pub ratios: Vec<f64>,
+    /// Cell widths in px as (row, column, width), ordered; a merged cell's lie along its first row.
+    #[serde(default)]
+    pub widths: Vec<(usize, usize, u32)>,
     /// Ascending rows whose cells are header cells unless their record says otherwise.
     #[serde(default)]
     pub head: Vec<usize>,
@@ -171,6 +175,13 @@ impl Table {
         self.data(row, col)
             .and_then(|d| d.header)
             .unwrap_or_else(|| self.head.binary_search(&row).is_ok())
+    }
+
+    pub fn width(&self, row: usize, col: usize) -> Option<u32> {
+        let i = self
+            .widths
+            .binary_search_by_key(&(row, col), |w| (w.0, w.1));
+        i.ok().map(|i| self.widths[i].2)
     }
 
     /// Columns and rows a cell covers.
@@ -281,6 +292,12 @@ impl Table {
             header: texts(lo.0),
             rows: (lo.0 + 1..hi.0 + 1).map(texts).collect(),
             ratios: Vec::new(),
+            widths: self
+                .widths
+                .iter()
+                .filter(|w| (lo.0..=hi.0).contains(&w.0) && columns.contains(&w.1))
+                .map(|w| (w.0 - lo.0, w.1 - lo.1, w.2))
+                .collect(),
             head: (lo.0..hi.0 + 1)
                 .filter(|r| self.head.contains(r))
                 .map(|r| r - lo.0)
@@ -477,6 +494,23 @@ fn apply(data: &mut CellData, field: &str, value: &Any) {
 
 type Fields = Vec<(Arc<str>, Any)>;
 
+fn read_width(value: &Any) -> Option<u32> {
+    let Any::Number(n) = value else { return None };
+    n.as_f64()
+        .filter(|w| w.fract() == 0. && (1. ..=f64::from(u32::MAX)).contains(w))
+        .map(|w| w as u32)
+}
+
+/// The widths in a row record as (column, width).
+fn read_widths<'a>(
+    fields: &'a Fields,
+    col_at: impl Fn(&str) -> Option<usize> + 'a,
+) -> impl Iterator<Item = (usize, u32)> + 'a {
+    fields
+        .iter()
+        .filter_map(move |(k, v)| Some((col_at(k.strip_suffix(WIDTH)?)?, read_width(v)?)))
+}
+
 fn read_cell(
     txn: &impl ReadTxn,
     text: Option<&TextRef>,
@@ -526,6 +560,7 @@ fn merge(
     columns: &[String],
     grid: &mut [Vec<String>],
     cells: &mut Vec<CellData>,
+    widths: &mut Vec<(usize, usize, u32)>,
 ) {
     let row_at = |id: &str| {
         id.parse::<Id>()
@@ -617,6 +652,14 @@ fn merge(
                 || (anchor.0..anchor.0 + h).contains(&d.row)
                     && (anchor.1..anchor.1 + w).contains(&d.column))
         });
+        // They stay in the record of the content, which may no longer be the first row shown.
+        let covered = anchor.1..anchor.1 + w;
+        widths.retain(|w| !((anchor.0..anchor.0 + h).contains(&w.0) && covered.contains(&w.1)));
+        widths.extend(
+            read_widths(&span.fields, col_at)
+                .filter(|w| covered.contains(&w.0))
+                .map(|(c, px)| (anchor.0, c, px)),
+        );
         grid[anchor.0][anchor.1] = text;
         if !data.is_plain() {
             cells.push(data);
@@ -711,6 +754,7 @@ pub(crate) fn read_table(txn: &impl ReadTxn, m: &MapRef) -> Table {
     }
 
     let (mut grid, mut cells, mut head) = (Vec::new(), Vec::new(), Vec::new());
+    let mut widths = Vec::new();
     let ids: Vec<Id> = live.iter().map(|(row, _)| row.id).collect();
     for (r, (row, texts)) in live.into_iter().enumerate() {
         if row
@@ -720,6 +764,9 @@ pub(crate) fn read_table(txn: &impl ReadTxn, m: &MapRef) -> Table {
         {
             head.push(r);
         }
+        widths.extend(
+            read_widths(&row.fields, |c| index.get(c).copied()).map(|(c, px)| (r, c, px)),
+        );
         let values: Vec<String> = texts
             .iter()
             .enumerate()
@@ -735,8 +782,17 @@ pub(crate) fn read_table(txn: &impl ReadTxn, m: &MapRef) -> Table {
         grid.push(values);
     }
     if !spans.is_empty() {
-        merge(txn, spans, &ids, &columns, &mut grid, &mut cells);
+        merge(
+            txn,
+            spans,
+            &ids,
+            &columns,
+            &mut grid,
+            &mut cells,
+            &mut widths,
+        );
     }
+    widths.sort_unstable();
     let mut grid = grid.into_iter();
     let header = grid.next().unwrap_or_else(|| vec![String::new(); n]);
     Table {
@@ -746,6 +802,7 @@ pub(crate) fn read_table(txn: &impl ReadTxn, m: &MapRef) -> Table {
         align,
         col_style,
         ratios,
+        widths,
         head,
         cells,
     }
@@ -851,6 +908,9 @@ pub(crate) fn prelim(t: &Table, ids: &[String]) -> MapPrelim {
         record.insert(TOKEN.into(), In::from(marker.token_bytes()));
         if t.head.contains(&r) {
             record.insert(HEAD.into(), In::from(Any::Bool(true)));
+        }
+        for &(_, c, px) in t.widths.iter().filter(|w| w.0 == r && w.1 < n && w.2 > 0) {
+            record.insert(key(&ids[c], "w").into(), In::from(Any::from(px)));
         }
         for d in own {
             let col = &ids[d.column];

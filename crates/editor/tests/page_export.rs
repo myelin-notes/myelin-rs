@@ -275,6 +275,7 @@ fn markdown_export_writes_tables_as_gfm() {
         rows: vec![vec!["x".into(), "y|z".into()]],
         col_style: vec![Vec::new(); 2],
         ratios: Vec::new(),
+        widths: Vec::new(),
         head: vec![0],
         cells: Vec::new(),
     };

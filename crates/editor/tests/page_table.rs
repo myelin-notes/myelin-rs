@@ -17,6 +17,7 @@ fn table(rows: &[&[&str]]) -> Table {
         rows: rows[1..].iter().map(row).collect(),
         col_style: vec![Vec::new(); n],
         ratios: Vec::new(),
+        widths: Vec::new(),
         head: vec![0],
         cells: Vec::new(),
     }

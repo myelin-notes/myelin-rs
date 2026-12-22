@@ -8,6 +8,7 @@ use myelin_core::{
 
 use super::{
     highlight,
+    input::MIN_COLUMN_RATIO,
     paginate::{At, Item, paginate},
     para::{
         BODY_SIZE, CALLOUT_TINT, CODE_BG, INDENT, LINE_H, Para, Role, Style, Widget, para,
@@ -625,11 +626,32 @@ fn row_groups(t: &Table) -> Vec<Range<usize>> {
     out
 }
 
+/// `edges` from the first row's stored widths, which set the table's width when every column has one.
+/// Columns without one share what is left. Widths too large for the page shrink to fit it.
+fn px_edges(t: &Table, cols: usize, width: f32) -> Vec<f32> {
+    let known: f64 = (0..cols).filter_map(|c| t.width(0, c)).map(f64::from).sum();
+    let unset = (0..cols).filter(|&c| t.width(0, c).is_none()).count() as f64;
+    let width = f64::from(width);
+    let floor = (width * MIN_COLUMN_RATIO).min(width / cols as f64);
+    let scale = ((width - floor * unset) / known).min(1.0);
+    let share = (width - known * scale) / unset.max(1.0);
+    let mut at = 0.0;
+    std::iter::once(0.0)
+        .chain((0..cols).map(|c| {
+            at += t.width(0, c).map_or(share, |w| f64::from(w) * scale);
+            at as f32
+        }))
+        .collect()
+}
+
 /// Left edge of each column and the right edge of the last.
 fn edges(t: &Table, width: f32) -> Vec<f32> {
     let cols = t.columns.len().max(1);
     let total: f64 = t.ratios.iter().sum();
     if t.ratios.len() != cols || total <= 0.0 {
+        if t.widths.first().is_some_and(|w| w.0 == 0) {
+            return px_edges(t, cols, width);
+        }
         return (0..=cols)
             .map(|c| c as f32 * (width / cols as f32))
             .collect();
@@ -698,7 +720,7 @@ fn shape_grid(
             let data = t.data(row, col);
             let header = t.is_header(row, col);
             let span = data.map_or([1, 1], |d| d.span);
-            let inner = edges[col + span[0]] - edges[col] - 2.0 * CELL_PAD[0];
+            let inner = (edges[col + span[0]] - edges[col] - 2.0 * CELL_PAD[0]).max(1.0);
             let first = blocks.len();
             let mut height = 0.0;
             let mut push = |at: usize, source: usize, mut para: Para| {
@@ -1200,7 +1222,7 @@ pub(super) fn layout_gaps_with_spacing(
             let mut tb = TableBox {
                 node: pi,
                 x: g.margin,
-                w: content_w,
+                w: grid.edges[grid.edges.len() - 1],
                 edges: grid.edges.clone(),
                 rows: Vec::with_capacity(at.len()),
                 merged: t

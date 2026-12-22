@@ -459,3 +459,7 @@ When two peers add a row and a column at the same time, the cell where they cros
 ## D98 — Fallback of ink on a turned page or PDF
 
 A placement's fallback holds a position and a uniform scale. Ink attached to a rotated page can therefore show unrotated when its target cannot be found. A adds a linear map to the placement. B leaves the format alone and rewrites the fallback and geometry when a page is removed locally. Selected B. A needs a new placement version and 16 bytes per ink on a turned frame, and helps only when a text anchor cannot be found, when one peer removes the page while another turns its ink, or when a removed page returns other than by undo. The ink stays present and editable in all of them.
+
+## D99 — Table cell `colwidth`
+
+The owner keeps the field. Tauri stores one px width per column a cell covers and, when `colRatios` is unset, sizes the table from the first row. A stores that array on the cell. B stores one number per covered column under the column's key in the row record. Selected B. Both cost nothing for cells without widths. B needs about 40 more bytes for each extra column of a merged cell, but stays aligned when peers add, move or remove columns, and two peers' edits to different columns merge. In memory a table holds a list with one entry per stored width. Tauri lets a table wider than the page run off it. Rust shrinks it to fit, so no text leaves the page or the export.

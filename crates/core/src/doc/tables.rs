@@ -11,7 +11,7 @@ use crate::{
     },
 };
 use sha2::{Digest, Sha256};
-use std::ops::Range;
+use std::{num::NonZeroU32, ops::Range};
 use yrs::{
     BranchID, Text, TextPrelim, TextRef,
     block::{BLOCK_ITEM_TYPE_REF_NUMBER, HAS_PARENT_SUB},
@@ -422,6 +422,29 @@ impl Document {
                     Some(s) => drop(record.insert(txn, key(&col, "ls"), s.as_str())),
                     None => drop(record.remove(txn, &key(&col, "ls"))),
                 }
+            }
+            Some(())
+        })
+    }
+
+    /// Sets or clears the stored width in px of a cell, or of one column under a merged cell.
+    pub fn set_table_width(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        col: usize,
+        px: Option<NonZeroU32>,
+    ) -> Option<()> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            let anchor = t.anchor(row, col);
+            let key = key(t.columns.get(col)?, "w");
+            // Only a merged cell's first row holds widths.
+            let (record, _) =
+                home(txn, m, t, anchor.0, anchor.1).filter(|_| anchor.0 == row)?;
+            match px {
+                Some(px) => drop(record.insert(txn, key, px.get())),
+                None => drop(record.remove(txn, &key)),
             }
             Some(())
         })

@@ -1,4 +1,4 @@
-use std::ops::Range;
+use std::{num::NonZeroU32, ops::Range};
 
 use myelin_core::{
     block::Id,
@@ -45,7 +45,7 @@ pub struct Resize {
 }
 
 /// The narrowest column a drag leaves, as a fraction of the table.
-const MIN_COLUMN_RATIO: f64 = 0.06;
+pub const MIN_COLUMN_RATIO: f64 = 0.06;
 
 /// Moves the boundary after column `index` by `delta` of the table width, within the pair's room.
 pub fn resize_ratios(ratios: &[f64], index: usize, delta: f64) -> Vec<f64> {
@@ -944,10 +944,18 @@ impl PageEdit {
         }
         for r in 0..source.row_count() {
             for col in 0..source.columns.len() {
+                let (row, column) = (r0 + r, c0 + col);
+                let width = source.width(r, col);
+                if self
+                    .table(doc)
+                    .is_some_and(|t| t.width(row, column) != width)
+                {
+                    let width = width.and_then(NonZeroU32::new);
+                    doc.set_table_width(id, n, row, column, width);
+                }
                 if source.anchor(r, col) != (r, col) {
                     continue;
                 }
-                let (row, column) = (r0 + r, c0 + col);
                 let Some(Kind::Table(t)) = doc.nodes(id).get(n).map(|x| &x.kind) else {
                     return;
                 };
