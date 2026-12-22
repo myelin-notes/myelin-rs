@@ -468,9 +468,10 @@ impl PageEditor {
                 let rect = v
                     .doc
                     .find_block(ed.id)
-                    .map(|(_, e)| v.session.block_rect(e));
-                if let Some((c, r)) = caret.zip(rect) {
+                    .map(|(_, e)| (v.session.block_rect(e), v.session.block_affine(e)));
+                if let Some((c, (r, affine))) = caret.zip(rect) {
                     let at = [r[0] + c.x, r[1] + c.y];
+                    let at = affine.map_or(at, |a| a.apply(at));
                     let bytes = bytes.into();
                     crate::blocks::image::insert_in_page(
                         &mut v.session,

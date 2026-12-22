@@ -600,14 +600,37 @@ impl Block {
         )
     }
 
-    /// Derives the visual bounding rect without updating authored layout measurements.
+    /// The layout-to-world map for this block laid out at `rect` with `transform`, either of which may
+    /// be an uncommitted preview; `None` when identity. A flag is a point, so it only translates.
+    pub fn affine_at(
+        &self,
+        rect: [f32; 4],
+        transform: crate::transform::Transform,
+    ) -> Option<crate::transform::Affine> {
+        // Asked of every block on every hit test and frame.
+        if transform == crate::transform::Transform::IDENTITY {
+            return None;
+        }
+        let transform = if matches!(self.kind, BlockKind::Flag { .. }) {
+            crate::transform::Transform::new(transform.translation(), [1.; 2], 0.)?
+        } else {
+            transform
+        };
+        transform.around([rect[0], rect[1]])
+    }
+
+    pub fn affine(&self) -> Option<crate::transform::Affine> {
+        self.affine_at(self.rect, self.transform)
+    }
+
+    /// Derives the visual bounding rect without updating authored layout measurements; `None` when
+    /// the stored values put it outside finite coordinates.
     pub fn visual_bounds(&self) -> Option<[f32; 4]> {
-        let [_, _, w, h] = self.rect;
-        let [x0, y0, x1, y1] = self.world_transform()?.world_bounds([0., 0., w, h])?;
-        let size = [x1 - x0, y1 - y0];
-        size.iter()
-            .all(|value| value.is_finite())
-            .then_some([x0, y0, size[0], size[1]])
+        let Some(affine) = self.affine() else {
+            return Some(self.rect);
+        };
+        let bounds = affine.bounds(self.rect);
+        bounds.iter().all(|v| v.is_finite()).then_some(bounds)
     }
 
     pub(crate) fn stack_key(&self) -> (bool, u32, BlockId) {
@@ -616,6 +639,22 @@ impl Block {
 
     /// Whether `p` is on the block; shapes hit by outline (or fill), everything else by its rect.
     pub fn contains(&self, p: [f32; 2], tol: f32) -> bool {
+        let Some(affine) = self.affine() else {
+            return self.contains_layout(p, tol);
+        };
+        match affine.inverse() {
+            Some(inverse) => {
+                let [sx, sy] = affine.stretch();
+                self.contains_layout(inverse.apply(p), tol / sx.min(sy))
+            }
+            // Collapsed: only its finite bounds are left to pick it up by.
+            None => self.visual_bounds().is_some_and(|[x, y, w, h]| {
+                p[0] >= x - tol && p[0] <= x + w + tol && p[1] >= y - tol && p[1] <= y + h + tol
+            }),
+        }
+    }
+
+    fn contains_layout(&self, p: [f32; 2], tol: f32) -> bool {
         match &self.kind {
             BlockKind::Shape {
                 shape,

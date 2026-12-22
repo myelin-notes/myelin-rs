@@ -22,6 +22,39 @@ struct Uniforms {
     pattern: u32,
     _pad: [f32; 2],
     grid_color: [f32; 4],
+    linear: [f32; 4],
+    shift: [f32; 2],
+    _pad2: [f32; 2],
+}
+
+/// A block drawn through its transform: its records stay in layout coordinates.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    /// A layout point and where it shows, so far-off blocks keep their precision.
+    pub pivot: [f32; 2],
+    pub at: [f32; 2],
+    /// The transform's linear part over `stretch`.
+    pub linear: [f32; 4],
+    /// Pixels per layout unit relative to the camera's, which sizes tessellation and edges.
+    pub stretch: f32,
+}
+
+impl Placed {
+    /// `None` when nothing of the block can show.
+    pub fn new(affine: myelin_core::transform::Affine, pivot: [f32; 2]) -> Option<Self> {
+        let [sx, sy] = affine.stretch();
+        let stretch = sx.max(sy);
+        let at = affine.apply(pivot);
+        let linear = affine.linear().map(|v| v / stretch);
+        // Past this a block is nothing but one colour, and pixel maths overflows.
+        (stretch > 0.0 && stretch <= 1e6 && at.iter().chain(&linear).all(|v| v.is_finite()))
+            .then_some(Self {
+                pivot,
+                at,
+                linear,
+                stretch,
+            })
+    }
 }
 
 #[repr(C)]
@@ -173,6 +206,7 @@ pub struct Frame<'a> {
     pub fills: &'a [FillVertex],
     pub textures: &'a TextureCache,
     pub glyph_atlas: &'a wgpu::BindGroup,
+    pub(crate) placed: &'a [Placed],
 }
 
 pub struct LayerDraw<'a> {
@@ -189,6 +223,8 @@ pub struct LayerDraw<'a> {
     pub fills: Range<u32>,
     pub live: bool,
     pub preview: bool,
+    /// Index into `Frame::placed`.
+    pub transform: Option<usize>,
 }
 
 struct LiveStrokeBuffer {
@@ -214,6 +250,9 @@ pub struct Renderer {
     globals: wgpu::BindGroup,
     moved_uniforms: wgpu::Buffer,
     moved_globals: wgpu::BindGroup,
+    globals_layout: wgpu::BindGroupLayout,
+    // One uniform buffer per transformed block on screen, kept for reuse.
+    placed: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     points_layout: wgpu::BindGroupLayout,
     quad_layout: wgpu::BindGroupLayout,
     quad_pipeline: wgpu::RenderPipeline,
@@ -232,6 +271,28 @@ pub struct Renderer {
     full: LiveStrokeBuffer,
     uploaded: Option<(Palette, [u8; 3])>,
     colors: [[f32; 4]; 256],
+}
+
+fn globals_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    palette: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ink-globals"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: palette.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 pub fn srgb_to_linear(c: f32) -> f32 {
@@ -362,22 +423,7 @@ impl Renderer {
                     ),
                 ],
             });
-        let globals_for = |u: &wgpu::Buffer| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ink-globals"),
-                layout: &globals_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: u.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: palette.as_entire_binding(),
-                    },
-                ],
-            })
-        };
+        let globals_for = |u| globals_group(device, &globals_layout, u, &palette);
         let (globals, moved_globals) = (globals_for(&uniforms), globals_for(&moved_uniforms));
         let points_layout = gpu::points_layout(device);
         let blend = |(src_factor, dst_factor, operation)| wgpu::BlendComponent {
@@ -566,6 +612,8 @@ impl Renderer {
             globals,
             moved_uniforms,
             moved_globals,
+            globals_layout,
+            placed: Vec::new(),
             points_layout,
             quad_layout,
             quad_pipeline,
@@ -640,7 +688,7 @@ impl Renderer {
         f: &Frame,
     ) -> u32 {
         let px_per_unit = f.zoom * f.scale;
-        let n_max = ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16);
+        let n_max = subdivisions(px_per_unit);
         let (grid_step, grid_minor_alpha) = grid_level(f.zoom);
         let tile = f
             .tile
@@ -673,8 +721,33 @@ impl Renderer {
             },
             _pad: [0.0; 2],
             grid_color: f.grid_color,
+            linear: [1.0, 0.0, 0.0, 1.0],
+            shift: [0.0; 2],
+            _pad2: [0.0; 2],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        while self.placed.len() < f.placed.len() {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ink-placed-uniforms"),
+                size: size_of::<Uniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = globals_group(device, &self.globals_layout, &buffer, &self.palette);
+            self.placed.push((buffer, group));
+        }
+        for (p, (buffer, _)) in f.placed.iter().zip(&self.placed) {
+            let px = px_per_unit * p.stretch;
+            let placed = Uniforms {
+                offset: p.pivot.map(|v| -v),
+                px_per_unit: px,
+                n_max: subdivisions(px),
+                linear: p.linear,
+                shift: [0, 1].map(|i| (p.at[i] + f.offset[i]) * px_per_unit),
+                ..u
+            };
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&placed));
+        }
         if f.layers.iter().any(|l| !l.moved.is_empty()) {
             u.offset = [f.offset[0] + f.moved_by[0], f.offset[1] + f.moved_by[1]];
             queue.write_buffer(&self.moved_uniforms, 0, bytemuck::bytes_of(&u));
@@ -760,6 +833,14 @@ impl Renderer {
             pass.set_pipeline(&self.packed_ink.ink);
             let mut live_drawn = live_points == 0;
             for layer in f.layers {
+                let (globals, verts) = match layer.transform {
+                    Some(i) => (
+                        &self.placed[i].1,
+                        2 * (subdivisions(px_per_unit * f.placed[i].stretch) + 3),
+                    ),
+                    None => (&self.globals, verts),
+                };
+                pass.set_bind_group(0, globals, &[]);
                 if !layer.quads.is_empty() {
                     pass.set_vertex_buffer(0, self.quad_buf.buf.slice(..));
                     let mut bound = None;
@@ -803,7 +884,6 @@ impl Renderer {
                     pass.draw(layer.fills.clone(), 0..1);
                 }
                 pass.set_pipeline(&self.packed_ink.ink);
-                pass.set_bind_group(0, &self.globals, &[]);
                 if !layer.ranges.is_empty() {
                     pass.set_bind_group(1, layer.bind_group, &[]);
                 }
@@ -828,7 +908,7 @@ impl Renderer {
                             layer.highlights,
                         );
                     }
-                    pass.set_bind_group(0, &self.globals, &[]);
+                    pass.set_bind_group(0, globals, &[]);
                 }
                 if !layer.anchored.is_empty() {
                     pass.set_bind_group(1, &self.anchored.bind_group, &[]);
@@ -870,6 +950,7 @@ impl Renderer {
                 }
             }
             if !live_drawn {
+                pass.set_bind_group(0, &self.globals, &[]);
                 pass.set_bind_group(1, &self.live.bind_group, &[]);
                 self.packed_ink
                     .draw_strokes(&mut pass, verts, 0..live_points, live_hl);
@@ -902,6 +983,11 @@ impl InkPipelines {
             pass.set_pipeline(&self.ink);
         }
     }
+}
+
+/// Most subdivisions per ink segment at `px_per_unit`.
+fn subdivisions(px_per_unit: f32) -> u32 {
+    ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16)
 }
 
 /// Port of myelin's `backgroundGridLevel`.
@@ -952,6 +1038,7 @@ mod tests {
         strokes: &[Vec<P3>],
         passes: bool,
         zoom: f32,
+        placed: &[Placed],
     ) -> Vec<u8> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut r = Renderer::new(device, queue, format);
@@ -1006,6 +1093,7 @@ mod tests {
             fills: 0..0,
             live: false,
             preview: false,
+            transform: (!placed.is_empty()).then_some(0),
         };
         let frame = Frame {
             offset: [0.0; 2],
@@ -1030,6 +1118,7 @@ mod tests {
             fills: &[],
             textures: &cache,
             glyph_atlas: &atlas,
+            placed,
         };
         r.draw(device, queue, &view, &frame);
         let row = (w * 4).next_multiple_of(256);
@@ -1089,6 +1178,7 @@ mod tests {
             &[pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0)],
             true,
             1.0,
+            &[],
         ));
         let back_and_forth = row(render(
             &device,
@@ -1100,6 +1190,7 @@ mod tests {
             )],
             true,
             1.0,
+            &[],
         ));
         let twice = row(render(
             &device,
@@ -1111,6 +1202,7 @@ mod tests {
             ],
             true,
             1.0,
+            &[],
         ));
         assert!(once[32] < 220, "stroke drawn: {once:?}");
         assert_eq!(
@@ -1132,7 +1224,7 @@ mod tests {
                 ]
             })
             .collect();
-        render(&device, &queue, [160, 160], &[swell], true, 1.0);
+        render(&device, &queue, [160, 160], &[swell], true, 1.0, &[]);
     }
 
     // Guards `ink::self_overlaps` against the shader: it flags a stroke exactly when skipping the passes would show.
@@ -1201,12 +1293,52 @@ mod tests {
             );
             let shows = [1.0, 4.0].into_iter().any(|zoom| {
                 let size = [(240.0 * zoom) as u32; 2];
-                let with = render(&device, &queue, size, std::slice::from_ref(&s), true, zoom);
-                let without =
-                    render(&device, &queue, size, std::slice::from_ref(&s), false, zoom);
+                let with = render(
+                    &device,
+                    &queue,
+                    size,
+                    std::slice::from_ref(&s),
+                    true,
+                    zoom,
+                    &[],
+                );
+                let without = render(
+                    &device,
+                    &queue,
+                    size,
+                    std::slice::from_ref(&s),
+                    false,
+                    zoom,
+                    &[],
+                );
                 with.iter().zip(&without).any(|(a, b)| a.abs_diff(*b) > 2)
             });
             assert_eq!(shows, folds, "{name}");
         }
+    }
+
+    #[test]
+    fn a_placed_layer_is_turned_about_its_pivot_on_the_gpu() {
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let line: Vec<P3> = (0..=10).map(|i| [i as f32 * 4.0, 0.0, 3.0]).collect();
+        let turn = myelin_core::transform::Transform::new([80.0, 40.0], [1.0; 2], 1.5707964);
+        let placed = Placed::new(turn.unwrap().around([0.0; 2]).unwrap(), [0.0; 2]);
+        let px = render(
+            &device,
+            &queue,
+            [128, 128],
+            &[line],
+            false,
+            1.0,
+            &[placed.unwrap()],
+        );
+        let green = |x: usize, y: usize| px[y * 128 + x];
+        assert!(
+            green(80, 60) < 240,
+            "ink runs downward from the moved pivot"
+        );
+        assert!(green(20, 1) > 250, "nothing is left where it was laid out");
     }
 }

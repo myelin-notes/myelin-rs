@@ -1,5 +1,8 @@
 use super::*;
-use crate::stroke::{self, Geometry, palette_index};
+use crate::{
+    stroke::{self, Geometry, palette_index},
+    transform::Affine,
+};
 use yrs::{
     In, Text,
     types::{AsPrelim, Delta},
@@ -161,7 +164,7 @@ impl Document {
                     .ink_record(&txn, page, id, rects)
                     .is_some_and(|map| locks::is_set(&txn, &map, "locked"))
         };
-        let world = |ink: &FallbackInk, items: &mut Vec<Item>| {
+        let world = |ink: &FallbackInk, affine: Option<Affine>, items: &mut Vec<Item>| {
             let body = self.detached_ink(&txn, ink.id).unwrap_or_else(|| {
                 let geometry = if ink.wide.is_empty() {
                     Geometry::Packed(ink.points.clone())
@@ -170,6 +173,13 @@ impl Document {
                 };
                 geometry.bytes().into_owned()
             });
+            let body = match affine {
+                Some(affine) => affine.record(&body),
+                None => Some(body),
+            };
+            let Some(body) = body else {
+                return;
+            };
             items.push(Item::Stroke {
                 body,
                 locked: ink_locked(ink.page, ink.id),
@@ -230,7 +240,12 @@ impl Document {
                                 .mapped(|[px, py, r]| [px + x, py + y, r], None)?;
                             Some(world.bytes().into_owned())
                         };
-                        if let Some(body) = self.detached_ink(&txn, ink.id).or_else(inline) {
+                        let body = self.detached_ink(&txn, ink.id).or_else(inline);
+                        let affine = block.affine();
+                        if let Some(body) = body.and_then(|body| match affine {
+                            Some(affine) => affine.record(&body),
+                            None => Some(body),
+                        }) {
                             free.push(Item::Stroke {
                                 body,
                                 locked: ink_locked(id, ink.id),
@@ -247,7 +262,7 @@ impl Document {
                         }
                     }
                     if whole || inks.contains(&(id, ink.id)) {
-                        world(ink, &mut free);
+                        world(ink, block.affine(), &mut free);
                     }
                 }
                 if whole && let Some(map) = self.block_map(layer.id, id) {
@@ -268,7 +283,7 @@ impl Document {
             }
             for ink in fallback.iter().filter(|ink| ink.layer == layer.id) {
                 if blocks.contains(&ink.page) || inks.contains(&(ink.page, ink.id)) {
-                    world(ink, &mut clip.items);
+                    world(ink, None, &mut clip.items);
                 }
             }
         }

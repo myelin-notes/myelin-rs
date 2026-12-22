@@ -42,9 +42,6 @@ impl Session {
 
     /// The heading above `at` in the topmost page frame there, else the frame's name, or the PDF page; empty elsewhere.
     fn flag_label_at(&self, doc: &Document, at: [f32; 2]) -> String {
-        let inside = |r: [f32; 4]| {
-            at[0] >= r[0] && at[0] <= r[0] + r[2] && at[1] >= r[1] && at[1] <= r[1] + r[3]
-        };
         for layer in doc.layers().iter().rev().filter(|l| l.visible) {
             let blocks = doc.blocks(layer.id);
             for run in layer.paint_order().into_iter().rev() {
@@ -53,6 +50,13 @@ impl Session {
                 };
                 let Some(block) = blocks.iter().find(|b| b.id == id) else {
                     continue;
+                };
+                let at = self.to_layout(block, at);
+                let inside = |r: [f32; 4]| {
+                    at[0] >= r[0]
+                        && at[0] <= r[0] + r[2]
+                        && at[1] >= r[1]
+                        && at[1] <= r[1] + r[3]
                 };
                 match &block.kind {
                     BlockKind::Pdf { .. } => {

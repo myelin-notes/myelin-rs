@@ -151,7 +151,8 @@ pub fn code_box(
     let (_, fb) = doc.find_block(frame)?;
     let fr = session.block_rect(fb);
     let b = session.flow.laid_of(doc, frame)?.code_box_of(node)?;
-    Some((fr, [fr[0] + b[0], fr[1] + b[1], b[2], b[3]]))
+    let b = [fr[0] + b[0], fr[1] + b[1], b[2], b[3]];
+    Some((fr, session.block_affine(fb).map_or(b, |a| a.bounds(b))))
 }
 
 impl CanvasView {

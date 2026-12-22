@@ -1,3 +1,4 @@
+use crate::stroke;
 /// Scale along the local axes, rotate around local zero, then translate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Transform {
@@ -76,11 +77,139 @@ impl Transform {
         Some(bounds)
     }
 
+    /// The layout-to-world map of a block whose local zero sits at `pivot`; `None` when identity.
+    pub fn around(self, pivot: [f32; 2]) -> Option<Affine> {
+        if self == Self::IDENTITY {
+            return None;
+        }
+        let (sine, cosine) = self.rotation();
+        let [sx, sy] = self.scale.map(f64::from);
+        let m = [cosine * sx, sine * sx, -sine * sy, cosine * sy];
+        let [px, py] = pivot.map(f64::from);
+        let [tx, ty] = self.translation.map(f64::from);
+        Some(Affine {
+            m,
+            d: [
+                px + tx - (m[0] * px + m[2] * py),
+                py + ty - (m[1] * px + m[3] * py),
+            ],
+        })
+    }
+
     fn rotation(self) -> (f64, f64) {
         if self.radians == 0. {
             (0., 1.)
         } else {
             f64::from(self.radians).sin_cos()
+        }
+    }
+}
+
+/// `world = m * layout + d`, `m` column-major. Kept in f64 so far-off blocks don't lose precision.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Affine {
+    m: [f64; 4],
+    d: [f64; 2],
+}
+
+impl Affine {
+    pub fn linear(self) -> [f32; 4] {
+        self.m.map(|v| v as f32)
+    }
+
+    pub fn apply(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [x, y] = [f64::from(x), f64::from(y)];
+        [
+            (self.m[0] * x + self.m[2] * y + self.d[0]) as f32,
+            (self.m[1] * x + self.m[3] * y + self.d[1]) as f32,
+        ]
+    }
+
+    /// `apply` without the translation, for deltas and axes.
+    pub fn vector(self, [x, y]: [f32; 2]) -> [f32; 2] {
+        let [x, y] = [f64::from(x), f64::from(y)];
+        [
+            (self.m[0] * x + self.m[2] * y) as f32,
+            (self.m[1] * x + self.m[3] * y) as f32,
+        ]
+    }
+
+    /// `None` when a zero or unrepresentable scale collapses the block.
+    pub fn inverse(self) -> Option<Self> {
+        let [a, b, c, d] = self.m;
+        let det = a * d - b * c;
+        let m = [d / det, -b / det, -c / det, a / det];
+        let [x, y] = self.d;
+        let inverse = Self {
+            m,
+            d: [-(m[0] * x + m[2] * y), -(m[1] * x + m[3] * y)],
+        };
+        inverse
+            .m
+            .iter()
+            .chain(&inverse.d)
+            .all(|v| v.is_finite())
+            .then_some(inverse)
+    }
+
+    /// The world box [x, y, w, h] around a layout box.
+    pub fn bounds(self, [x, y, w, h]: [f32; 4]) -> [f32; 4] {
+        let corners = [[x, y], [x + w, y], [x, y + h], [x + w, y + h]].map(|p| self.apply(p));
+        let [mut x0, mut y0] = corners[0];
+        let [mut x1, mut y1] = corners[0];
+        for [x, y] in corners {
+            (x0, y0, x1, y1) = (x0.min(x), y0.min(y), x1.max(x), y1.max(y));
+        }
+        [x0, y0, x1 - x0, y1 - y0]
+    }
+
+    /// The lengths the two local axes are stretched to.
+    pub fn stretch(self) -> [f32; 2] {
+        let [a, b, c, d] = self.m;
+        [a.hypot(b) as f32, c.hypot(d) as f32]
+    }
+
+    /// Unrotated with equal positive scales, which is all an unrotatable overlay can follow.
+    pub fn is_upright(self) -> bool {
+        let [a, b, c, d] = self.m;
+        b == 0. && c == 0. && a == d && a > 0.
+    }
+
+    /// A stroke record as this map shows it. Styled ink grows its scale, as a resize does.
+    pub fn record(self, bytes: &[u8]) -> Option<Vec<u8>> {
+        let [sx, sy] = self.stretch();
+        let k = (sx * sy).sqrt();
+        let parsed = stroke::Body::parse(bytes)?;
+        let radius = if parsed.style.is_some() { 1. } else { k };
+        let line = parsed.line()?.mapped(
+            |[x, y, r]| {
+                let [x, y] = self.apply([x, y]);
+                [x, y, r * radius]
+            },
+            None,
+        )?;
+        let Some(mut style) = parsed.style else {
+            return Some(line.bytes().into_owned());
+        };
+        style.scale = (style.scale * k).clamp(f32::MIN_POSITIVE, stroke::MAX_WIDTH);
+        // Stabilisation is in screen pixels, so it follows the samples through the zoom.
+        style.zoom = (style.zoom / k).clamp(f32::MIN_POSITIVE, f32::MAX);
+        let mut samples = parsed.samples().unwrap_or_default();
+        for sample in &mut samples {
+            sample.pos = self.apply(sample.pos);
+        }
+        Some(stroke::encode_record(Some(style), &line, &samples).0)
+    }
+
+    /// The nearest upright map that keeps `center` where this one shows it.
+    pub fn upright(self, center: [f32; 2]) -> Self {
+        let [sx, sy] = self.stretch().map(f64::from);
+        let k = (sx * sy).sqrt();
+        let k = if k > 0. && k.is_finite() { k } else { 1. };
+        let at = self.apply(center);
+        Self {
+            m: [k, 0., 0., k],
+            d: [0, 1].map(|i| f64::from(at[i]) - k * f64::from(center[i])),
         }
     }
 }

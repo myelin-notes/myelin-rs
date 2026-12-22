@@ -64,7 +64,13 @@ impl Document {
         self.ink_origin(page, id).map(|o| o.1)
     }
 
-    /// World position of an anchored block's origin.
+    /// Maps world into the layout space of the transformed frame `id` hangs in.
+    pub(super) fn anchor_inverse(&self, id: BlockId) -> Option<crate::transform::Affine> {
+        let frame = self.find_block(id)?.1.anchor.as_ref()?.frame;
+        self.frame_affine(frame)?.inverse()
+    }
+
+    /// Layout position of an anchored block's origin.
     pub(super) fn anchor_origin(&self, id: BlockId) -> Option<[f32; 2]> {
         let f = self.frame_rect(self.find_block(id)?.1.anchor.as_ref()?.frame)?;
         let o = self.origin(id);
@@ -97,6 +103,15 @@ impl Document {
             .filter(|b| matches!(b.kind, BlockKind::Page(_)))
             .map(|b| (b.id, [b.rect[0], b.rect[1]]))
             .collect();
+
+        // A transformed frame carries its dependents' positions with it, not their sizes.
+        let turned: HashMap<BlockId, crate::transform::Affine> = self
+            .layers
+            .iter()
+            .flat_map(|l| &l.blocks)
+            .filter(|b| b.kind.is_background())
+            .filter_map(|b| Some((b.id, b.affine()?)))
+            .collect();
         let pdf: HashMap<_, _> = self
             .layers
             .iter()
@@ -115,6 +130,10 @@ impl Document {
                             target.world[2] * (scale / target.reference_scale),
                             target.world[3] * (scale / target.reference_scale),
                         ];
+                        let mut rect = rect;
+                        if let Some(affine) = turned.get(&anchor.frame) {
+                            [rect[0], rect[1]] = affine.apply([rect[0], rect[1]]);
+                        }
                         rect.iter().all(|v| v.is_finite()).then_some(rect)
                     })
                     .unwrap_or(target.world);
@@ -129,7 +148,8 @@ impl Document {
             let Some(a) = &b.anchor else { continue };
             let [x, y] = if let Some(frame) = frames.get(&a.frame) {
                 let origin = self.origins.get(&b.id).copied().unwrap_or_default();
-                [frame[0] + origin[0] + a.d[0], frame[1] + origin[1] + a.d[1]]
+                let at = [frame[0] + origin[0] + a.d[0], frame[1] + origin[1] + a.d[1]];
+                turned.get(&a.frame).map_or(at, |affine| affine.apply(at))
             } else {
                 a.fallback
             };
@@ -297,7 +317,8 @@ impl Document {
         let ink = p.ink.iter().map(|i| slot(i.id, &i.place, i.height()));
         let blocks = self.layers.iter().flat_map(|l| &l.blocks).filter_map(|b| {
             let a = b.anchor.as_ref().filter(|a| a.frame == page)?;
-            Some(slot(b.id, a.text()?, b.rect[3]))
+            let height = b.visual_bounds().map_or(b.rect[3], |v| v[3]);
+            Some(slot(b.id, a.text()?, height))
         });
         ink.chain(blocks).collect()
     }
@@ -611,7 +632,18 @@ impl Document {
             return None;
         }
         let frame = self.frame_rect(page)?;
-        let bounds = self.bounds(e)?;
+        let into_frame = match self.frame_affine(page) {
+            Some(affine) => Some(affine.inverse()?),
+            None => None,
+        };
+        // Ink records cannot carry a frame transform yet, so ink stays where it is.
+        if into_frame.is_some() && !matches!(e, ElementHandle::Block(_)) {
+            return None;
+        }
+        let mut bounds = self.bounds(e)?;
+        if let Some(inverse) = into_frame {
+            bounds = inverse.bounds(bounds);
+        }
         let space_before = if makes_space {
             (bounds[1] - frame[1] - origin[1]).max(0.0)
         } else {
@@ -685,9 +717,13 @@ impl Document {
                 if matches!(el.kind, BlockKind::Page(_)) || id == page {
                     return None;
                 }
+                let rect = el.rect;
+                let local = into_frame.map_or([rect[0], rect[1]], |inverse| {
+                    inverse.apply([rect[0], rect[1]])
+                });
                 let d = [
-                    bounds[0] - frame[0] - origin[0],
-                    bounds[1] - frame[1] - origin[1],
+                    local[0] - frame[0] - origin[0],
+                    local[1] - frame[1] - origin[1],
                 ];
                 let map = self.block_map(layer, id)?;
                 let mut txn = self.doc.transact_mut_with(LOCAL);
@@ -695,10 +731,10 @@ impl Document {
                     frame: page,
                     target: BlockAnchorTarget::Text(place),
                     d,
-                    fallback: [bounds[0], bounds[1]],
+                    fallback: [rect[0], rect[1]],
                 };
                 let payload = anchor.encode()?;
-                Self::write_unanchor(&mut txn, &map, bounds);
+                Self::write_unanchor(&mut txn, &map, rect);
                 map.insert(&mut txn, "anchorTarget", payload);
                 drop(txn);
                 let el = self
@@ -731,9 +767,12 @@ impl Document {
             return false;
         };
         let world = block.rect;
+        let Some([at_x, at_y]) = self.frame_point(frame, [world[0], world[1]]) else {
+            return false;
+        };
         let target = PdfAnchor {
             page,
-            point: [(world[0] - x) / scale, (world[1] - y) / scale],
+            point: [(at_x - x) / scale, (at_y - y) / scale],
             reference_scale: scale,
             world,
         };
@@ -776,7 +815,8 @@ impl Document {
         };
         let frame = anchor.frame;
         if let Some(([x, y, _, _], scale)) = self.pdf_page_rect(frame, pdf.page) {
-            pdf.point = [(rect[0] - x) / scale, (rect[1] - y) / scale];
+            let [at_x, at_y] = self.frame_point(frame, [rect[0], rect[1]])?;
+            pdf.point = [(at_x - x) / scale, (at_y - y) / scale];
             pdf.reference_scale = scale;
         } else {
             for axis in 0..2 {
@@ -858,6 +898,9 @@ impl Document {
         match e {
             ElementHandle::Stroke { .. } => None,
             ElementHandle::Ink { page, id } => {
+                if self.frame_affine(*page).is_some() {
+                    return None;
+                }
                 if self.registered_ink_visible(*page, *id) {
                     return self.release_registered(*page, *id);
                 }

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use myelin_core::{
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
@@ -16,6 +16,7 @@ mod crop;
 mod eraser;
 mod flag;
 mod selection;
+mod transform;
 
 use crate::{
     blocks::{
@@ -33,6 +34,7 @@ pub use clipboard::Clipboard;
 pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
 use selection::{AnchorSite, Gesture, Selection, anchor_site};
 pub use selection::{AnchorUi, Handle, SELECT_PAD_PX, THICKNESS};
+pub use transform::{LATEX_SIZE, LATEX_STEP, Outline};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -70,6 +72,18 @@ pub enum SelectMode {
     #[default]
     Rect,
     Lasso,
+}
+
+/// A finished stroke in the layout space of the page or PDF it lands on.
+fn in_frame<'a>(
+    doc: &Document,
+    frame: BlockId,
+    ink: &'a stroke::Encoded,
+) -> Option<Cow<'a, stroke::Encoded>> {
+    Some(match doc.frame_affine(frame) {
+        Some(affine) => Cow::Owned(stroke::Encoded(affine.inverse()?.record(&ink.0)?)),
+        None => Cow::Borrowed(ink),
+    })
 }
 
 fn own_id(e: &ElementHandle) -> Option<Id> {
@@ -196,6 +210,10 @@ pub struct Session {
     /// Touch-first layout: a tap passes through strokes and shapes, which only a marquee or lasso picks up, so a stray tap
     /// among handwriting doesn't grab it.
     pub tap_through_ink: bool,
+    /// Held while a pointer gesture runs: frees a corner's aspect, and snaps a rotation to 15°.
+    pub shift: bool,
+    /// The finger dragging the selection or a handle instead of panning.
+    finger_drag: Option<u64>,
     pub zoom_locked: bool,
     pub ruler: Ruler,
     /// The pointer dragging the ruler, keyed like the view's HUD pointers: (is touch, id).
@@ -466,11 +484,13 @@ impl Session {
                     match anchor_site(doc, None, [at[0], at[1], 0., 0.])? {
                         AnchorSite::Text(page, _) => {
                             let (node, origin) = self.spot(doc, page, at, false, None)?;
-                            doc.add_anchored_stroke_geometry(page, &geometry, node, origin)
+                            let local = in_frame(doc, page, &geometry)?;
+                            doc.add_anchored_stroke_geometry(page, &*local, node, origin)
                         }
                         AnchorSite::Pdf(frame, page) => {
                             let layer = self.target_layer(doc);
-                            doc.add_pdf_ink(frame, page, layer, &geometry)
+                            let local = in_frame(doc, frame, &geometry)?;
+                            doc.add_pdf_ink(frame, page, layer, &*local)
                         }
                     }
                 });
@@ -554,6 +574,38 @@ impl Session {
         self.camera.begin_pan(now);
     }
 
+    /// A first finger on the selection or its handles drags it; a second one ends that and pinches.
+    fn finger_selection(
+        &mut self,
+        doc: &mut Document,
+        id: u64,
+        phase: Phase,
+        pos: [f32; 2],
+        first: bool,
+    ) -> bool {
+        match self.finger_drag {
+            Some(held) if held == id => {
+                self.select_pointer(doc, phase, pos);
+                if matches!(phase, Phase::Ended | Phase::Cancelled) {
+                    self.finger_drag = None;
+                }
+                true
+            }
+            Some(_) => {
+                self.select_pointer(doc, Phase::Cancelled, pos);
+                self.finger_drag = None;
+                false
+            }
+            None if first && phase == Phase::Started && self.on_selection(doc, pos) => {
+                self.camera.cancel_inertia();
+                self.finger_drag = Some(id);
+                self.select_pointer(doc, phase, pos);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn touch(
         &mut self,
         doc: &mut Document,
@@ -567,6 +619,9 @@ impl Session {
             return;
         }
         let ended = matches!(phase, Phase::Ended | Phase::Cancelled);
+        if self.finger_selection(doc, id, phase, pos, first) {
+            return;
+        }
         let known = self.fingers.iter().position(|f| f.0 == id);
         self.finger_tap = match (phase, self.finger_tap) {
             (Phase::Started, _) => {
@@ -682,9 +737,10 @@ impl Session {
             l.stroke_bounds()
                 .iter()
                 .for_each(|s| add([s[0], s[1], s[2] - s[0], s[3] - s[1]]));
-            doc.blocks(l.id)
-                .iter()
-                .for_each(|k| add(self.block_rect(k)));
+            doc.blocks(l.id).iter().for_each(|k| {
+                let rect = self.block_rect(k);
+                add(self.block_affine(k).map_or(rect, |a| a.bounds(rect)))
+            });
         }
         self.camera.cancel_inertia();
         if b[0] > b[2] {
@@ -846,7 +902,8 @@ impl Session {
         let Some((_, el)) = doc.find_block(id) else {
             return false;
         };
-        (el.rect[3] - h).abs() > 0.01 && doc.set_block_layout_height(id, h)
+        // As the pin, a box grows to fit and keeps the height it has.
+        h - el.rect[3] > 0.01 && doc.set_block_layout_height(id, h)
     }
 
     /// Re-flows pages and writes their origins and heights into `doc`; true when it changed.
@@ -887,6 +944,7 @@ impl Session {
             let (s, gap) = (&slots[k], reservations(&slots).1[k]?);
             Some((s.node.min(n), s.gap?, *laid.gaps.get(gap)?))
         });
+        let at = doc.frame_point(page, at)?;
         let mut local = [at[0] - rect[0], at[1] - rect[1]];
         if let Some((_, h, top)) = own.filter(|o| local[1] >= o.2 && local[1] < o.2 + o.1) {
             local[1] = top + h;
@@ -934,7 +992,11 @@ impl Session {
         {
             return e;
         }
-        let touch = doc.bounds(&e).and_then(|b| match doc.find_block(page)? {
+        let shown = doc.bounds(&e).and_then(|b| match doc.frame_affine(page) {
+            Some(affine) => Some(affine.inverse()?.bounds(b)),
+            None => Some(b),
+        });
+        let touch = shown.and_then(|b| match doc.find_block(page)? {
             (
                 _,
                 Block {
@@ -942,7 +1004,9 @@ impl Session {
                     rect,
                     ..
                 },
-            ) => p.overlap(*rect, b),
+            ) => p
+                .overlap(*rect, b)
+                .map(|at| doc.frame_affine(page).map_or(at, |a| a.apply(at))),
             _ => None,
         });
         let moved = match touch {

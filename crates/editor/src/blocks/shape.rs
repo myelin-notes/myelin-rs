@@ -3,6 +3,7 @@ use myelin_core::{
     doc::{Document, ElementHandle},
     shape::Shape,
     stroke::{self, P3},
+    transform::Affine,
 };
 
 use crate::render::FillVertex;
@@ -15,6 +16,8 @@ pub(crate) struct PointDrag {
     pub to: (Shape, [f32; 4]),
     /// A just-snapped rect or ellipse grows its box from the opposite corner instead of editing points.
     snapped: bool,
+    /// The block's transform at grab; points are edited in its layout space.
+    affine: Option<Affine>,
 }
 
 impl PointDrag {
@@ -22,10 +25,14 @@ impl PointDrag {
         id: BlockId,
         shape: Shape,
         rect: [f32; 4],
+        affine: Option<Affine>,
         world: [f32; 2],
         reach: f32,
     ) -> Option<Self> {
-        let dist = |p: &[f32; 2]| (world[0] - p[0]).hypot(world[1] - p[1]);
+        let dist = |p: &[f32; 2]| {
+            let [x, y] = affine.map_or(*p, |a| a.apply(*p));
+            (world[0] - x).hypot(world[1] - y)
+        };
         let points = shape.vertices(rect);
         let (index, _) = points
             .iter()
@@ -38,6 +45,7 @@ impl PointDrag {
             base: (shape, rect),
             to: (shape, rect),
             snapped: false,
+            affine,
         })
     }
 
@@ -58,17 +66,32 @@ impl PointDrag {
             base: (shape, rect),
             to: (shape, rect),
             snapped: shape.is_box(),
+            affine: None,
         }
     }
 
     pub fn to(&mut self, world: [f32; 2]) {
+        let world = match self.affine {
+            Some(affine) => match affine.inverse() {
+                Some(inverse) => inverse.apply(world),
+                None => return,
+            },
+            None => world,
+        };
         if self.snapped {
             self.to = (
                 self.base.0,
                 Shape::drag_corner(self.base.1, self.index, world),
             );
-        } else if let Some(to) = self.base.0.move_vertex(self.base.1, self.index, world) {
-            self.to = to;
+        } else if let Some((shape, rect)) =
+            self.base.0.move_vertex(self.base.1, self.index, world)
+        {
+            // The rect's corner is the transform's pivot, so moving it moves through the transform.
+            let [x, y, ..] = self.base.1;
+            let [dx, dy] = self.affine.map_or([rect[0] - x, rect[1] - y], |a| {
+                a.vector([rect[0] - x, rect[1] - y])
+            });
+            self.to = (shape, [x + dx, y + dy, rect[2], rect[3]]);
         }
     }
 

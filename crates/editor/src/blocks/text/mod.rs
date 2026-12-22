@@ -518,7 +518,7 @@ impl TextRenderer {
         let ink = self.ink(color);
         let face = doc.text_face(id);
         let family = face.family.as_deref().unwrap_or(DEFAULT_FAMILY);
-        let (o, z) = (session.camera.offset, session.camera.zoom);
+        let (o, z) = session.block_view(el);
         Some(
             div()
                 .absolute()

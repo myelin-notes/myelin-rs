@@ -58,6 +58,7 @@ impl Document {
         }
         drop(txn);
         self.project_pending();
+        self.relocate();
         true
     }
 }

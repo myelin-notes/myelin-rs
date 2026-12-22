@@ -106,13 +106,30 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
         return Vec::new();
     };
     let [fx, fy, fw, fh] = f.rect;
+    // The sheet is the frame's own layout: everything is mapped back through its transform.
+    let back = match f.affine() {
+        Some(affine) => match affine.inverse() {
+            Some(inverse) => Some(inverse),
+            None => return Vec::new(),
+        },
+        None => None,
+    };
+    let in_frame = |r: [f32; 4]| back.map_or(r, |inverse| inverse.bounds(r));
     let hit = |b: [f32; 4]| b[0] < fx + fw && b[2] > fx && b[1] < fy + fh && b[3] > fy;
     let mut out = Vec::new();
     for l in doc.layers().iter().filter(|l| l.visible) {
         for (index, b) in l.stroke_bounds().iter().enumerate() {
-            if hit(*b)
-                && let Some(geometry) = doc.display_stroke(l.id, index as u32)
+            let [x, y, w, h] = in_frame([b[0], b[1], b[2] - b[0], b[3] - b[1]]);
+            let b = [x, y, x + w, y + h];
+            if hit(b)
+                && let Some(mut geometry) = doc.display_stroke(l.id, index as u32)
             {
+                if let Some(inverse) = back {
+                    let Some(mapped) = into_layout(&geometry, inverse) else {
+                        continue;
+                    };
+                    geometry = mapped;
+                }
                 out.push(Overlay::Ink {
                     geometry,
                     origin: [-fx, -fy],
@@ -121,17 +138,22 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
             }
         }
         for e in doc.blocks(l.id) {
-            let [x, y, w, h] = e.rect;
+            let shown = e.affine().map_or(e.rect, |affine| affine.bounds(e.rect));
+            let [x, y, w, h] = in_frame(shown);
             if !hit([x, y, x + w, y + h]) {
                 continue;
             }
+            let k = [e.affine(), back].into_iter().flatten().fold(1.0, |k, a| {
+                let [sx, sy] = a.stretch();
+                k * (sx * sy).sqrt()
+            });
             let rect = [x - fx, y - fy, w, h];
             match &e.kind {
                 BlockKind::Text { text, size, color } if !text.trim().is_empty() => {
                     out.push(Overlay::Text {
                         rect,
                         text: text.clone(),
-                        size: *size,
+                        size: *size * k,
                         color: *color,
                         face: doc.text_face(e.id),
                         runs: doc.text_block_runs(e.id).unwrap_or_default(),
@@ -148,6 +170,22 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
         }
     }
     out
+}
+
+/// World ink in the layout space behind `inverse`, radius included.
+fn into_layout(
+    geometry: &stroke::Geometry,
+    inverse: myelin_core::transform::Affine,
+) -> Option<stroke::Geometry> {
+    let [sx, sy] = inverse.stretch();
+    let k = (sx * sy).sqrt();
+    geometry.mapped(
+        |[x, y, r]| {
+            let [x, y] = inverse.apply([x, y]);
+            [x, y, r * k]
+        },
+        None,
+    )
 }
 
 pub fn file_stem(name: &str) -> String {

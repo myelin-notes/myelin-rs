@@ -445,7 +445,12 @@ fn prepare<'a>(
     let (mut cards, mut splines, mut buttons) = (Vec::new(), Vec::new(), Vec::new());
     for l in doc.layers().iter().filter(|l| l.visible) {
         for b in doc.blocks(l.id) {
-            let r = session.block_rect(b);
+            let (r, (offset, zoom)) = (session.block_rect(b), session.block_view(b));
+            let view = &Viewport {
+                offset,
+                zoom,
+                ..*view
+            };
             match &b.kind {
                 BlockKind::CodeOutput { source, .. } => {
                     let Some((out, running, output_id)) = output(source, store) else {
@@ -464,7 +469,9 @@ fn prepare<'a>(
                     } = source
                         && let Some((_, bx)) = code_box(doc, session, *f, *n)
                     {
-                        let q = spline(bx, r).map(|q| [(q[0] + o[0]) * z, (q[1] + o[1]) * z]);
+                        let card = session.block_affine(b).map_or(r, |a| a.bounds(r));
+                        let q =
+                            spline(bx, card).map(|q| [(q[0] + o[0]) * z, (q[1] + o[1]) * z]);
                         splines.push(Spline {
                             points: q,
                             highlighted: running || selected,
@@ -908,7 +915,7 @@ pub fn overlay(
         card: p.card,
         hover: p.hover,
     };
-    let style = Style {
+    let mut style = Style {
         theme: th,
         zoom: z,
         select,
@@ -936,6 +943,7 @@ pub fn overlay(
         );
     }
     for plan in &cards {
+        style.zoom = plan.zoom;
         out = out.child(render_card(plan, &v.runs.cards[&plan.input.id], &style, cx));
     }
     if cards.iter().any(|plan| !plan.frames.is_empty()) {
@@ -959,9 +967,15 @@ pub fn overlay(
     while let Some(plan) = plans.next() {
         for frame in &plan.frames {
             let above = plans.as_slice().iter().map(|p| p.bounds);
-            v.runs
-                .frames
-                .show(window, frame.key, frame.html, frame.placement, z, above, cx);
+            v.runs.frames.show(
+                window,
+                frame.key,
+                frame.html,
+                frame.placement,
+                plan.zoom,
+                above,
+                cx,
+            );
         }
     }
     v.runs.frames.sweep(|(id, output, seq)| {
@@ -980,7 +994,7 @@ pub fn overlay(
     } in buttons
     {
         let running = v.runs.running(node);
-        let s = z;
+        let s = width / BUTTON;
         let label = if running {
             ui::t!(cx, canvas.codeOutput.stop)
         } else {

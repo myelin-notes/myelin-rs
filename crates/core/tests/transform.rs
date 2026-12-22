@@ -82,3 +82,72 @@ fn block_transform_fields_merge_without_changing_layout_extents() {
     assert!(left.set_locked(&ElementHandle::Block(id), true));
     assert!(!left.edit_block_transform(id, Some([0., 0.]), None, None));
 }
+
+#[test]
+fn persisted_garbage_reads_as_untransformed_and_leaves_neighbours_alone() {
+    use myelin_core::{
+        block::BlockKind,
+        doc::{Document, ElementHandle},
+    };
+    use yrs::{
+        Any, Doc, Map, MapRef, Out, ReadTxn, StateVector, Transact, updates::decoder::Decode,
+    };
+
+    fn find(txn: &impl ReadTxn, map: &MapRef) -> Option<MapRef> {
+        if map.contains_key(txn, "transformRotation") {
+            return Some(map.clone());
+        }
+        map.iter(txn).find_map(|(_, v)| match v {
+            Out::YMap(m) => find(txn, &m),
+            _ => None,
+        })
+    }
+
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    let kind = BlockKind::Text {
+        text: "a".into(),
+        size: 14.,
+        color: 0,
+    };
+    let bad = doc
+        .add_block(layer, [0., 0., 40., 20.], kind.clone())
+        .unwrap();
+    let good = doc.add_block(layer, [100., 0., 40., 20.], kind).unwrap();
+    doc.edit_block_transform(bad, None, None, Some(1.));
+
+    let raw = Doc::new();
+    let buckets = raw.get_or_insert_map("buckets");
+    let state = doc
+        .session(Document::FORMAT)
+        .unwrap()
+        .update_since(&StateVector::default());
+    raw.transact_mut()
+        .apply_update(yrs::Update::decode_v1(&state).unwrap())
+        .unwrap();
+    for value in [
+        Any::from(f64::NAN),
+        Any::from(f64::MAX),
+        Any::from("sideways"),
+    ] {
+        let before = raw.transact().state_vector();
+        {
+            let mut txn = raw.transact_mut();
+            let record = find(&txn, &buckets).unwrap();
+            record.insert(&mut txn, "transformRotation", value.clone());
+            record.insert(&mut txn, "transformScale", value);
+        }
+        let update = raw.transact().encode_state_as_update_v1(&before);
+        doc.session(Document::FORMAT)
+            .unwrap()
+            .apply_update(&update)
+            .unwrap();
+        let block = doc.find_block(bad).unwrap().1;
+        assert_eq!(block.visual_bounds(), Some([0., 0., 40., 20.]));
+        assert!(doc.find_block(good).unwrap().1.contains([110., 10.], 0.));
+    }
+    assert_eq!(
+        doc.bounds(&ElementHandle::Block(good)),
+        Some([100., 0., 40., 20.])
+    );
+}

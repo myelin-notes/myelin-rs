@@ -1213,7 +1213,8 @@
       "finishEditingPoints": "Terminar de editar puntos",
       "fillShape": "Rellenar forma",
       "bold": "Negrita",
-      "italic": "Cursiva"
+      "italic": "Cursiva",
+      "rotate": "Rotar"
     },
     "pdfNavigator": {
       "previousPage": "Página anterior",

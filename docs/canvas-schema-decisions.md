@@ -443,3 +443,7 @@ D51 keeps transcription jobs transient. Tauri also stores the claiming device in
 ## D94 — Rotated and scaled ink
 
 Tauri stores a signed scale per axis and a rotation on every stroke. A stores a sparse transform register per ink and applies it on projection. B maps the geometry and keeps the accumulated linear map in the styled record header behind a flag. Selected B. Drawing, erasing, hit testing and cuts read final geometry, as a resize already does, so there is no cost at load or per frame, and untransformed ink gains no bytes. A transformed stroke gains 16 bytes in the override it already writes. A would add a map to every one of those paths. With B, two people transforming the same stroke at once keep one result, as with resizing today.
+
+## D95 — Pages in a group scale
+
+Scaling a selection that holds a page moves the page and leaves its size alone. Tauri stores a scale on the page. Storing one here would cost 16 bytes per scaled page and nothing at run time, but every attached ink and block would then need mapping through the page for attach, detach, reflow and export, and a page scaled by hand no longer matches its paper size. A stored page scale is still read and drawn, so converted Tauri pages keep theirs. This is an authoring choice and can change without touching the format.

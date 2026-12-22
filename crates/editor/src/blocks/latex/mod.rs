@@ -254,7 +254,7 @@ impl LatexRenderer {
             .find_block(id)
             .filter(|(_, e)| matches!(e.kind, BlockKind::Latex { .. }))?;
         let r = session.block_rect(e);
-        let (o, z) = (session.camera.offset, session.camera.zoom);
+        let (o, z) = session.block_view(e);
         Some(
             ui::Theme::surface(div(), &th.recipes.popover)
                 .absolute()

@@ -986,16 +986,18 @@ impl PageRenderer {
             cx.notify();
         }
         let id = editing?;
-        let rect = session.block_rect(doc.find_block(id)?.1);
-        let (o, z) = (session.camera.offset, session.camera.zoom);
+        let block = doc.find_block(id)?.1;
+        let (rect, (o, z)) = (session.block_rect(block), session.block_view(block));
         let laid = session.flow.laid_of(doc, id);
         let state = match self.state.clone() {
             Some(s) => s,
             None => {
-                let at = session
-                    .take_edit_at()
-                    .zip(laid.as_deref())
-                    .map(|(w, l)| l.hit([w[0] - rect[0], w[1] - rect[1]]).pos);
+                let at = session.take_edit_at().zip(laid.as_deref()).map(|(w, l)| {
+                    let w = doc
+                        .find_block(id)
+                        .map_or(w, |(_, b)| session.to_layout(b, w));
+                    l.hit([w[0] - rect[0], w[1] - rect[1]]).pos
+                });
                 let (ed, view) = (PageEdit::new(doc, id, at), cx.entity().downgrade());
                 let state = cx.new(|cx| PageEditor::new(view, ed, cx.focus_handle()));
                 let focus = state.read(cx).focus.clone();

@@ -213,9 +213,8 @@ impl Chrome {
             jump(st, doc, session, window);
         }
 
-        let (o, z) = (session.camera.offset, session.camera.zoom);
         let vp = window.viewport_size();
-        let s = z.clamp(0.7, 1.5);
+        let s = session.camera.zoom.clamp(0.7, 1.5);
         let mut out = div().absolute().size_full();
         let mut any = false;
         let mut menu: Option<AnyElement> = None;
@@ -225,7 +224,7 @@ impl Chrome {
                 let BlockKind::Page(p) = &b.kind else {
                     continue;
                 };
-                let r = session.block_rect(b);
+                let (r, (o, z)) = (session.block_rect(b), session.block_view(b));
                 let (x, y, w) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z);
                 let (hw, hh) = (w.max(160.0), LABEL_H * s);
                 if x > vp.width.as_f32()
@@ -265,7 +264,7 @@ impl Chrome {
         if let Some(f) = current
             && let Some((_, b)) = doc.find_block(f.block)
         {
-            let r = session.block_rect(b);
+            let (r, (o, z)) = (session.block_rect(b), session.block_view(b));
             out = out.child(
                 div()
                     .absolute()
@@ -315,6 +314,7 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
         return (st.find.jump = false);
     };
     let r = session.block_rect(b);
+    let r = session.block_affine(b).map_or(r, |a| a.bounds(r));
     let vp = window.viewport_size();
     let vp = [vp.width.as_f32(), vp.height.as_f32()];
     let hit = session

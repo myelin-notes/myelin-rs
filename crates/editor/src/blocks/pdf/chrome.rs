@@ -125,11 +125,9 @@ impl PdfUi {
     ) -> Option<AnyElement> {
         let me = cx.entity().downgrade();
         let th = Theme::get(cx);
-        let (o, z) = (session.camera.offset, session.camera.zoom);
         let vp = window.viewport_size();
         let (vw, vh) = (vp.width.as_f32(), vp.height.as_f32());
-        let s = z.clamp(0.7, 1.5);
-        let screen = |x: f32, y: f32| [(x + o[0]) * z, (y + o[1]) * z];
+        let s = session.camera.zoom.clamp(0.7, 1.5);
         let mut out = div().absolute().size_full();
         let mut any = false;
         let mut menu = None;
@@ -144,6 +142,8 @@ impl PdfUi {
                 let Some([x, y, w, h]) = frame.bounds() else {
                     continue;
                 };
+                let (o, z) = session.block_view(b);
+                let screen = |x: f32, y: f32| [(x + o[0]) * z, (y + o[1]) * z];
                 let [left, top] = screen(x, y);
                 let margin = 2.0 * PDF_PAGE_GAP;
                 let open = self.menu.get() == Some(b.id);

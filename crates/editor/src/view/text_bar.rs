@@ -209,7 +209,10 @@ impl CanvasView {
         let z = self.session.camera.zoom;
         let o = self.session.camera.offset;
         let at = target.and_then(|id| {
-            let rect = self.session.block_rect(self.doc.find_block(id)?.1);
+            let block = self.doc.find_block(id)?.1;
+            let rect = self.session.block_rect(block);
+            let affine = self.session.block_affine(block);
+            let rect = affine.map_or(rect, |a| a.bounds(rect));
             Some([(rect[0] + o[0]) * z, (rect[1] + o[1]) * z])
         });
         Some(match at {

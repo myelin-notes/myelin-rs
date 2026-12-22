@@ -108,7 +108,7 @@ fn ink_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     let ext = half + AA;
     let nrm = vec2<f32>(-tan.y, tan.x);
     let s = pos + tan * (cap * ext) + nrm * (side * ext);
-    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.clip = to_clip(s);
     out.color = palette[a.color];
     out.across = side * ext;
     out.along = abs(cap) * ext;
@@ -182,7 +182,7 @@ fn hl_box_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     if (size.z * size.w < size.x * size.y) { u = axis; w = nrm; bmin = lo.zw; bmax = hi.zw; }
     let t = select(bmin - pad, bmax + pad, vec2<bool>((vi & 1u) == 1u, (vi & 2u) == 2u));
     let s = u * t.x + w * t.y;
-    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.clip = to_clip(s);
     out.color = palette[a.color];
     return out;
 }

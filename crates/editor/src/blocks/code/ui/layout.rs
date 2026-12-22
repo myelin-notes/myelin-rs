@@ -53,6 +53,8 @@ pub(super) struct FramePlan<'a> {
 pub(super) struct CardPlan<'a> {
     pub input: CardInput<'a>,
     pub bounds: [f32; 4],
+    /// Screen pixels per card unit: a card can be scaled on its own.
+    pub zoom: f32,
     pub empty: bool,
     pub rows: Vec<card::Row>,
     pub visible: Vec<VisibleUnit>,
@@ -153,6 +155,7 @@ pub(super) fn layout_card<'a>(
     CardPlan {
         input,
         bounds,
+        zoom: view.zoom,
         empty,
         rows,
         visible,

@@ -244,9 +244,10 @@ fn competing_pdf_targets_converge_as_one_atomic_attachment() {
             [8., -220.]
         }
     );
-    assert_eq!(left.bounds(&handle), Some(world));
+    // Bounds are what shows, the stored translation included.
+    assert_eq!(left.bounds(&handle), Some([11., 24., 35., 45.]));
     assert!(left.move_pdf_page(pdf, third, 0));
-    assert_eq!(left.bounds(&handle), Some([8., 260., 35., 45.]));
+    assert_eq!(left.bounds(&handle), Some([11., 264., 35., 45.]));
     let loaded = Document::load(&left.encode()).unwrap();
     assert_eq!(anchor(&loaded), winner);
     assert_eq!(loaded.bounds(&handle), left.bounds(&handle));

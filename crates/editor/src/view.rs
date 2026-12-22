@@ -47,7 +47,7 @@ use crate::{
     gpu::GpuInk,
     ink::{self, Ink},
     palette::{self, Palette},
-    render::{FillVertex, Frame, LayerDraw, Quad, Renderer, target_color},
+    render::{FillVertex, Frame, LayerDraw, Placed, Quad, Renderer, target_color},
     session::{Phase, Session},
     textures::TextureCache,
 };
@@ -155,6 +155,7 @@ pub struct CanvasView {
     /// Page ink and shape outlines in the transient buffer.
     anchored: Vec<[u32; 2]>,
     fills: Vec<FillVertex>,
+    placed: Vec<Placed>,
     fill_scratch: Vec<[f32; 2]>,
     quads: Vec<Quad>,
     executor: BackgroundExecutor,
@@ -274,6 +275,7 @@ impl CanvasView {
             drag: ink::DragPlan::default(),
             anchored: Vec::new(),
             fills: Vec::new(),
+            placed: Vec::new(),
             fill_scratch: Vec::new(),
             quads: Vec::new(),
             executor: cx.background_executor().clone(),
@@ -421,6 +423,7 @@ impl CanvasView {
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         self.presses += 1;
         self.doc.canvas_undo_boundary();
+        self.session.shift = e.modifiers.shift;
         match e.button {
             MouseButton::Left => {
                 self.session.mouse_input(
@@ -447,6 +450,7 @@ impl CanvasView {
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
         let pos = xy(e.position);
         self.hover = Some(pos);
+        self.session.shift = e.modifiers.shift;
         self.session.mouse_input(
             &mut self.doc,
             MOUSE_ID,
@@ -623,6 +627,7 @@ impl CanvasView {
         let slots = self.session.flow.slots(doc);
         #[derive(Default)]
         struct BlockDraw {
+            transform: Option<usize>,
             quads: Range<usize>,
             anchored: Range<u32>,
             fills: Range<u32>,
@@ -676,6 +681,9 @@ impl CanvasView {
         }
         let mut overlays = HashMap::<_, Vec<BlockDraw>>::new();
         let mut prepared = HashMap::new();
+        // Visible blocks with a transform: their slot in `placed` and the layout area that shows.
+        let mut transformed = HashMap::new();
+        self.placed.clear();
         self.quads.clear();
         let defaults = cx
             .try_global::<DeviceCanvasStyle>()
@@ -712,17 +720,37 @@ impl CanvasView {
             let mut blocks = Vec::new();
             for e in doc.blocks(l.id) {
                 let rect = self.session.block_rect(e);
-                let bounds = if matches!(e.kind, BlockKind::Pdf { .. }) {
+                let mut bounds = if matches!(e.kind, BlockKind::Pdf { .. }) {
                     doc.pdf_display_rect(e.id, rect).unwrap_or(rect)
                 } else {
                     rect
                 };
+                let affine = self.session.block_affine(e);
+                if let Some(affine) = affine {
+                    bounds = affine.bounds(bounds);
+                }
                 if bounds[0] > emax[0]
                     || bounds[1] > emax[1]
                     || bounds[0] + bounds[2] < emin[0]
                     || bounds[1] + bounds[3] < emin[1]
                 {
                     continue;
+                }
+                if let Some(affine) = affine {
+                    // A collapsed or unrepresentable transform draws nothing.
+                    let Some((placed, inverse)) =
+                        Placed::new(affine, [rect[0], rect[1]]).zip(affine.inverse())
+                    else {
+                        continue;
+                    };
+                    let [x, y, w, h] = inverse.bounds([
+                        emin[0],
+                        emin[1],
+                        emax[0] - emin[0],
+                        emax[1] - emin[1],
+                    ]);
+                    transformed.insert(e.id, (self.placed.len(), [[x, y], [x + w, y + h]]));
+                    self.placed.push(placed);
                 }
                 blocks.push(VisibleBlock { el: e, rect });
             }
@@ -751,6 +779,20 @@ impl CanvasView {
             while i < blocks.len() {
                 let start = ctx.quads.len();
                 ctx.blocks = &blocks[i..=i];
+                // A transformed block is prepared against a camera over its own layout space.
+                let (offset, zoom, size) = match transformed.get(&blocks[i].el.id) {
+                    Some(&(slot, [min, max])) => {
+                        let zoom = camera.zoom * self.placed[slot].stretch;
+                        let size = [0, 1].map(|i| (max[i] - min[i]) * zoom * scale);
+                        ([-min[0], -min[1]], zoom, size)
+                    }
+                    None => (
+                        camera.offset,
+                        camera.zoom,
+                        [vp.width.as_f32() * scale, vp.height.as_f32() * scale],
+                    ),
+                };
+                (ctx.offset, ctx.zoom, ctx.viewport_px) = (offset, zoom, size);
                 match blocks[i].el.kind {
                     BlockKind::Pdf { .. } => gpu.pdf.prepare(&mut ctx, doc),
                     BlockKind::Latex { .. } => gpu.latex.prepare(&mut ctx),
@@ -795,6 +837,7 @@ impl CanvasView {
             for b in doc.blocks(l.id) {
                 let start = self.anchored.len() as u32;
                 let fill_start = self.fills.len() as u32;
+                let [emin, emax] = transformed.get(&b.id).map_or([emin, emax], |t| t.1);
                 if let Some(geom) = self.session.block_shape(b) {
                     shape::draw(
                         b,
@@ -858,7 +901,7 @@ impl CanvasView {
             let (layer, page, bounds) = (ink.layer, ink.page, ink.bounds);
             let handle = ElementHandle::Ink { page, id: ink.id };
             let mut geometry = crate::session::world_ink_geometry(ink);
-            let bounds = if let Some((base, to)) = self.session.drag_of(doc, &handle) {
+            let mut bounds = if let Some((base, to)) = self.session.drag_of(doc, &handle) {
                 let Some(preview) = geometry.mapped(stroke::remap(base, to), None) else {
                     continue;
                 };
@@ -888,6 +931,14 @@ impl CanvasView {
             } else {
                 bounds
             };
+            if resolved
+                && let Some((_, frame)) = doc.find_block(page)
+                && let Some(affine) = self.session.block_affine(frame)
+            {
+                let [x, y, right, bottom] = bounds;
+                let [x, y, w, h] = affine.bounds([x, y, right - x, bottom - y]);
+                bounds = [x, y, x + w, y + h];
+            }
             let [x, y, right, bottom] = bounds;
             if x <= emax[0] && y <= emax[1] && right >= emin[0] && bottom >= emin[1] {
                 let band = if resolved {
@@ -909,6 +960,15 @@ impl CanvasView {
         // One submission group per visible block or contiguous ink run.
         // Culled blocks don't break ink batches. Preview overlays come last.
         let mut groups: Vec<(usize, BlockDraw, Option<usize>, bool)> = Vec::new();
+        if !transformed.is_empty() {
+            for (key, draw) in &mut prepared {
+                draw.transform = transformed.get(&key.1).map(|t| t.0);
+            }
+            for (key, runs) in &mut overlays {
+                let slot = transformed.get(&key.1).map(|t| t.0);
+                runs.iter_mut().for_each(|run| run.transform = slot);
+            }
+        }
         for (layer_index, l) in visible.iter().enumerate() {
             let ink = &gpu.layers[&l.id].ink;
             self.drag.layer(
@@ -947,6 +1007,7 @@ impl CanvasView {
                             // Keep adjacent quads in one texture/pipeline batch.
                             if let Some((prev_layer, prev, None, _)) = groups.last_mut()
                                 && *prev_layer == layer_index
+                                && prev.transform == block.transform
                                 && prev.anchored.is_empty()
                                 && prev.fills.is_empty()
                                 && prev.full.is_empty()
@@ -1040,7 +1101,11 @@ impl CanvasView {
                     self.drag.exclude_dragged(&mut self.ranges[*i]);
                 }
             }
-            if groups.last().is_none_or(|g| g.0 != layer_index) {
+            // Live and dragged ink draw with the last group, which must be untransformed.
+            if groups
+                .last()
+                .is_none_or(|g| g.0 != layer_index || g.1.transform.is_some())
+            {
                 groups.push((layer_index, BlockDraw::default(), None, false));
             }
             groups.last_mut().unwrap().3 = true;
@@ -1065,6 +1130,7 @@ impl CanvasView {
                     moved: if *last { &self.moved[*i] } else { &[] },
                     live: *last && active == Some(l.id),
                     preview: *last && preview_layer == Some(l.id),
+                    transform: draw.transform,
                 }
             })
             .collect();
@@ -1099,6 +1165,7 @@ impl CanvasView {
             fills: &self.fills,
             textures: &gpu.textures,
             glyph_atlas: gpu.text.atlas_bind_group(),
+            placed: &self.placed,
         };
         self.stats.instances = gpu.renderer.draw(device, queue, gpu.target.view(), &frame);
         self.stats.lod = lod;
@@ -1191,7 +1258,7 @@ impl Render for CanvasView {
         );
 
         let audio = audio::overlay(&self.audio, &self.doc, &self.session, window, cx);
-        let selection = self.selection(&th);
+        let selection = self.selection(&th, cx);
         let eraser = self.eraser_overlay(&th);
         let ruler = self.ruler_overlay(&th);
         let cam = &self.session.camera;

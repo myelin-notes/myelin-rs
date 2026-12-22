@@ -242,7 +242,6 @@ pub fn overlay(
 ) -> Option<AnyElement> {
     let th = Theme::get(cx);
     let p = &th.tokens.palette;
-    let (o, z) = (session.camera.offset, session.camera.zoom);
     let vp = window.viewport_size();
     let mut out = div().absolute().size_full();
     let mut any = false;
@@ -257,6 +256,7 @@ pub fn overlay(
         let BlockKind::Audio { blob, transcript } = &b.kind else {
             continue;
         };
+        let (o, z) = session.block_view(b);
         // Controls float above the GPU canvas, so hide any that a block drawn later covers.
         let covered = |at: [f32; 2], size: f32| {
             let k = r[2] / NATURAL[0];

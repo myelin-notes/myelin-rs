@@ -399,6 +399,8 @@ fn resizing_an_attached_card_keeps_it_attached_but_stops_auto_fit() {
     let shown = s.block_rect(d.find_block(card).unwrap().1);
     s.selected = Some(ElementHandle::Block(card));
     let corner = [shown[0] + shown[2] + 4.0, shown[1] + shown[3] + 4.0];
+    // Shift frees the corner from the card's aspect.
+    s.shift = true;
     drag(&mut s, &mut d, corner, [corner[0] + 30.0, corner[1] + 20.0]);
     assert_eq!(
         card_state(&d, card),

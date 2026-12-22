@@ -259,15 +259,16 @@ fn resize_handle_scales_by_kind() {
     let t = d.add_block(l, [0.0, 0.0, 100.0, 40.0], text("a")).unwrap();
     let x = d.add_block(l, [500.0, 0.0, 100.0, 40.0], latex()).unwrap();
     for (id, grab, to) in [
-        (&t, [100.0, 20.0], [150.0, 90.0]),
-        (&x, [600.0, 40.0], [700.0, 50.0]),
+        (&t, [104.0, 44.0], [154.0, 44.0]),
+        (&x, [604.0, 44.0], [704.0, 54.0]),
     ] {
         tap(&mut s, &mut d, [grab[0] - 20.0, grab[1] - 10.0]);
         assert_eq!(s.selected, Some(ElementHandle::Block(*id)));
         drag(&mut s, &mut d, grab, to);
         p(&mut s, &mut d, 1, Phase::Ended, to);
     }
-    assert_eq!(d.find_block(t).unwrap().1.rect, [0.0, 0.0, 150.0, 40.0]);
+    // A one-line box is compact: corners only, which keep its shape.
+    assert_eq!(d.find_block(t).unwrap().1.rect, [0.0, 0.0, 150.0, 60.0]);
     let r = d.find_block(x).unwrap().1.rect;
     assert_eq!(r[2] / r[3], 100.0 / 40.0);
     assert_eq!(r[2], 200.0);
@@ -283,7 +284,7 @@ fn stroke_handle_drag_scales_and_commits_once() {
     let h = ElementHandle::Stroke { layer: l, index: 0 };
     let [x, y, w, bh] = d.bounds(&h).unwrap();
     tap(&mut s, &mut d, [50.0, 0.0]);
-    let corner = [x + w, y + bh];
+    let corner = [x + w + 5.0, y + bh + 5.0];
     let to = [corner[0] + w, corner[1] + bh];
     drag(&mut s, &mut d, corner, to);
     let (base, rect) = s
@@ -309,7 +310,7 @@ fn stroke_resize_stops_where_radius_would_clip() {
     let h = ElementHandle::Stroke { layer: l, index: 0 };
     let [x, y, w, bh] = d.bounds(&h).unwrap();
     tap(&mut s, &mut d, [50.0, 0.0]);
-    let corner = [x + w, y + bh];
+    let corner = [x + w + 5.0, y + bh + 5.0];
     let to = [corner[0] + w * 100.0, corner[1] + bh * 100.0];
     drag(&mut s, &mut d, corner, to);
     p(&mut s, &mut d, 1, Phase::Ended, to);
@@ -467,17 +468,17 @@ fn page_frames_resize_only_when_not_a_vertical_preset() {
     let strip = d
         .add_block(
             l,
-            [200.0, 0.0, 100.0, 100.0],
+            [200.0, 0.0, 300.0, 100.0],
             BlockKind::Page(a4(Layout::Continuous)),
         )
         .unwrap();
     tap(&mut s, &mut d, [250.0, 50.0]);
-    p(&mut s, &mut d, 1, Phase::Started, [300.0, 50.0]);
-    p(&mut s, &mut d, 1, Phase::Moved, [350.0, 110.0]);
-    p(&mut s, &mut d, 1, Phase::Ended, [350.0, 110.0]);
+    p(&mut s, &mut d, 1, Phase::Started, [504.0, 50.0]);
+    p(&mut s, &mut d, 1, Phase::Moved, [554.0, 110.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [554.0, 110.0]);
     assert_eq!(
         d.find_block(strip).unwrap().1.rect,
-        [200.0, 0.0, 150.0, 100.0]
+        [200.0, 0.0, 350.0, 100.0]
     );
     assert_eq!(page_kind(&d, strip).preset, None);
 }
@@ -487,7 +488,7 @@ fn opposite_edge_stays_put_whichever_handle_is_dragged() {
     let (mut d, mut s) = setup(Tool::Select);
     let l = d.add_layer();
     let t = d
-        .add_block(l, [100.0, 100.0, 100.0, 40.0], text("a"))
+        .add_block(l, [100.0, 100.0, 100.0, 60.0], text("a"))
         .unwrap();
     let x = d
         .add_block(l, [500.0, 500.0, 100.0, 40.0], latex())
@@ -495,14 +496,14 @@ fn opposite_edge_stays_put_whichever_handle_is_dragged() {
     let rect = |d: &Document, id| d.find_block(id).unwrap().1.rect;
 
     // Text stretches from its left side; the right edge stays at 200 and the width stops at the minimum.
-    tap(&mut s, &mut d, [150.0, 120.0]);
-    assert_eq!(s.handles(&d), [Handle::Left, Handle::Right]);
-    drag(&mut s, &mut d, [96.0, 120.0], [56.0, 120.0]);
-    p(&mut s, &mut d, 1, Phase::Ended, [56.0, 120.0]);
-    assert_eq!(rect(&d, t), [60.0, 100.0, 140.0, 40.0]);
-    tap(&mut s, &mut d, [150.0, 120.0]);
-    drag(&mut s, &mut d, [56.0, 120.0], [900.0, 120.0]);
-    p(&mut s, &mut d, 1, Phase::Ended, [900.0, 120.0]);
+    tap(&mut s, &mut d, [150.0, 130.0]);
+    assert!(s.handles(&d).contains(&Handle::Left) && s.handles(&d).len() == 8);
+    drag(&mut s, &mut d, [96.0, 130.0], [56.0, 130.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [56.0, 130.0]);
+    assert_eq!(rect(&d, t), [60.0, 100.0, 140.0, 60.0]);
+    tap(&mut s, &mut d, [150.0, 130.0]);
+    drag(&mut s, &mut d, [56.0, 130.0], [900.0, 130.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [900.0, 130.0]);
     let r = rect(&d, t);
     assert_eq!((r[0] + r[2], r[2]), (200.0, 8.0));
 

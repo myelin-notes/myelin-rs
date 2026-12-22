@@ -312,7 +312,7 @@ fn dragging_and_resizing_a_row_keeps_its_scale() {
     // Move by its body, then grow it from the bottom-right corner to twice the size.
     for (pointer, from, to, want) in [
         (1, [50., 50.], [60., 70.], [10., 20., 220., 150.]),
-        (2, [230., 170.], [450., 320.], [10., 20., 440., 300.]),
+        (2, [234., 174.], [454., 324.], [10., 20., 440., 300.]),
     ] {
         session.pointer(&mut doc, pointer, Phase::Started, from, 0.5, false);
         session.pointer(&mut doc, pointer, Phase::Moved, to, 0.5, false);

@@ -16,6 +16,7 @@ mod insert;
 mod layers;
 mod pen;
 mod style;
+mod transform;
 
 pub(super) use style::appearance;
 pub use style::{
@@ -25,7 +26,7 @@ pub use style::{
 use super::CanvasView;
 use crate::blocks::page::PageRenderer;
 use crate::ruler::{self, Part, Ruler};
-use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, SelectMode, Tool};
+use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
 use crate::{
     palette::{self, Palette, Swatches},
     session::THICKNESS,
@@ -35,6 +36,7 @@ use myelin_core::doc::FIRST_CUSTOM;
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
 const OUTLINE_PX: f32 = 1.5;
+const KNOB_CLEAR_PX: f32 = 28.0;
 pub(super) const PANEL_WIDTH: f32 = 208.0;
 const RAIL_EDGE_PX: f32 = 16.0;
 const STATUS_EDGE_PX: f32 = 14.0;
@@ -95,15 +97,6 @@ pub(super) fn ruler_cursor(r: &Ruler, part: Part) -> CursorStyle {
                 _ => CursorStyle::ResizeUpRightDownLeft,
             }
         }
-    }
-}
-
-fn cursor(h: Handle) -> CursorStyle {
-    match h {
-        Handle::TopLeft | Handle::BottomRight => CursorStyle::ResizeUpLeftDownRight,
-        Handle::TopRight | Handle::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
-        Handle::Left | Handle::Right => CursorStyle::ResizeLeftRight,
-        Handle::Top | Handle::Bottom => CursorStyle::ResizeUpDown,
     }
 }
 
@@ -282,83 +275,17 @@ impl Render for Chrome {
 }
 
 impl CanvasView {
-    pub(super) fn selection(&self, th: &Theme) -> Option<Div> {
+    pub(super) fn selection(&self, th: &Theme, cx: &App) -> Option<Div> {
         let sweep = self.sweep_overlay(th);
-        let Some(r) = self
-            .session
-            .selected_rect(&self.doc)
-            .map(|(_, r)| r)
-            .or_else(|| self.session.group_rect(&self.doc))
-        else {
+        let Some(outline) = self.session.outline(&self.doc) else {
             return sweep.map(|s| div().absolute().size_full().child(s));
         };
-        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
-        let rect = [(r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z];
-        let p = &th.tokens.palette;
-        let pad = SELECT_PAD_PX;
-        let outline = div()
-            .absolute()
-            .left(px(rect[0] - pad))
-            .top(px(rect[1] - pad))
-            .w(px(rect[2] + 2.0 * pad))
-            .h(px(rect[3] + 2.0 * pad))
-            .rounded(px(6.))
-            .border(px(OUTLINE_PX))
-            .border_dashed()
-            .border_color(p.selection);
-        let handles = self.session.handles(&self.doc).iter().map(|&h| {
-            let [x, y] = h.position(rect, pad);
-            let grab = HANDLE_GRAB_PX;
-            div()
-                .absolute()
-                .left(px(x - grab / 2.0))
-                .top(px(y - grab / 2.0))
-                .size(px(grab))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor(cursor(h))
-                .child(
-                    div()
-                        .size(px(HANDLE_PX))
-                        .rounded(px(2.))
-                        .bg(p.card)
-                        .border(px(OUTLINE_PX))
-                        .border_color(p.selection),
-                )
-        });
-        let points = self
-            .session
-            .point_handles(&self.doc)
-            .into_iter()
-            .map(|[x, y]| {
-                let (x, y, grab) = ((x + o[0]) * z, (y + o[1]) * z, HANDLE_GRAB_PX);
-                div()
-                    .absolute()
-                    .left(px(x - grab / 2.0))
-                    .top(px(y - grab / 2.0))
-                    .size(px(grab))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(CursorStyle::PointingHand)
-                    .child(
-                        div()
-                            .size(px(HANDLE_PX))
-                            .rounded_full()
-                            .bg(p.card)
-                            .border(px(OUTLINE_PX))
-                            .border_color(p.selection),
-                    )
-            });
         Some(
             div()
                 .absolute()
                 .size_full()
                 .children(sweep)
-                .child(outline)
-                .children(handles)
-                .children(points),
+                .children(transform::selection(self, outline, th, cx)),
         )
     }
 
@@ -664,11 +591,13 @@ impl Chrome {
                 c.session.camera.zoom,
                 SELECT_PAD_PX,
             );
+            // The bar clears the rotate knob standing above the box.
+            let knob = c.session.rotate_knob(&c.doc).map_or(0.0, |_| KNOB_CLEAR_PX);
             let rect = [
                 (r[0] + o[0]) * z - pad,
-                (r[1] + o[1]) * z - pad,
+                (r[1] + o[1]) * z - pad - knob,
                 r[2] * z + 2.0 * pad,
-                r[3] * z + 2.0 * pad,
+                r[3] * z + 2.0 * pad + knob,
             ];
             // The buttons can't change mid-drag, and checking them walks the whole group.
             match self.last_bar.get().filter(|_| c.session.group_moving()) {
@@ -783,6 +712,7 @@ impl Chrome {
                     }))
             });
             let kind = self.kind_controls(c, th, layout, live, cx);
+            let latex = self.latex_controls(c, th, layout, live, cx);
             let detach = c.detach_ui().map(|running| {
                 self.bar_button(
                     th,
@@ -880,6 +810,9 @@ impl Chrome {
                 })
                 .when(!kind.is_empty(), |b| {
                     b.children(kind).child(ui::divider(th, false).mx(px(3.)))
+                })
+                .when_some(latex, |b, l| {
+                    b.children(l).child(ui::divider(th, false).mx(px(3.)))
                 })
                 .when_some(detach, |b, d| {
                     b.child(d).child(ui::divider(th, false).mx(px(3.)))

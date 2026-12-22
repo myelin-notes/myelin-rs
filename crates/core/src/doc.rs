@@ -1910,8 +1910,36 @@ impl Document {
         }
     }
 
-    /// [x, y, w, h] in world units; `None` for a missing or malformed element.
+    /// The stored transform of a page or PDF, which everything hung on it is drawn through.
+    pub fn frame_affine(&self, frame: BlockId) -> Option<crate::transform::Affine> {
+        self.find_block(frame).and_then(|(_, b)| b.affine())
+    }
+
+    /// `p` in the layout space of `frame`; unchanged without a transform, `None` when collapsed.
+    pub fn frame_point(&self, frame: BlockId, p: [f32; 2]) -> Option<[f32; 2]> {
+        match self.frame_affine(frame) {
+            Some(affine) => affine.inverse().map(|inverse| inverse.apply(p)),
+            None => Some(p),
+        }
+    }
+
+    /// [x, y, w, h] in world units, as shown; `None` for a missing or malformed element.
     pub fn bounds(&self, e: &ElementHandle) -> Option<[f32; 4]> {
+        let ElementHandle::Ink { page, .. } = e else {
+            return match e {
+                ElementHandle::Block(id) => self.find_block(*id)?.1.visual_bounds(),
+                _ => self.layout_bounds(e),
+            };
+        };
+        let bounds = self.layout_bounds(e)?;
+        Some(
+            self.frame_affine(*page)
+                .map_or(bounds, |affine| affine.bounds(bounds)),
+        )
+    }
+
+    /// The authored box, before any stored block or frame transform.
+    pub fn layout_bounds(&self, e: &ElementHandle) -> Option<[f32; 4]> {
         match e {
             ElementHandle::Block(id) => self.find_block(*id).map(|(_, b)| b.rect),
             ElementHandle::Stroke { layer, index } => {
@@ -1954,7 +1982,7 @@ impl Document {
                 Some(e.clone())
             }
             ElementHandle::Stroke { layer, index } => {
-                let from = self.bounds(e)?;
+                let from = self.layout_bounds(e)?;
                 if !rect.iter().all(|v| v.is_finite()) {
                     return None;
                 }
@@ -1970,8 +1998,12 @@ impl Document {
                 changed.then(|| e.clone())
             }
             ElementHandle::Ink { page, id } => {
+                let rect = match self.frame_affine(*page) {
+                    Some(affine) => affine.inverse()?.bounds(rect),
+                    None => rect,
+                };
                 if self.pdf_ink_target(*page, *id).is_some() {
-                    let from = self.bounds(e)?;
+                    let from = self.layout_bounds(e)?;
                     return self
                         .resize_registered_ink(*page, *id, from, rect)
                         .then(|| e.clone());
@@ -2226,6 +2258,7 @@ impl Document {
         rect: [f32; 4],
         at: Option<[f32; 2]>,
         pdf_anchor: Option<crate::anchor::BlockAnchor>,
+        into_frame: Option<crate::transform::Affine>,
         write: &mut dyn FnMut(&'static str, Any),
     ) {
         if !block::valid_rect(rect) {
@@ -2244,11 +2277,16 @@ impl Document {
         if let Some(anchor) = &mut el.anchor
             && anchor.text().is_some()
         {
-            let [x, y] = at.unwrap_or([el.rect[0] - anchor.d[0], el.rect[1] - anchor.d[1]]);
+            let local = |p: [f32; 2]| into_frame.map_or(p, |inverse| inverse.apply(p));
+            let [x, y] = at.unwrap_or_else(|| {
+                let shown = local([el.rect[0], el.rect[1]]);
+                [shown[0] - anchor.d[0], shown[1] - anchor.d[1]]
+            });
             before[..2].copy_from_slice(&anchor.d);
             if el.rect[..2] == rect[..2] {
                 after[..2].copy_from_slice(&anchor.d);
             } else {
+                [after[0], after[1]] = local([after[0], after[1]]);
                 after[0] -= x;
                 after[1] -= y;
             }
@@ -2292,8 +2330,9 @@ impl Document {
             return true;
         }
         let at = self.anchor_origin(id);
+        let into_frame = self.anchor_inverse(id);
         self.edit_block(id, LAYOUT, |el, write| {
-            Self::write_rect(el, rect, at, None, write)
+            Self::write_rect(el, rect, at, None, into_frame, write)
         });
         self.relocate();
         true
@@ -2304,8 +2343,9 @@ impl Document {
             return;
         }
         let at = self.anchor_origin(id);
+        let into_frame = self.anchor_inverse(id);
         self.edit_block(id, LOCAL, |el, write| {
-            Self::write_rect(el, rect, at, None, write)
+            Self::write_rect(el, rect, at, None, into_frame, write)
         });
         self.relocate();
     }
@@ -2315,6 +2355,7 @@ impl Document {
     pub fn set_output_rect(&mut self, id: BlockId, rect: [f32; 4], edit: OutputEdit) {
         let at = self.anchor_origin(id);
         let pdf = self.updated_pdf_anchor(id, rect);
+        let into_frame = self.anchor_inverse(id);
         self.edit_block(id, LOCAL, |el, write| {
             let BlockKind::CodeOutput { source, sizing } = &mut el.kind else {
                 return;
@@ -2335,7 +2376,7 @@ impl Document {
                 }
                 OutputEdit::Resize => {}
             }
-            Self::write_rect(el, rect, at, pdf, write);
+            Self::write_rect(el, rect, at, pdf, into_frame, write);
         });
     }
 
@@ -2372,6 +2413,7 @@ impl Document {
     pub fn snapshot_output(&mut self, id: BlockId, rect: [f32; 4], output: RunOutput) -> bool {
         let at = self.anchor_origin(id);
         let pdf = self.updated_pdf_anchor(id, rect);
+        let into_frame = self.anchor_inverse(id);
         let mut saved = false;
         self.edit_block(id, LOCAL, |el, write| {
             let BlockKind::CodeOutput {
@@ -2382,7 +2424,7 @@ impl Document {
                 return;
             };
             write("provenance", block::OutputProvenance { frame, node }.wire());
-            Self::write_rect(el, rect, at, pdf, write);
+            Self::write_rect(el, rect, at, pdf, into_frame, write);
             el.kind = BlockKind::CodeOutput {
                 source: OutputSource::Snapshot(output),
                 sizing,
@@ -2596,6 +2638,13 @@ impl Document {
         if matches!(block.kind, BlockKind::Pdf { .. })
             && let Some([x, y, w, h]) = self.pdf_display_rect(block.id, block.rect)
         {
+            let point = match block.affine() {
+                Some(affine) => match affine.inverse() {
+                    Some(inverse) => inverse.apply(point),
+                    None => return block.contains(point, tolerance),
+                },
+                None => point,
+            };
             return point[0] >= x && point[0] <= x + w && point[1] >= y && point[1] <= y + h;
         }
         block.contains(point, tolerance)
@@ -2652,6 +2701,24 @@ impl Document {
                     }
                     PaintRun::Block(id) => {
                         let b = blocks[&id];
+                        // Ink hung on a transformed frame is tested in the frame's layout space.
+                        let (world, tol, near_frame) = match b.affine() {
+                            None => (world, tol, true),
+                            Some(affine) => match affine.inverse() {
+                                Some(inverse) => {
+                                    let [sx, sy] = affine.stretch();
+                                    (inverse.apply(world), tol / sx.min(sy), true)
+                                }
+                                None => (world, tol, false),
+                            },
+                        };
+                        let strokes = strokes && near_frame;
+                        let near = |b: &[f32; 4]| {
+                            world[0] >= b[0] - tol
+                                && world[0] <= b[2] + tol
+                                && world[1] >= b[1] - tol
+                                && world[1] <= b[3] + tol
+                        };
                         if strokes
                             && matches!(b.kind, BlockKind::Pdf { .. })
                             && let Some(ink) = pdf_ink

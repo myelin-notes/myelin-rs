@@ -1,5 +1,6 @@
 use std::{
-    collections::{BTreeSet, HashSet},
+    borrow::Cow,
+    collections::{BTreeSet, HashMap, HashSet},
     ops::RangeInclusive,
 };
 
@@ -7,6 +8,7 @@ use myelin_core::{
     block::{BlockId, BlockKind, Id},
     doc::{Document, ElementHandle, LayerId},
     stroke,
+    transform::Affine,
 };
 use web_time::Instant;
 
@@ -99,6 +101,69 @@ fn near(b: &[f32; 4], c: [f32; 2], r: f32) -> bool {
     c[0] >= b[0] - r && c[0] <= b[2] + r && c[1] >= b[1] - r && c[1] <= b[3] + r
 }
 
+/// Circles in the layout space of a transformed frame; empty when it has collapsed.
+/// A stretched frame makes them ellipses, taken here as circles of the same area.
+fn within_frame(
+    affine: Option<Affine>,
+    circles: &[([f32; 2], f32)],
+) -> Cow<'_, [([f32; 2], f32)]> {
+    let Some(affine) = affine else {
+        return circles.into();
+    };
+    let Some(inverse) = affine.inverse() else {
+        return Cow::default();
+    };
+    let [sx, sy] = inverse.stretch();
+    let k = (sx * sy).sqrt();
+    circles
+        .iter()
+        .map(|&(c, r)| (inverse.apply(c), r * k))
+        .collect()
+}
+
+/// The transformed blocks. Looked up once per ink, and almost always empty.
+fn transforms(doc: &Document) -> HashMap<BlockId, Affine> {
+    let blocks = doc.layers().iter().flat_map(|l| doc.blocks(l.id));
+    blocks.filter_map(|b| Some((b.id, b.affine()?))).collect()
+}
+
+/// Cuts anchored ink, the ink of each transformed frame in that frame's own space.
+/// Returns what has no registered record and is left to cut by hand.
+fn cut_inks(
+    doc: &mut Document,
+    frames: &HashMap<BlockId, Affine>,
+    inks: &[(BlockId, Id)],
+    circles: &[([f32; 2], f32)],
+) -> Vec<(BlockId, Id)> {
+    let (turned, plain): (Vec<_>, Vec<_>) = inks
+        .iter()
+        .copied()
+        .partition(|(page, _)| frames.contains_key(page));
+    let mut left = doc.cut_registered_inks(&plain, circles);
+    for ink in turned {
+        let circles = within_frame(frames.get(&ink.0).copied(), circles);
+        left.extend(doc.cut_registered_inks(&[ink], &circles));
+    }
+    left
+}
+
+/// Outline records as the shape's transform shows them.
+fn shown(records: Vec<[u32; 2]>, affine: Option<Affine>) -> Vec<[u32; 2]> {
+    let Some(affine) = affine else {
+        return records;
+    };
+    let [sx, sy] = affine.stretch();
+    let k = (sx * sy).sqrt();
+    records
+        .iter()
+        .map(|w| {
+            let (p, color, cont) = stroke::unpack(*w);
+            let [x, y] = affine.apply([p[0], p[1]]);
+            stroke::pack([x, y, p[2] * k], color, cont)
+        })
+        .collect()
+}
+
 fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
     let layers: Vec<LayerId> = doc
         .layers()
@@ -170,6 +235,7 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
                         u8::try_from(*color).unwrap_or(0),
                         &mut records,
                     );
+                    let records = shown(records, b.affine());
                     match stroke::erase_runs(&records, c, r) {
                         Some(runs) => added.extend(runs),
                         None => added.push(records),
@@ -185,6 +251,7 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
         erase_ink(doc, layer, circles, mode);
     }
 
+    let frames = transforms(doc);
     let (mut cut, mut gone) = (Vec::new(), Vec::new());
     for ink in doc.pdf_ink().into_iter().chain(doc.fallback_ink()) {
         let handle = ElementHandle::Ink {
@@ -196,11 +263,23 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
             .iter()
             .any(|layer| layer.id == ink.layer && layer.visible);
         let bounds = ink.bounds;
-        if !visible
-            || doc.is_locked(&handle)
-            || !circles
-                .iter()
-                .any(|&(center, radius)| near(&bounds, center, radius))
+        if !visible || doc.is_locked(&handle) {
+            continue;
+        }
+        let affine = frames.get(&ink.page).copied();
+        let bounds = affine.and_then(Affine::inverse).map_or(bounds, |inverse| {
+            let [x, y, w, h] = inverse.bounds([
+                bounds[0],
+                bounds[1],
+                bounds[2] - bounds[0],
+                bounds[3] - bounds[1],
+            ]);
+            [x, y, x + w, y + h]
+        });
+        let circles = &*within_frame(affine, circles);
+        if !circles
+            .iter()
+            .any(|&(center, radius)| near(&bounds, center, radius))
         {
             continue;
         }
@@ -217,7 +296,7 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
             }
         }
     }
-    doc.cut_registered_inks(&cut, circles);
+    cut_inks(doc, &frames, &cut, circles);
     doc.remove_inks(&gone);
 }
 
@@ -234,6 +313,7 @@ fn erase_ink(
         at: [f32; 2],
         frags: Vec<Vec<[u32; 2]>>,
     }
+    let frames = transforms(doc);
     let mut cuts: Vec<Cut> = Vec::new();
     for b in doc.blocks(layer) {
         let BlockKind::Page(p) = &b.kind else {
@@ -248,6 +328,7 @@ fn erase_ink(
             }
             let o = doc.origin(ink.id);
             let at = [b.rect[0] + o[0], b.rect[1] + o[1]];
+            let circles = &*within_frame(b.affine(), circles);
             let reaches = circles
                 .iter()
                 .any(|&(c, r)| near(&ink.bounds, [c[0] - at[0], c[1] - at[1]], r));
@@ -325,7 +406,7 @@ fn erase_ink(
         doc.remove_inks(&all);
         return;
     }
-    let legacy: HashSet<_> = doc.cut_registered_inks(&all, circles).into_iter().collect();
+    let legacy: HashSet<_> = cut_inks(doc, &frames, &all, circles).into_iter().collect();
     for cut in cuts
         .into_iter()
         .filter(|cut| legacy.contains(&(cut.page, cut.id)))

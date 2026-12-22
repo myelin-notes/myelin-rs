@@ -1213,7 +1213,8 @@
       "finishEditingPoints": "Nokta düzenlemeyi bitir",
       "fillShape": "Şekli doldur",
       "bold": "Kalın",
-      "italic": "İtalik"
+      "italic": "İtalik",
+      "rotate": "Döndür"
     },
     "pdfNavigator": {
       "previousPage": "Önceki sayfa",

@@ -1213,7 +1213,8 @@
       "finishEditingPoints": "Finish editing points",
       "fillShape": "Fill shape",
       "bold": "Bold",
-      "italic": "Italic"
+      "italic": "Italic",
+      "rotate": "Rotate"
     },
     "pdfNavigator": {
       "previousPage": "Previous page",
