@@ -18,7 +18,7 @@ The field has a home, but some values do not survive.
 |---|---|
 | N5 | `orderedListItem.order` is kept only on the head of a run. Irregular numbers on later items become consecutive (D69). |
 | N3, B6 | Each textblock in a Tauri table cell has its own `lineSpacing`. Rust keeps one value per cell (D80), so blocks of one cell that differ become equal. |
-| N11, O1 | A code block inside a table cell can be run in Tauri, which gives it a `blockId` an output card links to. Rust cell blocks have no id, so that link cannot be kept. The card's own saved output can. |
+| N11, O1 | A run code block of a table cell that is pasted onto the page, or turned into a mermaid block, loses its link to the output card (D107). Tauri keeps it. |
 | T3, M8 | Run font sizes are whole numbers. Tauri's size field also gives only whole numbers, but its document accepts any number, and a fraction has no Rust form. The box size (T6) keeps fractions. |
 | N17 | `figure.alt` null and `""` both become `""`. |
 | A4 | PDF anchor `scaleX` and `scaleY` become one `reference_scale` (D63). Unequal values are lost. |
@@ -124,7 +124,7 @@ Record fields are in `nodes[<uuid>]` (`C/node.rs`, `C/doc/nodes.rs`). The Tauri 
 | N8 | blockquote.calloutType | kind `quote`, optional callout string. Lines after a callout are plain quotes. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N9 | hardBreak | Embed `{type:"hardBreak"}`. | same | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy |
 | N10 | codeBlock.language | kind `code`, `lang` string. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
-| N11 | codeBlock.blockId | The node UUID. Convert: reuse a UUID blockId as node id. None in a table cell, see partial losses. | form | `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits |
+| N11 | codeBlock.blockId | Page code: the node UUID. Convert: reuse a UUID blockId as node id. Table cell code: `id` in the block's kind map. Convert: copy a UUID blockId there. | form | `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits; `CT/cell_code.rs` an_id_is_minted_once_and_reaches_a_reload_and_a_replica |
 | N12 | mathBlock | kind `math`, text. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N13 | mathInline | Embed `{latex}`. | same | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
 | N14 | horizontalRule | kind `rule`. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
@@ -230,7 +230,7 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 
 | ID | Tauri (`E/elements/code-output/element.tsx`) | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
-| O1 | `frameUuid`, `blockId` | `page`, `code` UUID strings; `provenance` 32 bytes on a snapshot. | form | `CT/code.rs` code_output_round_trips_with_saved_output; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |
+| O1 | `frameUuid`, `blockId` | `page`, `code` UUID strings; `code` names a node or a cell block of that frame; `provenance` 32 bytes on a snapshot. | form | `CT/code.rs` code_output_round_trips_with_saved_output; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist; `CT/cell_code.rs` a_repeated_id_names_the_first_block_in_document_order |
 | O2 | `detached` | `detached` bool. | same | `CT/code.rs` moving_a_card_pins_it_and_resizing_stops_auto_fit; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |
 | O3 | `autoSize`, absent true | `auto_size` bool. | same | same |
 | O4 | `width`, `height` | `w`, `h`. | form | `CT/clipboard.rs` every_kind_...; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |

@@ -195,6 +195,7 @@ fn highlight_is_cached_per_language_and_source() {
         0,
         Kind::Code {
             lang: "rust".into(),
+            id: None,
         },
         "fn a() {}",
     )])[0];

@@ -856,11 +856,32 @@ fn runs<T: ReadTxn>(text: &TextRef, t: &T) -> Runs {
             }
             match d.insert {
                 Out::Any(Any::String(s)) => (Ok(s.to_string()), marks),
-                Out::Any(v) => (Err(v), marks),
+                Out::Any(v) => (Err(current_block(v, d.attributes.as_deref())), marks),
                 _ => (Err(Any::Undefined), marks),
             }
         })
         .collect()
+}
+
+/// A block embed's kind is the well-formed attribute `block:<n>` if it has one, `n` being its own.
+fn current_block(embed: Any, attrs: Option<&yrs::types::Attrs>) -> Any {
+    let Any::Map(fields) = &embed else {
+        return embed;
+    };
+    let n = fields.get("n").and_then(num);
+    let n = n.filter(|n| n.fract() == 0. && (1. ..=u32::MAX.into()).contains(n));
+    let later = attrs
+        .filter(|_| fields.contains_key("block"))
+        .and_then(|a| a.get(format!("block:{}", n.unwrap_or(0.)).as_str()))
+        .filter(|v| matches!(v, Any::Map(m) if matches!(m.get("kind"), Some(Any::String(_)))));
+    match later {
+        Some(kind) => {
+            let mut fields = (**fields).clone();
+            fields.insert("block".to_owned(), kind.clone());
+            Any::from(fields)
+        }
+        None => embed,
+    }
 }
 
 #[derive(Default)]

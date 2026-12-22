@@ -25,6 +25,7 @@ fn quote() -> Kind {
 fn code() -> Kind {
     Kind::Code {
         lang: String::new(),
+        id: None,
     }
 }
 
@@ -453,7 +454,8 @@ fn enter_after_a_fence_a_dollar_pair_or_dashes_converts_the_node() {
         (r.kinds(), r.texts(), r.ed.head),
         (
             [Kind::Code {
-                lang: "rust".into()
+                lang: "rust".into(),
+                id: None,
             }]
             .to_vec(),
             vec![String::new()],
@@ -751,6 +753,7 @@ fn copy_inside_code_preserves_literal_text_and_whitespace() {
         (
             Kind::Code {
                 lang: "rust".into(),
+                id: None,
             },
             code,
         ),

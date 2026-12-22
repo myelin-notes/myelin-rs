@@ -433,6 +433,9 @@ impl Document {
                     if runs.into_iter().any(|c| paste_color(c) != c) {
                         recolor_runs(&mut txn, Out::YMap(record.clone()), &paste_color);
                     }
+                    if kind.as_ref() == "page" {
+                        crate::table::settle_blocks(&mut txn, Out::YMap(record.clone()));
+                    }
                     if kind.as_ref() == "page"
                         && let Some(Out::YMap(homes)) = map.get(&txn, page_ink::HOMES)
                     {

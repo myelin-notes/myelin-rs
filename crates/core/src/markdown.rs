@@ -295,11 +295,13 @@ impl Builder {
                                 "mermaid" => Kind::Mermaid,
                                 lang => Kind::Code {
                                     lang: lang.to_owned(),
+                                    id: None,
                                 },
                             }
                         }
                         CodeBlockKind::Indented => Kind::Code {
                             lang: String::new(),
+                            id: None,
                         },
                     };
                     self.code = Some((kind, String::new()));
@@ -796,7 +798,7 @@ pub fn write(nodes: &[NodeData]) -> String {
                     .trim_end()
                     .to_owned()
             }
-            Kind::Code { lang } => fence(&d.text, lang),
+            Kind::Code { lang, .. } => fence(&d.text, lang),
             // `$$` inside the source would end the block early, so it is written as a code block instead.
             Kind::Math if d.text.contains("$$") => fence(&d.text, "latex"),
             Kind::Math => format!("$$\n{}\n$$", d.text),

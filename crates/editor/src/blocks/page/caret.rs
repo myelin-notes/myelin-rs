@@ -2,7 +2,7 @@ use std::ops::Range;
 
 use myelin_core::{block::Id, node::Pos};
 
-use super::layout::{CellRef, Chip, Laid, Line, Object, TableBox, x_at};
+use super::layout::{CELL_PAD, CellRef, Chip, Laid, Line, Object, TableBox, x_at};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct Caret {
@@ -255,6 +255,24 @@ impl Laid {
             .iter()
             .find(|c| self.paras.get(c.para).is_some_and(|p| p.id == id))
             .map(|c| self.code_box(c))
+    }
+
+    /// The box of the cell block spanning `text` bytes of a cell, in frame space.
+    pub fn cell_code_box(&self, cell: CellRef, text: Range<usize>) -> Option<[f32; 4]> {
+        let table = self.table_box(cell.node)?;
+        let (_, [x, _, w, _]) = table.cell_box(cell.row, cell.col)?;
+        let mut lines = self.cells[self.cell_lines(cell)]
+            .iter()
+            .map(|l| &l.line)
+            .filter(|l| (text.start..=text.end).contains(&l.span.start));
+        let first = lines.next()?;
+        let last = lines.next_back().unwrap_or(first);
+        Some([
+            x + CELL_PAD[0],
+            first.pos[1],
+            w - 2.0 * CELL_PAD[0],
+            last.pos[1] + last.h - first.pos[1],
+        ])
     }
 
     /// The language chip under a frame-space point.

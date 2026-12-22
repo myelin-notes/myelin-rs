@@ -305,6 +305,7 @@ fn a_code_block_language_is_picked_from_its_menu_as_its_own_undo_step() {
     let mut r = Rig::new(&[(
         Kind::Code {
             lang: String::new(),
+            id: None,
         },
         "fn main() {}",
     )]);
@@ -318,7 +319,8 @@ fn a_code_block_language_is_picked_from_its_menu_as_its_own_undo_step() {
     assert_eq!(
         r.kinds()[0],
         Kind::Code {
-            lang: "rust".into()
+            lang: "rust".into(),
+            id: None,
         }
     );
     assert!(r.ed.language_menu(&r.doc).is_none(), "the menu closes");
@@ -328,7 +330,8 @@ fn a_code_block_language_is_picked_from_its_menu_as_its_own_undo_step() {
     assert_eq!(
         r.kinds()[0],
         Kind::Code {
-            lang: "rust".into()
+            lang: "rust".into(),
+            id: None,
         },
         "typing after it is its own step"
     );
@@ -336,7 +339,8 @@ fn a_code_block_language_is_picked_from_its_menu_as_its_own_undo_step() {
     assert_eq!(
         r.kinds()[0],
         Kind::Code {
-            lang: String::new()
+            lang: String::new(),
+            id: None,
         }
     );
     r.ed.toggle_language(&r.doc, 0);

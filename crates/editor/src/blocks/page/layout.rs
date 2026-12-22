@@ -2,6 +2,7 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use myelin_core::{
     block::{Id, LineSpacing, Page},
+    code::canonicalize,
     node::{Kind, Node, NodeData, Numbering, OBJECT},
     table::{Align, CellData, Table},
 };
@@ -535,7 +536,14 @@ fn line_runs(p: &Para, sl: &ShapedLine, shaper: &dyn Shaper) -> Vec<Run> {
 }
 
 const MARKER_GAP: f32 = 6.0;
-const CELL_PAD: [f32; 2] = [16.0, 12.5];
+pub(super) const CELL_PAD: [f32; 2] = [16.0, 12.5];
+const RUN_ROOM: f32 = 24.0;
+
+/// Width a cell's runnable code leaves free for its run button.
+fn run_room(p: &Para) -> f32 {
+    let runnable = p.lang.as_deref().and_then(canonicalize).is_some();
+    if runnable { RUN_ROOM } else { 0.0 }
+}
 const BAR_W: f32 = 3.0;
 
 fn blank(at: usize) -> ShapedLine {
@@ -743,7 +751,8 @@ fn shape_grid(
                     }
                     None => {
                         let part = CELL_PART + blocks.len();
-                        cache.shape(&para, part, (inner - para.indent).max(1.0), shaper)
+                        let width = inner - para.indent - run_room(&para);
+                        cache.shape(&para, part, width.max(1.0), shaper)
                     }
                 };
                 height += lines_height(&lines);
@@ -985,7 +994,7 @@ fn emit_table(
         for block in &grid.blocks[cell.blocks.clone()] {
             let p = &block.para;
             let left = cx + CELL_PAD[0] + p.indent;
-            let text_w = (cw - 2.0 * CELL_PAD[0] - p.indent).max(1.0);
+            let text_w = (cw - 2.0 * CELL_PAD[0] - p.indent - run_room(p)).max(1.0);
             let cell = CellRef {
                 node,
                 row: cell.row,

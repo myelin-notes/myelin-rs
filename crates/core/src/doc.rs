@@ -2875,6 +2875,7 @@ fn anchored_output_snapshot_reaches_peers_in_one_update() {
         NodeData::plain(
             Kind::Code {
                 lang: "bash".into(),
+                id: None,
             },
             "echo",
         ),

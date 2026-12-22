@@ -139,6 +139,16 @@ impl CellData {
     }
 }
 
+/// A code block of a cell; `at` is its first byte in the cell's text.
+#[derive(Clone, Copy, Debug)]
+pub struct CellCode<'a> {
+    pub row: usize,
+    pub column: usize,
+    pub at: usize,
+    pub lang: &'a str,
+    pub id: Option<Id>,
+}
+
 impl Table {
     pub fn cell(&self, row: usize, col: usize) -> Option<&str> {
         let r = if row == 0 {
@@ -160,6 +170,32 @@ impl Table {
 
     pub fn data(&self, row: usize, col: usize) -> Option<&CellData> {
         self.find(row, col).ok().map(|i| &self.cells[i])
+    }
+
+    /// The code blocks of all cells in document order, without copying any text.
+    pub fn code_blocks(&self) -> impl Iterator<Item = CellCode<'_>> {
+        self.cells.iter().flat_map(|d| {
+            let first = d.kind.iter().map(|k| (0, k));
+            let later = d.breaks.iter().map(|(at, k)| (at + 1, k));
+            first.chain(later).filter_map(|(at, kind)| match kind {
+                Kind::Code { lang, id } => Some(CellCode {
+                    row: d.row,
+                    column: d.column,
+                    at,
+                    lang,
+                    id: *id,
+                }),
+                _ => None,
+            })
+        })
+    }
+
+    /// The text of the block starting at byte `at` of a cell.
+    pub fn block_text(&self, row: usize, column: usize, at: usize) -> &str {
+        let text = self.cell(row, column).unwrap_or_default();
+        let next = self.data(row, column).into_iter().flat_map(|d| &d.breaks);
+        let end = next.map(|b| b.0).find(|&b| b >= at).unwrap_or(text.len());
+        text.get(at..end).unwrap_or_default()
     }
 
     /// The record of a cell, created plain.
@@ -411,7 +447,10 @@ fn parse_kind(value: &Any) -> Kind {
             level,
             checked: fields.get("checked") == Some(&Any::Bool(true)),
         },
-        "code" => Kind::Code { lang: text("lang") },
+        "code" => Kind::Code {
+            lang: text("lang"),
+            id: text("id").parse().ok(),
+        },
         "math" => Kind::Math,
         "mermaid" => Kind::Mermaid,
         _ => Kind::Para,
@@ -428,17 +467,110 @@ pub(crate) fn block_kind(kind: &Kind) -> Kind {
 }
 
 pub(crate) fn kind_value(kind: &Kind) -> Any {
-    Any::from(
-        kind_fields(&block_kind(kind))
-            .into_iter()
-            .map(|(k, v)| (k.to_string(), v))
-            .collect::<HashMap<_, _>>(),
-    )
+    let mut fields: HashMap<String, Any> = kind_fields(&block_kind(kind))
+        .into_iter()
+        .map(|(k, v)| (k.to_string(), v))
+        .collect();
+    if let Kind::Code { id: Some(id), .. } = kind {
+        fields.insert("id".to_string(), Any::from(id.to_string()));
+    }
+    Any::from(fields)
 }
 
-/// The embed that starts a block inside a cell's text.
+/// The embed that starts a block inside a cell's text. It is never rewritten: `n` names the attribute
+/// that changes its kind.
 pub(crate) fn break_value(kind: &Kind) -> Any {
-    Any::from(HashMap::from([("block".to_string(), kind_value(kind))]))
+    let random = Id::new();
+    let n = random
+        .as_bytes()
+        .first_chunk()
+        .map(|b| u32::from_le_bytes(*b));
+    Any::from(HashMap::from([
+        ("block".to_string(), kind_value(kind)),
+        ("n".to_string(), Any::from(n.unwrap_or(1).max(1))),
+    ]))
+}
+
+/// The attribute holding a block embed's later kind. Each embed has its own: formatting can spill
+/// onto a neighbour or cancel an adjacent format, which one shared name could not tell apart.
+pub(crate) fn change_key(embed: &Any) -> Option<String> {
+    let Any::Map(fields) = embed else { return None };
+    fields.get("block")?;
+    let n = fields.get("n").and_then(read_width).unwrap_or(0);
+    Some(format!("block:{n}"))
+}
+
+/// The kind map a block embed has now; `None` when `embed` does not start a block.
+fn break_kind<'a>(embed: &'a Any, attrs: Option<&'a Attrs>) -> Option<&'a Any> {
+    let Any::Map(fields) = embed else { return None };
+    let first = fields.get("block")?;
+    let well_formed =
+        |v: &&Any| matches!(v, Any::Map(m) if matches!(m.get("kind"), Some(Any::String(_))));
+    let later = change_key(embed).and_then(|key| attrs?.get(key.as_str()));
+    Some(later.filter(well_formed).unwrap_or(first))
+}
+
+/// The embed at byte `at` of a cell's text.
+pub(crate) fn embed_at(txn: &impl ReadTxn, text: &TextRef, at: usize) -> Option<Any> {
+    let mut end = 0;
+    for run in text.diff(txn, |_| ()) {
+        match run.insert {
+            Out::Any(Any::String(s)) => end += s.len(),
+            Out::Any(embed) if end == at => return Some(embed),
+            _ => end += 1,
+        }
+        if end > at {
+            break;
+        }
+    }
+    None
+}
+
+/// Writes each changed block embed of a freshly pasted text anew with its current kind, and drops every
+/// change attribute, also from text that was typed inside one.
+pub(crate) fn settle_blocks(txn: &mut TransactionMut, value: Out) {
+    match value {
+        Out::YMap(map) => {
+            let values: Vec<_> = map.iter(txn).map(|(_, v)| v).collect();
+            values.into_iter().for_each(|v| settle_blocks(txn, v));
+        }
+        Out::YText(text) => {
+            let mut at = 0;
+            let (mut spilled, mut changed) = (Vec::new(), Vec::new());
+            for run in text.diff(txn, |_| ()) {
+                let len = match &run.insert {
+                    Out::Any(Any::String(s)) => s.len() as u32,
+                    _ => 1,
+                };
+                let attrs = run.attributes.as_deref();
+                let cleared: Attrs = attrs
+                    .into_iter()
+                    .flat_map(|a| a.keys())
+                    .filter(|k| k.starts_with("block:"))
+                    .map(|k| (k.clone(), Any::Null))
+                    .collect();
+                if let Out::Any(embed) = &run.insert
+                    && change_key(embed).is_some_and(|k| cleared.contains_key(k.as_str()))
+                    && let Some(kind) = break_kind(embed, attrs)
+                {
+                    changed.push((at, parse_kind(kind)));
+                }
+                if !cleared.is_empty() {
+                    spilled.push((at, len, cleared));
+                }
+                at += len;
+            }
+            // Unformatted first, or the markers would outlive the embed.
+            for (at, len, cleared) in spilled {
+                text.format(txn, at, len, cleared);
+            }
+            for (at, kind) in changed {
+                text.remove_range(txn, at, 1);
+                text.insert_embed_with_attributes(txn, at, break_value(&kind), Attrs::new());
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Cell text, with marks, blocks and inline objects added to `data`.
@@ -460,9 +592,7 @@ fn read_content(txn: &impl ReadTxn, text: &TextRef, data: &mut CellData) -> Stri
                 }
             }
             Out::Any(embed) => {
-                if let Any::Map(fields) = &embed
-                    && let Some(kind) = fields.get("block")
-                {
+                if let Some(kind) = break_kind(&embed, run.attributes.as_deref()) {
                     data.breaks.push((at, parse_kind(kind)));
                     value.push('\n');
                 } else {

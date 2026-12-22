@@ -322,7 +322,7 @@ pub(super) fn para(n: &Node, number: u32) -> Para {
             *level,
             if *checked { "\u{2611}" } else { "\u{2610}" }.into(),
         ),
-        Kind::Code { lang } => {
+        Kind::Code { lang, .. } => {
             p.text.clone_from(&n.text);
             (p.indent, p.lang) = (CODE_PAD, Some(lang.clone()).filter(|l| !l.is_empty()));
             for &(len, tint) in highlight(lang, &n.text).iter() {

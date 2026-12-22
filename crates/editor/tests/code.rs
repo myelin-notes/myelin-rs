@@ -269,6 +269,7 @@ fn attached_card() -> (Document, Session, BlockId, BlockId, Id) {
         NodeData::plain(
             Kind::Code {
                 lang: "bash".into(),
+                id: None,
             },
             "echo",
         ),

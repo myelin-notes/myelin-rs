@@ -54,6 +54,7 @@ fn matches_the_text_of_nodes_and_never_a_kind_or_marker() {
         (
             Kind::Code {
                 lang: "bold".into(),
+                id: None,
             },
             "`co`de",
         ),

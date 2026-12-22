@@ -1254,7 +1254,7 @@ impl PageEditor {
         cx: &App,
     ) -> Option<gpui::Stateful<gpui::Div>> {
         let (m, node, rows) = self.ed.language_menu(doc)?;
-        let Kind::Code { lang: current } = &self.ed.nodes(doc).get(node)?.kind else {
+        let Kind::Code { lang: current, .. } = &self.ed.nodes(doc).get(node)?.kind else {
             return None;
         };
         let laid = self.ed.laid.as_ref()?;

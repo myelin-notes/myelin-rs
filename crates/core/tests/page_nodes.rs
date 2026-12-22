@@ -93,7 +93,8 @@ fn a_kind_without_text_hides_the_words_and_keeps_them() {
     // Going to a plain kind flattens the formula in place; marks go.
     a.set_node_kind(page, 0, Kind::Rule).unwrap();
     let lang = String::new();
-    a.set_node_kind(page, 0, Kind::Code { lang }).unwrap();
+    a.set_node_kind(page, 0, Kind::Code { lang, id: None })
+        .unwrap();
     let node = &a.nodes(page)[0];
     assert_eq!((&*node.text, node.objects.len()), ("typed keep$x$", 0));
     assert!(node.marks.iter().all(|m| m.1 == Marks::default()));

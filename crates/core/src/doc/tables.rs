@@ -17,7 +17,7 @@ use yrs::{
     block::{BLOCK_ITEM_TYPE_REF_NUMBER, HAS_PARENT_SUB},
     branch::Branch,
     encoding::write::Write,
-    types::TYPE_REFS_TEXT,
+    types::{Attrs, TYPE_REFS_TEXT},
     updates::encoder::{Encoder, EncoderV1},
 };
 
@@ -337,12 +337,47 @@ impl Document {
         self.edit_table_node(page, node, |txn, m, t| {
             let ci = t.columns.iter().position(|c| c == col)?;
             t.cell(row, ci)?.get(..at)?;
-            let (before, _) = block_at(t, row, ci, at);
+            let (before, old) = block_at(t, row, ci, at);
+            let mut kind = kind.clone();
+            // A block that stays code keeps its identity, whatever the language.
+            if let (Kind::Code { id: Some(old), .. }, Kind::Code { id: id @ None, .. }) =
+                (old, &mut kind)
+            {
+                *id = Some(old);
+            }
             let (record, key) = home(txn, m, t, row, ci)?;
             let text = text_of(txn, &record, &key);
-            set_kind_at(txn, &record, &key, &text, before, kind);
+            set_kind_at(txn, &record, &key, &text, before, &kind);
             Some(())
         })
+    }
+
+    /// The id of the code block holding byte `at` of a cell, minted on first need; `None` when it is not code.
+    pub fn identify_table_cell_code(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        col: &str,
+        at: usize,
+    ) -> Option<Id> {
+        let Kind::Table(t) = &self.nodes(page).get(node)?.kind else {
+            return None;
+        };
+        let ci = t.columns.iter().position(|c| c == col)?;
+        let Kind::Code { lang, id } = block_at(t, row, ci, at).1 else {
+            return None;
+        };
+        if id.is_some() {
+            return id;
+        }
+        let new = Id::new();
+        let kind = Kind::Code {
+            lang,
+            id: Some(new),
+        };
+        self.set_table_cell_kind(page, node, row, col, at, &kind)?;
+        Some(new)
     }
 
     /// Starts a new block of `kind` at byte `at` of a cell.
@@ -673,13 +708,11 @@ fn set_kind_at(
     let kind = block_kind(kind);
     match before {
         Some(at) => {
-            text.remove_range(txn, at as u32, 1);
-            text.insert_embed_with_attributes(
-                txn,
-                at as u32,
-                table::break_value(&kind),
-                Default::default(),
-            );
+            let embed = table::embed_at(txn, text, at);
+            if let Some(change) = embed.and_then(|e| table::change_key(&e)) {
+                let attrs = Attrs::from([(change.into(), table::kind_value(&kind))]);
+                text.format(txn, at as u32, 1, attrs);
+            }
         }
         None if kind == Kind::Para => drop(record.remove(txn, &key(col, "k"))),
         None => drop(record.insert(txn, key(col, "k"), table::kind_value(&kind))),

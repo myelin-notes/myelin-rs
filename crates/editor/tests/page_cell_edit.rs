@@ -136,7 +136,13 @@ fn enter_after_a_fence_or_dollars_makes_the_block_and_verbatim_blocks_take_no_sh
     enter(&mut r);
     assert_eq!(
         blocks(&r),
-        [(Kind::Code { lang: "rs".into() }, String::new())]
+        [(
+            Kind::Code {
+                lang: "rs".into(),
+                id: None
+            },
+            String::new()
+        )]
     );
     r.typ("**a** ");
     assert_eq!(table(&r).cell(0, 0), Some("**a** "));

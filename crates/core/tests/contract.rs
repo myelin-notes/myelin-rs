@@ -12,7 +12,10 @@ use myelin_core::{
     table::{Align, Table},
     transform::Affine,
 };
-use std::{collections::BTreeMap, num::NonZeroU32};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    num::NonZeroU32,
+};
 use yrs::{
     Any, Array, ArrayPrelim, In, Map, MapPrelim, ReadTxn, StateVector, Text, TextPrelim,
     Transact,
@@ -170,7 +173,10 @@ fn kind_of(name: &str, get: &dyn Fn(&str) -> Option<Any>) -> Option<Kind> {
             level: level(0., 4.),
             checked: get("checked") == Some(Any::Bool(true)),
         },
-        "code" => Kind::Code { lang: text("lang") },
+        "code" => Kind::Code {
+            lang: text("lang"),
+            id: None,
+        },
         "math" => Kind::Math,
         "mermaid" => Kind::Mermaid,
         _ => return None,
@@ -182,11 +188,15 @@ fn cell_kind(v: &Any) -> Kind {
         Any::Map(m) => m.get(k).cloned(),
         _ => None,
     };
-    match get("kind") {
+    let mut kind = match get("kind") {
         Some(Any::String(name)) => kind_of(&name, &get),
         _ => None,
     }
-    .unwrap_or(Kind::Para)
+    .unwrap_or(Kind::Para);
+    if let (Kind::Code { id, .. }, Some(Any::String(s))) = (&mut kind, get("id")) {
+        *id = raw::id_of(&s).map(Id::from_u128);
+    }
+    kind
 }
 
 fn props(p: &Props) -> BTreeMap<String, Any> {
@@ -478,7 +488,13 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
                     .into_iter()
                     .map(|(s, m)| (s.len(), m))
                     .collect(),
-                ..NodeData::plain(Kind::Code { lang: "".into() }, text)
+                ..NodeData::plain(
+                    Kind::Code {
+                        lang: "".into(),
+                        id: None,
+                    },
+                    text,
+                )
             };
             d.runs(&what, &data, &mine.text, false);
             d.eq(
@@ -1145,6 +1161,7 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
         },
         Kind::Code {
             lang: "rust".into(),
+            id: None,
         },
         Kind::Math,
         Kind::Rule,
@@ -1359,7 +1376,8 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
             let (rows, cols) = (t.row_count(), t.columns.clone());
             let (row, c) = (pick(rows), pick(cols.len().max(1)));
             let Some(col) = cols.get(c) else { return };
-            match pick(16) {
+            match pick(17) {
+                16 => _ = d.identify_table_cell_code(page, node, row, col, 0),
                 0 => _ = d.table_add_row(page, node, row),
                 1 => _ = d.table_remove_row(page, node, row),
                 2 => _ = d.table_move_row(page, node, row, pick(rows)),
@@ -1481,6 +1499,313 @@ fn random_concurrent_block_and_page_edits_read_the_same_without_our_codecs() {
         d
     };
     meet_at_random(start, |d, pick| edit_blocks(d, frames.get().unwrap(), pick));
+}
+
+#[test]
+fn a_cell_block_id_is_read_beside_malformed_ones() {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    let page = d
+        .add_block(layer, [0., 0., 600., 800.], BlockKind::Page(Page::custom()))
+        .unwrap();
+    d.insert_table(page, 0, 0, 7).unwrap();
+    let Kind::Table(t) = &d.nodes(page)[0].kind else {
+        unreachable!()
+    };
+    let columns = t.columns.clone();
+    let good = "0a1b2c3d-0000-4000-8000-00000000000a";
+    let upper = good.to_uppercase();
+    // (kind, id) of each cell's first block and of its second.
+    let cases: [(&str, Any); 7] = [
+        ("code", good.into()),
+        ("code", upper.as_str().into()),
+        ("code", "0a1b2c3d".into()),
+        ("code", "00000000-0000-0000-0000-000000000000".into()),
+        ("code", 7.0.into()),
+        ("math", good.into()),
+        ("code", Any::Null),
+    ];
+    let value = |(kind, id): &(&str, Any)| {
+        object([
+            ("kind".to_owned(), Any::from(*kind)),
+            ("lang".to_owned(), Any::from("bash")),
+            ("id".to_owned(), id.clone()),
+        ])
+    };
+    let yd = yrs::Doc::new();
+    yd.transact_mut()
+        .apply_update(
+            <yrs::Update as yrs::updates::decoder::Decode>::decode_v1(&d.encode()[8..])
+                .unwrap(),
+        )
+        .unwrap();
+    let before = yd.transact().state_vector();
+    let record = raw_row(&yd.transact(), layer, page, d.nodes(page)[0].id);
+    {
+        let mut txn = yd.transact_mut();
+        for (col, case) in columns.iter().zip(&cases) {
+            let Some(yrs::Out::YText(text)) = record.get(&txn, col) else {
+                panic!("cell text")
+            };
+            text.insert(&mut txn, 0, "ab");
+            let later = object([("block".to_owned(), value(case))]);
+            text.insert_embed(&mut txn, 1, later);
+            record.insert(&mut txn, format!("{col}:k"), value(case));
+        }
+    }
+    let update = yd.transact().encode_state_as_update_v1(&before);
+    d.session(Document::FORMAT)
+        .unwrap()
+        .apply_update(&update)
+        .unwrap();
+    let Kind::Table(t) = &d.nodes(page)[0].kind else {
+        unreachable!()
+    };
+    let named = Some(good.parse::<Id>().unwrap());
+    let read: Vec<_> = t.code_blocks().map(|c| (c.column, c.id)).collect();
+    let code_columns = [0, 1, 2, 3, 4, 6];
+    let expected: Vec<_> = code_columns
+        .iter()
+        .flat_map(|&c| [(c, named.filter(|_| c == 0)); 2])
+        .collect();
+    assert_eq!(read, expected);
+    for c in 0..7 {
+        assert_eq!(t.cell(0, c), Some("a\nb"), "nothing is hidden");
+    }
+    agree(&d);
+}
+
+/// The `n` of every block embed in the table's cells, with how often each occurs.
+fn block_embeds(d: &Document) -> BTreeMap<String, usize> {
+    fn walk(t: &impl yrs::ReadTxn, value: yrs::Out, out: &mut BTreeMap<String, usize>) {
+        match value {
+            yrs::Out::YMap(m) => m.iter(t).for_each(|(_, v)| walk(t, v, out)),
+            yrs::Out::YText(x) => {
+                for run in x.diff(t, |_| ()) {
+                    if let yrs::Out::Any(Any::Map(embed)) = run.insert
+                        && embed.contains_key("block")
+                    {
+                        *out.entry(embed["n"].to_string()).or_default() += 1;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    let yd = yrs::Doc::new();
+    let update = <yrs::Update as yrs::updates::decoder::Decode>::decode_v1(&d.encode()[8..]);
+    yd.transact_mut().apply_update(update.unwrap()).unwrap();
+    let buckets = yd.get_or_insert_map("buckets");
+    let mut out = BTreeMap::new();
+    let t = yd.transact();
+    walk(&t, yrs::Out::YMap(buckets), &mut out);
+    out
+}
+
+/// One random change to a cell of several blocks; returns whether it may add or remove one.
+fn edit_cell(d: &mut Document, page: Id, pick: &mut dyn FnMut(usize) -> usize) -> bool {
+    let Kind::Table(t) = &d.nodes(page)[0].kind else {
+        unreachable!()
+    };
+    let (row, col) = (pick(2), t.columns[0].clone());
+    let len = t.cell(row, 0).unwrap().len();
+    let breaks: Vec<usize> = t
+        .data(row, 0)
+        .map_or_else(Vec::new, |c| c.breaks.iter().map(|b| b.0).collect());
+    let starts: Vec<usize> = std::iter::once(0)
+        .chain(breaks.iter().map(|at| at + 1))
+        .collect();
+    let at = starts[pick(starts.len())];
+    let kind = [
+        Kind::Para,
+        Kind::Math,
+        Kind::Task {
+            level: 0,
+            checked: true,
+        },
+        Kind::Task {
+            level: 0,
+            checked: false,
+        },
+        Kind::Code {
+            lang: "bash".into(),
+            id: None,
+        },
+        Kind::Code {
+            lang: "python".into(),
+            id: None,
+        },
+    ][pick(6)]
+    .clone();
+    d.page_undo_boundary(page);
+    let op = pick(16);
+    match op {
+        0..5 => _ = d.set_table_cell_kind(page, 0, row, &col, at, &kind),
+        5 | 6 => _ = d.identify_table_cell_code(page, 0, row, &col, at),
+        7 => _ = d.split_table_cell(page, 0, row, &col, pick(len + 1), &kind),
+        8 if !breaks.is_empty() => {
+            let at = breaks[pick(breaks.len())];
+            d.edit_table_cell(page, 0, row, &col, at..at + 1, "");
+        }
+        9 | 10 => {
+            let at = pick(len + 1);
+            d.edit_table_cell(page, 0, row, &col, at..at, "z");
+        }
+        11 => {
+            let at = pick(len + 1);
+            let blocks = [NodeData::plain(Kind::Para, "p"), NodeData::plain(kind, "q")];
+            d.replace_table_cell(page, 0, row, &col, at..at, &blocks);
+        }
+        12 | 13 => _ = d.page_undo(page, false),
+        14 => _ = d.page_undo(page, true),
+        _ => {}
+    }
+    matches!(op, 7 | 8 | 11..15)
+}
+
+#[test]
+fn random_concurrent_cell_block_edits_add_and_remove_only_what_was_asked() {
+    let seeds: u64 = std::env::var("SEEDS").map_or(30, |s| s.parse().unwrap());
+    for seed in 0..seeds {
+        let mut state = seed;
+        let mut pick = |n: usize| {
+            state = state
+                .wrapping_mul(0x5851_f42d_4c95_7f2d)
+                .wrapping_add(0x1405_7b7e_f767_814f);
+            (state >> 33) as usize % n
+        };
+        let mut a = Document::new();
+        let layer = a.add_layer();
+        let page = a
+            .add_block(layer, [0., 0., 600., 800.], BlockKind::Page(Page::custom()))
+            .unwrap();
+        a.insert_table(page, 0, 1, 1).unwrap();
+        let Kind::Table(t) = &a.nodes(page)[0].kind else {
+            unreachable!()
+        };
+        let col = t.columns[0].clone();
+        for row in 0..2 {
+            for i in 0..3 {
+                a.split_table_cell(page, 0, row, &col, i, &Kind::Para);
+            }
+        }
+        // Reopened, so that undo cannot reach the setup.
+        let [mut a, mut b] = [(), ()].map(|()| Document::load(&a.encode()).unwrap());
+        a.enable_canvas_history();
+        b.enable_canvas_history();
+        for round in 0..10 {
+            let base = block_embeds(&a);
+            // Per peer and embed: whether it removed the original, and how many copies it added.
+            let mut removed: BTreeSet<String> = BTreeSet::new();
+            let mut added: BTreeMap<String, usize> = BTreeMap::new();
+            for d in [&mut a, &mut b] {
+                let mut gone: BTreeSet<String> = BTreeSet::new();
+                for _ in 0..4 {
+                    let before = block_embeds(d);
+                    let structural = edit_cell(d, page, &mut pick);
+                    let now = block_embeds(d);
+                    if !structural {
+                        assert_eq!(now, before, "seed {seed} round {round}");
+                    }
+                    gone.extend(base.keys().filter(|n| !now.contains_key(*n)).cloned());
+                }
+                for (n, count) in block_embeds(d) {
+                    // Undo brings a removed embed back as a new item, so it counts as added.
+                    let kept = base.get(&n).filter(|_| !gone.contains(&n)).copied();
+                    let new = count.saturating_sub(kept.unwrap_or(0));
+                    if new > 0 {
+                        *added.entry(n).or_default() += new;
+                    }
+                }
+                removed.extend(gone);
+            }
+            sync(&mut a, &mut b);
+            let [da, db] = [&a, &b].map(block_embeds);
+            assert_eq!(da, db);
+            let mut expected = added;
+            for (n, count) in &base {
+                if !removed.contains(n) {
+                    *expected.entry(n.clone()).or_default() += count;
+                }
+            }
+            let what = format!("seed {seed} round {round}");
+            // Two peers who each undo their removal of one block get it back twice, as with any text;
+            // which copy a later removal took cannot be told from the outside.
+            if base.values().all(|&n| n == 1) {
+                assert_eq!(block_embeds(&a), expected, "{what}");
+            }
+            assert_eq!(a.nodes(page)[0].kind, b.nodes(page)[0].kind, "{what}");
+            let [ra, rb] = [&a, &b].map(|d| Document::load(&d.encode()).unwrap());
+            assert_eq!(ra.nodes(page)[0].kind, a.nodes(page)[0].kind, "{what}");
+            for d in [&ra, &rb, &a, &b] {
+                let found = differences(d);
+                assert!(found.is_empty(), "{what}: {}", found.join("\n"));
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_well_formed_change_under_its_own_name_replaces_a_block_embeds_kind() {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    let page = d
+        .add_block(layer, [0., 0., 600., 800.], BlockKind::Page(Page::custom()))
+        .unwrap();
+    d.insert_table(page, 0, 0, 1).unwrap();
+    let map =
+        |fields: &[(&str, Any)]| object(fields.iter().map(|(k, v)| (k.to_string(), v.clone())));
+    let math = map(&[("kind", "math".into())]);
+    let quote = ("block", map(&[("kind", "quote".into())]));
+    let numbered = map(&[quote.clone(), ("n", 4294967295u32.into())]);
+    let bare = map(&[quote]);
+    // Each block's attribute, and whether it takes effect.
+    let cases: [(&str, Any, bool); 7] = [
+        ("block:4294967295", math.clone(), true),
+        ("block:4294967295", "math".into(), false),
+        ("block:4294967295", map(&[("lang", "sh".into())]), false),
+        ("block:1", math.clone(), false),
+        ("block", math.clone(), false),
+        // An embed without a number answers to 0.
+        ("block:0", math.clone(), true),
+        ("block:1", math.clone(), false),
+    ];
+    let yd = yrs::Doc::new();
+    let update = <yrs::Update as yrs::updates::decoder::Decode>::decode_v1(&d.encode()[8..]);
+    yd.transact_mut().apply_update(update.unwrap()).unwrap();
+    let before = yd.transact().state_vector();
+    let record = raw_row(&yd.transact(), layer, page, d.nodes(page)[0].id);
+    let Kind::Table(t) = &d.nodes(page)[0].kind else {
+        unreachable!()
+    };
+    {
+        let mut txn = yd.transact_mut();
+        let Some(yrs::Out::YText(text)) = record.get(&txn, &t.columns[0]) else {
+            panic!("cell text")
+        };
+        for (i, (key, value, _)) in cases.iter().enumerate() {
+            let at = text.len(&txn);
+            let embed = if i < 5 { &numbered } else { &bare };
+            let attrs = yrs::types::Attrs::from([((*key).into(), value.clone())]);
+            text.insert_embed_with_attributes(&mut txn, at, embed.clone(), attrs);
+            // The same attribute on text is no mark.
+            let attrs = yrs::types::Attrs::from([((*key).into(), value.clone())]);
+            text.insert_with_attributes(&mut txn, at + 1, &i.to_string(), attrs);
+        }
+    }
+    let update = yd.transact().encode_state_as_update_v1(&before);
+    d.session(Document::FORMAT)
+        .unwrap()
+        .apply_update(&update)
+        .unwrap();
+    let Kind::Table(t) = &d.nodes(page)[0].kind else {
+        unreachable!()
+    };
+    let cell = t.data(0, 0).unwrap();
+    let read: Vec<bool> = cell.breaks.iter().map(|b| b.1 == Kind::Math).collect();
+    assert_eq!(read, cases.map(|c| c.2));
+    assert!(cell.runs.is_empty(), "no marks: {:?}", cell.runs);
+    agree(&d);
 }
 
 // Documents written from the text alone, through yrs.
@@ -2352,6 +2677,23 @@ fn page_nodes_written_from_the_key_table_are_shown_beside_broken_ones() {
         [34]
     );
     assert_eq!(doc.layers()[0].strokes(), 2);
+}
+
+/// The first row record of the table at `node`.
+fn raw_row(t: &impl yrs::ReadTxn, layer: Id, page: Id, node: Id) -> yrs::MapRef {
+    let map = |m: &yrs::MapRef, k: String| match m.get(t, &k) {
+        Some(yrs::Out::YMap(m)) => m,
+        _ => panic!("no map at {k}"),
+    };
+    let buckets = t.get_map("buckets").unwrap();
+    let blocks = map(&map(&buckets, layer.to_string()), "blocks".into());
+    let nodes = map(&map(&blocks, page.to_string()), "nodes".into());
+    let rows = map(&map(&nodes, node.to_string()), "rowRecords".into());
+    let (_, row) = rows.iter(t).next().unwrap();
+    let yrs::Out::YMap(row) = row else {
+        panic!("row record")
+    };
+    row
 }
 
 fn raw_page(txn: &yrs::TransactionMut) -> yrs::MapRef {

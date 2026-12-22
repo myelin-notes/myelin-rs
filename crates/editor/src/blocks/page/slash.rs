@@ -155,6 +155,7 @@ fn build() -> Vec<Item> {
             &["code", "code block", "fence", "```"],
             Action::Kind(Kind::Code {
                 lang: String::new(),
+                id: None,
             }),
         ),
         item(

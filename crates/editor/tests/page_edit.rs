@@ -209,6 +209,7 @@ fn select_all_takes_the_page_or_only_the_code_the_caret_is_in() {
         (
             Kind::Code {
                 lang: String::new(),
+                id: None,
             },
             "x\ny",
         ),

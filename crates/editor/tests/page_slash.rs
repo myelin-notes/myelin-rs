@@ -54,6 +54,7 @@ fn the_menu_opens_on_a_slash_filters_by_title_and_keywords_and_closes_on_whitesp
     let mut r = Rig::new(&[(
         Kind::Code {
             lang: String::new(),
+            id: None,
         },
         "",
     )]);
@@ -117,6 +118,7 @@ fn a_command_retypes_the_node_and_clears_the_slash_as_one_undo_step() {
             "Code block",
             Kind::Code {
                 lang: String::new(),
+                id: None,
             },
         ),
         ("/diag", "Diagram", Kind::Mermaid),

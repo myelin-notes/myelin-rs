@@ -333,8 +333,15 @@ fn nodes_insert_move_remove_convert_and_round_trip() {
     assert_eq!((at, d.nodes(id)[0].text.as_str()), (p(0, 2), "a\u{1}"));
     d.set_object(id, 0, 1, "y").unwrap();
     assert_eq!(d.nodes(id)[0].objects, [(1, "y".to_string())]);
-    d.set_node_kind(id, 0, Kind::Code { lang: "rs".into() })
-        .unwrap();
+    d.set_node_kind(
+        id,
+        0,
+        Kind::Code {
+            lang: "rs".into(),
+            id: None,
+        },
+    )
+    .unwrap();
     let n = &d.nodes(id)[0];
     assert_eq!(
         (n.text.as_str(), n.objects.len(), n.marks.len()),
@@ -383,6 +390,7 @@ fn code_text_keeps_newlines_and_set_node_text_edits_only_the_difference() {
         NodeData::plain(
             Kind::Code {
                 lang: String::new(),
+                id: None,
             },
             "let a = 1;\nlet b = 2;",
         ),

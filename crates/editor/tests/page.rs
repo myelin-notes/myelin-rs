@@ -371,7 +371,16 @@ fn an_empty_node_still_lays_out_a_line_for_the_caret() {
 
 #[test]
 fn a_code_block_has_a_language_chip_in_its_header_that_is_found_by_a_point() {
-    let code = |i, lang: &str, t| node(i, Kind::Code { lang: lang.into() }, t);
+    let code = |i, lang: &str, t| {
+        node(
+            i,
+            Kind::Code {
+                lang: lang.into(),
+                id: None,
+            },
+            t,
+        )
+    };
     let ns = vec![
         code(0, "javascript", "let a;\nlet b;"),
         code(1, "py", "x"),
@@ -446,6 +455,7 @@ fn a_code_block_is_one_box_per_page_with_its_header_kept_at_the_top_of_a_page() 
             0,
             Kind::Code {
                 lang: "rust".into(),
+                id: None,
             },
             &src,
         )],
@@ -491,7 +501,13 @@ fn caret_and_hit_round_trip_on_every_offset_across_pages() {
         (Kind::Bullet { level: 0 }, "second"),
         (Kind::Break, ""),
         (Kind::Quote { callout: None }, "quoted code"),
-        (Kind::Code { lang: "rs".into() }, "let x;\n  y"),
+        (
+            Kind::Code {
+                lang: "rs".into(),
+                id: None,
+            },
+            "let x;\n  y",
+        ),
         (Kind::Para, ""),
     ]);
     let l = lay(&ns, false);

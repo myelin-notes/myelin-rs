@@ -1,7 +1,10 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-use crate::node::{Kind, Node};
+use crate::{
+    block::Id,
+    node::{Kind, Node},
+};
 
 pub const DEFAULT_SIZE: [f32; 2] = [360.0, 220.0];
 pub const MAX_FIT: [f32; 2] = [720.0, 520.0];
@@ -58,19 +61,65 @@ pub fn canonicalize(token: &str) -> Option<Lang> {
 
 fn code_lang(n: &Node) -> Option<Lang> {
     match &n.kind {
-        Kind::Code { lang } => canonicalize(lang),
+        Kind::Code { lang, .. } => canonicalize(lang),
         _ => None,
     }
 }
 
-/// Org-mode style: the bodies of every same-language code node up to and including `target`, in order.
-pub fn concat(nodes: &[Node], target: usize) -> Option<(Lang, String)> {
-    let lang = code_lang(nodes.get(target)?)?;
-    let bodies: Vec<&str> = nodes[..=target]
-        .iter()
-        .filter(|n| code_lang(n) == Some(lang))
-        .map(|n| n.text.as_str())
-        .collect();
+/// A code block among a page's nodes: node `node`, or in that table the cell block at (row, column, first byte).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct CodeAt {
+    pub node: usize,
+    pub cell: Option<(usize, usize, usize)>,
+}
+
+impl From<usize> for CodeAt {
+    fn from(node: usize) -> Self {
+        Self { node, cell: None }
+    }
+}
+
+/// The block `id` names. A pasted cell block keeps its id, so the first in document order wins.
+pub fn find(nodes: &[Node], id: Id) -> Option<CodeAt> {
+    nodes.iter().enumerate().find_map(|(node, n)| {
+        if n.id == id {
+            return Some(node.into());
+        }
+        let Kind::Table(t) = &n.kind else { return None };
+        let c = t.code_blocks().find(|c| c.id == Some(id))?;
+        Some(CodeAt {
+            node,
+            cell: Some((c.row, c.column, c.at)),
+        })
+    })
+}
+
+/// Org-mode style: the bodies of every same-language code block up to and including `target`, in document order, cells among them.
+pub fn concat(nodes: &[Node], target: impl Into<CodeAt>) -> Option<(Lang, String)> {
+    let target = target.into();
+    let n = nodes.get(target.node)?;
+    let lang = match (target.cell, &n.kind) {
+        (None, _) => code_lang(n)?,
+        (Some((row, col, at)), Kind::Table(t)) => t
+            .code_blocks()
+            .find(|c| (c.row, c.column, c.at) == (row, col, at))
+            .and_then(|c| canonicalize(c.lang))?,
+        _ => return None,
+    };
+    let mut bodies: Vec<&str> = Vec::new();
+    for (i, n) in nodes.iter().enumerate().take(target.node + 1) {
+        if code_lang(n) == Some(lang) {
+            bodies.push(n.text.as_str());
+        }
+        let Kind::Table(t) = &n.kind else { continue };
+        let end = target.cell.filter(|_| i == target.node);
+        bodies.extend(
+            t.code_blocks()
+                .filter(|c| end.is_none_or(|end| (c.row, c.column, c.at) <= end))
+                .filter(|c| canonicalize(c.lang) == Some(lang))
+                .map(|c| t.block_text(c.row, c.column, c.at)),
+        );
+    }
     Some((lang, bodies.join("\n")))
 }
 

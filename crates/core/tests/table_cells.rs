@@ -125,7 +125,13 @@ fn rich() -> Table {
                 checked: true,
             },
         ),
-        (12, Kind::Code { lang: "rs".into() }),
+        (
+            12,
+            Kind::Code {
+                lang: "rs".into(),
+                id: None,
+            },
+        ),
     ];
     d.objects = vec![(6, "x^2".into())];
     d.inline = vec![(22, InlineObject::HardBreak)];
@@ -165,7 +171,10 @@ fn every_cell_field_persists_reloads_and_reaches_a_peer() {
                 level: 1,
                 checked: true
             },
-            Kind::Code { lang: "rs".into() }
+            Kind::Code {
+                lang: "rs".into(),
+                id: None
+            }
         ]
     );
     assert!(read.is_header(1, 0) && !read.is_header(0, 1) && read.is_header(0, 0));

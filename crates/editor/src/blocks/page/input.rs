@@ -1251,7 +1251,9 @@ impl PageEdit {
         let Some(n) = self.nodes(doc).get(node) else {
             return;
         };
-        let Kind::Code { lang } = &n.kind else { return };
+        let Kind::Code { lang, .. } = &n.kind else {
+            return;
+        };
         let pick = highlight::options(lang).iter().position(|r| r.1 == lang);
         self.lang_menu = pick
             .filter(|_| self.lang_menu.is_none_or(|m| m.id != n.id))
@@ -1265,7 +1267,7 @@ impl PageEdit {
     ) -> Option<(LangMenu, usize, LangRows<'a>)> {
         let m = self.lang_menu?;
         let node = self.nodes(doc).iter().position(|n| n.id == m.id)?;
-        let Kind::Code { lang } = &self.nodes(doc)[node].kind else {
+        let Kind::Code { lang, .. } = &self.nodes(doc)[node].kind else {
             return None;
         };
         Some((m, node, highlight::options(lang)))
@@ -1287,7 +1289,7 @@ impl PageEdit {
         };
         let lang = rows[at.unwrap_or(m.pick).min(rows.len() - 1)].1.to_owned();
         doc.page_undo_boundary(self.id);
-        doc.set_node_kind(self.id, node, Kind::Code { lang });
+        doc.set_node_kind(self.id, node, Kind::Code { lang, id: None });
         doc.page_undo_boundary(self.id);
         self.remember(doc);
         true

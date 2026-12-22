@@ -163,6 +163,9 @@ pub enum Kind {
     },
     Code {
         lang: String,
+        /// Only a cell block has one, from its first run; a page node's identity is its key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Id>,
     },
     Math,
     Mermaid,
@@ -882,7 +885,10 @@ pub(crate) fn read_node(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Node> 
             callout: Some(s("callout")).filter(|c| !c.is_empty()),
         },
         "bullet" | "ordered" | "task" => read_list_kind(txn, m),
-        "code" => Kind::Code { lang: s("lang") },
+        "code" => Kind::Code {
+            lang: s("lang"),
+            id: None,
+        },
         "math" => Kind::Math,
         "mermaid" => Kind::Mermaid,
         "figure" => Kind::Figure {
@@ -988,7 +994,9 @@ pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
         Kind::Task { level, checked } => {
             f.extend([("level", n(*level)), ("checked", Any::from(*checked))])
         }
-        Kind::Code { lang } if !lang.is_empty() => f.push(("lang", Any::from(lang.as_str()))),
+        Kind::Code { lang, .. } if !lang.is_empty() => {
+            f.push(("lang", Any::from(lang.as_str())))
+        }
         Kind::Figure {
             src,
             alt,

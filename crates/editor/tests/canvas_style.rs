@@ -331,6 +331,7 @@ fn page(layout: Layout) -> (Ui, BlockId) {
             (
                 Kind::Code {
                     lang: String::new(),
+                    id: None,
                 },
                 "code",
             ),

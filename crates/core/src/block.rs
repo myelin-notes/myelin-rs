@@ -51,6 +51,20 @@ impl std::str::FromStr for Id {
     }
 }
 
+impl serde::Serialize for Id {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.collect_str(self)
+    }
+}
+
+impl<'de> serde::Deserialize<'de> for Id {
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<Self, D::Error> {
+        String::deserialize(d)?
+            .parse()
+            .map_err(|()| serde::de::Error::custom("not an id"))
+    }
+}
+
 pub type BlockId = Id;
 pub type BlobId = Arc<str>;
 

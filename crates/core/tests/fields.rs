@@ -470,6 +470,7 @@ fn page_node_kinds_and_their_attributes_persist() {
         quote(Some("warning")),
         Kind::Code {
             lang: "rust".into(),
+            id: None,
         },
         Kind::Math,
         Kind::Rule,
@@ -503,6 +504,7 @@ fn page_node_kinds_and_their_attributes_persist() {
             5,
             Kind::Code {
                 lang: "python".into(),
+                id: None,
             },
         ),
     ];
@@ -708,8 +710,12 @@ fn a_code_cards_link_sizing_and_saved_run_persist() {
     let (mut a, frame) = new_page(&[]);
     let layer = a.layers()[0].id;
     let lang = "python".into();
-    a.insert_node(frame, 0, NodeData::plain(Kind::Code { lang }, "1/0"))
-        .unwrap();
+    a.insert_node(
+        frame,
+        0,
+        NodeData::plain(Kind::Code { lang, id: None }, "1/0"),
+    )
+    .unwrap();
     let node = a.nodes(frame)[0].id;
     let live = |placement| OutputSource::Live {
         frame,

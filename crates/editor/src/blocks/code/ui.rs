@@ -13,8 +13,9 @@ use gpui::{
 };
 use myelin_core::{
     block::{BlockId, BlockKind, OutputSource},
-    code::{RunItem, RunOutput, Stream, canonicalize},
+    code::{CodeAt, RunItem, RunOutput, Stream, canonicalize},
     doc::{Document, ElementHandle},
+    node::{Kind as NodeKind, Node},
 };
 use ui::Theme;
 
@@ -22,11 +23,11 @@ use super::{
     card::{self, FONT, HEADER_H, LINE_H, PAD, item_text},
     html::Frames,
     media::{self, CELL_PAD, Kind, Media, TABLE_HEAD_H, TABLE_NOTE_H, TABLE_ROW_H, TableView},
-    runs::{Card, Gate, code_box},
+    runs::{Card, Gate, cell_box, code_box},
     store::{OutputId, Store},
 };
 use crate::{
-    blocks::FRAME_RADIUS,
+    blocks::{FRAME_RADIUS, page::layout::Laid},
     session::{Session, Tool},
     view::CanvasView,
 };
@@ -46,7 +47,11 @@ struct Spline {
 
 struct RunButton {
     frame: BlockId,
+    /// The code node, or the table holding the cell block.
     node: BlockId,
+    cell: Option<(usize, usize, usize)>,
+    /// The id its runs are kept under; a cell block that never ran has none.
+    run: Option<BlockId>,
     bounds: [f32; 4],
 }
 
@@ -498,7 +503,7 @@ fn prepare<'a>(
                     };
                     cards.push(layout_card(input, c, view, |key| frames.height(key)));
                 }
-                BlockKind::Page(_) if gate => {
+                BlockKind::Page(page) if gate => {
                     let Some(laid) = session.flow.laid_of(doc, b.id) else {
                         continue;
                     };
@@ -519,10 +524,13 @@ fn prepare<'a>(
                             buttons.push(RunButton {
                                 frame: b.id,
                                 node: para.id,
+                                cell: None,
+                                run: Some(para.id),
                                 bounds: view.screen(at),
                             });
                         }
                     }
+                    cell_buttons(&page.nodes, &laid, b.id, r, view, &mut buttons);
                 }
                 _ => {}
             }
@@ -535,6 +543,42 @@ fn prepare<'a>(
         splines,
         buttons,
         freed,
+    }
+}
+
+/// Run buttons at the top right of runnable code blocks in cells.
+fn cell_buttons(
+    nodes: &[Node],
+    laid: &Laid,
+    frame: BlockId,
+    r: [f32; 4],
+    view: &Viewport,
+    out: &mut Vec<RunButton>,
+) {
+    for (i, n) in nodes.iter().enumerate() {
+        let NodeKind::Table(t) = &n.kind else {
+            continue;
+        };
+        for c in t.code_blocks().filter(|c| canonicalize(c.lang).is_some()) {
+            let cell = (c.row, c.column, c.at);
+            let at = CodeAt {
+                node: i,
+                cell: Some(cell),
+            };
+            let Some(bx) = cell_box(laid, nodes, at) else {
+                continue;
+            };
+            let at = [r[0] + bx[0] + bx[2] - BUTTON, r[1] + bx[1], BUTTON, BUTTON];
+            if view.visible(at) {
+                out.push(RunButton {
+                    frame,
+                    node: n.id,
+                    cell: Some(cell),
+                    run: c.id,
+                    bounds: view.screen(at),
+                });
+            }
+        }
     }
 }
 
@@ -990,10 +1034,12 @@ pub fn overlay(
     for RunButton {
         frame,
         node,
+        cell,
+        run,
         bounds: [x, y, width, _],
     } in buttons
     {
-        let running = v.runs.running(node);
+        let running = run.is_some_and(|id| v.runs.running(id));
         let s = width / BUTTON;
         let label = if running {
             ui::t!(cx, canvas.codeOutput.stop)
@@ -1005,7 +1051,10 @@ pub fn overlay(
             ui::named(
                 div(),
                 Role::Button,
-                SharedString::from(format!("code-run-{node}")),
+                SharedString::from(match cell {
+                    None => format!("code-run-{node}"),
+                    Some((row, col, at)) => format!("code-run-{node}-{row}-{col}-{at}"),
+                }),
                 label,
             )
             .absolute()
@@ -1023,7 +1072,9 @@ pub fn overlay(
             .occlude()
             .cursor_pointer()
             .child(if running { "■" } else { "▶" })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(frame, node, cx))),
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.toggle_run(frame, node, cell, cx)),
+            ),
         );
     }
     any.then(|| out.into_any_element())

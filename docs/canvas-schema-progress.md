@@ -352,7 +352,7 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [ ] D100 made dropping many cut pieces onto a page slow. In a release build 2,000 pieces went from 0.25 s to 12.9 s, and from 13 to 140 bytes each. Selected siblings must not be written for each other.
 - [x] Raise and lower in the selection bar, and images from a web address with their `sourceUrl` (`reorder`, `authoring_ui`, `fetch_image`). 870 tests pass. Not checked in the running app or over real HTTPS.
 - [ ] D109: ink drawn over an image on a page or PDF is drawn under that image, and attached ink cannot be raised or lowered.
-- [ ] D107 and D108: code blocks run inside table cells, and kind changes of later cell blocks without a duplicate.
+- [x] D107 and D108: code blocks run inside table cells with linked output cards, and two peers changing one later cell block add no duplicate (`cell_code`, `code_ui`, random runs in `contract`). Not checked on screen.
 - [x] The contract gives the key, type, range and default of every block, node, table and anchor field. The tables were written from the code. An independent check of each cell is part of 2.10.
 - [ ] The app must call `CanvasView::set_live_peers` once it has a live session. Until then another device's claim never shows as active. Resuming after a restart is tested below the UI only.
 

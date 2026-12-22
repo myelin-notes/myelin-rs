@@ -141,6 +141,7 @@ pub fn fence_kind(line: &str) -> Option<Kind> {
             "mermaid" => Kind::Mermaid,
             lang => Kind::Code {
                 lang: lang.to_owned(),
+                id: None,
             },
         },
     })

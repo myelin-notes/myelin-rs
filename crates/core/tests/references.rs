@@ -29,6 +29,7 @@ fn an_output_card_keeps_its_link_through_source_moves_copies_and_deletion() {
     let code = NodeData::plain(
         Kind::Code {
             lang: "python".into(),
+            id: None,
         },
         "print(1)",
     );

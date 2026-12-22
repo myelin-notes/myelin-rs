@@ -38,7 +38,8 @@ fn parse_covers_the_block_syntax() {
     assert_eq!(
         k[5],
         Kind::Code {
-            lang: "rust".into()
+            lang: "rust".into(),
+            id: None,
         }
     );
     assert_eq!(
@@ -188,7 +189,10 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
         NodeData::plain(Kind::Ordered { level: 0, start: 1 }, "one"),
         NodeData::plain(Kind::Ordered { level: 0, start: 1 }, "two"),
         NodeData::plain(
-            Kind::Code { lang: "rs".into() },
+            Kind::Code {
+                lang: "rs".into(),
+                id: None,
+            },
             "let a = \"```\";\n\nfn b() {}",
         ),
         NodeData::plain(Kind::Math, "a\nb"),

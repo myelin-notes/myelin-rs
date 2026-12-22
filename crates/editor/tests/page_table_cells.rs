@@ -183,7 +183,10 @@ fn lines_pasted_into_a_cell_are_blocks_that_backspace_joins_again() {
 #[test]
 fn enter_adds_a_line_in_a_code_cell_and_shift_enter_leaves_the_code() {
     let mut t = texts(&[&["x"]]);
-    t.data_mut(0, 0).kind = Some(Kind::Code { lang: "rs".into() });
+    t.data_mut(0, 0).kind = Some(Kind::Code {
+        lang: "rs".into(),
+        id: None,
+    });
     let mut r = rig(t);
     r.ed.enter_cell(&mut r.doc, 1, 0, 0, CellAt::End);
     r.ed.enter(&mut r.doc, false);
@@ -196,7 +199,13 @@ fn enter_adds_a_line_in_a_code_cell_and_shift_enter_leaves_the_code() {
     assert_eq!(
         read,
         [
-            (&Kind::Code { lang: "rs".into() }, "x\ny"),
+            (
+                &Kind::Code {
+                    lang: "rs".into(),
+                    id: None
+                },
+                "x\ny"
+            ),
             (&Kind::Para, "z")
         ]
     );

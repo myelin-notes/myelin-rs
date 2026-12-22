@@ -41,6 +41,7 @@ fn concat_joins_only_same_language_blocks_up_to_the_target() {
         } else {
             Kind::Code {
                 lang: lang.to_string(),
+                id: None,
             }
         };
         d.insert_node(id, i, NodeData::plain(kind, text)).unwrap();

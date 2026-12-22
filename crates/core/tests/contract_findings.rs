@@ -117,6 +117,7 @@ fn converting_the_same_paragraph_twice_keeps_one_copy() {
             0,
             Kind::Code {
                 lang: "rust".into(),
+                id: None,
             },
         )
         .unwrap();
