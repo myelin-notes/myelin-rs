@@ -539,13 +539,6 @@ fn splice_in(
     Some((caret, join(sync0, s)))
 }
 
-fn style_map(txn: &mut TransactionMut, m: &MapRef) -> MapRef {
-    match m.get(txn, "style") {
-        Some(Out::YMap(s)) => s,
-        _ => m.insert(txn, "style", MapPrelim::default()),
-    }
-}
-
 fn set_prop(txn: &mut TransactionMut, holder: &MapRef, key: &str, v: Option<&Prop>) {
     match v {
         Some(p) => drop(holder.insert(txn, key, node::prop_any(p))),
@@ -1109,8 +1102,7 @@ impl Document {
                 return None;
             }
             let m = v.map(txn, node)?;
-            let holder = style_map(txn, &m);
-            set_prop(txn, &holder, key, value.as_ref());
+            set_prop(txn, &m, &format!("{}{key}", node::STYLE), value.as_ref());
             Some(((), Sync::one(node, v.nodes[node].id)))
         })
     }
@@ -1146,15 +1138,7 @@ impl Document {
                 return None;
             }
             let m = v.map(txn, node)?;
-            let styles = match m.get(txn, "col_style") {
-                Some(Out::YMap(s)) => s,
-                _ => m.insert(txn, "col_style", MapPrelim::default()),
-            };
-            let holder = match styles.get(txn, col) {
-                Some(Out::YMap(h)) => h,
-                _ => styles.insert(txn, col, MapPrelim::default()),
-            };
-            set_prop(txn, &holder, key, value.as_ref());
+            set_prop(txn, &m, &crate::table::col_key(col, key), value.as_ref());
             Some(((), Sync::one(node, v.nodes[node].id)))
         })
     }

@@ -2,16 +2,16 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use myelin_core::{
     block::{Id, LineSpacing, Page},
-    node::{Kind, Node},
-    table::{Align, Table},
+    node::{Kind, Node, NodeData, Numbering, OBJECT},
+    table::{Align, CellData, Table},
 };
 
 use super::{
     highlight,
     paginate::{At, Item, paginate},
     para::{
-        BODY_SIZE, CALLOUT_TINT, CODE_BG, INDENT, LINE_H, Para, Role, Style, Widget,
-        paras_with_spacing,
+        BODY_SIZE, CALLOUT_TINT, CODE_BG, INDENT, LINE_H, Para, Role, Style, Widget, para,
+        paras_with_spacing, spaced,
     },
 };
 use crate::blocks::{FRAME_RADIUS, latex::formula};
@@ -94,7 +94,7 @@ pub struct Chip {
     pub deco: usize,
 }
 
-/// A table cell by the table's node index, row (0 is the header) and column position.
+/// A table cell by the table's node index, row and column position; for a merged cell, its first.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 pub struct CellRef {
     pub node: usize,
@@ -113,13 +113,43 @@ pub struct TableBox {
     pub node: usize,
     pub x: f32,
     pub w: f32,
-    pub cols: usize,
+    /// Left edge of each column and the table's right edge, from `x`.
+    pub edges: Vec<f32>,
     pub rows: Vec<(u32, f32, f32)>,
+    /// Merged cells as (row, column, columns, rows).
+    pub merged: Vec<[usize; 4]>,
 }
 
 impl TableBox {
-    pub fn col_w(&self) -> f32 {
-        self.w / self.cols as f32
+    pub fn cols(&self) -> usize {
+        self.edges.len() - 1
+    }
+
+    /// The column under frame x, clamped to the table.
+    pub fn col_at(&self, x: f32) -> usize {
+        self.edges[1..self.cols()].partition_point(|e| self.x + e <= x)
+    }
+
+    /// The cell covering a grid position and its columns and rows.
+    pub fn cover(&self, row: usize, col: usize) -> [usize; 4] {
+        self.merged
+            .iter()
+            .copied()
+            .find(|&[r, c, w, h]| (r..r + h).contains(&row) && (c..c + w).contains(&col))
+            .unwrap_or([row, col, 1, 1])
+    }
+
+    /// A cell's box.
+    pub fn cell_box(&self, row: usize, col: usize) -> Option<(u32, [f32; 4])> {
+        let [r, c, w, h] = self.cover(row, col);
+        let (top, last) = (self.rows.get(r)?, self.rows.get(r + h - 1)?);
+        let rect = [
+            self.x + self.edges.get(c)?,
+            top.1,
+            self.edges.get(c + w)? - self.edges[c],
+            last.1 + last.2 - top.1,
+        ];
+        Some((top.0, rect))
     }
 }
 
@@ -460,58 +490,422 @@ pub fn x_at(stops: &[(usize, f32)], at: usize) -> f32 {
     i.checked_sub(1).map_or(0.0, |i| stops[i].1)
 }
 
+/// One text block of a cell.
+struct CellBlock {
+    /// Offset of the block in the cell's text.
+    at: usize,
+    para: Para,
+    lines: Arc<Vec<ShapedLine>>,
+    marker: Option<ShapedLine>,
+}
+
+struct GridCell {
+    row: usize,
+    col: usize,
+    header: bool,
+    blocks: Range<usize>,
+}
+
 struct Grid {
-    cols: usize,
-    col_w: f32,
-    text_w: f32,
-    /// Per row, per column.
-    shaped: Vec<Vec<Arc<Vec<ShapedLine>>>>,
+    edges: Vec<f32>,
+    /// Uncovered cells in reading order.
+    cells: Vec<GridCell>,
+    blocks: Vec<CellBlock>,
     heights: Vec<f32>,
 }
 
-// ponytail: columns split the width equally and cells are plain text; the TS app's stored column ratios and inline marks in cells come later.
+/// Rows a page break may not separate, because a merged cell spans them.
+fn row_groups(t: &Table) -> Vec<Range<usize>> {
+    let (mut out, mut start, mut end) = (Vec::new(), 0, 0);
+    let mut spans = t.cells.iter().filter(|d| d.span[1] > 1).peekable();
+    for row in 0..t.row_count() {
+        while let Some(d) = spans.next_if(|d| d.row <= row) {
+            end = end.max(d.row + d.span[1] - 1);
+        }
+        if row >= end {
+            out.push(start..row + 1);
+            start = row + 1;
+        }
+    }
+    out
+}
+
+/// Left edge of each column and the right edge of the last.
+fn edges(t: &Table, width: f32) -> Vec<f32> {
+    let cols = t.columns.len().max(1);
+    let total: f64 = t.ratios.iter().sum();
+    if t.ratios.len() != cols || total <= 0.0 {
+        return (0..=cols)
+            .map(|c| c as f32 * (width / cols as f32))
+            .collect();
+    }
+    let mut at = 0.0;
+    std::iter::once(0.0)
+        .chain(t.ratios.iter().map(|r| {
+            at += r / total;
+            at as f32 * width
+        }))
+        .collect()
+}
+
+/// A block of a cell that is more than plain text, styled as the same block on the page.
+fn block_para(
+    owner: &Para,
+    d: NodeData,
+    number: u32,
+    spacing: LineSpacing,
+    header: bool,
+) -> Para {
+    let node = Node {
+        id: owner.id,
+        rev: owner.rev,
+        kind: d.kind,
+        text: d.text,
+        marks: d.marks,
+        objects: d.objects,
+        inline: d.inline,
+        style: Vec::new(),
+    };
+    let mut p = para(&node, number);
+    p.line_h *= spaced(p.role, spacing);
+    // ponytail: math and diagram blocks in a cell show their source; only inline formulas are drawn.
+    if p.role == Role::Widget {
+        p.role = Role::Body;
+        p.widget = None;
+        p.text = node.text;
+        p.runs = vec![(
+            p.text.len(),
+            Style {
+                mono: true,
+                ..Style::default()
+            },
+        )];
+    }
+    if header {
+        p.runs.iter_mut().for_each(|r| r.1.bold = true);
+    }
+    if !p.objects.is_empty() {
+        size_objects(&mut p);
+    }
+    p
+}
+
 fn shape_grid(
     owner: &Para,
     t: &Table,
     width: f32,
+    spacing: LineSpacing,
     cache: &mut ShapeCache,
     shaper: &dyn Shaper,
 ) -> Grid {
     let cols = t.columns.len().max(1);
-    let col_w = width / cols as f32;
-    let text_w = (col_w - 2.0 * CELL_PAD[0]).max(1.0);
-    let (mut shaped, mut heights) = (Vec::new(), Vec::new());
-    for r in 0..t.row_count() {
-        let row: Vec<_> = (0..cols)
-            .map(|c| {
-                let p = owner.part(
-                    t.cell(r, c).unwrap_or_default(),
+    let edges = edges(t, width);
+    let (mut cells, mut blocks) = (
+        Vec::with_capacity(t.row_count() * cols),
+        Vec::with_capacity(t.row_count() * cols),
+    );
+    let mut heights = vec![LINE_H + 2.0 * CELL_PAD[1]; t.row_count()];
+    let merged = t.has_spans();
+    let mut tall = Vec::new();
+    for row in 0..t.row_count() {
+        let mut filled: f32 = 0.0;
+        for col in 0..cols {
+            if merged && t.anchor(row, col) != (row, col) {
+                continue;
+            }
+            let data = t.data(row, col);
+            let header = t.is_header(row, col);
+            let span = data.map_or([1, 1], |d| d.span);
+            let inner = edges[col + span[0]] - edges[col] - 2.0 * CELL_PAD[0];
+            let first = blocks.len();
+            let mut height = 0.0;
+            let mut push = |at: usize, para: Para| {
+                let part = CELL_PART + blocks.len();
+                let lines = cache.shape(&para, part, (inner - para.indent).max(1.0), shaper);
+                height += lines.len() as f32 * para.line_h;
+                let marker = para.marker.as_ref().and_then(|m| {
+                    shaper
+                        .shape(
+                            m,
+                            &[(m.len(), Style::default())],
+                            para.size,
+                            para.line_h,
+                            f32::MAX / 4.0,
+                        )
+                        .into_iter()
+                        .next()
+                });
+                blocks.push(CellBlock {
+                    at,
+                    para,
+                    lines,
+                    marker,
+                });
+            };
+            if data.is_none() {
+                let mut p = owner.part(
+                    t.cell(row, col).unwrap_or_default(),
                     Style {
-                        bold: r == 0,
+                        bold: header,
                         ..Style::default()
                     },
                     BODY_SIZE,
-                    LINE_H,
+                    LINE_H * spaced(Role::Body, spacing),
                 );
-                cache.shape(&p, CELL_PART + r * cols + c, text_w, shaper)
-            })
-            .collect();
-        heights.push(
-            row.iter().map(|l| l.len()).max().unwrap_or(1).max(1) as f32 * LINE_H
-                + 2.0 * CELL_PAD[1],
-        );
-        shaped.push(row);
+                if p.text.contains(OBJECT) {
+                    p.text = p.text.replace(OBJECT, " ");
+                }
+                push(0, p);
+            } else {
+                let own = data.and_then(|d| d.spacing).unwrap_or(spacing);
+                let (mut at, mut numbers) = (0, Numbering::default());
+                for d in t.blocks(row, col) {
+                    let len = d.text.len();
+                    let number = numbers.step(&d.kind);
+                    push(at, block_para(owner, d, number, own, header));
+                    at += len + 1;
+                }
+            }
+            let height = height + 2.0 * CELL_PAD[1];
+            if span[1] == 1 {
+                filled = filled.max(height);
+            } else {
+                tall.push((row, span[1], height));
+            }
+            cells.push(GridCell {
+                row,
+                col,
+                header,
+                blocks: first..blocks.len(),
+            });
+        }
+        if filled > 0.0 {
+            heights[row] = filled;
+        }
+    }
+    for (row, rows, need) in tall {
+        let end = (row + rows).min(heights.len());
+        let spare: f32 = heights[row..end].iter().sum();
+        heights[end - 1] += (need - spare).max(0.0);
     }
     Grid {
-        cols,
-        col_w,
-        text_w,
-        shaped,
+        edges,
+        cells,
+        blocks,
         heights,
     }
 }
 
-// ponytail: a gap goes before its paragraph, never inside it, so a paragraph is not split around the element; split lines at the offset if that matters.
+/// Strike, underline and link lines of one shaped line whose text starts at `x`.
+fn text_decos(
+    decos: &mut Vec<Deco>,
+    sl: &ShapedLine,
+    band: u32,
+    [x, y]: [f32; 2],
+    size: f32,
+    line_h: f32,
+) {
+    for r in &sl.runs {
+        let (a, b) = (x_at(&sl.stops, r.text.start), x_at(&sl.stops, r.text.end));
+        let base = r.glyphs.first().map_or(line_h * 0.8, |g| g.pos[1]);
+        let t = (size / 16.0).max(1.0);
+        let mut push = |dy: f32, alpha, link| {
+            decos.push(Deco {
+                band,
+                rect: [x + a, y + base + dy, b - a, t],
+                alpha,
+                link,
+                tint: 0,
+                radius: 0.0,
+            })
+        };
+        if r.style.strike {
+            push(-size * 0.3, 1.0, false);
+        }
+        if r.style.underline {
+            push(size * 0.12, 1.0, false);
+        }
+        if r.style.link {
+            push(size * 0.12, LINK_ALPHA, true);
+        }
+    }
+}
+
+/// The inline formulas of one shaped line, `offset` bytes into the node's or cell's text.
+fn inline_math(
+    objects: &mut Vec<Object>,
+    p: &Para,
+    sl: &ShapedLine,
+    (band, node, offset): (u32, usize, usize),
+    [x, y]: [f32; 2],
+) {
+    // ponytail: line height does not grow for a tall inline formula, so a fraction overlaps its neighbours.
+    for o in p
+        .objects
+        .iter()
+        .filter(|o| sl.text.start <= o.at && o.at < sl.text.end)
+    {
+        let k = p.size / BODY_SIZE;
+        let base = sl
+            .runs
+            .iter()
+            .find_map(|r| r.glyphs.first())
+            .map_or(p.line_h * 0.8, |g| g.pos[1]);
+        let left = x + x_at(&sl.stops, o.at);
+        let (rect, kind) = match formula(&o.latex, false) {
+            Some(f) => (
+                [left, y + base - f.ascent * k, f.size[0] * k, f.size[1] * k],
+                ObjKind::Math {
+                    src: o.latex.clone(),
+                    display: false,
+                },
+            ),
+            None => (
+                [left, y + 2.0, stand_in(p.size), p.line_h - 4.0],
+                ObjKind::Missing,
+            ),
+        };
+        objects.push(Object {
+            band,
+            rect,
+            kind,
+            id: p.id,
+            node,
+            at: Some(offset + o.at),
+        });
+    }
+}
+
+/// The marker's runs hung left of the text.
+fn marker_runs<'a>(p: &'a Para, m: &'a ShapedLine) -> impl Iterator<Item = Run> + 'a {
+    let dx = -(m.width + MARKER_GAP);
+    m.runs.iter().map(move |r| Run {
+        font: r.font,
+        size: p.size,
+        style: r.style,
+        text: p
+            .marker
+            .as_deref()
+            .and_then(|t| t.get(r.text.clone()))
+            .unwrap_or_default()
+            .to_owned(),
+        glyphs: r
+            .glyphs
+            .iter()
+            .map(|g| Glyph {
+                id: g.id,
+                pos: [g.pos[0] + dx, g.pos[1]],
+            })
+            .collect(),
+    })
+}
+
+/// Borders, header fills and text of one table whose rows are placed.
+fn emit_table(
+    grid: &Grid,
+    t: &Table,
+    tb: &TableBox,
+    node: usize,
+    (lines, decos, objects): (&mut Vec<CellLine>, &mut Vec<Deco>, &mut Vec<Object>),
+) {
+    let (x, w) = (tb.x, tb.w);
+    let line = |band, alpha, rect| Deco {
+        band,
+        rect,
+        alpha,
+        link: false,
+        tint: 0,
+        radius: 0.0,
+    };
+    let full_header = |r: usize| (0..tb.cols()).all(|c| t.is_header(r, c));
+    for (r, &(band, y, h)) in tb.rows.iter().enumerate() {
+        let header = full_header(r);
+        if header {
+            decos.push(line(band, 0.06, [x, y, w, h]));
+        }
+        if r == 0 {
+            decos.push(line(band, 0.25, [x, y, w, 1.0]));
+        }
+        if tb.merged.is_empty() {
+            decos.push(line(
+                band,
+                if header { 0.5 } else { 0.25 },
+                [x, y + h - 1.0, w, 1.0],
+            ));
+            for e in &tb.edges {
+                decos.push(line(band, 0.25, [x + e.min(w - 1.0), y, 1.0, h]));
+            }
+        } else {
+            decos.push(line(band, 0.25, [x, y, 1.0, h]));
+        }
+    }
+    for cell in &grid.cells {
+        let Some((band, [cx, cy, cw, ch])) = tb.cell_box(cell.row, cell.col) else {
+            continue;
+        };
+        if cell.header && !full_header(cell.row) {
+            decos.push(line(band, 0.06, [cx, cy, cw, ch]));
+        }
+        if !tb.merged.is_empty() {
+            decos.push(line(band, 0.25, [cx, cy + ch - 1.0, cw, 1.0]));
+            decos.push(line(band, 0.25, [(cx + cw).min(x + w - 1.0), cy, 1.0, ch]));
+        }
+        let align = t.align.get(cell.col).copied().unwrap_or_default();
+        let mut y = cy + CELL_PAD[1];
+        for block in &grid.blocks[cell.blocks.clone()] {
+            let p = &block.para;
+            let left = cx + CELL_PAD[0] + p.indent;
+            let text_w = (cw - 2.0 * CELL_PAD[0] - p.indent).max(1.0);
+            for (i, sl) in block.lines.iter().enumerate() {
+                let spare = (text_w - sl.width).max(0.0);
+                let dx = match align {
+                    Align::Center => spare / 2.0,
+                    Align::Right => spare,
+                    _ => 0.0,
+                };
+                let pos = [left + dx, y];
+                let mut runs: Vec<Run> = sl
+                    .runs
+                    .iter()
+                    .map(|r| Run {
+                        font: r.font,
+                        size: p.size,
+                        style: r.style,
+                        text: p.text[r.text.clone()].to_owned(),
+                        glyphs: r.glyphs.clone(),
+                    })
+                    .collect();
+                text_decos(decos, sl, band, pos, p.size, p.line_h);
+                inline_math(objects, p, sl, (band, node, block.at), pos);
+                if let (0, Some(m)) = (i, &block.marker) {
+                    runs.extend(marker_runs(p, m));
+                }
+                if p.quote > 0 {
+                    decos.push(line(band, 0.35, [left - INDENT + 4.0, y, BAR_W, p.line_h]));
+                }
+                let stops = sl.stops.iter().map(|s| (s.0 + block.at, s.1)).collect();
+                lines.push(CellLine {
+                    cell: CellRef {
+                        node,
+                        row: cell.row,
+                        col: cell.col,
+                    },
+                    line: Line {
+                        band,
+                        pos,
+                        h: p.line_h,
+                        span: sl.text.start + block.at..sl.text.end + block.at,
+                        runs,
+                        para: node,
+                        stops,
+                    },
+                });
+                y += p.line_h;
+            }
+        }
+    }
+}
+
 /// A gap is one unbreakable item: it moves to the next page whole when it does not fit.
 pub fn layout_gaps(
     nodes: &[Node],
@@ -566,7 +960,8 @@ pub(super) fn layout_gaps_with_spacing(
         .iter()
         .enumerate()
         .map(|(i, p)| {
-            (p.role == Role::Table).then(|| shape_grid(p, table(i), content_w, cache, shaper))
+            (p.role == Role::Table)
+                .then(|| shape_grid(p, table(i), content_w, spacing, cache, shaper))
         })
         .collect();
     let mut prev_bottom = 0.0f32;
@@ -605,7 +1000,10 @@ pub(super) fn layout_gaps_with_spacing(
             prev_bottom = p.bottom;
         }
         let mut heights = match (grid, boxed) {
-            (Some(g), _) => g.heights.clone(),
+            (Some(g), _) => row_groups(table(pi))
+                .into_iter()
+                .map(|rows| g.heights[rows].iter().sum())
+                .collect(),
             (_, Some(b)) => vec![b.h],
             _ => vec![p.line_h; lines.len()],
         };
@@ -644,10 +1042,21 @@ pub(super) fn layout_gaps_with_spacing(
         .iter()
         .map(|&i| flow.at[i].first().map_or(0.0, |a| y_of(*a)))
         .collect();
-    let flow_at: Vec<Vec<At>> = para_item
+    let mut flow_at: Vec<Vec<At>> = para_item
         .iter()
         .map(|&i| std::mem::take(&mut flow.at[i]))
         .collect();
+    for (pi, grid) in grids.iter().enumerate() {
+        let Some(grid) = grid else { continue };
+        let placed = std::mem::take(&mut flow_at[pi]);
+        for (rows, at) in row_groups(table(pi)).into_iter().zip(placed) {
+            let mut y = at.y;
+            for h in &grid.heights[rows] {
+                flow_at[pi].push(At { page: at.page, y });
+                y += h;
+            }
+        }
+    }
     let height = if g.continuous {
         g.page_h.max(flow.end + 2.0 * g.margin)
     } else {
@@ -663,93 +1072,31 @@ pub(super) fn layout_gaps_with_spacing(
     );
     for (pi, ((p, shaped), at)) in paras.iter().zip(&shaped).zip(&flow_at).enumerate() {
         if let (Role::Table, Some(grid)) = (p.role, &grids[pi]) {
-            let (t, n) = (table(pi), pi);
-            let x = g.margin;
+            let t = table(pi);
+            let merged = |d: &&CellData| d.span != [1, 1];
             let mut tb = TableBox {
-                node: n,
-                x,
+                node: pi,
+                x: g.margin,
                 w: content_w,
-                cols: grid.cols,
-                rows: Vec::new(),
+                edges: grid.edges.clone(),
+                rows: Vec::with_capacity(at.len()),
+                merged: t
+                    .cells
+                    .iter()
+                    .filter(merged)
+                    .map(|d| [d.row, d.column, d.span[0], d.span[1]])
+                    .collect(),
             };
             for (r, at) in at.iter().enumerate() {
-                let y = if g.continuous {
-                    g.margin + at.y
-                } else {
-                    at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y
-                };
+                let y = y_of(*at);
                 let band = if g.continuous {
                     (at.y / g.page_h) as u32
                 } else {
                     at.page
                 };
-                let h = grid.heights[r];
-                tb.rows.push((band, y, h));
-                let line = |alpha, rect| Deco {
-                    band,
-                    rect,
-                    alpha,
-                    link: false,
-                    tint: 0,
-                    radius: 0.0,
-                };
-                if r == 0 {
-                    decos.push(line(0.06, [x, y, content_w, h]));
-                    decos.push(line(0.25, [x, y, content_w, 1.0]));
-                }
-                decos.push(line(
-                    if r == 0 { 0.5 } else { 0.25 },
-                    [x, y + h - 1.0, content_w, 1.0],
-                ));
-                for c in 0..=grid.cols {
-                    decos.push(line(
-                        0.25,
-                        [x + (c as f32 * grid.col_w).min(content_w - 1.0), y, 1.0, h],
-                    ));
-                }
-                for (c, shaped) in grid.shaped[r].iter().enumerate() {
-                    let align = t.align.get(c).copied().unwrap_or_default();
-                    let cell = CellRef {
-                        node: n,
-                        row: r,
-                        col: c,
-                    };
-                    for (i, sl) in shaped.iter().enumerate() {
-                        let spare = (grid.text_w - sl.width).max(0.0);
-                        let dx = match align {
-                            Align::Center => spare / 2.0,
-                            Align::Right => spare,
-                            _ => 0.0,
-                        };
-                        let pos = [
-                            x + c as f32 * grid.col_w + CELL_PAD[0] + dx,
-                            y + CELL_PAD[1] + i as f32 * LINE_H,
-                        ];
-                        let cell_text = t.cell(r, c).unwrap_or_default();
-                        let runs = sl
-                            .runs
-                            .iter()
-                            .map(|r| Run {
-                                font: r.font,
-                                size: BODY_SIZE,
-                                style: r.style,
-                                text: cell_text[r.text.clone()].to_owned(),
-                                glyphs: r.glyphs.clone(),
-                            })
-                            .collect();
-                        let line = Line {
-                            band,
-                            pos,
-                            h: LINE_H,
-                            span: sl.text.clone(),
-                            runs,
-                            para: pi,
-                            stops: sl.stops.clone(),
-                        };
-                        cells.push(CellLine { cell, line });
-                    }
-                }
+                tb.rows.push((band, y, grid.heights[r]));
             }
+            emit_table(grid, t, &tb, pi, (&mut cells, &mut decos, &mut objects));
             tboxes.push(tb);
             continue;
         }
@@ -864,66 +1211,9 @@ pub(super) fn layout_gaps_with_spacing(
                     glyphs: r.glyphs.clone(),
                 })
                 .collect();
-            for r in &sl.runs {
-                let (a, b) = (x_at(&sl.stops, r.text.start), x_at(&sl.stops, r.text.end));
-                let base = r.glyphs.first().map_or(p.line_h * 0.8, |g| g.pos[1]);
-                let t = (p.size / 16.0).max(1.0);
-                if r.style.strike {
-                    decos.push(Deco {
-                        band,
-                        rect: [x + a, y + base - p.size * 0.3, b - a, t],
-                        alpha: 1.0,
-                        link: false,
-                        tint: 0,
-                        radius: 0.0,
-                    });
-                }
-                if r.style.underline {
-                    decos.push(Deco {
-                        band,
-                        rect: [x + a, y + base + p.size * 0.12, b - a, t],
-                        alpha: 1.0,
-                        link: false,
-                        tint: 0,
-                        radius: 0.0,
-                    });
-                }
-                if r.style.link {
-                    decos.push(Deco {
-                        band,
-                        rect: [x + a, y + base + p.size * 0.12, b - a, t],
-                        alpha: LINK_ALPHA,
-                        link: true,
-                        tint: 0,
-                        radius: 0.0,
-                    });
-                }
-            }
+            text_decos(&mut decos, sl, band, [x, y], p.size, p.line_h);
             if let (0, Some(m)) = (i, &marker) {
-                let dx = -(m.width + MARKER_GAP);
-                for r in &m.runs {
-                    let glyphs = r
-                        .glyphs
-                        .iter()
-                        .map(|g| Glyph {
-                            id: g.id,
-                            pos: [g.pos[0] + dx, g.pos[1]],
-                        })
-                        .collect();
-                    let text = p
-                        .marker
-                        .as_deref()
-                        .and_then(|t| t.get(r.text.clone()))
-                        .unwrap_or_default()
-                        .to_owned();
-                    runs.push(Run {
-                        font: r.font,
-                        size: p.size,
-                        style: r.style,
-                        text,
-                        glyphs,
-                    });
-                }
+                runs.extend(marker_runs(p, m));
             }
             if let Some(kind) = p.callout {
                 let (left, tint) = (x - INDENT + 4.0, CALLOUT_TINT + kind);
@@ -1042,41 +1332,7 @@ pub(super) fn layout_gaps_with_spacing(
                     }
                 }
             }
-            // ponytail: line height does not grow for a tall inline formula, so a fraction overlaps its neighbours.
-            for o in p
-                .objects
-                .iter()
-                .filter(|o| sl.text.start <= o.at && o.at < sl.text.end)
-            {
-                let k = p.size / BODY_SIZE;
-                let base = sl
-                    .runs
-                    .iter()
-                    .find_map(|r| r.glyphs.first())
-                    .map_or(p.line_h * 0.8, |g| g.pos[1]);
-                let left = x + x_at(&sl.stops, o.at);
-                let (rect, kind) = match formula(&o.latex, false) {
-                    Some(f) => (
-                        [left, y + base - f.ascent * k, f.size[0] * k, f.size[1] * k],
-                        ObjKind::Math {
-                            src: o.latex.clone(),
-                            display: false,
-                        },
-                    ),
-                    None => (
-                        [left, y + 2.0, stand_in(p.size), p.line_h - 4.0],
-                        ObjKind::Missing,
-                    ),
-                };
-                objects.push(Object {
-                    band,
-                    rect,
-                    kind,
-                    id: p.id,
-                    node: pi,
-                    at: Some(o.at),
-                });
-            }
+            inline_math(&mut objects, p, sl, (band, pi, 0), [x, y]);
             if p.role == Role::Rule {
                 decos.push(Deco {
                     band,

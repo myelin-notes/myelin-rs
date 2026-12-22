@@ -16,7 +16,9 @@ fn table(rows: &[&[&str]]) -> Table {
         header: row(&rows[0]),
         rows: rows[1..].iter().map(row).collect(),
         col_style: vec![Vec::new(); n],
-        cell_marks: Vec::new(),
+        ratios: Vec::new(),
+        head: vec![0],
+        cells: Vec::new(),
     }
 }
 
@@ -30,9 +32,9 @@ fn columns_split_the_width_and_rows_never_straddle_pages() {
         &["7", "8"],
         &["9", "0"],
     ]);
-    let l = layout(&[node(0, Kind::Table(t), "")], &G, &Mono);
+    let l = layout(&[node(0, Kind::Table(t.into()), "")], &G, &Mono);
     let tb = &l.tables[0];
-    assert_eq!((tb.node, tb.x, tb.w, tb.cols), (0, 20.0, 160.0, 2));
+    assert_eq!((tb.node, tb.x, tb.w, tb.cols()), (0, 20.0, 160.0, 2));
     let x = |c: usize| {
         l.cells
             .iter()
@@ -57,7 +59,7 @@ fn columns_split_the_width_and_rows_never_straddle_pages() {
 fn wrapped_cell_text_grows_the_row_and_alignment_shifts_lines() {
     let mut t = table(&[&["h", "h"], &["abcdefghijkl", "x"]]);
     t.align[1] = Align::Right;
-    let l = layout(&[node(0, Kind::Table(t), "")], &G, &Mono);
+    let l = layout(&[node(0, Kind::Table(t.into()), "")], &G, &Mono);
     assert_eq!(l.tables[0].rows[1].2, 2.0 * 26.0 + 25.0);
     let x = l
         .cells
@@ -72,7 +74,7 @@ fn a_table_is_addressed_by_its_node_and_hit_as_a_whole_node() {
     let t = table(&[&["a", "b"], &["1", "2"]]);
     let ns = [
         node(0, Kind::Para, "above"),
-        node(1, Kind::Table(t), ""),
+        node(1, Kind::Table(t.into()), ""),
         node(2, Kind::Para, "below"),
     ];
     let l = layout(&ns, &G, &Mono);
@@ -102,8 +104,8 @@ fn cell_text_laid_out_in_one_table_does_not_move_another() {
     let ns = nodes(&[(Kind::Para, "x")]);
     let both = [
         ns[0].clone(),
-        node(1, Kind::Table(a.clone()), ""),
-        node(2, Kind::Table(a), ""),
+        node(1, Kind::Table(a.clone().into()), ""),
+        node(2, Kind::Table(a.into()), ""),
     ];
     let l = layout(&both, &G, &Mono);
     let cell = |node| {

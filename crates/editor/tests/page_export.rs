@@ -273,12 +273,14 @@ fn markdown_export_writes_tables_as_gfm() {
         header: vec!["H1".into(), "H2".into()],
         rows: vec![vec!["x".into(), "y|z".into()]],
         col_style: vec![Vec::new(); 2],
-        cell_marks: Vec::new(),
+        ratios: Vec::new(),
+        head: vec![0],
+        cells: Vec::new(),
     };
     let p = Page {
         nodes: vec![
             node(0, Kind::Heading(1), "Title"),
-            node(1, Kind::Table(t), ""),
+            node(1, Kind::Table(t.into()), ""),
             node(2, Kind::Para, "after"),
         ],
         ..Page::custom()

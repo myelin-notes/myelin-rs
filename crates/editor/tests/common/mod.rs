@@ -183,6 +183,7 @@ impl Rig {
 
     pub fn relayout(&mut self) -> Arc<Laid> {
         self.ed.sync(&self.doc);
+        self.flow.set_resizing(self.ed.resizing());
         let l = self.flow.laid_of(&self.doc, self.id).unwrap();
         self.ed.laid = Some(l.clone());
         l

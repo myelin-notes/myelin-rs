@@ -1414,7 +1414,8 @@
       "colRight": "Sütunu sağa",
       "alignLeft": "Sol",
       "alignCenter": "Orta",
-      "alignRight": "Sağ"
+      "alignRight": "Sağ",
+      "resizeColumn": "Sütunu yeniden boyutlandır"
     },
     "textToolbar": {
       "code": "Kod"

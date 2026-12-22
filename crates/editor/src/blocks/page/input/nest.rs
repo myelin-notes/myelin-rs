@@ -54,7 +54,7 @@ fn figure_line(src: &str, alt: &str, caption: &str) -> String {
     })])
 }
 
-fn looks_like_url(s: &str) -> bool {
+pub(super) fn looks_like_url(s: &str) -> bool {
     ["http://", "https://", "mailto:"]
         .iter()
         .any(|p| s.starts_with(p))
@@ -138,6 +138,9 @@ impl PageEdit {
 
     /// Toggles a link on a URL-like selection; any other selection opens the address popover.
     pub fn link(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return self.link_cells(doc);
+        }
         let (lo, hi) = self.sel();
         let nodes = doc.nodes(self.id);
         let Some(n) = nodes.get(lo.node).filter(|n| {

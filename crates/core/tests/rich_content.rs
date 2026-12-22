@@ -171,7 +171,7 @@ fn page_text_merges_astral_edits_with_a_utf16_peer() {
 
 fn table(doc: &Document, page: BlockId) -> Table {
     match &doc.nodes(page)[0].kind {
-        Kind::Table(table) => table.clone(),
+        Kind::Table(table) => (**table).clone(),
         kind => panic!("{kind:?}"),
     }
 }
@@ -222,7 +222,7 @@ fn table_cell_merges_astral_edits_and_refuses_offsets_inside_a_character() {
     let reopened = table(&Document::load(&canvas.encode()).unwrap(), page);
     assert_eq!(reopened.rows[0][0], MERGED);
     let mut at = 0;
-    let cell = &reopened.cell_marks[0];
+    let cell = &reopened.cells[0];
     let strong: String = cell
         .runs
         .iter()
@@ -239,7 +239,7 @@ fn concurrent_row_and_column_moves_keep_every_cell_edit_under_its_headers() {
     let (mut a, mut b, page) = grid();
     let columns = table(&a, page).columns;
     a.table_move_col(page, 0, &columns[0], 2).unwrap();
-    a.table_move_row(page, 0, 0, 1).unwrap();
+    a.table_move_row(page, 0, 1, 2).unwrap();
     b.table_move_col(page, 0, &columns[2], 0).unwrap();
     b.edit_table_cell(page, 0, 1, &columns[0], 0..4, "edited")
         .unwrap();
@@ -258,7 +258,7 @@ fn concurrent_row_and_column_moves_keep_every_cell_edit_under_its_headers() {
     assert_eq!(merged.rows[0][at("r0c1")], "r2c1");
     assert_eq!(
         merged
-            .cell_marks
+            .cells
             .iter()
             .map(|c| c.runs.clone())
             .collect::<Vec<_>>(),

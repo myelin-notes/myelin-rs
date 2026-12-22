@@ -8,9 +8,13 @@ fn plain(nodes: &[NodeData]) -> String {
     nodes
         .iter()
         .map(|n| match &n.kind {
-            Kind::Table(t) => std::iter::once(&t.header)
-                .chain(&t.rows)
-                .map(|row| row.join("\t"))
+            Kind::Table(t) => (0..t.row_count())
+                .map(|r| {
+                    (0..t.columns.len())
+                        .map(|c| t.plain_text(r, c))
+                        .collect::<Vec<_>>()
+                        .join("\t")
+                })
                 .collect::<Vec<_>>()
                 .join("\n"),
             Kind::Figure { alt, caption, .. } => {
@@ -32,6 +36,17 @@ fn plain(nodes: &[NodeData]) -> String {
         .join("\n")
 }
 
+fn item(nodes: &[NodeData]) -> Option<ClipboardItem> {
+    if nodes.is_empty() {
+        return None;
+    }
+    let metadata = serde_json::to_string(nodes).ok()?;
+    Some(ClipboardItem::new_string_with_metadata(
+        plain(nodes),
+        format!("{PREFIX}{metadata}"),
+    ))
+}
+
 fn decode(metadata: &str, text: &str) -> Option<Vec<NodeData>> {
     let nodes: Vec<NodeData> = serde_json::from_str(metadata.strip_prefix(PREFIX)?).ok()?;
     for n in &nodes {
@@ -42,12 +57,14 @@ fn decode(metadata: &str, text: &str) -> Option<Vec<NodeData>> {
                 return None;
             }
         }
-        if !n
-            .text
-            .match_indices(OBJECT)
-            .map(|(i, _)| i)
-            .eq(n.objects.iter().map(|(i, _)| *i))
-        {
+        let mut placed: Vec<usize> = n
+            .objects
+            .iter()
+            .map(|(i, _)| *i)
+            .chain(n.inline.iter().map(|(i, _)| *i))
+            .collect();
+        placed.sort_unstable();
+        if !n.text.match_indices(OBJECT).map(|(i, _)| i).eq(placed) {
             return None;
         }
     }
@@ -57,22 +74,38 @@ fn decode(metadata: &str, text: &str) -> Option<Vec<NodeData>> {
 impl PageEdit {
     pub fn selected(&self, doc: &Document) -> Option<ClipboardItem> {
         if self.cell.is_some() {
-            let text = self.cell_text(doc).get(self.cell_sel())?.to_owned();
-            return (!text.is_empty()).then(|| ClipboardItem::new_string(text));
+            return self.selected_cells_item(doc);
         }
         let (lo, hi) = self.sel();
         if lo == hi {
             return None;
         }
-        let nodes = page(doc, self.id)?.selected_nodes(lo, hi);
-        if nodes.is_empty() {
+        item(&page(doc, self.id)?.selected_nodes(lo, hi))
+    }
+
+    fn selected_cells_item(&self, doc: &Document) -> Option<ClipboardItem> {
+        let c = self.cell.as_ref()?;
+        let t = self.table(doc)?;
+        if let Some(from) = c.from {
+            let [lo, hi] = t.rect(from, (c.row, c.col));
+            return item(&[NodeData::new(Kind::Table(Box::new(t.sub(lo, hi))))]);
+        }
+        let sel = self.cell_sel();
+        if sel.is_empty() {
             return None;
         }
-        let metadata = serde_json::to_string(&nodes).ok()?;
-        Some(ClipboardItem::new_string_with_metadata(
-            plain(&nodes),
-            format!("{PREFIX}{metadata}"),
-        ))
+        let mut at = 0;
+        let nodes: Vec<NodeData> = t
+            .blocks(c.row, c.col)
+            .into_iter()
+            .filter_map(|b| {
+                let (start, len) = (at, b.text.len());
+                at += len + 1;
+                (sel.start <= start + len && sel.end > start)
+                    .then(|| b.slice(sel.start.saturating_sub(start), sel.end - start))
+            })
+            .collect();
+        item(&nodes)
     }
 
     pub fn paste(&mut self, doc: &mut Document, s: &str) {
@@ -96,10 +129,7 @@ impl PageEdit {
             return;
         }
         if self.cell.is_some() {
-            let r = self.cell_sel();
-            doc.page_undo_boundary(self.id);
-            self.cell_replace(doc, r, s, false);
-            return doc.page_undo_boundary(self.id);
+            return self.paste_cells(doc, s, nodes);
         }
         self.run(doc, |d, id| {
             if raw {

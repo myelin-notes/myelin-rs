@@ -18,7 +18,7 @@ use super::{
     slash,
 };
 
-pub use cell::{CellAt, CellSel, TableCmd};
+pub use cell::{CellAt, CellSel, Resize, TableCmd, resize_ratios};
 pub use nest::{NestKind, Nested};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -143,10 +143,17 @@ pub fn seed_marks(n: &Node, at: usize) -> Marks {
     if !n.kind.is_rich() || at == 0 {
         return Marks::default();
     }
+    inherit(&n.marks, at)
+}
+
+/// The marks typing at `at` carries on from the runs around it.
+pub(crate) fn inherit(runs: &[(usize, Marks)], at: usize) -> Marks {
+    if at == 0 {
+        return Marks::default();
+    }
     let mark_at = |i: usize| {
         let mut end = 0;
-        n.marks
-            .iter()
+        runs.iter()
             .find(|(len, _)| {
                 end += len;
                 i < end
@@ -236,6 +243,8 @@ pub struct PageEdit {
     pub lang_menu: Option<LangMenu>,
     /// The caret is in a table cell; the page selection then sits on the table node.
     pub cell: Option<CellSel>,
+    /// A column boundary being dragged.
+    pub resize: Option<Resize>,
     nest: Option<nest::Nest>,
     /// A selection the open popover's field should take, left by an edit that moved it.
     nest_sel: Option<Range<usize>>,
@@ -268,6 +277,7 @@ impl PageEdit {
             seen: 0,
             lang_menu: None,
             cell: None,
+            resize: None,
             nest: None,
             nest_sel: None,
         };
@@ -800,6 +810,9 @@ impl PageEdit {
     }
 
     pub fn drag(&mut self, doc: &mut Document, p: [f32; 2]) {
+        if self.resize.is_some() {
+            return self.drag_column(p[0]);
+        }
         let Some(laid) = self.laid.clone() else {
             return;
         };
@@ -873,10 +886,7 @@ impl PageEdit {
 
     pub fn enter(&mut self, doc: &mut Document, soft: bool) {
         if self.cell.is_some() {
-            if !soft {
-                self.cell_step(doc, true, false);
-            }
-            return;
+            return self.cell_enter(doc, soft);
         }
         let (lo, hi) = self.sel();
         self.run(doc, |d, id| {
@@ -888,6 +898,9 @@ impl PageEdit {
     /// Leaves the code block the caret is in for the paragraph below it.
     pub fn exit_block(&mut self, doc: &mut Document) {
         let n = self.head.node;
+        if self.cell.is_some() {
+            return self.exit_table(doc);
+        }
         if self.cell.is_none()
             && matches!(
                 doc.nodes(self.id).get(n).map(|x| &x.kind),
@@ -917,8 +930,11 @@ impl PageEdit {
 
     /// Flips the mark for typing at a collapsed caret, else sets it on the selection, or clears it when the whole selection has it.
     pub fn toggle(&mut self, doc: &mut Document, mark: Mark) {
+        if self.cell.is_some() {
+            return self.toggle_cells(doc, mark);
+        }
         let nodes = doc.nodes(self.id);
-        if self.cell.is_some() || !nodes.get(self.head.node).is_some_and(|n| n.kind.is_rich()) {
+        if !nodes.get(self.head.node).is_some_and(|n| n.kind.is_rich()) {
             return;
         }
         let (lo, hi) = self.sel();

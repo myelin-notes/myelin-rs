@@ -10,6 +10,7 @@ use myelin_core::{
     anchor::Slot,
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
     doc::Document,
+    node::Kind,
 };
 
 use super::layout::{
@@ -27,6 +28,19 @@ pub fn geometry(w: f32, p: &Page) -> Geometry {
         margin: p.margin,
         continuous: p.layout == Layout::Continuous,
     }
+}
+
+fn with_ratios(page: &Page, resizing: Resizing) -> Page {
+    let mut page = page.clone();
+    if let Some(Kind::Table(t)) = page
+        .nodes
+        .iter_mut()
+        .find(|n| n.id == resizing.table)
+        .map(|n| &mut n.kind)
+    {
+        t.ratios = resizing.ratios;
+    }
+    page
 }
 
 fn lay_out(
@@ -101,6 +115,15 @@ struct State {
     pages: HashMap<BlockId, Entry>,
     slots: Option<(u64, Rc<Slots>)>,
     tick: u64,
+    resizing: Option<Resizing>,
+}
+
+/// Column widths of a table while a boundary is dragged.
+#[derive(Clone, PartialEq)]
+pub struct Resizing {
+    pub page: BlockId,
+    pub table: Id,
+    pub ratios: Vec<f64>,
 }
 
 /// Page flow: the layout of each page frame and the origins of its anchored elements, solved with one shaper. Clones share the cache.
@@ -114,6 +137,10 @@ impl Flow {
 
     pub fn shaper(&self) -> Option<Rc<dyn Shaper>> {
         self.0.borrow().shaper.clone()
+    }
+
+    pub fn set_resizing(&self, resizing: Option<Resizing>) {
+        self.0.borrow_mut().resizing = resizing;
     }
 
     /// `Document::all_slots`, re-read when the blocks change.
@@ -157,6 +184,10 @@ impl Flow {
         slots
             .iter()
             .for_each(|s| (s.id, s.node, s.gap.map(f32::to_bits), s.shared).hash(&mut hasher));
+        let resizing = s.resizing.clone().filter(|r| r.page == id);
+        if let Some(r) = &resizing {
+            r.ratios.iter().for_each(|w| w.to_bits().hash(&mut hasher));
+        }
         let sig = hasher.finish();
         let tick = s.tick;
         let e = s.pages.entry(id).or_insert_with(|| Entry {
@@ -169,6 +200,8 @@ impl Flow {
         });
         if e.sig != sig {
             // ponytail: every node is turned into a para and flowed per change; only shaping is cached per node. Upgrade: reuse the paras of nodes whose rev is unchanged.
+            let preview = resizing.map(|r| with_ratios(page, r));
+            let page = preview.as_ref().unwrap_or(page);
             e.laid = Arc::new(lay_out(page, &g, slots, &*shaper, &mut e.shapes));
             e.origins = solve(slots, &e.laid);
             (e.sig, e.unsent) = (sig, true);

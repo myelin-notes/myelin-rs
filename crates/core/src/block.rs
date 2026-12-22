@@ -205,7 +205,9 @@ pub enum Layout {
     Continuous,
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+#[derive(
+    serde::Serialize, serde::Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq, Hash,
+)]
 pub enum LineSpacing {
     Compact,
     #[default]

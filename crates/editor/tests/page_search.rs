@@ -99,14 +99,16 @@ fn finds_in_table_cells_in_reading_order() {
             vec!["Bob".into(), "pear tart".into()],
         ],
         col_style: vec![Vec::new(); 2],
-        cell_marks: Vec::new(),
+        ratios: Vec::new(),
+        head: vec![0],
+        cells: Vec::new(),
     };
     let mut p = page(&[
         (Kind::Para, "pear first"),
         (Kind::Para, "x"),
         (Kind::Para, "pear last"),
     ]);
-    p.nodes[1] = node(1, Kind::Table(t), "");
+    p.nodes[1] = node(1, Kind::Table(t.into()), "");
     let hits = find_in(&p, "pear");
     let cell = |row, col, range| At::Cell {
         cell: CellRef { node: 1, row, col },

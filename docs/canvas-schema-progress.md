@@ -325,3 +325,6 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] D82 is implemented. Ink copied with a page or PDF stays attached to the copy, and unresolved ink pastes as a free stroke where it showed. Plain text pastes as a text box.
 - [ ] `page_slots` reads about 0.06 microseconds slower per ink in a debug build. Measure it in release with the final benchmarks. The whole-stroke eraser still deletes attached ink one stroke at a time.
 - [x] Dashed ink stays dashed when zoomed out. Below 100% zoom the renderer joined the dashes of each stroke into a solid line.
+- [x] D70 and D80 are implemented. Merged cells, header cells, several blocks in a cell, inline formulas, cell line spacing and column widths are stored, shown, edited and kept through peers, copies, undo and reload. The pin has no command that merges, splits or toggles headers, so none was added.
+- [x] First edits of different style properties of one node or column by two peers both survive.
+- [ ] Tables still open: Markdown shortcuts inside cells, a link popover for cells, drawn math and diagram blocks in cells, page and PDF export tests for merged cells, and UI tests of cell range selection. When two peers add a row and a column at the same time, the new shared cell has no text yet and can lose one peer's first typing.

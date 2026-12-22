@@ -1,14 +1,18 @@
 use std::ops::Range;
 
 use myelin_core::{
+    block::Id,
     doc::Document,
-    node::{Kind, Pos},
+    node::{Kind, MarkEdit, Marks, NodeData, OBJECT, Pos},
     table::{Align, Table},
 };
 
-use super::{Dir, PageEdit, Unit, next_stop, node_end, prev_stop};
+use super::{
+    Dir, PageEdit, Unit, inherit, nest::looks_like_url, next_stop, node_end, prev_stop,
+};
 use crate::blocks::page::{
-    keys,
+    flow::Resizing,
+    keys::{self, Mark},
     layout::{CellRef, Laid},
 };
 
@@ -16,11 +20,60 @@ use crate::blocks::page::{
 #[derive(Clone, Debug, PartialEq)]
 pub struct CellSel {
     pub node: usize,
-    /// 0 is the header.
+    /// 0 is the first row; a merged cell is named by its first position.
     pub row: usize,
     pub col: usize,
     pub anchor: usize,
     pub head: usize,
+    /// The other corner when whole cells are selected.
+    pub from: Option<(usize, usize)>,
+    /// Marks chosen for the next typed text.
+    pub marks: Option<Marks>,
+}
+
+/// A column boundary drag: the boundary after column `index`, from frame x `x`.
+#[derive(Clone, Debug)]
+pub struct Resize {
+    table: Id,
+    index: usize,
+    x: f32,
+    width: f32,
+    ratios: Vec<f64>,
+    /// Where the drag is now; written to the document only on release.
+    next: Option<Vec<f64>>,
+}
+
+/// The narrowest column a drag leaves, as a fraction of the table.
+const MIN_COLUMN_RATIO: f64 = 0.06;
+
+/// Moves the boundary after column `index` by `delta` of the table width, within the pair's room.
+pub fn resize_ratios(ratios: &[f64], index: usize, delta: f64) -> Vec<f64> {
+    let pair = ratios[index] + ratios[index + 1];
+    let left = (ratios[index] + delta)
+        .min(pair - MIN_COLUMN_RATIO)
+        .max(MIN_COLUMN_RATIO);
+    let mut next = ratios.to_vec();
+    (next[index], next[index + 1]) = (left, pair - left);
+    next.iter_mut()
+        .for_each(|r| *r = (*r * 10_000.0).round() / 10_000.0);
+    next
+}
+
+fn verbatim(kind: &Kind) -> bool {
+    matches!(kind, Kind::Code { .. } | Kind::Math | Kind::Mermaid)
+}
+
+/// The block of a cell holding byte `at`: its offset and content.
+fn block_at(t: &Table, row: usize, col: usize, at: usize) -> (usize, NodeData) {
+    let mut start = 0;
+    let mut blocks = t.blocks(row, col).into_iter().peekable();
+    while let Some(b) = blocks.next() {
+        if at <= start + b.text.len() || blocks.peek().is_none() {
+            return (start, b);
+        }
+        start += b.text.len() + 1;
+    }
+    (0, NodeData::new(Kind::Para))
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -43,7 +96,7 @@ pub enum TableCmd {
 }
 
 impl PageEdit {
-    fn table<'a>(&self, doc: &'a Document) -> Option<&'a Table> {
+    pub(super) fn table<'a>(&self, doc: &'a Document) -> Option<&'a Table> {
         match &self.nodes(doc).get(self.cell.as_ref()?.node)?.kind {
             Kind::Table(t) => Some(t),
             _ => None,
@@ -69,7 +122,23 @@ impl PageEdit {
     pub fn cell_sel(&self) -> Range<usize> {
         self.cell
             .as_ref()
+            .filter(|c| c.from.is_none())
             .map_or(0..0, |c| c.anchor.min(c.head)..c.anchor.max(c.head))
+    }
+
+    /// The table and the cells the selection is in: the one with the caret, or the selected block of them.
+    pub(in crate::blocks::page) fn cell_selection<'a>(
+        &self,
+        doc: &'a Document,
+    ) -> Option<(&'a Table, Vec<(usize, usize)>)> {
+        let c = self.cell.as_ref()?;
+        let t = self.table(doc)?;
+        let [lo, hi] = t.rect(c.from.unwrap_or((c.row, c.col)), (c.row, c.col));
+        let cells = (lo.0..=hi.0)
+            .flat_map(|r| (lo.1..=hi.1).map(move |col| (r, col)))
+            .filter(|&(r, col)| t.anchor(r, col) == (r, col))
+            .collect();
+        Some((t, cells))
     }
 
     /// Clamps the cell to the table as it is now, or leaves cell mode when the table is gone.
@@ -80,7 +149,11 @@ impl PageEdit {
             self.marked = None;
             return;
         };
-        let (row, col) = (c.row.min(t.row_count() - 1), c.col.min(t.columns.len() - 1));
+        let inside = |(r, c): (usize, usize)| {
+            t.anchor(r.min(t.row_count() - 1), c.min(t.columns.len() - 1))
+        };
+        let (row, col) = inside((c.row, c.col));
+        let from = c.from.map(inside).filter(|f| *f != (row, col));
         let s = t.cell(row, col).unwrap_or_default();
         let fit = |at: usize| {
             (0..=at.min(s.len()))
@@ -93,6 +166,7 @@ impl PageEdit {
             col,
             anchor: fit(c.anchor),
             head: fit(c.head),
+            from,
             ..c
         });
     }
@@ -111,7 +185,7 @@ impl PageEdit {
         }) else {
             return false;
         };
-        let (row, col) = (row.min(t.row_count() - 1), col.min(t.columns.len() - 1));
+        let (row, col) = t.anchor(row.min(t.row_count() - 1), col.min(t.columns.len() - 1));
         let s = t.cell(row, col).unwrap_or_default();
         let at = match at {
             CellAt::Start => 0,
@@ -129,6 +203,8 @@ impl PageEdit {
             col,
             anchor: at,
             head: at,
+            from: None,
+            marks: None,
         });
         true
     }
@@ -155,9 +231,11 @@ impl PageEdit {
             _ => None,
         };
         match rows_cols {
-            Some(_) if after => drop(self.enter_cell(doc, p.node, 0, 0, CellAt::Start)),
+            Some(_) if after => {
+                self.enter_cell(doc, p.node, 0, 0, CellAt::Start);
+            }
             Some((rows, cols)) => {
-                drop(self.enter_cell(doc, p.node, rows - 1, cols - 1, CellAt::End))
+                self.enter_cell(doc, p.node, rows - 1, cols - 1, CellAt::End);
             }
             None => self.select(doc, p, p),
         }
@@ -175,17 +253,47 @@ impl PageEdit {
             return false;
         };
         let cols = t.columns.len() as isize;
-        let i = (c.row as isize * cols + c.col as isize + delta).max(-1);
-        if i < 0 || i >= t.row_count() as isize * cols {
-            return false;
+        let mut i = c.row as isize * cols + c.col as isize;
+        loop {
+            i += delta;
+            if i < 0 || i >= t.row_count() as isize * cols {
+                return false;
+            }
+            let (row, col) = ((i / cols) as usize, (i % cols) as usize);
+            if t.anchor(row, col) == (row, col) {
+                self.goto(doc, row, col, at);
+                return true;
+            }
         }
-        self.goto(doc, (i / cols) as usize, (i % cols) as usize, at);
-        true
+    }
+
+    /// The cell next to the caret's in a direction; `None` at the table's edge.
+    fn neighbor(&self, doc: &Document, dir: Dir) -> Option<(usize, usize)> {
+        let (c, t) = (self.cell.as_ref()?, self.table(doc)?);
+        let [w, h] = t.span(c.row, c.col);
+        let (row, col) = match dir {
+            Dir::Up => (c.row.checked_sub(1)?, c.col),
+            Dir::Down => (c.row + h, c.col),
+            Dir::Left | Dir::WordLeft => (c.row, c.col.checked_sub(1)?),
+            Dir::Right | Dir::WordRight => (c.row, c.col + w),
+            _ => return None,
+        };
+        (row < t.row_count() && col < t.columns.len()).then(|| t.anchor(row, col))
+    }
+
+    /// Selects the block of cells from `from` to `to`; the same cell twice is a caret in it.
+    fn select_cells(&mut self, from: (usize, usize), to: (usize, usize)) {
+        if let Some(c) = &mut self.cell {
+            (c.row, c.col, c.marks) = (to.0, to.1, None);
+            c.from = (from != to).then_some(from);
+            (c.anchor, c.head) = (0, 0);
+            self.marked = None;
+        }
     }
 
     fn set_cell(&mut self, anchor: usize, head: usize, vertical: bool) {
         if let Some(c) = &mut self.cell {
-            (c.anchor, c.head) = (anchor, head);
+            (c.anchor, c.head, c.from, c.marks) = (anchor, head, None, None);
         }
         if !vertical {
             self.goal = None;
@@ -203,6 +311,35 @@ impl PageEdit {
         let Some(cr) = self.cell_ref() else {
             return false;
         };
+        if let Some(from) = c.from {
+            if extend {
+                if let Some(next) = self.neighbor(doc, dir) {
+                    self.select_cells(from, next);
+                }
+            } else {
+                let at = match dir {
+                    Dir::Left | Dir::WordLeft | Dir::Up | Dir::LineStart => 0,
+                    _ => t.len(),
+                };
+                self.set_cell(at, at, false);
+            }
+            return true;
+        }
+        if extend {
+            let lines = laid.cell_lines(cr);
+            let line = laid.cell_caret(cr, c.head).map(|k| k.line);
+            let edge = match dir {
+                Dir::Left | Dir::WordLeft => c.head == 0,
+                Dir::Right | Dir::WordRight => c.head == t.len(),
+                Dir::Up => c.head == 0 && line == Some(lines.start),
+                Dir::Down => c.head == t.len() && line.map(|l| l + 1) == Some(lines.end),
+                _ => false,
+            };
+            if edge && let Some(next) = self.neighbor(doc, dir) {
+                self.select_cells((c.row, c.col), next);
+                return true;
+            }
+        }
         let to = |s: &mut Self, h: usize, v: bool| {
             s.set_cell(if extend { c.anchor } else { h }, h, v)
         };
@@ -266,21 +403,18 @@ impl PageEdit {
                         laid.cell_line_hit(if up { k.line - 1 } else { k.line + 1 }, goal),
                         true,
                     );
+                } else if let Some(next) = self.neighbor(doc, dir) {
+                    let r = laid.cell_lines(CellRef {
+                        row: next.0,
+                        col: next.1,
+                        ..cr
+                    });
+                    let line = if up { r.end.saturating_sub(1) } else { r.start };
+                    let off = laid.cell_line_hit(line, goal);
+                    self.goto(doc, next.0, next.1, CellAt::Off(off));
+                    self.goal = Some(goal);
                 } else {
-                    let rows = self.table(doc).map_or(1, Table::row_count);
-                    if up && c.row == 0 || !up && c.row + 1 == rows {
-                        self.exit(doc, !up);
-                    } else {
-                        let target = CellRef {
-                            row: if up { c.row - 1 } else { c.row + 1 },
-                            ..cr
-                        };
-                        let r = laid.cell_lines(target);
-                        let line = if up { r.end - 1 } else { r.start };
-                        let off = laid.cell_line_hit(line, goal);
-                        self.goto(doc, target.row, c.col, CellAt::Off(off));
-                        self.goal = Some(goal);
-                    }
+                    self.exit(doc, !up);
                 }
             }
             _ => {
@@ -303,40 +437,99 @@ impl PageEdit {
         true
     }
 
-    /// Replaces a range of the cell's text and puts the caret after it.
+    /// Replaces a range of the cell's text and puts the caret after it; selected cells are emptied first.
     pub(super) fn cell_replace(
         &mut self,
         doc: &mut Document,
-        r: Range<usize>,
+        mut r: Range<usize>,
         with: &str,
         group: bool,
     ) {
+        if !group {
+            doc.page_undo_boundary(self.id);
+        }
+        if self.cell.as_ref().is_some_and(|c| c.from.is_some()) {
+            self.clear_cells(doc);
+            r = 0..0;
+        }
         let Some(c) = self.cell.clone() else { return };
-        let Some(col) = self.table(doc).and_then(|t| t.columns.get(c.col).cloned()) else {
+        let Some(t) = self.table(doc) else { return };
+        let Some(col) = t.columns.get(c.col).cloned() else {
             return;
+        };
+        let verbatim = verbatim(&block_at(t, c.row, c.col, r.start).1.kind);
+        let marks = c
+            .marks
+            .clone()
+            .unwrap_or_else(|| inherit(&t.content(c.row, c.col).runs(), r.start));
+        let end = if verbatim || with.is_empty() {
+            let kept = if verbatim {
+                with.replace(['\r', OBJECT], " ")
+            } else {
+                String::new()
+            };
+            doc.edit_table_cell(self.id, c.node, c.row, &col, r.clone(), &kept)
+                .map(|()| r.start + kept.len())
+        } else {
+            let blocks: Vec<NodeData> = with
+                .split('\n')
+                .map(|line| {
+                    let mut d = NodeData::plain(Kind::Para, &line.replace(['\r', OBJECT], " "));
+                    d.marks = vec![(d.text.len(), marks.clone())];
+                    d
+                })
+                .collect();
+            doc.replace_table_cell(self.id, c.node, c.row, &col, r.clone(), &blocks)
         };
         if !group {
             doc.page_undo_boundary(self.id);
         }
-        let ok = doc
-            .edit_table_cell(self.id, c.node, c.row, &col, r.clone(), with)
-            .is_some();
-        if !group {
-            doc.page_undo_boundary(self.id);
-        }
         self.seen = doc.blocks_rev();
-        if ok {
-            let at = r.start + with.replace(['\n', '\r', '\u{1}'], " ").len();
+        if let Some(at) = end {
             self.set_cell(at, at, false);
+            if let Some(cell) = &mut self.cell {
+                cell.marks = c.marks;
+            }
             self.marked = None;
         }
     }
 
+    /// Empties the selected cells, leaving the caret in the last one reached.
+    fn clear_cells(&mut self, doc: &mut Document) {
+        let Some((_, cells)) = self.cell_selection(doc) else {
+            return;
+        };
+        let Some(node) = self.cell.as_ref().map(|c| c.node) else {
+            return;
+        };
+        doc.clear_table_cells(self.id, node, &cells);
+        self.seen = doc.blocks_rev();
+        self.set_cell(0, 0, false);
+    }
+
     pub(super) fn cell_delete(&mut self, doc: &mut Document, back: bool, unit: Unit) {
         let Some(c) = self.cell.clone() else { return };
+        if c.from.is_some() {
+            doc.page_undo_boundary(self.id);
+            self.clear_cells(doc);
+            return doc.page_undo_boundary(self.id);
+        }
         let t = self.cell_text(doc).to_owned();
         let sel = self.cell_sel();
         let h = c.head;
+        // Backspace at the start of a heading or list item makes it a paragraph first.
+        if back && sel.is_empty() {
+            let Some(table) = self.table(doc) else { return };
+            let (start, block) = block_at(table, c.row, c.col, h);
+            if start == h && block.kind != Kind::Para {
+                let col = table.columns[c.col].clone();
+                doc.page_undo_boundary(self.id);
+                doc.set_table_cell_kind(self.id, c.node, c.row, &col, h, &Kind::Para);
+                doc.page_undo_boundary(self.id);
+                self.seen = doc.blocks_rev();
+                return;
+            }
+        }
         let r = if !sel.is_empty() {
             sel
         } else {
@@ -354,16 +547,36 @@ impl PageEdit {
         }
     }
 
+    /// Enter in code adds a line and Shift-Enter leaves it for a paragraph; elsewhere Enter goes down.
+    pub(super) fn cell_enter(&mut self, doc: &mut Document, soft: bool) {
+        let Some(c) = self.cell.clone() else { return };
+        let Some(t) = self.table(doc) else { return };
+        let (start, block) = block_at(t, c.row, c.col, c.head);
+        if !verbatim(&block.kind) || c.from.is_some() {
+            if !soft {
+                self.cell_step(doc, true, false);
+            }
+            return;
+        }
+        if !soft {
+            return self.cell_replace(doc, self.cell_sel(), "\n", false);
+        }
+        let (col, end) = (t.columns[c.col].clone(), start + block.text.len());
+        doc.page_undo_boundary(self.id);
+        doc.split_table_cell(self.id, c.node, c.row, &col, end, &Kind::Para);
+        doc.page_undo_boundary(self.id);
+        self.seen = doc.blocks_rev();
+        self.set_cell(end + 1, end + 1, false);
+    }
+
     /// Enter goes to the cell below, Tab to the next cell; each adds a row past the end of the table (Shift-Tab stops at the first cell).
     pub(super) fn cell_step(&mut self, doc: &mut Document, down: bool, back: bool) {
         let Some(c) = self.cell.clone() else { return };
-        let Some((cols, rows)) = self.table(doc).map(|t| (t.columns.len(), t.row_count()))
-        else {
-            return;
-        };
+        let Some(t) = self.table(doc) else { return };
+        let (rows, [_, h]) = (t.row_count(), t.span(c.row, c.col));
         let moved = if down {
-            if c.row + 1 < rows {
-                self.goto(doc, c.row + 1, c.col, CellAt::Start);
+            if c.row + h < rows {
+                self.goto(doc, c.row + h, c.col, CellAt::Start);
                 true
             } else {
                 false
@@ -371,9 +584,18 @@ impl PageEdit {
         } else {
             self.adjacent(doc, if back { -1 } else { 1 }, CellAt::Start)
         };
-        if !moved && !back && (down || c.row + 1 == rows && c.col + 1 == cols) {
+        if !moved && !back {
             self.table_cmd(doc, TableCmd::AddRow { below: true });
             self.goto(doc, rows, if down { c.col } else { 0 }, CellAt::Start);
+        }
+    }
+
+    /// Leaves a table from its last row.
+    pub(super) fn exit_table(&mut self, doc: &mut Document) {
+        let Some(c) = self.cell.as_ref() else { return };
+        let Some(t) = self.table(doc) else { return };
+        if c.row + t.span(c.row, c.col)[1] == t.row_count() {
+            self.exit(doc, true);
         }
     }
 
@@ -387,9 +609,11 @@ impl PageEdit {
         shift: bool,
     ) {
         let at = laid.cell_hit_in(cr, p);
-        if shift && self.cell_ref() == Some(cr) {
-            let a = self.cell.as_ref().map_or(at, |c| c.anchor);
-            return self.set_cell(a, at, false);
+        if shift && let Some(c) = self.cell.clone().filter(|c| c.node == cr.node) {
+            if (c.row, c.col) == (cr.row, cr.col) && c.from.is_none() {
+                return self.set_cell(c.anchor, at, false);
+            }
+            return self.select_cells(c.from.unwrap_or((c.row, c.col)), (cr.row, cr.col));
         }
         if !self.enter_cell(doc, cr.node, cr.row, cr.col, CellAt::Off(at)) {
             return;
@@ -406,12 +630,264 @@ impl PageEdit {
     }
 
     pub(super) fn drag_cell(&mut self, laid: &Laid, p: [f32; 2]) {
-        let Some(cr) = self.cell_ref() else { return };
-        let (a, h) = (
-            self.cell.as_ref().map_or(0, |c| c.anchor),
-            laid.cell_hit_in(cr, p),
-        );
-        self.set_cell(a, h, false);
+        let (Some(cr), Some(c)) = (self.cell_ref(), self.cell.clone()) else {
+            return;
+        };
+        let start = c.from.unwrap_or((c.row, c.col));
+        let over = laid
+            .cell_at(p)
+            .filter(|o| o.node == cr.node)
+            .map(|o| (o.row, o.col));
+        match over {
+            Some(to) if to != start => self.select_cells(start, to),
+            _ => {
+                let here = CellRef {
+                    row: start.0,
+                    col: start.1,
+                    ..cr
+                };
+                let anchor = if c.from.is_some() { 0 } else { c.anchor };
+                let head = laid.cell_hit_in(here, p);
+                if let Some(cell) = &mut self.cell {
+                    (cell.row, cell.col) = start;
+                }
+                self.set_cell(anchor, head, false);
+            }
+        }
+    }
+
+    /// Flips a mark for typing at a caret, else sets it on the selected text or cells, or clears it when all have it.
+    pub(super) fn toggle_cells(&mut self, doc: &mut Document, mark: Mark) {
+        let Some(c) = self.cell.clone() else { return };
+        let sel = self.cell_sel();
+        if c.from.is_none() && sel.is_empty() {
+            let Some(t) = self.table(doc) else { return };
+            let mut marks = c
+                .marks
+                .clone()
+                .unwrap_or_else(|| inherit(&t.content(c.row, c.col).runs(), c.head));
+            let on = !mark.get(&marks);
+            mark.put(&mut marks, on);
+            if let Some(cell) = &mut self.cell {
+                cell.marks = Some(marks);
+            }
+            return;
+        }
+        let on = !self.all_cells_marked(doc, |m| mark.get(m));
+        self.format_cells(doc, &mark.edit(on));
+    }
+
+    /// The selected part of each selected cell's text.
+    fn cell_ranges(&self, doc: &Document) -> Vec<(usize, usize, Range<usize>)> {
+        let Some((t, cells)) = self.cell_selection(doc) else {
+            return Vec::new();
+        };
+        let whole = self.cell.as_ref().is_some_and(|c| c.from.is_some());
+        cells
+            .into_iter()
+            .map(|(r, c)| {
+                let range = if whole {
+                    0..t.cell(r, c).map_or(0, str::len)
+                } else {
+                    self.cell_sel()
+                };
+                (r, c, range)
+            })
+            .collect()
+    }
+
+    pub fn all_cells_marked(&self, doc: &Document, on: impl Fn(&Marks) -> bool) -> bool {
+        let Some(t) = self.table(doc) else {
+            return false;
+        };
+        let mut any = false;
+        for (r, c, range) in self.cell_ranges(doc) {
+            let content = t.content(r, c);
+            let mut at = 0;
+            for (len, m) in content.runs() {
+                if at.max(range.start) < (at + len).min(range.end) {
+                    if !on(&m) {
+                        return false;
+                    }
+                    any = true;
+                }
+                at += len;
+            }
+        }
+        any
+    }
+
+    fn format_cells(&mut self, doc: &mut Document, edit: &MarkEdit) {
+        let Some((node, columns)) = self
+            .cell
+            .as_ref()
+            .map(|c| c.node)
+            .zip(self.table(doc).map(|t| t.columns.clone()))
+        else {
+            return;
+        };
+        doc.page_undo_boundary(self.id);
+        for (row, col, range) in self.cell_ranges(doc) {
+            doc.format_table_cell(self.id, node, row, &columns[col], range, edit);
+        }
+        doc.page_undo_boundary(self.id);
+        self.seen = doc.blocks_rev();
+    }
+
+    pub(super) fn link_cells(&mut self, doc: &mut Document) {
+        if self.all_cells_marked(doc, |m| m.link.is_some()) {
+            return self.format_cells(doc, &MarkEdit::Link(None));
+        }
+        let url = self.cell_text(doc).get(self.cell_sel()).unwrap_or_default();
+        // ponytail: the link popover edits page text only, so a cell links a selected address.
+        if looks_like_url(url) {
+            let edit = MarkEdit::Link(Some(url.into()));
+            self.format_cells(doc, &edit);
+        }
+    }
+
+    pub(super) fn paste_cells(
+        &mut self,
+        doc: &mut Document,
+        s: &str,
+        nodes: Option<Vec<NodeData>>,
+    ) {
+        if let Some([node]) = nodes.as_deref()
+            && let Kind::Table(source) = &node.kind
+        {
+            return self.paste_grid(doc, source);
+        }
+        let blocks: Vec<NodeData> = match nodes {
+            Some(nodes) => nodes
+                .into_iter()
+                .flat_map(|n| match &n.kind {
+                    Kind::Table(t) => (0..t.row_count())
+                        .map(|r| {
+                            let row: Vec<_> =
+                                (0..t.columns.len()).map(|c| t.plain_text(r, c)).collect();
+                            NodeData::plain(Kind::Para, &row.join("\t"))
+                        })
+                        .collect(),
+                    Kind::Figure { alt, caption, .. } => vec![NodeData::plain(
+                        Kind::Para,
+                        if caption.is_empty() { alt } else { caption },
+                    )],
+                    Kind::Rule | Kind::Break => Vec::new(),
+                    _ => vec![n],
+                })
+                .collect(),
+            None => s
+                .replace("\r\n", "\n")
+                .split(['\r', '\n'])
+                .map(|line| NodeData::plain(Kind::Para, line))
+                .collect(),
+        };
+        doc.page_undo_boundary(self.id);
+        if self.cell.as_ref().is_some_and(|c| c.from.is_some()) {
+            self.clear_cells(doc);
+        }
+        let range = self.cell_sel();
+        let end = self.cell.as_ref().and_then(|c| {
+            let col = self.table(doc)?.columns.get(c.col)?.clone();
+            doc.replace_table_cell(self.id, c.node, c.row, &col, range, &blocks)
+        });
+        doc.page_undo_boundary(self.id);
+        self.seen = doc.blocks_rev();
+        if let Some(at) = end {
+            self.set_cell(at, at, false);
+            self.marked = None;
+        }
+    }
+
+    /// Lays a copied block of cells over the table from the selection's first cell, growing it to fit.
+    // ponytail: merged cells in the copied block land unmerged.
+    fn paste_grid(&mut self, doc: &mut Document, source: &Table) {
+        let Some(c) = self.cell.clone() else { return };
+        let (id, n) = (self.id, c.node);
+        let Some(t) = self.table(doc) else { return };
+        let [(r0, c0), _] = t.rect(c.from.unwrap_or((c.row, c.col)), (c.row, c.col));
+        let (rows, cols) = (t.row_count(), t.columns.len());
+        doc.page_undo_boundary(id);
+        for at in rows..r0 + source.row_count() {
+            doc.table_add_row(id, n, at);
+        }
+        for at in cols..c0 + source.columns.len() {
+            doc.table_add_col(id, n, at);
+        }
+        for r in 0..source.row_count() {
+            for col in 0..source.columns.len() {
+                if source.anchor(r, col) != (r, col) {
+                    continue;
+                }
+                let (row, column) = (r0 + r, c0 + col);
+                let Some(Kind::Table(t)) = doc.nodes(id).get(n).map(|x| &x.kind) else {
+                    return;
+                };
+                let Some(key) = t.columns.get(column).cloned() else {
+                    continue;
+                };
+                doc.clear_table_cells(id, n, &[(row, column)]);
+                doc.replace_table_cell(id, n, row, &key, 0..0, &source.blocks(r, col));
+                let spacing = source.data(r, col).and_then(|d| d.spacing);
+                doc.set_table_spacing(id, n, &[(row, column)], spacing);
+            }
+        }
+        doc.page_undo_boundary(id);
+        self.seen = doc.blocks_rev();
+        self.goto(doc, r0, c0, CellAt::Start);
+    }
+
+    /// Starts dragging the boundary after column `index` of the table at `node`.
+    pub fn start_resize(&mut self, doc: &Document, node: usize, index: usize, x: f32) {
+        let Some(tb) = self.laid.as_ref().and_then(|l| l.table_box(node)) else {
+            return;
+        };
+        if index + 1 >= tb.cols() {
+            return;
+        }
+        let ratios = tb
+            .edges
+            .windows(2)
+            .map(|e| f64::from((e[1] - e[0]) / tb.w))
+            .collect();
+        let Some(table) = self.nodes(doc).get(node).map(|n| n.id) else {
+            return;
+        };
+        self.resize = Some(Resize {
+            table,
+            index,
+            x,
+            width: tb.w,
+            ratios,
+            next: None,
+        });
+    }
+
+    pub(super) fn drag_column(&mut self, x: f32) {
+        let Some(r) = &mut self.resize else { return };
+        let delta = f64::from((x - r.x) / r.width);
+        r.next = Some(resize_ratios(&r.ratios, r.index, delta));
+    }
+
+    /// The widths to lay the dragged table out with before they are written.
+    pub fn resizing(&self) -> Option<Resizing> {
+        let r = self.resize.as_ref()?;
+        Some(Resizing {
+            page: self.id,
+            table: r.table,
+            ratios: r.next.clone()?,
+        })
+    }
+
+    pub fn end_resize(&mut self, doc: &mut Document) {
+        let Some(r) = self.resize.take() else { return };
+        let node = self.nodes(doc).iter().position(|n| n.id == r.table);
+        if let (Some(node), Some(ratios)) = (node, r.next) {
+            doc.page_undo_boundary(self.id);
+            doc.set_table_ratios(self.id, node, &ratios);
+            doc.page_undo_boundary(self.id);
+            self.seen = doc.blocks_rev();
+        }
     }
 
     /// Row, column and structure edits for the table the caret is in; each is its own undo step.
@@ -422,35 +898,48 @@ impl PageEdit {
         let (id, n) = (self.id, c.node);
         doc.page_undo_boundary(id);
         let (mut row, mut col) = (c.row, c.col);
+        let (rows, cols) = (t.row_count(), t.columns.len());
+        // A header first row stays first.
+        let fixed = usize::from(t.head.first() == Some(&0));
         match cmd {
             TableCmd::AddRow { below } => {
                 let at = if below {
-                    c.row
+                    c.row + t.span(c.row, c.col)[1]
                 } else {
-                    c.row.saturating_sub(1)
+                    c.row
                 };
                 doc.table_add_row(id, n, at);
-                row = at + 1;
+                row = at;
             }
             TableCmd::AddCol { right } => {
-                let at = col + usize::from(right);
+                let at = if right {
+                    c.col + t.span(c.row, c.col)[0]
+                } else {
+                    c.col
+                };
                 doc.table_add_col(id, n, at);
                 col = at;
             }
-            TableCmd::RemoveRow if c.row > 0 => {
-                doc.table_remove_row(id, n, c.row - 1);
-                row = c.row.min(t.row_count() - 2);
+            TableCmd::RemoveRow if rows > 1 => {
+                doc.table_remove_row(id, n, c.row);
+                row = c.row.min(rows - 2);
             }
-            TableCmd::RemoveRow if t.rows.is_empty() => return self.delete_table(doc),
-            TableCmd::RemoveCol if t.columns.len() > 1 => {
+            TableCmd::RemoveCol if cols > 1 => {
                 doc.table_remove_col(id, n, &t.columns[c.col]);
-                col = c.col.min(t.columns.len() - 2);
+                col = c.col.min(cols - 2);
             }
-            TableCmd::RemoveCol => return self.delete_table(doc),
-            TableCmd::MoveRow { down } if c.row > 0 => {
-                let to = if down { c.row } else { c.row.saturating_sub(2) };
-                if doc.table_move_row(id, n, c.row - 1, to).is_some() {
-                    row = to + 1;
+            TableCmd::RemoveRow | TableCmd::RemoveCol => return self.delete_table(doc),
+            TableCmd::MoveRow { down } => {
+                let to = if down {
+                    c.row + 1
+                } else {
+                    c.row.saturating_sub(1)
+                };
+                if c.row >= fixed
+                    && to >= fixed
+                    && doc.table_move_row(id, n, c.row, to).is_some()
+                {
+                    row = to;
                 }
             }
             TableCmd::MoveCol { right } => {
@@ -467,7 +956,6 @@ impl PageEdit {
                 doc.table_set_align(id, n, &t.columns[c.col], a);
             }
             TableCmd::Delete => return self.delete_table(doc),
-            TableCmd::RemoveRow | TableCmd::MoveRow { .. } => {}
         }
         doc.page_undo_boundary(id);
         self.seen = doc.blocks_rev();

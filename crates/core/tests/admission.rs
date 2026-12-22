@@ -337,8 +337,8 @@ fn unknown_nested_fields_survive_edits_moves_and_reload() {
         }
     }
     tags.sort();
-    // Blocks, two nodes, the table row and the caption.
-    assert_eq!(tags.len(), 11);
+    // Blocks, two nodes, the two table rows and the caption.
+    assert_eq!(tags.len(), 12);
 
     let mut canvas = Document::load(&framed(&peer)).unwrap();
     let layer = canvas.layers()[0].id;

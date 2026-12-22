@@ -1414,7 +1414,8 @@
       "colRight": "Colonne à droite",
       "alignLeft": "Gauche",
       "alignCenter": "Centre",
-      "alignRight": "Droite"
+      "alignRight": "Droite",
+      "resizeColumn": "Redimensionner la colonne"
     },
     "textToolbar": {
       "code": "Code"

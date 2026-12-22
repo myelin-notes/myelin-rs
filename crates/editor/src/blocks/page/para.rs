@@ -194,7 +194,7 @@ fn rich_runs(n: &Node, bold: bool, display: bool) -> Vec<(usize, Style)> {
     out
 }
 
-fn para(n: &Node, number: u32) -> Para {
+pub(super) fn para(n: &Node, number: u32) -> Para {
     let role = match &n.kind {
         Kind::Heading(l) => Role::Heading(*l),
         Kind::Code { .. } => Role::Code,
@@ -281,6 +281,22 @@ fn para(n: &Node, number: u32) -> Para {
     p
 }
 
+/// The factor a line spacing applies to a role's line height.
+pub(super) fn spaced(role: Role, spacing: LineSpacing) -> f32 {
+    match (role, spacing) {
+        (Role::Body, LineSpacing::Compact) => 16. / 22.,
+        (Role::Body, LineSpacing::Relaxed) => 26. / 22.,
+        (Role::Body, LineSpacing::Double) => 32. / 22.,
+        (Role::Heading(level), LineSpacing::Relaxed) => {
+            [42. / 38., 32. / 29., 25. / 23.][usize::from(level.clamp(1, 3)) - 1]
+        }
+        (Role::Heading(level), LineSpacing::Double) => {
+            [52. / 38., 40. / 29., 31. / 23.][usize::from(level.clamp(1, 3)) - 1]
+        }
+        _ => 1.,
+    }
+}
+
 /// One para per node, in order; ordered lists are numbered by their run at each level, and quotes after a callout carry its accent.
 pub fn paras(nodes: &[Node]) -> Vec<Para> {
     paras_with_spacing(nodes, LineSpacing::Normal)
@@ -292,18 +308,7 @@ pub(super) fn paras_with_spacing(nodes: &[Node], frame_spacing: LineSpacing) -> 
     for (i, n) in nodes.iter().enumerate() {
         let mut p = para(n, nums.step(&n.kind));
         let spacing = n.line_spacing().unwrap_or(frame_spacing);
-        p.line_h *= match (p.role, spacing) {
-            (Role::Body, LineSpacing::Compact) => 16. / 22.,
-            (Role::Body, LineSpacing::Relaxed) => 26. / 22.,
-            (Role::Body, LineSpacing::Double) => 32. / 22.,
-            (Role::Heading(level), LineSpacing::Relaxed) => {
-                [42. / 38., 32. / 29., 25. / 23.][usize::from(level.clamp(1, 3)) - 1]
-            }
-            (Role::Heading(level), LineSpacing::Double) => {
-                [52. / 38., 40. / 29., 31. / 23.][usize::from(level.clamp(1, 3)) - 1]
-            }
-            _ => 1.,
-        };
+        p.line_h *= spaced(p.role, spacing);
         match n.kind {
             Kind::Quote { callout: Some(_) } => chain = p.callout,
             Kind::Quote { callout: None }

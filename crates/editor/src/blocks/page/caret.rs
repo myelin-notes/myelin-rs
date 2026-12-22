@@ -323,18 +323,17 @@ impl Laid {
             .rows
             .iter()
             .position(|r| p[1] >= r.1 && p[1] < r.1 + r.2)?;
+        let [row, col, ..] = t.cover(row, t.col_at(p[0]));
         Some(CellRef {
             node: t.node,
             row,
-            col: (((p[0] - t.x) / t.col_w()) as usize).min(t.cols - 1),
+            col,
         })
     }
 
     /// Column of a table under frame x.
     pub fn col_at(&self, node: usize, x: f32) -> usize {
-        self.table_box(node).map_or(0, |t| {
-            (((x - t.x) / t.col_w()).max(0.0) as usize).min(t.cols - 1)
-        })
+        self.table_box(node).map_or(0, |t| t.col_at(x))
     }
 
     /// Rectangles (band, [x, y, w, h]) over a cell's text range.

@@ -6,7 +6,7 @@ use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardEntry, ColorExt, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, FocusHandle, Focusable,
     FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, ScrollHandle,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, UTF16Selection, WeakEntity, Window,
     canvas, div, point, px, size,
 };
@@ -223,6 +223,7 @@ impl PageEditor {
         let r = view.update(cx, |v, vcx| {
             ed.sync(&v.doc);
             let r = f(ed, &mut v.doc);
+            v.session.flow.set_resizing(ed.resizing());
             copy_mirror(mirror, ed, &v.doc);
             vcx.notify();
             r
@@ -655,6 +656,12 @@ impl PageEditor {
         // The popover has the caret, not the page.
         let in_popover = self.pop.is_some();
         let cell = self.ed.cell_ref().zip(self.ed.cell.clone());
+        let selected = match &self.ed.cell {
+            Some(c) if c.from.is_some() => {
+                self.ed.cell_selection(doc).map_or_else(Vec::new, |s| s.1)
+            }
+            _ => Vec::new(),
+        };
         let collapsed = self.ed.collapsed();
         let (origin, zoom, focus) = (self.origin, self.zoom, self.focus.clone());
         let me = entity.clone();
@@ -677,7 +684,18 @@ impl PageEditor {
                     PaintQuad::new(to_px([q[0], q[1] + q[3] - 1.5, q[2], 1.5 / zoom]))
                         .background(ink)
                 };
-                if let (Some(laid), Some((cr, c))) = (&laid, &cell) {
+                if let (Some(laid), Some((cr, _))) = (&laid, &cell)
+                    && !selected.is_empty()
+                {
+                    for q in selected
+                        .iter()
+                        .filter_map(|&(r, c)| laid.table_box(cr.node)?.cell_box(r, c))
+                    {
+                        window.paint_quad(
+                            PaintQuad::new(to_px(q.1)).background(ink.opacity(0.18)),
+                        );
+                    }
+                } else if let (Some(laid), Some((cr, c))) = (&laid, &cell) {
                     let r = c.anchor.min(c.head)..c.anchor.max(c.head);
                     for (_, q) in laid.cell_rects(*cr, r.clone()) {
                         window
@@ -748,7 +766,12 @@ impl PageEditor {
                     let e = paint_entity.clone();
                     move |_: &MouseUpEvent, phase, _, cx| {
                         if phase == DispatchPhase::Bubble {
-                            e.update(cx, |s, _| s.dragging = false);
+                            e.update(cx, |s, cx| {
+                                s.dragging = false;
+                                if s.ed.resize.is_some() {
+                                    s.command(cx, |ed, doc| ed.end_resize(doc));
+                                }
+                            });
                         }
                     }
                 });
@@ -933,6 +956,7 @@ impl PageEditor {
             out = out.child(pop);
         }
         out = out.children(self.chips(cx));
+        out = out.children(self.column_resizers(entity, cx));
         if self.ed.lang_menu.is_none() {
             self.lang_shown.set(None);
         }
@@ -1254,6 +1278,55 @@ impl PageEditor {
         )
     }
 
+    /// A drag handle on every boundary between two columns.
+    fn column_resizers(
+        &self,
+        entity: &Entity<Self>,
+        cx: &App,
+    ) -> Vec<gpui::Stateful<gpui::Div>> {
+        let Some(laid) = self.ed.laid.as_ref() else {
+            return Vec::new();
+        };
+        let z = self.zoom;
+        let mut out = Vec::new();
+        for tb in &laid.tables {
+            let (Some(first), Some(last)) = (tb.rows.first(), tb.rows.last()) else {
+                continue;
+            };
+            for index in 0..tb.cols().saturating_sub(1) {
+                let at = self.to_window([tb.x + tb.edges[index + 1], first.1]);
+                let (e, node) = (entity.clone(), tb.node);
+                out.push(
+                    ui::named(
+                        div(),
+                        Role::Splitter,
+                        SharedString::from(format!("column-resize-{node}-{index}")),
+                        ui::t!(cx, canvas.tableBar.resizeColumn),
+                    )
+                    .absolute()
+                    .left(at.x - px(4.0))
+                    .top(at.y)
+                    .w(px(8.0))
+                    .h(px((last.1 + last.2 - first.1) * z))
+                    .cursor_col_resize()
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        move |ev, window, cx| {
+                            cx.stop_propagation();
+                            window.prevent_default();
+                            e.update(cx, |s, cx| {
+                                let x = s.to_frame(ev.position)[0];
+                                s.dragging = true;
+                                s.command(cx, |ed, doc| ed.start_resize(doc, node, index, x));
+                            });
+                        },
+                    ),
+                );
+            }
+        }
+        out
+    }
+
     /// Outlines each language chip as a button with a chevron while the page is edited; clicks go through to the page, which opens the menu.
     fn chips(&self, cx: &App) -> Vec<gpui::Stateful<gpui::Div>> {
         let Some(laid) = self.ed.laid.as_ref() else {
@@ -1419,21 +1492,44 @@ impl PageEditor {
     ) -> Option<gpui::Div> {
         let (lo, hi) = self.ed.sel();
         let nodes = self.ed.nodes(doc);
-        if self.ed.collapsed()
-            || self.dragging
+        if self.dragging
             || self.ed.marked.is_some()
             || self.pop.is_some()
             || self.ed.slash(doc).is_some()
-            || !nodes.get(lo.node)?.kind.is_rich()
         {
             return None;
         }
-        let c = self.ed.laid.as_ref()?.caret(lo, false)?;
-        let at = self.to_window([c.x, c.y]);
-        let on = |m: Mark| keys::all_marked(nodes, lo, hi, |x| m.get(x));
+        let cell = self.ed.cell_ref();
+        let at = if let Some(cr) = cell {
+            if self.ed.cell_sel().is_empty()
+                && self.ed.cell.as_ref().is_none_or(|c| c.from.is_none())
+            {
+                return None;
+            }
+            // Below the cell, where the table's own bar is not.
+            let tb = self.ed.laid.as_ref()?.table_box(cr.node)?;
+            let [x, y, _, h] = tb.cell_box(cr.row, cr.col)?.1;
+            let at = self.to_window([x, y + h]);
+            point(at.x, at.y + px(4.0))
+        } else {
+            if self.ed.collapsed() || !nodes.get(lo.node)?.kind.is_rich() {
+                return None;
+            }
+            let c = self.ed.laid.as_ref()?.caret(lo, false)?;
+            let at = self.to_window([c.x, c.y]);
+            point(at.x, (at.y - px(40.0)).max(px(4.0)))
+        };
+        let on = |m: Mark| match cell {
+            Some(_) => self.ed.all_cells_marked(doc, |x| m.get(x)),
+            None => keys::all_marked(nodes, lo, hi, |x| m.get(x)),
+        };
         let level = match nodes[lo.node].kind {
             Kind::Heading(l) => l,
             _ => 0,
+        };
+        let linked = match cell {
+            Some(_) => self.ed.all_cells_marked(doc, |m| m.link.is_some()),
+            None => keys::all_marked(nodes, lo, hi, |m| m.link.is_some()),
         };
         let cmd = |f: fn(&mut PageEdit, &mut Document)| {
             let e = entity.clone();
@@ -1443,7 +1539,7 @@ impl PageEditor {
         };
         let bar = panel(ink, paper, 8.0)
             .left(at.x)
-            .top((at.y - px(40.0)).max(px(4.0)))
+            .top(at.y)
             .p(px(4.0))
             .gap(px(2.0))
             .flex()
@@ -1478,31 +1574,33 @@ impl PageEditor {
             .child(button(
                 "Link",
                 ui::t!(cx, canvas.slashInsert.link.title),
-                keys::all_marked(nodes, lo, hi, |m| m.link.is_some()),
+                linked,
                 ink,
                 cmd(|ed, doc| ed.link(doc)),
             ))
-            .child(button(
-                "H1",
-                "H1",
-                level == 1,
-                ink,
-                cmd(|ed, doc| ed.block(doc, Kind::Heading(1))),
-            ))
-            .child(button(
-                "H2",
-                "H2",
-                level == 2,
-                ink,
-                cmd(|ed, doc| ed.block(doc, Kind::Heading(2))),
-            ))
-            .child(button(
-                "H3",
-                "H3",
-                level == 3,
-                ink,
-                cmd(|ed, doc| ed.block(doc, Kind::Heading(3))),
-            ))
+            .when(cell.is_none(), |bar| {
+                bar.child(button(
+                    "H1",
+                    "H1",
+                    level == 1,
+                    ink,
+                    cmd(|ed, doc| ed.block(doc, Kind::Heading(1))),
+                ))
+                .child(button(
+                    "H2",
+                    "H2",
+                    level == 2,
+                    ink,
+                    cmd(|ed, doc| ed.block(doc, Kind::Heading(2))),
+                ))
+                .child(button(
+                    "H3",
+                    "H3",
+                    level == 3,
+                    ink,
+                    cmd(|ed, doc| ed.block(doc, Kind::Heading(3))),
+                ))
+            })
             .child(self.spacing_control(entity, doc, ink, paper, cx));
         Some(bar)
     }

@@ -1,24 +1,20 @@
 use super::{
-    placement::{TOKEN, ordered, remove_markers},
+    placement::{TOKEN, remove_markers},
     *,
 };
 use crate::{
+    block::LineSpacing,
     node::{Kind, MarkEdit, NodeData, OBJECT},
-    table::{Align, Table, row_prelim, row_storage, set_align},
+    table::{
+        self, Align, GONE, HEAD, Table, block_kind, key, live_rows, row_prelim, row_storage,
+    },
 };
 use std::ops::Range;
-use yrs::{Text, TextPrelim};
+use yrs::{Text, TextPrelim, TextRef};
 
 fn array(txn: &impl ReadTxn, m: &MapRef, key: &str) -> Option<ArrayRef> {
     match m.get(txn, key) {
         Some(Out::YArray(a)) => Some(a),
-        _ => None,
-    }
-}
-
-fn map(txn: &impl ReadTxn, m: &MapRef, key: &str) -> Option<MapRef> {
-    match m.get(txn, key) {
-        Some(Out::YMap(a)) => Some(a),
         _ => None,
     }
 }
@@ -28,6 +24,92 @@ fn column_index(txn: &impl ReadTxn, cols: &ArrayRef, id: &str) -> Option<u32> {
     cols.iter(txn)
         .position(|v| matches!(v, Out::Any(Any::String(s)) if &*s == id))
         .map(|i| i as u32)
+}
+
+fn verbatim(kind: &Kind) -> bool {
+    matches!(kind, Kind::Code { .. } | Kind::Math | Kind::Mermaid)
+}
+
+/// The break before the block holding byte `at`, and that block's kind.
+fn block_at(t: &Table, row: usize, col: usize, at: usize) -> (Option<usize>, Kind) {
+    let data = t.data(row, col);
+    let found = data.into_iter().flat_map(|d| &d.breaks).rfind(|b| b.0 < at);
+    match found {
+        Some((offset, kind)) => (Some(*offset), kind.clone()),
+        None => (
+            None,
+            data.and_then(|d| d.kind.clone()).unwrap_or(Kind::Para),
+        ),
+    }
+}
+
+/// The row record and column key holding what a cell shows; `None` when a merged cell covers it.
+fn home(
+    txn: &mut TransactionMut,
+    m: &MapRef,
+    t: &Table,
+    row: usize,
+    col: usize,
+) -> Option<(MapRef, Arc<str>)> {
+    t.cell(row, col)?;
+    if t.anchor(row, col) != (row, col) {
+        return None;
+    }
+    let (order, records) = row_storage(txn, m)?;
+    if let Some((id, key)) = t.data(row, col).and_then(|d| d.source.clone()) {
+        let Some(Out::YMap(record)) = records.get(txn, &id.to_string()) else {
+            return None;
+        };
+        return Some((record, key));
+    }
+    let record = match live_rows(txn, &order, &records).get(row) {
+        Some(r) => r.2.clone(),
+        // Every row was removed at once; typing brings one back.
+        None if row == 0 => add_record(txn, &order, &records, &t.columns, None),
+        None => return None,
+    };
+    Some((record, t.columns[col].as_str().into()))
+}
+
+fn text_of(txn: &mut TransactionMut, record: &MapRef, col: &str) -> TextRef {
+    match record.get(txn, col) {
+        Some(Out::YText(x)) => x,
+        _ => record.insert(txn, col, TextPrelim::new("")),
+    }
+}
+
+fn add_record(
+    txn: &mut TransactionMut,
+    order: &ArrayRef,
+    records: &MapRef,
+    columns: &[String],
+    at: Option<u32>,
+) -> MapRef {
+    let at = at.unwrap_or_else(|| order.len(txn));
+    let id = Id::new();
+    let (marker, value) = Marker::new(at, id);
+    let record = records.insert(txn, id.to_string(), row_prelim(columns, []));
+    record.insert(txn, TOKEN, marker.token_bytes());
+    order.insert(txn, at, value);
+    record
+}
+
+/// Which cells of a new row or column are header cells, copied from its neighbour as the TS editor does. `line` is the insertion index among `len` lines of `across` cells.
+fn new_header(
+    at: usize,
+    len: usize,
+    across: usize,
+    is_header: impl Fn(usize, usize) -> bool,
+) -> Vec<bool> {
+    let before = at.saturating_sub(1);
+    let from = if (0..across).all(|i| is_header(before, i)) {
+        (at > 0 && at < len).then_some(at)
+    } else {
+        Some(before)
+    };
+    (0..across)
+        .map(|i| from.is_some_and(|line| is_header(line, i)))
+        .collect()
 }
 
 impl Document {
@@ -42,11 +124,11 @@ impl Document {
         self.insert_node(
             page,
             index,
-            NodeData::new(Kind::Table(Table::blank(body_rows, cols))),
+            NodeData::new(Kind::Table(Box::new(Table::blank(body_rows, cols)))),
         )
     }
 
-    /// Replaces `range` of a cell's text. `row` 0 is the header; `col` is a column id.
+    /// Replaces `range` of a cell's text. `row` 0 is the first row; `col` is a column id.
     pub fn edit_table_cell(
         &mut self,
         page: BlockId,
@@ -56,26 +138,124 @@ impl Document {
         range: Range<usize>,
         with: &str,
     ) -> Option<()> {
-        let with = with.replace(['\n', '\r', OBJECT], " ");
         self.edit_table_node(page, node, |txn, m, t| {
             let ci = t.columns.iter().position(|c| c == col)?;
             t.cell(row, ci)?.get(range.clone())?;
-            let holder = if row == 0 {
-                map(txn, m, "header")
-                    .unwrap_or_else(|| m.insert(txn, "header", MapPrelim::default()))
+            let (record, key) = home(txn, m, t, row, ci)?;
+            let with = if verbatim(&block_at(t, row, ci, range.start).1) {
+                with.replace(['\r', OBJECT], " ")
             } else {
-                cell_holder(txn, m, row)?
+                with.replace(['\n', '\r', OBJECT], " ")
             };
-            let cell = match holder.get(txn, col) {
-                Some(Out::YText(x)) => x,
-                _ => holder.insert(txn, col, TextPrelim::new("")),
-            };
+            let cell = text_of(txn, &record, &key);
             if !range.is_empty() {
                 cell.remove_range(txn, range.start as u32, (range.end - range.start) as u32);
             }
             if !with.is_empty() {
                 cell.insert(txn, range.start as u32, &with);
             }
+            Some(())
+        })
+    }
+
+    /// Replaces `range` with rich blocks, the first joining the block it lands in; returns the offset after them.
+    pub fn replace_table_cell(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        col: &str,
+        range: Range<usize>,
+        blocks: &[NodeData],
+    ) -> Option<usize> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            let ci = t.columns.iter().position(|c| c == col)?;
+            let value = t.cell(row, ci)?;
+            value.get(range.clone())?;
+            let (before, kind) = block_at(t, row, ci, range.start);
+            let code = verbatim(&kind);
+            let mut blocks: Vec<NodeData> = blocks
+                .iter()
+                .map(|b| {
+                    let mut b = table::sound(b.clone());
+                    b.kind = block_kind(&b.kind);
+                    b.text = if verbatim(&b.kind) && !code {
+                        b.text.replace('\r', " ")
+                    } else {
+                        b.text.replace(['\n', '\r'], " ")
+                    };
+                    b
+                })
+                .collect();
+            if code && !blocks.is_empty() {
+                let lines: Vec<String> = blocks
+                    .iter()
+                    .map(|b| b.clone().retarget(&kind).text)
+                    .collect();
+                blocks = vec![NodeData::plain(kind.clone(), &lines.join("\n"))];
+            }
+            let (record, key) = home(txn, m, t, row, ci)?;
+            let text = text_of(txn, &record, &key);
+            let starts = range.start == before.map_or(0, |b| b + 1);
+            let empties = range.end == value.len()
+                || block_at(t, row, ci, range.end + 1).0 == Some(range.end);
+            if !range.is_empty() {
+                text.remove_range(txn, range.start as u32, (range.end - range.start) as u32);
+            }
+            if let Some(first) = blocks.first()
+                && starts
+                && empties
+                && first.kind != kind
+                && (blocks.len() > 1 || first.kind != Kind::Para)
+            {
+                set_kind_at(txn, &record, &key, &text, before, &first.kind);
+            }
+            Some(table::write_blocks(txn, &text, range.start, &blocks))
+        })
+    }
+
+    /// Changes the kind of the block holding byte `at` of a cell.
+    pub fn set_table_cell_kind(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        col: &str,
+        at: usize,
+        kind: &Kind,
+    ) -> Option<()> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            let ci = t.columns.iter().position(|c| c == col)?;
+            t.cell(row, ci)?.get(..at)?;
+            let (before, _) = block_at(t, row, ci, at);
+            let (record, key) = home(txn, m, t, row, ci)?;
+            let text = text_of(txn, &record, &key);
+            set_kind_at(txn, &record, &key, &text, before, kind);
+            Some(())
+        })
+    }
+
+    /// Starts a new block of `kind` at byte `at` of a cell.
+    pub fn split_table_cell(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        col: &str,
+        at: usize,
+        kind: &Kind,
+    ) -> Option<()> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            let ci = t.columns.iter().position(|c| c == col)?;
+            t.cell(row, ci)?.get(..at)?;
+            let (record, key) = home(txn, m, t, row, ci)?;
+            let text = text_of(txn, &record, &key);
+            text.insert_embed_with_attributes(
+                txn,
+                at as u32,
+                table::break_value(kind),
+                Default::default(),
+            );
             Some(())
         })
     }
@@ -90,14 +270,15 @@ impl Document {
         range: Range<usize>,
         edit: &MarkEdit,
     ) -> Option<()> {
-        self.edit_table_node(page, node, |txn, m, table| {
-            let column = table.columns.iter().position(|id| id == col)?;
-            table.cell(row, column)?.get(range.clone())?;
+        self.edit_table_node(page, node, |txn, m, t| {
+            let ci = t.columns.iter().position(|id| id == col)?;
+            t.cell(row, ci)?.get(range.clone())?;
             if range.is_empty() {
                 return Some(());
             }
             let end = u32::try_from(range.end).ok()?;
-            let Out::YText(text) = cell_holder(txn, m, row)?.get(txn, col)? else {
+            let (record, key) = home(txn, m, t, row, ci)?;
+            let Out::YText(text) = record.get(txn, &key)? else {
                 return None;
             };
             text.format(
@@ -110,43 +291,120 @@ impl Document {
         })
     }
 
-    /// Inserts an empty body row at body index `at`.
+    /// Sets or clears the line spacing of `(row, column)` cells.
+    pub fn set_table_spacing(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        cells: &[(usize, usize)],
+        spacing: Option<LineSpacing>,
+    ) -> Option<()> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            for &(row, col) in cells {
+                if t.data(row, col).and_then(|d| d.spacing) == spacing {
+                    continue;
+                }
+                let Some((record, col)) = home(txn, m, t, row, col) else {
+                    continue;
+                };
+                match spacing {
+                    Some(s) => drop(record.insert(txn, key(&col, "ls"), s.as_str())),
+                    None => drop(record.remove(txn, &key(&col, "ls"))),
+                }
+            }
+            Some(())
+        })
+    }
+
+    /// Empties `(row, column)` cells.
+    pub fn clear_table_cells(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        cells: &[(usize, usize)],
+    ) -> Option<()> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            for &(row, col) in cells {
+                let Some((record, col)) = home(txn, m, t, row, col) else {
+                    continue;
+                };
+                let text = text_of(txn, &record, &col);
+                let len = text.len(txn);
+                if len > 0 {
+                    text.remove_range(txn, 0, len);
+                }
+                for field in ["k", "ls"] {
+                    record.remove(txn, &key(&col, field));
+                }
+            }
+            Some(())
+        })
+    }
+
+    /// Relative column widths, one per column.
+    pub fn set_table_ratios(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        ratios: &[f64],
+    ) -> Option<()> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            (ratios.len() == t.columns.len() && ratios.iter().all(|w| w.is_finite() && *w > 0.))
+                .then(|| table::set_ratios(txn, m, &t.columns, ratios))
+        })
+    }
+
+    /// Inserts an empty row at row `at`.
     pub fn table_add_row(&mut self, page: BlockId, node: usize, at: usize) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, t| {
-            if let Some((order, records)) = row_storage(txn, m) {
-                let at = ordered(txn, &order, &records)
-                    .get(at)
-                    .and_then(|row| row.1)
-                    .unwrap_or_else(|| order.len(txn));
-                let id = Id::new();
-                let (marker, value) = Marker::new(at, id);
-                let record = records.insert(txn, id.to_string(), row_prelim(&t.columns, []));
-                record.insert(txn, TOKEN, marker.token_bytes());
-                order.insert(txn, at, value);
+            let (order, records) = row_storage(txn, m)?;
+            let at = at.min(t.row_count());
+            let header = new_header(at, t.row_count(), t.columns.len(), |r, c| {
+                let (r, c) = t.anchor(r, c);
+                t.is_header(r, c)
+            });
+            let next = live_rows(txn, &order, &records).get(at).and_then(|r| r.1);
+            let record = add_record(txn, &order, &records, &t.columns, next);
+            if !header.is_empty() && header.iter().all(|h| *h) {
+                record.insert(txn, HEAD, true);
             } else {
-                let rows = array(txn, m, "rows")?;
-                let at = u32::try_from(at.min(t.rows.len())).ok()?;
-                rows.insert(txn, at, row_prelim(&t.columns, []));
+                for (col, _) in t.columns.iter().zip(header).filter(|(_, h)| *h) {
+                    record.insert(txn, key(col, "h"), true);
+                }
             }
             Some(())
         })
     }
 
-    /// Removes body row `row` (0 is the first below the header).
+    /// Removes row `row`; the last one cannot be removed.
     pub fn table_remove_row(&mut self, page: BlockId, node: usize, row: usize) -> Option<()> {
-        self.edit_table_node(page, node, |txn, m, t| {
-            (row < t.rows.len()).then_some(())?;
-            if let Some((order, records)) = row_storage(txn, m) {
-                let (id, _, _) = *ordered(txn, &order, &records).get(row)?;
-                remove_markers(txn, &order, &[id]);
-                records.remove(txn, &id.to_string());
+        self.edit_table_node(page, node, |txn, m, _| {
+            let (order, records) = row_storage(txn, m)?;
+            let rows = live_rows(txn, &order, &records);
+            let (id, _, record) = rows.get(row).filter(|_| rows.len() > 1)?;
+            let others: HashSet<String> = rows
+                .iter()
+                .filter(|r| r.0 != *id)
+                .map(|r| r.0.to_string())
+                .collect();
+            // A merged cell reaching other rows keeps its content here, where peers may still be typing.
+            let merged = record.iter(txn).any(|(k, v)| {
+                k.ends_with(":rows")
+                    && matches!(v, Out::Any(Any::Array(ids)) if ids.iter().any(
+                        |v| matches!(v, Any::String(s) if others.contains(&**s))
+                    ))
+            });
+            remove_markers(txn, &order, &[*id]);
+            if merged {
+                record.insert(txn, GONE, true);
             } else {
-                array(txn, m, "rows")?.remove(txn, row as u32);
+                records.remove(txn, &id.to_string());
             }
             Some(())
         })
     }
 
+    /// Merged cells cannot be moved apart, so a row inside one stays.
     pub fn table_move_row(
         &mut self,
         page: BlockId,
@@ -154,16 +412,17 @@ impl Document {
         from: usize,
         to: usize,
     ) -> Option<()> {
-        self.edit_table_node(page, node, |txn, m, _| {
+        self.edit_table_node(page, node, |txn, m, t| {
+            (!crosses(t, 1, from) && !crosses(t, 1, to)).then_some(())?;
             let (order, records) = row_storage(txn, m)?;
-            let current = ordered(txn, &order, &records);
+            let current = live_rows(txn, &order, &records);
             let (id, _, record) = current.get(from)?;
             (to < current.len()).then_some(())?;
             if from == to {
                 return Some(());
             }
             remove_markers(txn, &order, &[*id]);
-            let at = ordered(txn, &order, &records)
+            let at = live_rows(txn, &order, &records)
                 .into_iter()
                 .filter(|row| row.0 != *id)
                 .nth(to)
@@ -181,38 +440,30 @@ impl Document {
         let cid = Id::new().to_string();
         self.edit_table_node(page, node, |txn, m, t| {
             let cols = array(txn, m, "columns")?;
-            let at = match t.columns.get(at) {
+            let at = at.min(t.columns.len());
+            let header = new_header(at, t.columns.len(), t.row_count(), |c, r| {
+                let (r, c) = t.anchor(r, c);
+                t.is_header(r, c)
+            });
+            let index = match t.columns.get(at) {
                 Some(c) => column_index(txn, &cols, c)?,
                 None => cols.len(txn),
             };
-            cols.insert(txn, at, cid.as_str());
-            let empty = || TextPrelim::new("");
-            map(txn, m, "header")
-                .unwrap_or_else(|| m.insert(txn, "header", MapPrelim::default()))
-                .insert(txn, cid.as_str(), empty());
-            if let Some((_, records)) = row_storage(txn, m) {
-                let rows: Vec<_> = records
-                    .iter(txn)
-                    .filter_map(|(_, value)| match value {
-                        Out::YMap(row) => Some(row),
-                        _ => None,
-                    })
-                    .collect();
-                for row in rows {
-                    row.insert(txn, cid.as_str(), empty());
-                }
-            } else if let Some(rows) = array(txn, m, "rows") {
-                for r in rows.iter(txn).collect::<Vec<_>>() {
-                    if let Out::YMap(r) = r {
-                        r.insert(txn, cid.as_str(), empty());
-                    }
+            cols.insert(txn, index, cid.as_str());
+            let (order, records) = row_storage(txn, m)?;
+            let rows = live_rows(txn, &order, &records);
+            for (r, (_, _, record)) in rows.into_iter().enumerate() {
+                record.insert(txn, cid.as_str(), TextPrelim::new(""));
+                let on = header.get(r).copied().unwrap_or(false);
+                if on != t.head.binary_search(&r).is_ok() {
+                    record.insert(txn, key(&cid, "h"), on);
                 }
             }
             Some(cid.clone())
         })
     }
 
-    // shortcut: cells of a removed column stay in the shared maps (ignored by readers); compact them when documents get large.
+    // shortcut: cells of a removed column stay in the shared maps (a merged cell may still show one); compact them when documents get large.
     /// Removes a column; the last one cannot be removed.
     pub fn table_remove_col(&mut self, page: BlockId, node: usize, col: &str) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, t| {
@@ -223,6 +474,7 @@ impl Document {
         })
     }
 
+    /// Merged cells cannot be moved apart, so a column inside one stays.
     pub fn table_move_col(
         &mut self,
         page: BlockId,
@@ -231,7 +483,9 @@ impl Document {
         to: usize,
     ) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, t| {
-            (to < t.columns.len() && t.columns.iter().any(|c| c == col)).then_some(())?;
+            let from = t.columns.iter().position(|c| c == col)?;
+            (to < t.columns.len() && !crosses(t, 0, from) && !crosses(t, 0, to))
+                .then_some(())?;
             let cols = array(txn, m, "columns")?;
             remove_column(txn, &cols, col);
             // The array may hold ignored duplicates, so aim at the entry currently at `to` in the reader's order.
@@ -254,9 +508,46 @@ impl Document {
     ) -> Option<()> {
         self.edit_table_node(page, node, |txn, m, t| {
             t.columns.iter().any(|c| c == col).then_some(())?;
-            set_align(txn, m, col, align);
+            let key = format!("{}{col}", table::ALIGN);
+            if align == Align::None {
+                m.remove(txn, &key);
+            } else {
+                m.insert(txn, key, align.name());
+            }
             Some(())
         })
+    }
+}
+
+/// Whether column (`axis` 0) or row (`axis` 1) `at` lies in a cell merged along that axis.
+fn crosses(t: &Table, axis: usize, at: usize) -> bool {
+    t.cells.iter().any(|d| {
+        let start = [d.column, d.row][axis];
+        d.span[axis] > 1 && (start..start + d.span[axis]).contains(&at)
+    })
+}
+
+fn set_kind_at(
+    txn: &mut TransactionMut,
+    record: &MapRef,
+    col: &str,
+    text: &TextRef,
+    before: Option<usize>,
+    kind: &Kind,
+) {
+    let kind = block_kind(kind);
+    match before {
+        Some(at) => {
+            text.remove_range(txn, at as u32, 1);
+            text.insert_embed_with_attributes(
+                txn,
+                at as u32,
+                table::break_value(&kind),
+                Default::default(),
+            );
+        }
+        None if kind == Kind::Para => drop(record.remove(txn, &key(col, "k"))),
+        None => drop(record.insert(txn, key(col, "k"), table::kind_value(&kind))),
     }
 }
 
@@ -264,22 +555,5 @@ impl Document {
 fn remove_column(txn: &mut TransactionMut, cols: &ArrayRef, id: &str) {
     while let Some(at) = column_index(txn, cols, id) {
         cols.remove(txn, at);
-    }
-}
-
-fn cell_holder(txn: &impl ReadTxn, table: &MapRef, row: usize) -> Option<MapRef> {
-    if row == 0 {
-        map(txn, table, "header")
-    } else if let Some((order, records)) = row_storage(txn, table) {
-        Some(ordered(txn, &order, &records).get(row - 1)?.2.clone())
-    } else {
-        map_in(txn, &array(txn, table, "rows")?, row - 1)
-    }
-}
-
-fn map_in(txn: &impl ReadTxn, a: &ArrayRef, i: usize) -> Option<MapRef> {
-    match a.get(txn, i as u32) {
-        Some(Out::YMap(m)) => Some(m),
-        _ => None,
     }
 }

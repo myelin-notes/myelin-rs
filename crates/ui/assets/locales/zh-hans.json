@@ -1391,7 +1391,8 @@
       "colRight": "右移列",
       "alignLeft": "左对齐",
       "alignCenter": "居中",
-      "alignRight": "右对齐"
+      "alignRight": "右对齐",
+      "resizeColumn": "调整列宽"
     },
     "textToolbar": {
       "code": "代码"

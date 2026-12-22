@@ -5,7 +5,7 @@ use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagE
 use crate::{
     block::Page,
     node::{Kind, Marks, NodeData, Numbering, OBJECT, Pos, push_run},
-    table::{Align, Table},
+    table::{Align, CellData, Table},
 };
 
 pub const PAGE_BREAK: &str = "<!-- pagebreak -->";
@@ -48,9 +48,9 @@ struct Img {
 #[derive(Default)]
 struct Tb {
     aligns: Vec<Alignment>,
-    header: Vec<String>,
-    rows: Vec<Vec<String>>,
-    row: Vec<String>,
+    header: Vec<NodeData>,
+    rows: Vec<Vec<NodeData>>,
+    row: Vec<NodeData>,
 }
 
 #[derive(Default)]
@@ -70,7 +70,7 @@ struct Builder {
     code: Option<(Kind, String)>,
     html: Option<String>,
     table: Option<Tb>,
-    cell: Option<String>,
+    cell: bool,
     img: Option<Img>,
 }
 
@@ -180,8 +180,6 @@ impl Builder {
             buf.push_str(s);
         } else if let Some(i) = &mut self.img {
             i.alt.push_str(s);
-        } else if let Some(c) = &mut self.cell {
-            c.push_str(s);
         } else {
             self.unsolo();
             self.ensure();
@@ -197,7 +195,7 @@ impl Builder {
     }
 
     fn solo_ok(&self) -> bool {
-        self.cell.is_none()
+        !self.cell
             && self.cur.as_ref().is_some_and(|c| {
                 c.d.kind == Kind::Para && c.d.text.is_empty() && c.solo.is_none()
             })
@@ -207,9 +205,23 @@ impl Builder {
         let Some(t) = self.table.take() else { return };
         self.flush(false);
         let n = t.header.len().max(1);
-        let fix = |mut r: Vec<String>| {
-            r.resize(n, String::new());
-            r
+        let mut cells = Vec::new();
+        let mut fix = |row: usize, mut r: Vec<NodeData>| {
+            r.resize_with(n, || NodeData::new(Kind::Para));
+            r.into_iter()
+                .enumerate()
+                .map(|(column, d)| {
+                    let marked = d.marks.iter().any(|(_, m)| *m != Marks::default());
+                    if marked || !d.objects.is_empty() {
+                        cells.push(CellData {
+                            runs: if marked { d.marks } else { Vec::new() },
+                            objects: d.objects,
+                            ..CellData::new(row, column)
+                        });
+                    }
+                    d.text
+                })
+                .collect::<Vec<_>>()
         };
         let align = (0..n)
             .map(|i| match t.aligns.get(i) {
@@ -219,15 +231,21 @@ impl Builder {
                 _ => Align::None,
             })
             .collect();
+        let header = fix(0, t.header);
+        let rows = t
+            .rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| fix(i + 1, r))
+            .collect();
         let table = Table {
-            columns: vec![String::new(); n],
             align,
-            header: fix(t.header),
-            rows: t.rows.into_iter().map(fix).collect(),
-            col_style: vec![Vec::new(); n],
-            cell_marks: Vec::new(),
+            header,
+            rows,
+            cells,
+            ..Table::blank(0, n)
         };
-        self.out.push(NodeData::new(Kind::Table(table)));
+        self.out.push(NodeData::new(Kind::Table(Box::new(table))));
     }
 
     fn event(&mut self, ev: Event) {
@@ -298,7 +316,10 @@ impl Builder {
                         ..Tb::default()
                     });
                 }
-                Tag::TableCell => self.cell = Some(String::new()),
+                Tag::TableCell => {
+                    self.cell = true;
+                    self.open(Kind::Para);
+                }
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -335,8 +356,8 @@ impl Builder {
                     let Some(Img { src, alt, caption }) = self.img.take() else {
                         return;
                     };
-                    if let Some(c) = &mut self.cell {
-                        c.push_str(&alt);
+                    if self.cell {
+                        self.text(&alt, false);
                     } else if self.solo_ok() {
                         self.cur.as_mut().unwrap().solo =
                             Some(Solo::Image { src, alt, caption });
@@ -349,9 +370,12 @@ impl Builder {
                 TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
                 TagEnd::Link => drop(self.links.pop()),
                 TagEnd::TableCell => {
-                    let c = self.cell.take().unwrap_or_default();
+                    self.cell = false;
+                    let d = self.cur.take().map(|c| c.d);
                     if let Some(t) = &mut self.table {
-                        t.row.push(c.trim().to_owned());
+                        let d = d.unwrap_or_else(|| NodeData::new(Kind::Para));
+                        let start = d.text.len() - d.text.trim_start().len();
+                        t.row.push(d.slice(start, d.text.trim_end().len()));
                     }
                 }
                 TagEnd::TableHead => {
@@ -371,7 +395,7 @@ impl Builder {
             Event::Text(t) => self.text(&t, false),
             Event::Code(t) => self.text(&t, true),
             Event::InlineMath(t) => {
-                if self.img.is_some() || self.cell.is_some() || self.code.is_some() {
+                if self.img.is_some() || self.code.is_some() {
                     self.text(&format!("${t}$"), false);
                 } else {
                     self.unsolo();
@@ -379,7 +403,7 @@ impl Builder {
                 }
             }
             Event::DisplayMath(t) => {
-                if self.img.is_some() || self.cell.is_some() || self.code.is_some() {
+                if self.img.is_some() || self.code.is_some() {
                     self.text(&format!("$${t}$$"), false);
                 } else if self.solo_ok() {
                     self.cur.as_mut().unwrap().solo = Some(Solo::Math(t.trim().to_owned()));
@@ -579,12 +603,33 @@ fn fence(text: &str, info: &str) -> String {
     format!("{f}{info}\n{text}\n{f}")
 }
 
+/// A cell's blocks, joined by `<br>` as the TS editor writes them.
+fn gfm_cell(t: &Table, row: usize, col: usize) -> String {
+    let blocks = t.blocks(row, col).into_iter().map(|d| {
+        let s = match d.kind {
+            Kind::Code { .. } | Kind::Math | Kind::Mermaid => d.text.replace('\n', "<br>"),
+            _ => inline(&d, false).replace('\n', "<br>"),
+        };
+        s.replace('\r', " ").replace('|', "\\|")
+    });
+    blocks.collect::<Vec<_>>().join("<br>")
+}
+
 fn gfm(t: &Table) -> String {
     if t.columns.is_empty() {
         return String::new();
     }
-    let cell = |s: &String| esc(&s.replace(['\n', '\r'], " "), true);
+    let n = t.columns.len();
     let line = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
+    // Covered positions are left out and the row padded at its end, which the TS parser does on import.
+    let row = |r: usize| {
+        let mut cells: Vec<String> = (0..n)
+            .filter(|&c| t.anchor(r, c) == (r, c))
+            .map(|c| gfm_cell(t, r, c))
+            .collect();
+        cells.resize(n, String::new());
+        line(cells)
+    };
     let delim = t.align.iter().map(|a| {
         match a {
             Align::None => "---",
@@ -594,11 +639,8 @@ fn gfm(t: &Table) -> String {
         }
         .to_owned()
     });
-    let mut out = vec![
-        line(t.header.iter().map(cell).collect()),
-        line(delim.collect()),
-    ];
-    out.extend(t.rows.iter().map(|r| line(r.iter().map(cell).collect())));
+    let mut out = vec![row(0), line(delim.collect())];
+    out.extend((1..t.row_count()).map(row));
     out.join("\n")
 }
 

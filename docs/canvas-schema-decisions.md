@@ -405,3 +405,19 @@ Measured cost of D73 and D74: 71 bytes on disk and about 390 bytes in memory per
 A writes a placement on every new piece of space-reserving text ink. A concurrent reanchor then moves only the parent, and the other pieces keep one shared gap, as in Tauri. B writes only the parent, so pieces follow a concurrent reanchor, lose the gap and each reserve their own height, which grows the page. Selected A. It costs about 100 bytes and one register entry per new piece, only for ink that reserves space. Speed and complexity are close to equal. The reservation UUID is derived from the parent and its observed placement, so peers cutting the same ink agree on one gap.
 
 Ink pasted with its page (D82) adds about 218 bytes per stroke, against 35 as a free stroke, because each copy carries its own placement.
+
+## D86 — Where the extra blocks of a table cell live
+
+A marks block breaks inside the cell's own shared text. B adds a block list to the cell record. Selected A. Plain cells cost nothing on disk or in memory under both, but B adds a container and a text for each extra block, needs a second ordering and repair scheme, and can lose one of two concurrent first splits. A reads one text per cell, and concurrent splits and typing merge.
+
+## D87 — Header rows
+
+A stores the header as an ordinary row flagged `:head`. B keeps a separate header map. Selected A. Tauri lets the header row be removed, which B would need its own code and repair for. A costs one extra row record per table, and measured table size, memory and load are unchanged within noise.
+
+## D88 — Flat keys instead of nested style maps
+
+A keeps nested maps created on first use, where two peers setting different first properties lose one. B writes each property as its own flat key. Selected B. A first property costs 26 bytes instead of 39, a second 26 instead of 21, and column alignment 62 instead of 57. Plain nodes cost nothing either way.
+
+## D89 — When a column resize is written
+
+A writes widths on every pointer move. B previews locally and writes once on release, as Tauri does. Selected B. A drag of 200 moves grew a saved 2.8 KB document to 30.8 KB until it was reopened, and sent 175 bytes per move to peers. B adds one preview value to page flow.

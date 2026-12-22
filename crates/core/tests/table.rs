@@ -13,7 +13,7 @@ use yrs::{
 
 fn table(d: &Document, id: BlockId, node: usize) -> Table {
     match &d.nodes(id)[node].kind {
-        Kind::Table(t) => t.clone(),
+        Kind::Table(t) => (**t).clone(),
         k => panic!("{k:?}"),
     }
 }
@@ -90,7 +90,7 @@ fn deleting_a_column_while_another_client_adds_a_row_keeps_cells_under_their_hea
     let (mut a, mut b, id) = with_table();
     let cols = table(&a, id, 1).columns;
     a.table_remove_col(id, 1, &cols[0]).unwrap();
-    b.table_add_row(id, 1, 1).unwrap();
+    b.table_add_row(id, 1, 2).unwrap();
     let t = table(&b, id, 1);
     assert_eq!(t.rows.len(), 2);
     for (c, v) in t.columns.iter().zip(["n0", "n1"]) {
@@ -106,7 +106,7 @@ fn adding_a_column_while_another_client_adds_a_row_leaves_the_new_cell_empty() {
     let (mut a, mut b, id) = with_table();
     let x = a.table_add_col(id, 1, 1).unwrap();
     a.edit_table_cell(id, 1, 0, &x, 0..0, "X").unwrap();
-    b.table_add_row(id, 1, 1).unwrap();
+    b.table_add_row(id, 1, 2).unwrap();
     let cols = table(&b, id, 1).columns;
     for (c, v) in cols.iter().zip(["n0", "n1"]) {
         b.edit_table_cell(id, 1, 2, c, 0..0, v).unwrap();
@@ -139,7 +139,7 @@ fn undo_reverts_local_table_edits_only() {
     a.page_undo_boundary(id);
     a.edit_table_cell(id, 1, 1, &cols[0], 2..2, "!").unwrap();
     a.page_undo_boundary(id);
-    a.table_add_row(id, 1, 1).unwrap();
+    a.table_add_row(id, 1, 2).unwrap();
     b.apply_snapshot(&a.encode()).unwrap();
     b.edit_table_cell(id, 1, 1, &cols[1], 2..2, "?").unwrap();
     a.apply_snapshot(&b.encode()).unwrap();
@@ -154,10 +154,10 @@ fn undo_reverts_local_table_edits_only() {
 #[test]
 fn rows_and_columns_move_alignment_and_styles_stick() {
     let (mut a, _, id) = with_table();
-    a.table_add_row(id, 1, 1).unwrap();
+    a.table_add_row(id, 1, 2).unwrap();
     let cols = table(&a, id, 1).columns;
     a.edit_table_cell(id, 1, 2, &cols[0], 0..0, "z0").unwrap();
-    a.table_move_row(id, 1, 1, 0).unwrap();
+    a.table_move_row(id, 1, 2, 1).unwrap();
     assert_eq!(
         grid(&a, id),
         g(&[&["H0", "H1"], &["z0", ""], &["a0", "a1"]])
@@ -172,7 +172,7 @@ fn rows_and_columns_move_alignment_and_styles_stick() {
         .unwrap();
     a.set_node_style(id, 1, "bg", Some(Prop::Str("red".into())))
         .unwrap();
-    a.table_remove_row(id, 1, 0).unwrap();
+    a.table_remove_row(id, 1, 1).unwrap();
     let t = table(&a, id, 1);
     assert_eq!(t.align, [Align::None, Align::Right]);
     assert_eq!(
@@ -249,18 +249,23 @@ fn malformed_remote_tables_render_empty_and_never_panic() {
                         ])),
                     ),
                     (
-                        "header",
+                        "rowRecords",
                         In::from(MapPrelim::from_iter([
-                            ("c", cell("H")),
-                            ("gone", cell("x")),
+                            (
+                                KEYS[3],
+                                In::from(MapPrelim::from_iter([
+                                    ("c".to_string(), cell("H")),
+                                    ("gone".to_string(), cell("x")),
+                                    (":head".to_string(), In::from(Any::from(true))),
+                                ])),
+                            ),
+                            (KEYS[4], In::from(Any::from(3.0))),
+                            (KEYS[5], In::from(MapPrelim::from_iter([("c", cell("v"))]))),
                         ])),
                     ),
                     (
-                        "rows",
-                        In::from(ArrayPrelim::from_iter([
-                            In::from(Any::from(3.0)),
-                            In::from(MapPrelim::from_iter([("c", cell("v"))])),
-                        ])),
+                        "rowOrder",
+                        In::from(ArrayPrelim::from_iter([Any::from(3.0)])),
                     ),
                     ("align", In::from(Any::from("left"))),
                 ],
@@ -286,13 +291,15 @@ fn malformed_remote_tables_render_empty_and_never_panic() {
             columns: vec!["c".into()],
             align: vec![Align::None],
             header: vec!["H".into()],
-            rows: vec![vec![String::new()], vec!["v".into()]],
+            rows: vec![vec!["v".into()]],
             col_style: vec![vec![]],
-            cell_marks: Vec::new(),
+            ratios: Vec::new(),
+            head: vec![0],
+            cells: Vec::new(),
         }
     );
     assert_eq!(d.table_add_row(id, 0, 0), None);
-    assert_eq!(d.edit_table_cell(id, 1, 2, "c", 0..0, "x"), Some(()));
+    assert_eq!(d.edit_table_cell(id, 1, 1, "c", 0..0, "x"), Some(()));
 }
 
 #[test]
@@ -322,13 +329,13 @@ fn paste_allocates_new_node_and_column_ids_but_move_keeps_them() {
 fn table_row_move_preserves_concurrent_cell_edits_and_converges() {
     let (mut left, _, page) = with_table();
     let col = table(&left, page, 1).columns[0].clone();
-    left.table_add_row(page, 1, 1).unwrap();
     left.table_add_row(page, 1, 2).unwrap();
+    left.table_add_row(page, 1, 3).unwrap();
     left.edit_table_cell(page, 1, 2, &col, 0..0, "b").unwrap();
     left.edit_table_cell(page, 1, 3, &col, 0..0, "c").unwrap();
     let mut right = Document::load(&left.encode()).unwrap();
     left.page_undo_boundary(page);
-    left.table_move_row(page, 1, 0, 2).unwrap();
+    left.table_move_row(page, 1, 1, 3).unwrap();
     right.edit_table_cell(page, 1, 1, &col, 0..2, "é").unwrap();
     sync(&mut left, &mut right);
     assert_eq!(
@@ -338,8 +345,8 @@ fn table_row_move_preserves_concurrent_cell_edits_and_converges() {
     assert!(left.page_undo(page, false));
     sync(&mut left, &mut right);
     assert_eq!(table(&left, page, 1).rows[0][0], "é");
-    left.table_move_row(page, 1, 0, 1).unwrap();
-    right.table_move_row(page, 1, 0, 2).unwrap();
+    left.table_move_row(page, 1, 1, 2).unwrap();
+    right.table_move_row(page, 1, 1, 3).unwrap();
     sync(&mut left, &mut right);
     let expected = table(&left, page, 1);
     assert_eq!(expected.row_count(), 4);
@@ -373,7 +380,7 @@ fn table_cell_marks_merge_with_text_and_survive_copy() {
     let shared = table(&left, page, 1);
     assert_eq!(table(&right, page, 1), shared);
     assert_eq!(shared.rows[0][0], "éz!");
-    let cell = &shared.cell_marks[0];
+    let cell = &shared.cells[0];
     assert_eq!((cell.row, cell.column), (1, 0));
     assert_eq!(cell.runs[0].0, 2);
     assert!(cell.runs[0].1.bold);
@@ -381,7 +388,7 @@ fn table_cell_marks_merge_with_text_and_survive_copy() {
     let copied = left.nodes(page)[1].data();
     left.insert_node(page, 2, copied).unwrap();
     assert_ne!(table(&left, page, 2).columns[0], column);
-    assert_eq!(table(&left, page, 2).cell_marks, shared.cell_marks);
+    assert_eq!(table(&left, page, 2).cells, shared.cells);
     let loaded = Document::load(&left.encode()).unwrap();
-    assert_eq!(table(&loaded, page, 2).cell_marks, shared.cell_marks);
+    assert_eq!(table(&loaded, page, 2).cells, shared.cells);
 }

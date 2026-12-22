@@ -104,7 +104,8 @@ pub enum Kind {
     },
     Rule,
     Break,
-    Table(Table),
+    /// Boxed so that other nodes do not pay for a table's size.
+    Table(Box<Table>),
 }
 
 pub const MAX_LEVEL: u8 = 4;
@@ -182,7 +183,17 @@ pub enum InlineObject {
 }
 
 impl InlineObject {
-    fn read(value: &Any) -> Self {
+    pub(crate) fn latex(value: &Any) -> Option<String> {
+        match value {
+            Any::Map(fields) if fields.len() == 1 => match fields.get("latex") {
+                Some(Any::String(source)) => Some(source.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(crate) fn read(value: &Any) -> Self {
         if let Any::Map(fields) = value {
             let string = |key| match fields.get(key) {
                 Some(Any::String(value)) => Some(value.to_string()),
@@ -261,7 +272,7 @@ impl InlineObject {
         )))
     }
 
-    fn plain(&self) -> &str {
+    pub(crate) fn plain(&self) -> &str {
         match self {
             Self::HardBreak => {
                 "
@@ -562,14 +573,7 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
                 push_run(&mut marks, c.len(), m);
             }
             Out::Any(value) => {
-                let latex = match &value {
-                    Any::Map(fields) if fields.len() == 1 => match fields.get("latex") {
-                        Some(Any::String(source)) => Some(source.to_string()),
-                        _ => None,
-                    },
-                    _ => None,
-                };
-                if let Some(latex) = latex {
+                if let Some(latex) = InlineObject::latex(&value) {
                     objects.push((s.len(), latex));
                 } else {
                     inline.push((s.len(), InlineObject::read(&value)));
@@ -589,21 +593,22 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
     (s, marks, objects, inline)
 }
 
-pub(crate) fn read_props(txn: &impl ReadTxn, v: Option<Out>) -> Props {
-    let Some(Out::YMap(m)) = v else {
-        return Vec::new();
-    };
+pub(crate) fn read_prop(v: &Out) -> Option<Prop> {
+    match v {
+        Out::Any(Any::Number(n)) => n.as_f64().filter(|n| n.is_finite()).map(Prop::Num),
+        Out::Any(Any::String(s)) => Some(Prop::Str(s.to_string())),
+        Out::Any(Any::Bool(b)) => Some(Prop::Bool(*b)),
+        _ => None,
+    }
+}
+
+/// Node style keys sit flat in the record, so first writes of different keys cannot lose each other.
+pub(crate) const STYLE: &str = "style.";
+
+fn read_style(txn: &impl ReadTxn, m: &MapRef) -> Props {
     let mut out: Props = m
         .iter(txn)
-        .filter_map(|(k, v)| match v {
-            Out::Any(Any::Number(n)) => n
-                .as_f64()
-                .filter(|n| n.is_finite())
-                .map(|n| (k.to_string(), Prop::Num(n))),
-            Out::Any(Any::String(s)) => Some((k.to_string(), Prop::Str(s.to_string()))),
-            Out::Any(Any::Bool(b)) => Some((k.to_string(), Prop::Bool(b))),
-            _ => None,
-        })
+        .filter_map(|(k, v)| Some((k.strip_prefix(STYLE)?.to_owned(), read_prop(&v)?)))
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
@@ -615,10 +620,6 @@ pub(crate) fn prop_any(p: &Prop) -> Any {
         Prop::Str(s) => Any::from(s.as_str()),
         Prop::Bool(b) => Any::from(*b),
     }
-}
-
-pub(crate) fn props_prelim(p: &Props) -> MapPrelim {
-    MapPrelim::from_iter(p.iter().map(|(k, v)| (k.clone(), In::from(prop_any(v)))))
 }
 
 fn level(m: &MapRef, txn: &impl ReadTxn, max: u8, default: u8) -> u8 {
@@ -671,7 +672,7 @@ pub(crate) fn read_node(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Node> 
         },
         "rule" => Kind::Rule,
         "break" => Kind::Break,
-        "table" => Kind::Table(table::read_table(txn, m)),
+        "table" => Kind::Table(Box::new(table::read_table(txn, m))),
         _ => return None,
     };
     let (text, marks, objects, inline) = if kind.is_text() {
@@ -690,7 +691,7 @@ pub(crate) fn read_node(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Node> 
         objects,
         inline,
         rev: 0,
-        style: read_props(txn, m.get(txn, "style")),
+        style: read_style(txn, m),
     })
 }
 
@@ -812,8 +813,8 @@ fn prelim(d: &NodeData, style: &Props) -> MapPrelim {
     if d.kind.is_text() {
         p.insert("text".into(), In::from(TextPrelim::new("")));
     }
-    if !style.is_empty() {
-        p.insert("style".into(), In::from(props_prelim(style)));
+    for (k, v) in style {
+        p.insert(format!("{STYLE}{k}").into(), In::from(prop_any(v)));
     }
     p
 }
@@ -846,7 +847,7 @@ pub(crate) fn insert_record(
     p.insert(TOKEN.into(), In::from(marker.token_bytes()));
     let m = records.insert(txn, id.to_string(), p);
     if let Kind::Table(table) = &d.kind {
-        crate::table::restore_cell_marks(txn, &m, table);
+        table::fill(txn, &m, table);
     }
     if d.kind.is_text()
         && let Some(Out::YText(t)) = m.get(txn, "text")
@@ -859,9 +860,7 @@ pub(crate) fn insert_record(
 /// Changes a record's kind in place, keeping its id, position, style and unknown fields.
 pub(crate) fn set_kind(txn: &mut TransactionMut, m: &MapRef, old: &Kind, kind: &Kind) {
     if let Kind::Table(_) = old {
-        for key in table::KEYS {
-            m.remove(txn, key);
-        }
+        table::clear(txn, m);
     }
     set_kind_fields(txn, m, kind);
     if !kind.is_text() {
@@ -873,6 +872,6 @@ pub(crate) fn set_kind(txn: &mut TransactionMut, m: &MapRef, old: &Kind, kind: &
         for (key, value) in std::mem::take(&mut *table::prelim(t, &t.columns)) {
             m.insert(txn, key, value);
         }
-        crate::table::restore_cell_marks(txn, m, t);
+        table::fill(txn, m, t);
     }
 }

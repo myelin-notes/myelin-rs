@@ -877,6 +877,7 @@ impl PageRenderer {
         if editing != self.editing {
             self.editing = editing;
             self.state = None;
+            session.flow.set_resizing(None);
             cx.notify();
         }
         let id = editing?;
