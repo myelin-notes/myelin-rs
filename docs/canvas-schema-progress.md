@@ -347,6 +347,8 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [ ] Tauri also stretches strokes in one direction with side handles or Shift. The format stores that; the editor still offers uniform corners only.
 - [x] D96 is implemented. The old anchor keys and the in-page `ink` map are no longer read, and stay in the bytes like any unknown field (`admission` superseded_anchor_and_ink_keys_are_ignored_and_kept). Before removal, panics placed on every old path were never reached by the core and editor suites.
 - [x] D93 transcription claims, and reload and replica tests for fields that had none (`crates/core/tests/fields.rs`). A generated transcript is no longer an undo step, as in Tauri.
+- [x] D101 and D106, from the independent contract review: a node keeps its text through concurrent kind changes, two peers converting one paragraph keep one copy, a block turned into a page survives a reload, and writers refuse what a reader hides (`contract_findings`, `page_nodes`, `admission`). Readers for the older PDF, audio, tile, media string and text string forms are gone. Setting an audio block back to an earlier recording shows that recording's captions at once, as a reload does (`blocks` shared_captions_merge_and_stay_with_their_recording). 846 tests pass.
+- [x] The contract gives the key, type, range and default of every block, node, table and anchor field. The tables were written from the code. An independent check of each cell is part of 2.10.
 - [ ] The app must call `CanvasView::set_live_peers` once it has a live session. Until then another device's claim never shows as active. Resuming after a restart is tested below the UI only.
 
 ### Release checks on hardware
