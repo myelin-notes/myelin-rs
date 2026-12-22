@@ -103,6 +103,43 @@ fn pasting_and_dropping_add_images_at_their_points() {
     assert_eq!(got[1].1, [250., 175., 100., 50.]);
 }
 
+fn a_dropped_audio_file_keeps_its_bytes_name_and_decoded_length() {
+    let mut ui = open();
+    let bytes = include_bytes!("../../platform-adapter/tests/fixtures/tone.mp3");
+    let path = std::env::temp_dir().join(format!("myelin-memo-{}.MP3", std::process::id()));
+    std::fs::write(&path, bytes).unwrap();
+    ui.cx.update(|cx| {
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![gpui::ClipboardEntry::ExternalPaths(ExternalPaths(
+                [path.clone()].into_iter().collect(),
+            ))],
+        })
+    });
+    ui.press("secondary-v");
+    ui.frame();
+    std::fs::remove_file(&path).unwrap();
+    let (source, blob) = state(&mut ui, |d, _| {
+        let (BlockKind::Audio { .. }, _) = kinds(d).remove(0) else {
+            panic!("no audio card")
+        };
+        let layer = d.layers()[0].id;
+        let id = d.blocks(layer)[0].id;
+        let source = d.audio_source(id).unwrap();
+        let blob = d.blobs.get(&source.blob);
+        (source, blob)
+    });
+    assert_eq!(blob.as_deref(), Some(&bytes[..]));
+    assert_eq!(source.mime_type, "audio/mpeg");
+    assert!(source.file_name.ends_with(".MP3"), "{}", source.file_name);
+    if cfg!(target_os = "macos") {
+        assert!(
+            (0.28..0.4).contains(&source.duration),
+            "{}",
+            source.duration
+        );
+    }
+}
+
 fn the_insert_menu_offers_images() {
     let mut ui = open();
     ui.click("insert");
@@ -180,6 +217,7 @@ fn a_flag_is_placed_typed_labelled_and_follows_its_definitions() {
     ui.click("flags-chip");
     assert_eq!(ui.get("flag-row-0").label.as_deref(), Some("ok"));
     ui.click("flag-change-0");
+    ui.click("flag-pick-0");
     let got = state(&mut ui, |d, _| kinds(d));
     assert!(matches!(&got[0].0, BlockKind::Flag { type_id, .. } if type_id == "mine"));
     ui.click("flag-remove-0");
@@ -192,6 +230,10 @@ fn main() {
         (
             "pasting_and_dropping_add_images_at_their_points",
             pasting_and_dropping_add_images_at_their_points,
+        ),
+        (
+            "a_dropped_audio_file_keeps_its_bytes_name_and_decoded_length",
+            a_dropped_audio_file_keeps_its_bytes_name_and_decoded_length,
         ),
         (
             "the_insert_menu_offers_images",

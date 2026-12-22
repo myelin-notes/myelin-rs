@@ -13,7 +13,7 @@ use web_sys::{
     ScriptProcessorNode,
 };
 
-use super::device::{Device, Input, Job, Player};
+use super::device::{Clip, Decode, Device, Input, Job, Player};
 
 const BUFFER: u32 = 4096;
 
@@ -65,8 +65,8 @@ fn context() -> Result<AudioContext, String> {
 }
 
 // ponytail: ScriptProcessorNode is deprecated but works everywhere without a separate module; move to an AudioWorklet.
-fn node(ctx: &AudioContext, inputs: u32) -> Result<ScriptProcessorNode, String> {
-    ctx.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(BUFFER, inputs, 1).map_err(err)
+fn node(ctx: &AudioContext, inputs: u32, outputs: u32) -> Result<ScriptProcessorNode, String> {
+    ctx.create_script_processor_with_buffer_size_and_number_of_input_channels_and_number_of_output_channels(BUFFER, inputs, outputs).map_err(err)
 }
 
 // The context is made here, inside the click, to satisfy the user-gesture rule; the mic arrives later, and a refusal sets `failed`.
@@ -93,7 +93,7 @@ fn input(buf: Arc<Mutex<Vec<f32>>>, failed: Arc<AtomicBool>) -> Result<Input<Str
                 .map_err(err)?
                 .unchecked_into();
             let source = ctx2.create_media_stream_source(&media).map_err(err)?;
-            let node = node(&ctx2, 1)?;
+            let node = node(&ctx2, 1, 1)?;
             let on_audio = Closure::<dyn FnMut(AudioProcessingEvent)>::new(
                 move |e: AudioProcessingEvent| {
                     if let (Ok(input), Ok(mut b)) = (e.input_buffer(), buf.lock())
@@ -131,21 +131,20 @@ fn input(buf: Arc<Mutex<Vec<f32>>>, failed: Arc<AtomicBool>) -> Result<Input<Str
     })
 }
 
-fn output(
-    pcm: Arc<[i16]>,
-    pos: Arc<AtomicUsize>,
-    done: Arc<AtomicBool>,
-) -> Result<Stream, String> {
+fn output(clip: Clip, pos: Arc<AtomicUsize>, done: Arc<AtomicBool>) -> Result<Stream, String> {
     let ctx = context()?;
-    let node = node(&ctx, 0)?;
-    let mut player = Player::new(pcm, pos, done, ctx.sample_rate().into());
+    let channels = clip.channels as u32;
+    let node = node(&ctx, 0, channels)?;
+    let mut player = Player::new(clip, pos, done, ctx.sample_rate().into());
     let on_audio =
         Closure::<dyn FnMut(AudioProcessingEvent)>::new(move |e: AudioProcessingEvent| {
             let Ok(out) = e.output_buffer() else { return };
-            let mut data = vec![0.0; out.length() as usize];
-            data.iter_mut().for_each(|s| *s = player.next());
+            let frames: Vec<[f32; 2]> = (0..out.length()).map(|_| player.next()).collect();
             player.store();
-            let _ = out.copy_to_channel(&data, 0);
+            for channel in 0..channels {
+                let data: Vec<f32> = frames.iter().map(|f| f[channel as usize]).collect();
+                let _ = out.copy_to_channel(&data, channel as i32);
+            }
         });
     node.set_onaudioprocess(Some(on_audio.as_ref().unchecked_ref()));
     node.connect_with_audio_node(&ctx.destination())
@@ -178,6 +177,7 @@ pub struct Web;
 impl Device for Web {
     type Stream = Stream;
     type Job = NoJob;
+    type Decode = Decoding;
     const TRANSCRIBES: bool = false;
 
     fn input(
@@ -189,13 +189,55 @@ impl Device for Web {
     }
     fn output(
         &self,
-        pcm: Arc<[i16]>,
+        clip: Clip,
         pos: Arc<AtomicUsize>,
         done: Arc<AtomicBool>,
     ) -> Result<Stream, String> {
-        output(pcm, pos, done)
+        output(clip, pos, done)
     }
     fn job(&self) -> NoJob {
         NoJob
+    }
+    fn decode(&self, bytes: Arc<[u8]>) -> Decoding {
+        let done: Rc<RefCell<Option<Result<Clip, String>>>> = Rc::default();
+        let slot = done.clone();
+        wasm_bindgen_futures::spawn_local(async move {
+            let clip = decode(&bytes).await;
+            *slot.borrow_mut() = Some(clip);
+        });
+        Decoding(done)
+    }
+}
+
+/// The browser's decoder, as the Tauri app's web build used.
+async fn decode(bytes: &[u8]) -> Result<Clip, String> {
+    let ctx = AudioContext::new().map_err(err)?;
+    let buffer = web_sys::js_sys::Uint8Array::from(bytes).buffer();
+    let decoded =
+        wasm_bindgen_futures::JsFuture::from(ctx.decode_audio_data(&buffer).map_err(err)?)
+            .await;
+    let _ = ctx.close();
+    let decoded: web_sys::AudioBuffer = decoded.map_err(err)?.unchecked_into();
+    let channels = decoded.number_of_channels().clamp(1, 2);
+    let mut samples = vec![0i16; (decoded.length() * channels) as usize];
+    for channel in 0..channels {
+        let data = decoded.get_channel_data(channel).map_err(err)?;
+        for (frame, v) in data.into_iter().enumerate() {
+            samples[frame * channels as usize + channel as usize] =
+                (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)) as i16;
+        }
+    }
+    Ok(Clip {
+        samples: samples.into(),
+        rate: decoded.sample_rate() as u32,
+        channels: channels as usize,
+    })
+}
+
+pub struct Decoding(Rc<RefCell<Option<Result<Clip, String>>>>);
+
+impl Decode for Decoding {
+    fn poll(&self) -> Option<Result<Clip, String>> {
+        self.0.borrow_mut().take()
     }
 }

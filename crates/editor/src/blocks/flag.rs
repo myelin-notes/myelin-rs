@@ -1,5 +1,5 @@
-use gpui::{App, Global};
-use myelin_core::block::BlockKind;
+use gpui::{App, Global, Task};
+use myelin_core::block::{BlockId, BlockKind};
 use serde_json::Value;
 
 use super::{PrepareCtx, page::widget};
@@ -32,6 +32,38 @@ impl Global for Definitions {}
 pub fn set_flag_types(value: Value, cx: &mut App) {
     if cx.try_global::<Definitions>().is_none_or(|d| d.0 != value) {
         cx.set_global(Definitions(value));
+    }
+}
+
+/// Installed by the app where a repository keeps the definitions and other canvases' flags.
+#[derive(Clone, Copy)]
+pub struct FlagHost {
+    pub save_types: fn(Value, &mut App),
+    /// Saved flags, as (canvas, block), whose type id passes the test.
+    pub used: fn(TypeTest, &mut App) -> Task<Result<Used, String>>,
+    pub remove: fn(Used, &mut App) -> Task<Result<(), String>>,
+}
+
+/// Flags as (canvas id, block id).
+pub type Used = Vec<(String, BlockId)>;
+pub type TypeTest = Box<dyn Fn(&str) -> bool + Send>;
+
+impl Global for FlagHost {}
+
+pub const COLORS: [&str; 7] = [
+    "#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#a855f7", "#6b7280",
+];
+pub const FREE_TYPES: usize = 2;
+pub const MAX_TYPES: usize = 8;
+
+pub(crate) fn save_types(types: &[FlagType], cx: &mut App) {
+    let value = types
+        .iter()
+        .map(|t| serde_json::json!({ "id": t.id, "name": t.name, "color": t.color }))
+        .collect();
+    match cx.try_global::<FlagHost>().copied() {
+        Some(host) => (host.save_types)(value, cx),
+        None => set_flag_types(value, cx),
     }
 }
 

@@ -73,6 +73,10 @@ name = "hud"
 harness = false
 
 [[test]]
+name = "flag_types"
+harness = false
+
+[[test]]
 name = "insert_ui"
 harness = false
 

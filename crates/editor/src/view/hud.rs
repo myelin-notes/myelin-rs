@@ -124,7 +124,7 @@ impl Editor {
             picker_open: false,
             picker_target: None,
             presses: 0,
-            rename: None,
+            flag: Default::default(),
             ink_menu: Cell::new(false),
             last_bar: Cell::new(None),
             bar_size: Rc::default(),
@@ -234,8 +234,7 @@ struct Chrome {
     picker_open: bool,
     picker_target: Option<pen::ColorTarget>,
     presses: u64,
-    /// The flag whose label is being typed.
-    rename: Option<flag::Rename>,
+    flag: flag::State,
     ink_menu: Cell<bool>,
     last_bar: Cell<Option<BarState>>,
     bar_size: Rc<Cell<[f32; 2]>>,
@@ -245,11 +244,13 @@ impl Render for Chrome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         self.settle_rename(window, cx);
-        let c = self.canvas.read(cx);
         // A press on the canvas closes the open popover.
-        if std::mem::replace(&mut self.presses, c.presses) != c.presses {
+        let presses = self.canvas.read(cx).presses;
+        if std::mem::replace(&mut self.presses, presses) != presses {
             self.popover = None;
         }
+        self.settle_types(cx);
+        let c = self.canvas.read(cx);
         // On phones the press that closes a popover is swallowed rather than drawing.
         let scrim = (layout.phone() && self.popover.is_some()).then(|| {
             div().absolute().size_full().occlude().on_mouse_down(
@@ -267,6 +268,7 @@ impl Render for Chrome {
             .child(self.status(c, &th, layout, window, cx))
             .children(self.flags_chip(c, &th, layout, cx))
             .children(self.color_modal(&th, layout, window, cx))
+            .children(self.flag_removal_modal(&th, layout, window, cx))
     }
 }
 
@@ -1266,7 +1268,7 @@ impl Chrome {
                 }
                 Popover::Eraser => div().child(self.eraser_panel(c, th, layout, cx)),
                 Popover::Select => self.select_panel(c, th, cx),
-                Popover::Flag => self.flag_tool_panel(c, th, cx),
+                Popover::Flag => self.flag_tool_panel(c, th, layout, cx),
                 Popover::Flags => unreachable!("the flags panel hangs from its chip"),
             };
             let (key, kind) = match p {

@@ -21,6 +21,7 @@ use crate::{
 
 mod device;
 pub mod dsp;
+mod import;
 #[cfg(not(target_family = "wasm"))]
 mod native;
 mod state;
@@ -34,7 +35,13 @@ pub type Platform = native::Cpal;
 #[cfg(target_family = "wasm")]
 pub type Platform = web::Web;
 
-pub use device::{Device, Input, Job};
+/// This device's stored id, set by the app; canvases stamp the recording slots they create with it.
+pub struct PeerId(pub String);
+
+impl gpui::Global for PeerId {}
+
+pub use device::{Clip, Decode, Device, Input, Job};
+pub(crate) use import::mime_of;
 pub use state::{AudioIo, Button};
 use state::{Bars, Captions, Notice, Status};
 
@@ -94,13 +101,12 @@ impl AudioRenderer {
             };
             let r = item.rect;
             let s = r[2] / NATURAL[0];
-            let playable = state::plays_as_pcm(doc, item.el.id);
             let face = io.face(
-                playable && doc.is_local_audio(item.el.id),
+                doc.is_local_audio(item.el.id),
                 item.el.id,
-                blob.as_deref().filter(|_| playable),
+                blob.as_deref(),
                 transcript,
-                ctx.blobs,
+                state::seconds(doc, item.el.id),
             );
             let body_w = if face.captions.is_some() {
                 CAPTIONS_BODY_W
@@ -159,18 +165,24 @@ impl AudioRenderer {
                 }
                 Bars::Peaks { progress } => {
                     let blob = blob.as_ref().expect("peaks imply a blob");
-                    let peaks = &mut self.peaks.entry(blob.clone()).or_insert_with(|| {
-                        let pcm = ctx
-                            .blobs
-                            .get(blob)
-                            .map(|b| dsp::decode(&b))
-                            .unwrap_or_default();
-                        (dsp::peaks(&pcm, dsp::BARS), true)
-                    });
-                    peaks.1 = true;
+                    let heights = if state::is_pcm(doc, item.el.id) {
+                        let peaks = self.peaks.entry(blob.clone()).or_insert_with(|| {
+                            let pcm = ctx
+                                .blobs
+                                .get(blob)
+                                .map(|b| dsp::decode(&b))
+                                .unwrap_or_default();
+                            (dsp::peaks(&pcm, dsp::BARS), true)
+                        });
+                        peaks.1 = true;
+                        Some(peaks.0.as_slice())
+                    } else {
+                        io.peaks(blob)
+                    };
                     let played = tint(p.deep, 1.0, srgb);
                     let gap = (body_w - dsp::BARS as f32 * BAR_W) / (dsp::BARS - 1) as f32;
-                    for (i, peak) in peaks.0.iter().copied().enumerate() {
+                    for i in 0..dsp::BARS {
+                        let peak = heights.map_or(0.0, |h| h[i]);
                         let end = i as f32 * (BAR_W + gap) + BAR_W;
                         bar(
                             i,
@@ -187,15 +199,6 @@ impl AudioRenderer {
             }
             let (label, color) = match face.status {
                 Status::Tap => (ui::t!(cx, canvas.audioPlayer.tapToRecord), p.muted),
-                Status::Waiting if !playable => (
-                    format!(
-                        "{:.1} s",
-                        doc.audio_source(item.el.id)
-                            .map_or(0., |source| source.duration)
-                    )
-                    .into(),
-                    p.muted,
-                ),
                 Status::Waiting => {
                     (ui::t!(cx, canvas.audioPlayer.waitingForRecording), p.muted)
                 }
@@ -270,13 +273,12 @@ pub fn overlay(
         {
             continue;
         }
-        let playable = state::plays_as_pcm(doc, b.id);
         let face = io.face(
-            playable && doc.is_local_audio(b.id),
+            doc.is_local_audio(b.id),
             b.id,
-            blob.as_deref().filter(|_| playable),
+            blob.as_deref(),
             transcript,
-            &doc.blobs,
+            state::seconds(doc, b.id),
         );
         let id = b.id;
         if let Some(button) = face.button.filter(|_| !covered(BUTTON_AT, BUTTON)) {

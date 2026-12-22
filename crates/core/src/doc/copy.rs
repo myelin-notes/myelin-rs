@@ -268,9 +268,10 @@ impl Document {
         let blocks = child(&mut txn, "blocks");
         let active = child(&mut txn, placement::ACTIVE);
         let at = array.len(&txn);
+        let peer = Any::from(&*self.peer);
         // One insert: yrs walks the array to find the end for each separate push.
         let mut values = Vec::with_capacity(clip.items.len());
-        let (mut pasted, mut audio) = (Vec::new(), Vec::new());
+        let mut pasted = Vec::new();
         for item in &clip.items {
             match item {
                 Item::Stroke { geometry, locked } => {
@@ -325,9 +326,8 @@ impl Document {
                         // The paster owns an empty recording slot; transcription stays with
                         // the source.
                         "audio" => {
-                            fields.remove("creatorPeerId");
+                            fields.insert(audio::CREATOR.into(), peer.clone().into());
                             fields.remove("transcribingPeerId");
-                            audio.push(id);
                         }
                         _ => {}
                     }
@@ -348,7 +348,6 @@ impl Document {
         drop(txn);
         self.project_pending();
         self.canvas_undo_boundary();
-        self.local_audio.extend(audio);
         let Some(target) = self.layers.iter().find(|l| l.id == layer) else {
             return Vec::new();
         };

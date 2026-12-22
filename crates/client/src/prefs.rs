@@ -28,6 +28,17 @@ impl Prefs {
         self.save();
     }
 
+    /// Created on first use and kept, so this device still owns its empty recording slots after a restart.
+    pub fn peer_id(&mut self) -> String {
+        const KEY: &str = "peerId";
+        if let Some(id) = self.get::<String>(KEY).filter(|id| !id.trim().is_empty()) {
+            return id;
+        }
+        let id = editor::new_uuid();
+        self.set(KEY, &id);
+        id
+    }
+
     pub fn remove(&mut self, key: &str) {
         if self.map.remove(key).is_some() {
             self.save();

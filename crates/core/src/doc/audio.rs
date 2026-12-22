@@ -4,6 +4,7 @@ use std::ops::Range;
 use yrs::{GetString, Text, TextPrelim};
 
 pub(super) const CAPTIONS: &str = "audioCaptions";
+pub(super) const CREATOR: &str = "creatorPeerId";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptSegment {
@@ -61,6 +62,26 @@ fn valid_segment(segment: &Segment) -> bool {
 }
 
 impl Document {
+    /// This device's stored id, which owns the recording slots it creates; a fresh document has a throwaway one.
+    pub fn set_peer_id(&mut self, peer: &str) {
+        self.peer = peer.into();
+    }
+
+    pub fn peer_id(&self) -> &str {
+        &self.peer
+    }
+
+    /// Whether this device created the audio block, and so may record into it.
+    pub fn is_local_audio(&self, id: BlockId) -> bool {
+        let Some((layer, _)) = self.find_block(id) else {
+            return false;
+        };
+        self.block_map(layer, id).is_some_and(|block| {
+            let creator = block.get(&self.doc.transact(), CREATOR);
+            matches!(creator, Some(Out::Any(Any::String(c))) if !c.is_empty() && *c == *self.peer)
+        })
+    }
+
     pub fn audio_transcript(&self, id: BlockId) -> Vec<TranscriptSegment> {
         let Some((layer, block)) = self.find_block(id) else {
             return Vec::new();

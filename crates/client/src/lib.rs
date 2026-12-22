@@ -47,7 +47,8 @@ pub fn run() -> gpui::ApplicationHandle {
             .expect("load bundled fonts");
         ui::Theme::install(cx);
         ui::i18n::init(cx);
-        let prefs = prefs::Prefs::load();
+        let mut prefs = prefs::Prefs::load();
+        cx.set_global(editor::PeerId(prefs.peer_id()));
         if let Some(language) = prefs
             .get::<String>(settings::LANGUAGE)
             .filter(|l| !l.is_empty())

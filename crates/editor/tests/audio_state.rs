@@ -7,9 +7,9 @@ use std::{
     },
 };
 
-use editor::blocks::audio::{AudioIo, Button, Device, Input, Job};
+use editor::blocks::audio::{AudioIo, Button, Clip, Decode, Device, Input, Job};
 use myelin_core::{
-    block::{BlockId, BlockKind, Segment},
+    block::{AudioSource, BlockId, BlockKind, Segment},
     doc::Document,
 };
 
@@ -21,15 +21,28 @@ struct World {
     streams: Vec<Weak<()>>,
     done: Option<Arc<AtomicBool>>,
     outcome: Rc<RefCell<Option<Outcome>>>,
+    decoded: Rc<RefCell<Option<Clip>>>,
+    played: Vec<(Clip, Arc<AtomicUsize>)>,
+    heard: Rc<RefCell<usize>>,
 }
 
 #[derive(Clone, Default)]
 struct Fake(Rc<RefCell<World>>);
 
-struct FakeJob(Rc<RefCell<Option<Outcome>>>);
+struct FakeJob(Rc<RefCell<Option<Outcome>>>, Rc<RefCell<usize>>);
+
+struct FakeDecode(Rc<RefCell<Option<Clip>>>);
+
+impl Decode for FakeDecode {
+    fn poll(&self) -> Option<Result<Clip, String>> {
+        self.0.borrow().clone().map(Ok)
+    }
+}
 
 impl Job for FakeJob {
-    fn push(&self, _: Vec<f32>) {}
+    fn push(&self, samples: Vec<f32>) {
+        *self.1.borrow_mut() += samples.len();
+    }
     fn finish(&self) {}
     fn poll(&self) -> Option<Outcome> {
         self.0.borrow_mut().take()
@@ -39,6 +52,7 @@ impl Job for FakeJob {
 impl Device for Fake {
     type Stream = Rc<()>;
     type Job = FakeJob;
+    type Decode = FakeDecode;
     const TRANSCRIBES: bool = true;
 
     fn input(
@@ -59,19 +73,25 @@ impl Device for Fake {
 
     fn output(
         &self,
-        _: Arc<[i16]>,
-        _: Arc<AtomicUsize>,
+        clip: Clip,
+        pos: Arc<AtomicUsize>,
         done: Arc<AtomicBool>,
     ) -> Result<Rc<()>, String> {
         let stream = Rc::new(());
         let mut w = self.0.borrow_mut();
         w.done = Some(done);
+        w.played.push((clip, pos));
         w.streams.push(Rc::downgrade(&stream));
         Ok(stream)
     }
 
     fn job(&self) -> FakeJob {
-        FakeJob(self.0.borrow().outcome.clone())
+        let w = self.0.borrow();
+        FakeJob(w.outcome.clone(), w.heard.clone())
+    }
+
+    fn decode(&self, _: Arc<[u8]>) -> FakeDecode {
+        FakeDecode(self.0.borrow().decoded.clone())
     }
 }
 
@@ -106,7 +126,7 @@ fn button(io: &AudioIo<Fake>, doc: &Document, id: BlockId) -> Option<Button> {
         id,
         blob.as_deref(),
         &transcript,
-        &doc.blobs,
+        0.0,
     )
     .button
 }
@@ -241,4 +261,67 @@ fn a_job_for_a_replaced_clip_is_discarded() {
     io.sync(&mut doc);
     assert_eq!(kind(&doc, id), (None, Vec::new()));
     assert!(!io.animating());
+}
+
+#[test]
+fn an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload() {
+    let (fake, mut io, mut doc, id) = setup();
+    let import = |doc: &mut Document, bytes: &[u8]| {
+        let blob = doc.blobs.insert(bytes.to_vec().into());
+        assert!(doc.set_audio_source(
+            id,
+            AudioSource {
+                blob,
+                codec: "encoded".into(),
+                mime_type: "audio/mpeg".into(),
+                file_name: "memo.mp3".into(),
+                duration: 2.0,
+            },
+        ));
+    };
+    import(&mut doc, b"first");
+    assert_eq!(button(&io, &doc, id), Some(Button::Play));
+    io.toggle(&mut doc, id);
+    assert_eq!(button(&io, &doc, id), Some(Button::Pause), "while decoding");
+    assert!(io.animating() && fake.0.borrow().played.is_empty());
+
+    // Two seconds of 48 kHz stereo.
+    *fake.0.borrow().decoded.borrow_mut() = Some(Clip {
+        samples: vec![8_000; 192_000].into(),
+        rate: 48_000,
+        channels: 2,
+    });
+    io.sync(&mut doc);
+    assert_eq!(fake.0.borrow().played[0].0.rate, 48_000);
+    fake.0.borrow().played[0].1.store(24_000, Relaxed);
+    assert_eq!(io.position(id), 0.5);
+    io.seek(&doc, id, 1.5);
+    assert_eq!(io.position(id), 1.5);
+    assert_eq!(io.peaks(&kind(&doc, id).0.unwrap()).unwrap().len(), 80);
+
+    io.toggle_captions(&doc, id);
+    io.sync(&mut doc);
+    let heard = *fake.0.borrow().heard.borrow();
+    assert_eq!(heard, 32_000, "the engine hears 16 kHz mono");
+    let said = Segment {
+        start: 0.0,
+        end: 1.0,
+        text: "helo".into(),
+    };
+    *fake.0.borrow().outcome.borrow_mut() = Some(Ok(vec![said]));
+    io.sync(&mut doc);
+    let segment = doc.audio_transcript(id)[0].id;
+    assert!(doc.edit_audio_segment(id, segment, 3..3, "l"));
+
+    let mut reloaded = Document::load(&doc.encode()).unwrap();
+    assert_eq!(kind(&reloaded, id).1[0].text, "hello");
+    let source = reloaded.audio_source(id).unwrap();
+    assert_eq!((&*source.file_name, source.duration), ("memo.mp3", 2.0));
+
+    import(&mut reloaded, b"second");
+    io.sync(&mut reloaded);
+    assert!(kind(&reloaded, id).1.is_empty());
+    let again = Document::load(&reloaded.encode()).unwrap();
+    assert!(again.audio_transcript(id).is_empty());
+    assert_eq!(kind(&again, id).1, Vec::new());
 }

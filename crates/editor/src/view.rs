@@ -259,6 +259,9 @@ impl CanvasView {
             headless_page: None,
             doc: {
                 let mut doc = Document::new();
+                if let Some(peer) = cx.try_global::<audio::PeerId>() {
+                    doc.set_peer_id(&peer.0);
+                }
                 doc.enable_canvas_history();
                 doc
             },

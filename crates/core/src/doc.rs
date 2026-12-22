@@ -3,6 +3,7 @@ mod audio;
 mod autoformat;
 mod copy;
 mod destinations;
+mod flags;
 mod history;
 mod locks;
 mod nodes;
@@ -51,6 +52,7 @@ pub use audio::TranscriptSegment;
 pub(crate) use audio::read_audio_transcript;
 pub use autoformat::Autoformat;
 pub use copy::Clip;
+pub use flags::FlagEdit;
 pub use history::HistoryResult;
 pub use page_ink::FallbackInk;
 pub use pdf::{PDF_PAGE_GAP, PdfFrame, PdfPage, PdfPageSource, pdf_page_rects, pdf_page_scale};
@@ -349,7 +351,7 @@ pub struct Document {
     routed: HashSet<Arc<str>>,
     layer_order: ArrayRef,
     layers: Vec<Layer>,
-    local_audio: HashSet<BlockId>,
+    peer: Arc<str>,
     epoch: u64,
     blocks_rev: u64,
     node_rev: u64,
@@ -621,7 +623,7 @@ impl Document {
             routed: HashSet::new(),
             layer_order,
             layers: Vec::new(),
-            local_audio: HashSet::new(),
+            peer: Id::new().to_string().into(),
             epoch: 0,
             blocks_rev: 0,
             node_rev: 0,
@@ -1362,13 +1364,6 @@ impl Document {
                 blocks_changed = true;
             }
         }
-        if blocks_changed && !self.local_audio.is_empty() {
-            self.local_audio.retain(|id| {
-                self.layers
-                    .iter()
-                    .any(|l| l.blocks.iter().any(|b| b.id == *id))
-            });
-        }
         self.blocks_rev += blocks_changed as u64;
         self.relocate();
         if p.layer_order || !rebuild.is_empty() || !p.meta.is_empty() {
@@ -1447,10 +1442,6 @@ impl Document {
         for (index, l) in self.layers.iter_mut().enumerate() {
             l.order = index as f64;
         }
-    }
-
-    pub fn is_local_audio(&self, id: BlockId) -> bool {
-        self.local_audio.contains(&id)
     }
 
     pub fn add_layer(&mut self) -> LayerId {
@@ -2084,6 +2075,7 @@ impl Document {
                 BlockKind::Pdf { blob, pages } => {
                     Some(("pdfSource", block::write_pdf_source(blob, pages, None)))
                 }
+                BlockKind::Audio { .. } => Some((audio::CREATOR, Any::from(&*self.peer))),
                 _ => None,
             });
         let fields = fields
@@ -2117,9 +2109,6 @@ impl Document {
             .append(&mut txn, &map, id);
         drop(txn);
         let l = self.layers.iter_mut().find(|l| l.id == layer)?;
-        if matches!(kind, BlockKind::Audio { .. }) {
-            self.local_audio.insert(id);
-        }
         l.blocks.insert(
             at,
             Block {
@@ -2508,9 +2497,12 @@ impl Document {
     }
 
     pub fn remove_block(&mut self, id: BlockId) {
-        if self.block_delete_locked(id) {
-            return;
+        if !self.block_delete_locked(id) {
+            self.delete_block(id, CUT);
         }
+    }
+
+    fn delete_block(&mut self, id: BlockId, origin: &'static str) {
         let Some((layer, _)) = self.find_block(id) else {
             return;
         };
@@ -2518,7 +2510,7 @@ impl Document {
             return;
         };
         let detached = self.attachments_to(&HashSet::from([id]), None);
-        let mut txn = self.doc.transact_mut_with(CUT);
+        let mut txn = self.doc.transact_mut_with(origin);
         let Some(Out::YMap(blocks)) = bucket.get(&txn, "blocks") else {
             return;
         };
@@ -2530,7 +2522,6 @@ impl Document {
         self.delete_observed_page_ink(&mut txn, id);
         blocks.remove(&mut txn, &id.to_string());
         drop(txn);
-        self.local_audio.remove(&id);
         for (id, _, _) in detached {
             self.origins.remove(&id);
         }

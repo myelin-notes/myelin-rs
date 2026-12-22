@@ -58,3 +58,12 @@ fn missing_or_corrupt_file_loads_defaults_and_keeps_the_corrupt_copy() {
         );
     }
 }
+
+#[test]
+fn the_device_peer_id_survives_a_restart() {
+    let path = dir("peer").join("prefs.json");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let first = Prefs::open(path.clone()).peer_id();
+    assert!(!first.is_empty());
+    assert_eq!(Prefs::open(path).peer_id(), first);
+}

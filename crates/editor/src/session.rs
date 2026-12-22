@@ -714,7 +714,9 @@ impl Session {
 
     pub fn clear(&mut self, doc: &mut Document) {
         self.reset();
+        let peer = doc.peer_id().to_owned();
         *doc = Document::new();
+        doc.set_peer_id(&peer);
         doc.enable_canvas_history();
     }
 

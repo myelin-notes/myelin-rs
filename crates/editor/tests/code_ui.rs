@@ -5,7 +5,9 @@ use std::{rc::Rc, time::Duration};
 use editor::Editor;
 use gpui::AppContext as _;
 use myelin_core::{
-    block::{BlockKind, Page},
+    block::{BlockKind, OutputPlacement, OutputSource, Page, Sizing},
+    code::RunOutput,
+    doc::Document,
     node::{Kind, NodeData},
 };
 use ui::testing::{Harness, run};
@@ -161,8 +163,66 @@ fn rich_output_shows_an_image_at_its_metadata_width_and_a_table_with_sortable_he
     assert_eq!(ui.get(&sort).label.as_deref(), Some("n"));
 }
 
+fn a_detached_output_reopened_from_bytes_renders_its_saved_content() {
+    let (mut ui, node) = with_code("echo never run");
+    let text = r#"{"language":"bash","dropped":0,"result":null,"items":[
+        {"kind":"line","stream":"stdout","text":"kept line"},
+        {"kind":"display","metadata":{},"data":{"application/vnd.dataresource+json":
+            {"schema":{"fields":[{"name":"n"}]},"data":[{"n":1}]}}}]}"#;
+    let output: RunOutput = serde_json::from_str(text).unwrap();
+    let saved = ui
+        .cx
+        .update_window(ui.window, |root, _, cx| {
+            root.downcast::<Editor>()
+                .expect("root view")
+                .update(cx, |ed, cx| {
+                    ed.edit_canvas(cx, |doc, _| {
+                        let layer = doc.layers()[0].id;
+                        let frame = doc.blocks(layer)[0].id;
+                        let card = BlockKind::CodeOutput {
+                            source: OutputSource::Live {
+                                frame,
+                                node: node.parse().unwrap(),
+                                placement: OutputPlacement::Attached,
+                            },
+                            sizing: Sizing::Automatic,
+                        };
+                        let rect = [660.0, 40.0, 320.0, 200.0];
+                        let id = doc.add_block(layer, rect, card).unwrap();
+                        assert!(doc.snapshot_output(id, rect, output.clone()));
+                        doc.encode()
+                    })
+                })
+        })
+        .expect("window");
+
+    let mut ui = open();
+    ui.cx
+        .update_window(ui.window, |root, _, cx| {
+            root.downcast::<Editor>()
+                .expect("root view")
+                .update(cx, |ed, cx| {
+                    ed.edit_canvas(cx, |doc, _| *doc = Document::load(&saved).unwrap())
+                })
+        })
+        .expect("window");
+    redraw(&mut ui);
+    let lines: Vec<_> = ui
+        .ids("code-line-")
+        .iter()
+        .filter_map(|id| ui.get(id).label)
+        .collect();
+    assert_eq!(lines, ["kept line"]);
+    assert_eq!(ui.ids("code-sort-").len(), 1);
+    assert!(ui.ids("code-output-").len() == 1);
+}
+
 fn main() {
     run(&[
+        (
+            "a_detached_output_reopened_from_bytes_renders_its_saved_content",
+            a_detached_output_reopened_from_bytes_renders_its_saved_content,
+        ),
         (
             "clicking_run_streams_both_pipes_and_reports_the_exit_code",
             clicking_run_streams_both_pipes_and_reports_the_exit_code,

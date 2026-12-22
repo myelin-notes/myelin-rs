@@ -1,4 +1,5 @@
 pub mod config;
+mod flags;
 pub mod manifest;
 pub mod outbox;
 pub mod remote;
@@ -17,6 +18,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{block::sha256_hex, doc::Document};
 pub use config::RepositoryConfig;
+pub use flags::{NoteFlag, new_uuid};
 use manifest::{DIR, SETTINGS_KEY, meta_key};
 pub use manifest::{Entry, Manifest, Node, NodeKind, Settings};
 pub use outbox::{Op, OpKind, SettingKind};
@@ -366,21 +368,32 @@ impl<S: Storage> Repository<S> {
     }
 
     pub fn save_document(&mut self, id: &str, doc: &Document, now: u64) -> io::Result<()> {
+        let mut c = Change::default();
+        self.stage_document(&mut c, id, doc, now)?;
+        self.commit(c)
+    }
+
+    fn stage_document(
+        &mut self,
+        c: &mut Change,
+        id: &str,
+        doc: &Document,
+        now: u64,
+    ) -> io::Result<()> {
         let mut node = self.live(id)?;
         let bytes = doc.encode();
-        let mut c = Change::default();
         for r in refs(&bytes)? {
             if let Some(b) = doc.blobs.get(&r) {
-                self.stage_media(&mut c, &r, &b)?;
+                self.stage_media(c, &r, &b)?;
             }
         }
         c.writes.push(Write::Put(content(id), bytes));
         node.modified_at = now;
         node.file_type.get_or_insert_with(|| TYPE_DOC.into());
         c.entries.push((id.into(), self.entry_for(&node, None)?));
-        self.queue(&mut c, push(), Some(id));
-        self.queue(&mut c, OpKind::UpsertNode, Some(id));
-        self.commit(c)
+        self.queue(c, push(), Some(id));
+        self.queue(c, OpKind::UpsertNode, Some(id));
+        Ok(())
     }
 
     pub fn load_document(&self, id: &str) -> io::Result<Document> {

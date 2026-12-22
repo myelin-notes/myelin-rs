@@ -6,7 +6,7 @@ use myelin_core::{
     doc::Document,
 };
 
-use super::{PrepareCtx, page::widget};
+use super::{PrepareCtx, audio, page::widget};
 use crate::{
     render::Quad,
     session::{Handle, Session},
@@ -205,11 +205,15 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         for path in paths {
+            let ext = path
+                .extension()
+                .map(|e| e.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default();
+            if let Some(mime) = audio::mime_of(&ext) {
+                self.add_audio_file(path, mime, at, cx);
+                continue;
+            }
             let load = cx.background_executor().spawn(async move {
-                let ext = path
-                    .extension()
-                    .map(|e| e.to_string_lossy().to_ascii_lowercase())
-                    .unwrap_or_default();
                 if image::ImageFormat::from_extension(&ext).is_none() {
                     return Err(Some(ext));
                 }
