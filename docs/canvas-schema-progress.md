@@ -339,7 +339,8 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] A deletion range past the last clock in a damaged snapshot or update is rejected. It used to panic in debug builds and wrap in optimized ones.
 - [ ] Mentions and note links cannot be inserted from the editor, and note links do not open. Tauri has no mention picker.
 - [x] Styled runs keep their look while a text box is edited, with the caret on the drawn glyphs (`text_box_ui`). Not checked on screen.
-- [ ] Emoji are not drawn in page text or text boxes.
+- [x] Emoji draw in colour in pages, cells, captions, text boxes and audio labels, and in PDF export (`render` emoji_draw_their_own_colours_from_an_atlas_made_only_for_them, on this Mac's GPU). The first emoji adds a 16 MB texture; documents without any pay nothing.
+- [ ] Emoji on iOS and web. The iOS rasterizer probably cannot read Apple's emoji font, and the web build ships no emoji font. Windows, Linux and Android are read from code only.
 
 ### Transforms and contract sync
 

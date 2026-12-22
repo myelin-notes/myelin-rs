@@ -66,6 +66,10 @@ raw-window-handle = "0.6"
 
 [dev-dependencies]
 ui = { workspace = true, features = ["test-support"] }
+# A real shaper and colour rasterizer that run off the main thread, with the bundled emoji subset.
+gpui_fonts = { path = "../gpui-ce/crates/gpui_ce_fonts", package = "gpui-ce-fonts" }
+gpui_parley.workspace = true
+gpui_render.workspace = true
 
 # macOS creates its platform on the main thread only, which libtest's worker threads can't do.
 [[test]]

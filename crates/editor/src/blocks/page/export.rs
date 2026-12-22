@@ -13,7 +13,7 @@ use super::{
     tint_rgb,
 };
 use crate::{
-    blocks::text::{LINE_HEIGHT, box_runs},
+    blocks::text::{LINE_HEIGHT, atlas::COLOR, box_runs},
     palette::Palette,
 };
 
@@ -34,6 +34,8 @@ pub enum Item {
         mono: bool,
         bold: bool,
         italic: bool,
+        /// Drawn with the system's colour emoji face.
+        emoji: bool,
         color: [u8; 3],
     },
     Rect {
@@ -458,6 +460,7 @@ fn text_items(
                 mono: r.style.mono,
                 bold: r.style.bold,
                 italic: r.style.italic,
+                emoji: g.id & COLOR != 0,
                 color,
             });
         };

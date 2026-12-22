@@ -28,6 +28,7 @@ fn krilla_writes_a_pdf_page_per_sheet_at_paper_size() {
             alpha: 0.1,
         },
         Item::Text {
+            emoji: false,
             x: 20.0,
             y: 40.0,
             text: "Hello".into(),

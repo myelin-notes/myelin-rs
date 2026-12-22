@@ -158,11 +158,32 @@ pub fn prepare(jobs: Vec<Job>, sizes: &Sizes) -> Pictures {
 /// System faces, as the page uses them on screen: the system UI font and a monospace face.
 // ponytail: italic and bold use the family's own faces only (no synthetic slant), and glyphs the face lacks draw as missing; bundle faces if exports must match across machines.
 #[derive(Default)]
-struct Fonts(HashMap<(bool, bool, bool), Option<Font>>);
+struct Fonts {
+    text: HashMap<(bool, bool, bool), Option<Font>>,
+    /// Loaded only when a sheet has emoji: the face can be hundreds of megabytes.
+    emoji: Option<Option<Font>>,
+}
 
 impl Fonts {
+    fn emoji(&mut self) -> Option<Font> {
+        self.emoji
+            .get_or_insert_with(|| {
+                let families = ["Apple Color Emoji", "Segoe UI Emoji", "Noto Color Emoji"]
+                    .map(Family::Name);
+                let db = widget::fonts();
+                let id = db.query(&Query {
+                    families: &families,
+                    ..Query::default()
+                })?;
+                db.with_face_data(id, |data, index| {
+                    Font::new(Data::from(data.to_vec()), index)
+                })?
+            })
+            .clone()
+    }
+
     fn get(&mut self, mono: bool, bold: bool, italic: bool) -> Option<Font> {
-        self.0
+        self.text
             .entry((mono, bold, italic))
             .or_insert_with(|| face(mono, bold, italic))
             .clone()
@@ -240,9 +261,15 @@ fn draw(
             mono,
             bold,
             italic,
+            emoji,
             color,
         } => {
-            let Some(font) = fonts.get(*mono, *bold, *italic) else {
+            let font = if *emoji {
+                fonts.emoji()
+            } else {
+                fonts.get(*mono, *bold, *italic)
+            };
+            let Some(font) = font else {
                 return;
             };
             surface.set_stroke(None);

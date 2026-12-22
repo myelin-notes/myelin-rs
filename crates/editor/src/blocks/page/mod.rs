@@ -22,7 +22,11 @@ use super::FRAME_RADIUS;
 use super::latex;
 use super::{
     PrepareCtx, RendererInit,
-    text::{Glyphs, atlas::bucket, to_hsla},
+    text::{
+        Glyphs,
+        atlas::{COLOR, bucket},
+        to_hsla,
+    },
 };
 use crate::palette::SwatchTool;
 use crate::{
@@ -227,28 +231,6 @@ pub(crate) fn shape_document(
             // GPUI includes the hard break, but the caret after it belongs to the next row.
             let mut range = line.text_range.clone();
             range.end = range.start + text[range.clone()].trim_end_matches(['\r', '\n']).len();
-            let runs = shaped
-                .fragments_for_line(line)
-                .iter()
-                .map(|f| {
-                    let (a, b) = (starts[f.source_run], starts[f.source_run + 1]);
-                    let glyphs = f.glyphs.iter().filter(|g| !g.is_emoji);
-                    ShapedRun {
-                        font: f.font_id.0,
-                        style: runs_in[f.source_run].1,
-                        text: a.max(range.start).min(range.end)..b.min(range.end),
-                        glyphs: glyphs
-                            .map(|g| Glyph {
-                                id: g.id.0,
-                                pos: [
-                                    line.offset.as_f32() + g.position.x.as_f32(),
-                                    top + g.position.y.as_f32(),
-                                ],
-                            })
-                            .collect(),
-                    }
-                })
-                .collect();
             let mut stops: Vec<_> = text[range.clone()]
                 .grapheme_indices(true)
                 .map(|(i, _)| range.start + i)
@@ -275,6 +257,39 @@ pub(crate) fn shape_document(
             if stops.is_empty() {
                 stops.push((range.start, line.offset.as_f32()));
             }
+            let fragments = shaped.fragments_for_line(line);
+            // The byte where a fragment's edge falls, for style runs drawn with more than one font.
+            let cut = |x: f32| {
+                let x = line.offset.as_f32() + x - 0.5;
+                stops.iter().find(|s| s.1 >= x).map_or(range.end, |s| s.0)
+            };
+            let runs = fragments
+                .iter()
+                .map(|f| {
+                    let (mut a, mut b) = (starts[f.source_run], starts[f.source_run + 1]);
+                    let sharing = fragments.iter().filter(|o| o.source_run == f.source_run);
+                    if sharing.count() > 1 {
+                        a = a.max(cut(f.x_range.start.as_f32()));
+                        b = b.min(cut(f.x_range.end.as_f32())).max(a);
+                    }
+                    ShapedRun {
+                        font: f.font_id.0,
+                        style: runs_in[f.source_run].1,
+                        text: a.max(range.start).min(range.end)..b.min(range.end),
+                        glyphs: f
+                            .glyphs
+                            .iter()
+                            .map(|g| Glyph {
+                                id: g.id.0 | if g.is_emoji { COLOR } else { 0 },
+                                pos: [
+                                    line.offset.as_f32() + g.position.x.as_f32(),
+                                    top + g.position.y.as_f32(),
+                                ],
+                            })
+                            .collect(),
+                    }
+                })
+                .collect();
             // shortcut: left-to-right alignment only; honour right-aligned and RTL lines when text alignment is exposed.
             ShapedLine {
                 text: range,

@@ -1,4 +1,5 @@
 use std::{
+    borrow::Cow,
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
     sync::Arc,
@@ -38,7 +39,7 @@ pub mod cache;
 pub mod controls;
 mod editing;
 
-use atlas::{Atlas, GlyphKey, Slot, bucket, bucket_px, nearest};
+use atlas::{Atlas, COLOR, COLOR_MAX_K, GlyphKey, Slot, bucket, bucket_px, nearest};
 use cache::Cache;
 
 const ATLAS_SIZE: u32 = 2048;
@@ -46,6 +47,8 @@ const ATLAS_SIZE: u32 = 2048;
 pub(crate) const LINE_HEIGHT: f32 = 1.3;
 const LABEL_LINE_HEIGHT: f32 = 1.25;
 const RASTER_BUDGET: u32 = 256;
+/// A colour bitmap takes a millisecond or more to rasterize, many times a mask's cost.
+const COLOR_COST: u32 = 16;
 const MAX_LAYOUTS: usize = 8192;
 pub(crate) const DEFAULT_FAMILY: &str = "sans-serif";
 
@@ -73,11 +76,55 @@ struct Built {
     quads: Vec<Quad>,
 }
 
-/// The glyph atlas and its rasterizer, shared with the page module.
-pub struct Glyphs {
-    atlas_bg: wgpu::BindGroup,
-    texture: wgpu::Texture,
+struct Sheet {
     atlas: Atlas,
+    texture: wgpu::Texture,
+    bind_group: wgpu::BindGroup,
+}
+
+impl Sheet {
+    fn new(
+        device: &wgpu::Device,
+        layout: &wgpu::BindGroupLayout,
+        format: wgpu::TextureFormat,
+    ) -> Self {
+        let size = ATLAS_SIZE.min(device.limits().max_texture_dimension_2d);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("glyph-atlas"),
+            size: wgpu::Extent3d {
+                width: size,
+                height: size,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
+            view_formats: &[],
+        });
+        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
+        let view = texture.create_view(&Default::default());
+        Self {
+            atlas: Atlas::new(size),
+            bind_group: textures::texture_bind_group(device, layout, &view, &sampler),
+            texture,
+        }
+    }
+}
+
+/// The glyph atlases and their rasterizer, shared with the page module.
+pub struct Glyphs {
+    mask: Sheet,
+    /// RGBA, made when the first colour glyph is drawn.
+    color: Option<Sheet>,
+    device: wgpu::Device,
+    layout: wgpu::BindGroupLayout,
+    color_format: wgpu::TextureFormat,
     system: Arc<WindowTextSystem>,
     budget: u32,
 }
@@ -166,40 +213,48 @@ fn shape(
 
 fn rasterize(
     system: &WindowTextSystem,
-    atlas: &mut Atlas,
-    texture: &wgpu::Texture,
+    sheet: &mut Sheet,
     queue: &wgpu::Queue,
     key: GlyphKey,
 ) -> (Slot, bool) {
+    let mode = if key.glyph & COLOR == 0 {
+        GlyphRenderMode::Grayscale
+    } else {
+        GlyphRenderMode::Color
+    };
     let params = RenderGlyphParams {
         font_id: FontId(key.font),
-        glyph_id: GlyphId(key.glyph),
+        glyph_id: GlyphId(key.glyph & !COLOR),
         font_size: px(bucket_px(key.bucket)),
         subpixel_variant: Default::default(),
         scale_factor: 1.0,
-        raster_style: PreparedRasterStyle::independent(GlyphRenderMode::Grayscale),
+        raster_style: PreparedRasterStyle::independent(mode),
     };
     let g = match system.rasterize_glyph(&params) {
-        Ok(g) if g.format == RasterizedGlyphFormat::AlphaMask => g,
-        _ => return atlas.insert(key, [0, 0], [0, 0]),
+        Ok(g) if g.format == mode.rasterized_format() => g,
+        _ => return sheet.atlas.insert(key, [0, 0], [0, 0]),
     };
-    let (slot, reset) = atlas.insert(
+    let (slot, reset) = sheet.atlas.insert(
         key,
         [g.bounds.origin.x.0, g.bounds.origin.y.0],
         [g.size.width.0 as u32, g.size.height.0 as u32],
     );
     if let Some([x, y, w, h]) = slot.rect {
+        let (pixels, bpp) = match g.format {
+            RasterizedGlyphFormat::BgraColor => (Cow::Owned(premultiplied_rgba(&g.pixels)), 4),
+            _ => (Cow::Borrowed(&g.pixels[..]), 1),
+        };
         queue.write_texture(
             wgpu::TexelCopyTextureInfo {
-                texture,
+                texture: &sheet.texture,
                 mip_level: 0,
                 origin: wgpu::Origin3d { x, y, z: 0 },
                 aspect: wgpu::TextureAspect::All,
             },
-            &g.pixels,
+            &pixels,
             wgpu::TexelCopyBufferLayout {
                 offset: 0,
-                bytes_per_row: Some(w),
+                bytes_per_row: Some(w * bpp),
                 rows_per_image: None,
             },
             wgpu::Extent3d {
@@ -210,6 +265,16 @@ fn rasterize(
         );
     }
     (slot, reset)
+}
+
+/// Straight-alpha BGRA, as colour glyphs are rasterized, to the premultiplied RGBA textures hold.
+fn premultiplied_rgba(bgra: &[u8]) -> Vec<u8> {
+    bgra.chunks_exact(4)
+        .flat_map(|p| {
+            let mul = |c: u8| ((u16::from(c) * u16::from(p[3]) + 127) / 255) as u8;
+            [mul(p[2]), mul(p[1]), mul(p[0]), p[3]]
+        })
+        .collect()
 }
 
 /// Target-space premultiplied colour to a gpui colour.
@@ -230,9 +295,9 @@ pub fn to_hsla([r, g, b, a]: [f32; 4], srgb: bool) -> Hsla {
 }
 
 impl Glyphs {
-    /// Bumps when the atlas is cleared; quads built earlier point at stale texels.
+    /// Bumps when an atlas is cleared; quads built earlier point at stale texels.
     pub fn generation(&self) -> u64 {
-        self.atlas.generation
+        self.mask.atlas.generation + self.color.as_ref().map_or(0, |s| s.atlas.generation)
     }
 
     /// A quad for glyph `id` at baseline origin `pos` (world units), rasterizing it within the frame budget. The flag says it is missing or a stand-in from another bucket `k`, so the caller should build again next frame.
@@ -247,33 +312,44 @@ impl Glyphs {
         pos: [f32; 2],
         tint: [f32; 4],
     ) -> (Option<Quad>, bool) {
+        let colored = id & COLOR != 0;
+        let (k, sheet) = if colored {
+            let color = self.color.get_or_insert_with(|| {
+                Sheet::new(&self.device, &self.layout, self.color_format)
+            });
+            (k.min(COLOR_MAX_K), color)
+        } else {
+            (k, &mut self.mask)
+        };
         let key = GlyphKey {
             font,
             glyph: id,
             bucket: k,
         };
         let mut incomplete = false;
-        let found = match self.atlas.get(&key) {
+        let found = match sheet.atlas.get(&key) {
             Some(slot) => Some((slot, k)),
             None if self.budget > 0 => {
-                self.budget -= 1;
-                let (slot, reset) =
-                    rasterize(&self.system, &mut self.atlas, &self.texture, queue, key);
+                self.budget = self
+                    .budget
+                    .saturating_sub(if colored { COLOR_COST } else { 1 });
+                let (slot, reset) = rasterize(&self.system, sheet, queue, key);
                 incomplete |= reset;
                 Some((slot, k))
             }
             None => {
                 incomplete = true;
-                nearest(k, |j| self.atlas.contains(&GlyphKey { bucket: j, ..key })).and_then(
+                nearest(k, |j| sheet.atlas.contains(&GlyphKey { bucket: j, ..key })).and_then(
                     |j| {
-                        self.atlas
+                        sheet
+                            .atlas
                             .get(&GlyphKey { bucket: j, ..key })
                             .map(|s| (s, j))
                     },
                 )
             }
         };
-        let atlas_px = self.atlas.size() as f32;
+        let atlas_px = sheet.atlas.size() as f32;
         let quad = found.and_then(|(slot, used)| {
             let r = slot.rect?;
             let s = bucket_px(used) / size;
@@ -290,8 +366,13 @@ impl Glyphs {
                     (r[0] + r[2]) as f32 / atlas_px,
                     (r[1] + r[3]) as f32 / atlas_px,
                 ],
-                tint,
-                src: QuadSrc::Glyph,
+                // A colour glyph keeps its own colours and takes only the text's opacity.
+                tint: if colored { [tint[3]; 4] } else { tint },
+                src: if colored {
+                    QuadSrc::ColorGlyph
+                } else {
+                    QuadSrc::Glyph
+                },
             })
         });
         (quad, incomplete)
@@ -300,38 +381,18 @@ impl Glyphs {
 
 impl TextRenderer {
     pub fn new(init: &RendererInit) -> Self {
-        let device = init.device;
-        let size = ATLAS_SIZE.min(device.limits().max_texture_dimension_2d);
-        let texture = device.create_texture(&wgpu::TextureDescriptor {
-            label: Some("glyph-atlas"),
-            size: wgpu::Extent3d {
-                width: size,
-                height: size,
-                depth_or_array_layers: 1,
-            },
-            mip_level_count: 1,
-            sample_count: 1,
-            dimension: wgpu::TextureDimension::D2,
-            format: wgpu::TextureFormat::R8Unorm,
-            usage: wgpu::TextureUsages::TEXTURE_BINDING | wgpu::TextureUsages::COPY_DST,
-            view_formats: &[],
-        });
-        let sampler = device.create_sampler(&wgpu::SamplerDescriptor {
-            mag_filter: wgpu::FilterMode::Linear,
-            min_filter: wgpu::FilterMode::Linear,
-            ..Default::default()
-        });
-        let atlas_bg = textures::texture_bind_group(
-            device,
-            init.quad_layout,
-            &texture.create_view(&Default::default()),
-            &sampler,
-        );
+        let mask = Sheet::new(init.device, init.quad_layout, wgpu::TextureFormat::R8Unorm);
         Self {
             glyphs: Glyphs {
-                atlas_bg,
-                texture,
-                atlas: Atlas::new(size),
+                mask,
+                color: None,
+                device: init.device.clone(),
+                layout: init.quad_layout.clone(),
+                color_format: if init.format.is_srgb() {
+                    wgpu::TextureFormat::Rgba8UnormSrgb
+                } else {
+                    wgpu::TextureFormat::Rgba8Unorm
+                },
                 system: init.text_system.clone(),
                 budget: RASTER_BUDGET,
             },
@@ -343,7 +404,11 @@ impl TextRenderer {
     }
 
     pub fn atlas_bind_group(&self) -> &wgpu::BindGroup {
-        &self.glyphs.atlas_bg
+        &self.glyphs.mask.bind_group
+    }
+
+    pub fn color_bind_group(&self) -> Option<&wgpu::BindGroup> {
+        self.glyphs.color.as_ref().map(|s| &s.bind_group)
     }
 
     pub fn prepare(&mut self, ctx: &mut PrepareCtx, doc: &Document) {
@@ -372,7 +437,7 @@ impl TextRenderer {
                 it.rect.map(f32::to_bits),
                 k,
                 tint.map(f32::to_bits),
-                self.glyphs.atlas.generation,
+                self.glyphs.generation(),
                 style,
             )
                 .hash(&mut hasher);

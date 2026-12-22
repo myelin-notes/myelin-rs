@@ -99,6 +99,8 @@ pub enum QuadSrc {
     Texture(TextureKey),
     /// Alpha mask in `Frame::glyph_atlas`, coloured by the tint.
     Glyph,
+    /// Premultiplied colour in `Frame::color_atlas`.
+    ColorGlyph,
     /// Rounded rect, ring or Gaussian shadow; `Quad::uv` carries its shape.
     Round,
 }
@@ -206,6 +208,7 @@ pub struct Frame<'a> {
     pub fills: &'a [FillVertex],
     pub textures: &'a TextureCache,
     pub glyph_atlas: &'a wgpu::BindGroup,
+    pub color_atlas: Option<&'a wgpu::BindGroup>,
     pub(crate) placed: &'a [Placed],
 }
 
@@ -855,6 +858,7 @@ impl Renderer {
                             QuadSrc::Solid | QuadSrc::Round => Some(&self.white),
                             QuadSrc::Texture(k) => f.textures.bind_group(k),
                             QuadSrc::Glyph => Some(f.glyph_atlas),
+                            QuadSrc::ColorGlyph => f.color_atlas,
                         };
                         if let Some(bg) = bg {
                             let pipeline = match src {
@@ -1120,9 +1124,29 @@ mod tests {
             fills: &[],
             textures: &cache,
             glyph_atlas: &atlas,
+            color_atlas: None,
             placed,
         };
         r.draw(device, queue, &view, &frame);
+        let px = read(device, queue, &target, [w, h]);
+        let at = |y: u32, x: u32, c: u32| px[((y * w + x) * 4 + c) as usize];
+        let clear = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (y, x)))
+            .find(|&(y, x)| at(y, x, 3) != 255);
+        assert_eq!(clear, None, "pixel left translucent");
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (y, x)))
+            .map(|(y, x)| at(y, x, 1))
+            .collect()
+    }
+
+    /// The target's RGBA8 rows, unpadded.
+    fn read(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::Texture,
+        [w, h]: [u32; 2],
+    ) -> Vec<u8> {
         let row = (w * 4).next_multiple_of(256);
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -1150,16 +1174,200 @@ mod tests {
         queue.submit([enc.finish()]);
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let px = buf.slice(..).get_mapped_range();
-        let at = |y: u32, x: u32, c: u32| px[(y * row + x * 4 + c) as usize];
-        let clear = (0..h)
-            .flat_map(|y| (0..w).map(move |x| (y, x)))
-            .find(|&(y, x)| at(y, x, 3) != 255);
-        assert_eq!(clear, None, "pixel left translucent");
-        (0..h)
-            .flat_map(|y| (0..w).map(move |x| (y, x)))
-            .map(|(y, x)| at(y, x, 1))
+        let data = buf.slice(..).get_mapped_range();
+        data.chunks(row as usize)
+            .flat_map(|r| &r[..(w * 4) as usize])
+            .copied()
             .collect()
+    }
+
+    #[test]
+    fn emoji_draw_their_own_colours_from_an_atlas_made_only_for_them() {
+        use crate::blocks::{
+            RendererInit,
+            text::{TextRenderer, atlas::bucket, box_lines, box_runs},
+        };
+        let system =
+            gpui_parley::ParleyTextSystem::new(gpui_render::SwashGlyphRasterizer::default())
+                .with_system_fallback_family(gpui_fonts::IBM_PLEX.family)
+                .with_fallback_families([gpui_fonts::NOTO_COLOR_EMOJI.family]);
+        let system = std::sync::Arc::new(system);
+        gpui::PlatformTextSystem::add_fonts(
+            &*system,
+            [gpui_fonts::IBM_PLEX, gpui_fonts::NOTO_COLOR_EMOJI]
+                .map(|f| Cow::Borrowed(f.data))
+                .into(),
+        )
+        .unwrap();
+        let system = std::sync::Arc::new(gpui::WindowTextSystem::new(std::sync::Arc::new(
+            gpui::TextSystem::new(system),
+        )));
+
+        // A ZWJ family, a skin tone in a ZWJ sequence, a flag and a keycap.
+        let parts = [
+            "a",
+            "👨\u{200d}👩\u{200d}👧",
+            "👩🏽\u{200d}💻",
+            "🇬🇧",
+            "1\u{fe0f}\u{20e3}",
+        ];
+        let text = parts.concat();
+        let runs = box_runs(&Default::default(), &[(text.clone(), Default::default())]);
+        let (lines, _) = box_lines(&system, &text, &runs, 32.0, 1000.0, 1.3);
+        let ends: Vec<usize> = parts
+            .iter()
+            .scan(0, |at, p| {
+                *at += p.len();
+                Some(*at)
+            })
+            .collect();
+        let stops = &lines[0].stops;
+        assert_eq!(stops.iter().map(|s| s.0).skip(1).collect::<Vec<_>>(), ends);
+        assert!(stops.windows(2).all(|s| s[1].1 > s[0].1), "{stops:?}");
+        // One style run in two fonts: each fragment has its own text, which export draws.
+        let texts: Vec<_> = lines[0]
+            .runs
+            .iter()
+            .map(|r| &text[r.text.clone()])
+            .collect();
+        assert_eq!(texts, [parts[0].to_owned(), parts[1..].concat()]);
+
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let [w, h] = [256u32, 64];
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut r = Renderer::new(&device, &queue, format);
+        r.set_palette(&queue, &Palette::default(), [0; 3], false);
+        let mut text = TextRenderer::new(&RendererInit {
+            device: &device,
+            queue: &queue,
+            format,
+            quad_layout: r.quad_layout(),
+            text_system: system.clone(),
+        });
+        let mut quads = Vec::new();
+        for run in &lines[0].runs {
+            for g in &run.glyphs {
+                let pos = [g.pos[0], g.pos[1] + 8.0];
+                let black = [0.0, 0.0, 0.0, 1.0];
+                let (quad, partial) =
+                    text.glyphs
+                        .quad(&queue, run.font, g.id, 32.0, bucket(32.0), pos, black);
+                assert!(!partial);
+                quads.extend(quad);
+                // Text alone makes no colour atlas.
+                if quads.len() == 1 {
+                    assert!(text.color_bind_group().is_none());
+                }
+            }
+        }
+        let kinds: Vec<_> = quads.iter().map(|q| q.src == QuadSrc::ColorGlyph).collect();
+        assert_eq!(
+            kinds,
+            [false, true, true, true, true],
+            "one glyph a cluster"
+        );
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let points = gpu::points_buffer(&device, 2, wgpu::BufferUsages::COPY_DST);
+        let bind_group = gpu::points_bind_group(&device, r.points_layout(), &points.buf);
+        let (wake, _rx) = futures::channel::mpsc::unbounded();
+        let executor =
+            gpui::BackgroundExecutor::new(std::sync::Arc::new(gpui::TestDispatcher::new(0)));
+        let cache = TextureCache::new(
+            &device,
+            textures::quad_layout(&device),
+            false,
+            executor,
+            wake,
+        );
+        let highlights = Highlights::default();
+        let layer = LayerDraw {
+            quads: 0..quads.len(),
+            bind_group: &bind_group,
+            ranges: &[],
+            full_ranges: &[],
+            highlights: &highlights,
+            moved: &[],
+            anchored: 0..0,
+            fills: 0..0,
+            live: false,
+            preview: false,
+            transform: None,
+        };
+        let frame = Frame {
+            offset: [0.0; 2],
+            zoom: 1.0,
+            scale: 1.0,
+            viewport_px: [w as f32, h as f32],
+            background: [1.0; 4],
+            grid_color: [0.0; 4],
+            pattern: myelin_core::doc::CanvasPattern::Grid,
+            tile: None,
+            layers: std::slice::from_ref(&layer),
+            live: &[],
+            preview: &[],
+            moved_by: [0.0; 2],
+            anchored: &[],
+            full: &[],
+            quads: &quads,
+            fills: &[],
+            textures: &cache,
+            glyph_atlas: text.atlas_bind_group(),
+            color_atlas: text.color_bind_group(),
+            placed: &[],
+        };
+        r.draw(
+            &device,
+            &queue,
+            &target.create_view(&Default::default()),
+            &frame,
+        );
+        let px = read(&device, &queue, &target, [w, h]);
+        for (i, q) in quads.iter().enumerate() {
+            let [x, y, qw, qh] = q.rect;
+            let chroma = (y.max(0.0) as u32..((y + qh) as u32).min(h))
+                .flat_map(|y| {
+                    (x.max(0.0) as u32..((x + qw) as u32).min(w)).map(move |x| (x, y))
+                })
+                .map(|(x, y)| {
+                    let p = &px[((y * w + x) * 4) as usize..][..3];
+                    p.iter().max().unwrap() - p.iter().min().unwrap()
+                })
+                .max()
+                .unwrap();
+            // Black text stays grey, as does Noto's silhouette family; the rest show their own colours.
+            assert_eq!(chroma > 60, i > 1, "glyph {i}: {chroma}");
+        }
+
+        // Past the largest bucket the bitmap is scaled, and the glyph keeps its size.
+        let run = &lines[0].runs[1];
+        let id = run.glyphs[0].id;
+        let (big, _) = text.glyphs.quad(
+            &queue,
+            run.font,
+            id,
+            400.0,
+            bucket(400.0),
+            [0.0; 2],
+            [1.0; 4],
+        );
+        let ratio = big.unwrap().rect[2] / quads[1].rect[2];
+        assert!((ratio - 400.0 / 32.0).abs() < 1.0, "{ratio}");
     }
 
     fn pts(xy: &[[f32; 2]], r: f32) -> Vec<P3> {

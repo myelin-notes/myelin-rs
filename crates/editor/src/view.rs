@@ -1163,6 +1163,7 @@ impl CanvasView {
             fills: &self.fills,
             textures: &gpu.textures,
             glyph_atlas: gpu.text.atlas_bind_group(),
+            color_atlas: gpu.text.color_bind_group(),
             placed: &self.placed,
         };
         self.stats.instances = gpu.renderer.draw(device, queue, gpu.target.view(), &frame);
