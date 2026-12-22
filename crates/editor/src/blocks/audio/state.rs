@@ -9,7 +9,7 @@ use std::{
 use gpui::ScrollHandle;
 use myelin_core::{
     block::{AUDIO_RATE, BlobId, BlockId, BlockKind, Segment},
-    doc::Document,
+    doc::{Document, ElementHandle},
 };
 use web_time::Instant;
 
@@ -138,10 +138,12 @@ pub enum Status {
     Notice(Notice),
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, PartialEq, Eq, Debug)]
 pub enum Captions {
     Transcribe,
     Busy,
+    /// Another live device holds the transcription claim.
+    Remote(Arc<str>),
     Show,
     Hide,
 }
@@ -172,6 +174,9 @@ pub struct AudioIo<D: Device = super::Platform> {
     notices: HashMap<BlockId, (Notice, Instant)>,
     /// Blocks whose transcript is open.
     panels: HashMap<BlockId, Panel>,
+    live_peers: HashSet<Arc<str>>,
+    /// Claims held by live peers, as of the last `sync`.
+    remote: HashMap<BlockId, Arc<str>>,
 }
 
 /// Whether the block's bytes are the recorder's own PCM rather than a compressed import.
@@ -193,6 +198,42 @@ impl<D: Device> AudioIo<D> {
             measuring: None,
             notices: HashMap::new(),
             panels: HashMap::new(),
+            live_peers: HashSet::new(),
+            remote: HashMap::new(),
+        }
+    }
+
+    /// The other devices in the live session; without presence none of their claims is active.
+    pub fn set_live_peers(&mut self, peers: HashSet<Arc<str>>) {
+        self.live_peers = peers;
+    }
+
+    fn remote_claim(&self, doc: &Document, id: BlockId) -> Option<Arc<str>> {
+        doc.audio_claim(id)
+            .filter(|c| **c != *doc.peer_id() && self.live_peers.contains(c))
+    }
+
+    /// Records which claims are live elsewhere and restarts our own that have no job, as after a restart.
+    fn sync_claims(&mut self, doc: &mut Document) {
+        self.remote.clear();
+        let mut resume = Vec::new();
+        for block in doc.layers().iter().flat_map(|l| doc.blocks(l.id)) {
+            if !matches!(&block.kind, BlockKind::Audio { blob: Some(_), transcript } if transcript.is_empty())
+            {
+                continue;
+            }
+            let id = block.id;
+            if let Some(peer) = self.remote_claim(doc, id) {
+                self.remote.insert(id, peer);
+            } else if D::TRANSCRIBES
+                && doc.audio_claim(id).as_deref() == Some(doc.peer_id())
+                && !doc.is_locked(&ElementHandle::Block(id))
+            {
+                resume.push(id);
+            }
+        }
+        for id in resume {
+            self.transcribe(doc, id);
         }
     }
 
@@ -214,15 +255,14 @@ impl<D: Device> AudioIo<D> {
             },
             None => None,
         };
-        if self
-            .rec
-            .as_ref()
-            .is_some_and(|r| blob_of(r.id) != Some(None))
-        {
-            self.rec = None;
+        // Blocks whose job ended without one to land.
+        let mut ended = Vec::new();
+        if let Some(r) = self.rec.take_if(|r| blob_of(r.id) != Some(None)) {
+            ended.push(r.id);
         }
         if let Some(r) = self.rec.take_if(|r| r.failed.load(Relaxed)) {
             self.failed.insert(r.id);
+            ended.push(r.id);
         }
         if let Some(p) = &self.play
             && (p.done.load(Relaxed) || blob_of(p.id).is_none_or(|b| b.is_none()))
@@ -240,6 +280,7 @@ impl<D: Device> AudioIo<D> {
         let mut decoded = Vec::new();
         self.loading.retain(|id, l| {
             if blob_of(*id) != Some(Some(l.blob.clone())) {
+                ended.push(*id);
                 return false;
             }
             let Some(clip) = l.job.poll() else {
@@ -252,6 +293,7 @@ impl<D: Device> AudioIo<D> {
         let mut finished = Vec::new();
         self.jobs.retain(|id, p| {
             if blob_of(*id) != Some(Some(p.blob.clone())) {
+                ended.push(*id);
                 return false;
             }
             let Some(o) = p.job.poll() else { return true };
@@ -271,6 +313,7 @@ impl<D: Device> AudioIo<D> {
                 (then, Err(e)) => {
                     log::error!("audio could not be decoded: {e}");
                     if matches!(then, Then::Transcribe) {
+                        ended.push(id);
                         self.notices.insert(id, (Notice::Failed, Instant::now()));
                     }
                 }
@@ -284,16 +327,25 @@ impl<D: Device> AudioIo<D> {
                     if show && saved {
                         self.panels.insert(id, Panel::open());
                     }
+                    if !saved {
+                        ended.push(id);
+                    }
                 }
                 Ok(_) => {
+                    ended.push(id);
                     self.notices.insert(id, (Notice::NoSpeech, Instant::now()));
                 }
                 Err(e) => {
                     log::error!("transcription failed: {e}");
+                    ended.push(id);
                     self.notices.insert(id, (Notice::Failed, Instant::now()));
                 }
             }
         }
+        for id in ended {
+            doc.release_audio_transcription(id);
+        }
+        self.sync_claims(doc);
     }
 
     /// The button press: record or stop on an empty block, play or pause on a recorded one.
@@ -306,7 +358,7 @@ impl<D: Device> AudioIo<D> {
         };
         match blob {
             None if self.rec.as_ref().is_some_and(|r| r.id == id) => self.stop_recording(doc),
-            None if doc.is_local_audio(id) => self.start_recording(id),
+            None if doc.is_local_audio(id) => self.start_recording(doc, id),
             None => {}
             Some(blob) if self.rec.is_none() => {
                 let blob = blob.clone();
@@ -316,7 +368,7 @@ impl<D: Device> AudioIo<D> {
         }
     }
 
-    fn start_recording(&mut self, id: BlockId) {
+    fn start_recording(&mut self, doc: &mut Document, id: BlockId) {
         self.play = None;
         self.failed.remove(&id);
         let buf = Arc::new(Mutex::new(Vec::new()));
@@ -324,6 +376,9 @@ impl<D: Device> AudioIo<D> {
         match self.dev.input(buf.clone(), failed.clone()) {
             Ok(i) => {
                 let job = D::TRANSCRIBES.then(|| self.dev.job());
+                if job.is_some() {
+                    doc.claim_audio_transcription(id);
+                }
                 let down = dsp::Downsampler::new(i.channels, i.rate);
                 self.rec = Some(Recording {
                     id,
@@ -348,6 +403,7 @@ impl<D: Device> AudioIo<D> {
         r.stream = None;
         r.pump();
         if r.pcm.len() < MIN_SAMPLES {
+            doc.release_audio_transcription(r.id);
             return;
         }
         let blob = doc.blobs.insert(dsp::encode(&r.pcm).into());
@@ -361,6 +417,7 @@ impl<D: Device> AudioIo<D> {
                 duration: r.pcm.len() as f64 / f64::from(AUDIO_RATE),
             },
         ) {
+            doc.release_audio_transcription(r.id);
             return;
         }
         if let Some(job) = r.job {
@@ -506,7 +563,7 @@ impl<D: Device> AudioIo<D> {
     }
 
     /// Starts a transcription of a recorded block that has no transcript yet.
-    fn transcribe(&mut self, doc: &Document, id: BlockId) {
+    fn transcribe(&mut self, doc: &mut Document, id: BlockId) {
         let Some((_, e)) = doc.find_block(id) else {
             return;
         };
@@ -521,6 +578,7 @@ impl<D: Device> AudioIo<D> {
             || !transcript.is_empty()
             || self.jobs.contains_key(&id)
             || self.loading.contains_key(&id)
+            || self.remote_claim(doc, id).is_some()
         {
             return;
         }
@@ -528,6 +586,7 @@ impl<D: Device> AudioIo<D> {
             return;
         };
         let blob = blob.clone();
+        doc.claim_audio_transcription(id);
         if is_pcm(doc, id) {
             return self.begin_job(id, blob, &recorded(&bytes));
         }
@@ -537,7 +596,7 @@ impl<D: Device> AudioIo<D> {
     }
 
     /// The captions button: shows or hides an existing transcript, else starts transcribing.
-    pub fn toggle_captions(&mut self, doc: &Document, id: BlockId) {
+    pub fn toggle_captions(&mut self, doc: &mut Document, id: BlockId) {
         let has = doc.find_block(id).is_some_and(|(_, e)| matches!(&e.kind, BlockKind::Audio { transcript, .. } if !transcript.is_empty()));
         if !has {
             self.transcribe(doc, id);
@@ -643,6 +702,8 @@ impl<D: Device> AudioIo<D> {
                     || self.loading.contains_key(&id) && !self.pending_play(id)
                 {
                     Some(Captions::Busy)
+                } else if let Some(peer) = self.remote.get(&id) {
+                    Some(Captions::Remote(peer.clone()))
                 } else {
                     D::TRANSCRIBES.then_some(Captions::Transcribe)
                 };

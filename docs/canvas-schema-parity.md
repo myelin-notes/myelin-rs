@@ -14,7 +14,6 @@ These Tauri fields, or some of their values, have no Rust home.
 |---|---|---|
 | G5 | `scaleX`, `scaleY` on ink strokes | Signed non-uniform scale on a stroke. A converter can bake it into points, but the value is gone and a non-uniform nib cannot be kept. Blocks have `transformScale`. |
 | G6 | `rotation` on ink strokes | The rotation value. Baking keeps the look only. Blocks have `transformRotation`. |
-| U7 | `transcribingPeerId` | Which device is transcribing, and which one resumes after a restart. D93 gives it a home. Not implemented yet. |
 | B4 | table cell `colwidth` | Pixel column widths, if present. Tauri has no column resize plugin that writes it. Pasted HTML can. `colRatios` is stored. |
 
 ## Partial losses
@@ -56,7 +55,7 @@ Tests are listed only if they check the field after reload, snapshot load or rep
 | G1 | `type` 0..9 (`E/ydoc-manager.ts`) | Block map `kind` string. Strokes are entries in the bucket `strokes` array (`C/block.rs`). To Tauri: map kind back to the number. | form | `CT/blocks.rs` round_trip_all_kinds |
 | G2 | `uuid` string (`E/ydoc-manager.ts`) | Canonical UUID text as the block or ink key. 16 bytes leading each stroke record. Non-UUID source ids need a new id and a consistent mapping. | same | `CT/blocks.rs` round_trip_all_kinds; `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits |
 | G3 | `zOrder` number (`E/canvas-document-binding.ts`) | 33-byte placement markers in the `strokes` array, winner in `placements` (`C/doc/placement.rs`). Convert: sort by zOrder (non-finite uses array index), insert in that order. Back: number by paint order. `Document::reorder` has no editor caller. | unreachable | `CT/placement.rs` repeated_moves_match_tauri_for_every_selection_of_mixed_elements |
-| G4 | `offsetX`, `offsetY` (`E/canvas-document-binding.ts`) | Blocks: `x`, `y` numbers. Strokes: packed points, plus `strokeOffsets` (8 bytes). Convert: add the offset into position. Back: write offset 0. | form | `CT/blocks.rs` round_trip_all_kinds (blocks only; no test for stroke offset) |
+| G4 | `offsetX`, `offsetY` (`E/canvas-document-binding.ts`) | Blocks: `x`, `y` numbers. Strokes: packed points, plus `strokeOffsets` (8 bytes). Convert: add the offset into position. Back: write offset 0. | form | `CT/blocks.rs` round_trip_all_kinds (blocks); `CT/fields.rs` a_moved_stroke_keeps_its_offset (strokes) |
 | G5 | `scaleX`, `scaleY` (`E/elements/drawable-element.ts`) | Blocks: `transformScale`. Strokes: none; a uniform resize rewrites `strokeGeometry`. | missing | `CT/transform.rs` block_transform_fields_merge_without_changing_layout_extents; `crates/editor/tests/transform.rs` a_formula_resizes_by_font_size (blocks only) |
 | G6 | `rotation` radians (`E/elements/drawable-element.ts`) | Blocks: `transformRotation` number. Strokes: none. | missing | `crates/editor/tests/transform.rs` the_knob_turns_about_the_centre_and_the_turned_box_is_what_is_hit (blocks only) |
 | G7 | `locked` bool (`E/elements/drawable-element.ts`) | `locked: true` on block or ink map; `locked:<uuid>` on the bucket for free strokes. Absent is false. | same | `CT/canvas_locks.rs` routed_stroke_uses_projected_layer_lock_and_preserves_explicit_lock |
@@ -93,21 +92,21 @@ Styled record: magic `IKS`, codec 1, header, solid centreline, input samples (`C
 | T4 | run `bold`, `italic`; false disables | Attributes `bold`, `italic` bool; false stored. | same | `CT/rich_marks.rs` box_runs_and_face_are_sparse_attributes_that_merge |
 | T5 | box `color`, default `#1a1a1a` | Block `color` number, palette index. | form | `CT/blocks.rs` round_trip_all_kinds |
 | T6 | box `fontSize`, default 24 | Block `size` f32. | same | `CT/blocks.rs` round_trip_all_kinds |
-| T7 | box `fontFamily`, default `sans-serif` | Block `fontFamily` string. Absent is the default family: omit `sans-serif`. | form | no test for the box field |
-| T8 | box `bold`, `italic` | Block `bold: true`, `italic: true`; absent is false. | same | `CT/rich_marks.rs` box_runs_and_face_are_sparse_attributes_that_merge (bold only) |
+| T7 | box `fontFamily`, default `sans-serif` | Block `fontFamily` string. Absent is the default family: omit `sans-serif`. | form | `CT/fields.rs` a_text_boxs_face_persists |
+| T8 | box `bold`, `italic` | Block `bold: true`, `italic: true`; absent is false. | same | `CT/rich_marks.rs` box_runs_and_face_are_sparse_attributes_that_merge (bold); `CT/fields.rs` a_text_boxs_face_persists (italic) |
 | T9 | `boxWidth`, `boxHeight` | Block `w`, `h`. | form | `CT/clipboard.rs` every_kind_and_unread_field_survives_a_paste_into_another_document |
 
 ## Page frame settings
 
 | ID | Tauri field (`E/elements/page-frame-element.ts`) | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
-| P1 | `displayName` | `name` string. | same | no test |
+| P1 | `displayName` | `name` string. | same | `CT/fields.rs` page_frame_settings_persist |
 | P2 | `pageWidth` | Block `w`. | form | `CT/clipboard.rs` every_kind_and_unread_field_survives_a_paste_into_another_document |
-| P3 | `pageHeight`, default 880 | `page_h` number. | same | `CT/clipboard.rs` every_kind_... (A4 value only) |
+| P3 | `pageHeight`, default 880 | `page_h` number. | same | `CT/fields.rs` page_frame_settings_persist |
 | P4 | `pageMargin`, 0..192 | `margin` number. | same | `CT/page.rs` page_settings_round_trip_and_set_kind_keeps_nodes |
-| P5 | `pagePreset` letter, a4 or null | `preset` string; `""` is custom. | form | `CT/clipboard.rs` every_kind_... (a4) |
-| P6 | `pageLayout` vertical, continuous | `layout` string. | same | no test |
-| P7 | `showPageNumbers` | `page_numbers` bool. | same | no test |
+| P5 | `pagePreset` letter, a4 or null | `preset` string; `""` is custom. | form | `CT/fields.rs` page_frame_settings_persist |
+| P6 | `pageLayout` vertical, continuous | `layout` string. | same | `CT/fields.rs` page_frame_settings_persist |
+| P7 | `showPageNumbers` | `page_numbers` bool. | same | `CT/fields.rs` page_frame_settings_persist |
 | P8 | `lineSpacing` compact, normal, relaxed, double | `lineSpacing` string (`C/block.rs`). | same | `ET/anchor.rs` page_spacing_inherits_frame_preset_and_reflows_for_node_override |
 | P9 | `contentFormat`=3 and XML fragment `pf-<uuid>` | `nodes` map and `nodeOrder` array on the block. The snapshot header versions the format. Convert: parse the fragment into nodes. Back: build the fragment and set 3. | derived | `CT/page.rs` nodes_insert_move_remove_convert_and_round_trip |
 
@@ -118,22 +117,22 @@ Record fields are in `nodes[<uuid>]` (`C/node.rs`, `C/doc/nodes.rs`). The Tauri 
 | ID | Tauri node or attr | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
 | N1 | paragraph | kind `p` with shared `text`. | same | `CT/page.rs` nodes_insert_move_remove_convert_and_round_trip |
-| N2 | heading.level 1..3 | kind `h`, level 1..6. | same | `CT/table_cells.rs` every_cell_field_persists_reloads_and_reaches_a_peer (cell only) |
+| N2 | heading.level 1..3 | kind `h`, level 1..6. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N3 | block `lineSpacing` | `style.lineSpacing`; absent inherits. | same | `ET/anchor.rs` page_spacing_inherits_frame_preset_and_reflows_for_node_override |
-| N4 | bulletListItem.indent | kind `bullet`, level up to 4. | same | no test |
-| N5 | orderedListItem.order | `start` integer on the run head; 1 omitted. Back: head start plus position. | form | no test (`CT/page_nodes.rs` checks numbering without reload) |
-| N6 | orderedListItem.indent | kind `ordered`, level. | same | no test |
-| N7 | checkListItem.checked, indent | kind `task`, level, `checked` bool. | same | `CT/table_cells.rs` every_cell_field_persists_reloads_and_reaches_a_peer (cell only) |
-| N8 | blockquote.calloutType | kind `quote`, optional callout string. Lines after a callout are plain quotes. | same | no test |
+| N4 | bulletListItem.indent | kind `bullet`, level up to 4. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
+| N5 | orderedListItem.order | `start` integer on the run head; 1 omitted. Back: head start plus position. | form | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
+| N6 | orderedListItem.indent | kind `ordered`, level. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
+| N7 | checkListItem.checked, indent | kind `task`, level, `checked` bool. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
+| N8 | blockquote.calloutType | kind `quote`, optional callout string. Lines after a callout are plain quotes. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N9 | hardBreak | Embed `{type:"hardBreak"}`. | same | `CT/page.rs` inline_atoms_survive_concurrent_unicode_text_and_node_copy |
-| N10 | codeBlock.language | kind `code`, `lang` string. | same | `CT/table_cells.rs` every_cell_field_... (cell only) |
+| N10 | codeBlock.language | kind `code`, `lang` string. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
 | N11 | codeBlock.blockId | The node UUID. Convert: reuse a UUID blockId as node id. | form | `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits |
-| N12 | mathBlock | kind `math`, text. | same | no test |
-| N13 | mathInline | Embed `{latex}`. | same | `CT/table_cells.rs` every_cell_field_... (cell only) |
-| N14 | horizontalRule | kind `rule`. | same | no test |
-| N15 | pageBreak | kind `break`. | same | no test |
-| N16 | figure.src | `src` string; a `blob:` source becomes a media reference. | form | no test |
-| N17 | figure.alt, null default | `alt` string; null is `""`. | form | no test |
+| N12 | mathBlock | kind `math`, text. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
+| N13 | mathInline | Embed `{latex}`. | same | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
+| N14 | horizontalRule | kind `rule`. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
+| N15 | pageBreak | kind `break`. | same | `CT/fields.rs` page_node_kinds_and_their_attributes_persist |
+| N16 | figure.src | `src` string; a `blob:` source becomes a media reference. | form | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist (https source only) |
+| N17 | figure.alt, null default | `alt` string; null is `""`. | form | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
 | N18 | figure.width fraction, default 1 | `width` in [0.15, 1); absent is 1. | form | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone |
 | N19 | figure.aspect | `aspect` positive number. | same | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone |
 | N20 | figure caption inline content | `caption` Y.Text with marks and embeds; absent when empty. | same | `CT/rich_marks.rs` figure_size_and_caption_are_stored_merged_and_undone |
@@ -147,9 +146,9 @@ Same attributes in page text, captions, cells and boxes (`C/node.rs`).
 | ID | Tauri mark | Rust attribute | Status | Test |
 |---|---|---|---|---|
 | M1 | bold, italic | `bold`, `italic` bool | same | `CT/page.rs` inserted_marks_do_not_leak_from_neighbours |
-| M2 | underline | `underline` bool | same | no test |
-| M3 | strikethrough | `strike` bool | same | no test |
-| M4 | code (excludes others) | `code` bool; reads as code alone | same | no test |
+| M2 | underline | `underline` bool | same | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
+| M3 | strikethrough | `strike` bool | same | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
+| M4 | code (excludes others) | `code` bool; reads as code alone | same | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
 | M5 | link.href | `link` string | same | `CT/rich_marks.rs` a_custom_colour_and_link_title_survive_copy_between_documents |
 | M6 | link.title | `link` map `{href, title}` | form | same as M5 |
 | M7 | fontFamily | `fontFamily` string | same | same as M5 |
@@ -225,9 +224,9 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 | U2 | `mimeType` | `audio_source[2]` string. | same | same |
 | U3 | `duration` | `audio_source[4]` f64 seconds. | same | same |
 | U4 | `fileName` | `audio_source[3]` string. | same | same |
-| U5 | `transcriptSegments` | `audioCaptions["<digest>/<uuid>"]` = start, end, `text` Y.Text. Convert: key by the new blob digest. Back: sort by start. | form | `ET/audio_state.rs` an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload |
+| U5 | `transcriptSegments` | `audioCaptions["<digest>/<uuid>"]` = start, end, `text` Y.Text. Convert: key by the new blob digest. Back: sort by start. | form | `ET/audio_state.rs` an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload; `ET/audio_state.rs` a_recording_is_claimed_until_its_transcription_ends |
 | U6 | `creatorPeerId` | `creatorPeerId` string on the block. | same | `CT/audio_owner.rs` an_empty_recording_slot_stays_with_its_creating_device_and_a_copy_goes_to_the_paster |
-| U7 | `transcribingPeerId` | Not stored. Paste removes the key. | missing | no test |
+| U7 | `transcribingPeerId` | Optional `transcribingPeerId` string on the audio block while a transcription is unfinished (D93). Convert: drop `""`. | same | `CT/fields.rs` a_transcription_claim_persists_until_a_transcript_and_stays_outside_undo; `ET/audio_state.rs` an_interrupted_transcription_resumes_on_its_device_and_shows_on_live_peers |
 
 ## Code output
 

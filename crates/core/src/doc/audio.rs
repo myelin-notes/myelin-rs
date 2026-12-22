@@ -5,6 +5,7 @@ use yrs::{GetString, Text, TextPrelim};
 
 pub(super) const CAPTIONS: &str = "audioCaptions";
 pub(super) const CREATOR: &str = "creatorPeerId";
+pub(super) const CLAIM: &str = "transcribingPeerId";
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct TranscriptSegment {
@@ -82,6 +83,57 @@ impl Document {
         })
     }
 
+    /// The device transcribing this block; a claim means nothing once a transcript exists.
+    pub fn audio_claim(&self, id: BlockId) -> Option<Arc<str>> {
+        let (layer, block) = self.find_block(id)?;
+        if !matches!(&block.kind, BlockKind::Audio { transcript, .. } if transcript.is_empty())
+        {
+            return None;
+        }
+        let block = self.block_map(layer, id)?;
+        match block.get(&self.doc.transact(), CLAIM) {
+            Some(Out::Any(Any::String(claim))) if !claim.is_empty() => Some(claim),
+            _ => None,
+        }
+    }
+
+    pub fn claim_audio_transcription(&mut self, id: BlockId) -> bool {
+        let Some((layer, block)) = self.find_block(id) else {
+            return false;
+        };
+        if !matches!(&block.kind, BlockKind::Audio { transcript, .. } if transcript.is_empty())
+            || self.peer.is_empty()
+            || self.is_locked(&ElementHandle::Block(id))
+        {
+            return false;
+        }
+        if self.audio_claim(id).as_deref() == Some(&*self.peer) {
+            return true;
+        }
+        let Some(block) = self.block_map(layer, id) else {
+            return false;
+        };
+        // REMOTE is projected but not tracked, so claims stay outside undo.
+        block.insert(&mut self.doc.transact_mut_with(REMOTE), CLAIM, &*self.peer);
+        self.project_pending();
+        true
+    }
+
+    /// Removes this device's claim after a job that left no transcript.
+    pub fn release_audio_transcription(&mut self, id: BlockId) -> bool {
+        if self.audio_claim(id).as_deref() != Some(&*self.peer)
+            || self.is_locked(&ElementHandle::Block(id))
+        {
+            return false;
+        }
+        let Some(block) = self.find_block(id).and_then(|(l, _)| self.block_map(l, id)) else {
+            return false;
+        };
+        block.remove(&mut self.doc.transact_mut_with(REMOTE), CLAIM);
+        self.project_pending();
+        true
+    }
+
     pub fn audio_transcript(&self, id: BlockId) -> Vec<TranscriptSegment> {
         let Some((layer, block)) = self.find_block(id) else {
             return Vec::new();
@@ -119,7 +171,9 @@ impl Document {
         let Some(block) = self.block_map(layer, id) else {
             return false;
         };
-        let mut txn = self.doc.transact_mut_with(CUT);
+        // Arrives long after the request, so it must not be an undo step.
+        let mut txn = self.doc.transact_mut_with(REMOTE);
+        block.remove(&mut txn, CLAIM);
         let records = match block.get(&txn, CAPTIONS) {
             Some(Out::YMap(records)) => records,
             _ => block.insert(&mut txn, CAPTIONS, MapPrelim::default()),

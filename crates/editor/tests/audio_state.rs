@@ -7,10 +7,10 @@ use std::{
     },
 };
 
-use editor::blocks::audio::{AudioIo, Button, Clip, Decode, Device, Input, Job};
+use editor::blocks::audio::{AudioIo, Button, Captions, Clip, Decode, Device, Input, Job};
 use myelin_core::{
     block::{AudioSource, BlockId, BlockKind, Segment},
-    doc::Document,
+    doc::{Document, ElementHandle},
 };
 
 type Outcome = Result<Vec<Segment>, String>;
@@ -299,7 +299,7 @@ fn an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload
     assert_eq!(io.position(id), 1.5);
     assert_eq!(io.peaks(&kind(&doc, id).0.unwrap()).unwrap().len(), 80);
 
-    io.toggle_captions(&doc, id);
+    io.toggle_captions(&mut doc, id);
     io.sync(&mut doc);
     let heard = *fake.0.borrow().heard.borrow();
     assert_eq!(heard, 32_000, "the engine hears 16 kHz mono");
@@ -324,4 +324,88 @@ fn an_imported_clip_decodes_to_play_seek_and_transcribe_and_edits_survive_reload
     let again = Document::load(&reloaded.encode()).unwrap();
     assert!(again.audio_transcript(id).is_empty());
     assert_eq!(kind(&again, id).1, Vec::new());
+}
+
+#[test]
+fn a_recording_is_claimed_until_its_transcription_ends() {
+    let (fake, mut io, mut doc, id) = setup();
+    let me = doc.peer_id().to_owned();
+    let claim = |doc: &Document| doc.audio_claim(id).map(|c| c.to_string());
+
+    io.toggle(&mut doc, id);
+    assert_eq!(claim(&doc).as_deref(), Some(&*me));
+    io.toggle(&mut doc, id);
+    assert_eq!(claim(&doc), None, "too short to keep");
+
+    record_a_second(&fake, &mut io, &mut doc, id);
+    io.sync(&mut doc);
+    assert_eq!(claim(&doc).as_deref(), Some(&*me), "still running");
+    *fake.0.borrow().outcome.borrow_mut() = Some(Err("no model".into()));
+    io.sync(&mut doc);
+    assert_eq!(claim(&doc), None);
+    assert_eq!(*fake.0.borrow().heard.borrow(), 16_000, "not retried");
+
+    io.toggle_captions(&mut doc, id);
+    assert_eq!(claim(&doc).as_deref(), Some(&*me));
+    *fake.0.borrow().outcome.borrow_mut() = Some(Ok(Vec::new()));
+    io.sync(&mut doc);
+    assert_eq!(claim(&doc), None, "no speech");
+}
+
+#[test]
+fn an_interrupted_transcription_resumes_on_its_device_and_shows_on_live_peers() {
+    let (fake, mut io, mut doc, id) = setup();
+    let me = doc.peer_id().to_owned();
+    record_a_second(&fake, &mut io, &mut doc, id);
+    let saved = doc.encode();
+    let bytes = doc.blobs.get(&kind(&doc, id).0.unwrap()).unwrap();
+    drop(io);
+    let heard = || *fake.0.borrow().heard.borrow();
+    let captions = |io: &AudioIo<Fake>, doc: &Document| {
+        let (blob, transcript) = kind(doc, id);
+        io.face(false, id, blob.as_deref(), &transcript, 1.0)
+            .captions
+    };
+    let open = |peer: &str| {
+        let mut doc = Document::load(&saved).unwrap();
+        doc.set_peer_id(peer);
+        doc.blobs.insert(bytes.clone());
+        (AudioIo::new(fake.clone()), doc)
+    };
+
+    // Another device leaves the claim alone, and may take over once its owner is gone.
+    let (mut phone, mut theirs) = open("phone");
+    phone.set_live_peers([me.as_str().into()].into());
+    phone.sync(&mut theirs);
+    assert_eq!(
+        captions(&phone, &theirs),
+        Some(Captions::Remote(me.as_str().into()))
+    );
+    phone.toggle_captions(&mut theirs, id);
+    assert_eq!(heard(), 16_000);
+    phone.set_live_peers(Default::default());
+    phone.sync(&mut theirs);
+    assert_eq!(captions(&phone, &theirs), Some(Captions::Transcribe));
+    assert_eq!(heard(), 16_000, "never picked up unasked");
+
+    // The claiming device waits out a lock, then resumes.
+    let (mut again, mut mine) = open(&me);
+    let block = ElementHandle::Block(id);
+    assert!(mine.set_locked(&block, true));
+    again.sync(&mut mine);
+    assert_eq!(heard(), 16_000);
+    assert!(mine.set_locked(&block, false));
+    again.sync(&mut mine);
+    again.sync(&mut mine);
+    assert_eq!(heard(), 32_000);
+    assert_eq!(captions(&again, &mine), Some(Captions::Busy));
+    let said = Segment {
+        start: 0.0,
+        end: 1.0,
+        text: "hello".into(),
+    };
+    *fake.0.borrow().outcome.borrow_mut() = Some(Ok(vec![said]));
+    again.sync(&mut mine);
+    assert_eq!(mine.audio_claim(id), None);
+    assert_eq!(captions(&again, &mine), Some(Captions::Hide));
 }

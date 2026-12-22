@@ -236,6 +236,8 @@ A PDF source is an atomic pair of the original typed media reference and packed 
 
 Audio's atomic original source stores the typed reference, codec name, MIME type, file name and duration in seconds. Imported audio keeps its original bytes under the codec name `encoded`, and each platform decodes them for playback. A duration of zero means the importing device could not decode it. The recording digest prefixes shared caption record keys and each record has a UUID, start and end times and shared text. Project captions only for the current source, sorting by start time and then UUID. Transcription jobs remain session-local.
 
+While a transcription is unfinished, the audio block may hold the optional string `transcribingPeerId`, the id of the device doing it. That device writes it when a recording with transcription or an on-demand run starts, and removes it when the run ends without a transcript. Publishing a transcript removes it in the same transaction. An absent, empty or non-string value is no claim, and a claim on a block with a transcript for its current source means nothing. Another device's claim is active only while that device is in the live session, and an inactive claim stops nobody from transcribing. The claiming device resumes an unfinished transcription it has no running job for. A locked block accepts no claim change, and a paste drops the key.
+
 A table node holds `columns`, an array of column UUIDs, `rowOrder`, an array in the layer marker layout, and `rowRecords`, a map from row UUID to a record. Every row is stored this way, including the first. A row's `placement` token selects its effective marker. Moving a row replaces its observed markers and leaves its cells in place. Rows without an effective marker follow the placed rows in UUID order. A repeated column UUID counts once.
 
 Table settings are flat keys on the node: `align.<column>`, `col.<column>.<property>` and `colRatios`, one atomic map from column UUID to relative width. `colRatios` applies only with exactly one finite positive entry per column. Otherwise columns are even.
@@ -252,6 +254,7 @@ These writes stay outside undo:
 
 - peer updates and derived layout heights
 - canvas style
+- generated transcripts and transcription claims
 - custom colour entries, which also survive the undo of the edit that wrote them, because a peer may use the same index
 - the shape a figure takes from its picture on first load
 - bulk flag edits made from the repository, which also ignore element locks

@@ -434,7 +434,7 @@ impl Document {
                         // the source.
                         "audio" => {
                             fields.insert(audio::CREATOR.into(), peer.clone().into());
-                            fields.remove("transcribingPeerId");
+                            fields.remove(audio::CLAIM);
                         }
                         _ => {}
                     }

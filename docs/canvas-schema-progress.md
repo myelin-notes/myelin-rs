@@ -346,3 +346,5 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] The contract covers custom colours, the metadata seed, held updates, undo exceptions and a PDF with every page removed.
 - [ ] D94 ink rotation and scale.
 - [ ] D96 removal of the superseded anchor and page ink layouts.
+- [x] D93 transcription claims, and reload and replica tests for fields that had none (`crates/core/tests/fields.rs`). A generated transcript is no longer an undo step, as in Tauri.
+- [ ] The app must call `CanvasView::set_live_peers` once it has a live session. Until then another device's claim never shows as active. Resuming after a restart is tested below the UI only.

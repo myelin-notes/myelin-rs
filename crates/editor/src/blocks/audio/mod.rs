@@ -1,4 +1,7 @@
-use std::collections::HashMap;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
 
 use gpui::{
     Animation, AnimationExt, AnyElement, App, BoxShadow, Context, Div, Hsla, Role,
@@ -42,8 +45,8 @@ impl gpui::Global for PeerId {}
 
 pub use device::{Clip, Decode, Device, Input, Job};
 pub(crate) use import::mime_of;
-pub use state::{AudioIo, Button};
-use state::{Bars, Captions, Notice, Status};
+pub use state::{AudioIo, Button, Captions};
+use state::{Bars, Notice, Status};
 
 pub const NATURAL: [f32; 2] = [280.0, 64.0];
 const BUTTON: f32 = 32.0;
@@ -62,6 +65,14 @@ const TIME_H: f32 = 10.0;
 const BAR_W: f32 = 2.0;
 const MIN_BAR: f32 = 3.0;
 const RECORDING_BARS: usize = 40;
+
+impl CanvasView {
+    /// The app's input from its live session: the peer ids of the other devices in it.
+    pub fn set_live_peers(&mut self, peers: HashSet<Arc<str>>, cx: &mut Context<Self>) {
+        self.audio.set_live_peers(peers);
+        cx.notify();
+    }
+}
 
 pub struct AudioRenderer {
     peaks: HashMap<BlobId, (Vec<f32>, bool)>,
@@ -441,9 +452,17 @@ fn captions_button(
     hover: Hsla,
     cx: &mut Context<CanvasView>,
 ) -> Stateful<Div> {
-    let (icon, label) = match c {
+    let (icon, label) = match &c {
         Captions::Transcribe => (icons::CAPTIONS, ui::t!(cx, canvas.audioPlayer.transcribe)),
         Captions::Busy => (icons::LOADER, ui::t!(cx, canvas.audioPlayer.transcribing)),
+        Captions::Remote(peer) => (
+            icons::LOADER,
+            ui::t!(
+                cx,
+                canvas.audioPlayer.transcribingOn,
+                peer = short_peer(peer)
+            ),
+        ),
         Captions::Show => (
             icons::CAPTIONS,
             ui::t!(cx, canvas.audioPlayer.showTranscript),
@@ -458,8 +477,9 @@ fn captions_button(
         .size(px(14.0 * s))
         .flex_none()
         .text_color(if c == Captions::Hide { fg } else { muted });
-    let glyph = match c {
-        Captions::Busy => glyph
+    let busy = matches!(c, Captions::Busy | Captions::Remote(_));
+    let glyph = match busy {
+        true => glyph
             .with_animation(
                 SharedString::from(format!("audio-spin-{id}")),
                 Animation::new(std::time::Duration::from_secs(1)).repeat(),
@@ -470,7 +490,7 @@ fn captions_button(
                 },
             )
             .into_any_element(),
-        _ => glyph.into_any_element(),
+        false => glyph.into_any_element(),
     };
     let el = ui::named(
         div(),
@@ -488,15 +508,28 @@ fn captions_button(
     .justify_center()
     .occlude()
     .child(glyph);
-    match c {
-        Captions::Busy => el,
-        _ => el
+    match busy {
+        true => el,
+        false => el
             .cursor_pointer()
             .when(c == Captions::Hide, |d| d.bg(hover))
             .hover_style(|d| d.bg(hover))
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.audio.toggle_captions(&this.doc, id);
+                this.audio.toggle_captions(&mut this.doc, id);
                 cx.notify();
             })),
     }
+}
+
+fn short_peer(peer: &str) -> String {
+    let chars: Vec<char> = peer.chars().collect();
+    if chars.len() <= 12 {
+        return peer.into();
+    }
+    let part = |c: &[char]| c.iter().collect::<String>();
+    format!(
+        "{}...{}",
+        part(&chars[..8]),
+        part(&chars[chars.len() - 4..])
+    )
 }
