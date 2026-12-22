@@ -7,7 +7,8 @@ use crate::{
     block::LineSpacing,
     node::{Kind, MarkEdit, NodeData, OBJECT},
     table::{
-        self, Align, GONE, HEAD, Table, block_kind, key, live_rows, row_prelim, row_storage,
+        self, Align, GONE, HEAD, PastedCell, Table, block_kind, key, live_rows, row_prelim,
+        row_storage,
     },
 };
 use sha2::{Digest, Sha256};
@@ -485,6 +486,180 @@ impl Document {
         })
     }
 
+    /// The pin's `insertCells`: lays `cells` over the table from `(top, left)`, growing it to fit
+    /// and splitting the merged cells that cross the edges. One transaction, so linear in cells.
+    pub fn paste_table_cells(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        (top, left): (usize, usize),
+        cells: &Table,
+    ) -> Option<()> {
+        let pasted: Vec<((usize, usize), PastedCell, Option<LineSpacing>)> = (0..cells
+            .row_count())
+            .flat_map(|r| (0..cells.columns.len()).map(move |c| (r, c)))
+            .filter(|&(r, c)| cells.anchor(r, c) == (r, c))
+            .map(|(r, c)| {
+                let spacing = cells.data(r, c).and_then(|d| d.spacing);
+                ((top + r, left + c), cells.pasted_cell(r, c), spacing)
+            })
+            .collect();
+        let blocks: Vec<NodeData> = pasted.iter().flat_map(|p| p.1.blocks.clone()).collect();
+        let color = self.node_colors(&blocks);
+        let (bottom, right) = (top + cells.row_count(), left + cells.columns.len());
+        self.edit_table_node(page, node, |txn, m, t| {
+            let (rows, cols) = (t.row_count(), t.columns.len());
+            let (height, width) = (rows.max(bottom), cols.max(right));
+            let (order, records) = row_storage(txn, m)?;
+            let mut columns = t.columns.clone();
+            let mut live = live_rows(txn, &order, &records);
+            let ids = array(txn, m, "columns")?;
+            for _ in cols..width {
+                let id = Id::new().to_string();
+                let end = ids.len(txn);
+                ids.insert(txn, end, id.as_str());
+                for (_, _, record) in &live {
+                    record.insert(txn, id.as_str(), TextPrelim::new(""));
+                }
+                columns.push(id);
+            }
+            for _ in live.len()..height {
+                add_record(txn, &order, &records, &columns, None);
+            }
+            live = live_rows(txn, &order, &records);
+            color.iter().for_each(|c| c.write(txn));
+
+            let shape = Shape {
+                rows: &live,
+                columns: &columns,
+                head: &t.head,
+            };
+            // New cells are headers where the row's last own cell is one, or below one.
+            let is_header = |r: usize, c: usize| {
+                let (r, c) = t.anchor(r, c);
+                t.is_header(r, c)
+            };
+            for r in 0..height {
+                for c in if r < rows { cols } else { 0 }..width {
+                    let header = if r < rows {
+                        let last = (0..cols).rev().find(|&c| t.anchor(r, c) == (r, c));
+                        last.is_some_and(|c| t.is_header(r, c))
+                    } else {
+                        c < cols && is_header(rows - 1, c)
+                    };
+                    let (record, key) = shape.own(r, c)?;
+                    shape.header(txn, &record, &key, r, header);
+                }
+            }
+
+            // Merged cells reaching into the area are cut at its edges, as `isolate*` does.
+            for d in t.cells.iter().filter(|d| {
+                d.span != [1, 1]
+                    && d.row < bottom
+                    && top < d.row + d.span[1]
+                    && d.column < right
+                    && left < d.column + d.span[0]
+            }) {
+                let header = t.is_header(d.row, d.column);
+                let (record, key) = home(txn, m, t, d.row, d.column)?;
+                let mut pieces = vec![(d.row, d.column, d.span)];
+                for (axis, edge) in [(1, top), (1, bottom), (0, left), (0, right)] {
+                    for i in 0..pieces.len() {
+                        let (r, c, span) = pieces[i];
+                        let at = [c, r][axis];
+                        let across = if axis == 1 {
+                            left < c + span[0] && c < right
+                        } else {
+                            top < r + span[1] && r < bottom
+                        };
+                        if at < edge && edge < at + span[axis] && across {
+                            let (mut rest, mut next) = (span, (r, c));
+                            pieces[i].2[axis] = edge - at;
+                            rest[axis] = at + span[axis] - edge;
+                            if axis == 1 {
+                                next.0 = edge;
+                            } else {
+                                next.1 = edge;
+                            }
+                            pieces.push((next.0, next.1, rest));
+                        }
+                    }
+                }
+                shape.span(txn, &record, &key, (d.row, d.column), pieces[0].2);
+                let inside = |r, c| (top..bottom).contains(&r) && (left..right).contains(&c);
+                if inside(d.row, d.column) {
+                    clear_cell(txn, &record, &key);
+                }
+                for &(r, c, span) in &pieces[1..] {
+                    let (record, key) = shape.own(r, c)?;
+                    shape.header(txn, &record, &key, r, header);
+                    shape.span(txn, &record, &key, (r, c), span);
+                    // The column widths go with the columns.
+                    for (i, to) in shape.columns.iter().enumerate().skip(c).take(span[0]) {
+                        if let Some(px) = t.width(d.row, i) {
+                            record.insert(txn, table::key(to, "w"), px);
+                        }
+                    }
+                }
+            }
+
+            for r in top..bottom {
+                for c in left..right {
+                    let (record, key) = shape.own(r, c)?;
+                    clear_cell(txn, &record, &key);
+                    shape.span(txn, &record, &key, (r, c), [1, 1]);
+                }
+            }
+            for ((r, c), cell, spacing) in &pasted {
+                let (record, key) = shape.own(*r, *c)?;
+                let blocks: Vec<NodeData> = cell
+                    .blocks
+                    .iter()
+                    .map(|b| table::sound(b.clone()))
+                    .collect();
+                if let Some(first) = blocks.first()
+                    && block_kind(&first.kind) != Kind::Para
+                {
+                    record.insert(txn, table::key(&key, "k"), table::kind_value(&first.kind));
+                }
+                let text = text_of(txn, &record, &key);
+                table::write_blocks(txn, &text, 0, &blocks);
+                if let Some(s) = spacing {
+                    record.insert(txn, table::key(&key, "ls"), s.as_str());
+                }
+                shape.header(txn, &record, &key, *r, cell.header);
+                shape.span(txn, &record, &key, (*r, *c), cell.span);
+                for (i, &px) in cell.widths.iter().enumerate().filter(|w| *w.1 > 0) {
+                    record.insert(txn, table::key(&shape.columns[c + i], "w"), px);
+                }
+            }
+            Some(())
+        })?;
+
+        let Kind::Table(t) = &self.nodes(page).get(node)?.kind else {
+            return None;
+        };
+        let mut shared = t.clone();
+        shared.share_widths();
+        if shared.widths != t.widths {
+            let had: HashSet<_> = t.widths.iter().copied().collect();
+            let columns = shared.columns.clone();
+            self.edit_table_node(page, node, |txn, m, t| {
+                let (order, records) = row_storage(txn, m)?;
+                let live = live_rows(txn, &order, &records);
+                for &(r, c, px) in shared.widths.iter().filter(|w| !had.contains(w)) {
+                    // Only a merged cell's first row holds widths.
+                    let (row, _) = t.anchor(r, c);
+                    if row == r {
+                        live.get(r)?.2.insert(txn, key(&columns[c], "w"), px);
+                    }
+                }
+                Some(())
+            });
+        }
+        Some(())
+    }
+
     /// Empties `(row, column)` cells.
     pub fn clear_table_cells(
         &mut self,
@@ -695,6 +870,79 @@ fn crosses(t: &Table, axis: usize, at: usize) -> bool {
         let start = [d.column, d.row][axis];
         d.span[axis] > 1 && (start..start + d.span[axis]).contains(&at)
     })
+}
+
+/// The row records and columns a paste writes cells into.
+struct Shape<'a> {
+    rows: &'a [(Id, Option<u32>, MapRef)],
+    columns: &'a [String],
+    head: &'a [usize],
+}
+
+impl Shape<'_> {
+    fn own(&self, row: usize, col: usize) -> Option<(MapRef, Arc<str>)> {
+        let record = self.rows.get(row)?.2.clone();
+        Some((record, self.columns.get(col)?.as_str().into()))
+    }
+
+    fn header(
+        &self,
+        txn: &mut TransactionMut,
+        record: &MapRef,
+        col: &str,
+        row: usize,
+        on: bool,
+    ) {
+        if on == self.head.binary_search(&row).is_ok() {
+            record.remove(txn, &key(col, "h"));
+        } else {
+            record.insert(txn, key(col, "h"), on);
+        }
+    }
+
+    fn span(
+        &self,
+        txn: &mut TransactionMut,
+        record: &MapRef,
+        col: &str,
+        (row, column): (usize, usize),
+        [width, height]: [usize; 2],
+    ) {
+        let cols: Vec<Any> = self
+            .columns
+            .iter()
+            .skip(column + 1)
+            .take(width.saturating_sub(1))
+            .map(|c| Any::from(c.as_str()))
+            .collect();
+        let rows: Vec<Any> = self
+            .rows
+            .iter()
+            .skip(row + 1)
+            .take(height.saturating_sub(1))
+            .map(|r| Any::from(r.0.to_string()))
+            .collect();
+        for (field, members) in [("cols", cols), ("rows", rows)] {
+            if members.is_empty() {
+                record.remove(txn, &key(col, field));
+            } else {
+                record.insert(txn, key(col, field), Any::from(members));
+            }
+        }
+    }
+}
+
+/// Empties a cell's text and everything stored beside it but its spans.
+fn clear_cell(txn: &mut TransactionMut, record: &MapRef, col: &str) {
+    if let Some(Out::YText(text)) = record.get(txn, col) {
+        let len = text.len(txn);
+        if len > 0 {
+            text.remove_range(txn, 0, len);
+        }
+    }
+    for field in ["k", "ls", "h", "w"] {
+        record.remove(txn, &key(col, field));
+    }
 }
 
 fn set_kind_at(

@@ -1,8 +1,8 @@
 use gpui::ClipboardItem;
 
-use myelin_core::node::InlineObject;
+use myelin_core::{html, markdown, node::InlineObject};
 
-use super::{Document, Kind, Marks, NodeData, OBJECT, PageEdit, page};
+use super::{Document, Kind, Marks, NodeData, OBJECT, PageEdit, cell::block_at, page};
 use crate::blocks::page::para::note_link_label;
 
 const PREFIX: &str = "myelin-page-v1:";
@@ -129,31 +129,65 @@ impl PageEdit {
     }
 
     pub fn paste(&mut self, doc: &mut Document, s: &str) {
-        self.paste_content(doc, s, None);
+        self.paste_content(doc, s, None, false);
     }
 
+    /// Whether the caret is in a block that takes text as it is.
+    fn verbatim_here(&self, doc: &Document) -> bool {
+        let kind = match &self.cell {
+            Some(c) => self
+                .table(doc)
+                .map(|t| block_at(t, c.row, c.col, self.cell_sel().start).1.kind),
+            None => {
+                let (lo, hi) = self.sel();
+                let node = doc.nodes(self.id).get(lo.node);
+                node.filter(|_| lo.node == hi.node).map(|n| n.kind.clone())
+            }
+        };
+        matches!(kind, Some(Kind::Code { .. } | Kind::Math | Kind::Mermaid))
+    }
+
+    /// Takes the clipboard as the pin does: its own nodes, else markdown found in the text,
+    /// else the HTML, else the lines.
     pub fn paste_clipboard(&mut self, doc: &mut Document, item: &ClipboardItem) {
         let text = item.text().unwrap_or_default();
-        let nodes = item.metadata().and_then(|m| decode(m, &text));
+        let own = item.metadata().and_then(|m| decode(m, &text));
+        let mut from_markdown = false;
+        let nodes = own.or_else(|| {
+            if !text.is_empty() && self.verbatim_here(doc) {
+                return None;
+            }
+            if markdown::is_markdown(&text) {
+                let nodes = markdown::parse(&text);
+                if nodes.iter().any(|n| n.kind != Kind::Para) {
+                    from_markdown = true;
+                    return Some((nodes, Vec::new()));
+                }
+            }
+            let parsed = html::parse(item.html()?)?;
+            Some((parsed.nodes, parsed.colors))
+        });
         let nodes = nodes.map(|(mut nodes, colors)| {
             doc.adopt_node_colors(&mut nodes, &colors);
             nodes
         });
-        self.paste_content(doc, &text, nodes);
+        self.paste_content(doc, &text, nodes, from_markdown);
     }
 
-    fn paste_content(&mut self, doc: &mut Document, s: &str, nodes: Option<Vec<NodeData>>) {
+    fn paste_content(
+        &mut self,
+        doc: &mut Document,
+        s: &str,
+        nodes: Option<Vec<NodeData>>,
+        from_markdown: bool,
+    ) {
         let (lo, hi) = self.sel();
-        let raw = lo.node == hi.node
-            && doc
-                .nodes(self.id)
-                .get(lo.node)
-                .is_some_and(|n| matches!(n.kind, Kind::Code { .. }));
-        if s.is_empty() && (nodes.is_none() || raw || self.cell.is_some()) {
+        let raw = self.cell.is_none() && self.verbatim_here(doc) && !s.is_empty();
+        if s.is_empty() && nodes.is_none() {
             return;
         }
         if self.cell.is_some() {
-            return self.paste_cells(doc, s, nodes);
+            return self.paste_cells(doc, s, nodes, from_markdown);
         }
         self.run(doc, |d, id| {
             if raw {

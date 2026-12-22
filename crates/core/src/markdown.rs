@@ -517,6 +517,87 @@ pub fn caption_source(caption: &NodeData) -> String {
     s
 }
 
+/// Whether pasted text reads as markdown to the pin (`markdown/paste.ts`): its parser finds a
+/// block other than a paragraph.
+pub fn is_markdown(text: &str) -> bool {
+    let mut previous = None;
+    text.split('\n').any(|line| {
+        let line = line.trim_end_matches('\r');
+        let header = previous.replace(line);
+        is_block_line(line)
+            || header.is_some_and(|h| is_table_start(h, line))
+            || has_image(line)
+    })
+}
+
+fn is_block_line(line: &str) -> bool {
+    let t = line.trim();
+    let after = |s: &str| s.starts_with(char::is_whitespace);
+    let run = |c: char| t.len() >= 3 && t.chars().all(|x| x == c);
+    let indented = line.trim_start();
+    let digits = indented.len()
+        - indented
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .len();
+    let hashes = line.len() - line.trim_start_matches('#').len();
+    t == PAGE_BREAK
+        || t.starts_with("```")
+        || t == "$$"
+        || (t.len() > 4 && t.starts_with("$$") && t.ends_with("$$"))
+        || run('-')
+        || run('*')
+        || ((1..=6).contains(&hashes) && after(&line[hashes..]))
+        || indented.strip_prefix(['-', '*', '+']).is_some_and(after)
+        || (digits > 0 && indented[digits..].strip_prefix('.').is_some_and(after))
+        || line.starts_with('>')
+}
+
+/// A row with a pipe over a `|---|` divider.
+fn is_table_start(row: &str, divider: &str) -> bool {
+    let cells = |s: &str| {
+        let s = s.trim();
+        let s = s.strip_prefix('|').unwrap_or(s);
+        let s = s.strip_suffix('|').unwrap_or(s);
+        s.replace("\\\\", "").replace("\\|", "").split('|').count()
+    };
+    let inner = divider.trim();
+    let inner = inner.strip_prefix('|').unwrap_or(inner);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    row.contains('|')
+        && cells(row) >= 2
+        && inner.contains('|')
+        && inner.split('|').all(|c| {
+            let c = c.trim();
+            let c = c.strip_prefix(':').unwrap_or(c);
+            let c = c.strip_suffix(':').unwrap_or(c);
+            c.len() >= 3 && c.bytes().all(|b| b == b'-')
+        })
+}
+
+/// An `![alt](src)` anywhere in the line; one pass, however many brackets it has.
+fn has_image(line: &str) -> bool {
+    let (mut from, mut paren) = (0, 0);
+    while let Some(start) = line[from..].find("![").map(|i| from + i) {
+        let Some(close) = line[start + 2..].find(']').map(|i| start + 2 + i) else {
+            return false;
+        };
+        from = close + 1;
+        if !line[from..].starts_with('(') {
+            continue;
+        }
+        if paren < close + 2 {
+            let Some(end) = line[close + 2..].find(')').map(|i| close + 2 + i) else {
+                return false;
+            };
+            paren = end;
+        }
+        if paren > close + 2 {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn parse(md: &str) -> Vec<NodeData> {
     let opts = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES

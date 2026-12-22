@@ -1,10 +1,10 @@
-use std::{num::NonZeroU32, ops::Range};
+use std::ops::Range;
 
 use myelin_core::{
     block::Id,
     doc::Document,
     node::{Kind, MarkEdit, Marks, NodeData, OBJECT, Pos},
-    table::{Align, Table},
+    table::{Align, MAX_PASTED_CELLS, PastedCell, Table},
 };
 
 use super::{
@@ -339,6 +339,18 @@ impl PageEdit {
         let Some(cr) = self.cell_ref() else {
             return false;
         };
+        // An arrow onto a formula opens it, as on the page.
+        if !extend && sel.is_empty() && c.from.is_none() {
+            let at = match dir {
+                Dir::Right => Some(c.head),
+                Dir::Left => c.head.checked_sub(1),
+                _ => None,
+            };
+            if let Some(at) = at.filter(|&at| self.cell_formula(doc, at).is_some()) {
+                self.open_cell_formula(doc, at);
+                return true;
+            }
+        }
         if let Some(from) = c.from {
             if extend {
                 if let Some(next) = self.neighbor(doc, dir) {
@@ -426,11 +438,10 @@ impl PageEdit {
                     };
                     to(self, h, true);
                 } else if up && k.line > lines.start || !up && k.line + 1 < lines.end {
-                    to(
-                        self,
-                        laid.cell_line_hit(if up { k.line - 1 } else { k.line + 1 }, goal),
-                        true,
-                    );
+                    let line = if up { k.line - 1 } else { k.line + 1 };
+                    to(self, laid.cell_line_hit(line, goal), true);
+                    let l = &laid.cells[line].line;
+                    self.open_formula_at(doc, [goal, l.pos[1] + l.h / 2.0]);
                 } else if let Some(next) = self.neighbor(doc, dir) {
                     let r = laid.cell_lines(CellRef {
                         row: next.0,
@@ -441,6 +452,9 @@ impl PageEdit {
                     let off = laid.cell_line_hit(line, goal);
                     self.goto(doc, next.0, next.1, CellAt::Off(off));
                     self.goal = Some(goal);
+                    if let Some(l) = laid.cells.get(line) {
+                        self.open_formula_at(doc, [goal, l.line.pos[1] + l.line.h / 2.0]);
+                    }
                 } else {
                     self.exit(doc, !up);
                 }
@@ -879,6 +893,7 @@ impl PageEdit {
         doc: &mut Document,
         s: &str,
         nodes: Option<Vec<NodeData>>,
+        from_markdown: bool,
     ) {
         if let Some([node]) = nodes.as_deref()
             && let Kind::Table(source) = &node.kind
@@ -910,8 +925,23 @@ impl PageEdit {
                 .map(|line| NodeData::plain(Kind::Para, line))
                 .collect(),
         };
+        let selected = self.cell.as_ref().is_some_and(|c| c.from.is_some());
+        // As the pin's table paste, unless its markdown handler took it first: every selected
+        // cell gets a copy.
+        if selected && !from_markdown {
+            let cell = PastedCell {
+                header: false,
+                span: [1, 1],
+                widths: Vec::new(),
+                blocks,
+            };
+            if let Some(source) = Table::from_rows(vec![vec![cell]]) {
+                self.paste_grid(doc, &source);
+            }
+            return;
+        }
         doc.page_undo_boundary(self.id);
-        if self.cell.as_ref().is_some_and(|c| c.from.is_some()) {
+        if selected {
             self.clear_cells(doc);
         }
         let range = self.cell_sel();
@@ -927,50 +957,44 @@ impl PageEdit {
         }
     }
 
-    /// Lays a copied block of cells over the table from the selection's first cell, growing it to fit.
-    // ponytail: merged cells in the copied block land unmerged.
+    /// The pin's table paste: the cells go down from the caret's, or are cut or repeated to
+    /// cover the selected ones.
     fn paste_grid(&mut self, doc: &mut Document, source: &Table) {
         let Some(c) = self.cell.clone() else { return };
         let (id, n) = (self.id, c.node);
         let Some(t) = self.table(doc) else { return };
-        let [(r0, c0), _] = t.rect(c.from.unwrap_or((c.row, c.col)), (c.row, c.col));
-        let (rows, cols) = (t.row_count(), t.columns.len());
+        // The two cells' own box, as the pin takes it: a merged cell reaching out of it is split.
+        let ends = [c.from.unwrap_or((c.row, c.col)), (c.row, c.col)];
+        let far = ends.map(|(r, c)| {
+            let [w, h] = t.span(r, c);
+            (r + h - 1, c + w - 1)
+        });
+        let (r0, c0) = (ends[0].0.min(ends[1].0), ends[0].1.min(ends[1].1));
+        let (r1, c1) = (far[0].0.max(far[1].0), far[0].1.max(far[1].1));
+        let clipped;
+        let cells = if c.from.is_some() {
+            let Some(fit) = source.clipped(c1 - c0 + 1, r1 - r0 + 1) else {
+                return;
+            };
+            clipped = fit;
+            &clipped
+        } else {
+            source
+        };
+        let (rows, cols) = (cells.row_count(), cells.columns.len());
+        let (height, width) = (t.row_count(), t.columns.len());
+        let grows = r0 + rows > height || c0 + cols > width;
+        if grows && (r0 + rows).max(height) * (c0 + cols).max(width) > MAX_PASTED_CELLS {
+            return;
+        }
         doc.page_undo_boundary(id);
-        for at in rows..r0 + source.row_count() {
-            doc.table_add_row(id, n, at);
-        }
-        for at in cols..c0 + source.columns.len() {
-            doc.table_add_col(id, n, at);
-        }
-        for r in 0..source.row_count() {
-            for col in 0..source.columns.len() {
-                let (row, column) = (r0 + r, c0 + col);
-                let width = source.width(r, col);
-                if self
-                    .table(doc)
-                    .is_some_and(|t| t.width(row, column) != width)
-                {
-                    let width = width.and_then(NonZeroU32::new);
-                    doc.set_table_width(id, n, row, column, width);
-                }
-                if source.anchor(r, col) != (r, col) {
-                    continue;
-                }
-                let Some(Kind::Table(t)) = doc.nodes(id).get(n).map(|x| &x.kind) else {
-                    return;
-                };
-                let Some(key) = t.columns.get(column).cloned() else {
-                    continue;
-                };
-                doc.clear_table_cells(id, n, &[(row, column)]);
-                doc.replace_table_cell(id, n, row, &key, 0..0, &source.blocks(r, col));
-                let spacing = source.data(r, col).and_then(|d| d.spacing);
-                doc.set_table_spacing(id, n, &[(row, column)], spacing);
-            }
-        }
+        doc.paste_table_cells(id, n, (r0, c0), cells);
         doc.page_undo_boundary(id);
         self.seen = doc.blocks_rev();
         self.goto(doc, r0, c0, CellAt::Start);
+        if rows * cols > 1 {
+            self.select_cells((r0, c0), (r0 + rows - 1, c0 + cols - 1));
+        }
     }
 
     /// Starts dragging the boundary after column `index` of the table at `node`.

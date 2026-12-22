@@ -36,6 +36,8 @@ object MoblServices {
             "appearance" -> activity.resources.configuration.uiMode.toString()
             "clipboardRead" -> activity.getSystemService(ClipboardManager::class.java)
                 .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(activity)?.toString()
+            "clipboardReadHtml" -> activity.getSystemService(ClipboardManager::class.java)
+                .primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.htmlText
             "clipboardWrite" -> {
                 activity.getSystemService(ClipboardManager::class.java)
                     .setPrimaryClip(ClipData.newPlainText("text", arg))

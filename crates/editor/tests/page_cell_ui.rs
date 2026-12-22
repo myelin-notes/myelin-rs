@@ -1,9 +1,12 @@
 use editor::{Editor, session::Session};
-use gpui::{AppContext as _, Modifiers, MouseButton, Pixels, PlatformInput, Point, point, px};
+use gpui::{
+    AppContext as _, ClipboardEntry, ClipboardItem, ClipboardString, Image, ImageFormat,
+    Modifiers, MouseButton, Pixels, PlatformInput, Point, point, px,
+};
 use myelin_core::{
     block::{BlockId, BlockKind, Page},
     doc::Document,
-    node::{Kind, NodeData},
+    node::{Kind, NodeData, OBJECT},
     table::Table,
 };
 use ui::testing::{Harness, run};
@@ -219,8 +222,106 @@ fn a_click_on_a_cell_checkbox_ticks_it_and_a_formula_block_opens_its_source() {
     assert!(ui.find("popover-field").is_none());
 }
 
+fn png() -> Vec<u8> {
+    let mut out = std::io::Cursor::new(Vec::new());
+    image::RgbaImage::new(100, 50)
+        .write_to(&mut out, image::ImageFormat::Png)
+        .unwrap();
+    out.into_inner()
+}
+
+fn a_pasted_image_wins_over_the_text_beside_it() {
+    let (mut ui, page, at) = open(words());
+    press(&mut ui, at(0, 0));
+    release(&mut ui, at(0, 0));
+    let blocks = |ui: &mut Harness| {
+        edit(ui, |doc, _| {
+            let layer = doc.layers()[0].id;
+            doc.blocks(layer)
+                .iter()
+                .filter(|b| matches!(b.kind, BlockKind::Image(_)))
+                .count()
+        })
+    };
+    ui.cx.update(|cx| {
+        let text = ClipboardString::new("alt text".into());
+        let image = Image::from_bytes(ImageFormat::Png, png());
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::String(text), ClipboardEntry::Image(image)],
+        })
+    });
+    ui.press("secondary-v");
+    redraw(&mut ui);
+    assert_eq!(blocks(&mut ui), 1);
+    assert_eq!(table(&mut ui, page).cell(0, 0), Some("a"));
+
+    // Bytes that are no image leave the text to be pasted.
+    ui.cx.update(|cx| {
+        let text = ClipboardString::new("!".into());
+        let image = Image::from_bytes(ImageFormat::Png, b"no".to_vec());
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::String(text), ClipboardEntry::Image(image)],
+        })
+    });
+    ui.press("secondary-v");
+    redraw(&mut ui);
+    assert_eq!(blocks(&mut ui), 1);
+    assert!(table(&mut ui, page).cell(0, 0).unwrap().contains('!'));
+
+    // The same in the page's own text, under the table.
+    press(&mut ui, at(1, 0));
+    release(&mut ui, at(1, 0));
+    ui.press("down");
+    ui.cx.update(|cx| {
+        let text = ClipboardString::new("alt text".into());
+        let image = Image::from_bytes(ImageFormat::Png, png());
+        cx.write_to_clipboard(ClipboardItem {
+            entries: vec![ClipboardEntry::String(text), ClipboardEntry::Image(image)],
+        })
+    });
+    ui.press("secondary-v");
+    redraw(&mut ui);
+    assert_eq!(blocks(&mut ui), 2);
+    let after = edit(&mut ui, |doc, _| doc.nodes(page)[1].text.clone());
+    assert_eq!(after, "");
+}
+
+fn a_click_on_a_formula_in_a_cell_opens_its_field_and_typing_changes_it() {
+    let mut t = words();
+    t.header[0] = OBJECT.into();
+    let data = t.data_mut(0, 0);
+    data.objects = vec![(0, "x^2".into())];
+    data.runs = vec![(OBJECT.len_utf8(), Default::default())];
+    let (mut ui, page, at) = open(t);
+    let handle = ui.get("column-resize-0-0").bounds.expect("bounds");
+    let y = at(0, 0).y;
+    // Sweep the cell leftwards until the formula is under the pointer.
+    let mut x = handle.center().x - px(20.0);
+    while ui.find("popover-field").is_none() && x > px(0.0) {
+        x -= px(4.0);
+        press(&mut ui, point(x, y));
+        release(&mut ui, point(x, y));
+        redraw(&mut ui);
+    }
+    assert!(ui.find("popover-field").is_some());
+    typ(&mut ui, "+1");
+    ui.press("enter");
+    redraw(&mut ui);
+    assert!(ui.find("popover-field").is_none());
+    let content = table(&mut ui, page).content(0, 0);
+    assert_eq!(content.objects, [(0, "x^2+1".to_string())]);
+}
+
 fn main() {
     run(&[
+        (
+            "a_pasted_image_wins_over_the_text_beside_it",
+            a_pasted_image_wins_over_the_text_beside_it,
+        ),
+        (
+            "a_click_on_a_formula_in_a_cell_opens_its_field_and_typing_changes_it",
+            a_click_on_a_formula_in_a_cell_opens_its_field_and_typing_changes_it,
+        ),
         (
             "dragging_across_cells_selects_the_block_that_keys_apply_to",
             dragging_across_cells_selects_the_block_that_keys_apply_to,

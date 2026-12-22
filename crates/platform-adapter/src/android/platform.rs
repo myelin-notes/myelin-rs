@@ -10,11 +10,12 @@ use std::{
 use anyhow::{Result, anyhow};
 use futures::channel::oneshot;
 use gpui::{
-    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, Bounds, ClipboardItem,
-    CursorStyle, DisplayId, DummyKeyboardMapper, ForegroundExecutor, HapticFeedbackStyle,
-    Keymap, Menu, MenuItem, PathPromptOptions, Pixels, Platform, PlatformDisplay,
-    PlatformKeyboardLayout, PlatformKeyboardMapper, PlatformTextSystem, PlatformWindow, Point,
-    PromptButton, Task, ThermalState, WindowAppearance, WindowParams,
+    Action, AnyWindowHandle, AppLifecyclePhase, BackgroundExecutor, Bounds, ClipboardEntry,
+    ClipboardItem, ClipboardString, CursorStyle, DisplayId, DummyKeyboardMapper,
+    ForegroundExecutor, HapticFeedbackStyle, Keymap, Menu, MenuItem, PathPromptOptions, Pixels,
+    Platform, PlatformDisplay, PlatformKeyboardLayout, PlatformKeyboardMapper,
+    PlatformTextSystem, PlatformWindow, Point, PromptButton, Task, ThermalState,
+    WindowAppearance, WindowParams,
 };
 use gpui_parley::ParleyTextSystem;
 use gpui_render::SwashGlyphRasterizer;
@@ -318,7 +319,17 @@ impl Platform for AndroidPlatform {
     }
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
-        host::sync("clipboardRead", "").map(ClipboardItem::new_string)
+        let text = host::sync("clipboardRead", "");
+        let html = host::sync("clipboardReadHtml", "");
+        if text.is_none() && html.is_none() {
+            return None;
+        }
+        Some(ClipboardItem {
+            entries: vec![ClipboardEntry::String(ClipboardString {
+                html,
+                ..ClipboardString::new(text.unwrap_or_default())
+            })],
+        })
     }
 
     fn write_to_clipboard(&self, item: ClipboardItem) {

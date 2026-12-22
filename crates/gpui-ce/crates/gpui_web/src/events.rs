@@ -1065,15 +1065,26 @@ impl WebWindowInner {
                 }
             }
 
-            if text.is_none() && image_files.is_empty() {
+            let html = clipboard_data
+                .get_data("text/html")
+                .ok()
+                .filter(|html| !html.is_empty());
+            let string = (text.is_some() || html.is_some()).then(|| ClipboardString {
+                html,
+                ..ClipboardString::new(text.unwrap_or_default())
+            });
+
+            if string.is_none() && image_files.is_empty() {
                 return;
             }
             event.prevent_default();
 
             if image_files.is_empty() {
-                if let Some(text) = text {
+                if let Some(string) = string {
                     this.with_input_handler(|handler| {
-                        handler.paste(ClipboardItem::new_string(text));
+                        handler.paste(ClipboardItem {
+                            entries: vec![ClipboardEntry::String(string)],
+                        });
                     });
                 }
                 return;
@@ -1082,9 +1093,7 @@ impl WebWindowInner {
             let this = Rc::clone(&this);
             wasm_bindgen_futures::spawn_local(async move {
                 let mut entries = Vec::new();
-                if let Some(text) = text {
-                    entries.push(ClipboardEntry::String(ClipboardString::new(text)));
-                }
+                entries.extend(string.map(ClipboardEntry::String));
                 for (format, file) in image_files {
                     match crate::platform::read_blob_bytes(&file).await {
                         Ok(bytes) => {

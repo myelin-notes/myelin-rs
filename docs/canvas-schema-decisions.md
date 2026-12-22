@@ -513,3 +513,11 @@ On a page or PDF, an unreadable placement of a cut piece ended the search and th
 ## D111 — One UUID in two buckets
 
 No known writer produces this, but an importer could, and attached ink then differed between two loads of one file. A lets the bucket with the smallest UUID hold the element, separately for strokes and blocks. B makes bucket and UUID together the identity. Selected A, because locks, anchors, selection and undo address elements by UUID alone. It stores nothing. The check must not add noticeably to load time.
+
+## D112 — Pasting into pages and tables
+
+HTML from the clipboard is read by a small parser of our own under fixed limits, since no HTML parser is compiled for our targets. As in Tauri, an image wins over text, then text that is Markdown, then HTML, then plain lines. Nothing new is stored. Three differences from Tauri are kept:
+
+- Content copied in this editor is pasted as copied before the Markdown rule applies. Tauri turns a copied code block that holds `# x` into a heading.
+- Text pasted into a code, math or Mermaid block stays text. Tauri replaces the block when the text looks like Markdown.
+- A Markdown table pasted into a cell fills cells. Tauri splits the outer table around it.

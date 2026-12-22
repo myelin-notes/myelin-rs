@@ -305,7 +305,7 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] D71 is implemented. Core also refuses to remove the last visible page, as Tauri does.
 - [x] Images are added from a file, the clipboard or a drop, keep their original bytes, and can be cropped with undo. Missing media draws a placeholder.
 - [x] Flags are placed, labelled, anchored, listed and retyped. Definitions come from the repository, and changing one redraws the canvas without writing to it.
-- [ ] An image on the clipboard cannot be pasted while a page is being edited.
+- [x] An image on the clipboard is pasted while a page is edited, also when text came with it (`page_paste`). Android does not read clipboard images yet.
 - [x] D67 is implemented. Custom colours persist for ink, shapes, text boxes and formulas, and the entry is written with the first object that uses it. A coloured stroke stores nothing extra. The first custom colour adds about 60 bytes to a document and each further one about 20. Palette changes do not touch layer epochs or geometry.
 - [x] Toolbar swatches are saved per tool in the repository in Tauri's format. Selected shapes can change thickness.
 - [x] Swatches added before the repository opens are kept, web saves swatches in its preferences, and the client's repository binding is tested (client `swatches`). The web build compiles.
@@ -327,8 +327,9 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] First edits of different style properties of one node or column by two peers both survive.
 - [x] Table cells have Markdown shortcuts, a link popover, checkboxes, drawn math and diagram blocks, and export and range selection tests. First typing in a cell made by a concurrent row and column keeps both texts (D97). The caret and an open popover follow their cell when a peer adds, moves or removes rows and columns.
 - [x] D99 cell widths (`colwidth`) are stored, sized from, copied and kept through peers, merges, undo and reload.
-- [ ] The Rust editor does not read HTML from the clipboard. In Tauri that is the only way a table arrives with cell widths, so until then they come only from existing data and copies.
-- [ ] Tables still open: an inline formula in a cell cannot be opened for editing, and pasting copied merged cells into a table leaves them unmerged.
+- [x] HTML from the clipboard becomes page nodes and tables with merged cells and widths (`html`, `page_paste`, D112). Real clipboards of browsers and office apps are a release check, and Linux does not offer HTML.
+- [ ] Copying writes no HTML, so formatting is lost when pasting into other apps. Tauri writes it.
+- [x] An inline formula in a cell opens for editing, and copied merged cells stay merged. Table paste agreed with prosemirror-tables on 4,383 random cases, with two bugs of that library left out.
 - [x] D49, D77 and D78 are implemented. Pen strokes keep their style and compressed input samples through save, reload, cuts, resize and copies. The thickness of drawn ink can be changed with undo, together with shapes. Samples are not decoded when a document opens, draws or erases.
 - [x] Restyling from samples after a reload was compared with the full-precision pipeline for fine, default and bold nibs on deterministic streams. The 99th percentile error is at most 0.66 px. One end cap on a slow 1000 Hz stroke differs by 8 px.
 - [x] Undo, erasing, loading attached ink and bulk deletion no longer grow quadratically. Preliminary optimized timings from single runs on a shared machine: undoing the deletion of 4,800 cut pieces fell from 33.8 s to 42 ms, precise erasing of 1,600 attached inks from 2.5 s to 36 ms, and loading 100,000 strokes with 4,000 attached from 402 to 51 ms. The wire format is unchanged.

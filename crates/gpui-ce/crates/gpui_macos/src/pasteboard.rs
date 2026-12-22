@@ -68,21 +68,13 @@ impl Pasteboard {
             }
         }
 
-        // Next, check for a plain string.
-        if let Some(string_entry) = self.read_string_from_pasteboard() {
-            return Some(ClipboardItem {
-                entries: vec![string_entry],
-            });
-        }
+        // Next, check for a plain string, and keep an image copied beside it.
+        let string = self.read_string_from_pasteboard();
+        let image = ImageFormat::iter().find_map(|format| self.read_image(format));
+        let mut entries: Vec<_> = string.into_iter().collect();
+        entries.extend(image.into_iter().flat_map(|item| item.entries));
 
-        // Finally, try the various supported image types.
-        for format in ImageFormat::iter() {
-            if let Some(item) = self.read_image(format) {
-                return Some(item);
-            }
-        }
-
-        None
+        (!entries.is_empty()).then_some(ClipboardItem { entries })
     }
 
     fn read_image(&self, format: ImageFormat) -> Option<ClipboardItem> {
@@ -107,15 +99,22 @@ impl Pasteboard {
 
     fn read_string_from_pasteboard(&self) -> Option<ClipboardEntry> {
         let string_type = NSString::from_str("public.utf8-plain-text");
-        if !self
-            .inner
-            .types()
-            .is_some_and(|types| types.iter().any(|kind| kind.isEqualToString(&string_type)))
-        {
+        let has = |wanted: &NSString| {
+            self.inner
+                .types()
+                .is_some_and(|types| types.iter().any(|kind| kind.isEqualToString(wanted)))
+        };
+        let html_type = NSString::from_str("public.html");
+        let html = has(&html_type)
+            .then(|| self.data_for_type(&html_type))
+            .flatten()
+            .map(|bytes| String::from_utf8_lossy(&bytes).into_owned());
+
+        if !has(&string_type) && html.is_none() {
             return None;
         }
 
-        let text_bytes = self.data_for_type(&string_type)?;
+        let text_bytes = self.data_for_type(&string_type).unwrap_or_default();
         let text = String::from_utf8_lossy(&text_bytes).to_string();
         let metadata = self
             .data_for_type(&self.text_hash_type)
@@ -131,7 +130,11 @@ impl Pasteboard {
                 }
             });
 
-        Some(ClipboardEntry::String(ClipboardString { text, metadata }))
+        Some(ClipboardEntry::String(ClipboardString {
+            text,
+            metadata,
+            html,
+        }))
     }
 
     fn data_for_type(&self, kind: &NSPasteboardType) -> Option<Vec<u8>> {
@@ -162,6 +165,7 @@ impl Pasteboard {
                 let mut combined = ClipboardString {
                     text: String::new(),
                     metadata: None,
+                    html: None,
                 };
 
                 for entry in item.entries {

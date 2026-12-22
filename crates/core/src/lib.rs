@@ -3,6 +3,7 @@ pub mod block;
 pub mod camera;
 pub mod code;
 pub mod doc;
+pub mod html;
 pub mod markdown;
 pub mod node;
 pub mod recognize;

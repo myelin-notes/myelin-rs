@@ -1,11 +1,11 @@
-//! The popover's side of table cells: the formula or diagram block holding the caret, and links.
+//! The popover's side of table cells: formulas, the math or diagram block holding the caret, and links.
 
 use std::ops::Range;
 
 use myelin_core::{
     block::Id,
     doc::Document,
-    node::{Kind, MarkEdit},
+    node::{Kind, MarkEdit, NodeData, OBJECT},
 };
 
 use super::{CellAt, NestKind, Nested, PageEdit, cell::block_at, nest::Nest};
@@ -32,6 +32,46 @@ impl PageEdit {
             at: Some(start),
             text: block.text,
         })
+    }
+
+    /// The inline formula at byte `at` of the caret's cell.
+    pub(super) fn cell_formula(&self, doc: &Document, at: usize) -> Option<Nested> {
+        let c = self.cell.as_ref()?;
+        let content = self.table(doc)?.content(c.row, c.col);
+        let (_, latex) = content.objects.into_iter().find(|o| o.0 == at)?;
+        Some(Nested {
+            kind: NestKind::Inline,
+            node: c.node,
+            at: Some(at),
+            text: latex,
+        })
+    }
+
+    /// Puts the caret on the formula at byte `at` of the caret's cell and opens it.
+    pub(super) fn open_cell_formula(&mut self, doc: &mut Document, at: usize) {
+        let Some(id) = self.cell.as_ref().and_then(|c| self.node_id(doc, c.node)) else {
+            return;
+        };
+        if self.cell_formula(doc, at).is_some() {
+            doc.page_undo_boundary(self.id);
+            self.set_cell(at, at, false);
+            self.nest = Some(Nest::Inline { id, at });
+        }
+    }
+
+    /// Opens the formula of the caret's cell drawn over `(x, y)`.
+    pub(super) fn open_formula_at(&mut self, doc: &mut Document, [x, y]: [f32; 2]) -> bool {
+        let (Some(cr), Some(laid)) = (self.cell_ref(), self.laid.clone()) else {
+            return false;
+        };
+        let found = laid.objects.iter().find_map(|o| {
+            let at = o.at.filter(|_| o.node == cr.node)?;
+            let [left, top, w, h] = o.rect;
+            (left <= x && x < left + w && top <= y && y < top + h).then_some(at)
+        });
+        let Some(at) = found else { return false };
+        self.open_cell_formula(doc, at);
+        self.nest.is_some()
     }
 
     /// Selects `from..to` of the cell's text and opens the address popover on it.
@@ -61,6 +101,26 @@ impl PageEdit {
             return;
         };
         match n.at {
+            Some(at) if n.kind == NestKind::Inline => {
+                let latex = text.replace('\n', " ");
+                if latex.trim().is_empty() {
+                    return self.cell_nested_delete(doc);
+                }
+                if latex != n.text {
+                    let mut end = 0;
+                    let marks = t.content(c.row, c.col).runs().into_iter().find(|run| {
+                        end += run.0;
+                        end > at
+                    });
+                    let mut atom = NodeData::new(Kind::Para);
+                    atom.text = OBJECT.into();
+                    atom.objects = vec![(0, latex)];
+                    atom.marks = marks.map(|run| vec![(1, run.1)]).unwrap_or_default();
+                    doc.replace_table_cell(self.id, c.node, c.row, &col, at..at + 1, &[atom]);
+                    // The field has the caret; the cell's stays on the formula.
+                    self.set_cell(at, at, false);
+                }
+            }
             Some(start) if text != n.text => {
                 // Only the part that changed, so a peer's typing elsewhere in the source survives.
                 let same = |a: &mut dyn Iterator<Item = (char, char)>| {
@@ -113,6 +173,10 @@ impl PageEdit {
             return self.set_cell(at, at, false);
         }
         let Some(start) = n.at else { return };
+        if n.kind == NestKind::Inline {
+            let at = start + usize::from(!back);
+            return self.set_cell(at, at, false);
+        }
         let end = start + n.text.len();
         if back {
             return match start.checked_sub(1) {
@@ -145,7 +209,12 @@ impl PageEdit {
             return;
         };
         doc.page_undo_boundary(self.id);
-        doc.set_table_cell_kind(self.id, c.node, c.row, &col, start, &Kind::Para);
+        if n.kind == NestKind::Inline {
+            self.nest = None;
+            doc.edit_table_cell(self.id, c.node, c.row, &col, start..start + 1, "");
+        } else {
+            doc.set_table_cell_kind(self.id, c.node, c.row, &col, start, &Kind::Para);
+        }
         doc.page_undo_boundary(self.id);
         self.seen = doc.blocks_rev();
         self.set_cell(start, start, false);

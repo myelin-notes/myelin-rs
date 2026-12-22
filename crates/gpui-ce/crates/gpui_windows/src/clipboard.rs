@@ -28,6 +28,8 @@ static CLIPBOARD_HASH_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal text hash")));
 static CLIPBOARD_METADATA_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("GPUI internal metadata")));
+static CLIPBOARD_HTML_FORMAT: LazyLock<u32> =
+    LazyLock::new(|| register_clipboard_format(windows::core::w!("HTML Format")));
 static CLIPBOARD_SVG_FORMAT: LazyLock<u32> =
     LazyLock::new(|| register_clipboard_format(windows::core::w!("image/svg+xml")));
 static CLIPBOARD_GIF_FORMAT: LazyLock<u32> =
@@ -117,6 +119,20 @@ pub(crate) fn read_from_clipboard() -> Option<ClipboardItem> {
                 entries.push(entry);
                 have_files = true;
             }
+        }
+    }
+
+    if let Some(html) = read_html() {
+        let string = entries.iter_mut().find_map(|entry| match entry {
+            ClipboardEntry::String(string) => Some(string),
+            _ => None,
+        });
+        match string {
+            Some(string) => string.html = Some(html),
+            None => entries.push(ClipboardEntry::String(ClipboardString {
+                html: Some(html),
+                ..ClipboardString::new(String::new())
+            })),
         }
     }
 
@@ -229,7 +245,24 @@ fn convert_to_png(bytes: &[u8], format: ImageFormat) -> Option<Vec<u8>> {
 fn read_string() -> Option<ClipboardEntry> {
     let text = get_clipboard_string(CF_UNICODETEXT.0 as u32)?;
     let metadata = read_clipboard_metadata(&text);
-    Some(ClipboardEntry::String(ClipboardString { text, metadata }))
+    Some(ClipboardEntry::String(ClipboardString {
+        text,
+        metadata,
+        html: None,
+    }))
+}
+
+/// The fragment of a `CF_HTML` payload, which is UTF-8 under a header of byte offsets.
+fn read_html() -> Option<String> {
+    let locked = get_clipboard_data(*CLIPBOARD_HTML_FORMAT)?;
+    let bytes = locked.as_bytes();
+    let header = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]);
+    let offset = |name: &str| {
+        let (_, rest) = header.split_once(name)?;
+        rest.split(['\r', '\n']).next()?.trim().parse::<usize>().ok()
+    };
+    let fragment = bytes.get(offset("StartFragment:")?..offset("EndFragment:")?)?;
+    Some(String::from_utf8_lossy(fragment).into_owned())
 }
 
 fn read_clipboard_metadata(text: &str) -> Option<String> {

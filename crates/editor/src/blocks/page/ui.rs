@@ -439,32 +439,36 @@ impl PageEditor {
         let Some(item) = cx.read_from_clipboard() else {
             return;
         };
-        if item
-            .entries()
-            .iter()
-            .any(|entry| matches!(entry, ClipboardEntry::String(_)))
-        {
-            self.with_doc(cx, |ed, doc| ed.paste_clipboard(doc, &item));
-            return;
-        }
+        // As the pin: an image wins over whatever text or HTML came with it.
         let images = item.entries().iter().flat_map(|e| match e {
             ClipboardEntry::Image(i) => vec![i.bytes.clone()],
             ClipboardEntry::ExternalPaths(p) => read_images(p.paths()),
             ClipboardEntry::String(_) => Vec::new(),
         });
-        self.insert_images(cx, images.collect());
+        if !self.insert_images(cx, images.collect())
+            && item
+                .entries()
+                .iter()
+                .any(|entry| matches!(entry, ClipboardEntry::String(_)))
+        {
+            self.with_doc(cx, |ed, doc| ed.paste_clipboard(doc, &item));
+        }
     }
 
     /// Pasted images become canvas images hung at the caret.
-    fn insert_images(&mut self, cx: &mut Context<Self>, images: Vec<Vec<u8>>) {
-        let Some(view) = self.view.upgrade() else {
-            return;
+    fn insert_images(&mut self, cx: &mut Context<Self>, images: Vec<Vec<u8>>) -> bool {
+        let Some(view) = self.view.upgrade().filter(|_| !images.is_empty()) else {
+            return false;
         };
         let ed = &mut self.ed;
         view.update(cx, |v, vcx| {
             ed.sync(&v.doc);
+            let mut inserted = false;
             for bytes in images {
-                let caret = ed.laid.as_ref().and_then(|l| l.caret(ed.head, false));
+                let caret = ed.laid.as_ref().and_then(|l| match ed.cell_ref() {
+                    Some(cell) => l.cell_caret(cell, ed.cell_sel().start),
+                    None => l.caret(ed.head, false),
+                });
                 let rect = v
                     .doc
                     .find_block(ed.id)
@@ -473,17 +477,19 @@ impl PageEditor {
                     let at = [r[0] + c.x, r[1] + c.y];
                     let at = affine.map_or(at, |a| a.apply(at));
                     let bytes = bytes.into();
-                    crate::blocks::image::insert_in_page(
+                    let added = crate::blocks::image::insert_in_page(
                         &mut v.session,
                         &mut v.doc,
                         bytes,
                         ed.id,
                         at,
                     );
+                    inserted |= added.is_some();
                 }
             }
             vcx.notify();
-        });
+            inserted
+        })
     }
 }
 

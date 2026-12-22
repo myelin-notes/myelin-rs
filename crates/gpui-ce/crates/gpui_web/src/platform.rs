@@ -576,6 +576,7 @@ impl Platform for WebPlatform {
                 .await
                 .map_err(clipboard_read_rejection_error)?;
             let mut entries = Vec::new();
+            let mut html = None;
             let mut saw_unsupported_type = false;
             for item in js_sys::Array::from(&items).iter() {
                 let item: web_sys::ClipboardItem = item.unchecked_into();
@@ -595,6 +596,11 @@ impl Platform for WebPlatform {
                             Ok(_) => {}
                             Err(error) => log_clipboard_entry_error(&mime_type, &error),
                         }
+                    } else if mime_type == "text/html" {
+                        match read_clipboard_item_text(&item, &mime_type).await {
+                            Ok(text) => html = Some(text).filter(|h| !h.is_empty()),
+                            Err(error) => log_clipboard_entry_error(&mime_type, &error),
+                        }
                     } else if let Some(format) = ImageFormat::from_mime_type(&mime_type) {
                         match read_clipboard_item_bytes(&item, &mime_type).await {
                             Ok(bytes) => {
@@ -606,6 +612,19 @@ impl Platform for WebPlatform {
                     } else {
                         saw_unsupported_type = true;
                     }
+                }
+            }
+            if let Some(html) = html {
+                let string = entries.iter_mut().find_map(|entry| match entry {
+                    ClipboardEntry::String(string) => Some(string),
+                    _ => None,
+                });
+                match string {
+                    Some(string) => string.html = Some(html),
+                    None => entries.push(ClipboardEntry::String(ClipboardString {
+                        html: Some(html),
+                        ..ClipboardString::new(String::new())
+                    })),
                 }
             }
             if !entries.is_empty() {

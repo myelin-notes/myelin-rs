@@ -802,8 +802,9 @@ fn rich_clipboard_uses_plain_text_in_code_and_when_metadata_is_stale() {
     );
     r.at(2, 0);
     r.ed.paste_clipboard(&mut r.doc, &stale);
-    assert_eq!(r.texts()[2], "# new");
-    assert_eq!(r.kinds()[2], Kind::Para);
+    // Read as the pin reads any text: markdown in it makes its blocks.
+    assert_eq!(r.texts()[2], "new");
+    assert_eq!(r.kinds()[2], Kind::Heading(1));
 }
 
 #[test]

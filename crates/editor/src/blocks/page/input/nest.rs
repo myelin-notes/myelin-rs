@@ -69,6 +69,7 @@ impl PageEdit {
         let nodes = self.nodes(doc);
         let by_id = |id: Id| nodes.iter().position(|n| n.id == id);
         match &self.nest {
+            Some(Nest::Inline { at, .. }) if self.cell.is_some() => self.cell_formula(doc, *at),
             Some(Nest::Inline { id, at }) => {
                 let node = by_id(*id)?;
                 let (_, latex) = nodes[node].objects.iter().find(|(o, _)| o == at)?;

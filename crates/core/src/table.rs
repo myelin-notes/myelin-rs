@@ -1,3 +1,7 @@
+mod paste;
+
+pub use paste::{MAX_PASTED_CELLS, PastedCell};
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,

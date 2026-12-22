@@ -841,6 +841,12 @@ impl PageEdit {
             return false;
         }
         if let Some(cr) = laid.cell_at(p) {
+            if laid.picture_at(p).is_some_and(|o| o.at.is_some())
+                && self.enter_cell(doc, cr.node, cr.row, cr.col, cell::CellAt::Start)
+                && self.open_formula_at(doc, p)
+            {
+                return false;
+            }
             self.click_cell(doc, &laid, cr, p, count, shift);
             return true;
         }
