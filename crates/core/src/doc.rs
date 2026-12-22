@@ -353,6 +353,8 @@ pub struct Document {
     routed: HashSet<Arc<str>>,
     /// Placements written for pieces that did not move, which a lock on them must not hold back.
     pinned: HashSet<(Id, Arc<[u8]>)>,
+    /// Each owner's cut parents, held only while `move_together` runs.
+    moving_cuts: HashMap<Id, HashMap<Id, Id>>,
     layer_order: ArrayRef,
     layers: Vec<Layer>,
     peer: Arc<str>,
@@ -637,6 +639,7 @@ impl Document {
             unprojected_ink: BTreeSet::new(),
             routed: HashSet::new(),
             pinned: HashSet::new(),
+            moving_cuts: HashMap::new(),
             layer_order,
             layers: Vec::new(),
             peer: Id::new().to_string().into(),
@@ -1053,7 +1056,30 @@ impl Document {
             .filter_map(|key| key.parse().ok())
             .collect();
         let affected = if !affected.is_empty() || (previous_routes.is_some() && !moved) {
-            destinations::affected_component(&self.routes, previous_routes.as_ref(), affected)
+            let repaged =
+                |id, old: Option<destinations::Route>, new: Option<_>| match (old, new) {
+                    // A pinned piece stops inheriting the page it may be showing on.
+                    (_, Some(_)) => {
+                        let winner = self.layers.iter().find_map(|l| l.bases.winner(id));
+                        self.registered_ink.contains_key(&winner.unwrap_or(id))
+                    }
+                    // One replaced by a page placement is handled as page ink; one removed may inherit.
+                    (Some(old), None) => {
+                        self.registered_ink
+                            .values()
+                            .any(|entry| entry.owner == old.owner)
+                            && self
+                                .ink_placement(&txn, old.owner)
+                                .is_some_and(|map| !map.contains_key(&txn, &id.to_string()))
+                    }
+                    (None, None) => false,
+                };
+            destinations::affected_component(
+                &self.routes,
+                previous_routes.as_ref(),
+                affected,
+                repaged,
+            )
         } else {
             affected
         };

@@ -5,7 +5,7 @@ use std::{rc::Rc, sync::Arc};
 use common::Mono;
 use editor::{
     blocks::page::layout::Laid,
-    session::{Phase, Session, Tool},
+    session::{Phase, SelectMode, Session, Tool},
 };
 use myelin_core::{
     block::{BlockId, BlockKind, Page},
@@ -400,4 +400,59 @@ fn page_spacing_inherits_frame_preset_and_reflows_for_node_override() {
         frame(&mut reopened, &mut session, id).lines[1].pos[1],
         spaced,
     );
+}
+
+#[test]
+fn a_dragged_group_of_free_strokes_page_ink_and_a_block_moves_each_once() {
+    let (mut d, mut s, page) = setup(3);
+    let l = d.layers()[0].id;
+    // Ink to be hung sits between free strokes in the array, so releasing it shifts their indices.
+    for (x, y) in [(20.0, 45.0), (300.0, 45.0), (20.0, 60.0), (300.0, 60.0)] {
+        d.add_stroke(
+            l,
+            &stroke::pack_stroke(&[[x, y, 2.0], [x + 40.0, y, 2.0]], 1),
+        );
+    }
+    for index in [2, 0] {
+        s.selected = Some(ElementHandle::Stroke { layer: l, index });
+        s.toggle_anchor(&mut d);
+    }
+    frame(&mut d, &mut s, page);
+    assert_eq!((d.layers()[0].strokes(), d.page_slots(page).len()), (2, 2));
+    let block = text_block(&mut d, [300.0, 70.0, 40.0, 20.0]);
+    s.set_tool(Tool::Select);
+    s.selected = None;
+    s.select_mode = SelectMode::Lasso;
+    // Above the page's centre, which keeps the page itself out.
+    for (i, p) in [[0.0, 30.0], [400.0, 30.0], [400.0, 90.0], [0.0, 90.0]]
+        .into_iter()
+        .enumerate()
+    {
+        let phase = if i == 0 { Phase::Started } else { Phase::Moved };
+        s.pointer(&mut d, 1, phase, p, 0.5, false);
+    }
+    s.pointer(&mut d, 1, Phase::Ended, [0.0, 90.0], 0.5, false);
+    let mut before: Vec<_> = s.group().iter().map(|e| d.bounds(e).unwrap()).collect();
+    assert_eq!(before.len(), 5);
+
+    for (phase, p) in [
+        (Phase::Started, [320.0, 45.0]),
+        (Phase::Moved, [320.0, 345.0]),
+        (Phase::Ended, [320.0, 345.0]),
+    ] {
+        s.pointer(&mut d, 1, phase, p, 0.5, false);
+    }
+    assert!(d.page_slots(page).is_empty());
+    assert_eq!(d.layers()[0].strokes(), 4);
+    let mut after: Vec<_> = s.group().iter().map(|e| d.bounds(e).unwrap()).collect();
+    assert_eq!(d.find_block(page).unwrap().1.rect[1], 0.0);
+    assert!(s.group().contains(&block));
+    let key = |r: &[f32; 4]| (r[1].round() as i32, r[0].round() as i32);
+    before.sort_by_key(key);
+    after.sort_by_key(key);
+    assert_eq!(before.len(), after.len());
+    for (a, b) in before.iter().zip(&after) {
+        near(b[0], a[0]);
+        near(b[1], a[1] + 300.0);
+    }
 }

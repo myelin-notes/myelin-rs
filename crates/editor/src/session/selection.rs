@@ -861,56 +861,49 @@ impl Session {
             .into_iter()
             .filter(|e| self.sel.fresh(doc, e))
             .collect();
+        let turned = by.turn() != 0.0;
+        let batched = turned || by.moved().is_some();
         let mut strokes: Vec<(LayerId, Vec<u32>)> = Vec::new();
         let mut inks = Vec::new();
-        for e in items {
-            if doc.is_locked(&e) {
-                self.sel.group.push(e);
-                continue;
-            }
-            if let ElementHandle::Ink { page, id } = e
-                && by.turn() != 0.0
-            {
-                inks.push((page, id));
-                continue;
-            }
-            if let ElementHandle::Stroke { layer, index } = e
-                && (by.moved().is_some() || by.turn() != 0.0)
-            {
-                match strokes.iter_mut().find(|s| s.0 == layer) {
-                    Some(s) => s.1.push(index),
-                    None => strokes.push((layer, vec![index])),
+        for e in items.iter().filter(|e| !doc.is_locked(e)) {
+            match *e {
+                ElementHandle::Ink { page, id } if turned => inks.push((page, id)),
+                ElementHandle::Stroke { layer, index } if batched => {
+                    match strokes.iter_mut().find(|s| s.0 == layer) {
+                        Some(s) => s.1.push(index),
+                        None => strokes.push((layer, vec![index])),
+                    }
                 }
-                continue;
-            }
-            if let Some(e) = self.commit_one(doc, &e, by) {
-                self.sel.group.push(e);
+                _ => {}
             }
         }
+        // First, while the collected indices hold: releasing ink below shifts them.
         for (layer, mut indices) in strokes {
             indices.sort_unstable();
             indices.dedup();
-            let changed = match (by.moved(), by.affine()) {
+            match (by.moved(), by.affine()) {
                 (Some(d), _) => doc.translate_strokes(layer, &indices, d),
                 (None, Some(map)) => doc.transform_strokes(layer, &indices, map),
                 (None, None) => 0,
             };
-            if changed as usize != indices.len() {
-                indices.retain(|&index| doc.stroke_id(layer, index).is_some());
+        }
+        // Turned ink goes last, so that it rehangs against where everything else landed.
+        let (others, turning): (Vec<_>, Vec<_>) = items
+            .into_iter()
+            .partition(|e| !(turned && matches!(e, ElementHandle::Ink { .. })));
+        let items = others.into_iter().chain(turning).map(|e| (e, ())).collect();
+        self.sel.group = doc.move_together(items, |doc, e, ()| {
+            if doc.is_locked(&e) || (batched && matches!(e, ElementHandle::Stroke { .. })) {
+                return Some(e);
             }
-            self.sel.group.extend(
-                indices
-                    .into_iter()
-                    .map(|index| ElementHandle::Stroke { layer, index }),
-            );
-        }
-        if let Some(map) = by.affine().filter(|_| !inks.is_empty()) {
-            doc.transform_ink(&inks, map);
-        }
-        for (page, id) in inks {
-            let e = self.rehang(doc, ElementHandle::Ink { page, id });
-            self.sel.group.push(e);
-        }
+            if turned && matches!(e, ElementHandle::Ink { .. }) {
+                if let Some(map) = by.affine().filter(|_| !inks.is_empty()) {
+                    doc.transform_ink(&std::mem::take(&mut inks), map);
+                }
+                return Some(self.rehang(doc, e));
+            }
+            self.commit_one(doc, &e, by)
+        });
         self.sel.stamp(doc);
     }
 
@@ -1408,12 +1401,11 @@ impl Session {
         let Some(ui) = self.anchor_ui(doc) else {
             return;
         };
-        let next = self
-            .targets(doc)
-            .into_iter()
-            .map(|(e, rect)| {
+        let targets = self.targets(doc);
+        let next = doc.move_together(targets, |doc, e, rect| {
+            let moved = 'moved: {
                 if doc.is_locked(&e) {
-                    return e;
+                    break 'moved e;
                 }
                 let moved = match doc.anchored(&e) {
                     Some(_) if ui.anchored => doc.unanchor(&e),
@@ -1434,8 +1426,9 @@ impl Session {
                     },
                 };
                 moved.unwrap_or(e)
-            })
-            .collect();
+            };
+            Some(moved)
+        });
         self.retarget(doc, next);
     }
 
@@ -1444,15 +1437,14 @@ impl Session {
         let Some(ui) = self.anchor_ui(doc).filter(|ui| ui.anchored && ui.spaceable) else {
             return;
         };
-        let next = self
-            .targets(doc)
-            .into_iter()
-            .map(|(e, rect)| {
+        let targets = self.targets(doc);
+        let next = doc.move_together(targets, |doc, e, rect| {
+            let moved = 'moved: {
                 if doc.is_locked(&e) {
-                    return e;
+                    break 'moved e;
                 }
                 let Some((page, space)) = doc.anchored(&e) else {
-                    return e;
+                    break 'moved e;
                 };
                 let at = [
                     rect[0] + rect[2] / 2.0,
@@ -1463,8 +1455,9 @@ impl Session {
                     },
                 ];
                 self.attach(doc, &e, page, at, !ui.makes_space).unwrap_or(e)
-            })
-            .collect();
+            };
+            Some(moved)
+        });
         self.retarget(doc, next);
     }
 

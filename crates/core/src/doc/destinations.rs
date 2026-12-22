@@ -1,6 +1,7 @@
 //! Content stays in its original yrs parent. Only moved elements have an
 //! assignment. A missing destination falls back to the last observed layer.
 use super::*;
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 pub(super) const INK_PLACEMENT: &str = "inkPlacement";
@@ -116,7 +117,134 @@ impl Route {
     }
 }
 
+impl Route {
+    /// Moves nothing: it only stops inheritance, which matters once something else in the layer
+    /// moves. Until then it must not cost the layer a rebuild.
+    fn stays(&self) -> bool {
+        self.ink
+            && !self.page_home
+            && self.layers() == [self.owner; 3]
+            && self.affine() == ([0.; 2], 1.)
+    }
+}
+
 impl Document {
+    /// Calls `each` once per element, a cut stroke's later pieces before those they were cut
+    /// from, so that pieces moved together are never pinned for one another (D100). Stroke
+    /// handles are resolved again just before their call, and the returned ones after the last.
+    /// `each` only places elements: the cut records are read once, before the first call.
+    pub fn move_together<T>(
+        &mut self,
+        elements: Vec<(ElementHandle, T)>,
+        mut each: impl FnMut(&mut Self, ElementHandle, T) -> Option<ElementHandle>,
+    ) -> Vec<ElementHandle> {
+        let mut families = HashMap::<Id, Vec<(usize, usize)>>::new();
+        let mut parents = HashMap::<Id, HashMap<Id, Id>>::new();
+        let mut items = Vec::with_capacity(elements.len());
+        {
+            let txn = self.doc.transact();
+            let winners: Vec<_> = self
+                .layers
+                .iter()
+                .filter(|l| l.bases.has_aliases())
+                .collect();
+            let winner = |id| {
+                winners
+                    .iter()
+                    .find_map(|layer| layer.bases.winner(id))
+                    .unwrap_or(id)
+            };
+            // Where each piece's chain starts and how long it is, walked once.
+            let mut known = HashMap::<Id, (Id, usize)>::new();
+            let mut path = Vec::new();
+            for (element, value) in elements {
+                let piece = match element {
+                    ElementHandle::Stroke { layer, index } => self
+                        .stroke_id(layer, index)
+                        .map(|id| (self.owner(layer, id), id)),
+                    ElementHandle::Ink { id, .. } => {
+                        self.registered_ink.get(&id).map(|entry| (entry.owner, id))
+                    }
+                    ElementHandle::Block(_) => None,
+                };
+                if let Some((owner, id)) = piece {
+                    let parents = parents.entry(owner).or_insert_with(|| {
+                        match self.buckets.get(&txn, &owner.to_string()) {
+                            Some(Out::YMap(bucket)) => {
+                                strokes::recorded_cut_parents(&txn, &bucket)
+                            }
+                            _ => HashMap::new(),
+                        }
+                    });
+                    let mut at = winner(id);
+                    let (root, mut depth) = loop {
+                        if let Some(&found) = known.get(&at) {
+                            break found;
+                        }
+                        match parents.get(&at) {
+                            // The length check ends a cycle in malformed input.
+                            Some(&parent) if path.len() < parents.len() => {
+                                path.push(at);
+                                at = winner(parent);
+                            }
+                            _ => break (at, 0),
+                        }
+                    };
+                    for id in path.drain(..).rev() {
+                        depth += 1;
+                        known.insert(id, (root, depth));
+                    }
+                    let depth = known.get(&winner(id)).map_or(0, |found| found.1);
+                    families.entry(root).or_default().push((items.len(), depth));
+                }
+                items.push(Some((element, piece.map(|piece| piece.1), value)));
+            }
+        }
+        // Each family keeps the places it had among the other elements.
+        let mut order: Vec<usize> = (0..items.len()).collect();
+        for mut family in families.into_values() {
+            let places: Vec<usize> = family.iter().map(|member| member.0).collect();
+            family.sort_by_key(|member| std::cmp::Reverse(member.1));
+            for (place, (item, _)) in places.into_iter().zip(family) {
+                order[place] = item;
+            }
+        }
+        let index_of = |doc: &Self, layer: LayerId, id: Id| {
+            doc.layers.iter().find(|l| l.id == layer)?.stroke_index(id)
+        };
+        self.moving_cuts = parents;
+        let mut moved = Vec::with_capacity(items.len());
+        for item in order {
+            let Some((mut element, id, value)) = items[item].take() else {
+                continue;
+            };
+            if let ElementHandle::Stroke { layer, index } = &mut element
+                && let Some(at) = id.and_then(|id| index_of(self, *layer, id))
+            {
+                *index = at;
+            }
+            if let Some(element) = each(self, element, value) {
+                let id = match element {
+                    ElementHandle::Stroke { layer, index } => self.stroke_id(layer, index),
+                    _ => None,
+                };
+                moved.push((element, id));
+            }
+        }
+        self.moving_cuts = HashMap::new();
+        moved
+            .into_iter()
+            .map(|(mut element, id)| {
+                if let ElementHandle::Stroke { layer, index } = &mut element
+                    && let Some(at) = id.and_then(|id| index_of(self, *layer, id))
+                {
+                    *index = at;
+                }
+                element
+            })
+            .collect()
+    }
+
     /// Place a free stroke or block above the destination's current contents
     /// within its band. Resolve transient stroke indices before writing.
     pub fn move_to_layer(&mut self, element: &ElementHandle, destination: LayerId) -> bool {
@@ -208,33 +336,53 @@ impl Document {
         let Some(Out::YMap(bucket)) = self.buckets.get(txn, &owner.to_string()) else {
             return pinned;
         };
-        let parents = strokes::recorded_cut_parents(txn, &bucket);
+        let parents = self.moving_cuts.get(&owner).map_or_else(
+            || Cow::Owned(strokes::recorded_cut_parents(txn, &bucket)),
+            Cow::Borrowed,
+        );
         let Some(register) = self.ink_placement(txn, owner) else {
             return pinned;
         };
         if parents.is_empty() {
             return pinned;
         }
-        let aliases: HashMap<Id, &[Id]> = self
+        // Looked up per id rather than gathered, which would cost every move the whole document.
+        // A piece's aliases stay in its owner layer or go with it to the layer importing it.
+        let layers: Vec<_> = self
             .layers
             .iter()
-            .flat_map(|layer| &layer.bases.aliases)
-            .map(|(&id, aliases)| (id, aliases.as_slice()))
-            .chain(
+            .filter(|l| l.id == owner || !l.imports.is_empty())
+            .collect();
+        // Ink drawn on a page is in no layer until released, so only its anchored pieces know.
+        let born: HashMap<Id, Id> = match self.registered_ink.get(&moved) {
+            Some(entry) if !entry.packed() => self
+                .registered_ink
+                .iter()
+                .filter(|(_, other)| other.owner == owner)
+                .flat_map(|(&id, other)| {
+                    other.cut_aliases().iter().map(move |&alias| (alias, id))
+                })
+                .collect(),
+            _ => HashMap::new(),
+        };
+        let winner = |id| {
+            layers
+                .iter()
+                .find_map(|l| l.bases.winner(id))
+                .or_else(|| born.get(&id).copied())
+                .unwrap_or(id)
+        };
+        let aliases = |id: Id| {
+            let listed = layers.iter().find_map(|l| l.bases.aliases.get(&id));
+            listed.map(Vec::as_slice).unwrap_or_else(|| {
                 self.registered_ink
-                    .iter()
-                    .map(|(&id, entry)| (id, entry.cut_aliases())),
-            )
-            .filter(|(_, aliases)| !aliases.is_empty())
-            .collect();
-        let winners: HashMap<Id, Id> = aliases
-            .iter()
-            .flat_map(|(&id, aliases)| aliases.iter().map(move |&alias| (alias, id)))
-            .collect();
-        let winner = |id| winners.get(&id).copied().unwrap_or(id);
+                    .get(&id)
+                    .map_or(&[], |entry| entry.cut_aliases())
+            })
+        };
         let own = |txn: &TransactionMut, id: Id| {
             std::iter::once(id)
-                .chain(aliases.get(&id).into_iter().flat_map(|a| a.iter().copied()))
+                .chain(aliases(id).iter().copied())
                 .find_map(|key| match register.get(txn, &key.to_string()) {
                     Some(Out::Any(Any::Buffer(bytes)))
                         if Route::decode(&bytes, true).is_some_and(|r| r.owner == owner)
@@ -269,7 +417,7 @@ impl Document {
             .encode()
         });
         let mut children = HashMap::<Id, Vec<Id>>::new();
-        for (&child, &parent) in &parents {
+        for (&child, &parent) in parents.iter() {
             if winner(child) == child {
                 children.entry(winner(parent)).or_default().push(child);
             }
@@ -428,6 +576,7 @@ pub(super) fn read_routes(txn: &impl ReadTxn, blocks: &MapRef, buckets: &MapRef)
 pub(super) fn involved(routes: &Routes) -> HashSet<Arc<str>> {
     routes
         .values()
+        .filter(|r| !r.stays())
         .flat_map(|r| r.layers())
         .map(|id| Arc::from(id.to_string()))
         .collect()
@@ -592,6 +741,8 @@ pub(super) fn affected_component(
     routes: &Routes,
     previous: Option<&Routes>,
     mut affected: HashSet<Id>,
+    // Whether a stay route coming or going changes what inherits a page placement.
+    repaged: impl Fn(Id, Option<Route>, Option<Route>) -> bool,
 ) -> HashSet<Id> {
     let mut neighbors = HashMap::<Id, Vec<Id>>::new();
     let mut connect = |route: Route| {
@@ -603,15 +754,30 @@ pub(super) fn affected_component(
         neighbors.entry(previous).or_default().push(owner);
         neighbors.entry(target).or_default().push(owner);
     };
+    let moving: HashSet<Id> = routes
+        .values()
+        .chain(previous.into_iter().flat_map(|old| old.values()))
+        .filter(|route| !route.stays())
+        .flat_map(|route| route.layers())
+        .collect();
+    // A stay route coming or going changes nothing in a layer where nothing else moves.
+    let still = |route: Option<Route>| {
+        route.is_none_or(|route| route.stays() && !moving.contains(&route.owner))
+    };
+    let quiet = |id, old, new| still(old) && still(new) && !repaged(id, old, new);
     for (&id, &route) in routes {
         connect(route);
-        if previous.is_some_and(|old| old.get(&id) != Some(&route)) {
+        if let Some(old) = previous.map(|old| old.get(&id))
+            && old != Some(&route)
+            && !quiet(id, old.copied(), Some(route))
+        {
             affected.extend(route.layers());
         }
     }
     if let Some(previous) = previous {
         for (&id, &route) in previous {
-            if routes.get(&id) != Some(&route) {
+            let new = routes.get(&id);
+            if new != Some(&route) && !quiet(id, Some(route), new.copied()) {
                 connect(route);
                 affected.extend(route.layers());
             }

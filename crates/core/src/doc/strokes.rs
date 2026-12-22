@@ -387,6 +387,14 @@ impl Bases {
         ([x + dx, y + dy], scale)
     }
 
+    pub(super) fn has_aliases(&self) -> bool {
+        !self.canonical.is_empty()
+    }
+
+    pub(super) fn winner(&self, alias: Id) -> Option<Id> {
+        self.canonical.get(&alias).copied()
+    }
+
     pub(super) fn position(&self, id: Id) -> Option<u32> {
         let label = *self
             .positions
