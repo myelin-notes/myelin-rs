@@ -1,6 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{ClipboardEntry, Context, Window};
+use futures::future::BoxFuture;
+use gpui::{ClipboardEntry, Context, Global, Window};
 use myelin_core::doc::{ElementHandle, LayerId};
 use myelin_core::{
     block::{BlockId, BlockKind, ImageBlock},
@@ -19,6 +20,96 @@ use crate::{
 const VIEWPORT_FIT: f32 = 0.8;
 const CROP_DIM: f32 = 0.4;
 const MIN_CROP: f32 = 1.0;
+/// Caps on a downloaded image, which is untrusted.
+pub const MAX_URL_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_URL_PIXELS: u64 = 100_000_000;
+
+/// The answer to a web address; `body` may be left empty when `mime` is not an image.
+pub struct Fetched {
+    pub mime: String,
+    pub body: Vec<u8>,
+}
+
+/// Installed by the app, so the editor holds no network code; `None` is any failure.
+pub struct ImageFetcher(pub fn(String) -> BoxFuture<'static, Option<Fetched>>);
+
+impl Global for ImageFetcher {}
+
+/// The address as typed, trimmed, when it is one the app fetches.
+pub(crate) fn web_url(input: &str) -> Option<&str> {
+    let url = input.trim();
+    let lower = url.to_ascii_lowercase();
+    let rest = lower
+        .strip_prefix("http://")
+        .or_else(|| lower.strip_prefix("https://"))?;
+    rest.starts_with(|c: char| !c.is_whitespace())
+        .then_some(url)
+}
+
+/// The host shown for a `web_url`; `None` with credentials, which would be stored in the document.
+pub(crate) fn url_host(url: &str) -> Option<String> {
+    let authority = url
+        .split_once("://")?
+        .1
+        .split(['/', '?', '#', '\\'])
+        .next()?;
+    if authority.contains('@') {
+        return None;
+    }
+    let host = match authority.rsplit_once(':') {
+        Some((host, port)) if port.bytes().all(|b| b.is_ascii_digit()) => host,
+        _ => authority,
+    };
+    (!host.is_empty()).then(|| host.to_ascii_lowercase())
+}
+
+pub(crate) enum UrlError {
+    Fetch,
+    NotImage(String),
+    Undecodable,
+}
+
+/// A downloaded picture that passed every check, not yet in the document.
+pub(crate) struct Downloaded {
+    pub bytes: Arc<[u8]>,
+    size: [u32; 2],
+    url: String,
+}
+
+/// Decodes, so run it off the UI thread.
+pub(crate) fn check_download(
+    url: String,
+    got: Option<Fetched>,
+) -> Result<Downloaded, UrlError> {
+    let Fetched { mime, body } = got.ok_or(UrlError::Fetch)?;
+    let mime = mime
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    if !mime.starts_with("image/") {
+        return Err(UrlError::NotImage(mime));
+    }
+    if body.len() as u64 > MAX_URL_BYTES {
+        return Err(UrlError::Fetch);
+    }
+    // The header's dimensions are read first: a small file can ask for gigabytes.
+    let small = image::ImageReader::new(std::io::Cursor::new(&body))
+        .with_guessed_format()
+        .ok()
+        .and_then(|r| r.into_dimensions().ok())
+        .is_some_and(|(w, h)| u64::from(w) * u64::from(h) <= MAX_URL_PIXELS);
+    let size = small
+        .then(|| natural_size(&body))
+        .flatten()
+        .ok_or(UrlError::Undecodable)?;
+    Ok(Downloaded {
+        bytes: body.into(),
+        size,
+        url,
+    })
+}
 
 /// Draws the image, or a box where it is missing or does not decode; `cropping` is the crop being edited.
 pub(crate) fn prepare(ctx: &mut PrepareCtx<'_>, cropping: Option<[f32; 4]>) {
@@ -84,7 +175,7 @@ pub fn insert(
     viewport: [f32; 2],
 ) -> Option<BlockId> {
     let size = natural_size(&bytes)?;
-    place(session, doc, bytes, size, at, viewport)
+    place(session, doc, bytes, size, None, at, viewport)
 }
 
 fn place(
@@ -92,6 +183,7 @@ fn place(
     doc: &mut Document,
     bytes: Arc<[u8]>,
     size: [u32; 2],
+    source_url: Option<String>,
     at: [f32; 2],
     viewport: [f32; 2],
 ) -> Option<BlockId> {
@@ -110,7 +202,7 @@ fn place(
         w * scale,
         h * scale,
     ];
-    let id = add(doc, layer, rect, bytes, size);
+    let id = add(doc, layer, rect, bytes, size, source_url);
     doc.canvas_undo_boundary();
     id
 }
@@ -134,7 +226,7 @@ pub fn insert_in_page(
     let rect = [at[0], at[1], w * scale, h * scale];
     doc.canvas_undo_boundary();
     let layer = session.active_layer(doc).unwrap_or_else(|| doc.add_layer());
-    let id = add(doc, layer, rect, bytes, size)?;
+    let id = add(doc, layer, rect, bytes, size, None)?;
     session.attach(doc, &ElementHandle::Block(id), page, at, true);
     doc.canvas_undo_boundary();
     Some(id)
@@ -146,6 +238,7 @@ fn add(
     rect: [f32; 4],
     bytes: Arc<[u8]>,
     size: [u32; 2],
+    source_url: Option<String>,
 ) -> Option<BlockId> {
     let blob = doc.blobs.insert(bytes);
     let [w, h] = size.map(|v| v as f32);
@@ -156,7 +249,7 @@ fn add(
             blob,
             source_size: size,
             crop: [0.0, 0.0, w, h],
-            source_url: None,
+            source_url,
         }),
     )
 }
@@ -283,7 +376,7 @@ impl CanvasView {
             let _ = this.update(cx, |view, cx| {
                 match loaded {
                     Ok((bytes, size)) => {
-                        place(&mut view.session, &mut view.doc, bytes, size, at, vp);
+                        place(&mut view.session, &mut view.doc, bytes, size, None, at, vp);
                     }
                     Err(Some(kind)) => ui::toast_error(
                         ui::i18n::keys::canvas::embedComposer::errors::unsupportedDesc
@@ -298,6 +391,29 @@ impl CanvasView {
             });
         })
         .detach();
+    }
+
+    /// Adds a downloaded picture at the centre of the view, keeping its address.
+    pub(crate) fn embed_download(
+        &mut self,
+        got: &Downloaded,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let vp = window.viewport_size();
+        let placed = place(
+            &mut self.session,
+            &mut self.doc,
+            got.bytes.clone(),
+            got.size,
+            Some(got.url.clone()),
+            center(window),
+            [vp.width.as_f32(), vp.height.as_f32()],
+        );
+        if placed.is_none() {
+            ui::toast_error(ui::t!(cx, canvas.embedComposer.errors.embedFailed), cx);
+        }
+        cx.notify();
     }
 
     /// Adds the clipboard's images and image files at the centre of the view; false when it holds none.

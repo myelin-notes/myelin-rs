@@ -81,6 +81,10 @@ name = "insert_ui"
 harness = false
 
 [[test]]
+name = "authoring_ui"
+harness = false
+
+[[test]]
 name = "thickness_ui"
 harness = false
 

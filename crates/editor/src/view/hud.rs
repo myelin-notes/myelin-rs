@@ -1,4 +1,4 @@
-use crate::blocks::text::controls::TextDefaults;
+use crate::blocks::{image::ImageFetcher, text::controls::TextDefaults};
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -10,6 +10,7 @@ use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
 use gpui::Hsla;
 
+mod embed;
 mod eraser;
 mod flag;
 mod insert;
@@ -55,6 +56,8 @@ pub(super) enum Popover {
     Select,
     Flag,
     Flags,
+    /// The web address composer, which like Tauri's stays open while the canvas is used.
+    Embed,
 }
 
 const PANEL: &str = "popover-panel";
@@ -63,7 +66,7 @@ const INK_PANEL: &str = "ink-menu-panel";
 impl Popover {
     fn trigger(self) -> ElementId {
         match self {
-            Popover::Insert => "insert".into(),
+            Popover::Insert | Popover::Embed => "insert".into(),
             Popover::Layers => "layers-toggle".into(),
             Popover::Pen => ("tool", Tool::Pen as usize).into(),
             Popover::Highlighter => ("tool", Tool::Highlighter as usize).into(),
@@ -119,6 +122,8 @@ impl Editor {
             picker_target: None,
             presses: 0,
             flag: Default::default(),
+            embed: None,
+            embed_requests: 0,
             ink_menu: Cell::new(false),
             last_bar: Cell::new(None),
             bar_size: Rc::default(),
@@ -225,7 +230,13 @@ impl Render for Editor {
 }
 
 /// The selection rect, then the anchor, fill and ink colour controls it shows.
-type BarState = ([f32; 4], Option<AnchorUi>, Option<bool>, Option<u8>);
+type BarState = (
+    [f32; 4],
+    Option<AnchorUi>,
+    Option<bool>,
+    Option<u8>,
+    [bool; 2],
+);
 
 /// Screen-fixed HUD; it reads the canvas, so it re-renders when the canvas notifies and not the other way round.
 struct Chrome {
@@ -237,6 +248,8 @@ struct Chrome {
     picker_target: Option<pen::ColorTarget>,
     presses: u64,
     flag: flag::State,
+    embed: Option<embed::State>,
+    embed_requests: u64,
     ink_menu: Cell<bool>,
     last_bar: Cell<Option<BarState>>,
     bar_size: Rc<Cell<[f32; 2]>>,
@@ -248,20 +261,30 @@ impl Render for Chrome {
         self.settle_rename(window, cx);
         // A press on the canvas closes the open popover.
         let presses = self.canvas.read(cx).presses;
-        if std::mem::replace(&mut self.presses, presses) != presses {
+        if std::mem::replace(&mut self.presses, presses) != presses
+            && self.popover != Some(Popover::Embed)
+        {
             self.popover = None;
         }
+        let requests = self.canvas.read(cx).embed_requests;
+        if std::mem::replace(&mut self.embed_requests, requests) != requests
+            && cx.has_global::<ImageFetcher>()
+        {
+            self.popover = Some(Popover::Embed);
+        }
+        self.settle_embed(cx);
         self.settle_types(cx);
         let c = self.canvas.read(cx);
         // On phones the press that closes a popover is swallowed rather than drawing.
-        let scrim = (layout.phone() && self.popover.is_some()).then(|| {
-            div().absolute().size_full().occlude().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.close_popover(window, cx)
-                }),
-            )
-        });
+        let scrim =
+            (layout.phone() && self.popover.is_some_and(|p| p != Popover::Embed)).then(|| {
+                div().absolute().size_full().occlude().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.close_popover(window, cx)
+                    }),
+                )
+            });
         div()
             .size_full()
             .children(scrim)
@@ -601,12 +624,13 @@ impl Chrome {
             ];
             // The buttons can't change mid-drag, and checking them walks the whole group.
             match self.last_bar.get().filter(|_| c.session.group_moving()) {
-                Some((_, anchor, fill, ink)) => (rect, anchor, fill, ink),
+                Some((_, anchor, fill, ink, order)) => (rect, anchor, fill, ink, order),
                 None => (
                     rect,
                     c.session.anchor_ui(&c.doc),
                     c.session.fill_ui(&c.doc),
                     c.session.ink_color(&c.doc),
+                    c.session.can_reorder(&c.doc),
                 ),
             }
         });
@@ -617,7 +641,7 @@ impl Chrome {
             self.ink_menu.set(false);
         }
         // The last shown bar is kept so it has something to draw while it fades out.
-        let (target, anchor, fill, ink) = self.last_bar.get()?;
+        let (target, anchor, fill, ink, [can_lower, can_raise]) = self.last_bar.get()?;
         let lock = c.session.selected_lock(&c.doc);
         let can_delete = c.session.can_delete_selected(&c.doc);
         let (v, insets) = (window.viewport_size(), c.insets.effective());
@@ -749,6 +773,28 @@ impl Chrome {
                     },
                 )
             });
+            let raise = self.bar_button(
+                th,
+                layout,
+                "move-higher",
+                ui::t!(cx, canvas.selectionToolbar.moveHigher),
+                icons::ARROW_UP,
+                false,
+                !live || !can_raise,
+                None,
+                |t| t.session.reorder(&mut t.doc, true),
+            );
+            let lower = self.bar_button(
+                th,
+                layout,
+                "move-lower",
+                ui::t!(cx, canvas.selectionToolbar.moveLower),
+                icons::ARROW_DOWN,
+                false,
+                !live || !can_lower,
+                None,
+                |t| t.session.reorder(&mut t.doc, false),
+            );
             let clipboard = [
                 (
                     "copy",
@@ -796,8 +842,11 @@ impl Chrome {
                 },
                 |_, _, _, _| {},
             );
+            // Wraps on narrow windows, as Tauri's toolbar does.
             let bar = ui::bar(th, false)
                 .relative()
+                .flex_wrap()
+                .max_w(px(area[2] - 2.0 * BAR_MARGIN_PX))
                 .when_some(anchor, |b, a| {
                     b.children(a.into_iter().flatten())
                         .child(ui::divider(th, false).mx(px(3.)))
@@ -817,7 +866,13 @@ impl Chrome {
                 .when_some(detach, |b, d| {
                     b.child(d).child(ui::divider(th, false).mx(px(3.)))
                 })
-                .when_some(lock, |b, lock| b.child(lock))
+                .when_some(lock, |b, lock| {
+                    b.child(lock).child(ui::divider(th, false).mx(px(3.)))
+                })
+                .child(raise)
+                .child(ui::divider(th, false).mx(px(3.)))
+                .child(lower)
+                .child(ui::divider(th, false).mx(px(3.)))
                 .children(clipboard)
                 .child(delete)
                 .child(measure.absolute().size_full());
@@ -1212,6 +1267,7 @@ impl Chrome {
                 Popover::Select => self.select_panel(c, th, cx),
                 Popover::Flag => self.flag_tool_panel(c, th, layout, cx),
                 Popover::Flags => unreachable!("the flags panel hangs from its chip"),
+                Popover::Embed => self.embed_panel(th, layout, cx),
             };
             let (key, kind) = match p {
                 Popover::Insert => ("popover-insert", ui::EnterAnimation::Pop),
@@ -1221,6 +1277,7 @@ impl Chrome {
                 Popover::Eraser => ("popover-eraser", ui::EnterAnimation::Slide(-8.)),
                 Popover::Select => ("popover-select", ui::EnterAnimation::Pop),
                 Popover::Flag | Popover::Flags => ("popover-flag", ui::EnterAnimation::Pop),
+                Popover::Embed => ("popover-embed", ui::EnterAnimation::Pop),
             };
             let anchor = ui::enter(div().absolute(), key, kind, th, window, cx)
                 .track_focus(&ui::focus_handle(&PANEL.into(), cx).tab_stop(false))

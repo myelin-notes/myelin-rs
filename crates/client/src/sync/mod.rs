@@ -33,8 +33,8 @@ use myelin_core::repository::{
 use crate::prefs::Prefs;
 use auth::Browser;
 use http::Http;
-pub use http::images;
 pub(crate) use http::install_provider;
+pub use http::{fetch_image, images};
 use tokens::TokenStore;
 
 const SIGN_IN_REQUIRED: &str =

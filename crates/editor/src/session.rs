@@ -15,6 +15,7 @@ mod clipboard;
 mod crop;
 mod eraser;
 mod flag;
+mod reorder;
 mod selection;
 mod transform;
 
@@ -32,6 +33,7 @@ use crate::{
 
 pub use clipboard::Clipboard;
 pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
+pub use reorder::can_reorder;
 use selection::{AnchorSite, Gesture, Selection, anchor_site};
 pub use selection::{AnchorUi, Handle, SELECT_PAD_PX, THICKNESS};
 pub use transform::{LATEX_SIZE, LATEX_STEP, Outline};

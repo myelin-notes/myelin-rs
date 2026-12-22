@@ -49,6 +49,8 @@ pub fn run() -> gpui::ApplicationHandle {
         ui::i18n::init(cx);
         let mut prefs = prefs::Prefs::load();
         cx.set_global(editor::PeerId(prefs.peer_id()));
+        #[cfg(not(target_family = "wasm"))]
+        cx.set_global(editor::ImageFetcher(sync::fetch_image));
         if let Some(language) = prefs
             .get::<String>(settings::LANGUAGE)
             .filter(|l| !l.is_empty())

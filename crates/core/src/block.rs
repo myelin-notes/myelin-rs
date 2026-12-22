@@ -573,7 +573,7 @@ pub enum BlockKind {
 }
 
 impl BlockKind {
-    pub(crate) fn is_background(&self) -> bool {
+    pub fn is_background(&self) -> bool {
         matches!(self, Self::Page(_) | Self::Pdf { .. })
     }
 }

@@ -81,6 +81,9 @@ icons! {
     BUILDING = "building-2",
     COPY = "copy",
     CUT = "scissors",
+    ARROW_UP = "arrow-up",
+    ARROW_DOWN = "arrow-down",
+    LINK = "link",
 }
 
 pub fn assets() -> AssetRegistry {

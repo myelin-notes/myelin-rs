@@ -1036,7 +1036,7 @@ impl Session {
     }
 
     /// The toolbar's targets without their rects, for the per-frame checks.
-    fn target_handles<'a>(
+    pub(super) fn target_handles<'a>(
         &'a self,
         doc: &'a Document,
     ) -> impl Iterator<Item = &'a ElementHandle> + 'a {

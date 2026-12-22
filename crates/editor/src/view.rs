@@ -170,6 +170,8 @@ pub struct CanvasView {
     renders: u64,
     /// Pointer presses that landed on the canvas; the HUD closes its popover when this changes.
     presses: u64,
+    /// Presses of the key that opens the web address composer.
+    embed_requests: u64,
     hover: Option<[f32; 2]>,
     pub(crate) audio: AudioIo,
     pub(crate) runs: Runs,
@@ -288,6 +290,7 @@ impl CanvasView {
             capture: Rc::default(),
             renders: 0,
             presses: 0,
+            embed_requests: 0,
             hover: None,
             audio: AudioIo::new(Default::default()),
             runs: Runs::default(),
@@ -505,6 +508,12 @@ impl CanvasView {
                 if e.keystroke.modifiers.secondary() && self.toggle_box(key, cx) =>
             {
                 cx.stop_propagation()
+            }
+            "m" if !typing
+                && self.session.editing().is_none()
+                && !e.keystroke.modifiers.modified() =>
+            {
+                self.embed_requests += 1;
             }
             "z" if !typing
                 && self.session.editing().is_none()

@@ -1,11 +1,25 @@
 use gpui::{Context, Div, ElementId, SharedString, Stateful, div, prelude::*};
 use ui::{Theme, icons};
 
-use super::{super::SYNTH_BATCH, Chrome};
-use crate::blocks::audio;
+use super::{super::SYNTH_BATCH, Chrome, Popover};
+use crate::blocks::{audio, image::ImageFetcher};
 
 impl Chrome {
     pub(super) fn insert_menu(&self, th: &Theme, cx: &Context<Self>) -> Stateful<Div> {
+        // Hidden where the app installs no fetcher.
+        let embed = cx.has_global::<ImageFetcher>().then(|| {
+            ui::menu_item(
+                "insert-embed",
+                icons::LINK,
+                ui::t!(cx, canvas.insert.embed.label),
+                th,
+                cx,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.popover = Some(Popover::Embed);
+                cx.notify();
+            }))
+        });
         let menu = ui::menu(th)
             .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
             .child(
@@ -25,6 +39,7 @@ impl Chrome {
                     cx.notify();
                 })),
             )
+            .children(embed)
             .child(
                 ui::menu_item(
                     "insert-image",
@@ -102,6 +117,10 @@ impl Chrome {
             ("import-pdf".into(), ui::t!(cx, canvas.insert.importPdf)),
             ("insert-audio".into(), ui::t!(cx, canvas.insert.audio.label)),
         ];
+        if cx.has_global::<ImageFetcher>() {
+            let label = ui::t!(cx, canvas.insert.embed.label);
+            items.insert(1, ("insert-embed".into(), label));
+        }
         if dev.is_some() {
             items.extend([
                 ("synth".into(), "+10k strokes".into()),
