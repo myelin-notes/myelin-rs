@@ -333,8 +333,10 @@ pub struct Document {
     routed: HashSet<Arc<str>>,
     /// Placements written for pieces that did not move, which a lock on them must not hold back.
     pinned: HashSet<(Id, Arc<[u8]>)>,
-    /// Each owner's cut parents, held only while `move_together` runs.
-    moving_cuts: HashMap<Id, HashMap<Id, Id>>,
+    /// Each owner's cut parents and children, held only while `move_together` runs.
+    moving_cuts: HashMap<Id, destinations::Cuts>,
+    /// While set, attaching and releasing ink waits to be projected.
+    deferred: Option<destinations::Deferred>,
     layer_order: ArrayRef,
     layers: Vec<Layer>,
     peer: Arc<str>,
@@ -584,6 +586,7 @@ impl Document {
             routed: HashSet::new(),
             pinned: HashSet::new(),
             moving_cuts: HashMap::new(),
+            deferred: None,
             layer_order,
             layers: Vec::new(),
             peer: Id::new().to_string().into(),
@@ -773,6 +776,9 @@ impl Document {
     }
 
     fn project_pending(&mut self) {
+        if self.deferred.is_some() {
+            return;
+        }
         let mut p = std::mem::take(&mut *self.pending.lock().unwrap());
         let txn = self.doc.transact();
         let mut rebuild = p.layers;

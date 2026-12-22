@@ -1402,7 +1402,7 @@ impl Session {
             return;
         };
         let targets = self.targets(doc);
-        let next = doc.move_together(targets, |doc, e, rect| {
+        let next = doc.attach_together(targets, |doc, e, rect| {
             let moved = 'moved: {
                 if doc.is_locked(&e) {
                     break 'moved e;

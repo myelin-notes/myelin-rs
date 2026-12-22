@@ -123,7 +123,51 @@ impl Route {
     }
 }
 
+/// An owner's cut records, read once for a batch.
+pub(super) struct Cuts {
+    parents: HashMap<Id, Id>,
+    children: HashMap<Id, Vec<Id>>,
+}
+
+impl Cuts {
+    fn new(parents: HashMap<Id, Id>, winner: impl Fn(Id) -> Id) -> Self {
+        let children = children_of(&parents, winner);
+        Self { parents, children }
+    }
+}
+
+fn children_of(parents: &HashMap<Id, Id>, winner: impl Fn(Id) -> Id) -> HashMap<Id, Vec<Id>> {
+    let mut children = HashMap::<Id, Vec<Id>>::new();
+    for (&child, &parent) in parents {
+        if winner(child) == child {
+            children.entry(winner(parent)).or_default().push(child);
+        }
+    }
+    children
+}
+
+/// What the writes of one `attach_together` run must know of each other.
+#[derive(Default)]
+pub(super) struct Deferred {
+    /// The next insertion order on each page that gained ink.
+    pub(super) orders: HashMap<BlockId, u32>,
+    /// Layers whose hung ink already has its markers.
+    pub(super) marked: HashSet<Id>,
+}
+
 impl Document {
+    /// `move_together` for attaching and releasing: every stroke and ink is written before any is
+    /// shown, so a batch costs one projection. `each` may only call `anchor`, `anchor_ink_to_pdf`,
+    /// `anchor_block_to_pdf` or `unanchor` on its element. A block, whose place in the text moves
+    /// what follows it, is shown at once, as with `move_together`.
+    pub fn attach_together<T>(
+        &mut self,
+        elements: Vec<(ElementHandle, T)>,
+        each: impl FnMut(&mut Self, ElementHandle, T) -> Option<ElementHandle>,
+    ) -> Vec<ElementHandle> {
+        self.together(elements, true, each)
+    }
+
     /// Calls `each` once per element, a cut stroke's later pieces before those they were cut
     /// from, so that pieces moved together are never pinned for one another (D100). Stroke
     /// handles are resolved again just before their call, and the returned ones after the last.
@@ -131,6 +175,15 @@ impl Document {
     pub fn move_together<T>(
         &mut self,
         elements: Vec<(ElementHandle, T)>,
+        each: impl FnMut(&mut Self, ElementHandle, T) -> Option<ElementHandle>,
+    ) -> Vec<ElementHandle> {
+        self.together(elements, false, each)
+    }
+
+    fn together<T>(
+        &mut self,
+        elements: Vec<(ElementHandle, T)>,
+        defer: bool,
         mut each: impl FnMut(&mut Self, ElementHandle, T) -> Option<ElementHandle>,
     ) -> Vec<ElementHandle> {
         let mut families = HashMap::<Id, Vec<(usize, usize)>>::new();
@@ -207,12 +260,27 @@ impl Document {
         let index_of = |doc: &Self, layer: LayerId, id: Id| {
             doc.layers.iter().find(|l| l.id == layer)?.stroke_index(id)
         };
-        self.moving_cuts = parents;
+        let winner = |id| {
+            (self.layers.iter())
+                .filter(|l| l.bases.has_aliases())
+                .find_map(|layer| layer.bases.winner(id))
+                .unwrap_or(id)
+        };
+        self.moving_cuts = parents
+            .into_iter()
+            .map(|(owner, parents)| (owner, Cuts::new(parents, winner)))
+            .collect();
         let mut moved = Vec::with_capacity(items.len());
         for item in order {
             let Some((mut element, id, value)) = items[item].take() else {
                 continue;
             };
+            let waits = defer && !matches!(element, ElementHandle::Block(_));
+            if waits {
+                self.deferred.get_or_insert_default();
+            } else {
+                self.show_deferred();
+            }
             if let ElementHandle::Stroke { layer, index } = &mut element
                 && let Some(at) = id.and_then(|id| index_of(self, *layer, id))
             {
@@ -220,24 +288,35 @@ impl Document {
             }
             if let Some(element) = each(self, element, value) {
                 let id = match element {
+                    // Not projected yet, so its index says nothing; it keeps its id.
+                    ElementHandle::Stroke { .. } if waits => id,
                     ElementHandle::Stroke { layer, index } => self.stroke_id(layer, index),
                     _ => None,
                 };
                 moved.push((element, id));
             }
         }
+        self.show_deferred();
         self.moving_cuts = HashMap::new();
         moved
             .into_iter()
-            .map(|(mut element, id)| {
+            .filter_map(|(mut element, id)| {
                 if let ElementHandle::Stroke { layer, index } = &mut element
-                    && let Some(at) = id.and_then(|id| index_of(self, *layer, id))
+                    && let Some(id) = id
                 {
-                    *index = at;
+                    let at = index_of(self, *layer, id);
+                    // One that never got its index cannot keep a stand-in.
+                    *index = if defer { at? } else { at.unwrap_or(*index) };
                 }
-                element
+                Some(element)
             })
             .collect()
+    }
+
+    fn show_deferred(&mut self) {
+        if self.deferred.take().is_some() {
+            self.project_pending();
+        }
     }
 
     /// Place a free stroke or block above the destination's current contents
@@ -322,9 +401,10 @@ impl Document {
         let Some(Out::YMap(bucket)) = self.buckets.get(txn, &owner.to_string()) else {
             return pinned;
         };
-        let parents = self.moving_cuts.get(&owner).map_or_else(
+        let held = self.moving_cuts.get(&owner);
+        let parents = held.map_or_else(
             || Cow::Owned(strokes::recorded_cut_parents(txn, &bucket)),
-            Cow::Borrowed,
+            |cuts| Cow::Borrowed(&cuts.parents),
         );
         let Some(register) = self.ink_placement(txn, owner) else {
             return pinned;
@@ -383,12 +463,10 @@ impl Document {
             }
             .encode()
         });
-        let mut children = HashMap::<Id, Vec<Id>>::new();
-        for (&child, &parent) in parents.iter() {
-            if winner(child) == child {
-                children.entry(winner(parent)).or_default().push(child);
-            }
-        }
+        let children = held.map_or_else(
+            || Cow::Owned(children_of(&parents, winner)),
+            |cuts| Cow::Borrowed(&cuts.children),
+        );
         let mut pending = vec![moved];
         let mut seen = HashSet::from([moved]);
         while let Some(id) = pending.pop() {

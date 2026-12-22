@@ -5,6 +5,7 @@ use myelin_core::{
     node::*,
     stroke::{Geometry, pack},
 };
+use yrs::{Update, updates::decoder::Decode};
 
 fn line(x: f32, y: f32) -> Vec<[u32; 2]> {
     vec![pack([x, y, 2.], 1, false), pack([x + 40., y, 2.], 1, true)]
@@ -460,4 +461,125 @@ fn pdf_page_changes_keep_the_stack() {
     c.d.set_kind(c.frame, BlockKind::Pdf { blob, pages });
     assert_eq!(c.order(c.layer), [c.frame, image]);
     assert_eq!(c.d.fallback_ink()[0].id, ink);
+}
+
+/// The projection `attach_together` puts off must change nothing that is written or read.
+#[test]
+fn attaching_together_writes_what_one_at_a_time_does() {
+    for pdf in [false, true] {
+        for elsewhere in [false, true] {
+            attach_and_release(pdf, elsewhere);
+        }
+    }
+}
+
+fn attach_and_release(pdf: bool, elsewhere: bool) {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    for k in 0..6 {
+        let y = k as f32 * 20. + 20.;
+        let s: Vec<_> = (0..=8)
+            .map(|j| pack([j as f32 * 20. + 20., y, 1.], 1, j != 0))
+            .collect();
+        d.add_stroke(layer, &s);
+    }
+    for x in [50., 110., 150.] {
+        let cuts: Vec<_> = (0..6).map(|k| ([x, k as f32 * 20. + 20.], 2.)).collect();
+        d.cut_strokes(layer, &cuts);
+    }
+    let kind = if pdf {
+        let blob = d.blobs.insert(b"a".as_slice().into());
+        let pages = vec![[400., 400.]];
+        BlockKind::Pdf { blob, pages }
+    } else {
+        BlockKind::Page(Page::preset(Preset::A4))
+    };
+    let frame_layer = if elsewhere { d.add_layer() } else { layer };
+    let frame = d
+        .add_block(frame_layer, [0., 0., 400., 400.], kind)
+        .unwrap();
+    let sheet = pdf.then(|| d.pdf_pages(frame).unwrap()[0].id);
+    let card = BlockKind::Text {
+        text: "card".into(),
+        size: 14.,
+        color: 0,
+    };
+    let card = d.add_block(layer, [20., 200., 50., 50.], card).unwrap();
+    let start = d.encode();
+    let fork = || {
+        let mut copy = Document::load(&start).unwrap();
+        copy.blobs = d.blobs.clone();
+        copy
+    };
+    let attach = |d: &mut Document, e: ElementHandle, ()| match (sheet, &e) {
+        (Some(sheet), ElementHandle::Block(id)) => {
+            d.anchor_block_to_pdf(*id, frame, sheet).then_some(e)
+        }
+        (Some(sheet), _) => d.anchor_ink_to_pdf(&e, frame, sheet),
+        (None, ElementHandle::Block(_)) => d.anchor(&e, frame, 0, [0.; 2], true),
+        (None, _) => d.anchor(&e, frame, 0, [0.; 2], false),
+    };
+    let release = |d: &mut Document, e: ElementHandle, ()| d.unanchor(&e);
+    let (mut one, mut together) = (fork(), fork());
+    together.enable_canvas_history();
+    let free = |d: &Document| d.layers().iter().map(|l| l.strokes()).sum::<u32>();
+    let before = free(&together);
+    // The block in the middle is shown at once, between strokes that wait.
+    let items = |d: &Document| {
+        let mut items: Vec<_> = (0..d.layers()[0].strokes())
+            .map(|index| (ElementHandle::Stroke { layer, index }, ()))
+            .collect();
+        items.insert(items.len() / 2, (ElementHandle::Block(card), ()));
+        items
+    };
+    let (a, b) = (items(&one), items(&together));
+    let (a, b) = (
+        one.move_together(a, attach),
+        together.attach_together(b, attach),
+    );
+    assert_eq!(a, b);
+    assert!(a.len() > 20);
+    agree(&one, &together, frame);
+    together.canvas_undo_boundary();
+    let (a, b) = (
+        one.move_together(a.into_iter().map(|e| (e, ())).collect(), release),
+        together.attach_together(b.into_iter().map(|e| (e, ())).collect(), release),
+    );
+    assert_eq!(a, b);
+    agree(&one, &together, frame);
+    // Each batch is one undo step.
+    assert!(together.canvas_undo(false));
+    assert_eq!(free(&together), 0);
+    assert!(together.canvas_undo(false));
+    assert_eq!(free(&together), before);
+    assert!(!together.canvas_undo(false));
+}
+
+/// Marker tokens and client ids are random, so the writes are counted, not compared.
+fn agree(a: &Document, b: &Document, frame: BlockId) {
+    let written = |d: &Document| {
+        let update = Update::decode_v1(&d.encode()[Document::FORMAT.len()..]).unwrap();
+        let mut clocks: Vec<_> = update.state_vector().iter().map(|(_, &c)| c).collect();
+        clocks.sort_unstable();
+        let mut gone: Vec<_> = (update.delete_set().iter())
+            .map(|(_, ranges)| ranges.iter().map(|r| r.end - r.start).sum::<u32>())
+            .collect();
+        gone.sort_unstable();
+        (clocks, gone)
+    };
+    let order = |d: &Document| {
+        let layers = d.layers().iter();
+        layers
+            .map(|l| format!("{:?}", l.paint_order()))
+            .collect::<Vec<_>>()
+    };
+    let reload = |d: &Document| {
+        let mut reload = Document::load(&d.encode()).unwrap();
+        reload.blobs = d.blobs.clone();
+        order(&reload)
+    };
+    assert_eq!(written(a), written(b));
+    assert_eq!(order(a), order(b));
+    assert_eq!(order(b), reload(b));
+    assert_eq!(a.page_slots(frame).len(), b.page_slots(frame).len());
 }

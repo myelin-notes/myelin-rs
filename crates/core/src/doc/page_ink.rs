@@ -337,7 +337,7 @@ fn locate_packed(
 
 impl Document {
     pub(super) fn prepare_page_ink(
-        &self,
+        &mut self,
         page: Id,
         id: Id,
         previous: PreviousInkLocation,
@@ -354,10 +354,16 @@ impl Document {
         {
             existing.order
         } else {
-            page_data
+            let shown = page_data
                 .ink
                 .last()
-                .map_or(Some(0), |ink| ink.order.checked_add(1))?
+                .map_or(Some(0), |ink| ink.order.checked_add(1))?;
+            let waiting = self.deferred.as_ref().and_then(|d| d.orders.get(&page));
+            let order = waiting.map_or(shown, |&next| next.max(shown));
+            if let Some(deferred) = &mut self.deferred {
+                deferred.orders.insert(page, order.saturating_add(1));
+            }
+            order
         };
         let placement = PageInkPlacement {
             page,
@@ -1603,7 +1609,7 @@ impl Document {
         let write = self.moved_between(id, from, Some(page))?;
         let onto = (self.find_block(page).map(|(layer, _)| layer))
             .filter(|&onto| self.ink_layer(previous, id) != Some(onto));
-        let record = self.registered_ink.get(&id)?;
+        let owner = record.owner;
         let placement = self.prepare_page_ink(
             page,
             id,
@@ -1613,7 +1619,7 @@ impl Document {
             fallback,
             scale,
         )?;
-        self.write_registered_placement(record.owner, id, page, placement, write, onto)
+        self.write_registered_placement(owner, id, page, placement, write, onto)
     }
 
     pub(super) fn release_registered(&mut self, page: Id, id: Id) -> Option<ElementHandle> {
@@ -1630,7 +1636,9 @@ impl Document {
         let from = Some(page).filter(|_| !fallback);
         let write = self.moved_between(id, from, None)?;
         // Released where it paints: ink its frame alone places needs a marker to stay there.
-        if !fallback {
+        if !fallback
+            && (self.deferred.as_mut()).is_none_or(|deferred| deferred.marked.insert(layer))
+        {
             self.mark_hung(layer);
         }
         let route = destinations::Route {
@@ -1661,14 +1669,13 @@ impl Document {
         }
         drop(txn);
         self.project_pending();
-        Some(ElementHandle::Stroke {
-            layer,
-            index: self
-                .layers
-                .iter()
+        let index = match self.deferred {
+            Some(_) => 0,
+            None => (self.layers.iter())
                 .find(|l| l.id == layer)?
                 .stroke_index(id)?,
-        })
+        };
+        Some(ElementHandle::Stroke { layer, index })
     }
 
     /// The frame transform anchored ink is drawn through; none once it shows at its fallback.
