@@ -1021,10 +1021,12 @@ mod tests {
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
                 .await
+                .inspect_err(|e| eprintln!("GPU test skipped: {e}"))
                 .ok()?;
             adapter
                 .request_device(&wgpu::DeviceDescriptor::default())
                 .await
+                .inspect_err(|e| eprintln!("GPU test skipped: {e}"))
                 .ok()
         })
     }
