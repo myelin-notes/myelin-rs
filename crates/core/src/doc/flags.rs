@@ -35,7 +35,7 @@ impl Document {
         for &id in &targets {
             let (key, value) = match edit {
                 FlagEdit::Remove => {
-                    self.delete_block(id, REMOTE);
+                    self.delete_blocks(&[id], REMOTE);
                     continue;
                 }
                 FlagEdit::SetType(v) => ("flagTypeId", v),

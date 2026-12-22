@@ -43,7 +43,7 @@ impl Document {
         self.thicken_registered_ink(&ink, thickness);
     }
 
-    /// Whether `point` is within `tolerance` of a free stroke, dash gaps included.
+    /// Whether `point` is within `tolerance` of a free stroke, dash gaps included; `solid_ink` is its anchored counterpart.
     pub fn stroke_hits(
         &self,
         layer: LayerId,

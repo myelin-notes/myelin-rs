@@ -109,3 +109,66 @@ fn hardware_eraser_waits_for_the_lift_and_is_not_the_previous_tool() {
     s.switch_previous();
     assert_eq!(s.selected_tool(), Tool::Highlighter);
 }
+
+#[test]
+fn a_dash_gap_of_page_and_pdf_ink_erases_like_one_of_free_ink() {
+    use myelin_core::{
+        block::{BlockKind, Page},
+        node::{Kind, NodeData},
+        stroke,
+    };
+    let style = stroke::Style {
+        width: 4.,
+        pressure: false,
+        dashed: true,
+        streamline_px: 0.,
+        zoom: 1.,
+        scale: 1.,
+        pipeline: stroke::PIPELINE,
+    };
+    let dashed = |y: f32| {
+        let line = stroke::Geometry::Packed(pack_stroke(&[[0., y, 20.], [190., y, 20.]], 1));
+        stroke::encode_record(Some(style), &line, &[])
+    };
+    for mode in [EraserMode::Stroke, EraserMode::Precise] {
+        let mut d = Document::new();
+        let layer = d.add_layer();
+        let kind = BlockKind::Page(Page::custom());
+        let page = d.add_block(layer, [0., 0., 400., 100.], kind).unwrap();
+        d.insert_node(page, 0, NodeData::plain(Kind::Para, "text"))
+            .unwrap();
+        d.add_anchored_stroke_geometry(page, &dashed(50.), 0, [0., 0.])
+            .unwrap();
+        let kind = BlockKind::Pdf {
+            blob: d.blobs.insert(b"dashes".as_slice().into()),
+            pages: vec![[200., 200.]],
+        };
+        let pdf = d.add_block(layer, [0., 200., 200., 200.], kind).unwrap();
+        let sheet = d.pdf_pages(pdf).unwrap()[0].id;
+        d.add_pdf_ink(pdf, sheet, layer, &dashed(250.)).unwrap();
+        let drawn = |d: &Document| {
+            let page_ink = match &d.find_block(page).unwrap().1.kind {
+                BlockKind::Page(p) => p.ink.iter().map(|i| i.points.clone()).collect(),
+                _ => Vec::new(),
+            };
+            let pdf_ink: Vec<_> = d.pdf_ink().into_iter().map(|i| i.points).collect();
+            (page_ink, pdf_ink)
+        };
+        let before: (Vec<_>, Vec<_>) = drawn(&d);
+        // x = 22 falls between the first two dashes.
+        for points in before.0.iter().chain(&before.1) {
+            let y = unpack(points[0]).0[1];
+            assert!(!stroke::hits(points, [22., y], 1.));
+        }
+        let mut s = Session::default();
+        s.set_tool(Tool::Eraser);
+        s.eraser.mode = mode;
+        s.eraser.radius = 3.;
+        s.eraser.grow = false;
+        drag(&mut s, &mut d, [22., 50.], [22., 50.]);
+        drag(&mut s, &mut d, [22., 250.], [22., 250.]);
+        let after = drawn(&d);
+        let left = if mode == EraserMode::Stroke { 0 } else { 2 };
+        assert_eq!((after.0.len(), after.1.len()), (left, left), "{mode:?}");
+    }
+}

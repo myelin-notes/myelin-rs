@@ -150,7 +150,5 @@ pub(super) fn remove_all(doc: &mut Document, elements: impl Iterator<Item = Elem
         doc.replace_strokes(layer, &indices, &[]);
     }
     doc.remove_inks(&inks);
-    for id in blocks {
-        doc.remove_block(id);
-    }
+    doc.remove_blocks(&blocks);
 }

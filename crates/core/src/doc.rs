@@ -1327,16 +1327,11 @@ impl Document {
                 } else {
                     changed.clone()
                 };
-                let mut shifted = false;
-                for id in parked {
-                    if let Some(entry) = self
-                        .registered_ink
-                        .get(&id)
-                        .filter(|entry| !entry.suppressed())
-                    {
-                        shifted |= Self::park_free_ink(&mut self.layers, entry.owner, id);
-                    }
-                }
+                let parked = parked.into_iter().filter_map(|id| {
+                    let entry = self.registered_ink.get(&id)?;
+                    (!entry.suppressed()).then_some((entry.owner, id))
+                });
+                let shifted = Self::park_free_ink(&mut self.layers, parked);
                 self.epoch += u64::from(shifted);
                 if !rebuild.is_empty() {
                     self.layers.retain(|layer| {
@@ -1387,22 +1382,32 @@ impl Document {
         }
     }
 
-    fn park_free_ink(layers: &mut [Layer], owner: Id, id: Id) -> bool {
+    /// Takes each `(owner, id)` stroke that is attached elsewhere out of its layer.
+    fn park_free_ink(layers: &mut [Layer], inks: impl Iterator<Item = (Id, Id)>) -> bool {
+        let inks: Vec<_> = inks.collect();
         let mut changed = false;
         for layer in layers {
-            let Some(index) = layer.stroke_index(id) else {
-                continue;
-            };
-            if !layer.bases.get(index).is_some_and(|(key, _)| key == id)
-                || layer.imports.get(&id).copied().unwrap_or(layer.id) != owner
-            {
+            let mut gone: Vec<u32> = inks
+                .iter()
+                .filter_map(|&(owner, id)| {
+                    let index = layer.stroke_index(id)?;
+                    (layer.bases.get(index).is_some_and(|(key, _)| key == id)
+                        && layer.imports.get(&id).copied().unwrap_or(layer.id) == owner)
+                        .then(|| {
+                            layer.imports.remove(&id);
+                            index
+                        })
+                })
+                .collect();
+            if gone.is_empty() {
                 continue;
             }
-            layer.bases.park(index);
-            layer.stroke_bounds.remove(index as usize);
-            layer.imports.remove(&id);
+            gone.sort_unstable();
+            layer.bases.park(&gone);
+            strokes::remove_sorted(&mut layer.stroke_bounds, &gone);
             layer.placements.order.take();
-            layer.removed.push(index);
+            // Replayed one at a time, so highest first keeps each index valid.
+            layer.removed.extend(gone.into_iter().rev());
             changed = true;
         }
         changed
@@ -2500,30 +2505,46 @@ impl Document {
     }
 
     pub fn remove_block(&mut self, id: BlockId) {
-        if !self.block_delete_locked(id) {
-            self.delete_block(id, CUT);
-        }
+        self.remove_blocks(&[id]);
     }
 
-    fn delete_block(&mut self, id: BlockId, origin: &'static str) {
-        let Some((layer, _)) = self.find_block(id) else {
+    /// `remove_block` for many blocks, in one transaction and one projection.
+    pub fn remove_blocks(&mut self, ids: &[BlockId]) {
+        let unlocked: Vec<_> = ids
+            .iter()
+            .copied()
+            .filter(|&id| !self.block_delete_locked(id))
+            .collect();
+        self.delete_blocks(&unlocked, CUT);
+    }
+
+    fn delete_blocks(&mut self, ids: &[BlockId], origin: &'static str) {
+        let mut doomed = HashSet::new();
+        let found: Vec<_> = ids
+            .iter()
+            .filter_map(|&id| {
+                let (layer, _) = self.find_block(id)?;
+                let bucket = self.bucket_map(self.owner(layer, id))?;
+                doomed.insert(id).then_some((id, bucket))
+            })
+            .collect();
+        if found.is_empty() {
             return;
-        };
-        let Some(bucket) = self.bucket_map(self.owner(layer, id)) else {
-            return;
-        };
-        let detached = self.attachments_to(&HashSet::from([id]), None);
+        }
+        let detached = self.attachments_to(&doomed, None);
         let mut txn = self.doc.transact_mut_with(origin);
-        let Some(Out::YMap(blocks)) = bucket.get(&txn, "blocks") else {
-            return;
-        };
         for (_, map, rect) in &detached {
             Self::write_unanchor(&mut txn, map, *rect);
         }
-        self.forget_routes_markers(&mut txn, &HashSet::from([id]));
-        self.destinations.remove(&mut txn, &id.to_string());
-        self.delete_observed_page_ink(&mut txn, id);
-        blocks.remove(&mut txn, &id.to_string());
+        self.forget_routes_markers(&mut txn, &doomed);
+        for (id, bucket) in found {
+            let Some(Out::YMap(blocks)) = bucket.get(&txn, "blocks") else {
+                continue;
+            };
+            self.destinations.remove(&mut txn, &id.to_string());
+            self.delete_observed_page_ink(&mut txn, id);
+            blocks.remove(&mut txn, &id.to_string());
+        }
         drop(txn);
         for (id, _, _) in detached {
             self.origins.remove(&id);

@@ -80,12 +80,23 @@ impl Bases {
             .map_or(Some(i), |slots| slots.get(i as usize).copied())
     }
 
-    pub(super) fn park(&mut self, i: u32) {
+    /// Hides the slots at the ascending indices `gone`, keeping the array positions of the rest.
+    pub(super) fn park(&mut self, gone: &[u32]) {
+        for &i in gone {
+            if let Some((id, _)) = self.slots[i as usize].as_deref().and_then(record) {
+                self.positions.remove(&id);
+                self.edits.remove(&id);
+                self.conversions.remove(&id);
+                self.foreign_sources.remove(&id);
+            }
+        }
         let len = self.slots.len() as u32;
-        self.physical
-            .get_or_insert_with(|| (0..len).collect())
-            .remove(i as usize);
-        self.drain(i as usize..i as usize + 1);
+        remove_sorted(
+            self.physical.get_or_insert_with(|| (0..len).collect()),
+            gone,
+        );
+        remove_sorted(&mut self.labels, gone);
+        remove_sorted(&mut self.slots, gone);
     }
 
     pub(super) fn is_piece(&self, id: Id) -> bool {
@@ -95,6 +106,21 @@ impl Bases {
     pub(super) fn get(&self, index: u32) -> Option<(Id, &[u8])> {
         record(self.slots.get(index as usize)?.as_deref()?)
     }
+}
+
+/// Removes the ascending indices `gone` in one pass.
+pub(super) fn remove_sorted<T>(values: &mut Vec<T>, gone: &[u32]) {
+    // One removal moves the tail at once, far faster than filtering element by element.
+    if let &[i] = gone {
+        values.remove(i as usize);
+        return;
+    }
+    let (mut at, mut next) = (0, gone.iter().peekable());
+    values.retain(|_| {
+        let keep = next.next_if(|&&i| i == at).is_none();
+        at += 1;
+        keep
+    });
 }
 
 fn parsed(bytes: &[u8]) -> Option<(Id, stroke::Body<'_>)> {

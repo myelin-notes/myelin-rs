@@ -1,7 +1,55 @@
 use super::*;
 use crate::anchor::PreviousInkLocation;
 use page_ink::AttachedInk;
+use std::{
+    cell::{OnceCell, RefCell},
+    rc::Rc,
+};
 use yrs::{block::ItemContent, undo::StackItem};
+
+/// Lookups built at most once per checked step, so restoring many records stays linear.
+#[derive(Default)]
+struct Replay {
+    /// Attached ink by the bucket and source stroke that back it.
+    attached: OnceCell<HashMap<(Id, Id), Vec<Id>>>,
+    cuts: RefCell<HashMap<Id, Rc<CutLog>>>,
+}
+
+/// One bucket's recorded cuts.
+#[derive(Default)]
+struct CutLog {
+    parents: HashMap<Id, Id>,
+    /// Piece starts by source revision, ascending.
+    starts: HashMap<Arc<str>, Vec<(u64, Id)>>,
+}
+
+impl Replay {
+    fn cut_log(&self, txn: &impl ReadTxn, owner: Id, bucket: &MapRef) -> Rc<CutLog> {
+        self.cuts
+            .borrow_mut()
+            .entry(owner)
+            .or_insert_with(|| {
+                let mut log = CutLog {
+                    parents: strokes::recorded_cut_parents(txn, bucket),
+                    ..Default::default()
+                };
+                if let Some(Out::YMap(cuts)) = bucket.get(txn, strokes::CUTS) {
+                    for (_, value) in cuts.iter(txn) {
+                        if let Out::Any(record) = value
+                            && let Some((source, starts)) = piece_starts(&record)
+                        {
+                            log.starts.entry(source).or_default().extend(starts);
+                        }
+                    }
+                }
+                log.starts
+                    .values_mut()
+                    .for_each(|starts| starts.sort_unstable());
+                Rc::new(log)
+            })
+            .clone()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum HistoryResult {
@@ -41,10 +89,11 @@ impl Document {
             }
         });
         let mut blocked = None;
+        let replay = Replay::default();
         step.visit_items(&txn, |root, path, content| {
             if blocked.is_none() {
                 blocked = self
-                    .history_lock(&txn, root, path, content)
+                    .history_lock(&txn, &replay, root, path, content)
                     .filter(|id| !authored.contains(id));
             }
         });
@@ -54,6 +103,7 @@ impl Document {
     fn history_lock(
         &self,
         txn: &impl ReadTxn,
+        replay: &Replay,
         root: &str,
         path: &[Option<Arc<str>>],
         content: &ItemContent,
@@ -130,11 +180,20 @@ impl Document {
                     )
                 };
                 let membership_lock = |source| {
-                    let mut attached = self
-                        .registered_ink
-                        .iter()
-                        .filter(|(_, entry)| entry.owner == owner && entry.source() == source)
-                        .filter_map(|(&id, _)| attached_frame(id).map(|frame| (frame, id)))
+                    let by_source = replay.attached.get_or_init(|| {
+                        let mut map = HashMap::<_, Vec<_>>::new();
+                        for (&id, entry) in &self.registered_ink {
+                            map.entry((entry.owner, entry.source()))
+                                .or_default()
+                                .push(id);
+                        }
+                        map
+                    });
+                    let mut attached = by_source
+                        .get(&(owner, source))
+                        .into_iter()
+                        .flatten()
+                        .filter_map(|&id| attached_frame(id).map(|frame| (frame, id)))
                         .peekable();
                     if attached.peek().is_none() {
                         return stroke_lock(source);
@@ -212,10 +271,7 @@ impl Document {
                             else {
                                 return stroke_lock(source);
                             };
-                            // ponytail: scans the bucket's cuts per record; index by source if large erasures make undo slow.
-                            let parents = std::cell::LazyCell::new(|| {
-                                strokes::recorded_cut_parents(txn, &bucket)
-                            });
+                            let log = replay.cut_log(txn, owner, &bucket);
                             // A fragment the step brings back follows its own or an ancestor's placement.
                             let fragment_lock = |mut id: Id| {
                                 let mut walked = HashSet::new();
@@ -232,14 +288,14 @@ impl Document {
                                             value,
                                         ]));
                                     }
-                                    let Some(&parent) = parents.get(&id) else {
+                                    let Some(&parent) = log.parents.get(&id) else {
                                         break;
                                     };
                                     id = parent;
                                 }
                                 layer_lock(owner)
                             };
-                            let (fragments, created) = cut_fragments(txn, &bucket, value);
+                            let (fragments, created) = cut_fragments(&log, value);
                             fragments.into_iter().find_map(fragment_lock).or_else(|| {
                                 created
                                     .into_iter()
@@ -277,21 +333,31 @@ fn authored_lock(path: &[Option<Arc<str>>]) -> Option<Id> {
     }
 }
 
-/// The fragments a cut record erases from, and the ones it creates.
-fn cut_fragments(txn: &impl ReadTxn, bucket: &MapRef, record: &Any) -> (Vec<Id>, Vec<Id>) {
-    let u64_at = |bytes: &[u8]| u64::from_le_bytes(bytes[..8].try_into().unwrap());
-    let starts = |record: &Any| -> Vec<(u64, Id)> {
-        let Any::Map(fields) = record else {
-            return Vec::new();
-        };
-        let Some(Any::Buffer(starts)) = fields.get("starts") else {
-            return Vec::new();
-        };
-        starts
-            .chunks_exact(24)
-            .filter_map(|b| Some((u64_at(b), Id::from_bytes(b[8..].try_into().ok()?)?)))
-            .collect()
+fn u64_at(bytes: &[u8]) -> u64 {
+    u64::from_le_bytes(bytes[..8].try_into().unwrap())
+}
+
+type Starts = Vec<(u64, Id)>;
+
+/// A cut record's source revision and the pieces it starts.
+fn piece_starts(record: &Any) -> Option<(Arc<str>, Starts)> {
+    let Any::Map(fields) = record else {
+        return None;
     };
+    let (Any::String(source), Any::Buffer(starts)) =
+        (fields.get("source")?, fields.get("starts")?)
+    else {
+        return None;
+    };
+    let starts = starts
+        .chunks_exact(24)
+        .filter_map(|b| Some((u64_at(b), Id::from_bytes(b[8..].try_into().ok()?)?)))
+        .collect();
+    Some((source.clone(), starts))
+}
+
+/// The fragments a cut record erases from, and the ones it creates.
+fn cut_fragments(log: &CutLog, record: &Any) -> (Vec<Id>, Vec<Id>) {
     let Any::Map(fields) = record else {
         return Default::default();
     };
@@ -301,7 +367,10 @@ fn cut_fragments(txn: &impl ReadTxn, bucket: &MapRef, record: &Any) -> (Vec<Id>,
     let Some(source) = strokes::cut_source(Out::Any(record.clone())) else {
         return Default::default();
     };
-    let created: Vec<_> = starts(record).into_iter().map(|(_, id)| id).collect();
+    let Some((revision, starts)) = piece_starts(record) else {
+        return Default::default();
+    };
+    let created: Vec<_> = starts.into_iter().map(|(_, id)| id).collect();
     if let Some(Any::Buffer(parent)) = fields.get("parent") {
         let parent = parent.as_ref().try_into().ok().and_then(Id::from_bytes);
         return (parent.into_iter().collect(), created);
@@ -310,29 +379,15 @@ fn cut_fragments(txn: &impl ReadTxn, bucket: &MapRef, record: &Any) -> (Vec<Id>,
         return (vec![source], created);
     }
     // A deletion records only its span, which begins where the erased piece does.
-    let mut boundaries = Vec::new();
-    if let Some(Out::YMap(cuts)) = bucket.get(txn, strokes::CUTS) {
-        for (_, value) in cuts.iter(txn) {
-            if let Out::Any(other) = value
-                && matches!(&other, Any::Map(m) if m.get("source") == fields.get("source"))
-            {
-                boundaries.extend(starts(&other));
-            }
-        }
-    }
+    let boundaries = log.starts.get(&revision).map_or(&[][..], Vec::as_slice);
     let erased = gaps.chunks_exact(16).flat_map(|gap| {
         let from = u64_at(gap);
-        let at = boundaries
-            .iter()
-            .map(|&(at, _)| at)
-            .filter(|&at| at <= from)
-            .max();
-        let ids: Vec<_> = boundaries
-            .iter()
-            .filter(|&&(start, _)| Some(start) == at)
-            .map(|&(_, id)| id)
-            .collect();
-        if ids.is_empty() { vec![source] } else { ids }
+        let end = boundaries.partition_point(|&(at, _)| at <= from);
+        let Some(&(at, _)) = boundaries[..end].last() else {
+            return vec![source];
+        };
+        let first = boundaries.partition_point(|&(start, _)| start < at);
+        boundaries[first..end].iter().map(|&(_, id)| id).collect()
     });
     (erased.collect(), created)
 }

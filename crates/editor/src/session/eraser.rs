@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, ops::RangeInclusive};
+use std::{
+    collections::{BTreeSet, HashSet},
+    ops::RangeInclusive,
+};
 
 use myelin_core::{
     block::{BlockId, BlockKind, Id},
@@ -7,7 +10,7 @@ use myelin_core::{
 };
 use web_time::Instant;
 
-use super::{Phase, Session, Tool, world_ink_geometry};
+use super::{Phase, Session, Tool};
 use crate::blocks::shape as shape_block;
 
 pub const ERASER_RADIUS: RangeInclusive<f32> = 1.0..=60.0;
@@ -178,12 +181,11 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
             let removed: Vec<u32> = removed.into_iter().collect();
             doc.replace_strokes(layer, &removed, &added);
         }
-        for id in gone {
-            doc.remove_block(id);
-        }
+        doc.remove_blocks(&gone);
         erase_ink(doc, layer, circles, mode);
     }
 
+    let (mut cut, mut gone) = (Vec::new(), Vec::new());
     for ink in doc.pdf_ink().into_iter().chain(doc.fallback_ink()) {
         let handle = ElementHandle::Ink {
             page: ink.page,
@@ -203,19 +205,20 @@ fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
             continue;
         }
         match mode {
-            EraserMode::Precise => {
-                doc.cut_registered_ink(ink.page, ink.id, circles);
-            }
+            EraserMode::Precise => cut.push((ink.page, ink.id)),
             EraserMode::Stroke => {
-                let geometry = world_ink_geometry(ink);
-                if circles.iter().any(|&(center, radius)| {
-                    near(&bounds, center, radius) && geometry.hits(center, radius)
+                if doc.solid_ink(ink.page, ink.id).is_some_and(|solid| {
+                    circles
+                        .iter()
+                        .any(|&(center, radius)| solid.hits(center, radius))
                 }) {
-                    doc.remove(&handle);
+                    gone.push((ink.page, ink.id));
                 }
             }
         }
     }
+    doc.cut_registered_inks(&cut, circles);
+    doc.remove_inks(&gone);
 }
 
 /// Ink hung in the layer's pages: points are relative to the page and the ink's origin, so circles are moved into that space.
@@ -245,6 +248,25 @@ fn erase_ink(
             }
             let o = doc.origin(ink.id);
             let at = [b.rect[0] + o[0], b.rect[1] + o[1]];
+            let reaches = circles
+                .iter()
+                .any(|&(c, r)| near(&ink.bounds, [c[0] - at[0], c[1] - at[1]], r));
+            if !reaches {
+                continue;
+            }
+            // Anchored ink is tested on its solid centreline, like free ink.
+            if let Some(solid) = doc.solid_ink(b.id, ink.id) {
+                if mode == EraserMode::Precise || circles.iter().any(|&(c, r)| solid.hits(c, r))
+                {
+                    cuts.push(Cut {
+                        page: b.id,
+                        id: ink.id,
+                        at,
+                        frags: Vec::new(),
+                    });
+                }
+                continue;
+            }
             if !ink.wide.is_empty() {
                 if circles.iter().any(|&(c, r)| {
                     let c = [c[0] - at[0], c[1] - at[1]];
@@ -298,10 +320,16 @@ fn erase_ink(
             cuts.extend(cut);
         }
     }
-    for cut in cuts {
-        if mode == EraserMode::Precise && doc.cut_registered_ink(cut.page, cut.id, circles) {
-            continue;
-        }
+    let all: Vec<_> = cuts.iter().map(|cut| (cut.page, cut.id)).collect();
+    if mode == EraserMode::Stroke {
+        doc.remove_inks(&all);
+        return;
+    }
+    let legacy: HashSet<_> = doc.cut_registered_inks(&all, circles).into_iter().collect();
+    for cut in cuts
+        .into_iter()
+        .filter(|cut| legacy.contains(&(cut.page, cut.id)))
+    {
         let Some(ink) = doc.ink(cut.page, cut.id) else {
             continue;
         };

@@ -1355,62 +1355,101 @@ impl Document {
         id: Id,
         circles: &[([f32; 2], f32)],
     ) -> bool {
-        let Some(entry) = self
-            .registered_ink
-            .get(&id)
-            .filter(|entry| entry.placement.frame() == page && !entry.suppressed)
-        else {
-            return false;
-        };
-        if self.is_locked(&ElementHandle::Ink { page, id }) {
-            return true;
-        }
-        let Some(([x, y], scale)) = self.registered_world_affine(&self.doc.transact(), entry)
-        else {
-            return true;
-        };
-        let mut txn = self.doc.transact_mut_with(CUT);
-        let Some(Out::YMap(cuts)) = entry.bucket.get(&txn, strokes::CUTS) else {
-            return true;
-        };
-        let edit = entry.properties(&txn);
-        let [dx, dy] = edit.offset;
-        let local: Vec<_> = circles
-            .iter()
-            .filter_map(|&([cx, cy], radius)| {
-                let center = [(cx - x - dx) / scale, (cy - y - dy) / scale];
-                let radius = radius / scale;
-                (center.into_iter().all(f32::is_finite) && radius.is_finite() && radius >= 0.)
-                    .then_some((center, radius))
-            })
-            .collect();
-        let owned;
-        let piece = if let Some(cut) = &entry.cut
-            && edit.geometry.is_none()
-        {
-            &cut.piece
-        } else {
-            let Some(bytes) = Self::home_record(&txn, entry) else {
-                return true;
+        self.cut_registered_inks(&[(page, id)], circles).is_empty()
+    }
+
+    /// `cut_registered_ink` for many strokes, in one transaction and one projection.
+    /// Returns the legacy page-local records among them, which the caller cuts.
+    pub fn cut_registered_inks(
+        &mut self,
+        inks: &[(BlockId, Id)],
+        circles: &[([f32; 2], f32)],
+    ) -> Vec<(BlockId, Id)> {
+        let txn = self.doc.transact();
+        let mut rects = Default::default();
+        let (mut targets, mut legacy) = (Vec::new(), Vec::new());
+        for &(page, id) in inks {
+            let Some(entry) = self
+                .registered_ink
+                .get(&id)
+                .filter(|entry| entry.placement.frame() == page && !entry.suppressed)
+            else {
+                legacy.push((page, id));
+                continue;
             };
-            let Some(body) = stroke::Body::parse(&bytes) else {
-                return true;
-            };
-            let Some(line) = body.line() else {
-                return true;
-            };
-            owned = strokes::Piece::from_points(id, line, body.style);
-            &owned
-        };
-        let children = piece.erase(&mut txn, &cuts, id, &edit, &local);
-        if let Some(children) = &children {
-            self.share_gap(&mut txn, entry, children);
+            if self.is_locked_with(&txn, &ElementHandle::Ink { page, id }, &mut rects) {
+                continue;
+            }
+            if let Some(affine) = self.registered_world_affine(&txn, entry) {
+                targets.push((entry, affine));
+            }
         }
         drop(txn);
-        if children.is_some() {
+        if targets.is_empty() {
+            return legacy;
+        }
+        let mut txn = self.doc.transact_mut_with(CUT);
+        let mut changed = false;
+        for (entry, ([x, y], scale)) in targets {
+            let id = entry.id;
+            let Some(Out::YMap(cuts)) = entry.bucket.get(&txn, strokes::CUTS) else {
+                continue;
+            };
+            let edit = entry.properties(&txn);
+            let [dx, dy] = edit.offset;
+            let local: Vec<_> = circles
+                .iter()
+                .filter_map(|&([cx, cy], radius)| {
+                    let center = [(cx - x - dx) / scale, (cy - y - dy) / scale];
+                    let radius = radius / scale;
+                    (center.into_iter().all(f32::is_finite)
+                        && radius.is_finite()
+                        && radius >= 0.)
+                        .then_some((center, radius))
+                })
+                .collect();
+            let owned;
+            let piece = if let Some(cut) = &entry.cut
+                && edit.geometry.is_none()
+            {
+                &cut.piece
+            } else {
+                let Some(bytes) = Self::home_record(&txn, entry) else {
+                    continue;
+                };
+                let Some(body) = stroke::Body::parse(&bytes) else {
+                    continue;
+                };
+                let Some(line) = body.line() else {
+                    continue;
+                };
+                owned = strokes::Piece::from_points(id, line, body.style);
+                &owned
+            };
+            if let Some(children) = piece.erase(&mut txn, &cuts, id, &edit, &local) {
+                self.share_gap(&mut txn, entry, &children);
+                changed = true;
+            }
+        }
+        drop(txn);
+        if changed {
             self.project_pending();
         }
-        true
+        legacy
+    }
+
+    /// Anchored ink's centreline in world coordinates, dash gaps filled; `None` for legacy page-local records.
+    pub fn solid_ink(&self, page: BlockId, id: Id) -> Option<stroke::Geometry> {
+        let entry = self
+            .registered_ink
+            .get(&id)
+            .filter(|entry| entry.placement.frame() == page && !entry.suppressed)?;
+        let txn = self.doc.transact();
+        let (offset, scale) = self.registered_world_affine(&txn, entry)?;
+        let (offset, color, width) = Self::posed_registers(&txn, entry, offset);
+        stroke::Body::parse(&Self::home_record(&txn, entry)?)?
+            .solid(width)?
+            .placed(offset, scale, color)
     }
 
     pub(super) fn dead_page_ink(&self, txn: &mut TransactionMut, id: Id) {

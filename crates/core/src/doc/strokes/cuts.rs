@@ -476,7 +476,20 @@ impl Document {
             return;
         };
         let mut children = Vec::new();
+        // Most strokes miss the whole sweep, so they are tested against its hull first.
+        let mut hull = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+        for &([x, y], r) in circles {
+            hull = [
+                hull[0].min(x - r),
+                hull[1].min(y - r),
+                hull[2].max(x + r),
+                hull[3].max(y + r),
+            ];
+        }
         for (i, &[x0, y0, x1, y1]) in l.stroke_bounds.iter().enumerate() {
+            if x1 < hull[0] || y1 < hull[1] || x0 > hull[2] || y0 > hull[3] {
+                continue;
+            }
             let i = i as u32;
             let mut local = Vec::new();
             for &([x, y], r) in circles {
@@ -764,10 +777,24 @@ impl Layer {
         let n = self.strokes();
         let bases = &mut self.bases;
         let physical = bases.physical.get_or_insert_with(|| (0..n).collect());
-        for slot in slots.into_iter().rev() {
+        // Every edit is in the indices from before the cut, so each vector is rebuilt just once.
+        let (mut slot_edits, mut physical_edits) = (Vec::new(), Vec::new());
+        let (mut label_edits, mut bound_edits) = (Vec::new(), Vec::new());
+        // Seeking walks the array, so many slots share one pass over it.
+        let mut items = (slots.len() > 8).then(|| (array.iter(txn), 0));
+        for slot in slots {
             let start = physical.partition_point(|&s| s < slot);
             let end = physical.partition_point(|&s| s <= slot);
-            let Some(item) = array.get(txn, self.placements.raw(slot)) else {
+            let at = self.placements.raw(slot);
+            let item = match &mut items {
+                Some((items, next)) => {
+                    let item = items.nth((at - *next) as usize);
+                    *next = at + 1;
+                    item
+                }
+                None => array.get(txn, at),
+            };
+            let Some(item) = item else {
                 return false;
             };
             let mut sub = Bases::default();
@@ -808,19 +835,42 @@ impl Layer {
             bases.canonical.extend(sub.canonical);
             bases.edits.extend(sub.edits);
             bases.pieces.extend(sub.pieces);
-            physical.splice(old.clone(), std::iter::repeat_n(slot, count));
-            bases.slots.splice(old.clone(), sub.slots);
-            bases
-                .labels
-                .splice(old.clone(), label..label + count as u64);
-            self.stroke_bounds.splice(old.clone(), bounds);
+            physical_edits.push((old.clone(), vec![slot; count]));
+            slot_edits.push((old.clone(), sub.slots));
+            label_edits.push((old.clone(), (label..label + count as u64).collect()));
+            bound_edits.push((old.clone(), bounds));
             self.splices.push(StrokeSplice { old, count });
         }
+        splice_all(physical, physical_edits);
+        splice_all(&mut bases.slots, slot_edits);
+        splice_all(&mut bases.labels, label_edits);
+        splice_all(&mut self.stroke_bounds, bound_edits);
         if let Some(cuts) = cuts {
             bases.cut_sources.extend(cuts.sources);
         }
-        self.splices.reverse();
         self.splice_revision += 1;
         true
     }
+}
+
+/// Replaces ascending, disjoint ranges of `values` in one pass.
+fn splice_all<T>(values: &mut Vec<T>, mut edits: Vec<(Range<usize>, Vec<T>)>) {
+    if edits.len() == 1
+        && let Some((old, new)) = edits.pop()
+    {
+        values.splice(old, new);
+        return;
+    }
+    let grown: usize = edits.iter().map(|(_, new)| new.len()).sum();
+    let shrunk: usize = edits.iter().map(|(old, _)| old.len()).sum();
+    let mut rest = std::mem::take(values).into_iter();
+    values.reserve(rest.len() + grown - shrunk);
+    let mut at = 0;
+    for (old, new) in edits {
+        values.extend(rest.by_ref().take(old.start - at));
+        rest.by_ref().take(old.len()).for_each(drop);
+        values.extend(new);
+        at = old.end;
+    }
+    values.extend(rest);
 }

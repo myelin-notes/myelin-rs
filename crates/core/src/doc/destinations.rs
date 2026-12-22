@@ -221,12 +221,15 @@ impl Document {
                         .iter()
                         .filter(|m| marker_matches(m))
                         .collect();
-                    if markers.iter().all(|m| {
-                        array
-                            .get(txn, m.at)
-                            .and_then(|value| placement::Marker::read(m.at, &value))
-                            .is_some_and(|found| found.token == m.token)
-                    }) {
+                    // Each lookup walks the array, so many markers share one scan.
+                    if markers.len() <= 8
+                        && markers.iter().all(|m| {
+                            array
+                                .get(txn, m.at)
+                                .and_then(|value| placement::Marker::read(m.at, &value))
+                                .is_some_and(|found| found.token == m.token)
+                        })
+                    {
                         markers.iter().map(|m| m.at).collect()
                     } else {
                         scan_markers(txn, &array, marker_matches)
@@ -238,8 +241,16 @@ impl Document {
             for key in &keys {
                 active.remove(txn, key);
             }
-            for at in marker_positions.into_iter().rev() {
-                array.remove(txn, at);
+            // Adjacent markers leave in one removal.
+            let mut runs: Vec<std::ops::Range<u32>> = Vec::new();
+            for at in marker_positions {
+                match runs.last_mut() {
+                    Some(run) if run.end == at => run.end += 1,
+                    _ => runs.push(at..at + 1),
+                }
+            }
+            for run in runs.into_iter().rev() {
+                array.remove_range(txn, run.start, run.end - run.start);
             }
         }
     }
