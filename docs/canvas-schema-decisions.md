@@ -494,4 +494,8 @@ The PDF `pages` and `blob` keys, audio `blob` and `transcript`, media references
 
 ## D107 — Code blocks run inside a table cell
 
-Tauri can run a code block inside a cell and gives it a `blockId` that an output card links to. Rust cell blocks have no id. A lets the link go and pins the saved output. B adds an optional `id` to the block's kind map. Selected B, because A loses part of a stored field. Only a block that has been run holds one, about 45 bytes on disk. Other cells cost nothing on disk or in memory, and drawing does not read it. The extra work is keeping the id while the block stays code and renewing it where a copy needs a fresh one.
+Tauri can run a code block inside a cell and gives it a `blockId` that an output card links to. Rust cell blocks have no id. A lets the link go and pins the saved output. B adds an optional `id` to the block's kind map. Selected B, because A loses part of a stored field. Only a block that has been run holds one, 63 to 66 bytes on disk. Other cells cost nothing on disk or in memory, and drawing does not read it. The extra work is keeping the id while the block stays code and renewing it where a copy needs a fresh one.
+
+## D108 — Changing a later block of a table cell
+
+A later block starts at an embed that holds its kind, and an embed cannot change. A kind change therefore deleted it and inserted another, so two peers ticking one checkbox left an extra empty block. A keeps this and documents it. B keeps only the run id outside the embed, as a text attribute, and leaves the other changes as they are. C leaves the embed in place and stores any later kind as an attribute on it. Selected C. One mechanism covers kind, level, checkbox, language and id, the yrs winner applies, and no block is added. Cells whose blocks never change kind store the same bytes as before. Measured costs follow with the implementation.
