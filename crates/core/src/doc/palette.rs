@@ -1,4 +1,5 @@
 use super::*;
+use crate::node::NodeData;
 
 /// Palette indices below this are the theme ink and the presets.
 pub const FIRST_CUSTOM: u8 = 9;
@@ -105,17 +106,55 @@ impl Document {
     /// transaction; nothing is stored until then.
     pub fn declare_color(&mut self, rgba: [u8; 4]) -> u8 {
         let slot = self.color_slot(rgba);
-        self.declared_color = Some((slot, rgba));
+        self.declared_colors = vec![(slot, rgba)];
         slot
     }
 
     /// Call before opening the transaction that writes ink or an object coloured `color`.
     pub(super) fn color_entry(&mut self, color: u8) -> Option<ColorEntry> {
-        let (slot, rgba) = self.declared_color?;
-        if stroke::palette_index(color) != slot {
-            return None;
-        }
+        let index = stroke::palette_index(color);
+        let &(slot, rgba) = self.declared_colors.iter().find(|c| c.0 == index)?;
         self.new_color(slot, rgba)
+    }
+
+    /// The entries to write in the transaction that writes text coloured `colors`.
+    pub(super) fn text_colors(
+        &mut self,
+        colors: impl IntoIterator<Item = u8>,
+    ) -> Vec<ColorEntry> {
+        let mut used: Vec<_> = colors.into_iter().collect();
+        used.sort_unstable();
+        used.dedup();
+        used.into_iter()
+            .filter_map(|c| self.color_entry(c))
+            .collect()
+    }
+
+    pub(super) fn node_colors(&mut self, nodes: &[NodeData]) -> Vec<ColorEntry> {
+        if self.declared_colors.is_empty() {
+            return Vec::new();
+        }
+        let marks = nodes.iter().flat_map(NodeData::all_marks);
+        self.text_colors(marks.filter_map(|m| m.extra().color))
+    }
+
+    /// Points pasted text at this document's palette; the next paste records what it added.
+    pub fn adopt_node_colors(&mut self, nodes: &mut [NodeData], colors: &[(u8, [u8; 4])]) {
+        let (mut slots, mut added) = (HashMap::new(), Vec::new());
+        for &(from, rgba) in colors {
+            let slot = self.color_slot_beside(rgba, &added);
+            slots.insert(from, slot);
+            added.push((slot, rgba));
+        }
+        for marks in nodes.iter_mut().flat_map(NodeData::all_marks_mut) {
+            if let Some(from) = marks.extra().color {
+                // A colour the source had lost showed as theme ink.
+                let to = slots.get(&from).copied();
+                let to = to.unwrap_or(if from < FIRST_CUSTOM { from } else { 0 });
+                *marks = std::mem::take(marks).with(|e| e.color = Some(to));
+            }
+        }
+        self.declared_colors = added;
     }
 
     /// Where another document's colours land here, and the entries to write with their first use.

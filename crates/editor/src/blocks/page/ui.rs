@@ -1,23 +1,28 @@
-use std::{cell::Cell, ops::Range, time::Instant};
+use std::{cell::Cell, ops::Range, rc::Rc, time::Instant};
 
 use gpui::Context;
 use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardEntry, ColorExt, DispatchPhase,
-    ElementInputHandler, Entity, EntityInputHandler, ExternalPaths, FocusHandle, Focusable,
-    FontWeight, Hsla, InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement, Styled, UTF16Selection, WeakEntity, Window,
-    canvas, div, point, px, size,
+    ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, FontWeight, Hsla,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
+    StatefulInteractiveElement, Styled, UTF16Selection, WeakEntity, Window, canvas, div, point,
+    px, size,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, actions::*, text_area};
 use myelin_core::{
     doc::Document,
-    node::{Kind, Pos},
+    node::{Kind, MarkEdit, Pos},
     table::Align,
 };
 
 use ui::{Theme, icons};
+
+use crate::{
+    blocks::text::controls::{Controls, MONO_STACK, Menu, SERIF, TextEdit, pressable, srgb},
+    palette::{PRESETS, Palette},
+};
 
 use super::{
     input::{
@@ -30,16 +35,8 @@ use crate::view::CanvasView;
 pub const CONTEXT: &str = "PageEdit";
 
 /// (file stem, bytes) of each readable file; non-images are rejected when inserted.
-fn read_images(paths: &[std::path::PathBuf]) -> Vec<(String, Vec<u8>)> {
-    paths
-        .iter()
-        .filter_map(|p| {
-            Some((
-                p.file_stem()?.to_string_lossy().into_owned(),
-                std::fs::read(p).ok()?,
-            ))
-        })
-        .collect()
+fn read_images(paths: &[std::path::PathBuf]) -> Vec<Vec<u8>> {
+    paths.iter().filter_map(|p| std::fs::read(p).ok()).collect()
 }
 
 /// Gives the page the popover's text, then leaves the source.
@@ -183,6 +180,7 @@ pub struct PageEditor {
     pop: Option<Popover>,
     /// The line spacing choices under the selection toolbar are open.
     spacing_open: Cell<bool>,
+    style_menu: Rc<Cell<Menu>>,
     lang_scroll: ScrollHandle,
     /// The language menu as last drawn, to scroll only when its pick moves.
     lang_shown: Cell<Option<LangMenu>>,
@@ -190,6 +188,8 @@ pub struct PageEditor {
     /// The slash menu's pick and length as last drawn.
     slash_shown: Cell<Option<(usize, usize)>>,
     type_ahead: Option<(String, Instant)>,
+    pub(super) saved_colors: Vec<[u8; 3]>,
+    pub(super) figure: Option<super::figure::Resize>,
 }
 
 impl PageEditor {
@@ -204,11 +204,14 @@ impl PageEditor {
             mirror: Default::default(),
             pop: None,
             spacing_open: Cell::new(false),
+            style_menu: Rc::default(),
             lang_scroll: ScrollHandle::new(),
             lang_shown: Cell::new(None),
             slash_scroll: ScrollHandle::new(),
             slash_shown: Cell::new(None),
             type_ahead: None,
+            saved_colors: Vec::new(),
+            figure: None,
         }
     }
 
@@ -244,7 +247,7 @@ impl PageEditor {
         ]
     }
 
-    fn to_window(&self, p: [f32; 2]) -> Point<Pixels> {
+    pub(super) fn to_window(&self, p: [f32; 2]) -> Point<Pixels> {
         point(
             px(self.origin[0] + p[0] * self.zoom),
             px(self.origin[1] + p[1] * self.zoom),
@@ -387,21 +390,30 @@ impl PageEditor {
             self.with_doc(cx, |ed, doc| ed.toggle_language(doc, node));
             return;
         }
-        self.dragging = self
+        let follow = e.modifiers.secondary() && e.click_count < 2;
+        let (drag, link) = self
             .with_doc(cx, |ed, doc| {
-                ed.click(doc, p, e.click_count, e.modifiers.shift)
+                let drag = ed.click(doc, p, e.click_count, e.modifiers.shift);
+                (drag, follow.then(|| ed.link_here(doc)).flatten())
             })
-            .unwrap_or(false);
+            .unwrap_or_default();
+        self.dragging = drag && link.is_none();
+        if let Some(url) = link {
+            cx.open_url(&url);
+        }
     }
 
     fn mouse_move(&mut self, e: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if self.dragging {
+        if self.figure.is_some() {
+            let x = self.to_frame(e.position)[0];
+            self.drag_figure(x, cx);
+        } else if self.dragging {
             let p = self.to_frame(e.position);
             self.with_doc(cx, |ed, doc| ed.drag(doc, p));
         }
     }
 
-    fn command(
+    pub(super) fn command(
         &mut self,
         cx: &mut Context<Self>,
         f: impl FnOnce(&mut PageEdit, &mut Document),
@@ -436,21 +448,41 @@ impl PageEditor {
             return;
         }
         let images = item.entries().iter().flat_map(|e| match e {
-            ClipboardEntry::Image(i) => vec![("image".to_owned(), i.bytes.clone())],
+            ClipboardEntry::Image(i) => vec![i.bytes.clone()],
             ClipboardEntry::ExternalPaths(p) => read_images(p.paths()),
             ClipboardEntry::String(_) => Vec::new(),
         });
         self.insert_images(cx, images.collect());
     }
 
-    fn insert_images(&mut self, cx: &mut Context<Self>, images: Vec<(String, Vec<u8>)>) {
-        if !images.is_empty() {
-            self.with_doc(cx, |ed, doc| {
-                images
-                    .into_iter()
-                    .for_each(|(name, bytes)| ed.paste_image(doc, &name, bytes.into()))
-            });
-        }
+    /// Pasted images become canvas images hung at the caret.
+    fn insert_images(&mut self, cx: &mut Context<Self>, images: Vec<Vec<u8>>) {
+        let Some(view) = self.view.upgrade() else {
+            return;
+        };
+        let ed = &mut self.ed;
+        view.update(cx, |v, vcx| {
+            ed.sync(&v.doc);
+            for bytes in images {
+                let caret = ed.laid.as_ref().and_then(|l| l.caret(ed.head, false));
+                let rect = v
+                    .doc
+                    .find_block(ed.id)
+                    .map(|(_, e)| v.session.block_rect(e));
+                if let Some((c, r)) = caret.zip(rect) {
+                    let at = [r[0] + c.x, r[1] + c.y];
+                    let bytes = bytes.into();
+                    crate::blocks::image::insert_in_page(
+                        &mut v.session,
+                        &mut v.doc,
+                        bytes,
+                        ed.id,
+                        at,
+                    );
+                }
+            }
+            vcx.notify();
+        });
     }
 }
 
@@ -614,25 +646,23 @@ fn button(
     ink: Hsla,
     run: impl Fn(&mut Window, &mut App) + 'static,
 ) -> gpui::Stateful<gpui::Div> {
-    let b = div()
-        .id(id)
+    let label = label.into();
+    let b = ui::named(div(), Role::Button, id, label.clone())
         .px(px(7.0))
         .py(px(3.0))
         .rounded(px(5.0))
         .text_size(px(13.0))
         .text_color(ink)
-        .child(label.into());
+        .child(label);
     let b = if on { b.bg(ink.opacity(0.15)) } else { b };
     let b = match id {
         "B" => b.font_weight(FontWeight::BOLD),
         "I" => b.italic(),
+        "U" => b.underline(),
         "S" => b.line_through(),
         _ => b,
     };
-    b.on_mouse_down(MouseButton::Left, move |_, window, cx| {
-        cx.stop_propagation();
-        run(window, cx);
-    })
+    pressable(b, run)
 }
 
 impl PageEditor {
@@ -768,6 +798,7 @@ impl PageEditor {
                         if phase == DispatchPhase::Bubble {
                             e.update(cx, |s, cx| {
                                 s.dragging = false;
+                                s.drop_figure(cx);
                                 if s.ed.resize.is_some() {
                                     s.command(cx, |ed, doc| ed.end_resize(doc));
                                 }
@@ -942,12 +973,6 @@ impl PageEditor {
         root = on!(root, e, w, ShowCharacterPalette, |s, w, cx| w
             .show_character_palette());
 
-        root = root.on_drop::<ExternalPaths>({
-            let e = me.clone();
-            move |paths, _, cx| {
-                e.update(cx, |s, cx| s.insert_images(cx, read_images(paths.paths())))
-            }
-        });
         let mut out = div().absolute().size_full().child(root);
         if let Some(menu) = self.slash_menu(entity, doc, window, cx) {
             out = out.child(menu);
@@ -957,6 +982,7 @@ impl PageEditor {
         }
         out = out.children(self.chips(cx));
         out = out.children(self.column_resizers(entity, cx));
+        out = out.children(self.figure_handles(entity, doc, ink, cx));
         if self.ed.lang_menu.is_none() {
             self.lang_shown.set(None);
         }
@@ -1482,6 +1508,68 @@ impl PageEditor {
         Some(bar)
     }
 
+    fn run_style(&self, doc: &Document, ink: Hsla, paper: Hsla, cx: &App) -> Controls {
+        let marks = self.ed.shown_marks(doc);
+        let extra = marks.extra();
+        let custom = ui::t!(cx, canvas.textFormatting.custom);
+        let sans = ui::t!(cx, canvas.textFormatting.sans);
+        let serif = ui::t!(cx, canvas.textFormatting.serif);
+        let mono = ui::t!(cx, canvas.textFormatting.mono);
+        let family = match extra.family.as_deref() {
+            None => sans.clone(),
+            Some(SERIF) => serif.clone(),
+            Some(MONO_STACK) => mono.clone(),
+            Some(_) => custom,
+        };
+        let ink_rgb = crate::palette::ink(&Theme::get(cx));
+        let mut colors = vec![(None, srgb(ink_rgb))];
+        let shown = extra
+            .color
+            .map_or(ink, |i| srgb(Palette::of(doc).rgb(i, ink_rgb)));
+        let rgbs = PRESETS.into_iter().chain(self.saved_colors.iter().copied());
+        colors.extend(rgbs.map(|c| (Some(c), srgb(c))));
+        Controls {
+            family,
+            fonts: vec![
+                (sans, None),
+                (serif, Some(SERIF.into())),
+                (mono, Some(MONO_STACK.into())),
+            ],
+            // Body text is 16 px, which is 12 pt.
+            size: extra.size.unwrap_or(12),
+            sizes: (6, 96, 1),
+            color: shown,
+            colors,
+            menu: self.style_menu.clone(),
+            ink,
+            paper,
+        }
+    }
+
+    fn restyle(&self, entity: &Entity<Self>) -> Rc<dyn Fn(TextEdit, &mut Window, &mut App)> {
+        let entity = entity.clone();
+        Rc::new(move |edit, _, cx| {
+            entity.update(cx, |s, cx| {
+                s.with_doc(cx, |ed, doc| {
+                    let edit = match edit {
+                        TextEdit::Bold(on) => MarkEdit::Bold(on),
+                        TextEdit::Italic(on) => MarkEdit::Italic(on),
+                        TextEdit::Underline(on) => MarkEdit::Underline(on),
+                        TextEdit::Family(f) => {
+                            MarkEdit::Family(f.map(|f| f.to_string().into()))
+                        }
+                        TextEdit::Size(s) => MarkEdit::Size(Some(s)),
+                        TextEdit::Color(rgb) => {
+                            let slot = rgb.map(|rgb| crate::palette::declare(doc, rgb));
+                            MarkEdit::Color(slot)
+                        }
+                    };
+                    ed.restyle(doc, edit);
+                });
+            });
+        })
+    }
+
     fn toolbar(
         &self,
         entity: &Entity<Self>,
@@ -1528,8 +1616,8 @@ impl PageEditor {
             _ => 0,
         };
         let linked = match cell {
-            Some(_) => self.ed.all_cells_marked(doc, |m| m.link.is_some()),
-            None => keys::all_marked(nodes, lo, hi, |m| m.link.is_some()),
+            Some(_) => self.ed.all_cells_marked(doc, |m| m.link().is_some()),
+            None => keys::all_marked(nodes, lo, hi, |m| m.link().is_some()),
         };
         let cmd = |f: fn(&mut PageEdit, &mut Document)| {
             let e = entity.clone();
@@ -1556,6 +1644,13 @@ impl PageEditor {
                 on(Mark::Italic),
                 ink,
                 cmd(|ed, doc| ed.toggle(doc, Mark::Italic)),
+            ))
+            .child(button(
+                "U",
+                "U",
+                on(Mark::Underline),
+                ink,
+                cmd(|ed, doc| ed.toggle(doc, Mark::Underline)),
             ))
             .child(button(
                 "S",
@@ -1602,6 +1697,9 @@ impl PageEditor {
                 ))
             })
             .child(self.spacing_control(entity, doc, ink, paper, cx));
-        Some(bar)
+        Some(
+            self.run_style(doc, ink, paper, cx)
+                .append_to(bar, cx, self.restyle(entity)),
+        )
     }
 }

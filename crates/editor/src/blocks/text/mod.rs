@@ -5,20 +5,28 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ColorExt, Entity, Font, FontId, GlyphId, GlyphRenderMode, Hsla, IntoElement,
-    ParentElement, PreparedRasterStyle, RasterizedGlyphFormat, RenderGlyphParams, Rgba,
-    SharedString, Styled, TextRun, WindowTextSystem, black, div, font, px, relative,
+    AnyElement, ColorExt, Entity, FontId, FontWeight, GlyphId, GlyphRenderMode, Hsla,
+    IntoElement, ParentElement, PreparedRasterStyle, RasterizedGlyphFormat, RenderGlyphParams,
+    Rgba, SharedString, Styled, WindowTextSystem, div, prelude::FluentBuilder, px, relative,
     rgb_to_hsla,
 };
 use gpui_elements::editable_text::{EditableTextState, text_area};
 use gpui_wgpu::wgpu;
 use myelin_core::{
     block::{BlockId, BlockKind},
-    doc::Document,
+    doc::{Document, TextFace},
     node::Marks,
 };
 
-use super::{PrepareCtx, RendererInit};
+use super::{
+    PrepareCtx, RendererInit,
+    page::{
+        LINK, css_family,
+        layout::{Deco, ShapedLine, text_decos},
+        para::{Style, face_id, mark_style},
+        shape_lines,
+    },
+};
 use crate::{
     render::{Quad, QuadSrc},
     session::Session,
@@ -27,25 +35,33 @@ use crate::{
 
 pub mod atlas;
 pub mod cache;
+pub mod controls;
 
 use atlas::{Atlas, GlyphKey, Slot, bucket, bucket_px, nearest};
 use cache::Cache;
 
 const ATLAS_SIZE: u32 = 2048;
-const LINE_HEIGHT: f32 = 1.25;
+/// The pin's `line-height` of a text box.
+pub(crate) const LINE_HEIGHT: f32 = 1.3;
+const LABEL_LINE_HEIGHT: f32 = 1.25;
 const RASTER_BUDGET: u32 = 256;
 const MAX_LAYOUTS: usize = 8192;
-const FAMILY: &str = ".SystemUIFont";
+pub(crate) const DEFAULT_FAMILY: &str = "sans-serif";
 
 struct Glyph {
     font: usize,
     id: u32,
+    size: f32,
+    /// As `Style::color`; 0 is the box's.
+    color: u16,
+    link: bool,
     /// Baseline origin relative to the block's top-left, world units.
     pos: [f32; 2],
 }
 
 struct Layout {
     glyphs: Vec<Glyph>,
+    decos: Vec<Deco>,
     height: f32,
 }
 
@@ -67,7 +83,6 @@ pub struct Glyphs {
 
 pub struct TextRenderer {
     pub glyphs: Glyphs,
-    font: Font,
     layouts: Cache<Layout>,
     built: HashMap<BlockId, Built>,
     heights: Vec<(BlockId, f32)>,
@@ -76,77 +91,77 @@ pub struct TextRenderer {
     srgb: bool,
 }
 
+/// The runs a box draws: each run's own marks over the box's face.
+pub(crate) fn box_runs(face: &TextFace, runs: &[(String, Marks)]) -> Vec<(usize, Style)> {
+    let family = face_id(face.family.as_deref().unwrap_or(DEFAULT_FAMILY));
+    runs.iter()
+        .filter(|(text, _)| !text.is_empty())
+        .map(|(text, m)| {
+            let s = mark_style(m, 1.0);
+            let style = Style {
+                bold: s.bold || (face.bold && !m.unbold),
+                italic: s.italic || (face.italic && !m.unitalic),
+                face: if s.face == 0 { family } else { s.face },
+                ..s
+            };
+            (text.len(), style)
+        })
+        .collect()
+}
+
+/// A box's wrapped lines; `line_height` is a factor of each run's size.
+pub(crate) fn box_lines(
+    system: &WindowTextSystem,
+    text: &str,
+    runs: &[(usize, Style)],
+    size: f32,
+    w: f32,
+    line_height: f32,
+) -> (Vec<ShapedLine>, f32) {
+    let line_h = size * line_height;
+    if text.is_empty() {
+        return (Vec::new(), line_h);
+    }
+    let lines = shape_lines(system, text, runs, size, line_h, w.max(1.0));
+    let height = lines.iter().map(|l| l.h).sum::<f32>().max(line_h);
+    (lines, height)
+}
+
 fn shape(
     system: &WindowTextSystem,
-    base: &Font,
     text: &str,
     size: f32,
     w: f32,
+    line_height: f32,
+    face: &TextFace,
     marks: &[(String, Marks)],
 ) -> Layout {
-    let line_height = size * LINE_HEIGHT;
-    if text.is_empty() {
-        return Layout {
-            glyphs: Vec::new(),
-            height: line_height,
-        };
-    }
-    let run = |len, marks: &Marks| {
-        let face = if marks.code {
-            font(super::page::MONO)
-        } else {
-            base.clone()
-        };
-        let face = if marks.bold { face.bold() } else { face };
-        let face = if marks.italic { face.italic() } else { face };
-        TextRun {
-            len,
-            font: face,
-            color: black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-            letter_spacing: None,
-        }
-    };
-    let runs: Vec<_> = if marks.iter().map(|(s, _)| s.len()).sum::<usize>() == text.len() {
-        marks
-            .iter()
-            .filter(|(text, _)| !text.is_empty())
-            .map(|(text, marks)| run(text.len(), marks))
-            .collect()
+    let runs = if marks.iter().map(|(s, _)| s.len()).sum::<usize>() == text.len() {
+        box_runs(face, marks)
     } else {
-        vec![run(text.len(), &Marks::default())]
+        box_runs(face, &[(text.to_owned(), Marks::default())])
     };
-    let Ok(shaped) = system.shape_text(
-        SharedString::from(text.to_owned()),
-        px(size),
-        &runs,
-        Some(px(w.max(1.0))),
-        None,
-    ) else {
-        return Layout {
-            glyphs: Vec::new(),
-            height: line_height,
-        };
-    };
-    let (ascent, descent) = (shaped.ascent().as_f32(), shaped.descent().as_f32());
-    let top = (line_height - ascent - descent) / 2.0 + ascent;
-    let mut glyphs = Vec::new();
-    for (i, line) in shaped.visual_lines().iter().enumerate() {
-        // shortcut: left-to-right alignment only; honour right-aligned and RTL lines when text alignment is exposed.
-        let (x, base) = (line.offset.as_f32(), i as f32 * line_height + top);
-        for frag in shaped.fragments_for_line(line) {
-            glyphs.extend(frag.glyphs.iter().filter(|g| !g.is_emoji).map(|g| Glyph {
-                font: frag.font_id.0,
-                id: g.id.0,
-                pos: [x + g.position.x.as_f32(), base + g.position.y.as_f32()],
+    let (lines, height) = box_lines(system, text, &runs, size, w, line_height);
+    let (mut glyphs, mut decos, mut y) = (Vec::new(), Vec::new(), 0.0);
+    for line in &lines {
+        for run in &line.runs {
+            let size = run.style.px().unwrap_or(size);
+            glyphs.extend(run.glyphs.iter().map(|g| Glyph {
+                font: run.font,
+                id: g.id,
+                size,
+                color: run.style.color,
+                link: run.style.link,
+                pos: [g.pos[0], y + g.pos[1]],
             }));
         }
+        text_decos(&mut decos, line, 0, [0.0, y], size, line.h);
+        y += line.h;
     }
     Layout {
         glyphs,
-        height: shaped.line_count().max(1) as f32 * line_height,
+        decos,
+        height,
     }
 }
 
@@ -321,7 +336,6 @@ impl TextRenderer {
                 system: init.text_system.clone(),
                 budget: RASTER_BUDGET,
             },
-            font: font(FAMILY),
             layouts: Cache::default(),
             built: HashMap::new(),
             heights: Vec::new(),
@@ -344,8 +358,14 @@ impl TextRenderer {
             };
             let editing = ctx.editing == Some(it.el.id);
             let runs = doc.text_block_runs(it.el.id).unwrap_or_default();
+            let face = doc.text_face(it.el.id);
             let mut hasher = DefaultHasher::new();
             runs.hash(&mut hasher);
+            face.hash(&mut hasher);
+            for (_, m) in &runs {
+                let color = m.extra().color.map(|c| ctx.color(c.into()));
+                color.map(|c| c.map(f32::to_bits)).hash(&mut hasher);
+            }
             let style = hasher.finish();
             let k = bucket(size * ppu);
             let tint = ctx.color(*color);
@@ -375,26 +395,36 @@ impl TextRenderer {
 
             let [x, y, w, _] = it.rect;
             let system = &self.glyphs.system;
-            let font = &self.font;
             let (layout, _) = self
                 .layouts
                 .get_styled(it.el.id, text, *size, w, style, || {
-                    shape(system, font, text, *size, w, &runs)
+                    shape(system, text, *size, w, LINE_HEIGHT, &face, &runs)
                 });
             if (layout.height - it.rect[3]).abs() > 0.01 {
                 self.heights.push((it.el.id, layout.height));
             }
             let mut quads = Vec::new();
             let mut incomplete = false;
+            let own = |color: u16| color.checked_sub(1).map_or(tint, |c| ctx.color(c.into()));
+            for d in layout.decos.iter().filter(|_| !editing) {
+                let c = if d.link { LINK } else { own(d.color) };
+                let [dx, dy, dw, dh] = d.rect;
+                quads.push(Quad::solid(
+                    [x + dx, y + dy, dw, dh],
+                    c.map(|v| v * d.alpha),
+                ));
+            }
             for g in layout.glyphs.iter().filter(|_| !editing) {
+                let link = g.color == 0 && g.link;
+                let color = if link { LINK } else { own(g.color) };
                 let (quad, partial) = self.glyphs.quad(
                     ctx.queue,
                     g.font,
                     g.id,
-                    *size,
-                    k,
+                    g.size,
+                    bucket(g.size * ppu),
                     [x + g.pos[0], y + g.pos[1]],
-                    tint,
+                    color,
                 );
                 incomplete |= partial;
                 quads.extend(quad);
@@ -426,10 +456,11 @@ impl TextRenderer {
         tint: [f32; 4],
     ) {
         let k = bucket(size * ctx.px_per_unit());
-        let top = at[1] - (LINE_HEIGHT - 1.0) / 2.0 * size;
-        let (system, font) = (&self.glyphs.system, &self.font);
+        let top = at[1] - (LABEL_LINE_HEIGHT - 1.0) / 2.0 * size;
+        let system = &self.glyphs.system;
         let (layout, _) = self.layouts.get(id, text, size, f32::MAX, || {
-            shape(system, font, text, size, f32::MAX, &[])
+            let face = TextFace::default();
+            shape(system, text, size, f32::MAX, LABEL_LINE_HEIGHT, &face, &[])
         });
         for g in layout.glyphs.iter().filter(|g| g.pos[0] < w) {
             let (quad, partial) = self.glyphs.quad(
@@ -485,6 +516,8 @@ impl TextRenderer {
         let key = SharedString::from(format!("text-edit-{id}"));
 
         let ink = self.ink(color);
+        let face = doc.text_face(id);
+        let family = face.family.as_deref().unwrap_or(DEFAULT_FAMILY);
         let (o, z) = (session.camera.offset, session.camera.zoom);
         Some(
             div()
@@ -496,6 +529,9 @@ impl TextRenderer {
                     text_area(key)
                         .state(state.downgrade())
                         .w_full()
+                        .font_family(SharedString::from(css_family(family)))
+                        .when(face.bold, |t| t.font_weight(FontWeight::BOLD))
+                        .when(face.italic, |t| t.italic())
                         .text_color(ink)
                         .text_size(px(size * z))
                         .line_height(relative(LINE_HEIGHT))

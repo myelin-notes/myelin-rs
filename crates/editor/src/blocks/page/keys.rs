@@ -3,7 +3,7 @@ use std::ops::Range;
 use myelin_core::{
     block::BlockId,
     doc::Document,
-    node::{Kind, MAX_LEVEL, MarkEdit, Marks, Node, NodeData, Pos},
+    node::{InlineObject, Kind, MAX_LEVEL, MarkEdit, Marks, Node, NodeData, Pos},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -275,7 +275,7 @@ pub fn enter(doc: &mut Document, id: BlockId, at: Pos, soft: bool) -> Option<Pos
             }
         },
         k if !k.is_rich() => exit_after(doc, id, node),
-        _ if soft => None,
+        _ if soft => doc.insert_inline_object(id, at, InlineObject::HardBreak),
         Kind::Para if at.at == len => {
             let kind = match text.as_str() {
                 "$$" => Kind::Math,

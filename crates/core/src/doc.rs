@@ -58,6 +58,7 @@ pub use history::HistoryResult;
 pub use page_ink::FallbackInk;
 pub use pdf::{PDF_PAGE_GAP, PdfFrame, PdfPage, PdfPageSource, pdf_page_rects, pdf_page_scale};
 pub(crate) use placement::{Marker, TOKEN, ordered};
+pub use text::TextFace;
 
 pub type LayerId = Id;
 
@@ -361,7 +362,7 @@ pub struct Document {
     undo_origin: Arc<OnceLock<Origin>>,
     /// Frame-local origin of each anchored element, resolved by the editor from the page layout.
     origins: HashMap<Id, [f32; 2]>,
-    declared_color: Option<(u8, [u8; 4])>,
+    declared_colors: Vec<(u8, [u8; 4])>,
     /// Entry for the next `edit_block` transaction.
     block_color: Option<palette::ColorEntry>,
     pub blobs: Blobs,
@@ -647,7 +648,7 @@ impl Document {
             undo: None,
             undo_origin,
             origins: HashMap::new(),
-            declared_color: None,
+            declared_colors: Vec::new(),
             block_color: None,
             blobs: Blobs::default(),
         }
@@ -1713,7 +1714,7 @@ impl Document {
             return;
         }
         let color = match &value {
-            Any::Buffer(bytes) if self.declared_color.is_some() => strokes::record(bytes)
+            Any::Buffer(bytes) if !self.declared_colors.is_empty() => strokes::record(bytes)
                 .and_then(|(_, body)| stroke::first_color(body))
                 .and_then(|color| self.color_entry(color)),
             _ => None,
@@ -2036,7 +2037,29 @@ impl Document {
         &mut self,
         layer: LayerId,
         rect: [f32; 4],
+        kind: BlockKind,
+    ) -> Option<BlockId> {
+        self.add_block_with(layer, rect, kind, Vec::new())
+    }
+
+    /// A text box with its own face, in one undo step.
+    pub fn add_text_block(
+        &mut self,
+        layer: LayerId,
+        rect: [f32; 4],
+        kind: BlockKind,
+        face: &TextFace,
+    ) -> Option<BlockId> {
+        matches!(kind, BlockKind::Text { .. }).then_some(())?;
+        self.add_block_with(layer, rect, kind, face.fields())
+    }
+
+    fn add_block_with(
+        &mut self,
+        layer: LayerId,
+        rect: [f32; 4],
         mut kind: BlockKind,
+        extra: Vec<(&'static str, Any)>,
     ) -> Option<BlockId> {
         if self.layer_locked(layer) || !block::authorable(&kind) || !block::valid_rect(rect) {
             return None;
@@ -2079,6 +2102,7 @@ impl Document {
             .into_iter()
             .chain([("order", Any::from(f64::from(order)))])
             .chain(block::kind_fields(&kind))
+            .chain(extra)
             .chain(match &kind {
                 BlockKind::Pdf { blob, pages } => {
                     Some(("pdfSource", block::write_pdf_source(blob, pages, None)))

@@ -1193,6 +1193,7 @@
       "canvasTools": "Outils du canevas"
     },
     "selectionToolbar": {
+      "resizeImage": "Redimensionner l’image",
       "anchor": "Ancrer à la page",
       "unanchor": "Détacher de la page",
       "makeSpace": "Réserver de l’espace dans la page",

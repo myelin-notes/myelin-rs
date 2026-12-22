@@ -574,6 +574,15 @@ impl Document {
         page: BlockId,
         f: impl FnOnce(&mut TransactionMut, &View) -> Option<(R, Sync)>,
     ) -> Option<R> {
+        self.edit_as(page, LOCAL, f)
+    }
+
+    fn edit_as<R>(
+        &mut self,
+        page: BlockId,
+        origin: &'static str,
+        f: impl FnOnce(&mut TransactionMut, &View) -> Option<(R, Sync)>,
+    ) -> Option<R> {
         if self.is_locked(&ElementHandle::Block(page)) {
             return None;
         }
@@ -587,7 +596,7 @@ impl Document {
                 records,
                 nodes: &p.nodes,
             };
-            let mut txn = self.doc.transact_mut_with(LOCAL);
+            let mut txn = self.doc.transact_mut_with(origin);
             f(&mut txn, &v).map(|(r, s)| (r, v.keep_numbers(&mut txn, s)))
         };
         let (r, s) = out?;
@@ -747,6 +756,7 @@ impl Document {
 
     /// Single-line text; returns the position after it. Marks are set explicitly so neighbours never leak in; code, math and mermaid ignore them.
     pub fn insert(&mut self, page: BlockId, at: Pos, s: &str, marks: &Marks) -> Option<Pos> {
+        let color = self.text_colors(marks.extra().color);
         self.edit(page, |txn, v| {
             let n = v.text_node(at)?;
             let s = clean(s, n.kind.is_rich());
@@ -758,6 +768,9 @@ impl Document {
             };
             v.text(txn, at.node)?
                 .insert_with_attributes(txn, at.at as u32, &s, attrs);
+            if n.kind.is_rich() {
+                color.iter().for_each(|c| c.write(txn));
+            }
             Some((
                 Pos {
                     node: at.node,
@@ -845,6 +858,10 @@ impl Document {
         to: Pos,
         edit: &MarkEdit,
     ) -> Option<()> {
+        let color = match edit {
+            MarkEdit::Color(c) => self.text_colors(c.iter().copied()),
+            _ => Vec::new(),
+        };
         self.edit(page, |txn, v| {
             if from.node > to.node
                 || to.node >= v.nodes.len()
@@ -862,9 +879,17 @@ impl Document {
                 if !n.kind.is_rich() || e <= s || !bound(n, s) || !bound(n, e) {
                     continue;
                 }
-                v.text(txn, i)?
-                    .format(txn, s as u32, (e - s) as u32, edit.attrs());
+                node::format_marks(
+                    txn,
+                    &v.text(txn, i)?,
+                    s as u32..e as u32,
+                    edit,
+                    edit.attrs(),
+                );
                 any = true;
+            }
+            if any {
+                color.iter().for_each(|c| c.write(txn));
             }
             any.then(|| {
                 let ids = v.nodes[from.node..=to.node].iter().map(|n| n.id).collect();
@@ -964,8 +989,10 @@ impl Document {
         data.kind = data.kind.clamped();
         Self::fresh_columns(&mut data.kind);
         let id = Id::new();
+        let color = self.node_colors(std::slice::from_ref(&data));
         self.edit(page, |txn, v| {
             (index <= v.nodes.len()).then_some(())?;
+            color.iter().for_each(|c| c.write(txn));
             let d = if data.kind.is_text() {
                 data.clone()
             } else {
@@ -1071,20 +1098,77 @@ impl Document {
         alt: &str,
         caption: &str,
     ) -> Option<()> {
+        let caption = markdown::parse_caption(caption);
         self.edit(page, |txn, v| {
-            v.nodes
-                .get(node)
-                .filter(|n| matches!(n.kind, Kind::Figure { .. }))?;
+            let Kind::Figure {
+                src: old,
+                width,
+                aspect,
+                ..
+            } = &v.nodes.get(node)?.kind
+            else {
+                return None;
+            };
             set_kind_fields(
                 txn,
                 &v.map(txn, node)?,
                 &Kind::Figure {
                     src: src.into(),
                     alt: alt.into(),
-                    caption: caption.into(),
+                    width: *width,
+                    // Another picture has its own shape.
+                    aspect: aspect.filter(|_| old == src),
+                    caption,
                 },
             );
             Some(((), Sync::one(node, v.nodes[node].id)))
+        })
+    }
+
+    /// The share of the column a figure takes; `None` or anything from 1 up is all of it.
+    pub fn set_figure_width(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        width: Option<f32>,
+    ) -> Option<()> {
+        let width = width
+            .filter(|w| w.is_finite() && *w < 1.)
+            .map(|w| w.max(node::MIN_FIGURE_WIDTH));
+        self.set_figure_number(page, node, LOCAL, "width", width)
+    }
+
+    /// Records the loaded picture's shape so layout can reserve it; not an undo step.
+    pub fn set_figure_aspect(&mut self, page: BlockId, node: usize, aspect: f32) -> Option<()> {
+        (aspect.is_finite() && aspect > 0.).then_some(())?;
+        self.set_figure_number(page, node, LAYOUT, "aspect", Some(aspect))
+    }
+
+    fn set_figure_number(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        origin: &'static str,
+        key: &str,
+        value: Option<f32>,
+    ) -> Option<()> {
+        self.edit_as(page, origin, |txn, v| {
+            let n = v.nodes.get(node)?;
+            let Kind::Figure { width, aspect, .. } = &n.kind else {
+                return None;
+            };
+            let old = if key == "width" { *width } else { *aspect };
+            (old != value).then_some(())?;
+            let map = v.map(txn, node)?;
+            match value {
+                Some(value) => {
+                    map.insert(txn, key, Any::from(f64::from(value)));
+                }
+                None => {
+                    map.remove(txn, key);
+                }
+            }
+            Some(((), Sync::one(node, n.id)))
         })
     }
 
@@ -1164,7 +1248,12 @@ impl Document {
         for d in &mut data {
             Self::fresh_columns(&mut d.kind);
         }
-        self.edit(page, |txn, v| paste_in(txn, v, from, to, data))
+        let color = self.node_colors(&data);
+        self.edit(page, |txn, v| {
+            let done = paste_in(txn, v, from, to, data)?;
+            color.iter().for_each(|c| c.write(txn));
+            Some(done)
+        })
     }
 }
 

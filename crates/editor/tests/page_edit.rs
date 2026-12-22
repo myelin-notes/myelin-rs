@@ -15,7 +15,9 @@ fn fig() -> Kind {
     Kind::Figure {
         src: "s".into(),
         alt: String::new(),
-        caption: String::new(),
+        width: None,
+        aspect: None,
+        caption: String::new().into(),
     }
 }
 
@@ -309,10 +311,7 @@ fn typing_takes_the_marks_before_the_caret_but_a_link_or_code_does_not_continue_
         bold: true,
         ..Marks::default()
     };
-    let link = Marks {
-        link: Some("u".into()),
-        ..Marks::default()
-    };
+    let link = Marks { ..Marks::default() }.with(|e| e.link = Some("u".into()));
     let code = Marks {
         code: true,
         bold: true,

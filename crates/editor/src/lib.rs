@@ -18,7 +18,7 @@ pub use myelin_core::doc::{CanvasColorMode, CanvasPattern};
 pub use myelin_core::repository::new_uuid;
 pub use view::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
-    Editor, SwatchStore,
+    Editor, SwatchStore, TextStore,
 };
 
 pub fn bind_text_input_keys(cx: &mut gpui::App) {

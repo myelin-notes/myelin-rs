@@ -10,7 +10,7 @@ use editor::palette::Palette;
 use myelin_core::{
     block::{BlockKind, Page},
     doc::Document,
-    node::{Kind, Node, Pos},
+    node::{Kind, Marks, Node, Pos},
     stroke,
     table::Table,
 };
@@ -22,7 +22,7 @@ impl Shaper for Fake {
     fn shape(
         &self,
         text: &str,
-        _: &[(usize, Style)],
+        styles: &[(usize, Style)],
         size: f32,
         line_h: f32,
         _: f32,
@@ -44,9 +44,10 @@ impl Shaper for Fake {
         vec![ShapedLine {
             text: 0..text.len(),
             width: text.chars().count() as f32 * cw,
+            h: line_h,
             runs: vec![ShapedRun {
                 font: 0,
-                style: Style::default(),
+                style: styles.first().map_or_else(Style::default, |r| r.1),
                 text: 0..text.len(),
                 glyphs,
             }],
@@ -383,6 +384,8 @@ fn an_overlay_across_the_page_gap_lands_clipped_on_both_sheets_and_one_in_the_ga
         text: "gap".into(),
         size: 12.0,
         color: 0,
+        face: Default::default(),
+        runs: Vec::new(),
     };
     let ink = Overlay::Ink {
         geometry: stroke::Geometry::Packed(stroke::pack_stroke(
@@ -434,12 +437,44 @@ fn an_overlay_across_the_page_gap_lands_clipped_on_both_sheets_and_one_in_the_ga
 }
 
 #[test]
+fn an_underlined_text_box_exports_its_line_in_the_run_colour() {
+    let marks = Marks {
+        underline: true,
+        ..Marks::default()
+    }
+    .with(|e| e.color = Some(2));
+    let o = Overlay::Text {
+        rect: [20.0, 30.0, 150.0, 15.0],
+        text: "hi".into(),
+        size: 12.0,
+        color: 6,
+        face: Default::default(),
+        runs: vec![("hi".into(), marks)],
+    };
+    let page = laid(&common::paras(&["x"]), &G);
+    let s = sheets(&page, &G, &[], &[o], &Palette::default(), &Fake);
+    let orange = [245, 140, 26];
+    let ink = |i: &Item| match i {
+        Item::Text { color, text, .. } => text == "hi" && *color == orange,
+        _ => false,
+    };
+    assert!(s[0].items.iter().any(ink));
+    assert!(
+        s[0].items
+            .iter()
+            .any(|i| matches!(i, Item::Rect { color, .. } if *color == orange))
+    );
+}
+
+#[test]
 fn a_text_block_emits_its_words_at_their_point_positions() {
     let o = Overlay::Text {
         rect: [20.0, 30.0, 150.0, 15.0],
         text: "hi you".into(),
         size: 12.0,
         color: 6,
+        face: Default::default(),
+        runs: Vec::new(),
     };
     let s = sheets(
         &laid(&common::paras(&["x"]), &G),
@@ -464,10 +499,10 @@ fn a_text_block_emits_its_words_at_their_point_positions() {
     else {
         panic!()
     };
-    // baseline is 0.8 of the 15 px line below the block's top
+    // baseline is 0.8 of the 15.6 px line below the block's top
     assert_eq!(
         (text.as_str(), *x, *y, *size, *color),
-        ("hi", 15.0, 31.5, 9.0, [51, 102, 230])
+        ("hi", 15.0, 31.86, 9.0, [51, 102, 230])
     );
     assert!(s[0].items.iter().any(
         |i| matches!(i, Item::Text { x, text, .. } if text == "you" && (*x - 28.5).abs() < 1e-3)

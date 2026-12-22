@@ -15,7 +15,9 @@ fn fig(src: &str) -> Kind {
     Kind::Figure {
         src: src.into(),
         alt: String::new(),
-        caption: String::new(),
+        width: None,
+        aspect: None,
+        caption: String::new().into(),
     }
 }
 
@@ -174,6 +176,8 @@ fn a_figure_popover_is_one_markdown_line_that_sets_the_fields() {
         Kind::Figure {
             src: "blob:1".into(),
             alt: "cat".into(),
+            width: None,
+            aspect: None,
             caption: "A cat".into()
         }
     );
@@ -183,6 +187,8 @@ fn a_figure_popover_is_one_markdown_line_that_sets_the_fields() {
         Kind::Figure {
             src: "blob:1".into(),
             alt: "cat".into(),
+            width: None,
+            aspect: None,
             caption: "A cat".into()
         },
         "text that is no figure changes nothing"

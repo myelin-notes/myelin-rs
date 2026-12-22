@@ -1,3 +1,4 @@
+use crate::blocks::text::controls::TextDefaults;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -191,6 +192,14 @@ impl Editor {
                 c.session.swatches = swatches;
                 cx.notify();
             }
+        });
+    }
+
+    /// Replaces the text tool's options with the stored preference.
+    pub fn set_text_style(&self, stored: &serde_json::Value, cx: &mut App) {
+        self.canvas.update(cx, |c, cx| {
+            c.session.text_style = TextDefaults::from_json(stored);
+            cx.notify();
         });
     }
 

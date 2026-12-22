@@ -1,6 +1,31 @@
 use super::*;
 use crate::node::{MarkEdit, Marks};
-use yrs::{Text, TextPrelim, TextRef};
+use yrs::{Text, TextPrelim, TextRef, types::Attrs};
+
+/// A text box's own face; runs override it, and absent keys are the defaults.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TextFace {
+    pub family: Option<std::sync::Arc<str>>,
+    pub bold: bool,
+    pub italic: bool,
+}
+
+impl TextFace {
+    /// Only what differs from the defaults is stored.
+    pub(super) fn fields(&self) -> Vec<(&'static str, Any)> {
+        let family = self.family.clone().map(|f| ("fontFamily", Any::String(f)));
+        let flags = [("bold", self.bold), ("italic", self.italic)];
+        family
+            .into_iter()
+            .chain(
+                flags
+                    .into_iter()
+                    .filter(|f| f.1)
+                    .map(|f| (f.0, Any::Bool(true))),
+            )
+            .collect()
+    }
+}
 
 impl Document {
     pub fn edit_text_block(
@@ -43,15 +68,89 @@ impl Document {
         let Some((parent, text)) = self.editable_text_block(id, &range) else {
             return false;
         };
+        let color = match edit {
+            MarkEdit::Color(c) => self.text_colors(c.iter().copied()),
+            _ => Vec::new(),
+        };
+        // Inside a bold or italic box, switching it off has to be stored.
+        let face = self.text_face(id);
+        let mut attrs = edit.attrs();
+        match edit {
+            MarkEdit::Bold(false) if face.bold => {
+                attrs.insert("bold".into(), false.into());
+            }
+            MarkEdit::Italic(false) if face.italic => {
+                attrs.insert("italic".into(), false.into());
+            }
+            _ => {}
+        }
         let mut txn = self.doc.transact_mut_with(CUT);
         let text = Self::ensure_block_text(&mut txn, &parent, &text);
         if !range.is_empty() {
-            text.format(
-                &mut txn,
-                range.start as u32,
-                range.len() as u32,
-                edit.attrs(),
-            );
+            color.iter().for_each(|c| c.write(&mut txn));
+            let range = range.start as u32..range.end as u32;
+            crate::node::format_marks(&mut txn, &text, range, edit, attrs);
+        }
+        drop(txn);
+        self.project_pending();
+        true
+    }
+
+    pub fn text_face(&self, id: Id) -> TextFace {
+        let Some(map) = self.find_block(id).and_then(|(l, _)| self.block_map(l, id)) else {
+            return TextFace::default();
+        };
+        let txn = self.doc.transact();
+        let on = |k| matches!(map.get(&txn, k), Some(Out::Any(Any::Bool(true))));
+        TextFace {
+            family: match map.get(&txn, "fontFamily") {
+                Some(Out::Any(Any::String(f))) if !f.is_empty() => Some(f),
+                _ => None,
+            },
+            bold: on("bold"),
+            italic: on("italic"),
+        }
+    }
+
+    /// One toolbar change to a whole box: the box takes the value and no run overrides it any more.
+    pub fn style_text_block(&mut self, id: Id, edit: &MarkEdit) -> bool {
+        let len = match self.find_block(id).map(|(_, b)| &b.kind) {
+            Some(BlockKind::Text { text, .. }) => text.len(),
+            _ => return false,
+        };
+        let Some((parent, text)) = self.editable_text_block(id, &(0..len)) else {
+            return false;
+        };
+        let (key, value) = match edit {
+            MarkEdit::Bold(on) => ("bold", on.then_some(Any::Bool(true))),
+            MarkEdit::Italic(on) => ("italic", on.then_some(Any::Bool(true))),
+            MarkEdit::Family(f) => ("fontFamily", f.clone().map(Any::String)),
+            MarkEdit::Color(Some(c)) => ("color", Some(Any::from(f64::from(*c)))),
+            MarkEdit::Size(Some(s)) if *s > 0 => ("size", Some(Any::from(f64::from(*s)))),
+            _ => return false,
+        };
+        let color = match edit {
+            MarkEdit::Color(c) => self.text_colors(c.iter().copied()),
+            _ => Vec::new(),
+        };
+        let clear = match edit {
+            MarkEdit::Size(_) => "fontSize",
+            _ => key,
+        };
+        let mut txn = self.doc.transact_mut_with(CUT);
+        color.iter().for_each(|c| c.write(&mut txn));
+        let text = Self::ensure_block_text(&mut txn, &parent, &text);
+        if len > 0 {
+            let attrs = Attrs::from([(clear.into(), Any::Null)]);
+            text.format(&mut txn, 0, len as u32, attrs);
+        }
+        match value {
+            Some(value) => {
+                parent.insert(&mut txn, key, value);
+            }
+            None => {
+                parent.remove(&mut txn, key);
+            }
         }
         drop(txn);
         self.project_pending();

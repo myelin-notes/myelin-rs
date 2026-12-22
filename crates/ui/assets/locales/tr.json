@@ -1193,6 +1193,7 @@
       "canvasTools": "Tuval araçları"
     },
     "selectionToolbar": {
+      "resizeImage": "Görseli yeniden boyutlandır",
       "anchor": "Sayfaya sabitle",
       "unanchor": "Sayfadan ayır",
       "makeSpace": "Sayfada yer aç",

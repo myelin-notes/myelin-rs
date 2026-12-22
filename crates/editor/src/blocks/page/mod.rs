@@ -7,7 +7,9 @@ use std::{
 
 use gpui::{
     AnyElement, AppContext, CaretAffinity, CaretPosition, Context, Entity, Font, FontWeight,
-    SharedString, TextRun, Window, WindowTextSystem, black, font, px,
+    InlineLayoutRequest, InlineTextMetrics, InlineTextStyle, InlineVisualLine,
+    ShapedTextLayout, SharedString, TextLayoutOptions, TextRun, Window, WindowTextSystem,
+    black, font, px,
 };
 use myelin_core::{
     block::{Blobs, BlockId, BlockKind, Id, Page},
@@ -22,6 +24,7 @@ use super::{
     PrepareCtx, RendererInit,
     text::{Glyphs, atlas::bucket, to_hsla},
 };
+use crate::palette::SwatchTool;
 use crate::{
     palette::Palette,
     render::{Quad, target_color},
@@ -33,6 +36,7 @@ use crate::{
 pub mod caret;
 pub mod chrome;
 pub mod export;
+mod figure;
 pub mod flow;
 pub mod highlight;
 pub mod input;
@@ -59,18 +63,37 @@ use widget::{Sizes, Source};
 const FAMILY: &str = "Hanken Grotesk";
 const DISPLAY: &str = "Newsreader";
 pub(crate) const MONO: &str = "JetBrains Mono";
-const LINK: [f32; 4] = [0.2, 0.45, 0.95, 1.0];
+pub(crate) const LINK: [f32; 4] = [0.2, 0.45, 0.95, 1.0];
 
 fn font_for(s: Style) -> Font {
-    if s.display {
+    let named = para::face_name(s.face);
+    if s.display && named.is_none() {
         return Font {
             weight: FontWeight::LIGHT,
             ..font(DISPLAY)
         };
     }
-    let f = font(if s.mono { MONO } else { FAMILY });
+    let f = match named {
+        Some(name) if !s.mono => font(SharedString::from(css_family(&name))),
+        _ => font(if s.mono { MONO } else { FAMILY }),
+    };
     let f = if s.bold { f.bold() } else { f };
     if s.italic { f.italic() } else { f }
+}
+
+/// The installed family for a stored one: the pin's page stacks map to the bundled faces.
+pub(crate) fn css_family(stored: &str) -> String {
+    if stored.starts_with("ui-serif") {
+        return DISPLAY.into();
+    }
+    if stored.starts_with("ui-monospace") {
+        return MONO.into();
+    }
+    if stored == "sans-serif" {
+        return ".SystemUIFont".into();
+    }
+    let first = stored.split(',').next().unwrap_or(stored);
+    first.trim().trim_matches(['"', '\'']).into()
 }
 
 struct Gpui {
@@ -109,6 +132,200 @@ impl Diagrams {
     }
 }
 
+pub(crate) fn shape_lines(
+    system: &WindowTextSystem,
+    text: &str,
+    runs: &[(usize, Style)],
+    size: f32,
+    line_h: f32,
+    width: f32,
+) -> Vec<ShapedLine> {
+    let run = |len: usize, s: Style, letter_spacing: Option<gpui::Pixels>| TextRun {
+        len,
+        font: font_for(s),
+        color: black(),
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+        letter_spacing,
+    };
+    // An inline object is one no-break space whose advance is stretched to the object's width.
+    let space = runs.iter().any(|(_, s)| s.obj != 0).then(|| {
+        let lines = system
+            .shape_text(
+                SharedString::from(OBJECT_CHAR),
+                px(size),
+                &[run(OBJECT_CHAR.len(), Style::default(), None)],
+                None,
+                None,
+            )
+            .ok();
+        lines
+            .and_then(|l| l.visual_lines().first().map(|l| l.advance_width.as_f32()))
+            .unwrap_or(0.0)
+    });
+    let text_runs: Vec<_> = runs
+        .iter()
+        .map(|(len, s)| {
+            run(
+                *len,
+                *s,
+                space
+                    .filter(|_| s.obj != 0)
+                    .map(|a| px(f32::from(s.obj) / 4.0 - a)),
+            )
+        })
+        .collect();
+    let (plain, wrapped);
+    let mut rows = None;
+    let shaped: &ShapedTextLayout = if runs.iter().all(|r| r.1.size == 0) {
+        let Ok(text) = system.shape_text(
+            SharedString::from(text.to_owned()),
+            px(size),
+            &text_runs,
+            Some(px(width.max(1.0))),
+            None,
+        ) else {
+            return Vec::new();
+        };
+        plain = text;
+        &plain
+    } else {
+        let lines;
+        (wrapped, lines) = mixed(system, text, runs, &text_runs, size, line_h, width);
+        rows = Some(lines);
+        &wrapped
+    };
+    let runs_in = runs;
+    let top = (line_h - shaped.ascent().as_f32() - shaped.descent().as_f32()) / 2.0
+        + shaped.ascent().as_f32();
+    let mut starts = vec![0];
+    for (len, _) in runs_in {
+        starts.push(starts.last().unwrap() + len);
+    }
+    shaped
+        .visual_lines()
+        .iter()
+        .enumerate()
+        .map(|(row, line)| {
+            let (top, h) = match rows.as_ref().and_then(|r| r.get(row)) {
+                Some(r) => (r.baseline.as_f32(), r.size.height.as_f32()),
+                None => (top, line_h),
+            };
+            // GPUI includes the hard break, but the caret after it belongs to the next row.
+            let mut range = line.text_range.clone();
+            range.end = range.start + text[range.clone()].trim_end_matches(['\r', '\n']).len();
+            let runs = shaped
+                .fragments_for_line(line)
+                .iter()
+                .map(|f| {
+                    let (a, b) = (starts[f.source_run], starts[f.source_run + 1]);
+                    let glyphs = f.glyphs.iter().filter(|g| !g.is_emoji);
+                    ShapedRun {
+                        font: f.font_id.0,
+                        style: runs_in[f.source_run].1,
+                        text: a.max(range.start).min(range.end)..b.min(range.end),
+                        glyphs: glyphs
+                            .map(|g| Glyph {
+                                id: g.id.0,
+                                pos: [
+                                    line.offset.as_f32() + g.position.x.as_f32(),
+                                    top + g.position.y.as_f32(),
+                                ],
+                            })
+                            .collect(),
+                    }
+                })
+                .collect();
+            let mut stops: Vec<_> = text[range.clone()]
+                .grapheme_indices(true)
+                .map(|(i, _)| range.start + i)
+                .filter_map(|i| {
+                    Some((
+                        i,
+                        shaped
+                            .visual_position_for_byte_index(i, px(line_h))?
+                            .x
+                            .as_f32(),
+                    ))
+                })
+                .collect();
+            // The line's end is the upstream side of a wrap boundary, which the downstream lookup above would put on the next line.
+            let end = CaretPosition {
+                index: range.end,
+                affinity: CaretAffinity::Upstream,
+            };
+            stops.extend(
+                shaped
+                    .visual_position_for_caret(end, px(line_h))
+                    .map(|p| (range.end, p.x.as_f32())),
+            );
+            if stops.is_empty() {
+                stops.push((range.start, line.offset.as_f32()));
+            }
+            // shortcut: left-to-right alignment only; honour right-aligned and RTL lines when text alignment is exposed.
+            ShapedLine {
+                text: range,
+                width: line.advance_width.as_f32(),
+                h,
+                runs,
+                stops,
+            }
+        })
+        .collect()
+}
+
+/// `shape_text` has one size; a paragraph with sized runs is laid out as an inline document.
+fn mixed(
+    system: &WindowTextSystem,
+    text: &str,
+    runs: &[(usize, Style)],
+    text_runs: &[TextRun],
+    size: f32,
+    line_h: f32,
+    width: f32,
+) -> (ShapedTextLayout, Vec<InlineVisualLine>) {
+    let mut at = 0;
+    let styles: Vec<_> = runs
+        .iter()
+        .map(|&(len, s)| {
+            let range = at..at + len;
+            at += len;
+            let own = s.px().unwrap_or(size);
+            InlineTextStyle {
+                range,
+                font_size: px(own),
+                // A unitless line height: a larger run makes a taller line, a smaller one does not.
+                line_height: px(line_h * (own / size).max(1.0)),
+            }
+        })
+        .collect();
+    let base = system.resolve_font(&font_for(Style::default()));
+    let laid = system.layout_inline(InlineLayoutRequest {
+        text,
+        runs: text_runs,
+        text_styles: &styles,
+        boxes: &[],
+        font_size: px(size),
+        line_height: px(line_h),
+        text_metrics: InlineTextMetrics {
+            ascent: system.ascent(base, px(size)),
+            descent: px(system.descent(base, px(size)).as_f32().abs()),
+            x_height: system.x_height(base, px(size)),
+        },
+        options: TextLayoutOptions {
+            wrap_width: Some(px(width.max(1.0))),
+            ..TextLayoutOptions::default()
+        },
+        bidi_scopes: &[],
+    });
+    let shaped = ShapedTextLayout {
+        layout: laid.layout.clone(),
+        wrap_width: Some(px(width.max(1.0))),
+    };
+    (shaped, laid.lines.clone())
+}
+
 impl Gpui {
     fn shape_raw(
         &self,
@@ -118,124 +335,7 @@ impl Gpui {
         line_h: f32,
         width: f32,
     ) -> Vec<ShapedLine> {
-        let run = |len: usize, s: Style, letter_spacing: Option<gpui::Pixels>| TextRun {
-            len,
-            font: font_for(s),
-            color: black(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-            letter_spacing,
-        };
-        // An inline object is one no-break space whose advance is stretched to the object's width.
-        let space = runs.iter().any(|(_, s)| s.obj != 0).then(|| {
-            let lines = self
-                .text
-                .shape_text(
-                    SharedString::from(OBJECT_CHAR),
-                    px(size),
-                    &[run(OBJECT_CHAR.len(), Style::default(), None)],
-                    None,
-                    None,
-                )
-                .ok();
-            lines
-                .and_then(|l| l.visual_lines().first().map(|l| l.advance_width.as_f32()))
-                .unwrap_or(0.0)
-        });
-        let text_runs: Vec<_> = runs
-            .iter()
-            .map(|(len, s)| {
-                run(
-                    *len,
-                    *s,
-                    space
-                        .filter(|_| s.obj != 0)
-                        .map(|a| px(f32::from(s.obj) / 4.0 - a)),
-                )
-            })
-            .collect();
-        let Ok(shaped) = self.text.shape_text(
-            SharedString::from(text.to_owned()),
-            px(size),
-            &text_runs,
-            Some(px(width.max(1.0))),
-            None,
-        ) else {
-            return Vec::new();
-        };
-        let runs_in = runs;
-        let top = (line_h - shaped.ascent().as_f32() - shaped.descent().as_f32()) / 2.0
-            + shaped.ascent().as_f32();
-        let mut starts = vec![0];
-        for (len, _) in runs_in {
-            starts.push(starts.last().unwrap() + len);
-        }
-        shaped
-            .visual_lines()
-            .iter()
-            .map(|line| {
-                // GPUI includes the hard break, but the caret after it belongs to the next row.
-                let mut range = line.text_range.clone();
-                range.end =
-                    range.start + text[range.clone()].trim_end_matches(['\r', '\n']).len();
-                let runs = shaped
-                    .fragments_for_line(line)
-                    .iter()
-                    .map(|f| {
-                        let (a, b) = (starts[f.source_run], starts[f.source_run + 1]);
-                        let glyphs = f.glyphs.iter().filter(|g| !g.is_emoji);
-                        ShapedRun {
-                            font: f.font_id.0,
-                            style: runs_in[f.source_run].1,
-                            text: a.max(range.start).min(range.end)..b.min(range.end),
-                            glyphs: glyphs
-                                .map(|g| Glyph {
-                                    id: g.id.0,
-                                    pos: [
-                                        line.offset.as_f32() + g.position.x.as_f32(),
-                                        top + g.position.y.as_f32(),
-                                    ],
-                                })
-                                .collect(),
-                        }
-                    })
-                    .collect();
-                let mut stops: Vec<_> = text[range.clone()]
-                    .grapheme_indices(true)
-                    .map(|(i, _)| range.start + i)
-                    .filter_map(|i| {
-                        Some((
-                            i,
-                            shaped
-                                .visual_position_for_byte_index(i, px(line_h))?
-                                .x
-                                .as_f32(),
-                        ))
-                    })
-                    .collect();
-                // The line's end is the upstream side of a wrap boundary, which the downstream lookup above would put on the next line.
-                let end = CaretPosition {
-                    index: range.end,
-                    affinity: CaretAffinity::Upstream,
-                };
-                stops.extend(
-                    shaped
-                        .visual_position_for_caret(end, px(line_h))
-                        .map(|p| (range.end, p.x.as_f32())),
-                );
-                if stops.is_empty() {
-                    stops.push((range.start, line.offset.as_f32()));
-                }
-                // shortcut: left-to-right alignment only; honour right-aligned and RTL lines when text alignment is exposed.
-                ShapedLine {
-                    text: range,
-                    width: line.advance_width.as_f32(),
-                    runs,
-                    stops,
-                }
-            })
-            .collect()
+        shape_lines(&self.text, text, runs, size, line_h, width)
     }
 }
 
@@ -624,11 +724,14 @@ impl PageRenderer {
                             used: true,
                         };
                         for d in laid.decos.iter().filter(|d| d.band == b) {
-                            let c = if d.link {
-                                LINK
-                            } else {
-                                tint_color(d.tint, dark, self.srgb).unwrap_or(ink)
-                            };
+                            let own = d.color.checked_sub(1).map(|c| ctx.color(c.into()));
+                            let c = own.unwrap_or_else(|| {
+                                if d.link {
+                                    LINK
+                                } else {
+                                    tint_color(d.tint, dark, self.srgb).unwrap_or(ink)
+                                }
+                            });
                             q.solid.push(if d.radius > 0.0 {
                                 Quad::rounded(d.rect, d.radius, scaled(c, d.alpha))
                             } else {
@@ -647,7 +750,9 @@ impl PageRenderer {
                         {
                             for run in &l.runs {
                                 let k = bucket(run.size * ppu);
-                                let base = tint_color(run.style.tint, dark, self.srgb)
+                                let own = run.style.colored().map(|c| ctx.color(c.into()));
+                                let base = own
+                                    .or_else(|| tint_color(run.style.tint, dark, self.srgb))
                                     .unwrap_or(if run.style.link {
                                         LINK
                                     } else if run.style.bold
@@ -909,6 +1014,7 @@ impl PageRenderer {
             s.ed.laid = laid;
             s.ed.page_h = page_h;
             (s.origin, s.zoom) = (origin, z);
+            s.saved_colors = session.swatches.list(SwatchTool::Text);
         });
         if state.update(cx, |s, pcx| s.sync_popover(doc, window, pcx)) {
             cx.notify();

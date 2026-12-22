@@ -99,6 +99,7 @@ pub fn run() -> gpui::ApplicationHandle {
                 editor.update(cx, |e, cx| e.set_pen_barrel_immediate(pen_barrel, cx));
                 #[cfg(not(target_family = "wasm"))]
                 sync::bind_swatches(&editor, cx);
+                sync::bind_text_style(&editor, cx);
                 editor.update(cx, |e, cx| e.focus(window, cx));
                 cx.new(|cx| tab_bar::Shell::new(editor, cx))
             },

@@ -3,7 +3,7 @@ use std::collections::HashMap;
 use myelin_core::{
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
     camera::{Camera, MIN_ZOOM},
-    doc::{Document, ElementHandle, LayerId},
+    doc::{Document, ElementHandle, LayerId, TextFace},
     recognize::recognize,
     shape::{self, Shape},
     stroke::{self, P3},
@@ -22,6 +22,7 @@ use crate::{
         caps, latex,
         page::flow::{Flow, reservations},
         shape::{self as shape_block, PointDrag},
+        text::controls::TextDefaults,
     },
     palette::{self, SwatchTool, Swatches},
     pen::{Pen, StrokeBuilder},
@@ -176,6 +177,7 @@ pub struct Session {
     /// Apply a hardware eraser switch the moment it happens, even mid-stroke, instead of when the pen lifts.
     pub pen_barrel_immediate: bool,
     pub swatches: Swatches,
+    pub text_style: TextDefaults,
     pub camera: Camera,
     pub flow: Flow,
     /// Resolved output geometry before drag previews. Never synced to the document.
@@ -726,6 +728,7 @@ impl Session {
         *self = Self {
             camera,
             swatches,
+            text_style: Default::default(),
             flag_types: std::mem::take(&mut self.flag_types),
             flag_type: std::mem::take(&mut self.flag_type),
             flag_pdf_label: std::mem::take(&mut self.flag_pdf_label),
@@ -899,7 +902,7 @@ impl Session {
         Some((idx, [0.0, laid.node_top(idx) - shift(idx)]))
     }
 
-    fn attach(
+    pub(crate) fn attach(
         &self,
         doc: &mut Document,
         e: &ElementHandle,
@@ -1077,16 +1080,29 @@ impl Session {
                                 let page = Page::custom();
                                 ([680.0, page.page_h], BlockKind::Page(page))
                             }
-                            _ => (
-                                [240.0, 32.0],
-                                BlockKind::Text {
+                            _ => {
+                                let style = &self.text_style;
+                                let rgb = style.color;
+                                let color =
+                                    rgb.map_or(0, |rgb| crate::palette::declare(doc, rgb));
+                                let kind = BlockKind::Text {
                                     text: String::new(),
-                                    size: 24.0,
-                                    color: 0,
-                                },
-                            ),
+                                    size: f32::from(style.size),
+                                    color: color.into(),
+                                };
+                                ([200.0, 80.0], kind)
+                            }
                         };
-                        doc.add_block(layer, [world[0], world[1], size[0], size[1]], kind)
+                        let rect = [world[0], world[1], size[0], size[1]];
+                        if tool == Tool::Text {
+                            let face = TextFace {
+                                family: Some(self.text_style.family.as_str().into()),
+                                ..Default::default()
+                            };
+                            doc.add_text_block(layer, rect, kind, &face)
+                        } else {
+                            doc.add_block(layer, rect, kind)
+                        }
                     }
                 };
                 self.selected = id.map(ElementHandle::Block);

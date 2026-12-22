@@ -175,12 +175,8 @@ impl Document {
                 }
                 Plan::Mark { open, close, edit } => {
                     t.remove_range(txn, close.start as u32, close.len() as u32);
-                    t.format(
-                        txn,
-                        open.end as u32,
-                        (close.start - open.end) as u32,
-                        edit.attrs(),
-                    );
+                    let range = open.end as u32..close.start as u32;
+                    crate::node::format_marks(txn, &t, range, &edit, edit.attrs());
                     t.remove_range(txn, open.start as u32, open.len() as u32);
                     (
                         Autoformat {

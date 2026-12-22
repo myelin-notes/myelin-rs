@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use yrs::{
     Any, Array, ArrayRef, In, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextPrelim, TextRef,
@@ -21,7 +21,51 @@ pub struct Marks {
     pub strike: bool,
     pub underline: bool,
     pub code: bool,
+    /// Explicitly not bold inside a bold text box.
+    #[serde(default)]
+    pub unbold: bool,
+    #[serde(default)]
+    pub unitalic: bool,
+    /// The rare values, boxed so a plain run stays small.
+    #[serde(default)]
+    pub extra: Option<Arc<Extra>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[serde(default)]
+pub struct Extra {
     pub link: Option<Arc<str>>,
+    pub title: Option<Arc<str>>,
+    /// A palette index; `None` inherits the container's colour.
+    pub color: Option<u8>,
+    /// Points on a page, pixels in a text box.
+    pub size: Option<u16>,
+    pub family: Option<Arc<str>>,
+}
+
+impl Marks {
+    pub fn extra(&self) -> &Extra {
+        static NONE: Extra = Extra {
+            link: None,
+            title: None,
+            color: None,
+            size: None,
+            family: None,
+        };
+        self.extra.as_deref().unwrap_or(&NONE)
+    }
+
+    /// Keeps the all-default case unboxed, so equal marks compare equal.
+    pub fn with(mut self, f: impl FnOnce(&mut Extra)) -> Self {
+        let mut extra = self.extra().clone();
+        f(&mut extra);
+        self.extra = (extra != Extra::default()).then(|| Arc::new(extra));
+        self
+    }
+
+    pub fn link(&self) -> Option<&str> {
+        self.extra().link.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -32,6 +76,9 @@ pub enum MarkEdit {
     Underline(bool),
     Code(bool),
     Link(Option<Arc<str>>),
+    Color(Option<u8>),
+    Size(Option<u16>),
+    Family(Option<Arc<str>>),
 }
 
 impl MarkEdit {
@@ -47,7 +94,29 @@ impl MarkEdit {
                 "link",
                 l.as_ref().map_or(Any::Null, |u| Any::String(u.clone())),
             ),
+            Self::Color(c) => ("color", c.map_or(Any::Null, |c| Any::from(f64::from(c)))),
+            Self::Size(s) => ("fontSize", s.map_or(Any::Null, |s| Any::from(f64::from(s)))),
+            Self::Family(f) => (
+                "fontFamily",
+                f.as_ref().map_or(Any::Null, |f| Any::String(f.clone())),
+            ),
         }
+    }
+
+    /// The marks typing takes after this change at a caret.
+    pub fn apply(&self, mut m: Marks) -> Marks {
+        match self {
+            Self::Bold(on) => (m.bold, m.unbold) = (*on, false),
+            Self::Italic(on) => (m.italic, m.unitalic) = (*on, false),
+            Self::Strike(on) => m.strike = *on,
+            Self::Underline(on) => m.underline = *on,
+            Self::Code(on) => m.code = *on,
+            Self::Link(link) => m = m.with(|e| (e.link, e.title) = (link.clone(), None)),
+            Self::Color(color) => m = m.with(|e| e.color = *color),
+            Self::Size(size) => m = m.with(|e| e.size = *size),
+            Self::Family(family) => m = m.with(|e| e.family = family.clone()),
+        }
+        m
     }
 
     pub(crate) fn attrs(&self) -> Attrs {
@@ -100,7 +169,11 @@ pub enum Kind {
     Figure {
         src: String,
         alt: String,
-        caption: String,
+        /// The share of the column it takes; absent is all of it.
+        width: Option<f32>,
+        /// Width over height of the loaded picture.
+        aspect: Option<f32>,
+        caption: Box<NodeData>,
     },
     Rule,
     Break,
@@ -348,6 +421,21 @@ impl Numbering {
     }
 }
 
+impl From<&str> for Box<NodeData> {
+    fn from(text: &str) -> Self {
+        Box::new(NodeData::plain(Kind::Para, text))
+    }
+}
+
+impl From<String> for Box<NodeData> {
+    fn from(text: String) -> Self {
+        text.as_str().into()
+    }
+}
+
+/// A figure's narrowest share of its column.
+pub const MIN_FIGURE_WIDTH: f32 = 0.15;
+
 impl NodeData {
     pub fn new(kind: Kind) -> Self {
         Self {
@@ -373,6 +461,30 @@ impl NodeData {
     /// The marks as runs covering `text` exactly, padding with the default.
     pub fn runs(&self) -> Vec<(usize, Marks)> {
         cover(self.text.len(), &self.marks)
+    }
+
+    /// Every run the node holds, including its caption's and table cells'.
+    pub(crate) fn all_marks(&self) -> Vec<&Marks> {
+        let mut all: Vec<_> = self.marks.iter().map(|m| &m.1).collect();
+        match &self.kind {
+            Kind::Figure { caption, .. } => all.extend(caption.all_marks()),
+            Kind::Table(t) => all.extend(t.cells.iter().flat_map(|c| &c.runs).map(|r| &r.1)),
+            _ => {}
+        }
+        all
+    }
+
+    pub(crate) fn all_marks_mut(&mut self) -> Vec<&mut Marks> {
+        let mut all: Vec<_> = self.marks.iter_mut().map(|m| &mut m.1).collect();
+        match &mut self.kind {
+            Kind::Figure { caption, .. } => all.extend(caption.all_marks_mut()),
+            Kind::Table(t) => {
+                let runs = t.cells.iter_mut().flat_map(|c| &mut c.runs);
+                all.extend(runs.map(|r| &mut r.1));
+            }
+            _ => {}
+        }
+        all
     }
 
     /// The content in `from..to` with the same kind.
@@ -503,43 +615,156 @@ impl Node {
     }
 }
 
-fn flag(a: &Attrs, k: &str) -> bool {
-    matches!(a.get(k), Some(Any::Bool(true)))
+fn flag(a: &Attrs, k: &str) -> Option<bool> {
+    match a.get(k) {
+        Some(Any::Bool(on)) => Some(*on),
+        _ => None,
+    }
+}
+
+fn non_empty(value: Option<&Any>) -> Option<Arc<str>> {
+    match value {
+        Some(Any::String(s)) if !s.is_empty() => Some(s.clone()),
+        _ => None,
+    }
+}
+
+fn whole(a: &Attrs, k: &str, max: u16) -> Option<u16> {
+    let Some(Any::Number(n)) = a.get(k) else {
+        return None;
+    };
+    let n = n.as_f64()?;
+    (n.fract() == 0. && (0. ..=f64::from(max)).contains(&n)).then_some(n as u16)
 }
 
 pub(crate) fn read_marks(a: &Attrs) -> Marks {
-    let link = match a.get("link") {
-        Some(Any::String(s)) if !s.is_empty() => Some(s.clone()),
-        _ => None,
+    // Code excludes every other mark, however concurrent edits combined them.
+    if flag(a, "code") == Some(true) {
+        return Marks {
+            code: true,
+            ..Marks::default()
+        };
+    }
+    let (link, title) = match a.get("link") {
+        Some(Any::Map(m)) => (non_empty(m.get("href")), non_empty(m.get("title"))),
+        other => (non_empty(other), None),
     };
     Marks {
-        bold: flag(a, "bold"),
-        italic: flag(a, "italic"),
-        strike: flag(a, "strike"),
-        underline: flag(a, "underline"),
-        code: flag(a, "code"),
-        link,
+        bold: flag(a, "bold") == Some(true),
+        italic: flag(a, "italic") == Some(true),
+        strike: flag(a, "strike") == Some(true),
+        underline: flag(a, "underline") == Some(true),
+        code: false,
+        unbold: flag(a, "bold") == Some(false),
+        unitalic: flag(a, "italic") == Some(false),
+        extra: None,
     }
+    .with(|e| {
+        e.title = title.filter(|_| link.is_some());
+        e.link = link;
+        e.color = whole(a, "color", u8::MAX.into()).map(|c| c as u8);
+        e.size = whole(a, "fontSize", u16::MAX).filter(|s| *s > 0);
+        e.family = non_empty(a.get("fontFamily"));
+    })
 }
 
 pub(crate) fn mark_attrs(m: &Marks) -> Attrs {
     let mut a = Attrs::new();
-    for (k, on) in [
-        ("bold", m.bold),
-        ("italic", m.italic),
-        ("strike", m.strike),
-        ("underline", m.underline),
-        ("code", m.code),
+    if m.code {
+        a.insert("code".into(), Any::Bool(true));
+        return a;
+    }
+    for (k, on, off) in [
+        ("bold", m.bold, m.unbold),
+        ("italic", m.italic, m.unitalic),
+        ("strike", m.strike, false),
+        ("underline", m.underline, false),
     ] {
-        if on {
-            a.insert(k.into(), Any::Bool(true));
+        if on || off {
+            a.insert(k.into(), Any::Bool(on));
         }
     }
-    if let Some(l) = &m.link {
-        a.insert("link".into(), Any::String(l.clone()));
+    let e = m.extra();
+    let link = e.link.as_ref().map(|href| match &e.title {
+        None => Any::String(href.clone()),
+        Some(title) => Any::Map(Arc::new(HashMap::from([
+            ("href".to_string(), Any::String(href.clone())),
+            ("title".to_string(), Any::String(title.clone())),
+        ]))),
+    });
+    for edit in [
+        link.map(|v| ("link", v)),
+        e.color.map(|c| MarkEdit::Color(Some(c)).attr()),
+        e.size.map(|s| MarkEdit::Size(Some(s)).attr()),
+        e.family.clone().map(|f| MarkEdit::Family(Some(f)).attr()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        a.insert(edit.0.into(), edit.1);
     }
     a
 }
+
+/// Applies one mark change to `range` of shared text. Code excludes every other mark: adding it
+/// clears them, and they are not added to code.
+pub(crate) fn format_marks(
+    txn: &mut TransactionMut,
+    text: &TextRef,
+    range: Range<u32>,
+    edit: &MarkEdit,
+    attrs: Attrs,
+) {
+    let len = range.end - range.start;
+    match edit {
+        MarkEdit::Code(true) => {
+            let mut attrs = attrs;
+            for k in MARK_KEYS {
+                attrs.entry(k.into()).or_insert(Any::Null);
+            }
+            text.format(txn, range.start, len, attrs);
+        }
+        MarkEdit::Code(false) => text.format(txn, range.start, len, attrs),
+        _ => {
+            let mut at = 0;
+            let mut plain: Vec<Range<u32>> = Vec::new();
+            for d in text.diff(txn, |_| ()) {
+                let n = match &d.insert {
+                    Out::Any(Any::String(s)) => s.len() as u32,
+                    _ => 1,
+                };
+                let (s, e) = (range.start.max(at), range.end.min(at + n));
+                at += n;
+                let code = d
+                    .attributes
+                    .as_deref()
+                    .is_some_and(|a| flag(a, "code") == Some(true));
+                if s >= e || code {
+                    continue;
+                }
+                match plain.last_mut() {
+                    Some(last) if last.end == s => last.end = e,
+                    _ => plain.push(s..e),
+                }
+            }
+            for r in plain {
+                text.format(txn, r.start, r.end - r.start, attrs.clone());
+            }
+        }
+    }
+}
+
+const MARK_KEYS: [&str; 9] = [
+    "bold",
+    "italic",
+    "strike",
+    "underline",
+    "code",
+    "link",
+    "color",
+    "fontSize",
+    "fontFamily",
+];
 
 type Content = (
     String,
@@ -668,7 +893,13 @@ pub(crate) fn read_node(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Node> 
                 _ => s("src"),
             },
             alt: s("alt"),
-            caption: s("caption"),
+            width: number(m.get(txn, "width"))
+                .map(|w| w as f32)
+                .filter(|w| (MIN_FIGURE_WIDTH..1.).contains(w)),
+            aspect: number(m.get(txn, "aspect"))
+                .map(|a| a as f32)
+                .filter(|a| a.is_finite() && *a > 0.),
+            caption: Box::new(read_caption(txn, m)),
         },
         "rule" => Kind::Rule,
         "break" => Kind::Break,
@@ -695,6 +926,40 @@ pub(crate) fn read_node(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Node> 
     })
 }
 
+fn read_caption(txn: &impl ReadTxn, m: &MapRef) -> NodeData {
+    let mut d = NodeData::new(Kind::Para);
+    if let Some(Out::YText(t)) = m.get(txn, "caption") {
+        (d.text, d.marks, d.objects, d.inline) = read_text(txn, &t, true);
+    }
+    d
+}
+
+// ponytail: a changed caption is rewritten whole; diff it when captions are edited in place.
+fn set_caption(txn: &mut TransactionMut, m: &MapRef, caption: Option<&NodeData>) {
+    let Some(caption) = caption.filter(|c| !c.text.is_empty()) else {
+        if m.get(txn, "caption").is_some() {
+            m.remove(txn, "caption");
+        }
+        return;
+    };
+    let old = read_caption(txn, m);
+    if old.text == caption.text
+        && old.runs() == caption.runs()
+        && old.inline == caption.inline
+        && old.objects == caption.objects
+    {
+        return;
+    }
+    let text = match m.get(txn, "caption") {
+        Some(Out::YText(t)) => {
+            t.remove_range(txn, 0, old.text.len() as u32);
+            t
+        }
+        _ => m.insert(txn, "caption", TextPrelim::new("")),
+    };
+    write_frag(txn, &text, 0, caption);
+}
+
 /// A page's nodes in order; unreadable records are left out.
 pub(crate) fn read_nodes(txn: &impl ReadTxn, order: &ArrayRef, records: &MapRef) -> Vec<Node> {
     ordered(txn, order, records)
@@ -703,8 +968,8 @@ pub(crate) fn read_nodes(txn: &impl ReadTxn, order: &ArrayRef, records: &MapRef)
         .collect()
 }
 
-pub(crate) const FIELD_KEYS: [&str; 8] = [
-    "level", "checked", "callout", "lang", "src", "alt", "caption", "start",
+pub(crate) const FIELD_KEYS: [&str; 9] = [
+    "level", "checked", "callout", "lang", "src", "alt", "width", "aspect", "start",
 ];
 
 pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
@@ -724,16 +989,28 @@ pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
             f.extend([("level", n(*level)), ("checked", Any::from(*checked))])
         }
         Kind::Code { lang } if !lang.is_empty() => f.push(("lang", Any::from(lang.as_str()))),
-        Kind::Figure { src, alt, caption } => f.extend([
-            (
-                "src",
-                src.strip_prefix("blob:")
-                    .and_then(crate::block::media_reference)
-                    .unwrap_or_else(|| Any::from(src.as_str())),
-            ),
-            ("alt", Any::from(alt.as_str())),
-            ("caption", Any::from(caption.as_str())),
-        ]),
+        Kind::Figure {
+            src,
+            alt,
+            width,
+            aspect,
+            ..
+        } => {
+            f.extend([
+                (
+                    "src",
+                    src.strip_prefix("blob:")
+                        .and_then(crate::block::media_reference)
+                        .unwrap_or_else(|| Any::from(src.as_str())),
+                ),
+                ("alt", Any::from(alt.as_str())),
+            ]);
+            for (key, value) in [("width", width), ("aspect", aspect)] {
+                if let Some(value) = value {
+                    f.push((key, Any::from(f64::from(*value))));
+                }
+            }
+        }
         _ => {}
     }
     f
@@ -752,6 +1029,11 @@ pub(crate) fn set_kind_fields(txn: &mut TransactionMut, m: &MapRef, kind: &Kind)
             m.insert(txn, k, v);
         }
     }
+    let caption = match kind {
+        Kind::Figure { caption, .. } => Some(&**caption),
+        _ => None,
+    };
+    set_caption(txn, m, caption);
 }
 
 pub(crate) fn embed(latex: &str) -> Any {
@@ -853,6 +1135,9 @@ pub(crate) fn insert_record(
         && let Some(Out::YText(t)) = m.get(txn, "text")
     {
         write_frag(txn, &t, 0, d);
+    }
+    if let Kind::Figure { caption, .. } = &d.kind {
+        set_caption(txn, &m, Some(caption));
     }
     value
 }

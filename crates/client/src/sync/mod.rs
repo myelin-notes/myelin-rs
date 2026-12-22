@@ -30,6 +30,7 @@ use myelin_core::repository::{
     },
 };
 
+use crate::prefs::Prefs;
 use auth::Browser;
 use http::Http;
 pub use http::images;
@@ -378,6 +379,24 @@ pub fn bind_swatches(editor: &Entity<editor::Editor>, cx: &mut App) {
     };
     load(global(cx), cx);
     cx.observe(&global(cx), load).detach();
+}
+
+/// The text tool's options, stored as the pin's `toolOptions.text` preference.
+pub fn bind_text_style(editor: &Entity<editor::Editor>, cx: &mut App) {
+    cx.set_global(editor::TextStore(|style, cx| {
+        let prefs = cx.global_mut::<Prefs>();
+        let mut options: serde_json::Value = prefs.get("toolOptions").unwrap_or_default();
+        // Indexing panics on anything else, and the stored value may be damaged.
+        if !options.is_object() {
+            options = serde_json::json!({});
+        }
+        options["text"] = style.clone();
+        prefs.set("toolOptions", options);
+    }));
+    let stored: Option<serde_json::Value> = cx.global::<Prefs>().get("toolOptions");
+    if let Some(options) = stored {
+        editor.update(cx, |editor, cx| editor.set_text_style(&options["text"], cx));
+    }
 }
 
 pub struct RepositorySync {

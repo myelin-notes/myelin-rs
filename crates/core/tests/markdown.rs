@@ -51,6 +51,8 @@ fn parse_covers_the_block_syntax() {
         Kind::Figure {
             src: "a.png".into(),
             alt: "alt".into(),
+            width: None,
+            aspect: None,
             caption: "cap".into()
         }
     );
@@ -83,7 +85,7 @@ fn parse_inline_marks_math_and_stray_markers() {
                 m.italic,
                 m.strike,
                 m.code,
-                m.link.is_some(),
+                m.link().is_some(),
                 m.underline,
             )
         })
@@ -113,10 +115,7 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
         italic: true,
         ..Marks::default()
     };
-    let link = Marks {
-        link: Some("http://x.y/a b".into()),
-        ..Marks::default()
-    };
+    let link = Marks { ..Marks::default() }.with(|e| e.link = Some("http://x.y/a b".into()));
     let mut formula = rich(
         "area \u{1} here",
         &[(5, Marks::default()), (1, italic()), (6, Marks::default())],
@@ -153,12 +152,18 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
                 (
                     2,
                     Marks {
-                        strike: true,
                         code: true,
                         ..Marks::default()
                     },
                 ),
-                (7, Marks::default()),
+                (1, Marks::default()),
+                (
+                    6,
+                    Marks {
+                        strike: true,
+                        ..Marks::default()
+                    },
+                ),
             ],
         ),
         formula,
@@ -191,6 +196,8 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
         NodeData::new(Kind::Figure {
             src: "p.png".into(),
             alt: "x [y]".into(),
+            width: None,
+            aspect: None,
             caption: "say \"hi\"".into(),
         }),
         NodeData::new(Kind::Rule),

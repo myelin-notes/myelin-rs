@@ -1171,6 +1171,7 @@
       "canvasTools": "画布工具"
     },
     "selectionToolbar": {
+      "resizeImage": "调整图片大小",
       "anchor": "锚定到页面",
       "unanchor": "取消页面锚定",
       "makeSpace": "在页面中留出空间",

@@ -46,11 +46,13 @@ impl Nested {
     }
 }
 
-fn figure_line(src: &str, alt: &str, caption: &str) -> String {
+fn figure_line(src: &str, alt: &str, caption: &NodeData) -> String {
     markdown::write(&[NodeData::new(Kind::Figure {
         src: src.into(),
         alt: alt.into(),
-        caption: caption.into(),
+        width: None,
+        aspect: None,
+        caption: Box::new(caption.clone()),
     })])
 }
 
@@ -90,7 +92,7 @@ impl PageEdit {
                     node,
                     at: None,
                     text: url
-                        .and_then(|(_, m)| m.link.as_deref())
+                        .and_then(|(_, m)| m.link())
                         .unwrap_or_default()
                         .to_owned(),
                 })
@@ -100,9 +102,9 @@ impl PageEdit {
                 let (kind, text) = match &n.kind {
                     Kind::Math => (NestKind::Display, n.text.clone()),
                     Kind::Mermaid => (NestKind::Mermaid, n.text.clone()),
-                    Kind::Figure { src, alt, caption } => {
-                        (NestKind::Figure, figure_line(src, alt, caption))
-                    }
+                    Kind::Figure {
+                        src, alt, caption, ..
+                    } => (NestKind::Figure, figure_line(src, alt, caption)),
                     _ => return None,
                 };
                 Some(Nested {
@@ -149,7 +151,7 @@ impl PageEdit {
             return;
         };
         let url = n.text[lo.at..hi.at].to_owned();
-        let edit = if keys::all_marked(nodes, lo, hi, |m| m.link.is_some()) {
+        let edit = if keys::all_marked(nodes, lo, hi, |m| m.link().is_some()) {
             MarkEdit::Link(None)
         } else if looks_like_url(&url) {
             MarkEdit::Link(Some(Arc::from(url)))
@@ -195,10 +197,13 @@ impl PageEdit {
             }
             NestKind::Figure => {
                 if let [d] = markdown::parse(&text.replace('\n', " ")).as_slice()
-                    && let Kind::Figure { src, alt, caption } = &d.kind
-                    && self.nodes(doc)[n.node].kind != d.kind
+                    && let Kind::Figure {
+                        src, alt, caption, ..
+                    } = &d.kind
+                    && text != n.text
                 {
-                    doc.set_figure(id, n.node, src, alt, caption);
+                    let caption = markdown::caption_source(caption);
+                    doc.set_figure(id, n.node, src, alt, &caption);
                 }
             }
             NestKind::Link => {

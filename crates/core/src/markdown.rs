@@ -1,10 +1,10 @@
 use std::sync::Arc;
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::{
     block::Page,
-    node::{Kind, Marks, NodeData, Numbering, OBJECT, Pos, push_run},
+    node::{InlineObject, Kind, Marks, NodeData, Numbering, OBJECT, Pos, push_run},
     table::{Align, CellData, Table},
 };
 
@@ -61,7 +61,9 @@ struct Builder {
     italic: u32,
     strike: u32,
     underline: u32,
-    links: Vec<Arc<str>>,
+    links: Vec<(Arc<str>, Option<Arc<str>>)>,
+    /// An open `[[`: the target, whether an alias follows, and its text.
+    wiki: Option<(String, bool, String)>,
     /// One per open list: `Some` when ordered, holding the start its first item takes.
     lists: Vec<Option<Option<u32>>>,
     item: Option<Kind>,
@@ -93,9 +95,24 @@ impl Builder {
             italic: self.italic > 0,
             strike: self.strike > 0,
             underline: self.underline > 0,
-            code: false,
-            link: self.links.last().cloned(),
+            ..Marks::default()
         }
+        .with(|e| {
+            (e.link, e.title) = self
+                .links
+                .last()
+                .map_or((None, None), |(u, t)| (Some(u.clone()), t.clone()));
+        })
+    }
+
+    fn push_inline(&mut self, object: InlineObject) {
+        self.unsolo();
+        self.ensure();
+        let m = self.marks();
+        let c = self.cur.as_mut().unwrap();
+        c.d.inline.push((c.d.text.len(), object));
+        c.d.text.push(OBJECT);
+        push_run(&mut c.d.marks, 1, m);
     }
 
     fn open(&mut self, kind: Kind) {
@@ -123,9 +140,15 @@ impl Builder {
         };
         match solo {
             Some(Solo::Math(l)) => self.out.push(NodeData::plain(Kind::Math, &l)),
-            Some(Solo::Image { src, alt, caption }) => self
-                .out
-                .push(NodeData::new(Kind::Figure { src, alt, caption })),
+            Some(Solo::Image { src, alt, caption }) => {
+                self.out.push(NodeData::new(Kind::Figure {
+                    src,
+                    alt,
+                    width: None,
+                    aspect: None,
+                    caption: parse_caption(&caption),
+                }))
+            }
             None if d.text.is_empty() && !keep => {}
             None => {
                 if matches!(d.kind, Kind::Quote { .. })
@@ -170,7 +193,7 @@ impl Builder {
     }
 
     fn alt_text(&mut self, src: &str, alt: &str) {
-        self.links.push(src.into());
+        self.links.push((src.into(), None));
         self.text(alt, false);
         self.links.pop();
     }
@@ -178,15 +201,21 @@ impl Builder {
     fn text(&mut self, s: &str, code: bool) {
         if let Some((_, buf)) = &mut self.code {
             buf.push_str(s);
+        } else if let Some(w) = &mut self.wiki {
+            w.2.push_str(s);
         } else if let Some(i) = &mut self.img {
             i.alt.push_str(s);
         } else {
             self.unsolo();
             self.ensure();
             let s = sanitize(s);
-            let m = Marks {
-                code,
-                ..self.marks()
+            let m = if code {
+                Marks {
+                    code,
+                    ..Marks::default()
+                }
+            } else {
+                self.marks()
             };
             let c = self.cur.as_mut().unwrap();
             c.d.text.push_str(&s);
@@ -308,7 +337,17 @@ impl Builder {
                 Tag::Emphasis => self.italic += 1,
                 Tag::Strong => self.bold += 1,
                 Tag::Strikethrough => self.strike += 1,
-                Tag::Link { dest_url, .. } => self.links.push(dest_url.as_ref().into()),
+                Tag::Link {
+                    link_type: LinkType::WikiLink { has_pothole },
+                    dest_url,
+                    ..
+                } => self.wiki = Some((dest_url.to_string(), has_pothole, String::new())),
+                Tag::Link {
+                    dest_url, title, ..
+                } => {
+                    let title = (!title.is_empty()).then(|| title.as_ref().into());
+                    self.links.push((dest_url.as_ref().into(), title));
+                }
                 Tag::Table(aligns) => {
                     self.flush(false);
                     self.table = Some(Tb {
@@ -368,7 +407,23 @@ impl Builder {
                 TagEnd::Emphasis => self.italic = self.italic.saturating_sub(1),
                 TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
                 TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
-                TagEnd::Link => drop(self.links.pop()),
+                TagEnd::Link => match self.wiki.take() {
+                    None => drop(self.links.pop()),
+                    Some((mut title, alias, text)) => {
+                        if alias {
+                            title = format!("{title}|{text}");
+                        }
+                        if self.code.is_some() || self.img.is_some() {
+                            self.text(&format!("[[{title}]]"), false);
+                        } else {
+                            self.push_inline(InlineObject::NoteLink {
+                                title: sanitize(&title),
+                                note_id: None,
+                                page_frame_id: None,
+                            });
+                        }
+                    }
+                },
                 TagEnd::TableCell => {
                     self.cell = false;
                     let d = self.cur.take().map(|c| c.d);
@@ -421,6 +476,14 @@ impl Builder {
                 "</u>" => self.underline = self.underline.saturating_sub(1),
                 _ => self.text(&t, false),
             },
+            Event::HardBreak
+                if !self.cell
+                    && self.img.is_none()
+                    && self.wiki.is_none()
+                    && self.cur.as_ref().is_none_or(|c| c.d.kind.is_rich()) =>
+            {
+                self.push_inline(InlineObject::HardBreak)
+            }
             Event::SoftBreak | Event::HardBreak => self.text(" ", false),
             Event::Rule => {
                 self.flush(false);
@@ -436,11 +499,28 @@ impl Builder {
     }
 }
 
+/// A figure caption is one run of inline markdown; anything else stays as typed.
+pub(crate) fn parse_caption(md: &str) -> Box<NodeData> {
+    let mut nodes = parse(md);
+    match &nodes[..] {
+        [d] if d.kind == Kind::Para => Box::new(nodes.remove(0)),
+        _ => sanitize(md).into(),
+    }
+}
+
+/// The caption as the inline markdown `parse_caption` reads back.
+pub fn caption_source(caption: &NodeData) -> String {
+    let mut s = inline(caption, false).replace("\\\n", " ");
+    escape_start(&mut s);
+    s
+}
+
 pub fn parse(md: &str) -> Vec<NodeData> {
     let opts = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
         | Options::ENABLE_MATH
-        | Options::ENABLE_TASKLISTS;
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_WIKILINKS;
     let mut b = Builder::default();
     for ev in Parser::new_ext(md, opts) {
         b.event(ev);
@@ -489,7 +569,7 @@ fn dest(u: &str) -> String {
 
 #[derive(Clone, PartialEq)]
 enum Key {
-    Link(Arc<str>),
+    Link(Arc<str>, Option<Arc<str>>),
     Bold,
     Italic,
     Strike,
@@ -499,8 +579,9 @@ enum Key {
 
 fn keys(m: &Marks) -> Vec<Key> {
     let mut k = Vec::new();
-    if let Some(l) = &m.link {
-        k.push(Key::Link(l.clone()));
+    let e = m.extra();
+    if let Some(l) = &e.link {
+        k.push(Key::Link(l.clone(), e.title.clone()));
     }
     for (on, key) in [
         (m.bold, Key::Bold),
@@ -552,7 +633,12 @@ fn inline(d: &NodeData, table: bool) -> String {
                 Key::Italic => ("*".to_owned(), "*".to_owned()),
                 Key::Strike => ("~~".to_owned(), "~~".to_owned()),
                 Key::Underline => ("<u>".to_owned(), "</u>".to_owned()),
-                Key::Link(u) => ("[".to_owned(), format!("]({})", dest(u))),
+                Key::Link(u, title) => {
+                    let title = title.as_deref().map_or_else(String::new, |t| {
+                        format!(" \"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
+                    });
+                    ("[".to_owned(), format!("]({}{title})", dest(u)))
+                }
                 Key::Code => {
                     let ticks = body.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1;
                     let fence = "`".repeat(ticks);
@@ -576,7 +662,17 @@ fn inline(d: &NodeData, table: bool) -> String {
                 out.push_str(&esc(&body[cur..i], table));
                 match d.objects.iter().find(|(o, _)| *o == base + i) {
                     Some((_, l)) => out.push_str(&format!("${l}$")),
-                    None => out.push(' '),
+                    None => match d.inline.iter().find(|(o, _)| *o == base + i) {
+                        Some((_, InlineObject::HardBreak)) if !table => out.push_str("\\\n"),
+                        Some((_, InlineObject::Mention { label, .. })) => {
+                            out.push('@');
+                            out.push_str(&esc(label, table));
+                        }
+                        Some((_, InlineObject::NoteLink { title, .. })) => {
+                            out.push_str(&format!("[[{title}]]"))
+                        }
+                        _ => out.push(' '),
+                    },
                 }
                 cur = i + 1;
             }
@@ -608,7 +704,7 @@ fn gfm_cell(t: &Table, row: usize, col: usize) -> String {
     let blocks = t.blocks(row, col).into_iter().map(|d| {
         let s = match d.kind {
             Kind::Code { .. } | Kind::Math | Kind::Mermaid => d.text.replace('\n', "<br>"),
-            _ => inline(&d, false).replace('\n', "<br>"),
+            _ => inline(&d, false).replace("\\\n", " ").replace('\n', "<br>"),
         };
         s.replace('\r', " ").replace('|', "\\|")
     });
@@ -678,6 +774,7 @@ pub fn write(nodes: &[NodeData]) -> String {
                 s
             }
             Kind::Heading(l) => format!("{} {}", "#".repeat(*l as usize), inline(d, false))
+                .replace("\\\n", " ")
                 .trim_end()
                 .to_owned(),
             Kind::Quote { callout } => {
@@ -704,7 +801,10 @@ pub fn write(nodes: &[NodeData]) -> String {
             Kind::Math if d.text.contains("$$") => fence(&d.text, "latex"),
             Kind::Math => format!("$$\n{}\n$$", d.text),
             Kind::Mermaid => fence(&d.text, "mermaid"),
-            Kind::Figure { src, alt, caption } => {
+            Kind::Figure {
+                src, alt, caption, ..
+            } => {
+                let caption = caption_source(caption);
                 let title = if caption.is_empty() {
                     String::new()
                 } else {

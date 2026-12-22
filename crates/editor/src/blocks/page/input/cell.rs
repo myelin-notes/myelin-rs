@@ -717,7 +717,7 @@ impl PageEdit {
         any
     }
 
-    fn format_cells(&mut self, doc: &mut Document, edit: &MarkEdit) {
+    pub(super) fn format_cells(&mut self, doc: &mut Document, edit: &MarkEdit) {
         let Some((node, columns)) = self
             .cell
             .as_ref()
@@ -735,7 +735,7 @@ impl PageEdit {
     }
 
     pub(super) fn link_cells(&mut self, doc: &mut Document) {
-        if self.all_cells_marked(doc, |m| m.link.is_some()) {
+        if self.all_cells_marked(doc, |m| m.link().is_some()) {
             return self.format_cells(doc, &MarkEdit::Link(None));
         }
         let url = self.cell_text(doc).get(self.cell_sel()).unwrap_or_default();
@@ -768,10 +768,10 @@ impl PageEdit {
                             NodeData::plain(Kind::Para, &row.join("\t"))
                         })
                         .collect(),
-                    Kind::Figure { alt, caption, .. } => vec![NodeData::plain(
-                        Kind::Para,
-                        if caption.is_empty() { alt } else { caption },
-                    )],
+                    Kind::Figure { alt, caption, .. } if caption.text.is_empty() => {
+                        vec![NodeData::plain(Kind::Para, alt)]
+                    }
+                    Kind::Figure { caption, .. } => vec![(**caption).clone()],
                     Kind::Rule | Kind::Break => Vec::new(),
                     _ => vec![n],
                 })

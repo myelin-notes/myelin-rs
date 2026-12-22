@@ -334,3 +334,8 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] Undo, erasing, loading attached ink and bulk deletion no longer grow quadratically. Preliminary optimized timings from single runs on a shared machine: undoing the deletion of 4,800 cut pieces fell from 33.8 s to 42 ms, precise erasing of 1,600 attached inks from 2.5 s to 36 ms, and loading 100,000 strokes with 4,000 attached from 402 to 51 ms. The wire format is unchanged.
 - [x] The eraser treats dash gaps on page and PDF ink like those on free ink. Selecting attached ink still tests the visible dashes.
 - [ ] Imported audio is decoded whole for playback, 10.6 to 11.5 MB per stereo minute, while Tauri streams it from the compressed bytes. Streaming is the intended fix, since a 16 kHz mono copy would sound worse than Tauri. It changes no stored field.
+- [x] Text boxes, page text, captions and table cells store colour, size, family and link titles, with bold and italic that can be switched off inside a bold or italic box. Custom colours are remapped when copied between documents. An independent yrs reader checks the stored attributes.
+- [x] Figures store width, shape and a rich caption, and can be resized. Mentions and note links draw their label. Hard breaks and task checkboxes can be authored.
+- [x] A deletion range past the last clock in a damaged snapshot or update is rejected. It used to panic in debug builds and wrap in optimized ones.
+- [ ] Mentions and note links cannot be inserted from the editor, and note links do not open. Tauri has no mention picker. Styled runs look plain while a text box is being edited.
+- [ ] Mixed text sizes, toolbar placement, link opening and screen readers are checked on real screens before release.

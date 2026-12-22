@@ -1193,6 +1193,7 @@
       "canvasTools": "Herramientas del lienzo"
     },
     "selectionToolbar": {
+      "resizeImage": "Cambiar tamaño de la imagen",
       "anchor": "Anclar a la página",
       "unanchor": "Desanclar de la página",
       "makeSpace": "Dejar espacio en la página",

@@ -168,7 +168,9 @@ impl Document {
         range: Range<usize>,
         blocks: &[NodeData],
     ) -> Option<usize> {
+        let color = self.node_colors(blocks);
         self.edit_table_node(page, node, |txn, m, t| {
+            color.iter().for_each(|c| c.write(txn));
             let ci = t.columns.iter().position(|c| c == col)?;
             let value = t.cell(row, ci)?;
             value.get(range.clone())?;
@@ -270,6 +272,10 @@ impl Document {
         range: Range<usize>,
         edit: &MarkEdit,
     ) -> Option<()> {
+        let color = match edit {
+            MarkEdit::Color(c) => self.text_colors(c.iter().copied()),
+            _ => Vec::new(),
+        };
         self.edit_table_node(page, node, |txn, m, t| {
             let ci = t.columns.iter().position(|id| id == col)?;
             t.cell(row, ci)?.get(range.clone())?;
@@ -281,12 +287,8 @@ impl Document {
             let Out::YText(text) = record.get(txn, &key)? else {
                 return None;
             };
-            text.format(
-                txn,
-                range.start as u32,
-                end - range.start as u32,
-                edit.attrs(),
-            );
+            color.iter().for_each(|c| c.write(txn));
+            crate::node::format_marks(txn, &text, range.start as u32..end, edit, edit.attrs());
             Some(())
         })
     }

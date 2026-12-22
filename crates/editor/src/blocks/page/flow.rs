@@ -13,8 +13,9 @@ use myelin_core::{
     node::Kind,
 };
 
-use super::layout::{
-    Gap, Geometry, Laid, ShapeCache, Shaper, layout_gaps_with_spacing, number_pages,
+use super::{
+    layout::{Gap, Geometry, Laid, ShapeCache, Shaper, layout_gaps_with_spacing, number_pages},
+    para::Widget,
 };
 
 type Slots = HashMap<BlockId, Vec<Slot>>;
@@ -324,6 +325,14 @@ impl Flow {
             };
             if (b.rect[3] - e.laid.height).abs() > 0.01 {
                 moved |= doc.set_block_layout_height(id, e.laid.height);
+            }
+            // A loaded picture's shape is kept, so the page doesn't shift the next time it opens.
+            for o in e.laid.objects.iter().filter(|o| o.sized && o.at.is_none()) {
+                if let Some(Widget::Figure { aspect: None, .. }) = &e.laid.paras[o.node].widget
+                {
+                    let aspect = (o.rect[2] / o.rect[3] * 10_000.0).round() / 10_000.0;
+                    moved |= doc.set_figure_aspect(id, o.node, aspect).is_some();
+                }
             }
         }
         s.tick += 1;

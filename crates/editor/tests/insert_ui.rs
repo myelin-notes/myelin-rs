@@ -1,11 +1,18 @@
 use std::{io::Cursor, path::PathBuf};
 
-use editor::{Editor, session::Session};
+use editor::{
+    Editor,
+    session::{Session, Tool},
+};
 use gpui::{
     AppContext as _, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat,
     PlatformInput, point, px,
 };
-use myelin_core::{block::BlockKind, doc::Document};
+use myelin_core::{
+    block::{BlockKind, Page, Preset},
+    doc::{Document, ElementHandle},
+    node::{Kind, MarkEdit, NodeData, Pos},
+};
 use ui::testing::{Harness, run};
 
 fn open() -> Harness {
@@ -225,8 +232,221 @@ fn a_flag_is_placed_typed_labelled_and_follows_its_definitions() {
     assert!(ui.find("flags-chip").is_none());
 }
 
+fn the_text_tool_gives_a_box_the_stored_style_and_the_bar_restyles_it() {
+    let mut ui = open();
+    state(&mut ui, |_, s| {
+        s.tool = Tool::Text;
+        s.text_style.color = Some([1, 2, 3]);
+    });
+    click_at(&mut ui, 500., 400.);
+    ui.frame();
+    let face = |ui: &mut Harness| {
+        state(ui, |d, _| {
+            let id = d.blocks(d.layers()[0].id)[0].id;
+            let BlockKind::Text { size, color, .. } = d.find_block(id).unwrap().1.kind else {
+                panic!("no text box")
+            };
+            (
+                d.text_face(id),
+                size,
+                d.colors().iter().any(|c| u32::from(c.0) == color),
+            )
+        })
+    };
+    let (made, size, custom) = face(&mut ui);
+    assert_eq!(made.family.as_deref(), Some("Inter"));
+    assert_eq!((size, made.bold, custom), (24.0, false, true));
+    // A cached canvas drops its accessibility nodes until it is drawn again.
+    let press = |ui: &mut Harness, id: &str| {
+        ui.frame();
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+        ui.click(id);
+    };
+    press(&mut ui, "text-bold");
+    press(&mut ui, "text-larger");
+    let (styled, size, _) = face(&mut ui);
+    assert_eq!((styled.bold, size), (true, 26.0));
+    ui.press("secondary-i");
+    assert!(face(&mut ui).0.italic);
+}
+
+fn an_image_pasted_while_editing_a_page_hangs_at_the_caret_and_mixed_sizes_draw() {
+    let mut ui = open();
+    ui.cx
+        .update_window(ui.window, |root, window, cx| {
+            root.downcast::<Editor>()
+                .unwrap()
+                .update(cx, |e, cx| e.use_headless_page_ui(window, cx))
+        })
+        .unwrap();
+    let page = state(&mut ui, |d, s| {
+        let layer = d.add_layer();
+        let page = Page::preset(Preset::A4);
+        let kind = BlockKind::Page(page);
+        let id = d.add_block(layer, [100., 50., 600., 700.], kind).unwrap();
+        d.insert_node(id, 0, NodeData::plain(Kind::Para, "small big"))
+            .unwrap();
+        let (a, b) = (Pos { node: 0, at: 6 }, Pos { node: 0, at: 9 });
+        d.set_marks(id, a, b, &MarkEdit::Size(Some(48)));
+        s.set_editing(d, Some(id));
+        id
+    });
+    ui.frame();
+    // Into the text, so the keys go to the page.
+    click_at(&mut ui, 200., 130.);
+    ui.frame();
+    ui.press("secondary-a");
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    ui.click("U");
+    ui.frame();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+        })
+        .unwrap();
+    ui.click("text-larger");
+    let marks = state(&mut ui, |d, _| d.nodes(page)[0].marks.clone());
+    assert!(marks.iter().all(|m| m.1.underline), "{marks:?}");
+    assert!(
+        marks.iter().all(|m| m.1.extra().size == Some(13)),
+        "{marks:?}"
+    );
+    ui.cx.update(|cx| {
+        cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(
+            ImageFormat::Png,
+            png(),
+        )))
+    });
+    ui.press("secondary-v");
+    ui.frame();
+    let (images, anchored) = state(&mut ui, |d, _| {
+        let layer = d.layers()[0].id;
+        let images: Vec<_> = d
+            .blocks(layer)
+            .iter()
+            .filter(|b| matches!(b.kind, BlockKind::Image(_)))
+            .map(|b| (b.id, b.rect))
+            .collect();
+        let anchored = images
+            .first()
+            .and_then(|i| d.anchored(&ElementHandle::Block(i.0)));
+        (images, anchored)
+    });
+    assert_eq!(images.len(), 1);
+    assert_eq!(anchored, Some((page, true)), "it takes room in the text");
+}
+
+fn a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named() {
+    use gpui::{MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent};
+    let mut ui = open();
+    ui.cx
+        .update_window(ui.window, |root, window, cx| {
+            root.downcast::<Editor>()
+                .unwrap()
+                .update(cx, |e, cx| e.use_headless_page_ui(window, cx))
+        })
+        .unwrap();
+    let file = std::env::temp_dir().join(format!("myelin-figure-{}.png", std::process::id()));
+    std::fs::write(&file, png()).unwrap();
+    let src = file.to_string_lossy().into_owned();
+    let page = state(&mut ui, |d, s| {
+        let layer = d.add_layer();
+        let kind = BlockKind::Page(Page::preset(Preset::A4));
+        let id = d.add_block(layer, [100., 50., 600., 700.], kind).unwrap();
+        let figure = Kind::Figure {
+            src,
+            alt: String::new(),
+            width: None,
+            aspect: Some(2.0),
+            caption: String::new().into(),
+        };
+        d.insert_node(id, 0, NodeData::plain(figure, "")).unwrap();
+        d.insert_node(id, 1, NodeData::plain(Kind::Para, "text"))
+            .unwrap();
+        s.set_editing(d, Some(id));
+        id
+    });
+    // The picture loads off the frame.
+    for _ in 0..3 {
+        ui.advance(std::time::Duration::from_millis(100));
+    }
+    let refresh = |ui: &mut Harness| {
+        ui.cx.run_until_parked();
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+            })
+            .unwrap();
+    };
+    refresh(&mut ui);
+    let handle = ui.get("figure-resize-0");
+    assert_eq!(handle.label.as_deref(), Some("Resize image"));
+    let from = handle.bounds.unwrap().center();
+    let to = point(from.x - px(20.), from.y);
+    let modifiers = Default::default();
+    let events = [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers,
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers,
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: to,
+            modifiers,
+            click_count: 1,
+        }),
+    ];
+    for event in events {
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+        refresh(&mut ui);
+    }
+    std::fs::remove_file(&file).unwrap();
+    let kind = state(&mut ui, |d, _| d.nodes(page)[0].kind.clone());
+    let Kind::Figure { width, aspect, .. } = kind else {
+        panic!("{kind:?}")
+    };
+    assert!(width.is_some_and(|w| w < 1.0), "{width:?}");
+    assert_eq!(aspect, Some(2.0));
+}
+
 fn main() {
     run(&[
+        (
+            "a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named",
+            a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named,
+        ),
+        (
+            "the_text_tool_gives_a_box_the_stored_style_and_the_bar_restyles_it",
+            the_text_tool_gives_a_box_the_stored_style_and_the_bar_restyles_it,
+        ),
+        (
+            "an_image_pasted_while_editing_a_page_hangs_at_the_caret_and_mixed_sizes_draw",
+            an_image_pasted_while_editing_a_page_hangs_at_the_caret_and_mixed_sizes_draw,
+        ),
         (
             "pasting_and_dropping_add_images_at_their_points",
             pasting_and_dropping_add_images_at_their_points,

@@ -94,7 +94,9 @@ fn every_reference() -> (Document, Vec<String>) {
         NodeData::new(Kind::Figure {
             src: format!("blob:{id}"),
             alt: String::new(),
-            caption: String::new(),
+            width: None,
+            aspect: None,
+            caption: String::new().into(),
         }),
     )
     .unwrap();

@@ -171,10 +171,7 @@ fn nodes_become_paras_with_runs_markers_and_numbers() {
         code: true,
         ..Marks::default()
     };
-    let link = Marks {
-        link: Some("u".into()),
-        ..Marks::default()
-    };
+    let link = Marks { ..Marks::default() }.with(|e| e.link = Some("u".into()));
     let ns = vec![
         node(0, Kind::Heading(1), "Title"),
         marked(
@@ -538,7 +535,9 @@ fn a_selection_covers_a_picture_or_table_once_it_starts_on_it_or_passes_it() {
             Kind::Figure {
                 src: "s".into(),
                 alt: String::new(),
-                caption: String::new(),
+                width: None,
+                aspect: None,
+                caption: String::new().into(),
             },
             "",
         ),
@@ -564,7 +563,9 @@ fn vertical_steps_cross_nodes_and_stop_at_pictures_but_skip_page_breaks() {
     let fig = Kind::Figure {
         src: "s".into(),
         alt: String::new(),
-        caption: String::new(),
+        width: None,
+        aspect: None,
+        caption: String::new().into(),
     };
     let ns = nodes(&[
         (Kind::Para, &"a".repeat(30)),

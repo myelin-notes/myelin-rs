@@ -1193,6 +1193,7 @@
       "canvasTools": "Canvas tools"
     },
     "selectionToolbar": {
+      "resizeImage": "Resize image",
       "anchor": "Anchor to page",
       "unanchor": "Unanchor from page",
       "makeSpace": "Make space in page",

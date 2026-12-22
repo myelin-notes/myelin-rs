@@ -170,6 +170,24 @@ Image blocks retain a typed original blob, pixel dimensions, a fractional source
 
 Standalone text stores shared text and exposes byte-range edits and independent marks. Page shared text retains its inline embed positions and preserves JSON-compatible future payloads. Hard breaks, mentions and note links have typed forms. Frame and node line-spacing fields resolve through inheritance. Code-output provenance stores the source frame and node UUIDs independently of the output state. Saved output may contain opaque valid JSON.
 
+### Text marks
+
+Marks are format attributes on shared text, the same in page nodes, figure captions, table cells and text boxes.
+
+- `bold`, `italic`, `strike`, `underline` and `code` are booleans. `bold: false` and `italic: false` switch off the value a text box sets.
+- `link` is a non-empty string, or a map `{href, title}` when there is a title.
+- `color` is a palette index, an integer from 0 to 255. A custom index is declared in `colors` in the transaction that first uses it. An index without an entry draws as theme ink.
+- `fontSize` is an integer from 1 to 65535, in points on a page and pixels in a text box.
+- `fontFamily` is a non-empty string.
+
+A run with `code: true` reads as code alone, however concurrent edits combined it. A value of the wrong type is ignored without hiding the run or its neighbours.
+
+A text block may hold `fontFamily`, `bold: true` and `italic: true` beside `size` and `color`. Absent means the default family, regular and upright. Changing a whole box sets the box field and removes that attribute from its runs.
+
+### Figures
+
+A figure record may hold `width`, a fraction of the column in [0.15, 1), where absent means full width. `aspect` is a positive ratio of width to height, written once when the picture first loads and outside undo, so layout can reserve its space. `caption` is shared text with marks and inline objects, absent when empty. An invalid `width` or `aspect` is ignored. An edited caption replaces the whole caption text, so concurrent caption edits can combine.
+
 ### Page nodes
 
 A page block holds `nodes`, a map from node UUID to a record, and `nodeOrder`, an array of 33-byte placement markers. Both are created with the block, and a block lacking either is not a page. A record holds a 16-byte `placement` token, `kind` and its fields, shared `text` for text kinds, optional style properties with one `style.<name>` entry each, and the table containers for tables. The key is the identity. Order is the first marker per node whose token equals the record's, followed by records with no effective marker in UUID order. A move removes observed markers, inserts a fresh one and replaces the token. Deletion removes the record and its observed markers, and a late marker cannot restore it. A kind change edits the record in place.

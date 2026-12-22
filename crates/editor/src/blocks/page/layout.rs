@@ -57,6 +57,8 @@ pub struct Deco {
     pub link: bool,
     /// Accent in the `Style::tint` encoding; 0 is the ink.
     pub tint: u8,
+    /// A run's own colour, as `Style::color`; it wins over `tint`.
+    pub color: u16,
     pub radius: f32,
 }
 
@@ -81,6 +83,8 @@ pub struct Object {
     pub node: usize,
     /// Offset of the inline formula's placeholder in the node's text; `None` for a node that is itself a picture.
     pub at: Option<usize>,
+    /// False while a figure's shape is still unknown.
+    pub sized: bool,
 }
 
 /// A code block's language chip, in frame coordinates.
@@ -202,6 +206,8 @@ pub struct ShapedRun {
 pub struct ShapedLine {
     pub text: Range<usize>,
     pub width: f32,
+    /// The line's height: `line_h`, more when a run is larger than the block.
+    pub h: f32,
     pub runs: Vec<ShapedRun>,
     /// Caret positions at each grapheme boundary of `text`, ascending: offset and x from the line's left.
     pub stops: Vec<(usize, f32)>,
@@ -331,6 +337,19 @@ struct Boxed {
     /// Relative to the content's left edge and the block's top.
     rect: [f32; 4],
     caption: Option<Arc<Vec<ShapedLine>>>,
+    sized: bool,
+}
+
+fn lines_height(lines: &[ShapedLine]) -> f32 {
+    lines.iter().map(|l| l.h).sum()
+}
+
+/// The caption's own paragraph, at the caption's size under the figure's id.
+fn caption_of(p: &Para, caption: &Para, shaper: &dyn Shaper) -> Para {
+    let mut c = caption.clone();
+    (c.id, c.rev, c.size, c.line_h) = (p.id, p.rev, CAPTION_SIZE, CAPTION_LH);
+    size_objects(&mut c, shaper);
+    c
 }
 
 /// Scales `nat` down to fit.
@@ -369,41 +388,35 @@ fn box_widget(
                 PLACEHOLDER_H - 2.0 * WIDGET_PAD,
             ],
             caption: None,
+            sized: false,
         };
     }
     let nat = match measured {
         Measure::Size(s) => Some(s),
         _ => None,
     };
-    if let Widget::Figure { caption, .. } = w {
-        // ponytail: captions are plain italic text, centered; inline marks in them and a resize handle come later.
-        let caption = (!caption.is_empty()).then(|| {
-            cache.shape(
-                &p.part(
-                    caption,
-                    Style {
-                        italic: true,
-                        ..Style::default()
-                    },
-                    CAPTION_SIZE,
-                    CAPTION_LH,
-                ),
-                CAPTION_PART,
-                avail,
-                shaper,
-            )
-        });
+    if let Widget::Figure {
+        width,
+        aspect,
+        caption,
+        ..
+    } = w
+    {
+        let caption = (!caption.text.is_empty())
+            .then(|| cache.shape(&caption_of(p, caption, shaper), CAPTION_PART, avail, shaper));
         let ch = caption
             .as_ref()
-            .map_or(0.0, |c| c.len() as f32 * CAPTION_LH + CAPTION_GAP);
-        let aspect = nat.map_or(PENDING_ASPECT, |n| n[0] / n[1]);
-        let dw = avail.min((content_h - ch).max(1.0) * aspect);
+            .map_or(0.0, |c| lines_height(c) + CAPTION_GAP);
+        let sized = nat.is_some() || aspect.is_some();
+        let aspect = nat.map_or(aspect.unwrap_or(PENDING_ASPECT), |n| n[0] / n[1]);
+        let dw = (avail * width).min((content_h - ch).max(1.0) * aspect);
         let dh = dw / aspect;
         return Boxed {
             h: dh + ch,
             kind,
             rect: [p.indent + (avail - dw) / 2.0, 0.0, dw, dh],
             caption,
+            sized,
         };
     }
     let [dw, dh] = nat.map_or([avail, PLACEHOLDER_H], |n| {
@@ -414,6 +427,7 @@ fn box_widget(
         kind,
         rect: [p.indent + (avail - dw) / 2.0, WIDGET_PAD, dw, dh],
         caption: None,
+        sized: true,
     }
 }
 
@@ -423,11 +437,22 @@ fn stand_in(size: f32) -> f32 {
 }
 
 /// Gives each inline object's placeholder run its advance, so shaping wraps around it as it would around a word.
-fn size_objects(p: &mut Para) {
+fn size_objects(p: &mut Para, shaper: &dyn Shaper) {
+    if p.objects.is_empty() && p.labels.is_empty() {
+        return;
+    }
     let k = p.size / BODY_SIZE;
     let width = |at: usize| {
-        let w = p.objects.iter().find(|o| o.at == at).map_or(0.0, |o| {
-            formula(&o.latex, false).map_or(stand_in(p.size), |f| f.size[0] * k)
+        let formula = p
+            .objects
+            .iter()
+            .find(|o| o.at == at)
+            .map(|o| formula(&o.latex, false).map_or(stand_in(p.size), |f| f.size[0] * k));
+        let w = formula.unwrap_or_else(|| {
+            let label = p.labels.iter().find(|l| l.0 == at);
+            label.map_or(0.0, |l| {
+                shape_label(p, &l.1, label_style(p, at), shaper).map_or(0.0, |l| l.width)
+            })
         });
         (w * 4.0).round().clamp(4.0, f32::from(u16::MAX)) as u16
     };
@@ -451,6 +476,63 @@ fn size_objects(p: &mut Para) {
     p.runs = runs;
 }
 
+fn label_style(p: &Para, at: usize) -> Style {
+    let mut end = 0;
+    let run = p.runs.iter().find(|r| {
+        end += r.0;
+        at < end
+    });
+    Style {
+        obj: 0,
+        ..run.map_or_else(Style::default, |r| r.1)
+    }
+}
+
+fn shape_label(p: &Para, label: &str, style: Style, shaper: &dyn Shaper) -> Option<ShapedLine> {
+    let runs = [(label.len(), style)];
+    let lines = shaper.shape(label, &runs, p.size, p.line_h, f32::MAX / 4.0);
+    lines.into_iter().next()
+}
+
+/// The glyph runs of one shaped line of `p`, mentions and note links drawn over their placeholders.
+fn line_runs(p: &Para, sl: &ShapedLine, shaper: &dyn Shaper) -> Vec<Run> {
+    let size = |s: Style| s.px().unwrap_or(p.size);
+    let mut runs: Vec<Run> = sl
+        .runs
+        .iter()
+        .map(|r| Run {
+            font: r.font,
+            size: size(r.style),
+            style: r.style,
+            text: p.text[r.text.clone()].to_owned(),
+            glyphs: r.glyphs.clone(),
+        })
+        .collect();
+    for (at, label) in &p.labels {
+        if !(sl.text.start..sl.text.end).contains(at) {
+            continue;
+        }
+        let Some(shaped) = shape_label(p, label, label_style(p, *at), shaper) else {
+            continue;
+        };
+        let dx = x_at(&sl.stops, *at);
+        runs.extend(shaped.runs.iter().map(|r| {
+            let glyphs = r.glyphs.iter().map(|g| Glyph {
+                id: g.id,
+                pos: [g.pos[0] + dx, g.pos[1]],
+            });
+            Run {
+                font: r.font,
+                size: size(r.style),
+                style: r.style,
+                text: label.get(r.text.clone()).unwrap_or_default().to_owned(),
+                glyphs: glyphs.collect(),
+            }
+        }));
+    }
+    runs
+}
+
 const MARKER_GAP: f32 = 6.0;
 const CELL_PAD: [f32; 2] = [16.0, 12.5];
 const BAR_W: f32 = 3.0;
@@ -459,6 +541,7 @@ fn blank(at: usize) -> ShapedLine {
     ShapedLine {
         text: at..at,
         width: 0.0,
+        h: 0.0,
         runs: Vec::new(),
         stops: vec![(at, 0.0)],
     }
@@ -480,6 +563,10 @@ fn shape_para(p: &Para, width: f32, shaper: &dyn Shaper) -> Vec<ShapedLine> {
     if p.role != Role::Break && lines.is_empty() {
         lines.push(blank(0));
     }
+    lines
+        .iter_mut()
+        .filter(|l| l.h <= 0.0)
+        .for_each(|l| l.h = p.line_h);
     lines
 }
 
@@ -555,6 +642,7 @@ fn block_para(
     number: u32,
     spacing: LineSpacing,
     header: bool,
+    shaper: &dyn Shaper,
 ) -> Para {
     let node = Node {
         id: owner.id,
@@ -584,9 +672,7 @@ fn block_para(
     if header {
         p.runs.iter_mut().for_each(|r| r.1.bold = true);
     }
-    if !p.objects.is_empty() {
-        size_objects(&mut p);
-    }
+    size_objects(&mut p, shaper);
     p
 }
 
@@ -622,7 +708,7 @@ fn shape_grid(
             let mut push = |at: usize, para: Para| {
                 let part = CELL_PART + blocks.len();
                 let lines = cache.shape(&para, part, (inner - para.indent).max(1.0), shaper);
-                height += lines.len() as f32 * para.line_h;
+                height += lines_height(&lines);
                 let marker = para.marker.as_ref().and_then(|m| {
                     shaper
                         .shape(
@@ -662,7 +748,7 @@ fn shape_grid(
                 for d in t.blocks(row, col) {
                     let len = d.text.len();
                     let number = numbers.step(&d.kind);
-                    push(at, block_para(owner, d, number, own, header));
+                    push(at, block_para(owner, d, number, own, header, shaper));
                     at += len + 1;
                 }
             }
@@ -697,7 +783,7 @@ fn shape_grid(
 }
 
 /// Strike, underline and link lines of one shaped line whose text starts at `x`.
-fn text_decos(
+pub(crate) fn text_decos(
     decos: &mut Vec<Deco>,
     sl: &ShapedLine,
     band: u32,
@@ -708,6 +794,7 @@ fn text_decos(
     for r in &sl.runs {
         let (a, b) = (x_at(&sl.stops, r.text.start), x_at(&sl.stops, r.text.end));
         let base = r.glyphs.first().map_or(line_h * 0.8, |g| g.pos[1]);
+        let size = r.style.px().unwrap_or(size);
         let t = (size / 16.0).max(1.0);
         let mut push = |dy: f32, alpha, link| {
             decos.push(Deco {
@@ -716,6 +803,7 @@ fn text_decos(
                 alpha,
                 link,
                 tint: 0,
+                color: r.style.color,
                 radius: 0.0,
             })
         };
@@ -772,6 +860,7 @@ fn inline_math(
             id: p.id,
             node,
             at: Some(offset + o.at),
+            sized: true,
         });
     }
 }
@@ -806,6 +895,7 @@ fn emit_table(
     t: &Table,
     tb: &TableBox,
     node: usize,
+    shaper: &dyn Shaper,
     (lines, decos, objects): (&mut Vec<CellLine>, &mut Vec<Deco>, &mut Vec<Object>),
 ) {
     let (x, w) = (tb.x, tb.w);
@@ -815,6 +905,7 @@ fn emit_table(
         alpha,
         link: false,
         tint: 0,
+        color: 0,
         radius: 0.0,
     };
     let full_header = |r: usize| (0..tb.cols()).all(|c| t.is_header(r, c));
@@ -864,24 +955,14 @@ fn emit_table(
                     _ => 0.0,
                 };
                 let pos = [left + dx, y];
-                let mut runs: Vec<Run> = sl
-                    .runs
-                    .iter()
-                    .map(|r| Run {
-                        font: r.font,
-                        size: p.size,
-                        style: r.style,
-                        text: p.text[r.text.clone()].to_owned(),
-                        glyphs: r.glyphs.clone(),
-                    })
-                    .collect();
-                text_decos(decos, sl, band, pos, p.size, p.line_h);
+                let mut runs = line_runs(p, sl, shaper);
+                text_decos(decos, sl, band, pos, p.size, sl.h);
                 inline_math(objects, p, sl, (band, node, block.at), pos);
                 if let (0, Some(m)) = (i, &block.marker) {
                     runs.extend(marker_runs(p, m));
                 }
                 if p.quote > 0 {
-                    decos.push(line(band, 0.35, [left - INDENT + 4.0, y, BAR_W, p.line_h]));
+                    decos.push(line(band, 0.35, [left - INDENT + 4.0, y, BAR_W, sl.h]));
                 }
                 let stops = sl.stops.iter().map(|s| (s.0 + block.at, s.1)).collect();
                 lines.push(CellLine {
@@ -893,14 +974,14 @@ fn emit_table(
                     line: Line {
                         band,
                         pos,
-                        h: p.line_h,
+                        h: sl.h,
                         span: sl.text.start + block.at..sl.text.end + block.at,
                         runs,
                         para: node,
                         stops,
                     },
                 });
-                y += p.line_h;
+                y += sl.h;
             }
         }
     }
@@ -929,10 +1010,7 @@ pub(super) fn layout_gaps_with_spacing(
     let content_w = (g.width - 2.0 * g.margin).max(1.0);
     let content_h = (g.page_h - 2.0 * g.margin).max(1.0);
     cache.sweep();
-    paras
-        .iter_mut()
-        .filter(|p| !p.objects.is_empty())
-        .for_each(size_objects);
+    paras.iter_mut().for_each(|p| size_objects(p, shaper));
     let boxes: Vec<_> = paras
         .iter()
         .map(|p| {
@@ -1005,7 +1083,7 @@ pub(super) fn layout_gaps_with_spacing(
                 .map(|rows| g.heights[rows].iter().sum())
                 .collect(),
             (_, Some(b)) => vec![b.h],
-            _ => vec![p.line_h; lines.len()],
+            _ => lines.iter().map(|l| l.h).collect(),
         };
         // In the lines, not the gap, so a code block's header and padding are never dropped at the top of a page.
         if p.role == Role::Code {
@@ -1096,7 +1174,8 @@ pub(super) fn layout_gaps_with_spacing(
                 };
                 tb.rows.push((band, y, grid.heights[r]));
             }
-            emit_table(grid, t, &tb, pi, (&mut cells, &mut decos, &mut objects));
+            let out = (&mut cells, &mut decos, &mut objects);
+            emit_table(grid, t, &tb, pi, shaper, out);
             tboxes.push(tb);
             continue;
         }
@@ -1112,39 +1191,23 @@ pub(super) fn layout_gaps_with_spacing(
                 at.page
             };
             let mut runs = Vec::new();
-            let caption_text = match &p.widget {
-                Some(Widget::Figure { caption, .. }) => caption.as_str(),
-                _ => "",
-            };
-            for (i, sl) in bx.caption.iter().flat_map(|c| c.iter()).enumerate() {
-                let (dx, dy) = (
-                    (content_w - p.indent - sl.width) / 2.0,
-                    bx.h - bx
-                        .caption
-                        .as_ref()
-                        .map_or(0.0, |c| c.len() as f32 * CAPTION_LH)
-                        + i as f32 * CAPTION_LH,
-                );
-                for r in &sl.runs {
-                    let glyphs = r
-                        .glyphs
-                        .iter()
-                        .map(|g| Glyph {
-                            id: g.id,
-                            pos: [g.pos[0] + dx, g.pos[1] + dy],
-                        })
-                        .collect();
-                    let text = caption_text
-                        .get(r.text.clone())
-                        .unwrap_or_default()
-                        .to_owned();
-                    runs.push(Run {
-                        font: r.font,
-                        size: CAPTION_SIZE,
-                        style: r.style,
-                        text,
-                        glyphs,
-                    });
+            if let (Some(Widget::Figure { caption, .. }), Some(shaped)) =
+                (&p.widget, &bx.caption)
+            {
+                let caption = caption_of(p, caption, shaper);
+                let mut dy = bx.h - lines_height(shaped);
+                for sl in shaped.iter() {
+                    let dx = (content_w - p.indent - sl.width) / 2.0;
+                    let origin = [g.margin + p.indent + dx, y + dy];
+                    text_decos(&mut decos, sl, band, origin, CAPTION_SIZE, sl.h);
+                    inline_math(&mut objects, &caption, sl, (band, pi, 0), origin);
+                    for mut run in line_runs(&caption, sl, shaper) {
+                        for gl in &mut run.glyphs {
+                            gl.pos = [gl.pos[0] + dx, gl.pos[1] + dy];
+                        }
+                        runs.push(run);
+                    }
+                    dy += sl.h;
                 }
             }
             let rect = [
@@ -1160,6 +1223,7 @@ pub(super) fn layout_gaps_with_spacing(
                 id: p.id,
                 node: pi,
                 at: None,
+                sized: bx.sized,
             });
             lines.push(Line {
                 band,
@@ -1200,18 +1264,8 @@ pub(super) fn layout_gaps_with_spacing(
                 y
             };
             let x = g.margin + p.indent;
-            let mut runs: Vec<Run> = sl
-                .runs
-                .iter()
-                .map(|r| Run {
-                    font: r.font,
-                    size: p.size,
-                    style: r.style,
-                    text: p.text[r.text.clone()].to_owned(),
-                    glyphs: r.glyphs.clone(),
-                })
-                .collect();
-            text_decos(&mut decos, sl, band, [x, y], p.size, p.line_h);
+            let mut runs = line_runs(p, sl, shaper);
+            text_decos(&mut decos, sl, band, [x, y], p.size, sl.h);
             if let (0, Some(m)) = (i, &marker) {
                 runs.extend(marker_runs(p, m));
             }
@@ -1219,27 +1273,30 @@ pub(super) fn layout_gaps_with_spacing(
                 let (left, tint) = (x - INDENT + 4.0, CALLOUT_TINT + kind);
                 decos.push(Deco {
                     band,
-                    rect: [left, y, content_w + g.margin - left, p.line_h],
+                    rect: [left, y, content_w + g.margin - left, sl.h],
                     alpha: 0.1,
                     link: false,
                     tint,
+                    color: 0,
                     radius: 0.0,
                 });
                 decos.push(Deco {
                     band,
-                    rect: [left, y, BAR_W, p.line_h],
+                    rect: [left, y, BAR_W, sl.h],
                     alpha: 0.7,
                     link: false,
                     tint,
+                    color: 0,
                     radius: 0.0,
                 });
             } else if p.quote > 0 {
                 decos.push(Deco {
                     band,
-                    rect: [x - INDENT + 4.0, y, BAR_W, p.line_h],
+                    rect: [x - INDENT + 4.0, y, BAR_W, sl.h],
                     alpha: 0.35,
                     link: false,
                     tint: 0,
+                    color: 0,
                     radius: 0.0,
                 });
             }
@@ -1247,7 +1304,7 @@ pub(super) fn layout_gaps_with_spacing(
                 // One rounded box per page the block is on.
                 let top = if i == 0 { y - CODE_HEAD } else { y };
                 let bottom = y
-                    + p.line_h
+                    + sl.h
                     + if i + 1 == shaped.len() {
                         CODE_PAD_Y
                     } else {
@@ -1264,6 +1321,7 @@ pub(super) fn layout_gaps_with_spacing(
                         alpha: 1.0,
                         link: false,
                         tint: CODE_BG,
+                        color: 0,
                         radius: FRAME_RADIUS,
                     });
                     code_bg = Some(k);
@@ -1277,6 +1335,7 @@ pub(super) fn layout_gaps_with_spacing(
                         alpha: 0.09,
                         link: false,
                         tint: 0,
+                        color: 0,
                         radius: 0.0,
                     });
                     let label: String = highlight::label(p.lang.as_deref().unwrap_or(""))
@@ -1340,13 +1399,14 @@ pub(super) fn layout_gaps_with_spacing(
                     alpha: 0.4,
                     link: false,
                     tint: 0,
+                    color: 0,
                     radius: 0.0,
                 });
             }
             lines.push(Line {
                 band,
                 pos: [x, y],
-                h: p.line_h,
+                h: sl.h,
                 span: sl.text.clone(),
                 runs,
                 para: pi,

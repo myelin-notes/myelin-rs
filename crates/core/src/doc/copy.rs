@@ -1,7 +1,7 @@
 use super::*;
 use crate::stroke::{self, Geometry, palette_index};
 use yrs::{
-    In,
+    In, Text,
     types::{AsPrelim, Delta},
 };
 
@@ -54,6 +54,58 @@ fn block_color(fields: &MapPrelim) -> Option<u8> {
     (color.fract() == 0. && (0. ..256.).contains(&color)).then_some(color as u8)
 }
 
+fn run_color(attrs: Option<&yrs::types::Attrs>) -> Option<u8> {
+    crate::node::read_marks(attrs?).extra().color
+}
+
+/// The colours of the marked text anywhere inside `value`.
+fn run_colors(value: &In, out: &mut Vec<u8>) {
+    match value {
+        In::Map(map) => map.values().for_each(|v| run_colors(v, out)),
+        In::Array(array) => array.iter().for_each(|v| run_colors(v, out)),
+        In::Text(text) => out.extend(text.iter().filter_map(|delta| match delta {
+            Delta::Inserted(_, attrs) => run_color(attrs.as_deref()),
+            _ => None,
+        })),
+        _ => {}
+    }
+}
+
+/// Repoints the marked text inside a pasted record at this document's palette.
+fn recolor_runs(txn: &mut TransactionMut, value: Out, color: &impl Fn(u8) -> u8) {
+    match value {
+        Out::YMap(map) => {
+            let values: Vec<_> = map.iter(txn).map(|(_, v)| v).collect();
+            values.into_iter().for_each(|v| recolor_runs(txn, v, color));
+        }
+        Out::YArray(array) => {
+            let values: Vec<_> = array.iter(txn).collect();
+            values.into_iter().for_each(|v| recolor_runs(txn, v, color));
+        }
+        Out::YText(text) => {
+            let mut at = 0;
+            let mut changes = Vec::new();
+            for delta in text.diff(txn, |_| ()) {
+                let len = match &delta.insert {
+                    Out::Any(Any::String(s)) => s.len() as u32,
+                    _ => 1,
+                };
+                if let Some(from) = run_color(delta.attributes.as_deref())
+                    && color(from) != from
+                {
+                    changes.push((at, len, color(from)));
+                }
+                at += len;
+            }
+            for (at, len, to) in changes {
+                let attrs = crate::node::MarkEdit::Color(Some(to)).attrs();
+                text.format(txn, at, len, attrs);
+            }
+        }
+        _ => {}
+    }
+}
+
 impl Item {
     fn colors(&self) -> impl Iterator<Item = u8> {
         let (own, ink) = match self {
@@ -62,7 +114,12 @@ impl Item {
             }
             Self::Block { fields, ink, .. } => (block_color(fields), &ink[..]),
         };
+        let mut text = Vec::new();
+        if let Self::Block { fields, .. } = self {
+            fields.values().for_each(|v| run_colors(v, &mut text));
+        }
         own.into_iter()
+            .chain(text)
             .chain(ink.iter().filter_map(page_ink::InkCopy::color))
     }
 }
@@ -366,7 +423,12 @@ impl Document {
                         }
                         _ => {}
                     }
+                    let mut runs = Vec::new();
+                    fields.values().for_each(|v| run_colors(v, &mut runs));
                     let record = blocks.insert(&mut txn, id.to_string(), fields);
+                    if runs.into_iter().any(|c| paste_color(c) != c) {
+                        recolor_runs(&mut txn, Out::YMap(record.clone()), &paste_color);
+                    }
                     if kind.as_ref() == "page"
                         && let Some(Out::YMap(homes)) = map.get(&txn, page_ink::HOMES)
                     {

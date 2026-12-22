@@ -54,6 +54,8 @@ use crate::{
 
 mod clipboard;
 mod hud;
+mod text_bar;
+pub use text_bar::TextStore;
 
 pub use hud::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
@@ -160,6 +162,7 @@ pub struct CanvasView {
     focus: FocusHandle,
     ranges: Vec<Vec<Range<u32>>>,
     stats: Stats,
+    text_menu: Rc<std::cell::Cell<crate::blocks::text::controls::Menu>>,
     insets: WindowInsets,
     /// Pen and finger contacts that start where this is hovered draw; the rest reach gpui.
     capture: Rc<Cell<Option<HitboxId>>>,
@@ -278,6 +281,7 @@ impl CanvasView {
             focus,
             ranges: Vec::new(),
             stats: Stats::default(),
+            text_menu: Default::default(),
             insets: WindowInsets::default(),
             capture: Rc::default(),
             renders: 0,
@@ -493,6 +497,11 @@ impl CanvasView {
                 self.doc.canvas_undo_boundary();
             }
             _ if page.is_some_and(|p| p.chrome.key(e)) => {}
+            key @ ("b" | "i")
+                if e.keystroke.modifiers.secondary() && self.toggle_box(key, cx) =>
+            {
+                cx.stop_propagation()
+            }
             "z" if !typing
                 && self.session.editing().is_none()
                 && e.keystroke.modifiers.secondary() =>
@@ -1225,6 +1234,7 @@ impl Render for CanvasView {
             }),
         };
 
+        let text_bar = self.text_bar(&th, cx);
         let code_ui = code::ui::overlay(self, window, &th, cx);
         let pdf_ui = self.pdf_ui.view(&self.doc, &self.session, window, cx);
 
@@ -1292,6 +1302,7 @@ impl Render for CanvasView {
             .children(eraser)
             .children(audio)
             .children(pdf_ui)
+            .children(text_bar)
             .children(chrome)
             .children(overlay)
             .children(code_ui)

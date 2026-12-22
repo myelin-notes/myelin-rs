@@ -347,6 +347,8 @@ fn nodes_insert_move_remove_convert_and_round_trip() {
         Kind::Figure {
             src: "s".into(),
             alt: "a".into(),
+            width: None,
+            aspect: None,
             caption: "c".into(),
         },
     )

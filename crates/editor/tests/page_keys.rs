@@ -32,7 +32,9 @@ fn fig() -> Kind {
     Kind::Figure {
         src: "s".into(),
         alt: String::new(),
-        caption: String::new(),
+        width: None,
+        aspect: None,
+        caption: String::new().into(),
     }
 }
 
@@ -595,7 +597,7 @@ fn links_are_set_from_a_selected_address_and_toggled_off() {
     assert_eq!(
         n.marks
             .iter()
-            .map(|m| (m.0, m.1.link.is_some()))
+            .map(|m| (m.0, m.1.link().is_some()))
             .collect::<Vec<_>>(),
         [(4, false), (13, true), (4, false)]
     );
@@ -605,7 +607,7 @@ fn links_are_set_from_a_selected_address_and_toggled_off() {
         r.doc.nodes(r.id)[0]
             .marks
             .iter()
-            .all(|m| m.1.link.is_none())
+            .all(|m| m.1.link().is_none())
     );
 
     r.sel(at(0, 0), at(0, 3));
@@ -620,10 +622,7 @@ fn links_are_set_from_a_selected_address_and_toggled_off() {
         r.doc.nodes(r.id)[0].marks[0],
         (
             3,
-            Marks {
-                link: Some("https://y.org".into()),
-                ..Marks::default()
-            }
+            Marks { ..Marks::default() }.with(|e| e.link = Some("https://y.org".into()))
         )
     );
     assert_eq!(r.ed.head, at(0, 3));
@@ -720,37 +719,6 @@ fn ime_composition_replaces_the_marked_range_until_committed() {
         (r.texts(), r.ed.marked.clone(), r.ed.head),
         (vec!["a\u{4f60}\u{597d}b".to_string()], None, at(0, 7))
     );
-}
-
-fn png() -> std::sync::Arc<[u8]> {
-    let mut b = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    b.extend([0; 16]);
-    b.into()
-}
-
-#[test]
-fn pasted_images_become_blob_figures_with_a_paragraph_after_and_other_bytes_are_ignored() {
-    let mut r = Rig::new(&[(Kind::Para, "ab")]);
-    r.at(0, 1);
-    r.ed.paste_image(&mut r.doc, "my [pic]", png());
-    let kinds = r.kinds();
-    assert_eq!(
-        (kinds.len(), r.texts()[0].as_str(), r.texts()[2].as_str()),
-        (3, "a", "b"),
-        "the paragraph is split around the figure"
-    );
-    let Kind::Figure { src, alt, .. } = &kinds[1] else {
-        panic!("{kinds:?}")
-    };
-    let id = src.strip_prefix("blob:").unwrap();
-    assert!(r.doc.blobs.get(id).is_some());
-    assert_eq!(alt, "my pic");
-    assert_eq!(r.ed.head, at(2, 0));
-    let before = r.kinds();
-    r.ed.paste_image(&mut r.doc, "x", vec![1, 2, 3].into());
-    assert_eq!(r.kinds(), before);
-    r.undo();
-    assert_eq!(r.texts(), ["ab"]);
 }
 
 #[test]

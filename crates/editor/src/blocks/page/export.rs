@@ -1,16 +1,19 @@
 use myelin_core::{
     anchor::Ink,
     block::{BlockId, BlockKind, Page},
-    doc::Document,
+    doc::{Document, TextFace},
+    node::Marks,
     stroke,
 };
 
 use super::{
-    layout::{Geometry, Laid, Line, ObjKind, Run, Shaper},
-    para::Style,
+    layout::{Deco, Geometry, Laid, Line, ObjKind, Run, Shaper, text_decos},
     tint_rgb,
 };
-use crate::palette::Palette;
+use crate::{
+    blocks::text::{LINE_HEIGHT, box_runs},
+    palette::Palette,
+};
 
 /// PDF points per CSS px (the PDF is true paper size at 96 dpi).
 pub const PT: f32 = 0.75;
@@ -73,6 +76,8 @@ pub enum Overlay {
         text: String,
         size: f32,
         color: u32,
+        face: TextFace,
+        runs: Vec<(String, Marks)>,
     },
     Latex {
         rect: [f32; 4],
@@ -128,6 +133,8 @@ pub fn overlays(doc: &Document, frame: BlockId) -> Vec<Overlay> {
                         text: text.clone(),
                         size: *size,
                         color: *color,
+                        face: doc.text_face(e.id),
+                        runs: doc.text_block_runs(e.id).unwrap_or_default(),
                     })
                 }
                 BlockKind::Latex { src, .. } if !src.trim().is_empty() => {
@@ -182,18 +189,10 @@ pub fn sheets(
     let at = |band: u32| (band as usize).min(n - 1) * usize::from(!g.continuous);
     let pt = |band: u32, x: f32, y: f32| [x * PT, (y - at(band) as f32 * step) * PT];
     for d in &laid.decos {
-        let color = if d.link {
-            LINK
-        } else {
-            tint_rgb(d.tint, false).map_or(INK, |c| c.map(|v| v.round() as u8))
-        };
         let [x, y] = pt(d.band, d.rect[0], d.rect[1]);
-        out[at(d.band)].items.push(Item::Rect {
-            rect: [x, y, d.rect[2] * PT, d.rect[3] * PT],
-            radius: d.radius * PT,
-            color,
-            alpha: d.alpha,
-        });
+        out[at(d.band)]
+            .items
+            .push(deco_item(d, [x, y], INK, palette));
     }
     for o in laid.objects.iter().filter(|o| o.kind != ObjKind::Missing) {
         let [x, y] = pt(o.band, o.rect[0], o.rect[1]);
@@ -213,6 +212,7 @@ pub fn sheets(
         text_items(
             l,
             color,
+            (INK, palette),
             |x, y| pt(l.band, x, y),
             &mut out[at(l.band)].items,
         );
@@ -287,43 +287,51 @@ pub fn sheets(
                     text,
                     size,
                     color,
+                    face,
+                    runs,
                 } => {
-                    let lh = size * 1.25;
-                    for (n, l) in shaper
-                        .shape(text, &[], *size, lh, rect[2])
-                        .into_iter()
-                        .enumerate()
+                    let ink = palette.rgb(*color as u8, INK);
+                    let styles = if runs.iter().map(|r| r.0.len()).sum::<usize>() == text.len()
                     {
-                        let y = rect[1] + n as f32 * lh;
-                        if y + lh <= top || y >= top + height {
+                        box_runs(face, runs)
+                    } else {
+                        box_runs(face, &[(text.clone(), Marks::default())])
+                    };
+                    let mut y = rect[1];
+                    for l in shaper.shape(text, &styles, *size, size * LINE_HEIGHT, rect[2]) {
+                        let (at, h) = (y, l.h);
+                        y += h;
+                        if at + h <= top || at >= top + height {
                             continue;
                         }
+                        let mut decos = Vec::new();
+                        text_decos(&mut decos, &l, 0, [rect[0], at], *size, h);
+                        sheet.items.extend(
+                            decos
+                                .iter()
+                                .map(|d| deco_item(d, pt(d.rect[0], d.rect[1]), ink, palette)),
+                        );
                         let runs = l
                             .runs
                             .into_iter()
                             .map(|r| Run {
                                 font: r.font,
-                                size: *size,
-                                style: Style::default(),
+                                size: r.style.px().unwrap_or(*size),
+                                style: r.style,
                                 text: text[r.text].to_owned(),
                                 glyphs: r.glyphs,
                             })
                             .collect();
                         let line = Line {
                             band: 0,
-                            pos: [rect[0], y],
-                            h: lh,
+                            pos: [rect[0], at],
+                            h,
                             span: 0..0,
                             runs,
                             para: 0,
                             stops: Vec::new(),
                         };
-                        text_items(
-                            &line,
-                            Some(palette.rgb(*color as u8, INK)),
-                            pt,
-                            &mut sheet.items,
-                        );
+                        text_items(&line, None, (ink, palette), pt, &mut sheet.items);
                     }
                 }
                 Overlay::Latex {
@@ -346,9 +354,24 @@ pub fn sheets(
 }
 
 /// One text item per word, each at its own glyph position, so a substitute font's advances drift by at most a word; a run whose glyphs are not one per character goes whole.
+fn deco_item(d: &Deco, [x, y]: [f32; 2], ink: [u8; 3], palette: &Palette) -> Item {
+    let color = match d.color.checked_sub(1) {
+        Some(own) => palette.rgb(own as u8, INK),
+        None if d.link => LINK,
+        None => tint_rgb(d.tint, false).map_or(ink, |c| c.map(|v| v.round() as u8)),
+    };
+    Item::Rect {
+        rect: [x, y, d.rect[2] * PT, d.rect[3] * PT],
+        radius: d.radius * PT,
+        color,
+        alpha: d.alpha,
+    }
+}
+
 fn text_items(
     l: &Line,
     color: Option<[u8; 3]>,
+    (ink, palette): ([u8; 3], &Palette),
     pt: impl Fn(f32, f32) -> [f32; 2],
     out: &mut Vec<Item>,
 ) {
@@ -356,8 +379,9 @@ fn text_items(
         if r.glyphs.is_empty() || r.style.obj != 0 || r.text.trim().is_empty() {
             continue;
         }
-        let color = color.unwrap_or_else(|| {
-            tint_rgb(r.style.tint, false).map_or(if r.style.link { LINK } else { INK }, |c| {
+        let own = r.style.colored().map(|c| palette.rgb(c, INK));
+        let color = color.or(own).unwrap_or_else(|| {
+            tint_rgb(r.style.tint, false).map_or(if r.style.link { LINK } else { ink }, |c| {
                 c.map(|v| v.round() as u8)
             })
         });

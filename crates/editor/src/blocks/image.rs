@@ -1,6 +1,7 @@
 use std::{path::PathBuf, sync::Arc};
 
 use gpui::{ClipboardEntry, Context, Window};
+use myelin_core::doc::{ElementHandle, LayerId};
 use myelin_core::{
     block::{BlockId, BlockKind, ImageBlock},
     doc::Document,
@@ -103,24 +104,61 @@ fn place(
     doc.canvas_undo_boundary();
     let layer = session.active_layer(doc).unwrap_or_else(|| doc.add_layer());
     session.set_active_layer(doc, layer);
+    let rect = [
+        x - w * scale / 2.0,
+        y - h * scale / 2.0,
+        w * scale,
+        h * scale,
+    ];
+    let id = add(doc, layer, rect, bytes, size);
+    doc.canvas_undo_boundary();
+    id
+}
+
+/// An image pasted while editing a page: fitted to its content box, hung at world `at` (the caret) and given room, as the pin does.
+pub fn insert_in_page(
+    session: &mut Session,
+    doc: &mut Document,
+    bytes: Arc<[u8]>,
+    page: BlockId,
+    at: [f32; 2],
+) -> Option<BlockId> {
+    let size = natural_size(&bytes)?;
+    let (_, el) = doc.find_block(page)?;
+    let BlockKind::Page(p) = &el.kind else {
+        return None;
+    };
+    let fit = [el.rect[2], p.page_h].map(|v| v - 2.0 * p.margin);
+    let [w, h] = size.map(|v| v as f32);
+    let scale = (fit[0] / w).min(fit[1] / h).min(1.0);
+    let rect = [at[0], at[1], w * scale, h * scale];
+    doc.canvas_undo_boundary();
+    let layer = session.active_layer(doc).unwrap_or_else(|| doc.add_layer());
+    let id = add(doc, layer, rect, bytes, size)?;
+    session.attach(doc, &ElementHandle::Block(id), page, at, true);
+    doc.canvas_undo_boundary();
+    Some(id)
+}
+
+fn add(
+    doc: &mut Document,
+    layer: LayerId,
+    rect: [f32; 4],
+    bytes: Arc<[u8]>,
+    size: [u32; 2],
+) -> Option<BlockId> {
     let blob = doc.blobs.insert(bytes);
-    let id = doc.add_block(
+    let [w, h] = size.map(|v| v as f32);
+    doc.add_block(
         layer,
-        [
-            x - w * scale / 2.0,
-            y - h * scale / 2.0,
-            w * scale,
-            h * scale,
-        ],
+        rect,
         BlockKind::Image(ImageBlock {
             blob,
             source_size: size,
             crop: [0.0, 0.0, w, h],
             source_url: None,
         }),
-    );
-    doc.canvas_undo_boundary();
-    id
+    )
 }
 
 /// Where a handle drag by `d` leaves the frame and crop: the pixel scale holds and the opposite side stays put.

@@ -427,3 +427,11 @@ A writes widths on every pointer move. B previews locally and writes once on rel
 A simplifies the stored centreline at the authored width. B simplifies at a width of at least 12. Selected A. Raising a 1-wide pressure nib to 40 by changing only the width moves the outline by up to 14.5 px, and to 12 by up to 4.3 px. B lowers that error but stores about 20% more points for every thin stroke, in the file, in memory and at load. The retained samples rebuild the stroke with any nib, with a 99th percentile error of at most 0.66 px, so the exact result stays available without paying for it in every document.
 
 Measured on 100,000 strokes at 120 Hz: 338.6 bytes per stroke before, 361.6 with the style header and 564.0 with samples. At 240 Hz: 425.1, 448.1 and 786.9. Loading with samples rose from 12.9 to 16.8 ms and from 13.9 to 18.1 ms, and heap from 51 to 77 MB and from 61 to 101 MB. Commit and erase times stayed close to their old values. These are preliminary timings from a shared machine.
+
+## D91 — Titled links
+
+A stores the link as a `{href, title}` map when it has a title and as a plain string otherwise. B adds a separate `linkTitle` attribute. Selected A. Plain links gain no bytes, and a concurrent relink cannot leave the old title on the new address. Readers accept both shapes. Memory and speed are about equal.
+
+## D92 — Figure shape
+
+A writes `aspect` only when a figure is resized. B writes it when the picture first loads, as Tauri does. Selected B. It costs about 10 bytes and one write per figure, outside undo and only while the field is missing, so peers do not keep rewriting it. With A, every open lays the page out with a guessed shape and shifts the text once the picture loads. Unlike Tauri, a stored shape is not rewritten when a later load differs.

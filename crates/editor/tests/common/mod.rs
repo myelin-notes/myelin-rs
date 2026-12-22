@@ -76,6 +76,7 @@ impl Shaper for Mono {
             lines.push(ShapedLine {
                 text: start..end,
                 width: x,
+                h: line_h,
                 runs: vec![ShapedRun {
                     font: 0,
                     style: Style::default(),
