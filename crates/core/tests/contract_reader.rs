@@ -961,9 +961,6 @@ fn runs<T: ReadTxn>(text: &TextRef, t: &T) -> Runs {
                     marks.insert(k.to_string(), v.clone());
                 }
             }
-            if marks.contains_key("code") {
-                marks.retain(|k, _| k == "code");
-            }
             match d.insert {
                 Out::Any(Any::String(s)) => (Ok(s.to_string()), marks),
                 Out::Any(v) => (Err(current_block(v, d.attributes.as_deref())), marks),

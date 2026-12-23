@@ -301,3 +301,15 @@ fn page_markdown_trims_the_range_to_the_selection() {
     assert_eq!(pg.markdown(p(2, 3), p(0, 0)), "");
     assert_eq!(pg.markdown(p(1, 1), p(1, 4)), "- eco");
 }
+
+#[test]
+fn inline_code_keeps_the_marks_around_it() {
+    let md = "**`a`** [`b`](https://c.d)";
+    let nodes = parse(md);
+    let marks: Vec<&Marks> = (nodes[0].marks.iter())
+        .map(|(_, m)| m)
+        .filter(|m| m.code)
+        .collect();
+    assert!(marks[0].bold && marks[1].link() == Some("https://c.d"));
+    assert_eq!(write(&nodes).trim_end(), md);
+}

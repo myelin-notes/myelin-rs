@@ -146,7 +146,7 @@ Same attributes in page text, captions, cells and boxes (`C/node.rs`).
 | M1 | bold, italic | `bold`, `italic` bool | same | `CT/page.rs` inserted_marks_do_not_leak_from_neighbours; `CT/fields.rs` every_mark_and_a_stored_picture_persist |
 | M2 | underline | `underline` bool | same | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
 | M3 | strikethrough | `strike` bool | same | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
-| M4 | code (excludes others) | `code` bool; reads as code alone | same | `CT/fields.rs` figure_source_alt_formula_and_decoration_marks_persist |
+| M4 | code, also beside other marks from Markdown | `code` bool; other marks may stand beside it (migration M7) | same | `CT/rich_marks.rs` code_excludes_the_other_marks |
 | M5 | link.href | `link` string | same | `CT/rich_marks.rs` a_custom_colour_and_link_title_survive_copy_between_documents; `CT/fields.rs` every_mark_and_a_stored_picture_persist |
 | M6 | link.title | `link` map `{href, title}` | form | same as M5 |
 | M7 | fontFamily | `fontFamily` string | same | same as M5 |

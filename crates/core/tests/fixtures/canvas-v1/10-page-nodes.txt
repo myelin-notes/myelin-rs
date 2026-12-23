@@ -6,7 +6,7 @@ layer #a visible true locked false
     ordered #5 level 0 {start: 4} "four"
     ordered #6 level 0 {start: 9} "five"
     task #7 level 2 {checked: true} "done"
-    p #1 level 0 {style.lineSpacing: "double"} "bold"{bold: true} "italic"{italic: true, underline: true} "strike"{strike: true} "code"{code: true} "link"{link: "https://c.d"} "titled"{link: {href: "https://a.b", title: "A"}} "styled"{color: 9, fontFamily: "Lora", fontSize: 18} "wrong" {latex: "x^2"} {type: "hardBreak"} {id: "peer", label: "Mél", type: "mention"} {noteId: null, pageFrameId: "frame", title: "Note", type: "noteLink"} {later: 1}
+    p #1 level 0 {style.lineSpacing: "double"} "bold"{bold: true} "italic"{italic: true, underline: true} "strike"{strike: true} "code"{bold: true, code: true} "link"{link: "https://c.d"} "titled"{link: {href: "https://a.b", title: "A"}} "styled"{color: 9, fontFamily: "Lora", fontSize: 18} "wrong" {latex: "x^2"} {type: "hardBreak"} {id: "peer", label: "Mél", type: "mention"} {noteId: null, pageFrameId: "frame", title: "Note", type: "noteLink"} {later: 1}
     code #8 level 0 {lang: "rust"} "a\nb"
     math #9 level 0 "x"
     mermaid #a level 0 "graph"

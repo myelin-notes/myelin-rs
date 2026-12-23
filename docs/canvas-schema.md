@@ -238,7 +238,7 @@ Marks are format attributes on shared text, the same in page nodes, figure capti
 - `fontSize` is an integer from 1 to 65535, in points on a page and pixels in a text box.
 - `fontFamily` is a non-empty string.
 
-A run with `code: true` reads as code alone, however concurrent edits combined it. A value of the wrong type is ignored without hiding the run or its neighbours.
+`code: true` may stand beside other marks, and a reader keeps them all. An editor that adds `code` clears the others, and it does not add others to code. A value of the wrong type is ignored without hiding the run or its neighbours.
 
 A text block may hold `fontFamily`, `bold: true` and `italic: true` beside `size` and `color`. Absent means the default family, regular and upright. Changing a whole box sets the box field and removes that attribute from its runs.
 

@@ -209,13 +209,9 @@ impl Builder {
             self.unsolo();
             self.ensure();
             let s = sanitize(s);
-            let m = if code {
-                Marks {
-                    code,
-                    ..Marks::default()
-                }
-            } else {
-                self.marks()
+            let m = Marks {
+                code,
+                ..self.marks()
             };
             let c = self.cur.as_mut().unwrap();
             c.d.text.push_str(&s);

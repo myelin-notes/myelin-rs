@@ -40,7 +40,7 @@ const FILES: [(&str, &str); 68] = [
     ("09-pdf-ink.myelin", "cb066de1ae4403b256f3de664245a02c32832f431601c3b88908cabfa3c464c7"),
     ("09-pdf-ink.txt", "bf9f6b248e316b357cabaf638bbb0f3130d562aa93bc7d1d1f79369cca19259f"),
     ("10-page-nodes.myelin", "fa0d765583123fbb32c72fe4b00cdca8ad37e4c88d3e6c1bbebb5138efd2b576"),
-    ("10-page-nodes.txt", "64d50eb0147d27caa5ca05c75686db1b2e066e29333e2f565b19d9b1a9bc8744"),
+    ("10-page-nodes.txt", "621ff619fa640a386b7865812bbc2b70a688c8e44abfcc761a36cecc21631180"),
     ("11-tables.myelin", "0f5a3f938a84f0dab3340dae62f831db5f560e2d5e2c9fc5c65d5c6e4268454e"),
     ("11-tables.txt", "dc6b17301021d845f63da027c271390ee132960451e02c6c3f4b0eaf604c76b8"),
     ("12-simple-blocks.myelin", "ec6dced249ece52579e2dfbbdf41f27fd6d9661b0e011e129f9303d6bf501162"),

@@ -165,17 +165,22 @@ fn code_excludes_the_other_marks() {
     let read = attrs(&raw(&d), "a c");
     assert_eq!(read[1].1.keys().collect::<Vec<_>>(), [&Arc::from("code")]);
 
-    // Peers who combine them concurrently still read code alone.
+    // Peers who combine them concurrently keep both, and a mark can be taken off code.
     let (mut a, mut b, page) = pair(&["abcd"]);
     a.set_marks(page, p(0, 0), p(0, 4), &MarkEdit::Code(true));
     b.set_marks(page, p(0, 0), p(0, 4), &MarkEdit::Bold(true));
     sync(&mut a, &mut b);
-    let code = Marks {
+    let both = Marks {
+        bold: true,
         code: true,
         ..Marks::default()
     };
-    assert_eq!(a.nodes(page)[0].marks, [(4, code.clone())]);
-    assert_eq!(b.nodes(page)[0].marks, [(4, code)]);
+    assert_eq!(a.nodes(page)[0].marks, [(4, both.clone())]);
+    assert_eq!(b.nodes(page)[0].marks, [(4, both.clone())]);
+    assert_eq!(MarkEdit::Italic(true).apply(both.clone()), both);
+    a.set_marks(page, p(0, 0), p(0, 4), &MarkEdit::Bold(false));
+    let code = MarkEdit::Code(true).apply(both);
+    assert_eq!(a.nodes(page)[0].marks, [(4, code)]);
 }
 
 #[test]

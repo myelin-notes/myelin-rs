@@ -79,13 +79,7 @@ impl Mark {
     }
 
     pub fn put(self, m: &mut Marks, on: bool) {
-        match self {
-            Self::Bold => m.bold = on,
-            Self::Italic => m.italic = on,
-            Self::Strike => m.strike = on,
-            Self::Underline => m.underline = on,
-            Self::Code => m.code = on,
-        }
+        *m = self.edit(on).apply(std::mem::take(m));
     }
 
     pub fn edit(self, on: bool) -> MarkEdit {

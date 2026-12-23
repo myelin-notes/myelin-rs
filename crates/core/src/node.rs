@@ -103,8 +103,26 @@ impl MarkEdit {
         }
     }
 
+    fn adds(&self) -> bool {
+        match self {
+            Self::Bold(on)
+            | Self::Italic(on)
+            | Self::Strike(on)
+            | Self::Underline(on)
+            | Self::Code(on) => *on,
+            Self::Link(v) | Self::Family(v) => v.is_some(),
+            Self::Color(v) => v.is_some(),
+            Self::Size(v) => v.is_some(),
+        }
+    }
+
     /// The marks typing takes after this change at a caret.
     pub fn apply(&self, mut m: Marks) -> Marks {
+        match self {
+            Self::Code(true) => m = Marks::default(),
+            _ if m.code && self.adds() => return m,
+            _ => {}
+        }
         match self {
             Self::Bold(on) => (m.bold, m.unbold) = (*on, false),
             Self::Italic(on) => (m.italic, m.unitalic) = (*on, false),
@@ -641,13 +659,6 @@ fn whole(a: &Attrs, k: &str, max: u16) -> Option<u16> {
 }
 
 pub(crate) fn read_marks(a: &Attrs) -> Marks {
-    // Code excludes every other mark, however concurrent edits combined them.
-    if flag(a, "code") == Some(true) {
-        return Marks {
-            code: true,
-            ..Marks::default()
-        };
-    }
     let (link, title) = match a.get("link") {
         Some(Any::Map(m)) => (non_empty(m.get("href")), non_empty(m.get("title"))),
         other => (non_empty(other), None),
@@ -657,7 +668,7 @@ pub(crate) fn read_marks(a: &Attrs) -> Marks {
         italic: flag(a, "italic") == Some(true),
         strike: flag(a, "strike") == Some(true),
         underline: flag(a, "underline") == Some(true),
-        code: false,
+        code: flag(a, "code") == Some(true),
         unbold: flag(a, "bold") == Some(false),
         unitalic: flag(a, "italic") == Some(false),
         extra: None,
@@ -673,15 +684,12 @@ pub(crate) fn read_marks(a: &Attrs) -> Marks {
 
 pub(crate) fn mark_attrs(m: &Marks) -> Attrs {
     let mut a = Attrs::new();
-    if m.code {
-        a.insert("code".into(), Any::Bool(true));
-        return a;
-    }
     for (k, on, off) in [
         ("bold", m.bold, m.unbold),
         ("italic", m.italic, m.unitalic),
         ("strike", m.strike, false),
         ("underline", m.underline, false),
+        ("code", m.code, false),
     ] {
         if on || off {
             a.insert(k.into(), Any::Bool(on));
@@ -709,8 +717,8 @@ pub(crate) fn mark_attrs(m: &Marks) -> Attrs {
     a
 }
 
-/// Applies one mark change to `range` of shared text. Code excludes every other mark: adding it
-/// clears them, and they are not added to code.
+/// Applies one mark change to `range` of shared text. Adding code clears every other mark, and they
+/// are not added to code. Imported text can still combine them, so removing one reaches code too.
 pub(crate) fn format_marks(
     txn: &mut TransactionMut,
     text: &TextRef,
@@ -727,7 +735,7 @@ pub(crate) fn format_marks(
             }
             text.format(txn, range.start, len, attrs);
         }
-        MarkEdit::Code(false) => text.format(txn, range.start, len, attrs),
+        _ if !edit.adds() => text.format(txn, range.start, len, attrs),
         _ => {
             let mut at = 0;
             let mut plain: Vec<Range<u32>> = Vec::new();
