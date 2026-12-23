@@ -246,6 +246,8 @@ A text block may hold `fontFamily`, `bold: true` and `italic: true` beside `size
 
 A figure record may hold `width`, a fraction of the column in [0.15, 1), where absent means full width. `aspect` is a positive ratio of width to height, written once when the picture first loads and outside undo, so layout can reserve its space. `caption` is shared text with marks and inline objects, absent when empty. An invalid `width` or `aspect` is ignored. Concurrent edits to an existing caption can combine. When two peers create the first caption concurrently, one caption wins.
 
+A `src` that is neither a media reference nor a URL is a path. One that starts with `/` is a file on the disk of the device. One that starts with `./` or `../` names a library file from the folder that holds the note. Any other names a library file from the top of the library, such as `Pictures/x.png`.
+
 ### Page nodes
 
 Every record has `placement` and `kind`. A text kind without its `text` is hidden, as is a node of an unknown kind. Levels are truncated to an integer and clamped.
