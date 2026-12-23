@@ -8,7 +8,7 @@ use crate::{
     table,
     transform::Transform,
 };
-use std::cell::OnceCell;
+use std::{cell::OnceCell, collections::hash_map::Entry};
 use yrs::{Assoc, BranchID, IndexScope, IndexedSequence, Text, TextRef, branch::Branch};
 
 /// One shared text of a page node.
@@ -19,6 +19,10 @@ pub(super) struct NodeText {
     /// The row and column that show it.
     shown: Option<(usize, usize)>,
 }
+
+/// The texts of the nodes that anchors were made in, by the row and column that show them. Valid
+/// while the document does not change.
+pub(super) type SpotTexts = HashMap<(BlockId, usize), HashMap<Option<(usize, usize)>, TextRef>>;
 
 pub(super) type CellHome = Option<(Id, Arc<str>)>;
 
@@ -431,22 +435,42 @@ impl Document {
     }
 
     pub(super) fn hang_anchor(&self, page: BlockId, hang: Hang) -> Option<Anchor> {
+        self.hang_anchor_in(page, hang, &mut SpotTexts::new())
+    }
+
+    pub(super) fn hang_anchor_in(
+        &self,
+        page: BlockId,
+        hang: Hang,
+        texts: &mut SpotTexts,
+    ) -> Option<Anchor> {
         let mut anchor = self.page_anchor(page, hang.node, true)?;
         anchor.spot = hang
             .spot
-            .and_then(|spot| self.spot_at(page, hang.node, spot))
+            .and_then(|spot| self.spot_at(page, hang.node, spot, texts))
             .map(Box::new);
         Some(anchor)
     }
 
     /// `None` where there is no text to hold on to; the element then hangs from its node alone.
-    fn spot_at(&self, page: BlockId, node: usize, spot: TextSpot) -> Option<Spot> {
-        let (layer, _) = self.find_block(page)?;
-        let (_, records) = self.node_storage(layer, page)?;
+    fn spot_at(
+        &self,
+        page: BlockId,
+        node: usize,
+        spot: TextSpot,
+        texts: &mut SpotTexts,
+    ) -> Option<Spot> {
         let txn = self.doc.transact();
-        let texts = NodeText::all(&txn, &records, self.nodes(page).get(node)?);
-        let text = texts.into_iter().find(|t| t.shown == spot.cell)?.text;
-        Spot::new(&txn, &text, spot.at, spot.drop)
+        let texts = match texts.entry((page, node)) {
+            Entry::Occupied(known) => known.into_mut(),
+            Entry::Vacant(free) => {
+                let (layer, _) = self.find_block(page)?;
+                let (_, records) = self.node_storage(layer, page)?;
+                let texts = NodeText::all(&txn, &records, self.nodes(page).get(node)?);
+                free.insert(texts.into_iter().map(|t| (t.shown, t.text)).collect())
+            }
+        };
+        Spot::new(&txn, texts.get(&spot.cell)?, spot.at, spot.drop)
     }
 
     /// The node index an anchor sits at; a deleted node collapses to where it was. `None` until its node has arrived.
@@ -877,23 +901,27 @@ impl Document {
         if matches!(block.kind, BlockKind::Page(_) | BlockKind::Pdf { .. }) {
             return false;
         }
-        let Some(([x, y, _, _], scale)) = self.pdf_page_rect(frame, page) else {
+        let Some(target) = self.pdf_anchor(block.rect, frame, page) else {
             return false;
         };
-        let world = block.rect;
-        let Some(reference_scale) = self.pdf_shown_scale(frame, scale) else {
-            return false;
-        };
-        let Some([at_x, at_y]) = self.frame_point(frame, [world[0], world[1]]) else {
-            return false;
-        };
-        let target = PdfAnchor {
+        self.write_pdf_anchor(id, frame, target, LOCAL)
+    }
+
+    pub(super) fn pdf_anchor(
+        &self,
+        world: [f32; 4],
+        frame: BlockId,
+        page: Id,
+    ) -> Option<PdfAnchor> {
+        let ([x, y, _, _], scale) = self.pdf_page_rect(frame, page)?;
+        let reference_scale = self.pdf_shown_scale(frame, scale)?;
+        let [at_x, at_y] = self.frame_point(frame, [world[0], world[1]])?;
+        Some(PdfAnchor {
             page,
             point: [(at_x - x) / scale, (at_y - y) / scale],
             reference_scale,
             world,
-        };
-        self.write_pdf_anchor(id, frame, target, LOCAL)
+        })
     }
 
     fn write_pdf_anchor(

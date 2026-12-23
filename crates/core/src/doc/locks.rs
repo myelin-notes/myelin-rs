@@ -1,7 +1,7 @@
 use super::*;
 use std::borrow::Cow;
 
-const LOCKED: &str = "locked";
+pub(super) const LOCKED: &str = "locked";
 
 pub(super) fn is_set(txn: &impl ReadTxn, map: &MapRef, key: &str) -> bool {
     matches!(map.get(txn, key), Some(Out::Any(Any::Bool(true))))
@@ -15,7 +15,7 @@ fn write_lock(txn: &mut TransactionMut, map: &MapRef, key: &str, locked: bool) {
     }
 }
 
-fn stroke_key(id: Id) -> String {
+pub(super) fn stroke_key(id: Id) -> String {
     format!("locked:{id}")
 }
 

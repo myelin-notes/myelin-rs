@@ -1978,7 +1978,7 @@ impl Document {
         }
     }
 
-    fn prepare_pdf_ink(
+    pub(super) fn prepare_pdf_ink(
         &self,
         frame: BlockId,
         page: Id,

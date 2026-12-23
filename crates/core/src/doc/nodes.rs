@@ -733,7 +733,7 @@ impl Document {
         true
     }
 
-    fn fresh_columns(kind: &mut Kind) {
+    pub(super) fn fresh_columns(kind: &mut Kind) {
         if let Kind::Table(t) = kind {
             let n = t.columns.len().max(1);
             t.columns = (0..n).map(|_| Id::new().to_string()).collect();

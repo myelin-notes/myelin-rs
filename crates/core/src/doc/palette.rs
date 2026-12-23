@@ -161,10 +161,18 @@ impl Document {
         &mut self,
         colors: &[(u8, [u8; 4])],
     ) -> (HashMap<u8, u8>, Vec<ColorEntry>) {
-        let (mut slots, mut new) = (HashMap::new(), Vec::new());
-        for &(from, rgba) in colors {
+        let (slots, entries) = self.adopt_each(colors.iter().map(|c| c.1));
+        (colors.iter().map(|c| c.0).zip(slots).collect(), entries)
+    }
+
+    pub(super) fn adopt_each(
+        &mut self,
+        colors: impl Iterator<Item = [u8; 4]>,
+    ) -> (Vec<u8>, Vec<ColorEntry>) {
+        let (mut slots, mut new) = (Vec::new(), Vec::new());
+        for rgba in colors {
             let slot = self.color_slot_beside(rgba, &new);
-            slots.insert(from, slot);
+            slots.push(slot);
             if !new.iter().any(|c| c.0 == slot) {
                 new.push((slot, rgba));
             }
