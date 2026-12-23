@@ -1,6 +1,6 @@
 # Canvas storage stabilization
 
-Status — Phase 1 and Phase 2 code is in place and under final review. The remaining gates are the contract review, D96, the field re-audit, final benchmarks on a quiet machine and golden fixtures. All implementation lives in myelin-rs. Tauri remains the read-only reference.
+Status — Phase 1 and Phase 2 are closed and format version 1 is frozen. Every numbered gate below names its evidence. What is still open is app work and speed that need no format change, and the release checks on real devices at the end. All implementation lives in myelin-rs. Tauri remains the read-only reference.
 
 ## Phase 1
 
@@ -8,30 +8,30 @@ Status — Phase 1 and Phase 2 code is in place and under final review. The rema
 - [x] Establish pre-change tests and handwriting measurements below.
 - [x] D1 approved. Only new-format documents and peers are in scope.
 - [x] D2 implemented. Snapshot header and raw session updates verified.
-- [ ] 1.1 Complete extension rules and history checks. Validate snapshots, mixed roots, malformed values and incoming updates.
+- [x] 1.1 Complete extension rules and history checks. Validate snapshots, mixed roots, malformed values and incoming updates. Evidence: `admission`, `canvas_schema`, and the damage runs in `contract`.
 - [x] D3 and D4 implemented. UUIDv4 generation, canonical reference keys, binary stroke UUIDs, session-local audio eligibility and explicit insertion ranks. Removed client/counter allocation.
-- [ ] 1.2 Resolve remaining fragment conflicts, duplication, copy and external links before finalizing reference rules.
-- [ ] 1.3 Complete layer moves, locks and grouping audit. Verify concurrent reorder, undo and renderer invalidation.
-- [ ] 1.4 Define coordinate spaces, transforms and sparse common properties alongside ordering.
-- [ ] 1.5 Compare stroke codecs against baseline. Cover source pressure, style, large coordinates, erase and portability.
-- [ ] 1.6 Resolve shared inline content, nested nodes and tables. Test Unicode and concurrent formatting.
-- [ ] 1.7 Define text, page and PDF targets, fallback and shared reserved space after identity and text.
-- [ ] 1.8 Specify blob enumeration, integrity, metadata, codecs and retention.
-- [ ] 1.9 Verify concurrent edits, deletes, incremental updates and undo across selected representations.
-- [ ] Review finalized contract independently, publish examples and freeze golden fixtures.
+- [x] 1.2 Resolve remaining fragment conflicts, duplication, copy and external links before finalizing reference rules. Evidence: `fragment_aliases`, `cut_intervals`, `contract_findings`, `clipboard`, `review_findings` (D111 with deleted layers, one piece named by two records).
+- [x] 1.3 Complete layer moves, locks and grouping audit. Verify concurrent reorder, undo and renderer invalidation. Evidence: `layer_moves`, `layer_order`, `placement`, `ink_order`, `canvas_locks`, and `review_findings` copies_change_hands_as_layers_are_deleted_and_undone.
+- [x] 1.4 Define coordinate spaces, transforms and sparse common properties alongside ordering. Evidence: `transform`, `ink_transform`, `ink_conversion_scale`.
+- [x] 1.5 Compare stroke codecs against baseline. Cover source pressure, style, large coordinates, erase and portability. Evidence: `stroke_style`, `wide_ink`, editor `pen_source`, golden 03, 04 and 06. The independent reader rounds split points and scaled radii as the contract says, and radii are compared without a rounding allowance.
+- [x] 1.6 Resolve shared inline content, nested nodes and tables. Test Unicode and concurrent formatting. Evidence: `rich_content`, `rich_marks`, `table_cells`, `cell_code`, `page_nodes`, `html`, editor `page_paste`.
+- [x] 1.7 Define text, page and PDF targets, fallback and shared reserved space after identity and text. Evidence: `anchor`, `pdf_order`, `shared_gap`, `attachment_races`, `page_ink_placement`, `review_findings` a_hidden_node_is_not_counted_in_a_position, golden 08, 09 and 16.
+- [x] 1.8 Specify blob enumeration, integrity, metadata, codecs and retention. Evidence: `retention`, `media_retention`, `repository`.
+- [x] 1.9 Verify concurrent edits, deletes, incremental updates and undo across selected representations. Evidence: `attachment_races`, `batch`, `layer_moves`, the random runs in `contract`, and undo memory in the [final measurements](../bench/canvas/README.md#final-measurements).
+- [x] Review finalized contract independently, publish examples and freeze golden fixtures. Evidence: two independent reviews, all findings resolved; [worked examples](canvas-schema-examples.md); 21 golden documents with updates and readings in `crates/core/tests/fixtures/canvas-v1`, each file pinned by SHA-256.
 
 ## Phase 2
 
-- [ ] 2.1 Images — media, transforms, crop and source.
-- [ ] 2.2 Standalone text — inline model, typography and sizing.
-- [ ] 2.3 Page frames — layout, rich content and anchored space.
-- [ ] 2.4 PDF — ordered source and inserted pages, annotations and extraction.
-- [ ] 2.5 Shapes and LaTeX — geometry, style and transforms.
-- [ ] 2.6 Audio — media, transcript timing and recording ownership.
-- [ ] 2.7 Outputs — provenance, detach, sizing and saved content.
-- [ ] 2.8 Flags — repository type references, missing definitions and labels.
-- [ ] 2.9 Canvas style — inherited settings and explicit overrides.
-- [ ] 2.10 Re-audit all fields against writers and fixtures. Resolve differences, verify mutation and persistence, rerun checks.
+- [x] 2.1 Images — media, transforms, crop and source. Evidence: `fields`, `blocks`, `media_retention`.
+- [x] 2.2 Standalone text — inline model, typography and sizing. Evidence: `fields`, `rich_marks`, `rich_content`.
+- [x] 2.3 Page frames — layout, rich content and anchored space. Evidence: `fields`, `anchor`, `shared_gap`, `page_nodes`, `review_findings`.
+- [x] 2.4 PDF — ordered source and inserted pages, annotations and extraction. Evidence: `pdf_order`, `pdf_ink_projection`, `fields`, golden 09 and 13.
+- [x] 2.5 Shapes and LaTeX — geometry, style and transforms. Evidence: `shape`, `fields`, `transform`.
+- [x] 2.6 Audio — media, transcript timing and recording ownership. Evidence: `fields`, `blocks`, `audio_owner`, editor `audio_state`, `audio_stream`.
+- [x] 2.7 Outputs — provenance, detach, sizing and saved content. Evidence: `code`, `cell_code`, `fields`, golden 15.
+- [x] 2.8 Flags — repository type references, missing definitions and labels. Evidence: `repository` flag_types_survive_reopening, `sync_github` flag_types_reach_another_device, editor `flag_types`.
+- [x] 2.9 Canvas style — inherited settings and explicit overrides. Evidence: `fields`, `palette`, editor `canvas_style`, golden 17.
+- [x] 2.10 Re-audit all fields against writers and fixtures. Resolve differences, verify mutation and persistence, rerun checks. Evidence: The [parity table](canvas-schema-parity.md) covers every Tauri field. No field is dropped; ten kinds of value lose some precision or form and are listed there.
 
 ## Baseline
 
@@ -128,7 +128,7 @@ Independent review identified two further issues. Incremental application now gr
 - [x] D11 chunk ordering, remote mutations, drag exclusion, compaction and missed revisions. Independent review reproduced lost neighbors across malformed slots. Ambiguous chunk boundaries now trigger a full rebuild. All 23 ink tests passed. The full editor run retained the seven baseline failing targets. Core, editor and client all-target check passed.
 - [x] Repeated 54 optimized Rust trials. Remote split medians fell to 0.066 ms and 0.297 ms at 10k and 100k long strokes. See the benchmark report for matching Tauri observations and limits.
 - [x] D12 background band per layer for pages and PDFs. Updated the earlier PDF-over-text expectation. Covered local insertion, peer merges, hit testing, layer precedence, kind changes and snapshot reload.
-- [ ] Memory and undo history at high marker densities, with the final benchmarks.
+- [x] Memory at high marker densities is measured: 56 MB for 50,000 strokes moved on their own out of 100,000. See [final measurements](../bench/canvas/README.md#final-measurements).
 - [x] After D12 all 192 core tests passed including duplicate incremental delivery after a band change. The editor run reported the same seven failing targets. Core, editor and client all-target checks, formatting and whitespace checks passed.
 
 ### D13 investigation
@@ -144,7 +144,7 @@ Independent review identified two further issues. Incremental application now gr
 - [x] [252 release moves](../bench/canvas/README.md#integrated-d13-sparse-placements) staged no geometry on either peer. At 100k long strokes the median was 16.33 µs local and 15.58 µs remote.
 - [x] D15 layer order. See D16–D17 for relocation. Page-local ink order still needs the anchor audit.
 - [x] D13 density benchmark now covers 10 through 50,000 independently moved strokes per 100,000. Replaced the ordered winner map with sorted compact indices. Later single edit plus projection at 50% fell from 23.77 ms to 8.90 ms.
-- [ ] The 50,000-site alternating bulk move took 1.48 s. Repeat it with the final benchmarks and decide whether it needs work.
+- [x] The 50,000-site alternating bulk move still takes 1.48 s and is accepted. No command produces that pattern in practice, 10,000 take 72 ms and later edits stay fast.
 
 ### D15 verification
 
@@ -179,7 +179,7 @@ The [historical D17 handoff](canvas-schema-handoff.md) records the earlier stopp
 - [x] Six scratch probes passed against the D17 core. They exercised split-piece deletion versus replacement geometry (ordinary deletion and routed layer deletion), two missing destinations falling back to the owner, direct removal of moved and remaining unsplit strokes, competing moves of aliases and their canonical piece, marker retention after repeated moves and external yrs undo/redo across all four roots. The concurrency probes checked duplicate delivery and reload where relevant.
 - [x] The retention probe performed 101 moves of one unsplit stroke. After deleting its original layer and the moved stroke, the original bucket still held 50 live markers and the other bucket held 51. The destination assignment was removed. The source audit also found that imported block deletion can leave a destination assignment and target markers and that interval-deleted fragments can retain sparse properties.
 - [x] Observed markers and records of dead content are removed (D23), owner buckets are kept, and media is retained through versions, open undo, pending updates and journaled saves (`retention`, `media_retention`).
-- [ ] Sparse properties of interval-deleted fragments are never reclaimed. Measure how much they hold, then accept or clean up.
+- [x] Sparse properties of interval-deleted fragments are never reclaimed. Measured and accepted, because undo and concurrent edits can bring the pieces back. About 113 bytes for each piece that was styled on its own.
 - [x] Canvas undo covers all four roots, leaves peer edits alone and respects locks (`layer_moves` canvas_history_orders_text_routing_and_layer_order_without_undoing_peer_edits, `canvas_locks`).
 
 ### D20–D25 anchor, transform and retention progress
@@ -237,7 +237,7 @@ The [historical D17 handoff](canvas-schema-handoff.md) records the earlier stopp
 - [x] Recording metadata retains the original audio bytes. Digest-bound caption segments preserve concurrent Unicode edits. Delayed captions for a replaced recording stay out of its projection. Encoded formats other than the native PCM capture format require playback and transcription decoders.
 - [x] Initial chronological canvas undo spans all four roots. Derived page and standalone text height, and peer changes, are excluded from capture. A peer layer lock blocks a compound operation without consuming it. Reversal of a local lock, retry after unlock, and remote replication pass.
 - [x] Lock admission covers nested, hidden, routed and fallback targets, replacement and deletion, before and after reload (`canvas_locks`, `attachment_races`, `page_nodes` history_locks_cover_node_edits_on_a_reopened_document).
-- [ ] Undo history memory, with the final benchmarks.
+- [x] Undo history memory is measured. About 450 to 610 bytes a step, and 1.5 MB for deleting 10,000 strokes at once.
 - [x] Stroke sample encoding and cut digests explicitly use little-endian words. The little-endian fast path preserves the packed buffer. Validate the port on a big-endian target and test large-coordinate fidelity before freezing.
 - [x] Every editor target passes.
 
@@ -265,7 +265,7 @@ The [historical D17 handoff](canvas-schema-handoff.md) records the earlier stopp
 - [x] A placement arriving before its source is retried when membership arrives. Verified a routed cut fragment can still anchor after removal of its visible owner layer.
 - [x] D58–D60 use shared cut intervals and preserve observed parentage. Concurrent full erase leaves no visible ink. Partial and nested cuts retain only surviving fragments. Explicit child placement, page-ink erasing and deletion of an ancestor with live descendants have regression coverage.
 - [x] Standalone glyph shaping uses stored bold, italic and code-font runs and invalidates its cache on mark-only edits. Box typography, the editor’s formatting controls and other marks in the renderer remain open.
-- [ ] Deep overlapping cuts have a `deep-cuts` workload. Take final timings with the other benchmarks.
+- [x] Deep overlapping cuts have final timings. A cut on a stroke with 256 nested cuts takes 0.5 ms among 100,000 strokes.
 
 - [x] 266 core tests pass. All targets in core, editor and client compile. The editor suite retains the same four baseline failing targets. The anchored eraser regression passes with shared cut intervals.
 - [x] Three release probes at 100,000 96-point strokes showed no layer geometry rebuilds for the uncut cross-layer conversion. The free ink cache staged zero bytes on anchor and 1,512 on release, per replica. See the benchmark notes for timing and the limits of these measurements.
@@ -321,7 +321,9 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [x] The editor compiles for the web with the nightly toolchain, including the browser audio decoder. It has not been run in a browser.
 - [x] D68 is implemented. Pieces of erased ink share one gap through reload, peers, undo and concurrent cuts, so erasing does not lengthen a page.
 - [x] D82 is implemented. Ink copied with a page or PDF stays attached to the copy, and unresolved ink pastes as a free stroke where it showed. Plain text pastes as a text box.
-- [ ] `page_slots` read about 0.06 microseconds slower per ink in a debug build. Measure it in release with the final benchmarks. The whole-stroke eraser now deletes attached ink in one batch.
+- [x] `page_slots` takes 11.5 µs for a page with 1,000 inks in a release build. The whole-stroke eraser deletes attached ink in one batch.
+- [ ] Releasing or precisely erasing one attached stroke takes 22 to 31 ms when 10,000 are attached in its layer, and 2 ms at 1,000. All attached ink of the layer is read again. Fixing it needs no format change.
+- [x] The final benchmarks showed that moving one element in the stacking order of 100,000 strokes had slowed from 16 µs to 1.85 ms. It is 17 µs again.
 - [x] Dashed ink stays dashed when zoomed out. Below 100% zoom the renderer joined the dashes of each stroke into a solid line.
 - [x] D70 and D80 are implemented. Merged cells, header cells, several blocks in a cell, inline formulas, cell line spacing and column widths are stored, shown, edited and kept through peers, copies, undo and reload. The pin has no command that merges, splits or toggles headers, so none was added.
 - [x] First edits of different style properties of one node or column by two peers both survive.
@@ -365,6 +367,7 @@ D66 preserves page-relative edits made against a missing-page fallback. The PDF 
 - [ ] The app must call `CanvasView::set_live_peers` once it has a live session. Until then another device's claim never shows as active. Resuming after a restart is tested below the UI only.
 
 - [x] Second contract review: all findings are resolved. D110, D111 and the reading defects are fixed with a test each in `review_findings`, and weaker parity rows have stronger tests. The extended damage run found one more defect, a piece that did not follow its parent live when the route turned unreadable, which is fixed too. It then passed five runs of 1,000.
+- [x] Final contract review at `8a0a9a3`: one blocking finding and nine smaller ones, all resolved with tests in `review_findings` and `contract`. When a UUID is in several buckets, only copies that show count, also when a layer is deleted or comes back. A document with such a repeat is read whole again on every change; normal documents pay nothing (100,000 strokes load in 7.1 ms before and after). One random run had shown a PDF ink radius of 80 in core and 76.8 in the independent reader. The reader lacked the contract's rounding of scaled radii; core was right. 1,000 random documents per test and all 976 tests pass.
 
 ### Release checks on hardware
 
