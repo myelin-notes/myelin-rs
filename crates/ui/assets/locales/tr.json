@@ -105,7 +105,12 @@
     "close": "Kenar çubuğunu kapat",
     "resize": "Kenar çubuğunu yeniden boyutlandır",
     "resizeTags": "Etiketleri yeniden boyutlandır",
-    "graph": "Grafiği aç"
+    "graph": "Grafiği aç",
+    "openSettings": "Depo ayarlarını aç",
+    "synced": "GitHub ile eşitlendi · {when}",
+    "syncedNever": "GitHub ile eşitlendi",
+    "syncing": "GitHub ile eşitleniyor…",
+    "savedLocally": "Bu cihaza kaydedildi"
   },
   "commandPalette": {
     "title": "Komut Paleti",
@@ -375,7 +380,8 @@
       "selectedCount": {
         "one": "{count} öğe",
         "other": "{count} öğe"
-      }
+      },
+      "unavailable": "Depo açılamadı."
     },
     "templates": {
       "title": "Şablonlar",
@@ -439,7 +445,10 @@
       "available": "Kullanılabilir",
       "createNew": "Yeni etiket oluştur",
       "placeholder": "Etiket adı..."
-    }
+    },
+    "openMissing": "Bu not artık yok.",
+    "openUnsupported": "{type} dosyaları henüz açılamıyor.",
+    "openCorrupt": "Not açılamadı: {reason}"
   },
   "flagsPage": {
     "title": "Bayraklar",

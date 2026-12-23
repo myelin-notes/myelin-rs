@@ -105,7 +105,12 @@
     "close": "Close sidebar",
     "resize": "Resize sidebar",
     "resizeTags": "Resize tags",
-    "graph": "Open graph"
+    "graph": "Open graph",
+    "openSettings": "Open repository settings",
+    "synced": "Synced with GitHub · {when}",
+    "syncedNever": "Synced with GitHub",
+    "syncing": "Syncing with GitHub…",
+    "savedLocally": "Saved on this device"
   },
   "commandPalette": {
     "title": "Command Palette",
@@ -375,7 +380,8 @@
       "selectedCount": {
         "one": "{count} item",
         "other": "{count} items"
-      }
+      },
+      "unavailable": "Couldn't open the repository."
     },
     "templates": {
       "title": "Templates",
@@ -439,7 +445,10 @@
       "available": "Available",
       "createNew": "Create new tag",
       "placeholder": "Tag name..."
-    }
+    },
+    "openMissing": "That note no longer exists.",
+    "openUnsupported": "{type} files can't be opened yet.",
+    "openCorrupt": "Couldn't open that note: {reason}"
   },
   "flagsPage": {
     "title": "Flags",

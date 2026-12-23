@@ -7,6 +7,8 @@ pub mod prefs;
 pub mod repository;
 pub mod settings;
 #[cfg(not(target_family = "wasm"))]
+pub mod sidebar;
+#[cfg(not(target_family = "wasm"))]
 pub mod store;
 pub mod tab_bar;
 #[cfg(not(target_family = "wasm"))]
@@ -116,7 +118,7 @@ pub fn run() -> gpui::ApplicationHandle {
                 #[cfg(not(target_family = "wasm"))]
                 workspace::init(&editor, window, cx);
                 editor.update(cx, |e, cx| e.focus(window, cx));
-                cx.new(|cx| tab_bar::Shell::new(editor, cx))
+                cx.new(|cx| tab_bar::Shell::new(editor, window, cx))
             },
         )
         .unwrap();

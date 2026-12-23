@@ -105,7 +105,12 @@
     "close": "Fermer la barre latérale",
     "resize": "Redimensionner la barre latérale",
     "resizeTags": "Redimensionner les étiquettes",
-    "graph": "Ouvrir le graphe"
+    "graph": "Ouvrir le graphe",
+    "openSettings": "Ouvrir les réglages du dépôt",
+    "synced": "Synchronisé avec GitHub · {when}",
+    "syncedNever": "Synchronisé avec GitHub",
+    "syncing": "Synchronisation avec GitHub…",
+    "savedLocally": "Enregistré sur cet appareil"
   },
   "commandPalette": {
     "title": "Palette de commandes",
@@ -375,7 +380,8 @@
       "selectedCount": {
         "one": "{count} élément",
         "other": "{count} éléments"
-      }
+      },
+      "unavailable": "Impossible d’ouvrir le dépôt."
     },
     "templates": {
       "title": "Modèles",
@@ -439,7 +445,10 @@
       "available": "Disponibles",
       "createNew": "Créer une étiquette",
       "placeholder": "Nom de l’étiquette..."
-    }
+    },
+    "openMissing": "Cette note n’existe plus.",
+    "openUnsupported": "Les fichiers {type} ne peuvent pas encore être ouverts.",
+    "openCorrupt": "Impossible d’ouvrir la note : {reason}"
   },
   "flagsPage": {
     "title": "Drapeaux",

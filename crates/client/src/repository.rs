@@ -96,7 +96,7 @@ pub fn refresh_interval(then_ms: u64, now_ms: u64) -> Duration {
     }
 }
 
-fn time_ago(cx: &App, then_ms: u64) -> SharedString {
+pub(crate) fn time_ago(cx: &App, then_ms: u64) -> SharedString {
     match ago(then_ms, now_ms()) {
         Ago::Now => ui::t!(cx, common.relativeTime.now),
         Ago::Minutes(n) => ui::t!(cx, common.relativeTime.minute, count = n),
@@ -588,7 +588,12 @@ fn avatar(th: &Theme, url: Option<&str>, fallback: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn spinner(id: &'static str, size: Pixels, color: Hsla, reduce_motion: bool) -> AnyElement {
+pub(crate) fn spinner(
+    id: &'static str,
+    size: Pixels,
+    color: Hsla,
+    reduce_motion: bool,
+) -> AnyElement {
     let glyph = icon(icons::LOADER, size, color);
     if reduce_motion {
         return glyph.into_any_element();

@@ -105,7 +105,12 @@
     "close": "Cerrar barra lateral",
     "resize": "Cambiar tamaño de la barra lateral",
     "resizeTags": "Cambiar tamaño de las etiquetas",
-    "graph": "Abrir grafo"
+    "graph": "Abrir grafo",
+    "openSettings": "Abrir ajustes del repositorio",
+    "synced": "Sincronizado con GitHub · {when}",
+    "syncedNever": "Sincronizado con GitHub",
+    "syncing": "Sincronizando con GitHub…",
+    "savedLocally": "Guardado en este dispositivo"
   },
   "commandPalette": {
     "title": "Paleta de comandos",
@@ -375,7 +380,8 @@
       "selectedCount": {
         "one": "{count} elemento",
         "other": "{count} elementos"
-      }
+      },
+      "unavailable": "No se pudo abrir el repositorio."
     },
     "templates": {
       "title": "Plantillas",
@@ -439,7 +445,10 @@
       "available": "Disponibles",
       "createNew": "Crear nueva etiqueta",
       "placeholder": "Nombre de la etiqueta..."
-    }
+    },
+    "openMissing": "Esa nota ya no existe.",
+    "openUnsupported": "Los archivos {type} aún no se pueden abrir.",
+    "openCorrupt": "No se pudo abrir la nota: {reason}"
   },
   "flagsPage": {
     "title": "Banderas",

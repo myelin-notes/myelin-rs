@@ -116,6 +116,11 @@ pub fn init(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> Entit
     workspace
 }
 
+/// `None` in a window without a library, such as a settings test.
+pub fn try_global(cx: &App) -> Option<Entity<Workspace>> {
+    cx.try_global::<GlobalWorkspace>().map(|w| w.0.clone())
+}
+
 pub fn global(cx: &App) -> Entity<Workspace> {
     cx.global::<GlobalWorkspace>().0.clone()
 }

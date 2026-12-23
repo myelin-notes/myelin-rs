@@ -7,6 +7,7 @@ edition.workspace = true
 editor.workspace = true
 ui.workspace = true
 gpui.workspace = true
+gpui_elements.workspace = true
 platform-adapter.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -44,4 +45,8 @@ harness = false
 
 [[test]]
 name = "workspace"
+harness = false
+
+[[test]]
+name = "sidebar"
 harness = false
