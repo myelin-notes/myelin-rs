@@ -418,6 +418,7 @@
     },
     "itemMenu": {
       "moveTo": "Move to…",
+      "searchFolders": "Search folders",
       "moveHere": "Move here",
       "workspace": "Workspace",
       "back": "Back",

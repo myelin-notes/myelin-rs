@@ -402,6 +402,7 @@
     },
     "itemMenu": {
       "moveTo": "移动到…",
+      "searchFolders": "搜索文件夹",
       "moveHere": "移动到此处",
       "workspace": "工作区",
       "back": "返回",

@@ -630,8 +630,15 @@ pub fn modal(
             }
             _ => {}
         })
-        .capture_action(move |_: &Escape, w, cx| by_action(w, cx))
-        .capture_action(move |_: &Enter, w, cx| on_confirm(w, cx))
+        // A capture handler lets the action go on, and the field's own would then drop focus.
+        .capture_action(move |_: &Escape, w, cx| {
+            cx.stop_propagation();
+            by_action(w, cx)
+        })
+        .capture_action(move |_: &Enter, w, cx| {
+            cx.stop_propagation();
+            on_confirm(w, cx)
+        })
         .child(enter_focus)
         .child(panel)
 }

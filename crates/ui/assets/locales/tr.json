@@ -418,6 +418,7 @@
     },
     "itemMenu": {
       "moveTo": "Taşı…",
+      "searchFolders": "Klasör ara",
       "moveHere": "Buraya taşı",
       "workspace": "Çalışma alanı",
       "back": "Geri",
