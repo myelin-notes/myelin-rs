@@ -2,7 +2,7 @@ pub mod blocks;
 mod gpu;
 pub mod ink;
 pub mod palette;
-pub mod pen;
+pub use myelin_core::pen;
 mod render;
 pub mod ruler;
 pub mod session;

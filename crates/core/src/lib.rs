@@ -6,6 +6,7 @@ pub mod doc;
 pub mod html;
 pub mod markdown;
 pub mod node;
+pub mod pen;
 pub mod recognize;
 pub mod repository;
 pub mod shape;

@@ -1,4 +1,4 @@
-use myelin_core::stroke::{
+use crate::stroke::{
     self, COMMIT_TOL, Encoded, InputSample, P3, PIPELINE, REFERENCE_WIDTH, STROKE_WIDTH, Style,
     radius, rdp,
 };

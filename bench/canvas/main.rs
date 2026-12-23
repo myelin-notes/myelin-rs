@@ -9,12 +9,8 @@ mod ordering;
 mod page_heavy;
 mod pdf_scale;
 mod pen;
-// The bench drives only part of it.
-#[allow(dead_code)]
-#[path = "../../crates/editor/src/pen.rs"]
-mod pen_source;
 mod placement;
-use myelin_core::stroke;
+use myelin_core::{pen as pen_source, stroke};
 use std::time::Instant;
 type Metrics = std::collections::BTreeMap<&'static str, f64>;
 type Words = Vec<[u32; 2]>;
