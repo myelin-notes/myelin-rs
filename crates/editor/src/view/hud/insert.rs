@@ -1,7 +1,10 @@
 use gpui::{Context, Div, ElementId, SharedString, Stateful, div, prelude::*};
 use ui::{Theme, icons};
 
-use super::{super::SYNTH_BATCH, Chrome, Popover};
+use super::{
+    super::{SYNTH_BATCH, centring_size},
+    Chrome, Popover,
+};
 use crate::blocks::{audio, image::ImageFetcher};
 
 impl Chrome {
@@ -84,8 +87,7 @@ impl Chrome {
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_popover(window, cx);
                     this.canvas.update(cx, |c, cx| {
-                        let vp = window.viewport_size();
-                        audio::insert(c, [vp.width.as_f32(), vp.height.as_f32()]);
+                        audio::insert(c, centring_size(window, cx));
                         cx.notify();
                     });
                     cx.notify();

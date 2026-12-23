@@ -8,7 +8,7 @@ use myelin_core::{
 };
 use ui::Theme;
 
-use super::CanvasView;
+use super::{CanvasView, covered};
 use crate::{
     blocks::text::controls::{BOX_COLORS, BOX_FONTS, Controls, TextEdit, button, srgb},
     palette::{self, Palette, SwatchTool},
@@ -218,13 +218,14 @@ impl CanvasView {
         Some(match at {
             Some([x, y]) => div()
                 .absolute()
-                .left(px(x.max(4.0)))
+                .left(px(x.max(covered(cx) + 4.0)))
                 .top(px((y - 40.0).max(4.0)))
                 .child(bar),
             None => div()
                 .absolute()
                 .top(px(8.0))
-                .w_full()
+                .left(px(covered(cx)))
+                .right_0()
                 .flex()
                 .justify_center()
                 .child(bar),

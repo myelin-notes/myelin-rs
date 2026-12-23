@@ -30,7 +30,7 @@ use super::{
     },
     keys::{self, Mark},
 };
-use crate::view::CanvasView;
+use crate::view::{CanvasView, covered};
 
 pub const CONTEXT: &str = "PageEdit";
 
@@ -1065,7 +1065,7 @@ impl PageEditor {
                     .w(px(240.0))
                     .text_size(th.tokens.text.small),
                 window,
-                below.x,
+                below.x.max(px(covered(cx) + 8.0)),
                 [above.y, below.y],
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -1074,7 +1074,7 @@ impl PageEditor {
     }
 
     /// Where the popover of the source the selection is on goes, in window pixels: left, top and width. A block's is under its picture and as wide, an inline formula's starts at the formula, a link's under its text.
-    fn popover_frame(&self, n: &Nested, window: &Window) -> Option<(f32, f32, f32)> {
+    fn popover_frame(&self, n: &Nested, window: &Window, cx: &App) -> Option<(f32, f32, f32)> {
         const MIN_W: f32 = 240.0;
         let laid = self.ed.laid.as_ref()?;
         let rect = match n.kind {
@@ -1100,7 +1100,9 @@ impl PageEditor {
         );
         let vp = window.viewport_size();
         Some((
-            at.x.as_f32().min(vp.width.as_f32() - w - 8.0).max(8.0),
+            at.x.as_f32()
+                .min(vp.width.as_f32() - w - 8.0)
+                .max(covered(cx) + 8.0),
             (at.y.as_f32() + 6.0)
                 .min(vp.height.as_f32() - POPOVER_H - 8.0)
                 .max(8.0),
@@ -1120,7 +1122,7 @@ impl PageEditor {
     ) -> Option<gpui::Div> {
         let p = self.pop.as_ref()?;
         let n = self.ed.nested(doc)?;
-        let (x, y, w) = self.popover_frame(&n, window)?;
+        let (x, y, w) = self.popover_frame(&n, window, cx)?;
         let me = entity.clone();
         let w_ = &*window;
         let pop = panel(ink, paper, 10.0)
@@ -1312,7 +1314,7 @@ impl PageEditor {
                     .w(px(200.0))
                     .text_size(th.tokens.text.small),
                 window,
-                below.x,
+                below.x.max(px(covered(cx) + 8.0)),
                 [above.y, below.y],
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -1432,7 +1434,7 @@ impl PageEditor {
             }
         };
         let bar = panel(ink, paper, 8.0)
-            .left(at.x)
+            .left(at.x.max(px(covered(cx) + 8.0)))
             .top((at.y - px(40.0)).max(px(4.0)))
             .p(px(4.0))
             .gap(px(2.0))
@@ -1642,7 +1644,7 @@ impl PageEditor {
             }
         };
         let bar = panel(ink, paper, 8.0)
-            .left(at.x)
+            .left(at.x.max(px(covered(cx) + 8.0)))
             .top(at.y)
             .p(px(4.0))
             .gap(px(2.0))

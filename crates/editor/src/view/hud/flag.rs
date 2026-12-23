@@ -17,7 +17,11 @@ use myelin_core::{
 use ui::{Layout, Theme, icons};
 
 use super::{Chrome, PANEL, Popover, STATUS_EDGE_PX, is_plain};
-use crate::{Gate, blocks::flag, view::CanvasView};
+use crate::{
+    Gate,
+    blocks::flag,
+    view::{CanvasView, centring_size},
+};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -56,11 +60,6 @@ fn parts(block: &Block) -> (&str, &str) {
         BlockKind::Flag { type_id, label } => (type_id, label),
         _ => ("", ""),
     }
-}
-
-fn size_of(window: &Window) -> [f32; 2] {
-    let v = window.viewport_size();
-    [v.width.as_f32(), v.height.as_f32()]
 }
 
 fn save_type_name(id: &str, name: &str, cx: &mut Context<Chrome>) {
@@ -674,8 +673,9 @@ impl Chrome {
                 .tooltip(ui::tip(label, None))
         };
         let step = |forward: bool| {
-            self.act(move |this, window, _| {
-                this.session.step_flag(&this.doc, forward, size_of(window))
+            self.act(move |this, window, cx| {
+                let size = centring_size(window, cx);
+                this.session.step_flag(&this.doc, forward, size)
             })
         };
         let head = div()
@@ -812,8 +812,9 @@ impl Chrome {
                 div().flex_1().min_w_0().child(
                     ui::label_button(("flag-row", i), shown, false, th, layout)
                         .truncate()
-                        .on_click(self.act(move |this, window, _| {
-                            this.session.focus_flag(&this.doc, id, size_of(window))
+                        .on_click(self.act(move |this, window, cx| {
+                            let size = centring_size(window, cx);
+                            this.session.focus_flag(&this.doc, id, size)
                         })),
                 ),
             )

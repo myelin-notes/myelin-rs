@@ -25,7 +25,7 @@ pub use style::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
 };
 
-use super::{CanvasView, NoteView};
+use super::{CanvasView, NoteView, centring_size, covered};
 use crate::blocks::page::PageRenderer;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
@@ -694,10 +694,11 @@ impl Chrome {
         let lock = c.session.selected_lock(&c.doc);
         let can_delete = c.session.can_delete_selected(&c.doc);
         let (v, insets) = (window.viewport_size(), c.insets.effective());
+        let left = insets.left.as_f32().max(covered(cx));
         let area = [
-            insets.left.as_f32(),
+            left,
             insets.top.as_f32(),
-            (v.width - insets.left - insets.right).as_f32(),
+            v.width.as_f32() - left - insets.right.as_f32(),
             (v.height - insets.top - insets.bottom).as_f32(),
         ];
         ui::presence("selection-bar", shown.is_some(), th, window, cx, |phase| {
@@ -1219,10 +1220,8 @@ impl Chrome {
             layout,
         )
         .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.ruler), None))
-        .on_click(self.act(|this, window, _| {
-            let v = window.viewport_size();
-            this.session
-                .toggle_ruler([v.width.as_f32(), v.height.as_f32()]);
+        .on_click(self.act(|this, window, cx| {
+            this.session.toggle_ruler(centring_size(window, cx));
         }));
         let bar = ui::bar(th, vertical)
             .child(insert)
@@ -1359,14 +1358,14 @@ impl Chrome {
                 .absolute()
                 .top(insets.top)
                 .bottom(insets.bottom)
-                .left(px(RAIL_EDGE_PX))
+                .left(px(covered(cx) + RAIL_EDGE_PX))
                 .flex()
                 .items_center()
                 .child(rail)
         } else {
             div()
                 .absolute()
-                .left_0()
+                .left(px(covered(cx)))
                 .right_0()
                 .bottom(insets.bottom + px(12.))
                 .flex()
@@ -1409,10 +1408,12 @@ impl Chrome {
                     layout,
                 )
                 .tooltip(ui::tip(ui::t!(cx, canvas.statusBar.fitContent), None))
-                .on_click(self.act(|this, window, _| {
+                .on_click(self.act(|this, window, cx| {
                     let v = window.viewport_size();
+                    let left = covered(cx);
                     this.session
-                        .fit_content(&this.doc, [v.width.as_f32(), v.height.as_f32()]);
+                        .fit_content(&this.doc, [v.width.as_f32() - left, v.height.as_f32()]);
+                    this.session.camera.offset[0] += left / this.session.camera.zoom;
                 })),
             )
             .child(

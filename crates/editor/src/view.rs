@@ -229,6 +229,32 @@ type Feeds = (
     Rc<Feed<PencilGesture>>,
 );
 
+/// Width of the window's left edge that another panel covers. The canvas still draws under it, so only what must
+/// stay reachable moves clear.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Covered(pub f32);
+
+impl gpui::Global for Covered {}
+
+pub(crate) fn covered(cx: &App) -> f32 {
+    cx.try_global::<Covered>().map_or(0.0, |c| c.0)
+}
+
+/// The middle of the uncovered part of the window.
+pub(crate) fn visible_center(window: &Window, cx: &App) -> [f32; 2] {
+    let v = window.viewport_size();
+    [
+        (v.width.as_f32() + covered(cx)) / 2.0,
+        v.height.as_f32() / 2.0,
+    ]
+}
+
+/// A size whose middle is `visible_center`, for camera and placement calls that centre in the viewport.
+pub(crate) fn centring_size(window: &Window, cx: &App) -> [f32; 2] {
+    let v = window.viewport_size();
+    [v.width.as_f32() + covered(cx), v.height.as_f32()]
+}
+
 /// Subscribes to the platform's input and insets, which have one subscriber: the canvas on screen.
 fn subscribe_input(cx: &mut Context<CanvasView>) -> Feeds {
     let pen = Feed::new(pen::subscribe());
@@ -452,6 +478,7 @@ impl CanvasView {
         cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
         window.focus(&focus, cx);
+        cx.observe_global::<Covered>(|_, cx| cx.notify()).detach();
         crate::blocks::flag::observe(cx);
         tablet::install(window);
         let (pen, touch, pencil) = subscribe_input(cx);

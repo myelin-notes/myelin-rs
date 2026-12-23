@@ -6,7 +6,7 @@ use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget, wgpu};
 use myelin_core::camera::Camera;
 use ui::Theme;
 
-use super::{CanvasView, Editor, NoteView, gpu_state};
+use super::{CanvasView, Editor, NoteView, covered, gpu_state};
 use crate::{render::Renderer, textures::Raster};
 
 pub const MAX_SIDE: f32 = 600.0;
@@ -142,6 +142,20 @@ pub fn framing(offset: [f32; 2], zoom: f32, viewport: [f32; 2]) -> Option<Framin
     })
 }
 
+/// `framing` of what shows to the right of a panel covering `left` px.
+pub fn visible_framing(
+    offset: [f32; 2],
+    zoom: f32,
+    viewport: [f32; 2],
+    left: f32,
+) -> Option<Framing> {
+    framing(
+        [offset[0] - left / zoom, offset[1]],
+        zoom,
+        [viewport[0] - left, viewport[1]],
+    )
+}
+
 /// Bytes per row of a texture-to-buffer copy, which wgpu pads.
 pub fn padded_row(width: u32) -> u32 {
     (width * 4).next_multiple_of(wgpu::COPY_BYTES_PER_ROW_ALIGNMENT)
@@ -197,7 +211,7 @@ impl NoteView {
 impl CanvasView {
     fn thumbnail(&mut self, leaving: bool, cx: &App) -> Option<Shot> {
         let camera = &self.session.camera;
-        let framing = framing(camera.offset, camera.zoom, self.viewport?)?;
+        let framing = visible_framing(camera.offset, camera.zoom, self.viewport?, covered(cx))?;
         let gpu = self.gpu.as_mut()?;
         if gpu.ctx.window.as_ref().is_some_and(|w| w.device_lost()) {
             return None;
