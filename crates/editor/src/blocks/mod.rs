@@ -101,6 +101,8 @@ pub struct PrepareCtx<'a> {
     pub card: [f32; 4],
     pub soft: [f32; 4],
     pub editing: Option<BlockId>,
+    /// Drawing a thumbnail: leave out what only the live view shows.
+    pub(crate) still: bool,
 }
 
 impl PrepareCtx<'_> {

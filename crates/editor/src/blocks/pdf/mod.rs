@@ -96,7 +96,12 @@ impl PdfRenderer {
                     (max[0] - r[0]) / s,
                     (max[1] - r[1]) / s,
                 ];
-                let tiles = layout::tiles(size, vis, b);
+                // A thumbnail makes do with the whole-page raster.
+                let tiles = if ctx.still {
+                    Vec::new()
+                } else {
+                    layout::tiles(size, vis, b)
+                };
                 let keys: Vec<_> = std::iter::once((key, 0))
                     .chain(tiles.iter().map(|t| (key_of(blob, i, *t), 0)))
                     .collect();

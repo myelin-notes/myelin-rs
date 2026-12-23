@@ -372,6 +372,13 @@ impl Session {
         id
     }
 
+    pub(crate) fn gesturing(&self) -> bool {
+        self.live.is_some()
+            || self.snapped.is_some()
+            || self.finger_drag.is_some()
+            || !self.sel.is_idle()
+    }
+
     pub fn animating(&self) -> bool {
         self.live.is_some()
             || self.snapped.is_some()

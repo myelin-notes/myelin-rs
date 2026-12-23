@@ -17,9 +17,11 @@ pub use blocks::flag::{FlagHost, TypeTest, set_flag_types};
 pub use blocks::image::{Fetched, ImageFetcher, MAX_URL_BYTES};
 pub use myelin_core::doc::{CanvasColorMode, CanvasPattern};
 pub use myelin_core::repository::new_uuid;
+#[cfg(not(target_family = "wasm"))]
+pub use view::thumbnail::Shot;
 pub use view::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
-    Editor, NoteView, SwatchStore, TextStore,
+    Editor, NoteView, SwatchStore, TextStore, thumbnail,
 };
 
 pub fn bind_text_input_keys(cx: &mut gpui::App) {

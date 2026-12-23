@@ -150,6 +150,8 @@ pub struct TextureCache {
     in_flight: HashSet<TextureKey>,
     running: usize,
     wanted: HashSet<TextureKey>,
+    /// Some request since `take_missing` had nothing to show yet.
+    missing: bool,
     // shortcut: a failed job is never retried; clear this on document reload if jobs can fail transiently.
     failed: HashSet<TextureKey>,
 }
@@ -184,6 +186,7 @@ impl TextureCache {
             in_flight: HashSet::new(),
             running: 0,
             wanted: HashSet::new(),
+            missing: false,
             failed: HashSet::new(),
         }
     }
@@ -264,6 +267,9 @@ impl TextureCache {
         job: impl FnOnce(&[usize]) -> Vec<Option<Raster>> + Send + 'static,
     ) {
         self.wanted.extend(keys);
+        self.missing |= keys
+            .iter()
+            .any(|k| !self.store.map.contains_key(&k.0) && !self.failed.contains(k));
         let known = |k: &TextureKey| {
             self.store.contains(*k)
                 || self.in_flight.contains(k)
@@ -276,6 +282,10 @@ impl TextureCache {
         }
         let group = missing.iter().map(|&i| keys[i]).collect();
         self.queue.push((group, Box::new(move || job(&missing))));
+    }
+
+    pub(crate) fn take_missing(&mut self) -> bool {
+        std::mem::take(&mut self.missing)
     }
 
     /// Exact bucket if present, else the nearest, so stale content shows while the sharp one renders.

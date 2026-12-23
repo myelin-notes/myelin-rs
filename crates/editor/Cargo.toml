@@ -126,3 +126,7 @@ harness = false
 [[test]]
 name = "text_box_ui"
 harness = false
+
+[[test]]
+name = "thumbnail"
+harness = false

@@ -56,6 +56,8 @@ mod clipboard;
 mod hud;
 mod text_bar;
 pub use text_bar::TextStore;
+pub mod thumbnail;
+use thumbnail::{Still, Target};
 
 pub use hud::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
@@ -104,8 +106,8 @@ impl<T: 'static> Feed<T> {
 }
 
 struct Gpu {
-    ctx: WgpuContextHandle,
-    target: WgpuRenderTarget,
+    ctx: thumbnail::Context,
+    target: Target,
     renderer: Renderer,
     textures: TextureCache,
     text: TextRenderer,
@@ -143,6 +145,8 @@ pub struct CanvasView {
     pen_buf: Vec<(PenSample, Instant)>,
     touch_buf: Vec<(TouchEvent, Instant)>,
     gpu: Option<Gpu>,
+    /// The window size the last frame drew for, in logical pixels.
+    viewport: Option<[f32; 2]>,
     /// Stands in for the GPU's page renderer so headless tests reach page controls.
     pub(crate) headless_page: Option<PageRenderer>,
     edit: Edit,
@@ -251,9 +255,9 @@ fn subscribe_input(cx: &mut Context<CanvasView>) -> Feeds {
 
 /// The GPU state of one note: caches are keyed by ids that another note may repeat.
 fn gpu_state(
-    ctx: WgpuContextHandle,
+    ctx: thumbnail::Context,
     renderer: Renderer,
-    target: WgpuRenderTarget,
+    target: Target,
     window: &Window,
     executor: BackgroundExecutor,
     wake: UnboundedSender<()>,
@@ -458,6 +462,7 @@ impl CanvasView {
             pen_buf: Vec::new(),
             touch_buf: Vec::new(),
             gpu: None,
+            viewport: None,
             headless_page: None,
             edit: Edit::default(),
             doc: new_document(cx.try_global::<audio::PeerId>().map(|p| p.0.as_str())),
@@ -495,6 +500,10 @@ impl CanvasView {
     }
 
     fn ensure_gpu(&mut self, window: &Window) {
+        // A test's device stands in for the window's.
+        if self.gpu.as_ref().is_some_and(|g| g.ctx.window.is_none()) {
+            return;
+        }
         let Some(ctx) = WgpuContextHandle::from_window(window).filter(|c| !c.device_lost())
         else {
             self.gpu = None;
@@ -503,15 +512,15 @@ impl CanvasView {
         if self
             .gpu
             .as_ref()
-            .is_some_and(|g| !ctx.is_same_device(&g.ctx))
+            .is_some_and(|g| !g.ctx.window.as_ref().is_some_and(|w| ctx.is_same_device(w)))
         {
             self.gpu = None;
         }
         if self.gpu.is_none() {
             let renderer = Renderer::new(ctx.device(), ctx.queue(), ctx.texture_format());
-            let target = WgpuRenderTarget::new(&ctx, target_size(window));
+            let target = Target::Window(WgpuRenderTarget::new(&ctx, target_size(window)));
             self.gpu = Some(gpu_state(
-                ctx,
+                thumbnail::Context::new(ctx),
                 renderer,
                 target,
                 window,
@@ -718,13 +727,29 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn render_gpu(&mut self, window: &Window, th: &Theme, cx: &App) {
+    fn render_window(&mut self, window: &Window, th: &Theme, cx: &App) {
+        let Some(gpu) = self.gpu.as_mut() else { return };
+        let vp = window.viewport_size();
+        let vp = [vp.width.as_f32(), vp.height.as_f32()];
+        gpu.target.resize(&gpu.ctx, target_size(window));
+        self.viewport = Some(vp);
+        self.render_gpu(vp, window.scale_factor(), None, th, cx);
+    }
+
+    fn render_gpu(
+        &mut self,
+        vp: [f32; 2],
+        scale: f32,
+        still: Option<&Still>,
+        th: &Theme,
+        cx: &App,
+    ) {
         let Some(gpu) = self.gpu.as_mut() else { return };
         let started = Instant::now();
-        let (vp, scale) = (window.viewport_size(), window.scale_factor());
         let (device, queue) = (gpu.ctx.device(), gpu.ctx.queue());
-        gpu.target.resize(&gpu.ctx, target_size(window));
-        gpu.textures.begin_frame(device, queue);
+        if still.is_none() {
+            gpu.textures.begin_frame(device, queue);
+        }
         let doc = &self.doc;
         gpu.layers.retain(|id, c| {
             doc.layers()
@@ -739,14 +764,16 @@ impl CanvasView {
             cache.ink.sync(doc, l);
             cache.gpu.sync(device, queue, &mut cache.ink);
         }
-        let srgb = gpu.target.format().is_srgb();
+        let srgb = gpu.ctx.texture_format().is_srgb();
         macro_rules! rgba {
             ($c:expr) => {
                 [$c.red, $c.green, $c.blue, $c.alpha]
             };
         }
         let mut colors = Palette::of(doc);
-        if let Some((index, rgb)) = self.session.live_color() {
+        if still.is_none()
+            && let Some((index, rgb)) = self.session.live_color()
+        {
             colors.preview(index, rgb);
         }
         gpu.renderer
@@ -758,7 +785,10 @@ impl CanvasView {
         });
 
         let pen = self.session.live_pen().unwrap_or_default();
-        let mut points: Vec<_> = self.session.live_points().copied().collect();
+        let mut points: Vec<_> = match still {
+            Some(_) => Vec::new(),
+            None => self.session.live_points().copied().collect(),
+        };
         stroke::dedupe(&mut points);
         let live = stroke::from_pen_points(&points, pen.color, pen.dashed.then_some(pen.width));
         self.live.clear();
@@ -773,8 +803,8 @@ impl CanvasView {
             None => None,
         };
 
-        let camera = &self.session.camera;
-        let (mut min, mut max) = camera.visible([vp.width.as_f32(), vp.height.as_f32()]);
+        let camera = still.map_or(&self.session.camera, |s| &s.camera);
+        let (mut min, mut max) = camera.visible(vp);
         let margin = MARGIN_PX / camera.zoom;
         (min, max) = (
             [min[0] - margin, min[1] - margin],
@@ -784,7 +814,10 @@ impl CanvasView {
         let active = self.session.active_layer(doc);
         let visible: Vec<_> = doc.layers().iter().filter(|l| l.visible).collect();
 
-        let drags = self.session.stroke_drags(doc);
+        let drags = match still {
+            Some(_) => Vec::new(),
+            None => self.session.stroke_drags(doc),
+        };
         // Like myelin's per-element offset: a pure move redraws the strokes' uploaded records shifted, so a drag costs nothing per point.
         self.drag.start(&drags, lod);
         self.moved.resize_with(visible.len(), Vec::new);
@@ -866,17 +899,15 @@ impl CanvasView {
             .unwrap_or_default();
         let style = hud::appearance(&doc.canvas_style(), &doc.blobs, &defaults);
         let pattern = style.pattern;
-        let tile = style.tile.and_then(|tile| {
+        // The legacy app's thumbnails leave out the canvas pattern and background.
+        let tile = style.tile.filter(|_| still.is_none()).and_then(|tile| {
             let key = crate::blocks::page::widget::key("canvas-tile", &tile.blob, false);
             if let Some(bytes) = tile.bytes {
                 gpu.textures.request(key, 0, move || {
                     crate::blocks::page::widget::decode_raster(&bytes)
                 });
             }
-            let [w, h] = [
-                vp.width.as_f32() / camera.zoom,
-                vp.height.as_f32() / camera.zoom,
-            ];
+            let [w, h] = [vp[0] / camera.zoom, vp[1] / camera.zoom];
             let [tw, th] = tile.world_size;
             let [x, y] = camera.offset.map(|v| -v);
             let [u, v] = [(x.rem_euclid(tw) / tw), (y.rem_euclid(th) / th)];
@@ -935,7 +966,7 @@ impl CanvasView {
                 offset: camera.offset,
                 zoom: camera.zoom,
                 scale,
-                viewport_px: [vp.width.as_f32() * scale, vp.height.as_f32() * scale],
+                viewport_px: [vp[0] * scale, vp[1] * scale],
                 device,
                 queue,
                 textures: &mut gpu.textures,
@@ -948,7 +979,8 @@ impl CanvasView {
                 dark: th.dark,
                 card,
                 soft,
-                editing: self.session.editing(),
+                editing: self.session.editing().filter(|_| still.is_none()),
+                still: still.is_some(),
             };
             let mut i = 0;
             while i < blocks.len() {
@@ -961,11 +993,7 @@ impl CanvasView {
                         let size = [0, 1].map(|i| (max[i] - min[i]) * zoom * scale);
                         ([-min[0], -min[1]], zoom, size)
                     }
-                    None => (
-                        camera.offset,
-                        camera.zoom,
-                        [vp.width.as_f32() * scale, vp.height.as_f32() * scale],
-                    ),
+                    None => (camera.offset, camera.zoom, [vp[0] * scale, vp[1] * scale]),
                 };
                 (ctx.offset, ctx.zoom, ctx.viewport_px) = (offset, zoom, size);
                 match blocks[i].el.kind {
@@ -983,12 +1011,21 @@ impl CanvasView {
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx, doc),
                     BlockKind::Image(_) => crate::blocks::image::prepare(
                         &mut ctx,
-                        self.session.crop_of(doc, blocks[i].el.id),
+                        self.session
+                            .crop_of(doc, blocks[i].el.id)
+                            .filter(|_| still.is_none()),
                     ),
+                    // The legacy app's thumbnails leave flags out.
+                    BlockKind::Flag { .. } if still.is_some() => {}
                     BlockKind::Flag { .. } => {
                         crate::blocks::flag::prepare(&mut ctx, &self.session.flag_types)
                     }
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
+                    // Its output is a web view or gpui elements, which a still can't hold.
+                    BlockKind::CodeOutput { .. } if still.is_some() => {
+                        let fill = ctx.soft.map(|v| v * 0.13);
+                        ctx.quads.push(Quad::rounded(blocks[i].rect, 10.0, fill));
+                    }
                     BlockKind::CodeOutput { .. } => {}
                     BlockKind::Widget { .. } => crate::blocks::widget::prepare(&mut ctx, srgb),
                     BlockKind::Shape { .. } => {} // drawn with the ink so it layers and previews drags like a stroke
@@ -1113,10 +1150,12 @@ impl CanvasView {
                 }
             }
         }
-        gpu.pdf.end_frame();
-        gpu.text.end_frame();
-        gpu.page.end_frame(&self.session.flow);
-        gpu.textures.end_frame();
+        if still.is_none() {
+            gpu.pdf.end_frame();
+            gpu.text.end_frame();
+            gpu.page.end_frame(&self.session.flow);
+            gpu.textures.end_frame();
+        }
         // One submission group per visible block or contiguous ink run.
         // Culled blocks don't break ink batches. Preview overlays come last.
         let mut groups: Vec<(usize, BlockDraw, Option<usize>, bool)> = Vec::new();
@@ -1305,17 +1344,21 @@ impl CanvasView {
             ),
             None => target_color(rgba!(gpui::hsla_to_rgba(inherited)), srgb),
         };
-        let [r, g, b, _] = resolve_color(style.background, th.tokens.palette.page);
+        let custom = style.background.filter(|_| still.is_none());
+        let [r, g, b, _] = resolve_color(custom, th.tokens.palette.page);
         let frame = Frame {
             offset: camera.offset,
             zoom: camera.zoom,
             scale,
-            viewport_px: [
-                gpu.target.size().width.0 as f32,
-                gpu.target.size().height.0 as f32,
-            ],
+            viewport_px: still
+                .map_or_else(|| gpu.target.size(), |s| s.size)
+                .map(|v| v as f32),
+            // Opaque even in a still: the highlighter passes keep their coverage in the target's alpha.
             background: [r, g, b, 1.0],
-            pattern,
+            pattern: match still {
+                Some(_) => myelin_core::doc::CanvasPattern::Blank,
+                None => pattern,
+            },
             grid_color: resolve_color(style.pattern_color, th.tokens.palette.canvas_grid),
             tile,
             layers: &draws,
@@ -1331,7 +1374,12 @@ impl CanvasView {
             color_atlas: gpu.text.color_bind_group(),
             placed: &self.placed,
         };
-        self.stats.instances = gpu.renderer.draw(device, queue, gpu.target.view(), &frame);
+        let view = still.map_or_else(|| gpu.target.view(), |s| &s.view);
+        let instances = gpu.renderer.draw(device, queue, view, &frame);
+        if still.is_some() {
+            return;
+        }
+        self.stats.instances = instances;
         self.stats.lod = lod;
         let ms = started.elapsed().as_secs_f32() * 1000.0;
         self.stats.gpu_ms += 0.1 * (ms - self.stats.gpu_ms);
@@ -1401,7 +1449,7 @@ impl Render for CanvasView {
         if self.session.animating() || self.audio.animating() || self.runs.live() || moved {
             window.request_animation_frame();
         }
-        self.render_gpu(window, &th, cx);
+        self.render_window(window, &th, cx);
         self.pdf_ui.extract(&self.doc, cx);
 
         let area = div().absolute().size_full().child(
@@ -1526,12 +1574,16 @@ impl Render for CanvasView {
             )
             .on_scroll_wheel(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .on_pinch(cx.listener(|this, e, _, cx| this.pinch(e, cx)))
-            .children(self.gpu.as_ref().map(|g| {
-                g.target
-                    .surface()
-                    .object_fit(ObjectFit::Fill)
-                    .absolute()
-                    .size_full()
+            .children(self.gpu.as_ref().and_then(|g| {
+                match &g.target {
+                    Target::Window(t) => Some(
+                        t.surface()
+                            .object_fit(ObjectFit::Fill)
+                            .absolute()
+                            .size_full(),
+                    ),
+                    Target::Offscreen(_) => None,
+                }
             }))
             .when_some(ruler_cursor, |d, c| d.cursor(c))
             .child(area)
