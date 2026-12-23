@@ -1,5 +1,6 @@
 pub mod config;
 mod flags;
+pub mod library;
 pub mod manifest;
 pub mod outbox;
 pub mod remote;
