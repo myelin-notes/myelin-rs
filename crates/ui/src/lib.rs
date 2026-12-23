@@ -20,7 +20,7 @@ pub use hud::*;
 pub use layout::{FormFactor, Layout};
 pub use presence::{EnterAnimation, PresenceState, enter, presence};
 pub use theme::{ButtonVariant, Theme};
-pub use toast::{toast, toast_action, toast_error, toasts};
+pub use toast::{dismiss_toast, toast, toast_action, toast_error, toasts};
 
 use gpui::{Div, ElementId, Role, SharedString, Stateful, div, prelude::*};
 
