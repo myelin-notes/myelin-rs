@@ -7,6 +7,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, Ordering},
     },
+    time::{Duration, Instant},
 };
 
 use myelin_core::{
@@ -324,4 +325,51 @@ pub fn parse_viewports(bytes: &[u8]) -> Viewports {
         .filter_map(|(id, v)| Some((id, serde_json::from_value(v).ok()?)))
         .filter(|(_, v): &(String, Viewport)| v.zoom > 0.0)
         .collect()
+}
+
+/// A thumbnail follows the last edit by this much,
+pub const THUMBNAIL_AFTER_EDIT: Duration = Duration::from_secs(30);
+/// and a note opened without one by this much.
+pub const THUMBNAIL_WHEN_MISSING: Duration = Duration::from_secs(3);
+const THUMBNAIL_RETRY: Duration = Duration::from_secs(1);
+const THUMBNAIL_RETRIES: u8 = 3;
+
+/// When a note on screen is next due a thumbnail.
+#[derive(Default)]
+pub struct ThumbnailDue {
+    at: Option<Instant>,
+    retries: u8,
+}
+
+impl ThumbnailDue {
+    pub fn edited(&mut self, now: Instant) {
+        (self.at, self.retries) = (Some(now + THUMBNAIL_AFTER_EDIT), 0);
+    }
+
+    pub fn missing(&mut self, now: Instant) {
+        self.at.get_or_insert(now + THUMBNAIL_WHEN_MISSING);
+    }
+
+    /// Now is a bad moment, such as halfway through a drag.
+    pub fn postpone(&mut self, now: Instant) {
+        self.at = Some(now + THUMBNAIL_RETRY);
+    }
+
+    /// The one just taken lacked something still loading; asks for another, a few times at most.
+    pub fn incomplete(&mut self, now: Instant) {
+        if self.retries < THUMBNAIL_RETRIES {
+            self.retries += 1;
+            self.postpone(now);
+        }
+    }
+
+    /// How long until it is due, zero if it is; `None` when nothing is pending.
+    pub fn wait(&self, now: Instant) -> Option<Duration> {
+        Some(self.at?.saturating_duration_since(now))
+    }
+
+    /// Takes the pending one, if any: it is being drawn now, or never will be.
+    pub fn take(&mut self) -> bool {
+        self.at.take().is_some()
+    }
 }

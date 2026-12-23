@@ -6,12 +6,13 @@ use gpui::{App, Context, Entity, Task};
 use myelin_core::{
     doc::Document,
     repository::{
-        FsStorage, Repository, RepositoryConfig, library::Library, remote::oauth::now_ms,
+        FsStorage, Node, Repository, RepositoryConfig, library::Library, remote::oauth::now_ms,
     },
 };
 
 use crate::{
     sync::{RepoEvent, RepositorySync, SharedRepository},
+    thumbnails::Thumbnails,
     writer::Touched,
 };
 
@@ -36,6 +37,7 @@ struct PendingDelete {
 
 pub struct LibraryStore {
     sync: Entity<RepositorySync>,
+    thumbnails: Entity<Thumbnails>,
     /// The repository `library` was read from.
     repository: Option<SharedRepository>,
     library: Option<Box<Library>>,
@@ -54,7 +56,11 @@ fn tag_names(registry: &serde_json::Value) -> impl Iterator<Item = &str> {
 }
 
 impl LibraryStore {
-    pub fn new(sync: Entity<RepositorySync>, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        sync: Entity<RepositorySync>,
+        thumbnails: Entity<Thumbnails>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         cx.subscribe(&sync, Self::on_repository).detach();
         cx.observe(&sync, |this, _, cx| {
             let state = this.state(cx);
@@ -65,6 +71,7 @@ impl LibraryStore {
         .detach();
         Self {
             sync,
+            thumbnails,
             repository: None,
             library: None,
             tags: Vec::new(),
@@ -148,8 +155,10 @@ impl LibraryStore {
                         .map(str::to_owned)
                         .collect();
                     library.apply(&delta.upserted, gone.iter().map(String::as_str));
+                    self.forget_thumbnails(&delta.upserted, gone, cx);
                 } else if nodes {
                     library.apply(&delta.upserted, delta.removed.iter().map(String::as_str));
+                    self.forget_thumbnails(&delta.upserted, delta.removed.clone(), cx);
                 }
                 let tags = !tag_names(&delta.settings.tag_registry)
                     .eq(self.tags.iter().map(String::as_str));
@@ -170,6 +179,18 @@ impl LibraryStore {
                 cx.notify();
             }
         }
+    }
+
+    /// Keeps thumbnails in step with what a write or a sync removed, or brought back.
+    fn forget_thumbnails(&self, upserted: &[Node], removed: Vec<String>, cx: &mut App) {
+        self.thumbnails.update(cx, |t, cx| {
+            if let Some(files) = t.files() {
+                files.restore(upserted.iter().map(|n| n.id.as_str()));
+            }
+            if !removed.is_empty() {
+                t.remove(removed, cx);
+            }
+        });
     }
 
     fn not_ready(cx: &mut App) {
@@ -368,11 +389,16 @@ impl LibraryStore {
             return;
         };
         let ids = delete.ids.clone();
+        // Removed in the write itself, which quitting waits for and a repository switch still reports nothing of.
+        let files = self.thumbnails.read(cx).files().cloned();
         let done = self
             .sync
             .read(cx)
             .write(cx, delete.repository.clone(), move |r| {
                 let removed = r.delete_many(&ids)?;
+                if let Some(files) = files {
+                    files.remove(&removed);
+                }
                 Ok(((), Touched::from(removed)))
             });
         cx.spawn(async move |this, cx| {

@@ -9,7 +9,7 @@ use std::{
 
 use client::{
     store::LibraryState,
-    sync,
+    sync, thumbnails,
     workspace::{self, OpenError, OpenState, Workspace},
     writer::Touched,
 };
@@ -417,6 +417,140 @@ fn the_camera_is_remembered_per_note() {
     );
 }
 
+impl Desk {
+    /// Gives the canvas a GPU; `false` where there is none.
+    fn gpu(&mut self) -> bool {
+        let editor = self.editor.clone();
+        let found = self
+            .ui
+            .cx
+            .update_window(self.ui.window, |_, window, cx| {
+                editor.update(cx, |e, cx| e.use_test_gpu(window, cx))
+            })
+            .unwrap();
+        if !found {
+            eprintln!("GPU test skipped: no adapter");
+        }
+        self.settle();
+        found
+    }
+
+    fn thumbnail(&self, id: &str) -> PathBuf {
+        self.data.join("thumbnails").join(format!("{id}.png"))
+    }
+
+    /// Lets renders in flight reach the disk; the GPU and the files take real time.
+    fn drain_renders(&mut self) {
+        for _ in 0..40 {
+            self.pass(Duration::from_millis(5));
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    }
+
+    fn image(&mut self, id: &str) -> Option<gpui::Size<gpui::DevicePixels>> {
+        let id = id.to_owned();
+        self.ui.cx.update(|cx| {
+            thumbnails::global(cx).update(cx, |t, cx| t.image(&id, 300, cx).map(|i| i.size(0)))
+        })
+    }
+}
+
+fn thumbnails_follow_edits_and_leaving_and_go_with_a_committed_delete() {
+    let (mut app, a, b) = open("thumbnails");
+    if !app.gpu() {
+        return;
+    }
+    app.open_note(&a);
+    app.pass(Duration::from_secs(4));
+    app.drain_renders();
+    assert!(
+        !app.thumbnail(&a).exists(),
+        "an empty note keeps the placeholder"
+    );
+
+    app.canvas(|doc, _| draw(doc, 3));
+    app.pass(Duration::from_secs(29));
+    app.drain_renders();
+    assert!(!app.thumbnail(&a).exists(), "not yet 30 s");
+    app.pass(Duration::from_secs(2));
+    app.drain_renders();
+    assert!(app.thumbnail(&a).exists());
+
+    // Leaving draws at once, and only when something is pending.
+    std::fs::remove_file(app.thumbnail(&a)).unwrap();
+    app.canvas(|doc, _| draw(doc, 1));
+    app.open_note(&b);
+    app.drain_renders();
+    assert!(app.thumbnail(&a).exists(), "drawn on leaving");
+    std::fs::remove_file(app.thumbnail(&a)).unwrap();
+    app.pass(Duration::from_secs(40));
+    app.drain_renders();
+    assert!(!app.thumbnail(&a).exists(), "once");
+    assert!(!app.thumbnail(&b).exists(), "never edited, and empty");
+
+    // Opened with strokes and no file: one after a short wait.
+    app.open_note(&a);
+    app.drain_renders();
+    app.pass(Duration::from_secs(4));
+    app.drain_renders();
+    assert!(app.thumbnail(&a).exists(), "a missing one is made");
+    assert_eq!(app.image(&a), None, "decoding");
+    app.drain_renders();
+    assert_eq!(
+        app.image(&a).map(|s| s.width.0),
+        Some(300),
+        "no larger than asked"
+    );
+
+    // A pending delete keeps it, the committed one removes it, and the render on closing stays gone.
+    app.canvas(|doc, _| draw(doc, 1));
+    app.delete(&a);
+    app.drain_renders();
+    assert!(app.thumbnail(&a).exists(), "undo would keep it");
+    app.pass(Duration::from_secs(7));
+    app.drain_renders();
+    assert!(!app.exists(&a));
+    assert!(!app.thumbnail(&a).exists());
+    assert_eq!(app.image(&a), None);
+}
+
+fn a_decode_overtaken_by_a_delete_or_a_new_render_is_dropped() {
+    let (mut app, a, b) = open("decode");
+    let write = |path: PathBuf, width: u32| {
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let raster = editor::textures::Raster {
+            width,
+            height: 10,
+            rgba: vec![255; width as usize * 40],
+        };
+        std::fs::write(path, thumbnails::encode(&raster).unwrap()).unwrap();
+    };
+    write(app.thumbnail(&a), 20);
+    write(app.thumbnail(&b), 20);
+
+    assert_eq!(app.image(&a), None);
+    let id = a.clone();
+    app.ui
+        .cx
+        .update(|cx| thumbnails::global(cx).update(cx, |t, cx| t.remove(vec![id], cx)));
+    app.settle();
+    assert_eq!(app.image(&a), None, "removed while decoding");
+
+    assert_eq!(app.image(&b), None);
+    let id = b.clone();
+    app.ui.cx.update(|cx| {
+        let raster = editor::textures::Raster {
+            width: 32,
+            height: 20,
+            rgba: vec![255; 32 * 20 * 4],
+        };
+        let pixels = gpui::Task::ready(Some(raster));
+        thumbnails::global(cx).update(cx, |t, cx| t.store(&id, pixels, cx))
+    });
+    app.settle();
+    assert_eq!(app.image(&b).map(|s| s.width.0), Some(32));
+}
+
 fn print_ui_thread_costs() {
     let data = home("cost");
     let mut repo = Repository::open(FsStorage(root(&data))).unwrap();
@@ -506,6 +640,8 @@ fn main() {
         a_synced_change_merges_without_becoming_a_local_edit,
         a_synced_change_waits_while_a_text_box_is_open,
         the_camera_is_remembered_per_note,
+        thumbnails_follow_edits_and_leaving_and_go_with_a_committed_delete,
+        a_decode_overtaken_by_a_delete_or_a_new_render_is_dropped,
         print_ui_thread_costs
     );
 }

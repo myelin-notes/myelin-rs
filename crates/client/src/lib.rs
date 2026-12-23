@@ -9,6 +9,8 @@ pub mod settings;
 #[cfg(not(target_family = "wasm"))]
 pub mod store;
 pub mod tab_bar;
+#[cfg(not(target_family = "wasm"))]
+pub mod thumbnails;
 pub mod toolbar;
 #[cfg(not(target_family = "wasm"))]
 mod transcription;

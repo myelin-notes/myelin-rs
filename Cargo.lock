@@ -1039,6 +1039,7 @@ dependencies = [
  "gpui-ce",
  "gpui-ce-fonts",
  "gpui_ce_platform",
+ "image",
  "log",
  "mimalloc",
  "myelin-core",

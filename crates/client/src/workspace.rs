@@ -19,8 +19,10 @@ use myelin_core::{
 use crate::{
     store::LibraryStore,
     sync::{self, RepoEvent, RepositorySync, SharedRepository},
+    thumbnails::{self, Thumbnails},
     writer::{
-        self, Next, Offset, SaveState, Viewport, Viewports, Why, load_document, parse_viewports,
+        self, Next, Offset, SaveState, ThumbnailDue, Viewport, Viewports, Why, load_document,
+        parse_viewports,
     },
 };
 
@@ -32,6 +34,7 @@ const RETRY: Duration = Duration::from_secs(5);
 const VIEWPORT_DELAY: Duration = Duration::from_millis(250);
 const RECORDING_PUMP: Duration = Duration::from_secs(1);
 const VIEWPORT_FILE: &str = "viewport-state.json";
+const THUMBNAIL_DIR: &str = "thumbnails";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OpenError {
@@ -64,6 +67,8 @@ struct Note {
     /// The first and last edit not yet captured.
     edited: Option<(Instant, Instant)>,
     timer: Option<Task<()>>,
+    thumbnail: ThumbnailDue,
+    thumbnail_timer: Option<Task<()>>,
     /// Stored changes waiting for the open text box to close.
     held: Vec<Snapshot>,
     camera: (f32, [f32; 2]),
@@ -76,6 +81,7 @@ pub struct Workspace {
     editor: Entity<Editor>,
     sync: Entity<RepositorySync>,
     store: Entity<LibraryStore>,
+    thumbnails: Entity<Thumbnails>,
     state: OpenState,
     /// The key of the note on screen.
     current: Option<u64>,
@@ -117,7 +123,9 @@ pub fn global(cx: &App) -> Entity<Workspace> {
 impl Workspace {
     fn new(editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let sync = sync::global(cx);
-        let store = cx.new(|cx| LibraryStore::new(sync.clone(), cx));
+        let data = platform_adapter::app_data_dir();
+        let thumbnails = thumbnails::init(data.as_ref().map(|d| d.join(THUMBNAIL_DIR)), cx);
+        let store = cx.new(|cx| LibraryStore::new(sync.clone(), thumbnails.clone(), cx));
         cx.subscribe_in(&sync, window, Self::on_repository).detach();
         cx.observe_in(&store, window, |this, _, window, cx| {
             this.check_visible(window, cx)
@@ -147,7 +155,7 @@ impl Workspace {
         })
         .detach();
 
-        let viewport_path = platform_adapter::app_data_dir().map(|d| d.join(VIEWPORT_FILE));
+        let viewport_path = data.map(|d| d.join(VIEWPORT_FILE));
         if let Some(path) = viewport_path.clone() {
             let read = sync.read(cx).run(cx, move || {
                 std::fs::read(path)
@@ -170,6 +178,7 @@ impl Workspace {
             editor,
             sync,
             store,
+            thumbnails,
             state: OpenState::Scratch,
             current: None,
             notes: Vec::new(),
@@ -306,6 +315,10 @@ impl Workspace {
         let key = self.next_key;
         self.next_key += 1;
         let save = SaveState::new(&doc);
+        let empty = doc
+            .layers()
+            .iter()
+            .all(|l| l.strokes() == 0 && doc.blocks(l.id).is_empty());
         let (flag, changes) = (save.flag(), self.changes.clone());
         let view = self
             .editor
@@ -335,11 +348,16 @@ impl Workspace {
             save,
             edited: None,
             timer: None,
+            thumbnail: ThumbnailDue::default(),
+            thumbnail_timer: None,
             held: Vec::new(),
             listed,
             _observe: observe,
         });
         self.current = Some(key);
+        if !empty {
+            self.check_thumbnail(key, &id, cx);
+        }
         self.state = OpenState::Open(id);
         self.prune(cx);
         cx.notify();
@@ -361,6 +379,12 @@ impl Workspace {
         view.end_editing(cx);
         self.apply_held(key, cx);
         self.record_camera(key, cx);
+        // Unsaved edits may not have reached `edited` yet.
+        let unsaved = self.notes[i].save.dirty();
+        self.notes[i].thumbnail_timer = None;
+        if self.notes[i].thumbnail.take() || unsaved {
+            self.draw_thumbnail(i, true, cx);
+        }
         self.capture(key, Why::Leave, cx);
         if view.recording(cx) {
             self.pump_recordings(cx);
@@ -442,6 +466,79 @@ impl Workspace {
         if note.timer.is_none() {
             note.timer = Some(Self::autosave(key, cx));
         }
+        if Some(key) == self.current {
+            note.thumbnail.edited(now);
+            if note.thumbnail_timer.is_none() {
+                note.thumbnail_timer = Some(Self::thumbnail_timer(key, cx));
+            }
+        }
+    }
+
+    /// A note that was never given a thumbnail here, such as a synced one, gets one without being edited.
+    fn check_thumbnail(&mut self, key: u64, id: &str, cx: &mut Context<Self>) {
+        let Some(path) = self.thumbnails.read(cx).files().and_then(|f| f.path(id)) else {
+            return;
+        };
+        let exists = cx.background_spawn(async move { path.exists() });
+        cx.spawn(async move |this, cx| {
+            if exists.await {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                let Some(i) = this.index(key).filter(|_| this.current == Some(key)) else {
+                    return;
+                };
+                let now = cx.background_executor().now();
+                this.notes[i].thumbnail.missing(now);
+                if this.notes[i].thumbnail_timer.is_none() {
+                    this.notes[i].thumbnail_timer = Some(Self::thumbnail_timer(key, cx));
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn thumbnail_timer(key: u64, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn(async move |this, cx| {
+            while let Ok(Some(wait)) = this.update(cx, |this, cx| this.thumbnail_due(key, cx)) {
+                cx.background_executor().timer(wait).await;
+            }
+        })
+    }
+
+    /// Draws the thumbnail if it is time, else says how long to wait.
+    fn thumbnail_due(&mut self, key: u64, cx: &mut Context<Self>) -> Option<Duration> {
+        let i = self.index(key)?;
+        let now = cx.background_executor().now();
+        let wait = self.notes[i].thumbnail.wait(now)?;
+        if !wait.is_zero() {
+            return Some(wait);
+        }
+        if self.notes[i].view.gesturing(cx) {
+            self.notes[i].thumbnail.postpone(now);
+        } else {
+            self.notes[i].thumbnail.take();
+            if self.draw_thumbnail(i, false, cx) {
+                self.notes[i].thumbnail.incomplete(now);
+            }
+        }
+        let wait = self.notes[i].thumbnail.wait(now);
+        if wait.is_none() {
+            self.notes[i].thumbnail_timer = None;
+        }
+        wait
+    }
+
+    /// Whether it lacked something that may yet load. Does nothing without a GPU.
+    fn draw_thumbnail(&mut self, i: usize, leaving: bool, cx: &mut Context<Self>) -> bool {
+        let note = &self.notes[i];
+        let Some(shot) = note.view.thumbnail(leaving, cx) else {
+            return false;
+        };
+        self.thumbnails
+            .update(cx, |t, cx| t.store(&note.id, shot.pixels, cx));
+        shot.incomplete
     }
 
     fn autosave(key: u64, cx: &mut Context<Self>) -> Task<()> {
