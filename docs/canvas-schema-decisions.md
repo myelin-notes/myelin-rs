@@ -521,3 +521,45 @@ HTML from the clipboard is read by a small parser of our own under fixed limits,
 - Content copied in this editor is pasted as copied before the Markdown rule applies. Tauri turns a copied code block that holds `# x` into a heading.
 - Text pasted into a code, math or Mermaid block stays text. Tauri replaces the block when the text looks like Markdown.
 - A Markdown table pasted into a cell fills cells. Tauri splits the outer table around it.
+
+## D113 — Widgets
+
+The owner requires widgets to survive in storage. Tauri at `6512dc59` stores `html`, `state`, `autoSize`, `width` and `height` on the element. A adds a block kind with those values as separate keys. B stores HTML and state together as one atomic value or a blob reference. Selected A. A state save writes about 20 bytes beside its value, where B would send up to 256 KiB of HTML again, and an HTML edit merges with a concurrent state save. HTML stays inline because a blob would need its own sync and retention for text that is usually a few KiB. The kind is additive, so the format version stays 1. A reader without it hides the block and keeps its bytes. Block size in memory is unchanged at 256 bytes, and strokes are untouched.
+
+Reading is lenient and writing strict, as in Tauri: its limits and JSON check sit in its writers, and imports and peers can exceed them. Nothing in core or the editor parses or runs the HTML. The editor draws a blank card. A sandboxed runtime is app work.
+
+## D114 — State a widget saves by itself
+
+A makes these saves undoable edits under the locks. B keeps them outside undo and lets a locked widget save. Selected B, which is what Tauri does. Undo would otherwise step through ticks of a timer, and a locked checklist could not be ticked. Undoing the deletion of a widget still brings back its last state. An HTML or state edit by a user or tool is an ordinary undoable edit and respects locks. Tauri's tool writer ignores them.
+
+## D115 — Approved lossy conversions
+
+The owner explicitly approved these losses when converting from Tauri, and no others:
+
+- irregular ordered-list numbers become consecutive (D69)
+- several paragraph line spacings in one table cell become one (D80)
+- some code blocks moved from a cell to the page lose their output link (D107)
+- fractional run font sizes become whole
+- a null and an empty figure `alt` become the same
+- custom colours are limited by the palette, with the nearest colour as fallback; D67 stays, including its offline index collisions
+- ink transforms and nib geometry differ, and bare stroke records keep the look of a rotation only (D94)
+- points and pressure are quantised, and replayed stabilisation differs (D78)
+- `makesSpace` is forgotten on an element that hangs in no page (D118)
+
+The loss of separate `scaleX` and `scaleY` on PDF anchors was not approved (D116).
+
+## D116 — PDF anchor scale per axis
+
+D63 stores one reference scale, equal to the PDF's page scale. It cannot hold Tauri's `scaleX` and `scaleY` when the PDF is stretched, and it ignored the PDF's own `transformScale`, so a block kept its size when that changed. Both options keep 62 bytes for equal scales and append the scale of y otherwise, as one atomic value. A keeps the old meaning of 62 bytes and lets only the longer form follow each axis. B has one rule: every anchor follows the PDF's page scale times its transform on each axis. The owner approved B. It corrects D63 and one sentence of the contract. Files change only if a PDF has a stored `transformScale`, which no editor command writes. Ink needed no change: its geometry goes through the PDF's whole map. The rule also covers widgets and output cards. Tauri zooms such a card with the PDF, while Rust changes its box, so its content wraps anew. The stored size and reference keep what a zoom would need.
+
+## D117 — Anchors inside text
+
+Tauri anchors ink that makes no space at a character, and the ink moves with that line. D74 kept only the node. The audit against `6512dc59` found the difference. A adds an optional position in the text. B accepts the loss. The owner approved A.
+
+The anchor keeps its node, side and displacement from the node's top. A flag adds the line's distance below that top and a position in the node's or cell's text, usually 15 to 19 bytes, and nothing for other anchors. When the text is gone, the element hangs from the node as before. Undo restores text as new items and only the undoing replica knows which replaced which, so it rewrites the affected anchors after each step. The rewrite is not a step of its own and stands for the old value in the undo history, so older steps still apply. Enter moves the rest of a paragraph to a new node as new text, and spots in it stay behind at the end of the first part, as in Tauri. A converted anchor has the distance 0, so if its text is lost it shows higher by the text above its line. An atomic value keeps node and spot together under concurrent anchoring. The flag stays within payload version 1, as no released reader exists: one that does not know the flag would treat a new version the same way, as malformed.
+
+In a release build, a page with 10,000 such strokes in 550-letter paragraphs takes 2.9 ms more to resolve per keystroke, and 1,000 strokes 0.3 ms. Attached ink takes 8 more bytes in memory, and free strokes none. A space-reserving element keeps its spot in storage, but the editor still opens the gap before the whole node.
+
+## D118 — `makesSpace` without a page anchor
+
+Tauri remembers the choice on an element that hangs in no page or on a PDF, and uses it when it is next anchored to a page. A stores it when it differs from the default. B lets it return to the default, on for blocks and off for ink. The owner approved B. A would need another register for ink that cuts, copies and deletions maintain. Nothing looks different until the element is anchored again.

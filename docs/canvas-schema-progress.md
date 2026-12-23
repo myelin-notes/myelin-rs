@@ -1,6 +1,6 @@
 # Canvas storage stabilization
 
-Status — Phase 1 and Phase 2 are closed and format version 1 is frozen. Every numbered gate below names its evidence. What is still open is app work and speed that need no format change, and the release checks on real devices at the end. All implementation lives in myelin-rs. Tauri remains the read-only reference.
+Status — Phase 2 is complete again. It was reopened from `835b155` against Tauri `6512dc59` for widgets, PDF anchor scales per axis and anchors inside text (2.11 to 2.15). Format version 1 stays; changes are additive. Every closed gate below names its evidence. What is still open is app work and speed that need no format change, and the release checks on real devices at the end. All implementation lives in myelin-rs. Tauri remains the read-only reference.
 
 ## Phase 1
 
@@ -32,6 +32,13 @@ Status — Phase 1 and Phase 2 are closed and format version 1 is frozen. Every 
 - [x] 2.8 Flags — repository type references, missing definitions and labels. Evidence: `repository` flag_types_survive_reopening, `sync_github` flag_types_reach_another_device, editor `flag_types`.
 - [x] 2.9 Canvas style — inherited settings and explicit overrides. Evidence: `fields`, `palette`, editor `canvas_style`, golden 17.
 - [x] 2.10 Re-audit all fields against writers and fixtures. Resolve differences, verify mutation and persistence, rerun checks. Evidence: The [parity table](canvas-schema-parity.md) covers every Tauri field. No field is dropped; ten kinds of value lose some precision or form and are listed there.
+- [x] 2.11 Widgets — source, saved state and sizing (D113, D114). Evidence: `widget`, `clipboard`, random edits in `contract`, editor `transform`, golden 22 with two updates. The 55 earlier fixture files are unchanged. A sandboxed runtime, a way to insert widgets and fitting to content are app work.
+- [x] 2.12 PDF anchor scale per axis (D116). Evidence: `pdf_anchor_scale`, `pdf_ink_projection`, golden 23 with an update.
+- [x] 2.13 Anchors inside a paragraph or table cell (D117, parity G10), found by the audit against `6512dc59`. Evidence: `text_spots`, editor `anchor`, random edits in `contract`, golden 24 with an update. Opening a reserved gap in the middle of a paragraph is app work.
+- [x] 2.14 `makesSpace` without a page anchor (parity G13). The owner approved the loss (D118).
+- [x] 2.15 Independent review of 2.11 to 2.14 by three reviewers: widgets and parity, geometry and undo, contract and fixtures. None found a blocking problem, and all findings are resolved. Fixed in code, each with a test: undo left ink at the end of restored text; what hangs on a stretched PDF did not move with the page holding that PDF; edits without their PDF page went the wrong way on mirrored or turned PDFs; and a card on a collapsed PDF showed a resize it did not keep. The last three were older than this work. The random edits in `contract` now also stretch and resize PDFs. Corrected in the documents: how converters treat cards on PDFs, formulas in cells and pages with a scale, and the spot rule for elements that reserve space.
+
+Baseline for this work at `835b155`: 963 core and editor tests pass. The 976 named in the final contract review below also counts 13 client tests. With 2.11 to 2.14, 991 core and editor tests (571 and 420) and 13 client tests pass. The 55 earlier fixture files are unchanged and 13 are new. A block still takes 256 bytes in memory.
 
 ## Baseline
 
@@ -159,7 +166,6 @@ Independent review identified two further issues. Incremental application now gr
 - [x] Separated layer metadata and content buckets. Sparse destination assignments preserve page text parents and packed stroke identities. Updated independent raw yrs fixtures for the new roots.
 - [x] D17 B selected under the owner's simplicity instruction. Nine tests in layer_moves cover ownership, deletion, fallback, competing moves, split ink, shared text, duplicate deltas and reload. Added a regression for a moved alias superseded by a concurrent cut.
 - [x] 218 core tests passed. The full editor run reproduced the seven baseline failing targets. Core, editor and client all-target checks, both formatting checks and git diff --check passed. Repeated the optimized placement harness (252 moves) and candidate checks. Tauri checkout clean.
-The [historical D17 handoff](canvas-schema-handoff.md) records the earlier stopping point. The owner subsequently resumed work.
 
 ### D18 lock policy
 

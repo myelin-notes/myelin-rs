@@ -82,11 +82,11 @@ An anchored block's displacement, target and last authored world position live i
 
 Block transforms are sparse and affine: signed independent scaling, then rotation in radians about local zero, then translation. An absent field is the identity. Layout extents stay local and are not transformed. Ink carries no transform register; rotated and scaled ink keeps its linear map in the styled record header, under Pen stroke records.
 
-Block affine fields: `transformTranslation` and `transformScale` are eight-byte buffers of two little-endian finite f32 values, and `transformRotation` is a finite number in radians. A layout point `p` of a block with layout rect origin `o` shows at `o + translation + R(S(p − o))`, with signed scale. An identity value is removed, and a malformed value reads as absent. Shown bounds are computed, never stored. A flag uses only the translation. A block anchored to a transformed page or PDF takes its position from the frame's map, not its rotation or size. Rotating a block writes the translation and rotation and leaves `x`, `y`, `w` and `h` alone, so a concurrent move survives. Scaling a selection resizes layout rects, except that a code card stores `transformScale` and a page only moves.
+Block affine fields: `transformTranslation` and `transformScale` are eight-byte buffers of two little-endian finite f32 values, and `transformRotation` is a finite number in radians. A layout point `p` of a block with layout rect origin `o` shows at `o + translation + R(S(p − o))`, with signed scale. An identity value is removed, and a malformed value reads as absent. Shown bounds are computed, never stored. A flag uses only the translation. A block anchored to a transformed page or PDF takes its position from the frame's map, never its rotation. A PDF's scale also sets the block's width and height, as described under Typed block attachments. A page's does not. Rotating a block writes the translation and rotation and leaves `x`, `y`, `w` and `h` alone, so a concurrent move survives. Scaling a selection resizes layout rects, except that a code card or widget stores `transformScale`, and a page or flag only moves.
 
 | Page placement bytes | Value |
 |---|---|
-| 0–3 | Tag 2, version 1, flags, reserved zero. Flag bit 0 reserves space, bit 1 denotes a previous page, bit 2 denotes a uniform scale after the position, bit 3 is a trailing boundary and bit 4 denotes a shared gap, only together with bit 0. Other flags are zero. |
+| 0–3 | Tag 2, version 1, flags, reserved zero. Flag bit 0 reserves space, bit 1 denotes a previous page, bit 2 denotes a uniform scale after the position, bit 3 is a trailing boundary, bit 4 denotes a shared gap, only together with bit 0, and bit 5 denotes a text spot, only with a node and without bit 3. Other flags are zero. |
 | 4–19 | Target page UUID in network byte order. |
 | 20–35 | Previous location UUID in network byte order. Flag bit 1 is clear for a previous layer. |
 | 36–43 | Two little-endian finite f32 values for local displacement. |
@@ -97,7 +97,8 @@ Block affine fields: `transformTranslation` and `transformScale` are eight-byte 
 | 76–77 | Little-endian u16 length of the position. |
 | 78 onward | Position, or empty. A position is `00`, the client ID and the clock of a marker in `nodeOrder` as unsigned LEB128, then the association: `00` (After) for a leading boundary, `41` (Before) for a trailing one. The client ID is below 2⁵³ and the clock below 2³². Both use the shortest encoding. A position whose association does not match the boundary, that has another first byte, or that comes with a zero node UUID makes the whole placement malformed. |
 | After the position | Little-endian f32 uniform scale, present only with flag bit 2. Must be finite, positive and not one. |
-| After the scale | Shared gap, present only with flag bit 4: a 16-byte non-nil reservation UUID and a little-endian finite nonnegative f32 height. Any other trailing bytes are rejected. |
+| After the scale | Shared gap, present only with flag bit 4: a 16-byte non-nil reservation UUID and a little-endian finite nonnegative f32 height. |
+| After the shared gap | Text spot to the end of the value, present only with flag bit 5 and described under Text spots. Any other trailing bytes are rejected. |
 
 Version 1 allows no further fields or flags. Extensions require a new payload version with explicit reader and collaboration rules. The codec verifies the sticky encoding; projection must still verify that it resolves against the intended page nodes.
 
@@ -215,8 +216,11 @@ In these tables a number is any of the lib0 number forms (tags 122 to 125) that 
 | `shape` | `shape` `line`, `rect`, `ellipse`, `triangle` or `quad` R; `pts` buffer of little-endian f32 pairs, fractions of the rectangle, of 16, 0, 0, 24 or 32 bytes respectively R, where a missing key is 0 bytes; `size` number above 0 R; `color` number (0); `dashed`, `filled` boolean (false) |
 | `audio` | `audio_source` atomic array [media, non-empty codec, non-empty MIME type, file name, duration at least 0], otherwise read as absent; `audioCaptions` map from `digest/UUID` to a map of `start` at least 0, `end` at least `start` and `text` text (no captions); `creatorPeerId`, `transcribingPeerId` string |
 | `code_output` | `saved` JSON string or ""; `page`, `code` UUID strings, both set or both "", where `code` names a node or a cell block's `id` in the `page` frame; a card whose `saved` is not JSON, or that has no `saved` and a half-set or malformed link, is hidden; with `saved` the link is ignored and the card is pinned; `detached` boolean (false); `auto_size` boolean (true); `provenance` 32 bytes, the source frame UUID then node UUID |
+| `widget` | `html` string (""); `state` string or null (null); `auto_size` boolean (true) |
 
 `saved` holds `{language, items, dropped, result}`. `language` is `python`, `javascript`, `typescript`, `ruby`, `bash`, `go`, `rust`, `c` or `cpp`. An item is `{kind: "line", stream: "stdout" | "stderr", text}` or `{kind: "display", data, metadata}`, two objects, `data` keyed by MIME type. `dropped` counts items removed from the front. `result` is null or `{exitCode, durationMs, error, cancelled}`, where `exitCode` and `error` may be null. Other valid JSON, including an unknown language, shows as an empty pinned card and is kept.
+
+A widget is a page of HTML that a runtime may show in a sandbox, with one value the page has saved. `html` is kept to the byte. `state` is JSON text, or null when nothing was saved, so the text `null` is a saved value. A reader hands both over as stored, without parsing or running either, and shows any string, also "" or text that is not JSON. Writers accept at most 256 KiB of `html` and 64 KiB of `state`, counted in UTF-8, and only `state` that parses as JSON. A longer or malformed value from elsewhere is still read, copied and kept, and does not stop edits to other fields. `html`, `state`, `auto_size` and the rectangle are separate keys. An edit writes only those that change, edits to different keys merge, and one of two concurrent values of one key wins whole. New `html` keeps the `state`. `w` and `h` include the card's 16-high strip. While `auto_size` is true a runtime may show the card at the height of its content, which is not stored. Resizing by hand writes the rectangle and false. The size, theme and permissions a runtime gives the page are not in the document.
 
 A block's kind can change in place. The change creates, where missing, what a new block of that kind holds: a page's `nodes` and `nodeOrder`, a PDF's `pdfOrder` and extracted-text map, and an audio block's `creatorPeerId` and `audioCaptions`. A page changed back shows its earlier nodes. A kind that cannot hold the block's anchor sets `anchorTarget` to null, which reads as absent, and keeps the rectangle it showed. Writers refuse what a reader hides, such as a page height, size or PDF dimension that is not above 0, a non-finite shape point or a malformed media reference. A blank page name is written as the default name and a page margin outside 0 to 192 as 48, which is what a reader shows for them.
 
@@ -274,6 +278,16 @@ An anchor is a node UUID, a side and a position in `nodeOrder`. A leading bounda
 
 If the node is shown, its index decides. Otherwise the position decides. If the position is empty or its item has not arrived, a node that is stored but hidden gives the start of the page, and a node that is not stored leaves the anchor unresolved: ink uses its fallback, and blocks use the start of the page. Otherwise, when the item lies in the current `nodeOrder`, the boundary is the number of shown nodes whose effective marker lies before the position. An After position lies just before its item and a Before position just after it. Links to redone items are ignored. Any other position gives the start of the page.
 
+### Text spots
+
+A leading anchor can also hold a spot in the text of its node, so that an element inside a long paragraph, code block or table moves with its line. The spot is an f32 distance, then a position in the text: `00` and the client ID and clock of a character or embed, or `02` and those of the Y.Text itself for the end of that text, then `00` (After). The encoding rules are those of the node position. A distance that is not finite and a position of any other form make the whole anchor malformed.
+
+The texts of a node are its `text`, or for a table those of the cells it shows. A figure, rule or break has none. The spot is just before its item, where a deleted item was, or at the end of the text. Clocks inside a text count UTF-16 code units, as in yrs, and an embed counts one. The spot holds while the node is shown and has that text and the text has that item. Otherwise the element hangs from its node as if it had no spot. Links to redone items are ignored, so all replicas agree. Undo restores deleted text as new items, so the replica that undoes or redoes a step then rewrites the anchors whose item has a restored copy, outside its undo history.
+
+The distance is how far the top of the spot's line was below the top of the node when the element was hung. The displacement of an element that reserves no space counts from the node's top. While its spot holds, add how far the line is below the node's top now, minus the stored distance. Without a spot, or when the node itself is a formula or a diagram, add nothing. In a table cell a formula or diagram has a line like any other text. A writer that does not lay out text can store the distance 0 and a displacement from the line. If such a spot is lost, the element shows higher by the height of the text above that line. Typing, reflow and moves of rows or nodes write no anchor.
+
+An element that reserves space can hold a spot too. Its displacement counts from the top of its gap and the spot adds nothing to it. The gap may open before that line, or before the node in a reader that does not split a node's lines. This editor opens it before the node.
+
 ### Shared gap
 
 Elements on one page with the same reservation UUID reserve one gap of the stored height instead of their own heights. It sits at the boundary of the last of them in slot order (ink by insertion order and UUID, then blocks), and all of them hang from its top. The gap stays while any of them remains.
@@ -282,7 +296,7 @@ A precise erasure that splits space-reserving text ink into two or more pieces w
 
 ## Canvas clipboard
 
-Ink copied with its page or PDF is pasted attached to the new frame with a fresh UUID. It keeps its geometry, scale, space reservation, lock and paint order. Its record is appended to the pasted frame's owner array at its place in the copied order, so ink between two copied elements stays between them. A text page keeps its node UUIDs, so the placement keeps its node and side and takes a new position in the pasted `nodeOrder`. A deleted node is replaced by the boundary the ink shows at. A PDF placement moves to the fresh UUID of its page. Ink whose placement does not resolve, or copied without its frame, is pasted as a free stroke where it showed. Blocks lose their anchors. External plain text becomes a 200-wide, size 24 text block in palette colour 0, centred on the view as if 80 high, with `\r\n` read as `\n`.
+Ink copied with its page or PDF is pasted attached to the new frame with a fresh UUID. It keeps its geometry, scale, space reservation, lock and paint order. Its record is appended to the pasted frame's owner array at its place in the copied order, so ink between two copied elements stays between them. A text page keeps its node UUIDs, so the placement keeps its node and side and takes a new position in the pasted `nodeOrder`, and a text spot takes one at the same offset of the pasted text. A spot that no longer holds is dropped. A deleted node is replaced by the boundary the ink shows at. A PDF placement moves to the fresh UUID of its page. Ink whose placement does not resolve, or copied without its frame, is pasted as a free stroke where it showed. Blocks lose their anchors. External plain text becomes a 200-wide, size 24 text block in palette colour 0, centred on the view as if 80 high, with `\r\n` read as `\n`.
 
 ## Page ink fallback
 
@@ -315,6 +329,7 @@ These writes stay outside undo:
 - peer updates and derived layout heights
 - canvas style
 - generated transcripts and transcription claims
+- the state a running widget saves, which also ignores element and layer locks; a user or tool that edits `html` or `state` makes an ordinary edit
 - custom colour entries, which also survive the undo of the edit that wrote them, because a peer may use the same index
 - the shape a figure takes from its picture on first load
 - bulk flag edits made from the repository, which also ignore element locks
@@ -327,26 +342,27 @@ Before a step is replayed, the current locks of everything it touches are checke
 
 | Text target bytes | Value |
 |---|---|
-| 0–2 | Kind 1, version 1, flags. Bit 0 reserves space, bit 1 marks a trailing boundary and bit 2, only with bit 0, denotes a shared gap. Other bits are zero. |
+| 0–2 | Kind 1, version 1, flags. Bit 0 reserves space, bit 1 marks a trailing boundary, bit 2, only with bit 0, denotes a shared gap, and bit 3, only with a node and without bit 1, denotes a text spot. Other bits are zero. |
 | 3–18 | Frame UUID |
 | 19–34 | Four f32: displacement x and y from the text, world fallback x and y |
 | 35–38 | f32 reserved gap, at least 0 |
 | 39–54 | Node UUID, or zero |
 | 55–56 | u16 length of the position |
-| 57 onward | Position, encoded and checked as in the ink placement, then the 20-byte shared gap of the ink placement with flag bit 2 |
+| 57 onward | Position, encoded and checked as in the ink placement, then the 20-byte shared gap of the ink placement with flag bit 2, then the text spot with flag bit 3 |
 
-| PDF target bytes, exactly 62 | Value |
+| PDF target bytes, 62 or 66 | Value |
 |---|---|
 | 0–1 | Kind 2, version 1. There is no flags byte. |
 | 2–17 | Frame UUID |
 | 18–33 | Original or blank page UUID |
 | 34–41 | Two f32 page-point coordinates |
-| 42–45 | f32 reference scale, above 0 |
+| 42–45 | f32 reference scale, above 0, of both axes, or of x in the longer form |
 | 46–61 | Four f32: authored world x, y, width and height, the last two at least 0 |
+| 62–65 | f32 reference scale of y, above 0 and different from that of x. Absent when they are equal. |
 
-The current page order and scale give the position and dimensions. A PDF target whose frame is missing or not a PDF, or whose page is missing, uses the authored world rectangle. A text target whose frame is missing or not a page uses the world fallback for x and y. Resolve blocks in this order: pages, then blocks that hang in pages, PDFs included, then blocks that hang on PDFs.
+A PDF's shown scale on an axis is its page scale times the absolute value of its `transformScale` on that axis. The reference scale is the shown scale when the rectangle was authored. The page-point coordinates, at the page scale, give a point that the PDF's transform carries to the block's `x` and `y`. Its width is the authored width times the shown scale of x over the reference scale of x, and its height likewise with y. These sizes belong to the block's own box: its own `transformScale`, sign and rotation stay apart and apply afterwards. When a shown scale is zero or not finite, the authored world rectangle applies. A PDF target whose frame is missing or not a PDF, or whose page is missing, uses the authored world rectangle. A text target whose frame is missing or not a page uses the world fallback for x and y. Resolve blocks in this order: pages, then blocks that hang in pages, PDFs included, then blocks that hang on PDFs.
 
-When a PDF page is missing, an explicit edit applies the world movement delta to the page-point origin at the stored reference scale and updates the authored fallback rectangle in one record. Restoring the page uses the updated origin and dimensions at the current PDF scale.
+When a PDF page is missing, an explicit edit turns the world movement delta back by the PDF's rotation, reverses it on each axis the PDF mirrors, divides it by the stored reference scale of that axis, adds it to the page-point origin and updates the authored fallback rectangle in one record. Restoring the page uses the updated origin and dimensions at the current PDF scale.
 
 ## Pen stroke records
 

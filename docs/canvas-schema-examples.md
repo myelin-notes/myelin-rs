@@ -323,7 +323,33 @@ Core shows it at world bounds [101.0, 102.0, 309.0, 110.0]: twice the size, from
   46  00 00 d2 42 00 00 d4 42 00 00 a0 41 00 00 a0 41  world x, y, w, h
 ```
 
-Core shows the block at `[105.0, 106.0, 20.0, 20.0]`.
+Core shows the block at `[105.0, 106.0, 20.0, 20.0]`. The one scale stands for both axes. If the PDF later gets `transformScale` (2, 0.5), the block is 40 wide and 10 high.
+
+## `anchorTarget` on a PDF page shown at (2, 0.5) (66 bytes)
+
+```
+   0  02 01                                            kind, version
+   2  00 11 22 33 44 55 46 77 88 99 aa bb cc dd ee 11  PDF frame
+  18  00 11 22 33 44 55 46 77 88 99 aa bb cc dd ee 21  page
+  34  00 00 a0 40 00 00 c0 40                          point (5, 6)
+  42  00 00 00 40                                      reference scale of x 2
+  46  00 00 d2 42 00 00 d4 42 00 00 a0 41 00 00 a0 41  world x, y, w, h
+  62  00 00 00 3f                                      reference scale of y 0.5
+```
+
+On a PDF at (0, 0) with `transformScale` (2, 0.5) the block shows at `[10, 3, 20, 20]`, and after a change to (0.5, 3) at `[2.5, 18, 5, 120]`, as in golden document 23.
+
+## Text spot, after the position or shared gap of an anchor (9 bytes)
+
+```
+   0  00 00 d0 41                                      the line was 26 below the node's top
+   4  00                                               a character or embed
+   5  ac 02                                            client 300
+   7  05                                               clock 5
+   8  00                                               After
+```
+
+For the end of a text, byte 4 is `02` and the ID is that of the Y.Text. If the character's line is now 78 below the node's top, the element shows 78 − 26 = 52 lower than its displacement from that top. Golden document 24 has both forms.
 
 ## `transformTranslation` or `transformScale` (3, -2) (8 bytes)
 
@@ -447,6 +473,35 @@ The text item's client is the first 8 digest bytes as a little-endian u64, shift
    5  00                                               from clock 0
    6  01                                               one item
 ```
+
+## Widget block, an entry in a bucket's `blocks`
+
+| Key | Value |
+|---|---|
+| `kind` | `"widget"` |
+| `x`, `y`, `w`, `h` | 0, 0, 640, 416 |
+| `html` | `"<title>Zähler 数 🧮</title>\r\n<script>myelin.setState(1)</script>\n"` |
+| `state` | `"{\"pages\":10,\"é\":[null]}"`, a string holding JSON |
+| `auto_size` | true |
+
+Golden document 22 holds this widget as `…0041`, beside widgets without the optional keys, with a null, empty, `null` and malformed `state`, and with keys of the wrong type.
+
+## Delta: that widget saves the state `[1]` (19 bytes)
+
+```
+   0  01                                               one client
+   1  01                                               one item
+   2  ac 02                                            client 300
+   4  00                                               clock 0
+   5  a8                                               value item (8) with a map key (0x20) after a left neighbour (0x80)
+   6  07 14                                            the neighbour, client 7 clock 20: the old `state`, which gives map and key
+   8  01                                               one value
+   9  77 03 5b 31 5d                                   string `[1]`
+  14  01                                               one client with deletions
+  15  07 01 14 01                                      client 7, one range, from clock 20, one item
+```
+
+The HTML is not sent again.
 
 ## Empty document (10 bytes)
 

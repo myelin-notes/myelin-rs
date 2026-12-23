@@ -1,18 +1,18 @@
 # Canvas schema parity
 
-Rust at `b9cb9ac`. Tauri pinned at `ceb5b5f5`. This compares what each side stores. Every named test was read and run, and passed.
+Rust at `835b155` with the work of D113 to D118 on top. Tauri at `6512dc59`. This compares what each side stores. Every named test was read and run, and passed. The rows were first written against Tauri `ceb5b5f5`; the only stored fields added since are those of widgets.
 
-No field removal has been approved.
+The owner approved the lossy conversions listed below as approved (D115). No other loss and no field removal has been approved.
 
 Path prefixes: `C/` is `crates/core/src/`, `Ed/` is `crates/editor/src/`, `CT/` is `crates/core/tests/`, `ET/` is `crates/editor/tests/`, `E/` is Tauri `packages/editor/src/`.
 
 ## Blockers
 
-None. Every Tauri field has a Rust home, apart from the values under Partial losses.
+None. Every Tauri field has a Rust home, apart from the values under Approved partial losses.
 
-## Partial losses
+## Approved partial losses
 
-The field has a home, but some values do not survive.
+The field has a home, but some values do not survive. The owner approved each of these (D115).
 
 | ID | Case |
 |---|---|
@@ -21,7 +21,7 @@ The field has a home, but some values do not survive.
 | N11, O1 | A run code block of a table cell that is pasted onto the page, or turned into a mermaid block, loses its link to the output card (D107). Tauri keeps it. |
 | T3, M8 | Run font sizes are whole numbers. Tauri's size field also gives only whole numbers, but its document accepts any number, and a fraction has no Rust form. The box size (T6) keeps fractions. |
 | N17 | `figure.alt` null and `""` both become `""`. |
-| A4 | PDF anchor `scaleX` and `scaleY` become one `reference_scale` (D63). Unequal values are lost. |
+| G13 | `makesSpace` on an element that hangs in no page, or on a PDF. Tauri uses it when the element is next anchored to a page; Rust starts from the default (D118). |
 | S6, H2, T3, T5, M9 | CSS colour strings become palette indices. Custom entries 9 to 127 serve ink, so there are at most 119. A full palette falls back to the nearest colour. |
 | G5 | Signed scales on ink are kept in the record header map (D94), but a one direction stretch grows the nib evenly instead of deforming it. Bare records keep the look only. |
 | G6 | Rotation is kept in the same map. Bare records keep the look only. |
@@ -50,7 +50,7 @@ Each row names a test that checks the value after a reload or on a replica. The 
 
 | ID | Tauri field (source) | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
-| G1 | `type` 0..9 (`E/ydoc-manager.ts`) | Block map `kind` string. Strokes are entries in the bucket `strokes` array (`C/block.rs`). To Tauri: map kind back to the number. | form | `CT/blocks.rs` round_trip_all_kinds; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order, page_frame_settings_persist, a_pdfs_source_name_text_layout_and_page_order_persist, an_audio_blocks_source_and_creator_persist, a_code_cards_link_sizing_and_saved_run_persist |
+| G1 | `type` 0..10 (`E/ydoc-manager.ts`) | Block map `kind` string. Strokes are entries in the bucket `strokes` array (`C/block.rs`). To Tauri: map kind back to the number. | form | `CT/blocks.rs` round_trip_all_kinds; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order, page_frame_settings_persist, a_pdfs_source_name_text_layout_and_page_order_persist, an_audio_blocks_source_and_creator_persist, a_code_cards_link_sizing_and_saved_run_persist |
 | G2 | `uuid` string (`E/ydoc-manager.ts`) | Canonical UUID text as the block or ink key. 16 bytes leading each stroke record. Non-UUID source ids need a new id and a consistent mapping. | same | `CT/blocks.rs` round_trip_all_kinds; `CT/identity.rs` page_and_node_ids_survive_reload_and_concurrent_edits; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order, a_strokes_uuid_persists_free_and_on_a_page |
 | G3 | `zOrder` number (`E/canvas-document-binding.ts`) | 33-byte placement markers in the `strokes` array, winner in `placements` (`C/doc/placement.rs`). Convert: sort by zOrder (non-finite uses array index), insert in that order. Back: number by paint order. `Document::reorder`, called by the selection bar's Move forward and Move backward, per layer and as one undo step. Locked elements stay (Tauri moves them). Attached ink takes part in the same order and can be raised and lowered. Pages and PDFs stay in a background band. | form | `CT/placement.rs` repeated_moves_match_tauri_for_every_selection_of_mixed_elements; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order; `CT/ink_order.rs` ink_drawn_over_an_image_is_on_top_and_can_be_lowered |
 | G4 | `offsetX`, `offsetY` (`E/canvas-document-binding.ts`) | Blocks: `x`, `y` numbers. Strokes: packed points, plus `strokeOffsets` (8 bytes). Convert: add the offset into position. Back: write offset 0. | form | `CT/blocks.rs` round_trip_all_kinds (blocks); `CT/fields.rs` a_moved_stroke_keeps_its_offset (strokes); `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order |
@@ -58,11 +58,11 @@ Each row names a test that checks the value after a reload or on a replica. The 
 | G6 | `rotation` radians (`E/elements/drawable-element.ts`) | Blocks: `transformRotation` number. Strokes: the linear map in the record header. Convert as G5. | form | `CT/ink_transform.rs` a_rotation_reloads_replicates_and_undoes_exactly; `ET/transform.rs` the_knob_turns_a_stroke_and_its_box_turns_with_it |
 | G7 | `locked` bool (`E/elements/drawable-element.ts`) | `locked: true` on the block map; `locked:<uuid>` on the owning bucket for strokes, free or attached. Absent is false. | same | `CT/canvas_locks.rs` routed_stroke_uses_projected_layer_lock_and_preserves_explicit_lock; `CT/fields.rs` every_simple_block_keeps_its_values_rect_lock_and_order |
 | G8 | `pageAnchor.frameId` (`E/elements/anchorable-element.ts`) | Frame UUID in block `anchorTarget` buffer (kind 1) or in the ink placement in `inkPlacement` (`C/anchor.rs`). | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
-| G9 | `pageAnchor.x`, `.y` frame-local (same) | Two f32 displacement from a node boundary, plus two f32 world fallback. Converting either way needs page layout to find the node's origin. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
-| G10 | `pageAnchor.position` relative-position bytes (same) | 16-byte node UUID, side bit and a yrs sticky position on `nodeOrder`. Convert: resolve the Tauri position to a node in the fragment, then anchor to that node. Back: create a relative position at the node. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
+| G9 | `pageAnchor.x`, `.y` world units (same) | Two f32 displacement from a node boundary in page units, plus two f32 world fallback. Convert: divide `x`, `y` by the page's scale. Converting either way needs page layout to find the node's origin. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
+| G10 | `pageAnchor.position` relative-position bytes (same) | 16-byte node UUID, side bit, a yrs sticky position on `nodeOrder` and, inside a text, a text spot (D117). Convert: resolve the Tauri position to a node and an offset in its text or cell, store the spot with distance 0 and keep `x`, `y` as the displacement. At a top-level figure, formula or Mermaid block leave the spot out. In a table cell always store it. If a spot with distance 0 is lost, the element shows higher by the text above its line. A converter that lays out text can store the real distance instead. Back: create a relative position at the spot or node. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values; `CT/text_spots.rs`; `ET/anchor.rs` ink_drawn_in_a_paragraph_or_cell_follows_its_line_as_text_above_it_grows; golden 24 |
 | G11 | `pageAnchor.blockPosition` (same) | Not stored. The sticky position and world fallback cover its deletion fallback. | derived | `CT/fields.rs` what_hangs_at_a_removed_node_stays_at_its_place |
 | G12 | `pageAnchor.spaceBefore` number (same) | f32 reserved gap in the block anchor or ink placement. | same | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
-| G13 | `makesSpace` bool (same) | Space flag bit in the anchor buffer or placement. Tauri absent means true unless a stroke, and a flag is always false. Apply that default when converting. | same | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
+| G13 | `makesSpace` bool (same) | Space flag bit in the anchor buffer or placement. Tauri absent means true unless a stroke, and a flag is always false. Apply that default when converting. Only elements in a page have it, see approved partial losses. | form | `CT/anchor.rs` anchors_round_trip_and_ink_goes_with_its_frame; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
 | G14 | `pageAnchor.sharedGap {id, height}` (`E/tools/eraser-tool.ts`) | 20 bytes: reservation UUID and f32 height, on ink placements and text block anchors (`C/anchor.rs`, `C/doc/page_ink/shared_gap.rs`). | form | `CT/shared_gap.rs` cutting_space_ink_keeps_one_reservation_through_reload_peers_and_undo |
 
 ## Stroke
@@ -171,10 +171,10 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 
 | ID | Tauri (`E/elements/anchorable-element.ts`) | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
-| A1 | `kind: 'pdf'` | Blocks: `anchorTarget` kind 2, 62 bytes. Ink: tag 3 placement, 76 bytes (`C/anchor/pdf_ink.rs`). | form | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/pdf_ink_projection.rs` scaled_ink_round_trips_between_a_blank_pdf_page_free_ink_and_text; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
+| A1 | `kind: 'pdf'` | Blocks: `anchorTarget` kind 2, 62 or 66 bytes. Ink: tag 3 placement, 76 bytes (`C/anchor/pdf_ink.rs`). | form | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/pdf_ink_projection.rs` scaled_ink_round_trips_between_a_blank_pdf_page_free_ink_and_text; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
 | A2 | `frameId`, `page` number or blank id | Frame UUID and page UUID. Convert: map the page number to that page's UUID. Back: map to source index or blank id. | form | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
 | A3 | `x`, `y` page points | Two f32 page points (ink: displacement). | same | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
-| A4 | `scaleX`, `scaleY` | One f32 `reference_scale`. See partial losses. | form | `CT/pdf_order.rs` pdf_attachment_resolves_its_stable_page_and_preserves_fallback; `CT/fields.rs` page_and_pdf_anchors_keep_their_stored_values |
+| A4 | `scaleX`, `scaleY` | Blocks: a reference scale per axis and the authored rectangle (D116). With natural size n and PDF scale F, write F as the reference. Images, shapes, formulas, text boxes and audio get the size n × S × F and a sign of S on their own `transformScale`. Widgets and output cards are laid out at n, so they keep the size n and get the `transformScale` S × F. Ink: the scale is mapped into its geometry. Tauri limits F to at least 0.001. | form | `CT/pdf_anchor_scale.rs`; `CT/pdf_ink_projection.rs` ink_on_a_stretched_pdf_keeps_both_of_tauris_anchor_scales; golden 23 |
 
 ## PDF
 
@@ -219,7 +219,7 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 | ID | Tauri (`E/elements/audio/element.tsx`) | Rust record, key, type | Status | Test |
 |---|---|---|---|---|
 | U1 | `audioData` bytes | `audio_source[0]` media reference. Codec is `encoded` for imported bytes. | form | `CT/blocks.rs` audio_source_keeps_original_media_through_caption_updates_and_reload; `CT/fields.rs` an_audio_blocks_source_and_creator_persist |
-| U2 | `mimeType` | `audio_source[2]` string. | same | same |
+| U2 | `mimeType` | `audio_source[2]` string, never empty. Convert: Tauri can store `""`; write a default type, or the recording is hidden. | same | same |
 | U3 | `duration` | `audio_source[4]` f64 seconds. | same | same |
 | U4 | `fileName` | `audio_source[3]` string. | same | same |
 | U5 | `transcriptSegments` | `audioCaptions["<digest>/<uuid>"]` = start, end, `text` Y.Text. Convert: key by the new blob digest. Back: sort by start. Neither side has a command that edits a segment. | form | `CT/fields.rs` a_transcription_claim_persists_until_a_transcript_and_stays_outside_undo; `CT/blocks.rs` shared_captions_merge_and_stay_with_their_recording; `ET/audio_state.rs` an_imported_clip_streams_to_play_seek_and_transcribe_and_edits_survive_reload, a_recording_is_claimed_until_its_transcription_ends |
@@ -235,6 +235,20 @@ Keys: `columns`, `rowOrder`, `rowRecords`, `colRatios`, `align.<col>`, row `:hea
 | O3 | `autoSize`, absent true | `auto_size` bool. | same | same |
 | O4 | `width`, `height` | `w`, `h`. | form | `CT/clipboard.rs` every_kind_and_unread_field_survives_a_paste_into_another_document; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |
 | O5 | `savedOutput` object | `saved` JSON string. | form | `CT/code.rs` code_output_round_trips_with_saved_output; `CT/fields.rs` a_code_cards_link_sizing_and_saved_run_persist |
+
+## Widgets
+
+Tauri `E/elements/widget/element.ts` and `E/elements/sized-card-element.ts`, added in `6512dc59`.
+
+| ID | Tauri | Rust record, key, type | Status | Test |
+|---|---|---|---|---|
+| W1 | `html` string, otherwise read as `""` | `html` string. Convert values above 256 KiB as they are; readers accept them. | same | `CT/widget.rs` source_and_state_are_kept_to_the_byte_and_null_empty_and_missing_state_stay_apart, unreadable_fields_leave_a_usable_widget_and_survive_edits_to_others; golden 22 |
+| W2 | `state` JSON string or null | `state` string or null. Convert malformed text as it is. | same | same; `CT/widget.rs` undo_covers_edits_and_never_takes_back_what_the_widget_saved |
+| W3 | `autoSize`, absent true | `auto_size` bool. | same | `ET/transform.rs` dragging_a_widgets_edge_fixes_its_size_and_keeps_its_source_and_state |
+| W4 | `width`, `height`, absent 640 and 416 | `w`, `h`. Convert: write the defaults when absent. | form | same |
+| — | Height fitted to the content, theme, frame permissions | Not stored on either side. | transient | |
+
+The common element fields, page anchors included, apply to widgets.
 
 ## Flags
 
@@ -284,4 +298,5 @@ These describe earlier code. They matter only for reading old development data a
 - The baseline stored no pressure, style or samples, and had no image or flag blocks, transforms, or canvas style.
 - The baseline found media by scanning for 64-character hex text. Typed media references replaced this (D36).
 - Tauri can externalise large values as `myelin-media:` markers in its repository (`src-tauri/src/repository_engine/media.rs`). A converter must resolve them before reading `pdfData`, `imageData` or `audioData`.
+- Links in text can hold `myelin-pdf:<pdf>/<page>/<from>-<to>` (`E/elements/pdf/quote.ts`). A converter that gives a PDF a new id must rewrite them.
 - No converter exists. Rows that say "convert" describe what one must do.
