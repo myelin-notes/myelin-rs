@@ -1,0 +1,542 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 5,
+   "uuid": "d3787bd7-c229-410b-a144-50910b645c91",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "line",
+   "geom": [
+    0,
+    0,
+    90,
+    30
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 5,
+   "uuid": "ed33df83-34b9-4f7d-a2d6-ccdf13a92bf8",
+   "keys": [
+    "color",
+    "dashed",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 60
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "line",
+   "geom": [
+    0,
+    0,
+    90,
+    0
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 2,
+    "dashed": true
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 5,
+   "uuid": "33b90486-a516-45f8-a123-251449e46943",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 1,
+   "locked": false,
+   "offset": {
+    "x": 120,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    100,
+    0,
+    100,
+    50,
+    0,
+    50
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 5,
+   "uuid": "76d788b1-42be-49ad-a07c-dbb299b4fdd4",
+   "keys": [
+    "color",
+    "filled",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 240,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    60,
+    0,
+    60,
+    40,
+    0,
+    40
+   ],
+   "style": {
+    "color": "#2f9e44",
+    "size": 4
+   },
+   "filled": true
+  },
+  {
+   "paintIndex": 4,
+   "arrayIndex": 4,
+   "type": 5,
+   "uuid": "a25d9bcc-1810-4ccd-a786-1b3163a5ece4",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 3,
+   "locked": false,
+   "offset": {
+    "x": 120,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    -15,
+    -8,
+    100,
+    4,
+    90,
+    70,
+    0,
+    50
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 5,
+   "arrayIndex": 5,
+   "type": 5,
+   "uuid": "16fc27f0-9a01-443a-a8bc-1943a8cfbb7b",
+   "keys": [
+    "color",
+    "dashed",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 4,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "ellipse",
+   "geom": [
+    0,
+    0,
+    80,
+    50
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4,
+    "dashed": true
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 6,
+   "arrayIndex": 6,
+   "type": 5,
+   "uuid": "7f45d299-28a7-482a-a91e-5a7976d3f474",
+   "keys": [
+    "color",
+    "filled",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 5,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 180
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "ellipse",
+   "geom": [
+    0,
+    0,
+    50,
+    50
+   ],
+   "style": {
+    "color": "rgba(250,204,21,0.3)",
+    "size": 36
+   },
+   "filled": true
+  },
+  {
+   "paintIndex": 7,
+   "arrayIndex": 7,
+   "type": 5,
+   "uuid": "0e61b06b-2b6a-4b16-a749-9d8ecb924587",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 6,
+   "locked": false,
+   "offset": {
+    "x": 240,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "triangle",
+   "geom": [
+    40,
+    0,
+    80,
+    60,
+    0,
+    60
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 8,
+   "arrayIndex": 8,
+   "type": 5,
+   "uuid": "ed9e2840-5c74-4530-a184-cad817413ba4",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "rotation",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 7,
+   "locked": false,
+   "offset": {
+    "x": 120,
+    "y": 200
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0.5235987755982988,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "triangle",
+   "geom": [
+    40,
+    -20,
+    95,
+    60,
+    0,
+    60
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 9,
+   "arrayIndex": 9,
+   "type": 5,
+   "uuid": "3f80f401-56d6-44bb-ac52-e0c039cefde0",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 8,
+   "locked": false,
+   "offset": {
+    "x": 240,
+    "y": 200
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 2
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    60,
+    0,
+    60,
+    30,
+    0,
+    30
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 10,
+   "arrayIndex": 10,
+   "type": 5,
+   "uuid": "2cee9fcf-c92e-4de6-a74b-aed4ffb8b312",
+   "keys": [
+    "color",
+    "geom",
+    "locked",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 9,
+   "locked": true,
+   "offset": {
+    "x": 320,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "line",
+   "geom": [
+    0,
+    0,
+    40,
+    40
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

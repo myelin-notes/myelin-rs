@@ -1,0 +1,215 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 3,
+   "uuid": "641d7e65-eae7-4da2-aaed-b58dee8a4570",
+   "keys": [
+    "contentFormat",
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "displayName": "Notes",
+   "pageWidth": 680,
+   "pageHeight": 880,
+   "pageMargin": 48,
+   "pagePreset": null,
+   "pageLayout": "vertical",
+   "showPageNumbers": false,
+   "lineSpacing": "normal",
+   "contentFormat": 3
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 5,
+   "uuid": "ffcae492-804e-4551-aebf-ad94f52108ab",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    50,
+    0,
+    50,
+    50,
+    0,
+    50
+   ],
+   "style": {
+    "color": "#e03131",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 0,
+   "uuid": "6e9849cf-ce33-400c-a1db-cd4fa6df5f88",
+   "keys": [
+    "color",
+    "hasPressure",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "stabilization",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 300,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": false,
+   "style": {
+    "color": "#191c1e",
+    "size": 8,
+    "stabilization": 0.5
+   },
+   "hasPressure": true,
+   "points": [
+    0,
+    0,
+    0.7,
+    7.3,
+    5.609278801669175,
+    0.7,
+    14.6,
+    9.845210522252389,
+    0.7,
+    21.9,
+    11.670691343267436,
+    0.7,
+    29.2,
+    10.638779893860475,
+    0.7
+   ]
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 9,
+   "uuid": "d5cce3ad-eb00-4b47-ac65-3d97c45a3649",
+   "keys": [
+    "flagTypeId",
+    "label",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": false,
+   "label": "from B",
+   "flagTypeId": "review"
+  }
+ ],
+ "refused": [],
+ "pages": {
+  "641d7e65-eae7-4da2-aaed-b58dee8a4570": {
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "A: shared paragraph (B)"
+       }
+      ]
+     }
+    ]
+   },
+   "tables": []
+  }
+ },
+ "orphanFragments": []
+}

@@ -1,0 +1,18 @@
+{
+ "canvasStyle": {
+  "pattern": "image",
+  "backgroundColorMode": "custom",
+  "backgroundColor": "#102030",
+  "patternColorMode": "theme",
+  "patternColor": "#a4a8ac",
+  "image": {
+   "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAQAAAAECAIAAAAmkwkpAAAAP0lEQVR4AQE0AMv/AEGWJ8T5ldmcvw8KMQAjr33E4tLi4+mTUCgALHVCs03k9+/uVuHKADGtmWm1O30QG3retLAYGm9Wr7WPAAAAAElFTkSuQmCC",
+   "width": 32,
+   "height": 24.5
+  }
+ },
+ "elements": [],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

@@ -1,0 +1,1408 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 4,
+   "uuid": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+   "keys": [
+    "fileName",
+    "offsetX",
+    "offsetY",
+    "pageLayout",
+    "pageOrder",
+    "pageOrderCustom",
+    "pageSizes",
+    "pdfData",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -2,
+   "locked": false,
+   "offset": {
+    "x": 1500,
+    "y": 100
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 2
+   },
+   "rotation": 0,
+   "fileName": "h.pdf",
+   "pageLayout": "horizontal",
+   "pageOrderCustom": true,
+   "pageSizes": [
+    {
+     "w": 612,
+     "h": 792
+    },
+    {
+     "w": 792,
+     "h": 612
+    },
+    {
+     "w": 595,
+     "h": 842
+    },
+    {
+     "w": 300,
+     "h": 300
+    }
+   ],
+   "pages": [
+    {
+     "kind": "pdf",
+     "originalIndex": 1,
+     "local": [
+      0,
+      90,
+      792,
+      612
+     ],
+     "world": [
+      1500,
+      280,
+      1188,
+      1224
+     ]
+    },
+    {
+     "kind": "pdf",
+     "originalIndex": 0,
+     "local": [
+      832,
+      0,
+      612,
+      792
+     ],
+     "world": [
+      2748,
+      100,
+      918,
+      1584
+     ]
+    },
+    {
+     "kind": "blank",
+     "id": "2d6854e1-ac79-48d9-aaae-9b920ec6c4f4",
+     "local": [
+      1484,
+      0,
+      612,
+      792
+     ],
+     "world": [
+      3726,
+      100,
+      918,
+      1584
+     ]
+    },
+    {
+     "kind": "pdf",
+     "originalIndex": 3,
+     "local": [
+      2136,
+      246,
+      300,
+      300
+     ],
+     "world": [
+      4704,
+      592,
+      450,
+      600
+     ]
+    }
+   ],
+   "pageText": [],
+   "pdf": {
+    "$bytes": 1469,
+    "sha256": "b56506a3b3d6f1831ad9536bbb358c8a3e91df1f417f8d53ab4c52f37d056454"
+   }
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 4,
+   "uuid": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+   "keys": [
+    "fileName",
+    "offsetX",
+    "offsetY",
+    "pageLayout",
+    "pageOrder",
+    "pageOrderCustom",
+    "pageSizes",
+    "pdfData",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "fileName": "v.pdf",
+   "pageLayout": "vertical",
+   "pageOrderCustom": true,
+   "pageSizes": [
+    {
+     "w": 612,
+     "h": 792
+    },
+    {
+     "w": 792,
+     "h": 612
+    },
+    {
+     "w": 595,
+     "h": 842
+    },
+    {
+     "w": 300,
+     "h": 300
+    }
+   ],
+   "pages": [
+    {
+     "kind": "pdf",
+     "originalIndex": 1,
+     "local": [
+      0,
+      0,
+      792,
+      612
+     ],
+     "world": [
+      0,
+      0,
+      792,
+      612
+     ]
+    },
+    {
+     "kind": "pdf",
+     "originalIndex": 0,
+     "local": [
+      90,
+      652,
+      612,
+      792
+     ],
+     "world": [
+      90,
+      652,
+      612,
+      792
+     ]
+    },
+    {
+     "kind": "blank",
+     "id": "b0ebc485-9388-4867-a8f3-6358cd179847",
+     "local": [
+      90,
+      1484,
+      612,
+      792
+     ],
+     "world": [
+      90,
+      1484,
+      612,
+      792
+     ]
+    },
+    {
+     "kind": "pdf",
+     "originalIndex": 3,
+     "local": [
+      246,
+      2316,
+      300,
+      300
+     ],
+     "world": [
+      246,
+      2316,
+      300,
+      300
+     ]
+    }
+   ],
+   "pageText": [],
+   "pdf": {
+    "$bytes": 1469,
+    "sha256": "b56506a3b3d6f1831ad9536bbb358c8a3e91df1f417f8d53ab4c52f37d056454"
+   }
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 0,
+   "uuid": "c3985781-5a44-4ff9-a3e4-41d0fbbacc48",
+   "keys": [
+    "color",
+    "hasPressure",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "stabilization",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 40,
+    "y": 50
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+    "page": 1,
+    "x": 40,
+    "y": 50,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 0,
+     "y": 0,
+     "scale": {
+      "x": 1,
+      "y": 1
+     }
+    }
+   },
+   "makesSpace": false,
+   "style": {
+    "color": "#191c1e",
+    "size": 8,
+    "stabilization": 0.5
+   },
+   "hasPressure": true,
+   "points": [
+    0,
+    0,
+    0.6,
+    7.3,
+    5.609278801669175,
+    0.6,
+    14.6,
+    9.845210522252389,
+    0.6,
+    21.9,
+    11.670691343267436,
+    0.6,
+    29.2,
+    10.638779893860475,
+    0.6,
+    36.5,
+    7.00212408601629,
+    0.6
+   ]
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 1,
+   "uuid": "7865f3c3-ecf4-4fda-a5a5-9c7bd1720b9b",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 60,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+    "page": 1,
+    "x": 60,
+    "y": 100,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 0,
+     "y": 0,
+     "scale": {
+      "x": 1,
+      "y": 1
+     }
+    }
+   },
+   "makesSpace": true,
+   "text": "on page 0",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "on page 0"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 4,
+   "arrayIndex": 4,
+   "type": 5,
+   "uuid": "9c384192-65a3-41ef-a5f4-2dd085fd8385",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 1,
+   "locked": false,
+   "offset": {
+    "x": 80,
+    "y": 150
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+    "page": 1,
+    "x": 80,
+    "y": 150,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 0,
+     "y": 0,
+     "scale": {
+      "x": 1,
+      "y": 1
+     }
+    }
+   },
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    40,
+    0,
+    40,
+    20,
+    0,
+    20
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 5,
+   "arrayIndex": 5,
+   "type": 0,
+   "uuid": "6119c43b-eed0-4f7a-afac-a961ee1acfb7",
+   "keys": [
+    "color",
+    "hasPressure",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "stabilization",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 130,
+    "y": 1534
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+    "page": "b0ebc485-9388-4867-a8f3-6358cd179847",
+    "x": 40,
+    "y": 50,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 90,
+     "y": 1484,
+     "scale": {
+      "x": 1,
+      "y": 1
+     }
+    }
+   },
+   "makesSpace": false,
+   "style": {
+    "color": "#191c1e",
+    "size": 8,
+    "stabilization": 0.5
+   },
+   "hasPressure": true,
+   "points": [
+    0,
+    0,
+    0.6,
+    7.3,
+    5.609278801669175,
+    0.6,
+    14.6,
+    9.845210522252389,
+    0.6,
+    21.9,
+    11.670691343267436,
+    0.6,
+    29.2,
+    10.638779893860475,
+    0.6,
+    36.5,
+    7.00212408601629,
+    0.6
+   ]
+  },
+  {
+   "paintIndex": 6,
+   "arrayIndex": 6,
+   "type": 1,
+   "uuid": "2649a644-e0eb-4ac5-a891-f7d1ab020766",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 3,
+   "locked": false,
+   "offset": {
+    "x": 150,
+    "y": 1584
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+    "page": "b0ebc485-9388-4867-a8f3-6358cd179847",
+    "x": 60,
+    "y": 100,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 90,
+     "y": 1484,
+     "scale": {
+      "x": 1,
+      "y": 1
+     }
+    }
+   },
+   "makesSpace": true,
+   "text": "on page 2",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "on page 2"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 7,
+   "arrayIndex": 7,
+   "type": 5,
+   "uuid": "91bb02c3-67bb-4388-a255-540622bf0901",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 4,
+   "locked": false,
+   "offset": {
+    "x": 170,
+    "y": 1634
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+    "page": "b0ebc485-9388-4867-a8f3-6358cd179847",
+    "x": 80,
+    "y": 150,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 90,
+     "y": 1484,
+     "scale": {
+      "x": 1,
+      "y": 1
+     }
+    }
+   },
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    40,
+    0,
+    40,
+    20,
+    0,
+    20
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 8,
+   "arrayIndex": 8,
+   "type": 0,
+   "uuid": "8f26c784-3cff-4bd4-a7c4-9a14fc9390fd",
+   "keys": [
+    "color",
+    "hasPressure",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "stabilization",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 5,
+   "locked": false,
+   "offset": {
+    "x": 30,
+    "y": 40
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+    "page": 2,
+    "x": 30,
+    "y": 40,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": false,
+    "pageOrigin": null
+   },
+   "makesSpace": false,
+   "style": {
+    "color": "#191c1e",
+    "size": 8,
+    "stabilization": 0.5
+   },
+   "hasPressure": true,
+   "points": [
+    0,
+    0,
+    0.6,
+    7.3,
+    5.609278801669175,
+    0.6,
+    14.6,
+    9.845210522252389,
+    0.6,
+    21.9,
+    11.670691343267436,
+    0.6,
+    29.2,
+    10.638779893860475,
+    0.6
+   ]
+  },
+  {
+   "paintIndex": 9,
+   "arrayIndex": 9,
+   "type": 1,
+   "uuid": "b0c49074-39f7-4318-a46d-14c0d096993e",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 6,
+   "locked": false,
+   "offset": {
+    "x": 30,
+    "y": 90
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "68a3d51b-1f21-4c77-a33d-e5569c984674",
+    "page": "99e062f5-6315-49cd-a3e3-17f75d226d05",
+    "x": 30,
+    "y": 90,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": false,
+    "pageOrigin": null
+   },
+   "makesSpace": true,
+   "text": "removed blank",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "removed blank"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 10,
+   "arrayIndex": 10,
+   "type": 0,
+   "uuid": "69c9bf3f-7802-4fe3-a4f0-f6d5fdc8a623",
+   "keys": [
+    "color",
+    "hasPressure",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "stabilization",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 7,
+   "locked": false,
+   "offset": {
+    "x": 1560,
+    "y": 380
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 2
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+    "page": 1,
+    "x": 40,
+    "y": 50,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 1500,
+     "y": 280,
+     "scale": {
+      "x": 1.5,
+      "y": 2
+     }
+    }
+   },
+   "makesSpace": false,
+   "style": {
+    "color": "#191c1e",
+    "size": 8,
+    "stabilization": 0.5
+   },
+   "hasPressure": true,
+   "points": [
+    0,
+    0,
+    0.6,
+    7.3,
+    5.609278801669175,
+    0.6,
+    14.6,
+    9.845210522252389,
+    0.6,
+    21.9,
+    11.670691343267436,
+    0.6,
+    29.2,
+    10.638779893860475,
+    0.6,
+    36.5,
+    7.00212408601629,
+    0.6
+   ]
+  },
+  {
+   "paintIndex": 11,
+   "arrayIndex": 11,
+   "type": 1,
+   "uuid": "66fceb3b-7228-4abd-a5fa-a8651c4f3cd5",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 8,
+   "locked": false,
+   "offset": {
+    "x": 1590,
+    "y": 480
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 2
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+    "page": 1,
+    "x": 60,
+    "y": 100,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 1500,
+     "y": 280,
+     "scale": {
+      "x": 1.5,
+      "y": 2
+     }
+    }
+   },
+   "makesSpace": true,
+   "text": "on page 0",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "on page 0"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 12,
+   "arrayIndex": 12,
+   "type": 5,
+   "uuid": "d1a6fe00-3feb-4a3f-a7fc-cc5587815b65",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 9,
+   "locked": false,
+   "offset": {
+    "x": 1620,
+    "y": 580
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 2
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+    "page": 1,
+    "x": 80,
+    "y": 150,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 1500,
+     "y": 280,
+     "scale": {
+      "x": 1.5,
+      "y": 2
+     }
+    }
+   },
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    40,
+    0,
+    40,
+    20,
+    0,
+    20
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 13,
+   "arrayIndex": 13,
+   "type": 0,
+   "uuid": "18d8eb31-8cba-429d-aaa8-45f966097efe",
+   "keys": [
+    "color",
+    "hasPressure",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "stabilization",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 10,
+   "locked": false,
+   "offset": {
+    "x": 3786,
+    "y": 200
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 2
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+    "page": "2d6854e1-ac79-48d9-aaae-9b920ec6c4f4",
+    "x": 40,
+    "y": 50,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 3726,
+     "y": 100,
+     "scale": {
+      "x": 1.5,
+      "y": 2
+     }
+    }
+   },
+   "makesSpace": false,
+   "style": {
+    "color": "#191c1e",
+    "size": 8,
+    "stabilization": 0.5
+   },
+   "hasPressure": true,
+   "points": [
+    0,
+    0,
+    0.6,
+    7.3,
+    5.609278801669175,
+    0.6,
+    14.6,
+    9.845210522252389,
+    0.6,
+    21.9,
+    11.670691343267436,
+    0.6,
+    29.2,
+    10.638779893860475,
+    0.6,
+    36.5,
+    7.00212408601629,
+    0.6
+   ]
+  },
+  {
+   "paintIndex": 14,
+   "arrayIndex": 14,
+   "type": 1,
+   "uuid": "d42ec5b7-3bde-4564-afad-70062c9e36bf",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 11,
+   "locked": false,
+   "offset": {
+    "x": 3816,
+    "y": 300
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 2
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+    "page": "2d6854e1-ac79-48d9-aaae-9b920ec6c4f4",
+    "x": 60,
+    "y": 100,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 3726,
+     "y": 100,
+     "scale": {
+      "x": 1.5,
+      "y": 2
+     }
+    }
+   },
+   "makesSpace": true,
+   "text": "on page 2",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "on page 2"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 15,
+   "arrayIndex": 15,
+   "type": 5,
+   "uuid": "ffef1ff1-5216-42db-ab62-28dc0b74864f",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 12,
+   "locked": false,
+   "offset": {
+    "x": 3846,
+    "y": 400
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 2
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+    "page": "2d6854e1-ac79-48d9-aaae-9b920ec6c4f4",
+    "x": 80,
+    "y": 150,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": true,
+    "pageOrigin": {
+     "x": 3726,
+     "y": 100,
+     "scale": {
+      "x": 1.5,
+      "y": 2
+     }
+    }
+   },
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    40,
+    0,
+    40,
+    20,
+    0,
+    20
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 16,
+   "arrayIndex": 16,
+   "type": 0,
+   "uuid": "7fdcca34-a6ca-4e1e-a080-c3cc9ebe7079",
+   "keys": [
+    "color",
+    "hasPressure",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "stabilization",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 13,
+   "locked": false,
+   "offset": {
+    "x": 1530,
+    "y": 140
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+    "page": 2,
+    "x": 30,
+    "y": 40,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": false,
+    "pageOrigin": null
+   },
+   "makesSpace": false,
+   "style": {
+    "color": "#191c1e",
+    "size": 8,
+    "stabilization": 0.5
+   },
+   "hasPressure": true,
+   "points": [
+    0,
+    0,
+    0.6,
+    7.3,
+    5.609278801669175,
+    0.6,
+    14.6,
+    9.845210522252389,
+    0.6,
+    21.9,
+    11.670691343267436,
+    0.6,
+    29.2,
+    10.638779893860475,
+    0.6
+   ]
+  },
+  {
+   "paintIndex": 17,
+   "arrayIndex": 17,
+   "type": 1,
+   "uuid": "2e50f72c-80c2-48fd-abb9-b6c3da750826",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 14,
+   "locked": false,
+   "offset": {
+    "x": 1530,
+    "y": 190
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "pdf",
+    "frameId": "ded7693d-3ae8-44d7-a81d-9bad6ed93fc3",
+    "page": "fd065d39-b870-4281-a781-d17675243436",
+    "x": 30,
+    "y": 90,
+    "scaleX": 1,
+    "scaleY": 1,
+    "pageFound": false,
+    "pageOrigin": null
+   },
+   "makesSpace": true,
+   "text": "removed blank",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "removed blank"
+     }
+    ]
+   }
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

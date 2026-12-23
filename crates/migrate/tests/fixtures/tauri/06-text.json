@@ -1,0 +1,474 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 1,
+   "uuid": "e33aaf1d-c59f-4e05-a892-774a918b75e0",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "plain text\nsecond line",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "plain text"
+     },
+     {
+      "type": "hardBreak"
+     },
+     {
+      "type": "text",
+      "text": "second line"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 1,
+   "uuid": "82270200-08c5-4e0a-a529-c4809ae45c8d",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "",
+   "style": {
+    "color": "#e03131",
+    "fontSize": 32,
+    "fontFamily": "Caveat",
+    "bold": true,
+    "italic": true
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc"
+   }
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 1,
+   "uuid": "c18f6444-a201-4caf-a95a-8d4b411a454d",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 1,
+   "locked": false,
+   "offset": {
+    "x": 260,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "bold box that wraps over a narrow width",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": true,
+    "italic": false
+   },
+   "boxWidth": 120,
+   "boxHeight": 93.60000000000001,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "bold box that wraps over a narrow width"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 1,
+   "uuid": "3d72eb73-95c4-49eb-a709-57368d10d4c4",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 220
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "red big bold \nmono not italic",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "marks": [
+       {
+        "type": "textStyle",
+        "attrs": {
+         "color": "#e03131",
+         "fontSize": null,
+         "fontFamily": null,
+         "bold": null,
+         "italic": null
+        }
+       }
+      ],
+      "text": "red "
+     },
+     {
+      "type": "text",
+      "marks": [
+       {
+        "type": "textStyle",
+        "attrs": {
+         "color": null,
+         "fontSize": 40,
+         "fontFamily": null,
+         "bold": true,
+         "italic": null
+        }
+       }
+      ],
+      "text": "big bold "
+     },
+     {
+      "type": "hardBreak"
+     },
+     {
+      "type": "text",
+      "marks": [
+       {
+        "type": "textStyle",
+        "attrs": {
+         "color": null,
+         "fontSize": null,
+         "fontFamily": "monospace",
+         "bold": false,
+         "italic": false
+        }
+       }
+      ],
+      "text": "mono not italic"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 4,
+   "arrayIndex": 4,
+   "type": 1,
+   "uuid": "20cf6091-9bb8-4f5a-a8d2-4ba90884c104",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 3,
+   "locked": false,
+   "offset": {
+    "x": 260,
+    "y": 220
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "styled as a whole",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": true
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "marks": [
+       {
+        "type": "textStyle",
+        "attrs": {
+         "color": "#1971c2",
+         "fontSize": null,
+         "fontFamily": null,
+         "bold": null,
+         "italic": null
+        }
+       }
+      ],
+      "text": "styled as a whole"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 5,
+   "arrayIndex": 5,
+   "type": 1,
+   "uuid": "077f07c5-f81e-46f1-a4e0-dc6381809554",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 4,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 320
+   },
+   "scale": {
+    "x": 2,
+    "y": 1.5
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "scaled",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "scaled"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 6,
+   "arrayIndex": 6,
+   "type": 1,
+   "uuid": "7bf01045-1197-43a0-ab17-7e092ca36c9c",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 5,
+   "locked": false,
+   "offset": {
+    "x": 260,
+    "y": 320
+   },
+   "scale": {
+    "x": -1.25,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "mirrored and rotated",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "mirrored and rotated"
+     }
+    ]
+   }
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

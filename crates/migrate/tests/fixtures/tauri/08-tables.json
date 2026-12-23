@@ -1,0 +1,1903 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 3,
+   "uuid": "c1fa918f-2c2d-48b8-abae-ba891c3311d6",
+   "keys": [
+    "contentFormat",
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "displayName": "Notes",
+   "pageWidth": 680,
+   "pageHeight": 880,
+   "pageMargin": 48,
+   "pagePreset": null,
+   "pageLayout": "vertical",
+   "showPageNumbers": false,
+   "lineSpacing": "normal",
+   "contentFormat": 3
+  }
+ ],
+ "refused": [],
+ "pages": {
+  "c1fa918f-2c2d-48b8-abae-ba891c3311d6": {
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "merged and headers"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": [
+        0.5,
+        0.3,
+        0.2
+       ]
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": [
+            120
+           ]
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "H1"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 2,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "H2 wide"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 2,
+           "colwidth": [
+            120
+           ]
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "tall"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "b"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "c"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "e"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "header in body"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "short rows at the end"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": null
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "a"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "b"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "c"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "d"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            }
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            }
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            }
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "e"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "f"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "short first row"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": null
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            }
+           }
+          ]
+         },
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "H"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "d"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "e"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "rich cells"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": null
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": [
+            240
+           ]
+          },
+          "content": [
+           {
+            "type": "heading",
+            "attrs": {
+             "level": 2,
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "In cell"
+             }
+            ]
+           },
+           {
+            "type": "bulletListItem",
+            "attrs": {
+             "indent": 0,
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "item "
+             },
+             {
+              "type": "mathInline",
+              "content": [
+               {
+                "type": "text",
+                "text": "y"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "checkListItem",
+            "attrs": {
+             "checked": true,
+             "indent": 0,
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "tick"
+             }
+            ]
+           },
+           {
+            "type": "orderedListItem",
+            "attrs": {
+             "order": 3,
+             "indent": 0,
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "three"
+             }
+            ]
+           },
+           {
+            "type": "blockquote",
+            "attrs": {
+             "calloutType": "note",
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "q"
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "marks": [
+               {
+                "type": "bold"
+               }
+              ],
+              "text": "bold"
+             },
+             {
+              "type": "hardBreak"
+             },
+             {
+              "type": "text",
+              "text": "after break"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "codeBlock",
+            "attrs": {
+             "language": "python",
+             "blockId": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "a = 1\nb = 2"
+             }
+            ]
+           },
+           {
+            "type": "mathBlock",
+            "content": [
+             {
+              "type": "text",
+              "text": "z^2"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": [
+            240
+           ]
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            }
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "last"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "after"
+       }
+      ]
+     }
+    ]
+   },
+   "docBeforeFixTables": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "merged and headers"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": [
+        0.5,
+        0.3,
+        0.2
+       ]
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": [
+            120
+           ]
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "H1"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 2,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "H2 wide"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 2,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "tall"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "b"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "c"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "e"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "header in body"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "short rows at the end"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": null
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "a"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "b"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "c"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "d"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "e"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "f"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "short first row"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": null
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_header",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "H"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "d"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "e"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "rich cells"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": null
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": [
+            240
+           ]
+          },
+          "content": [
+           {
+            "type": "heading",
+            "attrs": {
+             "level": 2,
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "In cell"
+             }
+            ]
+           },
+           {
+            "type": "bulletListItem",
+            "attrs": {
+             "indent": 0,
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "item "
+             },
+             {
+              "type": "mathInline",
+              "content": [
+               {
+                "type": "text",
+                "text": "y"
+               }
+              ]
+             }
+            ]
+           },
+           {
+            "type": "checkListItem",
+            "attrs": {
+             "checked": true,
+             "indent": 0,
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "tick"
+             }
+            ]
+           },
+           {
+            "type": "orderedListItem",
+            "attrs": {
+             "order": 3,
+             "indent": 0,
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "three"
+             }
+            ]
+           },
+           {
+            "type": "blockquote",
+            "attrs": {
+             "calloutType": "note",
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "q"
+             }
+            ]
+           },
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "marks": [
+               {
+                "type": "bold"
+               }
+              ],
+              "text": "bold"
+             },
+             {
+              "type": "hardBreak"
+             },
+             {
+              "type": "text",
+              "text": "after break"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "codeBlock",
+            "attrs": {
+             "language": "python",
+             "blockId": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "a = 1\nb = 2"
+             }
+            ]
+           },
+           {
+            "type": "mathBlock",
+            "content": [
+             {
+              "type": "text",
+              "text": "z^2"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       },
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            }
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "last"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "after"
+       }
+      ]
+     }
+    ]
+   },
+   "tables": [
+    {
+     "blockIndex": 1,
+     "width": 3,
+     "height": 3,
+     "colRatios": [
+      0.5,
+      0.3,
+      0.2
+     ],
+     "cells": [
+      {
+       "row": 0,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": true,
+       "colwidth": [
+        120
+       ],
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "H1"
+        }
+       ]
+      },
+      {
+       "row": 0,
+       "column": 1,
+       "rows": 1,
+       "columns": 2,
+       "header": true,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "H2 wide"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 0,
+       "rows": 2,
+       "columns": 1,
+       "header": false,
+       "colwidth": [
+        120
+       ],
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "tall"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "b"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 2,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "c"
+        }
+       ]
+      },
+      {
+       "row": 2,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "e"
+        }
+       ]
+      },
+      {
+       "row": 2,
+       "column": 2,
+       "rows": 1,
+       "columns": 1,
+       "header": true,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "header in body"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "blockIndex": 3,
+     "width": 3,
+     "height": 3,
+     "colRatios": null,
+     "cells": [
+      {
+       "row": 0,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "a"
+        }
+       ]
+      },
+      {
+       "row": 0,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "b"
+        }
+       ]
+      },
+      {
+       "row": 0,
+       "column": 2,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "c"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "d"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": ""
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 2,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": ""
+        }
+       ]
+      },
+      {
+       "row": 2,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": ""
+        }
+       ]
+      },
+      {
+       "row": 2,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "e"
+        }
+       ]
+      },
+      {
+       "row": 2,
+       "column": 2,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "f"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "blockIndex": 5,
+     "width": 2,
+     "height": 2,
+     "colRatios": null,
+     "cells": [
+      {
+       "row": 0,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": true,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": ""
+        }
+       ]
+      },
+      {
+       "row": 0,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": true,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "H"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "d"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "e"
+        }
+       ]
+      }
+     ]
+    },
+    {
+     "blockIndex": 7,
+     "width": 2,
+     "height": 2,
+     "colRatios": null,
+     "cells": [
+      {
+       "row": 0,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": [
+        240
+       ],
+       "blocks": [
+        {
+         "kind": "heading",
+         "text": "In cell"
+        },
+        {
+         "kind": "bulletListItem",
+         "text": "item y"
+        },
+        {
+         "kind": "checkListItem",
+         "text": "tick"
+        },
+        {
+         "kind": "orderedListItem",
+         "text": "three"
+        },
+        {
+         "kind": "blockquote",
+         "text": "q"
+        },
+        {
+         "kind": "paragraph",
+         "text": "boldafter break"
+        }
+       ]
+      },
+      {
+       "row": 0,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "codeBlock",
+         "text": "a = 1\nb = 2"
+        },
+        {
+         "kind": "mathBlock",
+         "text": "z^2"
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": [
+        240
+       ],
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": ""
+        }
+       ]
+      },
+      {
+       "row": 1,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "last"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "orphanFragments": []
+}

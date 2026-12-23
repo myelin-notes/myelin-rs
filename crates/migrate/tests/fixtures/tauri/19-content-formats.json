@@ -1,0 +1,647 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 3,
+   "uuid": "78eca2a9-9b9d-4755-ab28-dab477feb40d",
+   "keys": [
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -2,
+   "locked": false,
+   "offset": {
+    "x": 800,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "displayName": "One",
+   "pageWidth": 680,
+   "pageHeight": 880,
+   "pageMargin": 48,
+   "pagePreset": null,
+   "pageLayout": "vertical",
+   "showPageNumbers": false,
+   "lineSpacing": "normal",
+   "contentFormat": 1
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 3,
+   "uuid": "464e7a97-7765-4f5a-adc6-17901d9c11af",
+   "keys": [
+    "contentFormat",
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "displayName": "Two",
+   "pageWidth": 680,
+   "pageHeight": 880,
+   "pageMargin": 48,
+   "pagePreset": null,
+   "pageLayout": "vertical",
+   "showPageNumbers": false,
+   "lineSpacing": "normal",
+   "contentFormat": 2
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 1,
+   "uuid": "27c4aa70-e453-4bb3-a640-77afd7b5f857",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 500,
+    "y": 30
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "text",
+    "frameId": "464e7a97-7765-4f5a-adc6-17901d9c11af",
+    "spaceBefore": 0,
+    "x": 500,
+    "y": 0,
+    "frameFound": true,
+    "resolvedBy": "position",
+    "place": {
+     "blockIndex": 1,
+     "kind": "paragraph",
+     "offset": 7
+    }
+   },
+   "makesSpace": true,
+   "text": "anchored in format two",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "anchored in format two"
+     }
+    ]
+   }
+  }
+ ],
+ "refused": [],
+ "pages": {
+  "78eca2a9-9b9d-4755-ab28-dab477feb40d": {
+   "format": 1,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 1
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Format one"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "**bold** *italic* ***both*** `code` [[Target]]"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "![only an image](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AEGWJ8T5lQDZnL8PCjEssQXPHAG7+wAAAABJRU5ErkJggg==)"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "blockId": null,
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "```\nplain\n```"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "$y$ and text"
+       }
+      ]
+     }
+    ]
+   },
+   "migrated": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 1,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Format one"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "bold"
+       },
+       {
+        "type": "text",
+        "text": " "
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "italic"
+         }
+        ],
+        "text": "italic"
+       },
+       {
+        "type": "text",
+        "text": " "
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "bo"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         },
+         {
+          "type": "italic"
+         }
+        ],
+        "text": "th"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "italic"
+         }
+        ],
+        "text": "* "
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "code"
+         }
+        ],
+        "text": "coe"
+       },
+       {
+        "type": "text",
+        "text": " "
+       },
+       {
+        "type": "noteLink",
+        "attrs": {
+         "title": "Target",
+         "noteId": null,
+         "pageFrameId": null
+        }
+       }
+      ]
+     },
+     {
+      "type": "figure",
+      "attrs": {
+       "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AEGWJ8T5lQDZnL8PCjEssQXPHAG7+wAAAABJRU5ErkJggg==",
+       "alt": "only an image",
+       "width": 1,
+       "aspect": null
+      }
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": null,
+       "blockId": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "plain"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "mathInline",
+        "content": [
+         {
+          "type": "text",
+          "text": "y"
+         }
+        ]
+       },
+       {
+        "type": "text",
+        "text": " and text"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "464e7a97-7765-4f5a-adc6-17901d9c11af": {
+   "format": 2,
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 2
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Format two"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "😀 $x$ end"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "plain "
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "noteLink",
+          "attrs": {
+           "title": "Folder/Note",
+           "noteId": "note-9",
+           "pageFrameId": null
+          }
+         }
+        ],
+        "text": "[[Folder/Note]]"
+       },
+       {
+        "type": "text",
+        "text": " and [[Bare]] and \\$5 and $a+b$"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "content": [
+       {
+        "type": "text",
+        "text": "![alt](data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AEGWJ8T5lQDZnL8PCjEssQXPHAG7+wAAAABJRU5ErkJggg== \"caption\")"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "blockId": null,
+       "language": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "```python\nprint(1)\n```"
+       }
+      ]
+     },
+     {
+      "type": "mathBlock",
+      "content": [
+       {
+        "type": "text",
+        "text": "$$\nx^2\n$$"
+       }
+      ]
+     },
+     {
+      "type": "blockquote",
+      "content": [
+       {
+        "type": "text",
+        "text": "[!note] Callout title"
+       }
+      ]
+     },
+     {
+      "type": "bulletListItem",
+      "attrs": {
+       "indent": 0
+      },
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "bold"
+       }
+      ]
+     }
+    ]
+   },
+   "migrated": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 2,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Format two"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "😀 $"
+       },
+       {
+        "type": "mathInline",
+        "content": [
+         {
+          "type": "text",
+          "text": "x"
+         }
+        ]
+       },
+       {
+        "type": "text",
+        "text": "end"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "plain "
+       },
+       {
+        "type": "noteLink",
+        "attrs": {
+         "title": "Folder/Note",
+         "noteId": "note-9",
+         "pageFrameId": null
+        }
+       },
+       {
+        "type": "text",
+        "text": " and "
+       },
+       {
+        "type": "noteLink",
+        "attrs": {
+         "title": "Bare",
+         "noteId": null,
+         "pageFrameId": null
+        }
+       },
+       {
+        "type": "text",
+        "text": " and $5 and "
+       },
+       {
+        "type": "mathInline",
+        "content": [
+         {
+          "type": "text",
+          "text": "a+b"
+         }
+        ]
+       }
+      ]
+     },
+     {
+      "type": "figure",
+      "attrs": {
+       "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAIAAAD91JpzAAAAGUlEQVR4AQEOAPH/AEGWJ8T5lQDZnL8PCjEssQXPHAG7+wAAAABJRU5ErkJggg==",
+       "alt": "alt",
+       "width": 1,
+       "aspect": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "caption"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "python",
+       "blockId": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "print(1)"
+       }
+      ]
+     },
+     {
+      "type": "mathBlock",
+      "content": [
+       {
+        "type": "text",
+        "text": "x^2"
+       }
+      ]
+     },
+     {
+      "type": "blockquote",
+      "attrs": {
+       "calloutType": "note",
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "Callout title"
+       }
+      ]
+     },
+     {
+      "type": "bulletListItem",
+      "attrs": {
+       "indent": 0,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "bold"
+       }
+      ]
+     }
+    ]
+   }
+  }
+ },
+ "orphanFragments": []
+}

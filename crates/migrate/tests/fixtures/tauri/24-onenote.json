@@ -1,0 +1,250 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 0,
+   "uuid": "538bb92c-bae8-4cd8-a9b9-566ea7e75fb8",
+   "keys": [
+    "color",
+    "hasPressure",
+    "offsetX",
+    "offsetY",
+    "points",
+    "scaleX",
+    "scaleY",
+    "simulatePressure",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "style": {
+    "color": "rgba(255,255,0,0.3)",
+    "size": 20,
+    "simulatePressure": false
+   },
+   "hasPressure": false,
+   "points": [
+    170,
+    200,
+    0,
+    300,
+    200,
+    0,
+    170,
+    200,
+    0
+   ]
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 0,
+   "uuid": "30062815-1924-4437-abe4-3033b80768ce",
+   "keys": [
+    "color",
+    "hasPressure",
+    "offsetX",
+    "offsetY",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "hasPressure": false,
+   "points": [
+    160,
+    80,
+    0,
+    null,
+    82,
+    0,
+    164,
+    null,
+    0,
+    168,
+    86,
+    0
+   ]
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 0,
+   "uuid": "fda89d1d-6489-4df1-a27f-f641027a1232",
+   "keys": [
+    "color",
+    "hasPressure",
+    "offsetX",
+    "offsetY",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "style": {
+    "color": "#1f4e79",
+    "size": 1.3333333730697632
+   },
+   "hasPressure": false,
+   "points": [
+    170,
+    90,
+    0,
+    171.5,
+    95.25,
+    0,
+    180,
+    99,
+    0,
+    190,
+    100,
+    0
+   ]
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 2,
+   "uuid": "651480a7-fb6b-490b-a532-bbd7454d336c",
+   "keys": [
+    "cropH",
+    "cropW",
+    "cropX",
+    "cropY",
+    "imageData",
+    "naturalHeight",
+    "naturalWidth",
+    "offsetX",
+    "offsetY",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 170,
+    "y": 300
+   },
+   "scale": {
+    "x": 2.5,
+    "y": 3.25
+   },
+   "rotation": 0,
+   "natural": [
+    8,
+    8
+   ],
+   "crop": [
+    0,
+    0,
+    8,
+    8
+   ],
+   "sourceUrl": null,
+   "image": {
+    "$bytes": 268,
+    "sha256": "f8b99f35ce6c521a7597004a345aafc2357e583ce1c2ebc456cc2a612a2ff0f4"
+   }
+  },
+  {
+   "paintIndex": 4,
+   "arrayIndex": 4,
+   "type": 1,
+   "uuid": "ed70837f-deed-4ff0-ad8d-33734336fd2a",
+   "keys": [
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "offsetX",
+    "offsetY",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 200,
+    "y": 90
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "text": "Imported\ntext",
+   "style": {
+    "color": "#000000",
+    "fontSize": 14.666666984558105,
+    "fontFamily": "Calibri",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 400,
+   "boxHeight": 38.133334159851074,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "Imported"
+     },
+     {
+      "type": "hardBreak"
+     },
+     {
+      "type": "text",
+      "text": "text"
+     }
+    ]
+   }
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

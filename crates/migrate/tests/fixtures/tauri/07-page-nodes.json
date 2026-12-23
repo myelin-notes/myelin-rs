@@ -1,0 +1,570 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 3,
+   "uuid": "dbb9fd71-b168-466c-af9a-85d45f50e161",
+   "keys": [
+    "contentFormat",
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -2,
+   "locked": false,
+   "offset": {
+    "x": 900,
+    "y": 0
+   },
+   "scale": {
+    "x": 1.25,
+    "y": 1.25
+   },
+   "rotation": 0,
+   "displayName": "Scroll",
+   "pageWidth": 680,
+   "pageHeight": 880,
+   "pageMargin": 96,
+   "pagePreset": null,
+   "pageLayout": "continuous",
+   "showPageNumbers": false,
+   "lineSpacing": "normal",
+   "contentFormat": 3
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 3,
+   "uuid": "5c7022e2-28a2-41d6-a18c-7a6025fa2759",
+   "keys": [
+    "contentFormat",
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "displayName": "Notes",
+   "pageWidth": 794,
+   "pageHeight": 1123,
+   "pageMargin": 96,
+   "pagePreset": "a4",
+   "pageLayout": "vertical",
+   "showPageNumbers": true,
+   "lineSpacing": "relaxed",
+   "contentFormat": 3
+  }
+ ],
+ "refused": [],
+ "pages": {
+  "dbb9fd71-b168-466c-af9a-85d45f50e161": {
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "continuous page"
+       }
+      ]
+     }
+    ]
+   },
+   "tables": []
+  },
+  "5c7022e2-28a2-41d6-a18c-7a6025fa2759": {
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 1,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Title"
+       }
+      ]
+     },
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 2,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Sub"
+       }
+      ]
+     },
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 3,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "Deeper"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": "double"
+      },
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "bold"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "italic"
+         }
+        ],
+        "text": " italic"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "underline"
+         }
+        ],
+        "text": " under"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "strikethrough"
+         }
+        ],
+        "text": " strike"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "code"
+         }
+        ],
+        "text": " code"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "fontFamily",
+          "attrs": {
+           "family": "serif"
+          }
+         }
+        ],
+        "text": " serif"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "fontSize",
+          "attrs": {
+           "size": 24
+          }
+         }
+        ],
+        "text": " big"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "textColor",
+          "attrs": {
+           "color": "#191c1e"
+          }
+         }
+        ],
+        "text": " ink"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "textColor",
+          "attrs": {
+           "color": "#e03131"
+          }
+         }
+        ],
+        "text": " red"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "link",
+          "attrs": {
+           "href": "https://example.com/",
+           "title": "Example"
+          }
+         }
+        ],
+        "text": " link"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         },
+         {
+          "type": "italic"
+         },
+         {
+          "type": "underline"
+         },
+         {
+          "type": "strikethrough"
+         }
+        ],
+        "text": " all"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "a"
+       },
+       {
+        "type": "hardBreak"
+       },
+       {
+        "type": "text",
+        "text": "b "
+       },
+       {
+        "type": "mathInline",
+        "content": [
+         {
+          "type": "text",
+          "text": "x^2"
+         }
+        ]
+       },
+       {
+        "type": "mathInline"
+       },
+       {
+        "type": "mention",
+        "attrs": {
+         "id": "u1",
+         "label": "Ada"
+        }
+       },
+       {
+        "type": "noteLink",
+        "attrs": {
+         "title": "Other#Page",
+         "noteId": "note-1",
+         "pageFrameId": "frame-1"
+        }
+       },
+       {
+        "type": "noteLink",
+        "attrs": {
+         "title": "Unresolved",
+         "noteId": null,
+         "pageFrameId": null
+        }
+       }
+      ]
+     },
+     {
+      "type": "bulletListItem",
+      "attrs": {
+       "indent": 0,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "bullet"
+       }
+      ]
+     },
+     {
+      "type": "bulletListItem",
+      "attrs": {
+       "indent": 2,
+       "lineSpacing": "compact"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "nested"
+       }
+      ]
+     },
+     {
+      "type": "orderedListItem",
+      "attrs": {
+       "order": 1,
+       "indent": 0,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "first"
+       }
+      ]
+     },
+     {
+      "type": "orderedListItem",
+      "attrs": {
+       "order": 2,
+       "indent": 0,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "second"
+       }
+      ]
+     },
+     {
+      "type": "orderedListItem",
+      "attrs": {
+       "order": 7,
+       "indent": 1,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "seventh"
+       }
+      ]
+     },
+     {
+      "type": "checkListItem",
+      "attrs": {
+       "checked": true,
+       "indent": 0,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "done"
+       }
+      ]
+     },
+     {
+      "type": "checkListItem",
+      "attrs": {
+       "checked": false,
+       "indent": 0,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "todo"
+       }
+      ]
+     },
+     {
+      "type": "blockquote",
+      "attrs": {
+       "calloutType": null,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "quote"
+       }
+      ]
+     },
+     {
+      "type": "blockquote",
+      "attrs": {
+       "calloutType": "warning",
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "callout body"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "python",
+       "blockId": "0d7d2528-13a9-47b4-a85e-97860957ad79"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "def f():\n    return 1\n"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": null,
+       "blockId": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "plain"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "mermaid",
+       "blockId": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "graph TD; A-->B"
+       }
+      ]
+     },
+     {
+      "type": "mathBlock",
+      "content": [
+       {
+        "type": "text",
+        "text": "\\int_0^1 x\\,dx"
+       }
+      ]
+     },
+     {
+      "type": "horizontalRule"
+     },
+     {
+      "type": "figure",
+      "attrs": {
+       "src": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAYAAAAECAIAAAAiZtkUAAAAV0lEQVR4AQFMALP/AEGWJ8T5ldmcvw8KMSOvfcTi0gDi4+mTUCgsdUKzTeT37+5W4coAMa2ZabU7fRAbet6042F6gyjgAJ9Lhfoohzh1SY9IIL8ePTPvNtFaJS+scgtkAAAAAElFTkSuQmCC",
+       "alt": "dot",
+       "width": 0.5,
+       "aspect": 1.5
+      },
+      "content": [
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "italic"
+         }
+        ],
+        "text": "a caption"
+       }
+      ]
+     },
+     {
+      "type": "figure",
+      "attrs": {
+       "src": "/Pictures/pic.png",
+       "alt": null,
+       "width": 1,
+       "aspect": null
+      }
+     },
+     {
+      "type": "figure",
+      "attrs": {
+       "src": "https://example.com/a.png",
+       "alt": "remote",
+       "width": 1,
+       "aspect": null
+      }
+     },
+     {
+      "type": "pageBreak"
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      }
+     }
+    ]
+   },
+   "tables": []
+  }
+ },
+ "orphanFragments": []
+}

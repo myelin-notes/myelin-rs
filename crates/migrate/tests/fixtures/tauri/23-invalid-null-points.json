@@ -1,0 +1,68 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 5,
+   "uuid": "97bd8c37-8156-4b3d-aa1f-24e093d7f889",
+   "keys": [
+    "color",
+    "geom",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "shapeType": "line",
+   "geom": [
+    0,
+    0,
+    5,
+    5
+   ],
+   "style": {
+    "color": "#191c1e",
+    "size": 4
+   },
+   "filled": false
+  }
+ ],
+ "refused": [
+  {
+   "arrayIndex": 1,
+   "reason": "constructor throws: Tauri fails to open the canvas",
+   "map": {
+    "offsetX": 1,
+    "offsetY": 2,
+    "scaleX": 1,
+    "scaleY": 1,
+    "type": 0,
+    "uuid": "77a3d1f7-5638-498f-a46f-fba16aac9cfc",
+    "points": null
+   }
+  }
+ ],
+ "pages": {},
+ "orphanFragments": []
+}

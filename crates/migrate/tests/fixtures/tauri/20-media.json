@@ -1,0 +1,112 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 2,
+   "uuid": "b977eb54-3345-4c7a-a7ff-a4c8223916d9",
+   "keys": [
+    "cropH",
+    "cropW",
+    "cropX",
+    "cropY",
+    "imageData",
+    "makesSpace",
+    "naturalHeight",
+    "naturalWidth",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "natural": [
+    160,
+    160
+   ],
+   "crop": [
+    0,
+    0,
+    160,
+    160
+   ],
+   "sourceUrl": null,
+   "image": {
+    "$bytes": 77033,
+    "sha256": "04f20b5331a0d000818d84fc8c353a453ba27791c21283dd858fae562824d66d"
+   }
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 2,
+   "uuid": "477b3598-25c7-4ffc-a67a-66c4c189cdb3",
+   "keys": [
+    "cropH",
+    "cropW",
+    "cropX",
+    "cropY",
+    "imageData",
+    "makesSpace",
+    "naturalHeight",
+    "naturalWidth",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 200,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "natural": [
+    8,
+    8
+   ],
+   "crop": [
+    0,
+    0,
+    8,
+    8
+   ],
+   "sourceUrl": null,
+   "image": {
+    "$bytes": 268,
+    "sha256": "9e0d4b3a7878dfec6ffa85261fc0b622f305015d23a414dc33b054d2c041cb49"
+   }
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}
