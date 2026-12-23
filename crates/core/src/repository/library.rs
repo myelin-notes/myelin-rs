@@ -222,7 +222,7 @@ impl Term {
 #[derive(Default)]
 struct Entry {
     id: Arc<str>,
-    name: Box<str>,
+    name: Arc<str>,
     lower: Box<str>,
     color: Option<Box<str>>,
     tags: Box<[u32]>,
@@ -616,6 +616,12 @@ impl Library {
             is_template: self.is_template(slot),
             file_count: e.files,
         })
+    }
+
+    /// The id and name, shared so a list can keep them without copying.
+    pub fn handles(&self, slot: Slot) -> Option<(&Arc<str>, &Arc<str>)> {
+        let e = self.entries.get(slot as usize).filter(|e| e.visible)?;
+        Some((&e.id, &e.name))
     }
 
     pub fn tags(&self, slot: Slot) -> impl Iterator<Item = &str> {
