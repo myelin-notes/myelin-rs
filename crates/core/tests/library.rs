@@ -336,3 +336,33 @@ fn applying_random_edits_matches_a_rebuild() {
         assert_eq!(view(&live), view(&built), "step {step}");
     }
 }
+
+#[test]
+fn a_move_shown_early_follows_the_write_rules_and_can_be_put_back() {
+    let mut l = library(&[
+        folder("a", None),
+        folder("b", Some("a")),
+        folder("c", None),
+        file("n", Some("b")),
+        file("m", None),
+    ]);
+    assert!(!l.can_move("a", Some("a")), "into itself");
+    assert!(!l.can_move("a", Some("b")), "into a descendant");
+    assert!(!l.can_move("b", Some("a")), "where it already is");
+    assert!(!l.can_move("m", None), "already at the root");
+    assert!(!l.can_move("c", Some("n")), "into a file");
+    let before = all_rows(&l, SortMode::NameAsc);
+
+    // `a` cannot go into its own child and `n` is already there.
+    let was = l.reparent(&["a", "n", "m"], Some("b"));
+    assert_eq!(
+        all_rows(&l, SortMode::NameAsc),
+        ["a", " b", "  m", "  n", "c"]
+    );
+    assert_eq!(was.len(), 1);
+
+    for (id, parent) in was {
+        l.reparent(&[id], parent.as_deref());
+    }
+    assert_eq!(all_rows(&l, SortMode::NameAsc), before);
+}

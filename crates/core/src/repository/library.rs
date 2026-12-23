@@ -306,6 +306,54 @@ impl Library {
         self.relink();
     }
 
+    /// Whether `move_many` would move `id` under `parent` (`None` is the root).
+    pub fn can_move(&self, id: &str, parent: Option<&str>) -> bool {
+        let Some(slot) = self.slot(id) else {
+            return false;
+        };
+        let target = match parent {
+            None => None,
+            Some(p) => match self.slot(p).filter(|&p| self.entry(p).folder) {
+                Some(p) => Some(p),
+                None => return false,
+            },
+        };
+        let mut above = std::iter::successors(target, |&s| self.parent_of(s));
+        self.parent_of(slot) != target && !above.any(|s| s == slot)
+    }
+
+    /// Shows the nodes `can_move` allows under `parent` before the write lands. Returns what each
+    /// one's parent was, to put it back if the write fails.
+    pub fn reparent<I: AsRef<str>>(
+        &mut self,
+        ids: &[I],
+        parent: Option<&str>,
+    ) -> Vec<(Arc<str>, Option<Arc<str>>)> {
+        // Decided against the tree as it was, as the write does.
+        let slots: Vec<Slot> = ids
+            .iter()
+            .filter(|id| self.can_move(id.as_ref(), parent))
+            .filter_map(|id| self.slot(id.as_ref()))
+            .collect();
+        let to = parent.and_then(|p| self.slot(p)).unwrap_or(NONE);
+        let mut moved = Vec::with_capacity(slots.len());
+        for slot in slots {
+            let old = self.unlink(slot);
+            let was = (old != NONE).then(|| self.entries[old as usize].id.clone());
+            self.entries[slot as usize].parent = to;
+            let mut list = std::mem::take(self.list(to));
+            let at = list.partition_point(|&s| self.compare(s, slot).is_lt());
+            list.insert(at, slot);
+            *self.list(to) = list;
+            self.release(old);
+            moved.push((self.entries[slot as usize].id.clone(), was));
+        }
+        if !moved.is_empty() {
+            self.relink();
+        }
+        moved
+    }
+
     fn list(&mut self, parent: u32) -> &mut Vec<Slot> {
         match parent {
             NONE => &mut self.roots,
@@ -691,6 +739,16 @@ impl Library {
             |_| true,
             |items| self.order(sort, items),
             |s| expanded.contains(&s),
+            out,
+        );
+    }
+
+    /// Clears `out` and fills it with every folder, each after its parent, in name order.
+    pub fn folder_rows(&self, out: &mut Vec<Row>) {
+        self.walk(
+            |s| self.entry(s).folder,
+            |items| self.order(SortMode::NameAsc, items),
+            |_| true,
             out,
         );
     }
