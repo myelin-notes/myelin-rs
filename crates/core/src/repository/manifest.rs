@@ -203,12 +203,12 @@ impl Manifest {
             settings: read_json(s, SETTINGS_KEY)?.unwrap_or_default(),
             ..Self::default()
         };
-        for k in s.list(DIR)? {
-            if k.ends_with(META_EXT) {
-                m.insert(read_json(s, &k)?.ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "metadata vanished")
-                })?);
-            }
+        let mut keys = s.list(DIR)?;
+        keys.retain(|k| k.ends_with(META_EXT));
+        for bytes in s.read_many(&keys)? {
+            let bytes = bytes
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "metadata vanished"))?;
+            m.insert(serde_json::from_slice(&bytes)?);
         }
         Ok(m)
     }

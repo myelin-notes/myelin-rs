@@ -566,3 +566,19 @@ fn deleting_a_synced_image_removes_its_bytes() {
     r.delete_many(&["pic"]).unwrap();
     assert!(inner.read("files/pic.png").unwrap().is_none());
 }
+
+#[test]
+fn many_reads_keep_the_order_of_their_keys() {
+    let dir = std::env::temp_dir().join(format!("myelin-read-many-{}", std::process::id()));
+    let s = FsStorage(dir.clone());
+    let keys: Vec<String> = (0..601).map(|i| format!("files/{i}")).collect();
+    for key in keys.iter().skip(1) {
+        s.write(key, key.as_bytes()).unwrap();
+    }
+    let got = s.read_many(&keys).unwrap();
+    assert_eq!(got[0], None);
+    for (key, bytes) in keys.iter().zip(&got).skip(1) {
+        assert_eq!(bytes.as_deref(), Some(key.as_bytes()));
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
