@@ -1,0 +1,12 @@
+layer #a visible true locked false
+  widget #41 at [0.0, 0.0, 640.0, 416.0] {auto_size: true, html: "<p>rewritten</p>", state: "[1]"}
+  widget #42 at [0.0, 0.0, 640.0, 416.0]
+  widget #43 at [0.0, 0.0, 640.0, 416.0] {auto_size: false, html: "", state: null}
+  widget #44 at [0.0, 0.0, 640.0, 416.0] {html: "null", state: "null"}
+  widget #45 at [0.0, 0.0, 640.0, 416.0] {html: "empty", state: ""}
+  widget #46 at [0.0, 0.0, 640.0, 416.0] {html: "broken", state: "{"}
+  widget #47 at [0.0, 0.0, 640.0, 416.0] {auto_size: "no", html: 5, runtime: "a later version's field", state: <0102>}
+  widget #48 at [0.0, 0.0, 640.0, 416.0] locked moved [0.0, 0.0] scaled [2.0, 0.5] turned 0 {html: "<p>stretched", transformScale: <000000400000003f>}
+layer #b visible true locked false
+style {}
+palette {}

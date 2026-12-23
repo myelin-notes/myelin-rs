@@ -20,7 +20,7 @@ use yrs::{
 
 /// Every golden file and its SHA-256: core's own documents cannot be generated again.
 #[rustfmt::skip]
-const FILES: [(&str, &str); 55] = [
+const FILES: [(&str, &str); 68] = [
     ("01-empty.myelin", "688e92e0a6ce91690c3b032ea76e5139a77c73bba00ceb19ed71ee9daf9d651a"),
     ("01-empty.txt", "6e462dadac83656c10f689f8d1f5a4b7a069a727f88a38255305dfe82a0860ab"),
     ("02-layers.myelin", "c71223f288356a7e92fc9882d77973066901893cde46dda0e8d453e4ad3e6408"),
@@ -70,12 +70,25 @@ const FILES: [(&str, &str); 55] = [
     ("18-08-delete.txt", "807b7207da2b7937e90dcc2349f5962116eb6b88cf138f98ac016c5c2aed5d24"),
     ("18-11-typing.1.delta", "35d5bcbf1494b7206ecb17efc17ff91fcbb30509fdf0aede164446cebb787744"),
     ("18-11-typing.txt", "41f3e521626c4220a0b556a460a46c910c04389ca9f4325481b20a80beda7e80"),
+    ("18-22-widget.1.delta", "16bda516327d4aa2faaa5cd202b2cfc2873350a0e97e019281de4bc44b1230a3"),
+    ("18-22-widget.2.delta", "d5d6ecbd2af218186f1f9bc206f1e2f97f0895be1c97ef0a709a503387c59a8c"),
+    ("18-22-widget.txt", "341e08bad7a2732d7029338536c8aecf1925c6d235f12fad2603e1698847c381"),
+    ("18-23-stretch.1.delta", "a19473f137c2b8439d30a72ddb7d98c6dc6aace82a39d62e52a04b7ff26fb8b7"),
+    ("18-23-stretch.txt", "e3ef1cf2714b09e6530358b40a0232e06ea979e0039a335fb5b16ef82faaeb47"),
+    ("18-24-typing.1.delta", "509a38550dc05b1e5c5ee280dae97e6d5cfe1831bb80ff1bea8437f9d2f3b06b"),
+    ("18-24-typing.txt", "296341b29d472cdab881ec6b648c00a500fad7ee672369afafb57e8e4174ec79"),
     ("19-core-ink.myelin", "096c0d01842a26ba6d6eb341035cae07c74b5524ad3a8cf5067f19e1386a1f03"),
     ("19-core-ink.txt", "09a9a3f80abe8285996b978f4ad89094263fda60eb619a39846c2ae133300563"),
     ("20-core-blocks.myelin", "18dcd71563fbc4724529a29e3079a11c30e9b104439f9dbe023dff16d6cf7659"),
     ("20-core-blocks.txt", "1cbc1c232aa3f866a2f1218319bb5ad0e9c52eca9470cbef87e0ee48e3c5cc80"),
     ("21-core-attached.myelin", "a9ed3a1f20dc7b12462e82fe027192194d388483061678a4723b9f01bc5428f7"),
     ("21-core-attached.txt", "5648fb5993364e5001feb6d30daf1d5c47f8d39baaf1cb4575e909b0afa72306"),
+    ("22-widgets.myelin", "ca5082c19466843175a856f4b0ef70c0d22985fa81c5efd0677d4c94c9d8ce4b"),
+    ("22-widgets.txt", "81d7db07b6026527b6437722ef96c8a3208d270b122b83aaf6b97a4b2800dcc0"),
+    ("23-pdf-scales.myelin", "10115a14b58d402dfab0c22260aea41cdea2aac5f85807a3254d95495577ad2a"),
+    ("23-pdf-scales.txt", "bdb5ee0da20da69e9997bae22b9049bf134e71a49cadc24743648ef8d8871dca"),
+    ("24-text-spots.myelin", "bbca1674fb6cc27ac94e80ef7c99baee4a7cb7f90760e2ae4e6a4819ee173a2d"),
+    ("24-text-spots.txt", "eada361e6a7b599c86c4e8b9c77c479f1d041b614e53bc2cf1936a4a2fccb1f8"),
 ];
 
 /// A value to write, in an order that fixes the bytes.
@@ -1388,6 +1401,158 @@ fn metadata() -> Doc {
     doc
 }
 
+fn widgets() -> Doc {
+    let card = |fields| block("widget", [0., 0., 640., 416.], fields);
+    let blocks = vec![
+        (
+            0x41,
+            card(vec![
+                (
+                    "html",
+                    a("<title>Zähler 数 🧮</title>\r\n<script>myelin.setState(1)</script>\n"),
+                ),
+                ("state", a(r#"{"pages":10,"é":[null]}"#)),
+                ("auto_size", a(true)),
+            ]),
+        ),
+        // Reads as an empty widget that never saved and follows its content.
+        (0x42, card(vec![])),
+        (
+            0x43,
+            card(vec![
+                ("html", a("")),
+                ("state", a(Any::Null)),
+                ("auto_size", a(false)),
+            ]),
+        ),
+        // Three strings a reader keeps apart from null: JSON null, no text at all, and not JSON.
+        (0x44, card(vec![("html", a("null")), ("state", a("null"))])),
+        (0x45, card(vec![("html", a("empty")), ("state", a(""))])),
+        (0x46, card(vec![("html", a("broken")), ("state", a("{"))])),
+        (
+            0x47,
+            card(vec![
+                ("html", a(5.)),
+                ("state", b([1, 2])),
+                ("auto_size", a("no")),
+                ("runtime", a("a later version's field")),
+            ]),
+        ),
+        (
+            0x48,
+            card(vec![
+                ("html", a("<p>stretched")),
+                ("locked", a(true)),
+                ("transformScale", b(floats(&[2., 0.5]))),
+            ]),
+        ),
+    ];
+    canvas((vec![], blocks, vec![]), Default::default())
+}
+
+fn pdf_scales() -> Doc {
+    let target = |scales: &[f32]| {
+        let numbers = floats(&[5., 6., scales[0], 105., 106., 20., 20.]);
+        let more = floats(&scales[1..]);
+        b([vec![2, 1], ids(&[v(PDF), v(0x31)]), numbers, more].concat())
+    };
+    let hung = |label: &str, target, fields: Vec<(&str, V)>| {
+        let mut all = vec![("anchorTarget", target)];
+        all.extend(fields);
+        flag([10., 10., 20., 20.], label, all)
+    };
+    let stretched = vec![("transformScale", b(floats(&[2., 0.5])))];
+    let own = vec![("transformScale", b(floats(&[-3., 1.])))];
+    let blocks = vec![
+        (PDF, pdf([0., 0.], &[0x31], stretched)),
+        (0x41, hung("made on the plain PDF", target(&[1.]), vec![])),
+        (0x42, hung("made on this one", target(&[2., 0.5]), vec![])),
+        (0x43, hung("and mirrored itself", target(&[4., 0.25]), own)),
+        (
+            0x44,
+            hung("equal, so not in this form", target(&[2., 2.]), vec![]),
+        ),
+        (0x45, hung("negative", target(&[2., -1.]), vec![])),
+        (0x46, hung("too long", target(&[2., 0.5, 1.]), vec![])),
+    ];
+    canvas((vec![], blocks, vec![]), Default::default())
+}
+
+fn text_spots() -> Doc {
+    let frame = page(
+        [100., 100., 600., 400.],
+        vec![para(1, "zwölf 数 words"), para(2, "")],
+        vec![mark(1), mark(2)],
+        vec![],
+    );
+    let doc = canvas((vec![], vec![(PAGE, frame)], vec![]), Default::default());
+    let mut txn = doc.transact_mut();
+    let blocks = lower(&txn, "blocks");
+    let nodes = inner(&txn, &inner(&txn, &blocks, &name(PAGE)), "nodes");
+    let position = |txn: &TransactionMut, node, at, assoc| {
+        let Some(Out::YText(text)) = inner(txn, &nodes, &name(node)).get(txn, "text") else {
+            unreachable!()
+        };
+        text.sticky_index(txn, at, assoc).unwrap().encode_v1()
+    };
+    // Before `w` of "words", the end of the same text, and the end of an empty one.
+    let word = position(&txn, 1, 11, Assoc::After);
+    let end = position(&txn, 1, 16, Assoc::After);
+    let empty = position(&txn, 2, 0, Assoc::After);
+    let before = position(&txn, 1, 11, Assoc::Before);
+    let tail = |drop: f32, position: &[u8]| [floats(&[drop]), position.to_vec()].concat();
+    let gap = [ids(&[v(0x51)]), floats(&[40.])].concat();
+    let hung = [
+        ("at a word", text_target(8, PAGE, 1, &tail(26., &word))),
+        ("at the end", text_target(8, PAGE, 1, &tail(0., &end))),
+        (
+            "in an empty text",
+            text_target(8, PAGE, 2, &tail(0., &empty)),
+        ),
+        (
+            "with a shared gap",
+            text_target(1 | 4 | 8, PAGE, 1, &[gap, tail(26., &word)].concat()),
+        ),
+        (
+            "in another node's text",
+            text_target(8, PAGE, 2, &tail(26., &word)),
+        ),
+        (
+            "behind the node",
+            text_target(2 | 8, PAGE, 1, &tail(26., &word)),
+        ),
+        ("unknown node", text_target(8, PAGE, 0, &tail(26., &word))),
+        (
+            "held from the left",
+            text_target(8, PAGE, 1, &tail(26., &before)),
+        ),
+        (
+            "not finite",
+            text_target(8, PAGE, 1, &tail(f32::NAN, &word)),
+        ),
+        ("no position", text_target(8, PAGE, 1, &tail(26., &[]))),
+        ("no flag", text_target(0, PAGE, 1, &tail(26., &word))),
+    ];
+    for (n, (label, target)) in (0x41..).zip(hung) {
+        let block = flag([10., 10., 20., 20.], label, vec![("anchorTarget", target)]);
+        put(&mut txn, &blocks, vec![(name(n), block)]);
+    }
+    let register = lower(&txn, "inkPlacement");
+    let scaled = [floats(&[2.]), tail(26., &word)].concat();
+    let ink = [
+        in_text(32, 1, &[], &tail(26., &word)),
+        in_text(4 | 32, 1, &[], &scaled),
+        in_text(8 | 32, 1, &[], &tail(26., &word)),
+        in_text(32, 0, &[], &tail(26., &word)),
+    ];
+    for (n, place) in (0x11..).zip(ink) {
+        draw(&mut txn, stored(n, line(0, 1)));
+        put(&mut txn, &register, vec![(name(n), b(place))]);
+    }
+    drop(txn);
+    doc
+}
+
 /// What a peer changes in a document, as one update per step.
 type Steps = Vec<Box<dyn Fn(&mut TransactionMut)>>;
 
@@ -1481,6 +1646,26 @@ fn deltas() -> Vec<(&'static str, fn() -> Doc, Steps, Vec<usize>)> {
         let blocks = lower(txn, "blocks");
         blocks.remove(txn, &name(PAGE));
     };
+    let widget = |key: &'static str, value: &'static str| {
+        move |txn: &mut TransactionMut| {
+            let blocks = lower(txn, "blocks");
+            let card = inner(txn, &blocks, &name(0x41));
+            put(txn, &card, vec![(key.to_owned(), a(value))]);
+        }
+    };
+    let stretch = |txn: &mut TransactionMut| {
+        let file = inner(txn, &lower(txn, "blocks"), &name(PDF));
+        let scale = b(floats(&[0.5, 3.]));
+        put(txn, &file, vec![("transformScale".to_owned(), scale)]);
+    };
+    let type_first = |txn: &mut TransactionMut| {
+        let page = inner(txn, &lower(txn, "blocks"), &name(PAGE));
+        let node = inner(txn, &inner(txn, &page, "nodes"), &name(1));
+        let Some(Out::YText(text)) = node.get(txn, "text") else {
+            unreachable!()
+        };
+        text.insert(txn, 0, "é ");
+    };
     vec![
         (
             "03-append",
@@ -1500,12 +1685,23 @@ fn deltas() -> Vec<(&'static str, fn() -> Doc, Steps, Vec<usize>)> {
         ("08-attach", text_ink, vec![Box::new(attach)], vec![0]),
         ("08-delete", text_ink, vec![Box::new(delete)], vec![0]),
         ("11-typing", tables, vec![Box::new(first_typing)], vec![0]),
+        ("23-stretch", pdf_scales, vec![Box::new(stretch)], vec![0]),
+        ("24-typing", text_spots, vec![Box::new(type_first)], vec![0]),
+        (
+            "22-widget",
+            widgets,
+            vec![
+                Box::new(widget("state", "[1]")),
+                Box::new(widget("html", "<p>rewritten</p>")),
+            ],
+            vec![1, 0],
+        ),
     ]
 }
 
 /// The hand-authored files by name, each made from plain yrs calls and literal bytes.
 fn authored() -> Vec<(String, Vec<u8>)> {
-    let documents: [(&str, fn() -> Doc); 17] = [
+    let documents: [(&str, fn() -> Doc); 20] = [
         ("01-empty", empty),
         ("02-layers", layers),
         ("03-bare-ink", bare_ink),
@@ -1523,6 +1719,9 @@ fn authored() -> Vec<(String, Vec<u8>)> {
         ("15-code-output", code_output),
         ("16-anchored", anchored),
         ("17-metadata", metadata),
+        ("22-widgets", widgets),
+        ("23-pdf-scales", pdf_scales),
+        ("24-text-spots", text_spots),
     ];
     let mut out: Vec<_> = documents
         .iter()

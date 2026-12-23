@@ -2430,6 +2430,11 @@ impl Document {
     pub fn set_output_rect(&mut self, id: BlockId, rect: [f32; 4], edit: OutputEdit) {
         let at = self.anchor_origin(id);
         let pdf = self.updated_pdf_anchor(id, rect);
+        let hangs = self.find_block(id).and_then(|(_, b)| b.anchor.as_ref());
+        // Shown from its anchor, which a collapsed PDF cannot update.
+        if pdf.is_none() && hangs.is_some_and(|a| a.text().is_none()) {
+            return;
+        }
         let into_frame = self.anchor_inverse(id);
         self.edit_block(id, LOCAL, |el, write| {
             let (source, sizing) = match &mut el.kind {

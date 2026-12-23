@@ -299,6 +299,7 @@ pub enum Placement {
         position: Vec<u8>,
         scale: f32,
         shared: Option<(Id, f32)>,
+        spot: Option<Hold>,
     },
     Pdf {
         frame: Id,
@@ -329,6 +330,43 @@ fn position(b: &[u8], node: Id, trailing: bool) -> Option<()> {
         Assoc::After
     };
     (node != 0 && at.id().is_some() && at.assoc == side && at.encode_v1() == b).then_some(())
+}
+
+/// The distance of a line below its node's top, and the character or text that holds it.
+pub type Hold = (f32, StickyIndex);
+
+fn hold(b: &[u8], node: Id, trailing: bool) -> Option<Hold> {
+    let [drop] = finite(b.get(..4)?, 0)?;
+    let at = StickyIndex::decode_v1(&b[4..]).ok()?;
+    // First byte 0 names an item and 2 a text; the last says After.
+    let whole = matches!(b[4], 0 | 2) && b.last() == Some(&0) && at.encode_v1() == b[4..];
+    (node != 0 && !trailing && whole).then_some((drop, at))
+}
+
+/// Where a spot shows: the cell, if it is in one, the offset and the distance.
+pub type Spot = (Option<(usize, usize)>, usize, f32);
+
+fn spot<T: ReadTxn>(t: &T, node: &Node, (drop, at): &Hold) -> Option<Spot> {
+    let own = node.text.iter().map(|x| (None, x));
+    let cells = node.table.iter().flat_map(|table| &table.cells).enumerate();
+    let cells = cells.flat_map(|(r, row)| {
+        let row = row.iter().enumerate().filter(|(_, c)| c.span != [0, 0]);
+        row.filter_map(move |(c, cell)| Some((Some((r, c)), cell.text.as_ref()?)))
+    });
+    let mut texts = own.chain(cells);
+    if let yrs::IndexScope::Nested(id) = at.scope() {
+        let (cell, x) = texts.find(|(_, x)| {
+            let branch: &yrs::branch::Branch = x.as_ref();
+            branch.id() == yrs::BranchID::Nested(*id)
+        })?;
+        return Some((cell, x.len(t) as usize, *drop));
+    }
+    let found = at.get_offset_unredone(t)?;
+    let (cell, _) = texts.find(|(_, x)| {
+        let branch: &yrs::branch::Branch = x.as_ref();
+        std::ptr::eq(branch, &*found.branch)
+    })?;
+    Some((cell, found.index as usize, *drop))
 }
 
 pub fn placement(b: &[u8]) -> Option<Placement> {
@@ -367,7 +405,7 @@ pub fn placement(b: &[u8]) -> Option<Placement> {
                 scale,
             })
         }
-        (2, 78..) if bits < 32 && (bits & 16 == 0 || bits & 1 != 0) && named(&[4, 20]) => {
+        (2, 78..) if bits < 64 && (bits & 16 == 0 || bits & 1 != 0) && named(&[4, 20]) => {
             let len = usize::from(u16::from_le_bytes([b[76], b[77]]));
             let at_node = b.get(78..78 + len)?.to_vec();
             position(&at_node, id(60), bits & 8 != 0)?;
@@ -384,6 +422,11 @@ pub fn placement(b: &[u8]) -> Option<Placement> {
                 rest = &rest[20..];
                 shared.filter(|s| s.0 != 0 && s.1.is_finite() && s.1 >= 0.)?;
             }
+            let mut spot = None;
+            if bits & 32 != 0 {
+                spot = Some(hold(rest, id(60), bits & 8 != 0)?);
+                rest = &[];
+            }
             let [gap] = finite(b, 52)?;
             (rest.is_empty() && gap >= 0.).then_some(Placement::Page {
                 target: id(4),
@@ -398,6 +441,7 @@ pub fn placement(b: &[u8]) -> Option<Placement> {
                 position: at_node,
                 scale,
                 shared,
+                spot,
             })
         }
         _ => None,
@@ -952,6 +996,7 @@ fn current_block(embed: Any, attrs: Option<&yrs::types::Attrs>) -> Any {
 
 #[derive(Default)]
 pub struct Cell {
+    pub text: Option<TextRef>,
     pub runs: Runs,
     pub header: Option<bool>,
     pub spacing: Option<String>,
@@ -1031,6 +1076,10 @@ fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
         _ => vec![],
     };
     let cell = |r: &Entries, c: &str| Cell {
+        text: match r.get(c) {
+            Some(Out::YText(x)) => Some(x.clone()),
+            _ => None,
+        },
         runs: content(r, c),
         header: match plain(r, &format!("{c}:h")) {
             Some(Any::Bool(b)) => Some(b),
@@ -1192,6 +1241,7 @@ pub struct Node {
     pub kind: String,
     pub level: u8,
     pub fields: BTreeMap<String, Any>,
+    pub text: Option<TextRef>,
     pub runs: Runs,
     pub caption: Runs,
     pub style: BTreeMap<String, Any>,
@@ -1211,9 +1261,9 @@ fn node<T: ReadTxn>(id: Id, r: &Entries, m: &MapRef, t: &T) -> Option<Node> {
         }
         _ => return None,
     };
-    let body = match r.get("text") {
-        _ if ["figure", "rule", "break", "table"].contains(&&*kind) => vec![],
-        Some(Out::YText(x)) => runs(x, t),
+    let (own, body) = match r.get("text") {
+        _ if ["figure", "rule", "break", "table"].contains(&&*kind) => (None, vec![]),
+        Some(Out::YText(x)) => (Some(x.clone()), runs(x, t)),
         _ => return None,
     };
     // A string spelling a stored file is no reference.
@@ -1231,6 +1281,7 @@ fn node<T: ReadTxn>(id: Id, r: &Entries, m: &MapRef, t: &T) -> Option<Node> {
     Some(Node {
         id,
         level,
+        text: own,
         runs: body,
         caption: match r.get("caption") {
             Some(Out::YText(x)) => runs(x, t),
@@ -1251,6 +1302,7 @@ pub enum Anchor {
     Text {
         frame: Id,
         node: Option<usize>,
+        spot: Option<Spot>,
         gap: Option<Option<f32>>,
         before: f32,
         shared: Option<Id>,
@@ -1261,7 +1313,7 @@ pub enum Anchor {
         frame: Id,
         page: Id,
         at: [f32; 2],
-        reference: f32,
+        reference: [f32; 2],
         world: [f32; 4],
     },
 }
@@ -1291,6 +1343,7 @@ pub struct PageInk {
     pub order: u32,
     pub ink: Ink,
     pub node: usize,
+    pub spot: Option<Spot>,
     pub gap: Option<f32>,
     pub before: f32,
     pub shared: Option<Id>,
@@ -1700,9 +1753,11 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
     for id in ids {
         let m = blocks[&id].3.clone();
         let anchor = buf(&m, &t, "anchorTarget").and_then(|b| {
-            anchor(&b, |frame, node, trailing, position| {
+            anchor(&b, |frame, node, trailing, position, held| {
                 let (_, _, page, m) = blocks.get(&frame).filter(|b| b.2.kind == "page")?;
-                boundary(&t, m, &page.nodes, node, trailing, position)
+                let at = boundary(&t, m, &page.nodes, node, trailing, position)?;
+                let shown = page.nodes.iter().find(|n| n.id == node);
+                Some((at, shown.zip(held).and_then(|(n, held)| spot(&t, n, &held))))
             })
         });
         let b = &mut blocks.get_mut(&id).unwrap().2;
@@ -1811,12 +1866,16 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                         position,
                         scale,
                         shared,
+                        spot: held,
                     }) => {
                         if let Some((_, _, b, m)) =
                             blocks.get(&target).filter(|b| b.2.kind == "page")
-                            && let Some(node) =
+                            && let Some(index) =
                                 boundary(&t, m, &b.nodes, node, trailing, &position)
                         {
+                            let shown_in = b.nodes.iter().find(|n| n.id == node);
+                            let spot =
+                                shown_in.zip(held).and_then(|(n, held)| spot(&t, n, &held));
                             shown.insert(p.id);
                             let ink = at(d, scale);
                             // Undrawable ink reserves no space in the text.
@@ -1837,7 +1896,8 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                                 PageInk {
                                     order,
                                     ink,
-                                    node,
+                                    node: index,
+                                    spot,
                                     gap: height,
                                     before: gap.unwrap_or(0.),
                                     shared: shared.map(|s| s.0),
@@ -2027,7 +2087,15 @@ fn anchored_rect<'a>(
             let shown = of(frame, "pdf").and_then(|f| {
                 let ([x, y, ..], s) = (page_rect(f, *page)?, f.page_scale);
                 let [x, y] = carried(f, [x + at[0] * s, y + at[1] * s]);
-                Some([x, y, world[2] * (s / reference), world[3] * (s / reference)])
+                let [w, h] = [0, 1].map(|i| {
+                    let shown = s * f.scale[i].abs();
+                    if shown > 0. {
+                        world[2 + i] * (shown / reference[i])
+                    } else {
+                        f32::NAN
+                    }
+                });
+                Some([x, y, w, h])
             });
             Some(shown.filter(finite).unwrap_or(*world))
         }
@@ -2071,14 +2139,23 @@ pub fn page_rect(b: &Block, page: Id) -> Option<[f32; 4]> {
     None
 }
 
-fn anchor(b: &[u8], index: impl Fn(Id, Id, bool, &[u8]) -> Option<usize>) -> Option<Anchor> {
+fn anchor(
+    b: &[u8],
+    index: impl Fn(Id, Id, bool, &[u8], Option<Hold>) -> Option<(usize, Option<Spot>)>,
+) -> Option<Anchor> {
     match (b.first_chunk::<2>()?, b.len()) {
-        ([2, 1], 62) => {
+        ([2, 1], 62 | 66) => {
             let world: [f32; 4] = finite(b, 46)?;
-            let [reference] = finite(b, 42)?;
+            let [across] = finite(b, 42)?;
+            let reference = if b.len() == 62 {
+                [across; 2]
+            } else {
+                let [down] = finite(b, 62)?;
+                (down != across).then_some([across, down])?
+            };
             (id_bytes(&b[2..18]) != 0
                 && id_bytes(&b[18..34]) != 0
-                && reference > 0.
+                && reference.iter().all(|r| *r > 0.)
                 && world[2] >= 0.
                 && world[3] >= 0.)
                 .then_some(Anchor::Pdf {
@@ -2089,14 +2166,21 @@ fn anchor(b: &[u8], index: impl Fn(Id, Id, bool, &[u8]) -> Option<usize>) -> Opt
                     world,
                 })
         }
-        ([1, 1], 57..) if b[2] < 8 && b[2] & 5 != 4 => {
+        ([1, 1], 57..) if b[2] < 16 && b[2] & 5 != 4 => {
             let len = usize::from(u16::from_le_bytes([b[55], b[56]]));
             let shared = b[2] & 4 != 0;
-            if b.len() != 57 + len + if shared { 20 } else { 0 } {
+            let rest = b.get(57 + len + if shared { 20 } else { 0 }..)?;
+            if b[2] & 8 == 0 && !rest.is_empty() {
                 return None;
             }
             let (frame, node) = (id_bytes(&b[3..19]), id_bytes(&b[39..55]));
             position(&b[57..57 + len], node, b[2] & 2 != 0)?;
+            let held = if b[2] & 8 != 0 {
+                Some(hold(rest, node, b[2] & 2 != 0)?)
+            } else {
+                None
+            };
+            let place = index(frame, node, b[2] & 2 != 0, &b[57..57 + len], held);
             let [before] = finite::<1>(b, 35)?;
             let shared = if shared {
                 let [height] = finite::<1>(b, 73 + len)?;
@@ -2108,7 +2192,8 @@ fn anchor(b: &[u8], index: impl Fn(Id, Id, bool, &[u8]) -> Option<usize>) -> Opt
             };
             (frame != 0 && before >= 0.).then_some(Anchor::Text {
                 frame,
-                node: index(frame, node, b[2] & 2 != 0, &b[57..57 + len]),
+                node: place.map(|p| p.0),
+                spot: place.and_then(|p| p.1),
                 gap: (b[2] & 1 != 0).then(|| shared.map(|s| s.1)),
                 before,
                 shared: shared.map(|s| s.0),

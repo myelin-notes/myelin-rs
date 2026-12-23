@@ -1,6 +1,7 @@
 use std::{borrow::Cow, collections::HashMap};
 
 use myelin_core::{
+    anchor::Hang,
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
     camera::{Camera, MIN_ZOOM},
     doc::{Document, ElementHandle, LayerId, TextFace},
@@ -914,7 +915,7 @@ impl Session {
         self.flow.sync(doc, |b| self.block_rect(b))
     }
 
-    /// The node index and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
+    /// The place in the text and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
     /// node under `at` (after the last one when `at` is below the text). `own` is the element's id: its current gap is not part of
     /// the layout it is being placed in, so a point inside the gap means the text after it, and positions below it move up by its height.
     fn spot(
@@ -924,7 +925,7 @@ impl Session {
         at: [f32; 2],
         space: bool,
         own: Option<Id>,
-    ) -> Option<(usize, [f32; 2])> {
+    ) -> Option<(Hang, [f32; 2])> {
         let (
             _,
             Block {
@@ -953,14 +954,16 @@ impl Session {
             local[1] = top + h;
         }
         let shift = |idx: usize| own.filter(|o| o.0 < n && o.0 <= idx).map_or(0.0, |o| o.1);
-        let idx = laid.hit(local).pos.node;
         if !space {
-            return Some((idx, [0.0, laid.node_top(idx) - shift(idx)]));
+            let hang = laid.hang_at(local);
+            let top = laid.node_top(hang.node) - shift(hang.node);
+            return Some((hang, [0.0, top]));
         }
+        let idx = laid.hit(local).pos.node;
         if let Some((bottom, gap)) = laid.end().filter(|e| local[1] > e.0) {
-            return Some((n, [0.0, bottom + gap - shift(n)]));
+            return Some((n.into(), [0.0, bottom + gap - shift(n)]));
         }
-        Some((idx, [0.0, laid.node_top(idx) - shift(idx)]))
+        Some((idx.into(), [0.0, laid.node_top(idx) - shift(idx)]))
     }
 
     pub(crate) fn attach(

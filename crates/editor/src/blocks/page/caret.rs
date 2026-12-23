@@ -1,6 +1,10 @@
 use std::ops::Range;
 
-use myelin_core::{block::Id, node::Pos};
+use myelin_core::{
+    anchor::{Hang, TextSpot},
+    block::Id,
+    node::Pos,
+};
 
 use super::layout::{CELL_PAD, CellRef, Chip, Laid, Line, Object, TableBox, x_at};
 
@@ -318,12 +322,82 @@ impl Laid {
 
     /// Offset in a cell's text nearest a frame point, on the line nearest in y.
     pub fn cell_hit_in(&self, c: CellRef, p: [f32; 2]) -> usize {
-        let r = self.cell_lines(c);
-        let dist = |l: &Line| (l.pos[1] - p[1]).max(p[1] - l.pos[1] - l.h).max(0.0);
-        let best = r
-            .clone()
-            .min_by(|a, b| dist(&self.cells[*a].line).total_cmp(&dist(&self.cells[*b].line)));
-        best.map_or(0, |i| self.cell_line_hit(i, p[0]))
+        self.cell_line_at(c, p[1])
+            .map_or(0, |i| self.cell_line_hit(i, p[0]))
+    }
+
+    fn cell_line_at(&self, c: CellRef, y: f32) -> Option<usize> {
+        let dist = |l: &Line| (l.pos[1] - y).max(y - l.pos[1] - l.h).max(0.0);
+        self.cell_lines(c)
+            .min_by(|a, b| dist(&self.cells[*a].line).total_cmp(&dist(&self.cells[*b].line)))
+    }
+
+    /// The node under a frame point and, in text, the character that holds its line.
+    pub fn hang_at(&self, p: [f32; 2]) -> Hang {
+        // A wrap boundary would name the next line, so the character before it is taken.
+        let on_line = |l: &Line, next: Option<&Line>, at: usize| {
+            if next.is_some_and(|n| n.span.start == at) {
+                let mut before = l.stops.iter().rev().map(|s| s.0);
+                before.find(|s| *s < at).unwrap_or(l.span.start)
+            } else {
+                at
+            }
+        };
+        let (node, cell, at) = if let Some(c) = self.cell_at(p) {
+            let Some(i) = self.cell_line_at(c, p[1]) else {
+                return c.node.into();
+            };
+            let next = self.cells.get(i + 1).filter(|l| l.cell == c);
+            let at = on_line(
+                &self.cells[i].line,
+                next.map(|l| &l.line),
+                self.cell_line_hit(i, p[0]),
+            );
+            (c.node, Some((c.row, c.col)), at)
+        } else {
+            let hit = self.hit(p);
+            let at = match self.line_for(hit.pos, hit.end) {
+                Some(i) => {
+                    let next = self.lines.get(i + 1).filter(|l| l.para == hit.pos.node);
+                    on_line(&self.lines[i], next, hit.pos.at)
+                }
+                None => return hit.pos.node.into(),
+            };
+            (hit.pos.node, None, at)
+        };
+        let spot = TextSpot {
+            cell,
+            at,
+            drop: 0.0,
+        };
+        Hang {
+            node,
+            spot: self.spot_line(node, &spot).map(|y| TextSpot {
+                drop: y - self.node_top(node),
+                ..spot
+            }),
+        }
+    }
+
+    /// Frame y of the line a spot is on; `None` where its text is not shown as lines.
+    fn spot_line(&self, node: usize, spot: &TextSpot) -> Option<f32> {
+        let caret = match spot.cell {
+            Some((row, col)) => {
+                let cell = CellRef { node, row, col };
+                (!self.cell_lines(cell).is_empty())
+                    .then(|| self.cell_caret(cell, spot.at))
+                    .flatten()
+            }
+            None if self.atom(node) => None,
+            None => self.caret(Pos { node, at: spot.at }, false),
+        };
+        Some(caret?.y)
+    }
+
+    /// Frame y that what hangs at `node` is placed from.
+    pub fn hang_top(&self, node: usize, spot: Option<&TextSpot>) -> f32 {
+        spot.and_then(|s| Some(self.spot_line(node, s)? - s.drop))
+            .unwrap_or_else(|| self.node_top(node))
     }
 
     pub fn table_box(&self, node: usize) -> Option<&TableBox> {

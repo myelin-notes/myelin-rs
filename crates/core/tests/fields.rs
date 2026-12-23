@@ -312,7 +312,10 @@ fn page_and_pdf_anchors_keep_their_stored_values() {
             };
             // The second page starts 340 points down, at two world units a point.
             assert_eq!((p.page, p.point), (second, [25., -190.]));
-            assert_eq!((p.reference_scale, p.world), (2., [950., 300., 20., 20.]));
+            assert_eq!(
+                (p.reference_scale, p.world),
+                ([2.; 2], [950., 300., 20., 20.])
+            );
             assert_eq!(b.rect, [950., 300., 20., 20.]);
         },
     );

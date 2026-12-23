@@ -9,6 +9,8 @@ pub(in crate::doc) struct InkCopy {
     pub locked: bool,
     /// Its old frame and page ids are replaced on paste; `fallback` is where it showed.
     placement: AttachedInk,
+    /// The text and offset its spot is at, as positions name the original's text.
+    spot: Option<(anchors::CellHome, usize)>,
     /// How many of the copied items paint below it.
     pub after: usize,
 }
@@ -24,8 +26,8 @@ pub(in crate::doc) struct PastedFrame {
     pub layer: Id,
     pub frame: Id,
     pub pdf_pages: HashMap<[u8; 16], Id>,
-    /// The new node order and where each node sits in it, read only for text pages.
-    pub nodes: Option<(ArrayRef, HashMap<Id, u32>)>,
+    /// The new node order, where each node sits in it and the node records, read only for text pages.
+    pub nodes: Option<(ArrayRef, HashMap<Id, u32>, MapRef)>,
     pub shift: [f32; 2],
 }
 
@@ -81,7 +83,17 @@ impl Document {
             pos.trailing = false;
         }
         pos.sticky = None;
-        self.ink_copy(txn, entry, AttachedInk::Text(place))
+        let spot = pos.spot.as_ref().and_then(|spot| {
+            let node = content.nodes.iter().find(|n| Some(n.id) == pos.node)?;
+            let map = self.block_map(self.find_block(page.id)?.0, page.id)?;
+            spot.portable(txn, &block::node_storage(txn, &map)?.1, node)
+        });
+        if spot.is_none() {
+            pos.spot = None;
+        }
+        let mut copy = self.ink_copy(txn, entry, AttachedInk::Text(place))?;
+        copy.spot = spot;
+        Some(copy)
     }
 
     pub(in crate::doc) fn copy_pdf_ink(
@@ -125,6 +137,7 @@ impl Document {
             body,
             locked: entry.explicitly_locked(txn),
             placement,
+            spot: None,
             after: 0,
         })
     }
@@ -150,7 +163,7 @@ impl Document {
                 place.order = order;
                 place.fallback = [place.fallback[0] + dx, place.fallback[1] + dy];
                 let pos = &mut place.placement.pos;
-                if let (Some((array, markers)), Some(node)) = (&to.nodes, pos.node)
+                if let (Some((array, markers, _)), Some(node)) = (&to.nodes, pos.node)
                     && let Some(&at) = markers.get(&node)
                 {
                     let (at, assoc) = if pos.trailing {
@@ -160,6 +173,10 @@ impl Document {
                     };
                     pos.sticky = array.sticky_index(txn, at, assoc);
                 }
+                pos.spot = pos.spot.take().and_then(|spot| {
+                    let ((_, _, records), at) = (to.nodes.as_ref()?, ink.spot.as_ref()?);
+                    spot.pasted(txn, records, pos.node?, at).map(Box::new)
+                });
             }
             AttachedInk::Pdf(place) => {
                 place.page = *to.pdf_pages.get(place.page.as_bytes())?;

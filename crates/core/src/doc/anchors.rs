@@ -1,11 +1,214 @@
 use super::*;
-use crate::anchor::{
-    BlockAnchor, BlockAnchorTarget, PdfAnchor, Placement, PreviousInkLocation, Slot,
+use crate::{
+    anchor::{
+        BlockAnchor, BlockAnchorTarget, Hang, PageInkPlacement, PdfAnchor, Placement,
+        PreviousInkLocation, Slot, Spot, TextSpot,
+    },
+    node::Kind,
+    table,
+    transform::Transform,
 };
 use std::cell::OnceCell;
-use yrs::{Assoc, IndexedSequence};
+use yrs::{Assoc, BranchID, IndexScope, IndexedSequence, Text, TextRef, branch::Branch};
+
+/// One shared text of a page node.
+pub(super) struct NodeText {
+    text: TextRef,
+    /// The row record and column key of a cell's text.
+    home: CellHome,
+    /// The row and column that show it.
+    shown: Option<(usize, usize)>,
+}
+
+pub(super) type CellHome = Option<(Id, Arc<str>)>;
+
+impl NodeText {
+    fn all(txn: &impl ReadTxn, records: &MapRef, node: &Node) -> Vec<Self> {
+        let Kind::Table(t) = &node.kind else {
+            // A changed kind can leave its old text behind.
+            if matches!(node.kind, Kind::Figure { .. } | Kind::Rule | Kind::Break) {
+                return Vec::new();
+            }
+            let text = node_text(txn, records, node.id, &None);
+            let whole = |text| Self {
+                text,
+                home: None,
+                shown: None,
+            };
+            return text.map(whole).into_iter().collect();
+        };
+        let Some(Out::YMap(table)) = records.get(txn, &node.id.to_string()) else {
+            return Vec::new();
+        };
+        let Some((order, rows)) = table::row_storage(txn, &table) else {
+            return Vec::new();
+        };
+        let ids = table::live_rows(txn, &order, &rows);
+        let cells = ids.iter().enumerate().flat_map(|(r, row)| {
+            let columns = t.columns.iter().enumerate();
+            columns.map(move |(c, key)| (r, c, row.0, key))
+        });
+        cells
+            .filter(|&(r, c, ..)| t.anchor(r, c) == (r, c))
+            .filter_map(|(r, c, row, key)| {
+                let source = t.data(r, c).and_then(|d| d.source.clone());
+                let (row, key) = source.unwrap_or_else(|| (row, key.as_str().into()));
+                let Some(Out::YMap(record)) = rows.get(txn, &row.to_string()) else {
+                    return None;
+                };
+                let Some(Out::YText(text)) = record.get(txn, &key) else {
+                    return None;
+                };
+                Some(Self {
+                    text,
+                    home: Some((row, key)),
+                    shown: Some((r, c)),
+                })
+            })
+            .collect()
+    }
+}
+
+/// The shared text of a node, or of the cell `home` names in it.
+fn node_text(
+    txn: &impl ReadTxn,
+    records: &MapRef,
+    node: Id,
+    home: &CellHome,
+) -> Option<TextRef> {
+    let Out::YMap(record) = records.get(txn, &node.to_string())? else {
+        return None;
+    };
+    let text = match home {
+        None => record.get(txn, "text")?,
+        Some((row, key)) => {
+            let (_, rows) = table::row_storage(txn, &record)?;
+            let Out::YMap(row) = rows.get(txn, &row.to_string())? else {
+                return None;
+            };
+            row.get(txn, key)?
+        }
+    };
+    match text {
+        Out::YText(text) => Some(text),
+        _ => None,
+    }
+}
+
+impl Spot {
+    fn new(txn: &impl ReadTxn, text: &TextRef, at: usize, drop: f32) -> Option<Self> {
+        let at = u32::try_from(at).ok()?.min(text.len(txn));
+        Some(Self {
+            sticky: text.sticky_index(txn, at, Assoc::After)?,
+            drop,
+        })
+    }
+
+    /// The text that holds the spot and its offset there; `None` once that text is gone.
+    fn find<'a>(
+        &self,
+        txn: &impl ReadTxn,
+        texts: &'a [NodeText],
+    ) -> Option<(&'a NodeText, usize)> {
+        fn branch(text: &NodeText) -> &Branch {
+            text.text.as_ref()
+        }
+        if let IndexScope::Nested(id) = self.sticky.scope() {
+            // Compared by id: yrs would follow an undo that only this replica knows about.
+            let id = BranchID::Nested(*id);
+            let text = (texts.iter()).find(|t| branch(t).id() == id)?;
+            return Some((text, text.text.len(txn) as usize));
+        }
+        let offset = self.sticky.get_offset_unredone(txn)?;
+        let text = texts
+            .iter()
+            .find(|t| std::ptr::eq(branch(t), offset.branch.as_ref()))?;
+        Some((text, offset.index as usize))
+    }
+
+    /// Where a copy of the page holds the same spot.
+    pub(super) fn portable(
+        &self,
+        txn: &impl ReadTxn,
+        records: &MapRef,
+        node: &Node,
+    ) -> Option<(CellHome, usize)> {
+        let texts = NodeText::all(txn, records, node);
+        let (text, at) = self.find(txn, &texts)?;
+        Some((text.home.clone(), at))
+    }
+
+    pub(super) fn pasted(
+        &self,
+        txn: &impl ReadTxn,
+        records: &MapRef,
+        node: Id,
+        (home, at): &(CellHome, usize),
+    ) -> Option<Self> {
+        Self::new(txn, &node_text(txn, records, node, home)?, *at, self.drop)
+    }
+}
 
 impl Document {
+    /// Points anchors at the text an undo restored: only this replica knows which copy replaced what.
+    pub(super) fn follow_restored_text(&mut self) -> bool {
+        let txn = self.doc.transact();
+        let restored = |place: &Placement| {
+            let spot = place.pos.spot.as_deref()?;
+            let sticky = spot.sticky.redone(&txn)?;
+            let mut place = place.clone();
+            place.pos.spot = Some(Box::new(Spot {
+                sticky,
+                drop: spot.drop,
+            }));
+            Some(place)
+        };
+        let mut writes = Vec::new();
+        for layer in &self.layers {
+            for block in &layer.blocks {
+                let Some(anchor) = &block.anchor else {
+                    continue;
+                };
+                if let Some(place) = anchor.text().and_then(restored)
+                    && let Some(map) = self.block_map(layer.id, block.id)
+                {
+                    let target = BlockAnchorTarget::Text(place);
+                    let anchor = BlockAnchor {
+                        target,
+                        ..anchor.clone()
+                    };
+                    writes.push((map, "anchorTarget".to_owned(), anchor.encode()));
+                }
+            }
+        }
+        for (owner, _) in self.buckets.iter(&txn) {
+            let Some((_, register)) = Self::page_ink_maps(&txn, &self.buckets, owner) else {
+                continue;
+            };
+            for (id, value) in register.iter(&txn) {
+                if let Out::Any(Any::Buffer(bytes)) = value
+                    && let Some(mut ink) = PageInkPlacement::decode(&bytes)
+                    && let Some(place) = restored(&ink.placement)
+                {
+                    ink.placement = place;
+                    let value = ink.encode().map(|bytes| Any::Buffer(bytes.into()));
+                    writes.push((register.clone(), id.to_owned(), value));
+                }
+            }
+        }
+        drop(txn);
+        if writes.is_empty() {
+            return false;
+        }
+        let mut txn = self.doc.transact_mut_with(REMOTE);
+        for (map, key, value) in writes {
+            if let Some(value) = value {
+                map.supersede(&mut txn, key, value);
+            }
+        }
+        true
+    }
+
     pub fn origins(&self) -> &HashMap<Id, [f32; 2]> {
         &self.origins
     }
@@ -103,14 +306,15 @@ impl Document {
             .map(|b| (b.id, [b.rect[0], b.rect[1]]))
             .collect();
 
-        // A transformed frame carries its dependents' positions with it, not their sizes.
-        let turned: HashMap<BlockId, crate::transform::Affine> = self
-            .layers
-            .iter()
-            .flat_map(|l| &l.blocks)
-            .filter(|b| b.kind.is_background())
-            .filter_map(|b| Some((b.id, b.affine()?)))
-            .collect();
+        // A transformed frame carries its dependents' positions with it. Only a PDF also scales them.
+        let turned = |layers: &[Layer]| -> HashMap<BlockId, crate::transform::Affine> {
+            let blocks = layers.iter().flat_map(|l| &l.blocks);
+            blocks
+                .filter(|b| b.kind.is_background())
+                .filter_map(|b| Some((b.id, b.affine()?)))
+                .collect()
+        };
+        let pages = turned(&self.layers);
         // What hangs in pages moves first: a PDF may be among it, and blocks hang on PDFs.
         for b in self.layers.iter_mut().flat_map(|l| &mut l.blocks) {
             let Some(a) = &b.anchor else { continue };
@@ -120,12 +324,14 @@ impl Document {
             let [x, y] = if let Some(frame) = frames.get(&a.frame) {
                 let origin = self.origins.get(&b.id).copied().unwrap_or_default();
                 let at = [frame[0] + origin[0] + a.d[0], frame[1] + origin[1] + a.d[1]];
-                turned.get(&a.frame).map_or(at, |affine| affine.apply(at))
+                pages.get(&a.frame).map_or(at, |affine| affine.apply(at))
             } else {
                 a.fallback
             };
             (b.rect[0], b.rect[1]) = (x, y);
         }
+        // Read again, as the loop above can move a PDF.
+        let pdfs = turned(&self.layers);
         let pdf: HashMap<_, _> = self
             .layers
             .iter()
@@ -138,14 +344,15 @@ impl Document {
                 let rect = self
                     .pdf_page_rect(anchor.frame, target.page)
                     .and_then(|([x, y, _, _], scale)| {
+                        let shown = self.pdf_shown_scale(anchor.frame, scale)?;
                         let rect = [
                             x + target.point[0] * scale,
                             y + target.point[1] * scale,
-                            target.world[2] * (scale / target.reference_scale),
-                            target.world[3] * (scale / target.reference_scale),
+                            target.world[2] * (shown[0] / target.reference_scale[0]),
+                            target.world[3] * (shown[1] / target.reference_scale[1]),
                         ];
                         let mut rect = rect;
-                        if let Some(affine) = turned.get(&anchor.frame) {
+                        if let Some(affine) = pdfs.get(&anchor.frame) {
                             [rect[0], rect[1]] = affine.apply([rect[0], rect[1]]);
                         }
                         rect.iter().all(|v| v.is_finite()).then_some(rect)
@@ -219,7 +426,27 @@ impl Document {
             node: target,
             sticky,
             trailing: !after,
+            spot: None,
         })
+    }
+
+    pub(super) fn hang_anchor(&self, page: BlockId, hang: Hang) -> Option<Anchor> {
+        let mut anchor = self.page_anchor(page, hang.node, true)?;
+        anchor.spot = hang
+            .spot
+            .and_then(|spot| self.spot_at(page, hang.node, spot))
+            .map(Box::new);
+        Some(anchor)
+    }
+
+    /// `None` where there is no text to hold on to; the element then hangs from its node alone.
+    fn spot_at(&self, page: BlockId, node: usize, spot: TextSpot) -> Option<Spot> {
+        let (layer, _) = self.find_block(page)?;
+        let (_, records) = self.node_storage(layer, page)?;
+        let txn = self.doc.transact();
+        let texts = NodeText::all(&txn, &records, self.nodes(page).get(node)?);
+        let text = texts.into_iter().find(|t| t.shown == spot.cell)?.text;
+        Spot::new(&txn, &text, spot.at, spot.drop)
     }
 
     /// The node index an anchor sits at; a deleted node collapses to where it was. `None` until its node has arrived.
@@ -291,6 +518,29 @@ impl Document {
             return Vec::new();
         };
         let len = p.nodes.len();
+        // Opened once: a page can hold thousands of spots.
+        let store = OnceCell::new();
+        let mut texts = HashMap::new();
+        let mut spot = |node: usize, pos: &Anchor| {
+            let spot = pos.spot.as_deref()?;
+            let node = p.nodes.get(node).filter(|n| Some(n.id) == pos.node)?;
+            let (txn, records) = store
+                .get_or_init(|| {
+                    let (layer, _) = self.find_block(page)?;
+                    let (_, records) = self.node_storage(layer, page)?;
+                    Some((self.doc.transact(), records))
+                })
+                .as_ref()?;
+            let texts = texts
+                .entry(node.id)
+                .or_insert_with(|| NodeText::all(txn, records, node));
+            let (text, at) = spot.find(txn, texts)?;
+            Some(TextSpot {
+                cell: text.shown,
+                at,
+                drop: spot.drop,
+            })
+        };
         let (index, placed) = (OnceCell::new(), OnceCell::new());
         let resolve = |pos: &Anchor| {
             self.boundary(page, pos, len, &placed, |node| {
@@ -308,24 +558,28 @@ impl Document {
             // Only a node that has not arrived is unknown; its element waits at the start.
             .map_or(0, |i| i.min(len))
         };
-        let slot = |id, place: &Placement, height: f32| {
+        let mut slot = |id, place: &Placement, height: f32| {
             let shared = place.shared.as_deref().filter(|_| place.makes_space);
+            let node = resolve(&place.pos);
             Slot {
                 id,
-                node: resolve(&place.pos),
+                node,
+                spot: spot(node, &place.pos),
                 gap: shared
                     .map(|s| s.height)
                     .or_else(|| place.makes_space.then_some(height + place.space_before)),
                 shared: shared.map(|s| s.id),
             }
         };
-        let ink = p.ink.iter().map(|i| slot(i.id, &i.place, i.height()));
-        let blocks = self.layers.iter().flat_map(|l| &l.blocks).filter_map(|b| {
+        let mut slots: Vec<_> = (p.ink.iter())
+            .map(|i| slot(i.id, &i.place, i.height()))
+            .collect();
+        slots.extend(self.layers.iter().flat_map(|l| &l.blocks).filter_map(|b| {
             let a = b.anchor.as_ref().filter(|a| a.frame == page)?;
             let height = b.visual_bounds().map_or(b.rect[3], |v| v[3]);
             Some(slot(b.id, a.text()?, height))
-        });
-        ink.chain(blocks).collect()
+        }));
+        slots
     }
 
     /// `page_slots` of every page that has anchored elements.
@@ -406,7 +660,7 @@ impl Document {
         &mut self,
         page: BlockId,
         world: &[[u32; 2]],
-        node: usize,
+        at: impl Into<Hang>,
         origin: [f32; 2],
         makes_space: bool,
         space_before: f32,
@@ -415,7 +669,7 @@ impl Document {
             Id::new(),
             page,
             &stroke::Geometry::Packed(world.to_vec()),
-            node,
+            at,
             origin,
             makes_space,
             space_before,
@@ -426,10 +680,10 @@ impl Document {
         &mut self,
         page: BlockId,
         world: &impl stroke::Record,
-        node: usize,
+        at: impl Into<Hang>,
         origin: [f32; 2],
     ) -> Option<ElementHandle> {
-        self.insert_ink(Id::new(), page, world, node, origin, false, 0.)
+        self.insert_ink(Id::new(), page, world, at, origin, false, 0.)
     }
 
     fn insert_ink(
@@ -437,7 +691,7 @@ impl Document {
         id: Id,
         page: BlockId,
         world: &impl stroke::Record,
-        node: usize,
+        at: impl Into<Hang>,
         origin: [f32; 2],
         makes_space: bool,
         space_before: f32,
@@ -449,7 +703,7 @@ impl Document {
         let layer = self.find_block(page)?.0;
         let owner = self.owner(layer, page);
         let place = Placement {
-            pos: self.page_anchor(page, node, true)?,
+            pos: self.hang_anchor(page, at.into())?,
             space_before,
             makes_space,
             shared: None,
@@ -480,7 +734,7 @@ impl Document {
         &mut self,
         e: &ElementHandle,
         page: BlockId,
-        node: usize,
+        at: impl Into<Hang>,
         origin: [f32; 2],
         makes_space: bool,
     ) -> Option<ElementHandle> {
@@ -505,7 +759,7 @@ impl Document {
             0.0
         };
         let place = Placement {
-            pos: self.page_anchor(page, node, true)?,
+            pos: self.hang_anchor(page, at.into())?,
             space_before,
             makes_space,
             shared: None,
@@ -600,6 +854,16 @@ impl Document {
         }
     }
 
+    /// A PDF's page scale with its own transform applied, per axis; `None` when an axis has collapsed.
+    fn pdf_shown_scale(&self, frame: BlockId, scale: f32) -> Option<[f32; 2]> {
+        let stretch = self.find_block(frame)?.1.transform.scale();
+        let shown = stretch.map(|v| scale * v.abs());
+        shown
+            .iter()
+            .all(|v| v.is_finite() && *v > 0.)
+            .then_some(shown)
+    }
+
     /// Attach a block to a stable PDF page without moving it in world space.
     pub fn anchor_block_to_pdf(&mut self, id: BlockId, frame: BlockId, page: Id) -> bool {
         if self.is_locked(&ElementHandle::Block(id))
@@ -617,13 +881,16 @@ impl Document {
             return false;
         };
         let world = block.rect;
+        let Some(reference_scale) = self.pdf_shown_scale(frame, scale) else {
+            return false;
+        };
         let Some([at_x, at_y]) = self.frame_point(frame, [world[0], world[1]]) else {
             return false;
         };
         let target = PdfAnchor {
             page,
             point: [(at_x - x) / scale, (at_y - y) / scale],
-            reference_scale: scale,
+            reference_scale,
             world,
         };
         self.write_pdf_anchor(id, frame, target, LOCAL)
@@ -667,10 +934,17 @@ impl Document {
         if let Some(([x, y, _, _], scale)) = self.pdf_page_rect(frame, pdf.page) {
             let [at_x, at_y] = self.frame_point(frame, [rect[0], rect[1]])?;
             pdf.point = [(at_x - x) / scale, (at_y - y) / scale];
-            pdf.reference_scale = scale;
+            pdf.reference_scale = self.pdf_shown_scale(frame, scale)?;
         } else {
+            // Without the page its scale is unknown, but the PDF's turn and mirroring still apply.
+            let turn = self.find_block(frame).and_then(|(_, b)| {
+                let scale = b.transform.scale().map(f32::signum);
+                Transform::new([0.; 2], scale, b.transform.radians())
+            });
+            let moved = [rect[0] - pdf.world[0], rect[1] - pdf.world[1]];
+            let moved = turn.map_or(Some(moved), |turn| turn.to_local(moved))?;
             for axis in 0..2 {
-                pdf.point[axis] += (rect[axis] - pdf.world[axis]) / pdf.reference_scale;
+                pdf.point[axis] += moved[axis] / pdf.reference_scale[axis];
             }
         }
         pdf.world = rect;

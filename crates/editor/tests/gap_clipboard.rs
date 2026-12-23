@@ -108,6 +108,7 @@ fn a_shared_gap_takes_its_last_members_place_and_height() {
     let slot = |node, gap, shared| myelin_core::anchor::Slot {
         id: "00000000-0000-4000-8000-000000000001".parse().unwrap(),
         node,
+        spot: None,
         gap,
         shared,
     };

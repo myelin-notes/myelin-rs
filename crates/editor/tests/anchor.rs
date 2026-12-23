@@ -10,7 +10,7 @@ use editor::{
 use myelin_core::{
     block::{BlockId, BlockKind, Page},
     doc::{Document, ElementHandle},
-    node::{Kind, NodeData},
+    node::{Kind, Marks, NodeData, Pos},
     stroke,
 };
 
@@ -502,4 +502,79 @@ fn strokes_attached_together_hang_where_each_would_alone() {
     assert_eq!(s.group().len(), 4);
     s.toggle_anchor(&mut together);
     assert_eq!(slots(&together, id), want);
+}
+
+/// Tauri keeps ink at a character, so it moves with that line and not with the paragraph's top.
+#[test]
+fn ink_drawn_in_a_paragraph_or_cell_follows_its_line_as_text_above_it_grows() {
+    let words = |n: usize| "word ".repeat(n);
+    let (mut d, _, id) = build(0);
+    let mut s = Session::default();
+    (s.camera.zoom, s.camera.offset) = (1.0, [0.0, 0.0]);
+    s.flow.set_shaper(Rc::new(Mono));
+    d.insert_node(id, 0, NodeData::plain(Kind::Para, &words(12)))
+        .unwrap();
+    d.insert_table(id, 1, 1, 1).unwrap();
+    let Kind::Table(t) = &d.nodes(id)[1].kind else {
+        unreachable!()
+    };
+    let col = t.columns[0].clone();
+    d.edit_table_cell(id, 1, 1, &col, 0..0, &words(8)).unwrap();
+
+    let tops = |laid: &Laid| {
+        let lines: Vec<f32> = laid.lines.iter().map(|l| l.pos[1]).collect();
+        let cells = laid.cells.iter().filter(|l| l.cell.row == 1);
+        (lines, cells.map(|l| l.line.pos[1]).collect::<Vec<_>>())
+    };
+    let laid = frame(&mut d, &mut s, id);
+    let (lines, cells) = tops(&laid);
+    assert!(lines.len() > 2 && cells.len() > 1, "{lines:?} {cells:?}");
+    // One stroke at the wrapped end of the second line, one on the cell's second line.
+    pen(&mut s, &mut d, [30., lines[1] + 9.], [175., lines[1] + 9.]);
+    pen(&mut s, &mut d, [170., lines[1] + 5.], [60., lines[1] + 9.]);
+    pen(&mut s, &mut d, [30., cells[1] + 9.], [60., cells[1] + 9.]);
+    let laid = frame(&mut d, &mut s, id);
+    assert_eq!(tops(&laid), (lines.clone(), cells.clone()));
+    let at = |d: &Document, i: usize| {
+        let slot = d.page_slots(id)[i].id;
+        d.bounds(&ElementHandle::Ink { page: id, id: slot })
+            .unwrap()[1]
+    };
+    let before = [0, 1, 2].map(|i| at(&d, i));
+
+    // Whole lines are added above, so every character stays in its column.
+    let per_line = laid.lines[1].span.start.div_ceil(5);
+    let extra = words(per_line);
+    d.insert(id, Pos { node: 0, at: 0 }, &extra, &Marks::default())
+        .unwrap();
+    let laid = frame(&mut d, &mut s, id);
+    let grown = tops(&laid);
+    near(at(&d, 0), before[0] + grown.0[2] - lines[1]);
+    near(at(&d, 1), before[1] + grown.0[2] - lines[1]);
+    near(at(&d, 2), before[2] + grown.1[1] - cells[1]);
+
+    let cell_line = laid.cells.iter().filter(|l| l.cell.row == 1).nth(1);
+    let extra = words(cell_line.unwrap().line.span.start.div_ceil(5));
+    d.edit_table_cell(id, 1, 1, &col, 0..0, &extra).unwrap();
+    let laid = frame(&mut d, &mut s, id);
+    near(at(&d, 2), before[2] + tops(&laid).1[2] - cells[1]);
+
+    d.enable_canvas_history();
+    d.canvas_undo_boundary();
+    let placed = [0, 1, 2].map(|i| at(&d, i));
+    d.split(id, Pos { node: 0, at: 4 }).unwrap();
+    frame(&mut d, &mut s, id);
+    assert!(d.canvas_undo(false));
+    frame(&mut d, &mut s, id);
+    for (i, y) in placed.into_iter().enumerate() {
+        near(at(&d, i), y);
+    }
+
+    let mut reopened = Document::load(&d.encode()).unwrap();
+    let mut other = Session::default();
+    other.flow.set_shaper(Rc::new(Mono));
+    frame(&mut reopened, &mut other, id);
+    for i in 0..3 {
+        near(at(&reopened, i), at(&d, i));
+    }
 }

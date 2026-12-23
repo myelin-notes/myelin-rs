@@ -1,5 +1,5 @@
 use super::*;
-use crate::anchor::{PageInkPlacement, PdfInkPlacement, Placement, PreviousInkLocation};
+use crate::anchor::{Hang, PageInkPlacement, PdfInkPlacement, Placement, PreviousInkLocation};
 use crate::transform::Affine;
 use yrs::{Assoc, IndexedSequence, StickyIndex};
 
@@ -804,7 +804,7 @@ impl Document {
         }
     }
 
-    fn page_ink_maps(
+    pub(super) fn page_ink_maps(
         txn: &impl ReadTxn,
         buckets: &MapRef,
         owner: &str,
@@ -1185,7 +1185,7 @@ impl Document {
         &mut self,
         id: Id,
         page: Id,
-        node: usize,
+        at: impl Into<Hang>,
         origin: [f32; 2],
     ) -> Option<ElementHandle> {
         if !self.unprojected_ink.contains(&id) || self.is_locked(&ElementHandle::Block(page)) {
@@ -1227,7 +1227,7 @@ impl Document {
             id,
             PreviousInkLocation::Page(previous),
             Placement {
-                pos: self.page_anchor(page, node, true)?,
+                pos: self.hang_anchor(page, at.into())?,
                 space_before,
                 makes_space,
                 shared: None,

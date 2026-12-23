@@ -4,7 +4,7 @@ use contract_reader::{self as raw, Anchor, Block as RawBlock, Item, Runs};
 #[path = "contract/golden.rs"]
 mod golden;
 use myelin_core::{
-    anchor::{BlockAnchorTarget, Slot},
+    anchor::{BlockAnchorTarget, Hang, Slot, TextSpot},
     block::*,
     code::{Lang, RunItem, RunOutput, RunResult, Stream},
     doc::*,
@@ -481,6 +481,7 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             Some(Anchor::Text {
                 frame,
                 node,
+                spot,
                 gap,
                 before,
                 shared,
@@ -505,6 +506,7 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             let slots = doc.page_slots(a.frame);
             if let Some(slot) = slots.iter().find(|s| s.id == id) {
                 d.eq("anchor node", slot.node, node.unwrap_or(0));
+                d.eq("anchor spot", spot_of(slot), *spot);
             }
         }
         (a, b) => d.0.push(format!("{what} anchor {a:?} {}", b.is_some())),
@@ -757,12 +759,13 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             let ink_slots = mine
                 .ink
                 .iter()
-                .map(|i| (i.ink.id, i.node, i.gap, i.shared, i.ink.dashed));
+                .map(|i| (i.ink.id, i.node, i.gap, i.shared, i.ink.dashed, i.spot));
             let slots: Vec<Slot> = doc.page_slots(id);
             let own: Vec<_> = slots.iter().take(p.ink.len()).collect();
             d.eq("page ink", own.len(), ink_slots.len());
             for (s, m) in own.iter().zip(ink_slots) {
                 d.eq("slot", (u(s.id), s.node, s.shared.map(u)), (m.0, m.1, m.3));
+                d.eq("spot", spot_of(s), m.5);
                 let gaps = [s.gap, m.2].map(|g| g.map_or(vec![], |g| vec![g]));
                 d.check(|| format!("gap {gaps:?}"), m.4 || close(&gaps[0], &gaps[1]));
             }
@@ -771,6 +774,10 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             }
         }
     }
+}
+
+fn spot_of(s: &Slot) -> Option<raw::Spot> {
+    s.spot.map(|t| (t.cell, t.at, t.drop))
 }
 
 fn node(d: &mut Diff, n: &Node, m: &raw::Node) {
@@ -1222,6 +1229,31 @@ fn style_edit(d: &mut Document, pick: &mut dyn FnMut(usize) -> usize) -> CanvasS
     }
 }
 
+/// A place in the page, half the time inside the node's text or a cell of its table.
+fn hang(d: &Document, page: Id, node: usize, pick: &mut dyn FnMut(usize) -> usize) -> Hang {
+    let nodes = if d.find_block(page).is_some() {
+        d.nodes(page)
+    } else {
+        &[]
+    };
+    let cell = match nodes.get(node).map(|n| &n.kind) {
+        Some(Kind::Table(t)) => {
+            let at = (pick(t.row_count().max(1)), pick(t.columns.len().max(1)));
+            Some(t.anchor(at.0, at.1))
+        }
+        _ => None,
+    };
+    let spot = TextSpot {
+        cell,
+        at: pick(16),
+        drop: pick(50) as f32,
+    };
+    Hang {
+        node,
+        spot: (pick(2) == 0).then_some(spot),
+    }
+}
+
 fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) -> usize) {
     let [page, pdf, text] = frames;
     let layers: Vec<_> = d.layers().iter().map(|l| (l.id, l.strokes())).collect();
@@ -1259,7 +1291,7 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
         .copied()
         .filter(|b| *b != page && *b != pdf)
         .nth(pick(4));
-    let op = pick(45);
+    let op = pick(46);
     let node = pick(nodes.max(1));
     match op {
         0 | 1 => {
@@ -1289,10 +1321,11 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
             )
         }
         4 if n > 0 => {
+            let at = hang(d, page, node, pick);
             _ = d.anchor(
                 &stroke(layer, pick(n as usize) as u32),
                 page,
-                node,
+                at,
                 origin,
                 pick(2) == 0,
             )
@@ -1317,7 +1350,8 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
         }
         8 => {
             if let Some(b) = loose {
-                d.anchor(&ElementHandle::Block(b), page, node, origin, pick(2) == 0);
+                let at = hang(d, page, node, pick);
+                d.anchor(&ElementHandle::Block(b), page, at, origin, pick(2) == 0);
             }
         }
         9 => {
@@ -1389,6 +1423,21 @@ fn edit_blocks(d: &mut Document, frames: [Id; 3], pick: &mut dyn FnMut(usize) ->
             }
         }
         25 => _ = d.set_node_kind(page, node, kind),
+        45 => {
+            let id = if pick(3) == 0 {
+                loose.unwrap_or(pdf)
+            } else {
+                pdf
+            };
+            if pick(3) == 0 {
+                let rect = [x, y, 60. + x, 80. + y];
+                d.set_rect(&ElementHandle::Block(id), rect);
+            } else {
+                let scale = [0.5, 1., 2., -1.5, 0.];
+                let scale = [scale[pick(5)], scale[pick(5)]];
+                d.edit_block_transform(id, None, Some(scale), None);
+            }
+        }
         26 => _ = d.insert_object(page, Pos { node, at: 0 }, "y"),
         28..=33 => add_media(d, layer, [x, y], page, pick),
         34 | 35 => edit_media(d, pick),

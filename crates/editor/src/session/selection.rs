@@ -26,8 +26,8 @@ fn hang_stroke(
 ) -> Option<ElementHandle> {
     let rect = doc.find_block(page)?.1.rect;
     let at = doc.frame_point(page, at)?;
-    let node = laid.hit([at[0] - rect[0], at[1] - rect[1]]).pos.node;
-    doc.anchor(e, page, node, [0.0, laid.node_top(node)], false)
+    let hang = laid.hang_at([at[0] - rect[0], at[1] - rect[1]]);
+    doc.anchor(e, page, hang, [0.0, laid.node_top(hang.node)], false)
 }
 
 pub(super) fn anchor_site(

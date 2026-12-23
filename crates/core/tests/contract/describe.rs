@@ -1,5 +1,5 @@
 //! What the independent reader sees, as text a person can check.
-use super::raw::{Anchor, Block, Canvas, Id, Ink, Item, Runs, Table, id_text};
+use super::raw::{Anchor, Block, Canvas, Id, Ink, Item, Runs, Spot, Table, id_text};
 use std::{collections::BTreeMap, fmt::Write};
 use yrs::Any;
 
@@ -143,6 +143,15 @@ fn table(out: &mut String, t: &Table) {
     }
 }
 
+fn held(out: &mut String, spot: &Option<Spot>) {
+    if let Some((cell, at, drop)) = spot {
+        let _ = writeln!(
+            out,
+            "      at byte {at} of cell {cell:?}, line {drop} below"
+        );
+    }
+}
+
 fn block(out: &mut String, b: &Block) {
     let _ = write!(out, "  {} {} at {:?}", b.kind, id(b.id), b.rect);
     if b.locked {
@@ -195,6 +204,7 @@ fn block(out: &mut String, b: &Block) {
         Some(Anchor::Text {
             frame,
             node,
+            spot,
             gap,
             before,
             shared,
@@ -207,6 +217,7 @@ fn block(out: &mut String, b: &Block) {
                 id(*frame),
                 shared.map(id)
             );
+            held(out, spot);
         }
         Some(Anchor::Pdf {
             frame,
@@ -215,6 +226,10 @@ fn block(out: &mut String, b: &Block) {
             reference,
             world,
         }) => {
+            let reference = match reference {
+                [x, y] if x == y => x.to_string(),
+                both => format!("{both:?}"),
+            };
             let _ = writeln!(
                 out,
                 "    hangs on {} page {} at {at:?} reference {reference} world {world:?}",
@@ -235,6 +250,7 @@ fn block(out: &mut String, b: &Block) {
             i.order,
             i.shared.map(id)
         );
+        held(out, &i.spot);
     }
 }
 

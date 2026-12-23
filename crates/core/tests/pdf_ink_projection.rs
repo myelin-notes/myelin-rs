@@ -187,3 +187,50 @@ fn scaled_ink_round_trips_between_a_blank_pdf_page_free_ink_and_text() {
     assert!(annotation.wide.iter().all(|point| point.color == 5));
     assert_eq!(reopened.bounds(&free), Some(expected));
 }
+
+/// Tauri shows an anchored point `p` at `pdf + F * (page + anchor + S * p)`, with F the PDF's scale
+/// and S the anchor's, both per axis.
+#[test]
+fn ink_on_a_stretched_pdf_keeps_both_of_tauris_anchor_scales() {
+    let (mut canvas, owner, _, pdf, page) = pdf_fixture();
+    // The second page starts 240 points down.
+    let shown = |f: [f32; 2], s: [f32; 2], [x, y]: [f32; 2]| {
+        [f[0] * (10. + s[0] * x), f[1] * (240. + 20. + s[1] * y)]
+    };
+    let (f, s) = ([1.5, 0.75], [2., 0.5]);
+    assert!(canvas.edit_block_transform(pdf, None, Some(f), None));
+    let (from, to) = (shown(f, s, [0., 0.]), shown(f, s, [40., 80.]));
+    canvas.add_stroke(
+        owner,
+        &stroke::pack_stroke(&[[from[0], from[1], 0.], [to[0], to[1], 0.]], 5),
+    );
+    let free = ElementHandle::Stroke {
+        layer: owner,
+        index: 0,
+    };
+    let ink = canvas.anchor_ink_to_pdf(&free, pdf, page).unwrap();
+    let id = canvas.stroke_id(owner, 0);
+    assert!(id.is_none(), "attached ink is no free stroke");
+    let near = |d: &Document, f| {
+        let [x, y, w, h] = d.bounds(&ink).unwrap();
+        let (a, b) = (shown(f, s, [0., 0.]), shown(f, s, [40., 80.]));
+        for (got, want) in [x, y, x + w, y + h]
+            .into_iter()
+            .zip([a[0], a[1], b[0], b[1]])
+        {
+            assert!((got - want).abs() < 0.1, "{got} for {want}");
+        }
+    };
+    near(&canvas, f);
+    // Each axis follows the PDF alone, and nothing about the ink is written.
+    let ElementHandle::Ink { id, .. } = ink else {
+        unreachable!()
+    };
+    let wire = owner_wire(&canvas, owner, id);
+    for f in [[3., 0.75], [3., 4.], [0.25, 4.], [1.5, 0.75]] {
+        assert!(canvas.edit_block_transform(pdf, None, Some(f), None));
+        near(&canvas, f);
+        near(&Document::load(&canvas.encode()).unwrap(), f);
+    }
+    assert_eq!(owner_wire(&canvas, owner, id), wire);
+}

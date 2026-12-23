@@ -511,7 +511,7 @@ impl Document {
                                         .into_iter()
                                         .filter_map(|(id, at, _)| Some((id, at?)))
                                         .collect();
-                                (order, markers)
+                                (order, markers, records)
                             });
                         let frame = Rc::new(page_ink::PastedFrame {
                             layer,

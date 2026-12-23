@@ -73,6 +73,9 @@ impl Document {
         self.undo = Some(undo);
         if changed {
             self.project_pending();
+            if self.follow_restored_text() {
+                self.project_pending();
+            }
             HistoryResult::Applied
         } else {
             blocked.map_or(HistoryResult::Empty, HistoryResult::Locked)

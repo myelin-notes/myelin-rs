@@ -86,7 +86,8 @@ pub fn reservations(slots: &[Slot]) -> (Vec<Gap>, Vec<Option<usize>>) {
     (gaps, at)
 }
 
-/// Frame-local origin of each slot's coordinates: x 0, y at its gap or at the top of the node it hangs from.
+/// Frame-local origin of each slot's coordinates: x 0, y at its gap, or at the node it hangs from, moved as far as its line moved.
+/// shortcut: a gap opens before the whole node even when its anchor holds a spot in the text. Splitting a node's lines around it needs layout work.
 fn solve(slots: &[Slot], laid: &Laid) -> Vec<(Id, [f32; 2])> {
     slots
         .iter()
@@ -94,7 +95,7 @@ fn solve(slots: &[Slot], laid: &Laid) -> Vec<(Id, [f32; 2])> {
         .map(|(s, gap)| {
             let y = match gap {
                 Some(i) => laid.gaps.get(i).copied().unwrap_or(0.0),
-                None => laid.node_top(s.node),
+                None => laid.hang_top(s.node, s.spot.as_ref()),
             };
             (s.id, [0.0, y])
         })
@@ -182,9 +183,12 @@ impl Flow {
         page.nodes
             .iter()
             .for_each(|n| (n.id, n.rev, n.line_spacing()).hash(&mut hasher));
-        slots
-            .iter()
-            .for_each(|s| (s.id, s.node, s.gap.map(f32::to_bits), s.shared).hash(&mut hasher));
+        for s in slots {
+            (s.id, s.node, s.gap.map(f32::to_bits), s.shared).hash(&mut hasher);
+            s.spot
+                .map(|t| (t.cell, t.at, t.drop.to_bits()))
+                .hash(&mut hasher);
+        }
         let resizing = s.resizing.clone().filter(|r| r.page == id);
         if let Some(r) = &resizing {
             r.ratios.iter().for_each(|w| w.to_bits().hash(&mut hasher));
@@ -224,7 +228,8 @@ impl Flow {
         else {
             return None;
         };
-        self.laid(id, p, rect[2], &doc.page_slots(id))
+        let slots = self.slots(doc);
+        self.laid(id, p, rect[2], slots.get(&id).map_or(&[], |s| s))
     }
 
     /// An anchored element's origin in its page's latest layout.
