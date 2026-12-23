@@ -162,6 +162,14 @@
   },
   "library": {
     "title": "Digital Library",
+    "deleted": {
+      "one": "Deleted {count} item",
+      "other": "Deleted {count} items"
+    },
+    "undo": "Undo",
+    "editFailed": "Couldn't save that change: {reason}",
+    "noteSaveFailed": "Couldn't save your note: {reason}",
+    "notReady": "The library isn't ready yet.",
     "emptyState": {
       "title": "Your library is empty",
       "description": "Create a canvas to start collecting ideas, notes, and research.",

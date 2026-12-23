@@ -40,3 +40,7 @@ harness = false
 [[test]]
 name = "swatches"
 harness = false
+
+[[test]]
+name = "workspace"
+harness = false

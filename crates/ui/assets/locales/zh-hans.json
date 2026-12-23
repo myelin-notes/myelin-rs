@@ -162,6 +162,14 @@
   },
   "library": {
     "title": "数字资料库",
+    "deleted": {
+      "one": "已删除 {count} 个项目",
+      "other": "已删除 {count} 个项目"
+    },
+    "undo": "撤销",
+    "editFailed": "无法保存此更改：{reason}",
+    "noteSaveFailed": "无法保存你的笔记：{reason}",
+    "notReady": "资料库尚未就绪。",
     "emptyState": {
       "title": "你的资料库还是空的",
       "description": "创建画布，开始收集想法、笔记与研究资料。",

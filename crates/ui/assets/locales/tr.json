@@ -162,6 +162,14 @@
   },
   "library": {
     "title": "Dijital Kütüphane",
+    "deleted": {
+      "one": "{count} öğe silindi",
+      "other": "{count} öğe silindi"
+    },
+    "undo": "Geri al",
+    "editFailed": "Değişiklik kaydedilemedi: {reason}",
+    "noteSaveFailed": "Notunuz kaydedilemedi: {reason}",
+    "notReady": "Kütüphane henüz hazır değil.",
     "emptyState": {
       "title": "Kütüphaneniz boş",
       "description": "Fikirleri, notları ve araştırmaları toplamaya başlamak için bir tuval oluşturun.",

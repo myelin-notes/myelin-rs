@@ -19,6 +19,7 @@ fn status() -> RepositoryStatus {
         last_error: None,
         data_version: 0,
         refresh_pending: false,
+        needs_sign_in: false,
     }
 }
 

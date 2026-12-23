@@ -162,6 +162,14 @@
   },
   "library": {
     "title": "Bibliothèque numérique",
+    "deleted": {
+      "one": "{count} élément supprimé",
+      "other": "{count} éléments supprimés"
+    },
+    "undo": "Annuler",
+    "editFailed": "Impossible d'enregistrer la modification : {reason}",
+    "noteSaveFailed": "Impossible d'enregistrer votre note : {reason}",
+    "notReady": "La bibliothèque n'est pas encore prête.",
     "emptyState": {
       "title": "Votre bibliothèque est vide",
       "description": "Créez un canevas pour commencer à rassembler idées, notes et recherches.",

@@ -1,0 +1,511 @@
+//! The open note: saving, switching, deleting and merging, in a headless window over a temp home.
+#![cfg(not(target_family = "wasm"))]
+
+use std::{
+    path::PathBuf,
+    sync::atomic::{AtomicU32, Ordering},
+    time::{Duration, Instant},
+};
+
+use client::{
+    store::LibraryState,
+    sync,
+    workspace::{self, OpenError, OpenState, Workspace},
+    writer::Touched,
+};
+use editor::Editor;
+use gpui::{
+    App, AppContext as _, Context, Entity, IntoElement, Render, Window, div, prelude::*,
+};
+use myelin_core::{
+    block::{BlockId, BlockKind},
+    doc::Document,
+    repository::{FsStorage, Node, NodeKind, Repository, RepositoryConfig},
+    synth,
+};
+use ui::testing::{Harness, run};
+
+struct Root(Entity<Editor>);
+
+impl Render for Root {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .size_full()
+            .child(self.0.clone())
+            .child(ui::toasts(window, cx))
+    }
+}
+
+/// A fresh home, so the app's data directory is this test's own.
+fn home(name: &str) -> PathBuf {
+    let dir =
+        std::env::temp_dir().join(format!("myelin-workspace-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // SAFETY: cases run one at a time on the main thread, before the platform starts any.
+    unsafe { std::env::set_var("HOME", &dir) };
+    let data = platform_adapter::app_data_dir().expect("a data directory");
+    assert!(data.starts_with(&dir), "tests must not touch real data");
+    data
+}
+
+fn root(data: &std::path::Path) -> PathBuf {
+    data.join(RepositoryConfig::Local.storage_dir())
+}
+
+/// The handles come first: the app checks on drop that none outlive it.
+struct Desk {
+    editor: Entity<Editor>,
+    workspace: Entity<Workspace>,
+    ui: Harness,
+    data: PathBuf,
+}
+
+fn strokes(doc: &Document) -> u32 {
+    doc.layers().iter().map(|l| l.strokes()).sum()
+}
+
+fn draw(doc: &mut Document, n: u32) {
+    let layer = doc
+        .layers()
+        .last()
+        .map(|l| l.id)
+        .unwrap_or_else(|| doc.add_layer());
+    // Distinct seeds: the same one twice makes duplicate strokes, which core repairs by rebuilding.
+    static SEED: AtomicU32 = AtomicU32::new(0);
+    synth::fill(doc, layer, SEED.fetch_add(n, Ordering::Relaxed), n);
+}
+
+/// Two empty notes, `a` and `b`, already in the local repository.
+fn open(name: &str) -> (Desk, String, String) {
+    let data = home(name);
+    let mut repo = Repository::open(FsStorage(root(&data))).unwrap();
+    let [a, b] = ["a", "b"].map(|n| {
+        repo.create_document(n, None, &Document::new(), 1)
+            .unwrap()
+            .id
+    });
+    drop(repo);
+    (start(data), a, b)
+}
+
+fn start(data: PathBuf) -> Desk {
+    let mut parts = None;
+    let ui = Harness::open(
+        900.,
+        700.,
+        |cx| {
+            sync::init(RepositoryConfig::Local, cx);
+        },
+        |window, cx| {
+            let editor = cx.new(|cx| Editor::new(window, cx));
+            let workspace = workspace::init(&editor, window, cx);
+            parts = Some((editor.clone(), workspace));
+            cx.new(|_| Root(editor))
+        },
+    );
+    let (editor, workspace) = parts.unwrap();
+    let mut app = Desk {
+        ui,
+        editor,
+        workspace,
+        data,
+    };
+    app.settle();
+    app
+}
+
+impl Desk {
+    fn settle(&mut self) {
+        for _ in 0..4 {
+            self.ui.frame();
+        }
+    }
+
+    fn pass(&mut self, d: Duration) {
+        self.ui.cx.advance_clock(d);
+        self.settle();
+    }
+
+    fn update<R>(
+        &mut self,
+        f: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> R {
+        let workspace = self.workspace.clone();
+        self.ui
+            .cx
+            .update_window(self.ui.window, |_, window, cx| {
+                workspace.update(cx, |w, cx| f(w, window, cx))
+            })
+            .unwrap()
+    }
+
+    fn open_note(&mut self, id: &str) {
+        let id = id.to_owned();
+        self.update(|w, window, cx| w.open_note(&id, window, cx));
+        self.settle();
+    }
+
+    fn canvas<R>(
+        &mut self,
+        f: impl FnOnce(&mut Document, &mut editor::session::Session) -> R,
+    ) -> R {
+        let editor = self.editor.clone();
+        let out = self
+            .ui
+            .cx
+            .update(|cx| editor.update(cx, |e, cx| e.edit_canvas(cx, f)));
+        self.settle();
+        out
+    }
+
+    fn current(&mut self) -> Option<String> {
+        self.update(|w, _, _| w.current().map(str::to_owned))
+    }
+
+    fn state(&mut self) -> OpenState {
+        self.update(|w, _, _| w.state().clone())
+    }
+
+    fn repo(&self) -> Repository<FsStorage> {
+        Repository::open(FsStorage(root(&self.data))).unwrap()
+    }
+
+    fn stored(&self, id: &str) -> u32 {
+        strokes(&self.repo().load_document(id).unwrap())
+    }
+
+    fn exists(&self, id: &str) -> bool {
+        self.repo().get(id).is_some()
+    }
+
+    fn delete(&mut self, id: &str) {
+        let ids = vec![id.to_owned()];
+        let store = self.update(|w, _, _| w.library_store().clone());
+        self.ui
+            .cx
+            .update(|cx: &mut App| store.update(cx, |s, cx| s.delete(ids, cx)));
+        self.settle();
+    }
+
+    /// Stores a stroke the way sync does: behind the open document.
+    fn change_behind(&mut self, id: &str) {
+        let id = id.to_owned();
+        self.ui.cx.update(|cx| {
+            let sync = sync::global(cx);
+            let sync = sync.read(cx);
+            let repo = sync.repository().unwrap().clone();
+            drop(sync.write(cx, repo, move |r| {
+                let mut doc = r.load_document(&id)?;
+                draw(&mut doc, 1);
+                r.save_document(&id, &doc, 1234)?;
+                let touched = Touched {
+                    ids: vec![id.clone()],
+                    content: vec![id],
+                };
+                Ok(((), touched))
+            }));
+        });
+        self.settle();
+    }
+}
+
+fn edits_are_saved_after_a_second_and_before_switching() {
+    let (mut app, a, b) = open("saving");
+    app.open_note(&a);
+    assert_eq!(app.state(), OpenState::Open(a.clone()));
+    app.canvas(|doc, _| draw(doc, 1));
+    assert_eq!(app.stored(&a), 0);
+    app.pass(Duration::from_millis(1100));
+    assert_eq!(app.stored(&a), 1);
+    assert_eq!(app.repo().versions(&a).len(), 1);
+
+    // Edits that never pause are still saved every ten seconds.
+    for _ in 0..25 {
+        app.canvas(|doc, _| draw(doc, 1));
+        app.pass(Duration::from_millis(500));
+    }
+    assert!(app.stored(&a) > 1);
+
+    app.canvas(|doc, _| draw(doc, 1));
+    let drawn = app.canvas(|doc, _| strokes(doc));
+    app.open_note(&b);
+    assert_eq!(app.current(), Some(b.clone()));
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 0);
+    assert_eq!(app.stored(&a), drawn);
+    assert_eq!(app.stored(&b), 0);
+}
+
+fn a_newer_open_cancels_an_older_one() {
+    let (mut app, a, b) = open("stale");
+    let ids = (a.clone(), b.clone());
+    app.update(move |w, window, cx| {
+        w.open_note(&ids.0, window, cx);
+        w.open_note(&ids.1, window, cx);
+    });
+    app.settle();
+    assert_eq!(app.current(), Some(b.clone()));
+    assert_eq!(app.state(), OpenState::Open(b));
+}
+
+fn a_note_that_cannot_open_leaves_no_note_open() {
+    let (mut app, a, b) = open("broken");
+    let mut repo = app.repo();
+    let mut picture = Node::new("picture", "p", NodeKind::File, 1);
+    picture.file_type = Some("png".into());
+    repo.put_node(&picture).unwrap();
+    let file = find(&root(&app.data), &format!("{b}.myelin"));
+    std::fs::write(file, b"not a canvas").unwrap();
+    drop(repo);
+    // The app's repository read its manifest before the picture was added.
+    app = start(app.data);
+    for (id, unsupported) in [("nope", false), ("picture", true)] {
+        app.open_note(&a);
+        app.open_note(id);
+        let want = match unsupported {
+            true => OpenError::Unsupported("png".into()),
+            false => OpenError::Missing,
+        };
+        assert_eq!(app.state(), OpenState::Failed(id.into(), want));
+        assert_eq!(app.current(), None);
+    }
+    app.open_note(&b);
+    assert!(matches!(
+        app.state(),
+        OpenState::Failed(_, OpenError::Corrupt(_))
+    ));
+    assert_eq!(app.current(), None);
+}
+
+fn find(dir: &std::path::Path, name: &str) -> PathBuf {
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            let found = find(&path, name);
+            if found.file_name().is_some_and(|n| n == name) {
+                return found;
+            }
+        } else if path.file_name().is_some_and(|n| n == name) {
+            return path;
+        }
+    }
+    dir.to_owned()
+}
+
+fn a_delete_hides_the_open_note_until_undone_or_committed() {
+    let (mut app, a, b) = open("delete");
+    app.open_note(&a);
+    app.canvas(|doc, _| draw(doc, 1));
+    app.delete(&a);
+    assert_eq!((app.current(), app.state()), (None, OpenState::Scratch));
+    assert!(app.exists(&a));
+    assert_eq!(app.stored(&a), 1, "saved before closing");
+
+    let node = app
+        .ui
+        .tree()
+        .into_iter()
+        .find(|n| n.label.as_deref() == Some("Undo"))
+        .expect("an undo button");
+    app.ui.mouse_click(node.bounds.unwrap().center());
+    app.settle();
+    assert_eq!(app.current(), Some(a.clone()));
+
+    app.delete(&a);
+    app.pass(Duration::from_secs(5));
+    app.delete(&b);
+    assert!(app.exists(&a) && app.exists(&b));
+    app.pass(Duration::from_millis(1100));
+    assert!(!app.exists(&a), "its own window closed");
+    assert!(app.exists(&b), "the later delete keeps its own");
+
+    app.update(|w, _, cx| w.flush(true, cx));
+    assert!(!app.exists(&b));
+}
+
+fn quitting_stores_unsaved_edits() {
+    let (mut app, a, _) = open("quit");
+    app.open_note(&a);
+    app.canvas(|doc, _| draw(doc, 2));
+    let workspace = app.workspace.clone();
+    app.ui
+        .cx
+        .update(|cx| workspace.update(cx, |w, cx| w.flush(true, cx)));
+    assert_eq!(app.stored(&a), 2);
+}
+
+fn switching_repository_commits_its_pending_deletes_there() {
+    let (mut app, a, b) = open("switch");
+    app.open_note(&b);
+    app.canvas(|doc, _| draw(doc, 1));
+    app.delete(&a);
+    let other = RepositoryConfig::GitHub {
+        owner: String::new(),
+        repo: String::new(),
+        branch: "main".into(),
+        credential_id: String::new(),
+    };
+    let config = other.clone();
+    app.ui.cx.update(|cx| {
+        sync::global(cx).update(cx, |s, cx| s.set_config(config, cx));
+    });
+    app.settle();
+    assert!(!app.exists(&a));
+    assert_eq!(app.stored(&b), 1);
+    assert_eq!(app.current(), None);
+    let store = app.update(|w, _, _| w.library_store().clone());
+    let state = app.ui.cx.update(|cx| store.read(cx).state(cx));
+    assert_eq!(state, LibraryState::SetupRequired);
+}
+
+fn a_synced_change_merges_without_becoming_a_local_edit() {
+    let (mut app, a, _) = open("merge");
+    app.open_note(&a);
+    app.change_behind(&a);
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 1);
+    app.pass(Duration::from_secs(30));
+    assert_eq!(
+        app.repo().get(&a).unwrap().modified_at,
+        1234,
+        "nothing was saved back"
+    );
+
+    app.canvas(|doc, _| {
+        doc.canvas_undo_boundary();
+        draw(doc, 1);
+    });
+    app.change_behind(&a);
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 3);
+    app.canvas(|doc, _| assert!(doc.canvas_undo(false)));
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 2);
+    app.pass(Duration::from_secs(2));
+    assert_eq!(app.stored(&a), 2);
+}
+
+fn a_synced_change_waits_while_a_text_box_is_open() {
+    let (mut app, a, _) = open("typing");
+    app.open_note(&a);
+    app.canvas(|doc, session| {
+        let layer = doc.add_layer();
+        let kind = BlockKind::Text {
+            text: "typing".into(),
+            size: 16.0,
+            color: 0,
+        };
+        let id: BlockId = doc.add_block(layer, [0., 0., 200., 40.], kind).unwrap();
+        session.set_editing(doc, Some(id));
+    });
+    app.pass(Duration::from_secs(2));
+    app.change_behind(&a);
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 0);
+    app.canvas(|doc, session| session.set_editing(doc, None));
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 1);
+}
+
+fn the_camera_is_remembered_per_note() {
+    let (mut app, a, b) = open("camera");
+    app.open_note(&a);
+    app.canvas(|_, s| (s.camera.zoom, s.camera.offset) = (2.0, [30.0, 40.0]));
+    app.pass(Duration::from_millis(300));
+    app.open_note(&b);
+    assert_eq!(app.canvas(|_, s| s.camera.zoom), 1.0);
+    app = start(app.data);
+    app.open_note(&a);
+    assert_eq!(
+        app.canvas(|_, s| (s.camera.zoom, s.camera.offset)),
+        (2.0, [30.0, 40.0])
+    );
+}
+
+fn print_ui_thread_costs() {
+    let data = home("cost");
+    let mut repo = Repository::open(FsStorage(root(&data))).unwrap();
+    let mut doc = Document::new();
+    draw(&mut doc, 10_000);
+    let id = repo.create_document("big", None, &doc, 1).unwrap().id;
+    let other = repo
+        .create_document("other", None, &Document::new(), 1)
+        .unwrap()
+        .id;
+    let mut changed = repo.load_document(&id).unwrap();
+    let state = changed.state_vector();
+    draw(&mut changed, 1);
+    let diff = Document::diff_snapshot(&changed.encode(), &state).unwrap();
+    drop(repo);
+
+    let ms = |d: Duration| d.as_secs_f64() * 1000.0;
+    let median = |mut v: Vec<f64>| {
+        v.sort_by(f64::total_cmp);
+        v[v.len() / 2]
+    };
+    let mut app = start(data);
+    let (mut shown, mut captured, mut merged, mut parsed) =
+        (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut framed = Vec::new();
+    for _ in 0..7 {
+        let at = Instant::now();
+        let mut doc = Document::load(
+            &Repository::open(FsStorage(root(&app.data)))
+                .unwrap()
+                .read_document(&id, &Default::default())
+                .unwrap()
+                .0,
+        )
+        .unwrap();
+        parsed.push(ms(at.elapsed()));
+
+        let editor = app.editor.clone();
+        doc.enable_canvas_history();
+        app.ui
+            .cx
+            .update_window(app.ui.window, |_, window, cx| {
+                editor.update(cx, |e, cx| {
+                    let at = Instant::now();
+                    let view = e.new_view(Some(doc), window, cx);
+                    e.show(view.clone(), window, cx);
+                    shown.push(ms(at.elapsed()));
+
+                    let state = view.document(cx).state_vector();
+                    view.edit_document(cx, |d| draw(d, 1));
+                    let at = Instant::now();
+                    let d = view.document(cx);
+                    std::hint::black_box((d.update_since(&state), d.state_vector()));
+                    captured.push(ms(at.elapsed()));
+
+                    let at = Instant::now();
+                    view.apply_remote(&diff, Vec::new(), cx).unwrap();
+                    merged.push(ms(at.elapsed()));
+                });
+            })
+            .unwrap();
+        framed.push(ms(app.ui.frame()));
+    }
+    app.open_note(&id);
+    app.open_note(&other);
+    println!(
+        "10,000 strokes, UI thread ms: show {:.3}, next frame {:.2}, capture a save {:.3}, merge a synced stroke {:.3}; parse (background) {:.2}",
+        median(shown),
+        median(framed),
+        median(captured),
+        median(merged),
+        median(parsed)
+    );
+}
+
+fn main() {
+    macro_rules! cases {
+        ($($name:ident),+) => { run(&[$((stringify!($name), $name)),+]) };
+    }
+    cases!(
+        edits_are_saved_after_a_second_and_before_switching,
+        a_newer_open_cancels_an_older_one,
+        a_note_that_cannot_open_leaves_no_note_open,
+        a_delete_hides_the_open_note_until_undone_or_committed,
+        quitting_stores_unsaved_edits,
+        switching_repository_commits_its_pending_deletes_there,
+        a_synced_change_merges_without_becoming_a_local_edit,
+        a_synced_change_waits_while_a_text_box_is_open,
+        the_camera_is_remembered_per_note,
+        print_ui_thread_costs
+    );
+}

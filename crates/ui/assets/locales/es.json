@@ -162,6 +162,14 @@
   },
   "library": {
     "title": "Biblioteca Digital",
+    "deleted": {
+      "one": "{count} elemento eliminado",
+      "other": "{count} elementos eliminados"
+    },
+    "undo": "Deshacer",
+    "editFailed": "No se pudo guardar el cambio: {reason}",
+    "noteSaveFailed": "No se pudo guardar tu nota: {reason}",
+    "notReady": "La biblioteca aún no está lista.",
     "emptyState": {
       "title": "Tu biblioteca está vacía",
       "description": "Crea un lienzo para empezar a recopilar ideas, notas e investigación.",
