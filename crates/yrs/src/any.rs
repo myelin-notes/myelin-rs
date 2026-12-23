@@ -37,6 +37,14 @@ impl Any {
     }
 
     pub fn decode<R: Read>(decoder: &mut R) -> Result<Self, Error> {
+        Self::decode_nested(decoder, Self::MAX_DEPTH)
+    }
+
+    /// Hostile input could otherwise overflow the stack, which cannot be caught.
+    const MAX_DEPTH: usize = 1000;
+
+    fn decode_nested<R: Read>(decoder: &mut R, depth: usize) -> Result<Self, Error> {
+        let inner = depth.checked_sub(1).ok_or(Error::UnexpectedValue)?;
         Ok(match decoder.read_u8()? {
             // CASE 127: undefined
             127 => Any::Undefined,
@@ -68,7 +76,7 @@ impl Any {
                 map.try_reserve(len)?;
                 for _ in 0..len {
                     let key = decoder.read_string()?;
-                    map.insert(key.to_owned(), Any::decode(decoder)?);
+                    map.insert(key.to_owned(), Any::decode_nested(decoder, inner)?);
                 }
                 Any::Map(Arc::new(map))
             }
@@ -80,7 +88,7 @@ impl Any {
                 let mut arr = Vec::new();
                 arr.try_reserve(len)?;
                 for _ in 0..len {
-                    arr.push(Any::decode(decoder)?);
+                    arr.push(Any::decode_nested(decoder, inner)?);
                 }
                 Any::Array(Arc::from(arr))
             }
