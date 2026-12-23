@@ -367,7 +367,9 @@ impl Document {
         let at = array.len(&txn);
         placement::Marker::write(&mut txn, &array, &active, at, id);
         let ink = matches!(element, ElementHandle::Stroke { .. });
-        let previous = self.routes.get(&(id, ink));
+        // In a document with a repeated UUID the map may hold another bucket's route.
+        let previous =
+            (self.routes.get(&(id, ink))).filter(|route| !ink || route.owner == owner);
         let (conversion, scale) = self
             .layers
             .iter()
@@ -613,7 +615,15 @@ fn scan_markers(
 /// Keyed by UUID and whether it is a stroke's: a block may share the UUID.
 pub(super) type Routes = BTreeMap<(Id, bool), Route>;
 
-pub(super) fn read_routes(txn: &impl ReadTxn, blocks: &MapRef, buckets: &MapRef) -> Routes {
+/// Also tells whether two buckets have a route for one stroke, which only `settle_repeats` can
+/// decide; `shadowed` carries its decision.
+pub(super) fn read_routes(
+    txn: &impl ReadTxn,
+    blocks: &MapRef,
+    buckets: &MapRef,
+    shadowed: &HashSet<(Id, Id)>,
+) -> (Routes, bool) {
+    let mut clash = false;
     let mut routes: Routes = blocks
         .iter(txn)
         .filter_map(|(key, v)| Some(((key.parse().ok()?, false), Route::read(v, false)?)))
@@ -630,14 +640,18 @@ pub(super) fn read_routes(txn: &impl ReadTxn, blocks: &MapRef, buckets: &MapRef)
                 continue;
             };
             let Ok(id) = key.parse() else { continue };
-            // Of two buckets the smaller holds the stroke (D111), whatever order they come in.
+            if shadowed.contains(&(owner, id)) {
+                continue;
+            }
+            // The smaller bucket, whatever order they come in, until the holder is known.
             let held = routes.entry((id, true)).or_insert(route);
+            clash |= held.owner != owner;
             if owner < held.owner {
                 *held = route;
             }
         }
     }
-    routes
+    (routes, clash)
 }
 
 pub(super) fn involved(routes: &Routes) -> HashSet<Arc<str>> {
@@ -869,7 +883,9 @@ pub(super) fn project(
     routes: &Routes,
     live: &HashSet<Id>,
     affected: &HashSet<Id>,
-) {
+) -> bool {
+    // Whether a destination already holds what was to move there.
+    let mut clash = false;
     let indices: HashMap<_, _> = layers
         .iter()
         .enumerate()
@@ -879,7 +895,7 @@ pub(super) fn project(
     // Resolve D10 before moving any slot. An alias can win only when no
     // canonical or higher-priority alias assignment was observed.
     let mut assignments = BTreeMap::new();
-    for (&(key, _), route) in routes {
+    for (&(key, _), &route) in routes {
         let Some(&source) = indices.get(&route.owner) else {
             continue;
         };
@@ -929,20 +945,29 @@ pub(super) fn project(
                 .and_then(|index| layer.bases.get(index))
                 .map_or(id, |(id, _)| id)
         };
-        let page_assigned = |id: Id| {
+        // Read from the bucket's own register: an ancestor another bucket holds (D111) still
+        // places the pieces cut from it. `Some(None)` is a page placement.
+        let own = |id: Id| {
             std::iter::once(id)
                 .chain(layer.bases.aliases.get(&id).into_iter().flatten().copied())
-                .any(|id| matches!(register.get(txn, &id.to_string()),
-                    Some(Out::Any(Any::Buffer(bytes))) if page_ink::AttachedInk::decode(&bytes).is_some()))
+                .find_map(|key| match register.get(txn, &key.to_string()) {
+                    Some(Out::Any(Any::Buffer(bytes))) => {
+                        if page_ink::AttachedInk::decode(&bytes).is_some() {
+                            Some(None)
+                        } else {
+                            Route::decode(&bytes, true)
+                                .filter(|route| route.owner == owner)
+                                .map(Some)
+                        }
+                    }
+                    _ => None,
+                })
         };
         let mut resolved = HashMap::new();
         let mut inherited = Vec::new();
         for &child in layer.bases.cut_parents.keys() {
             let child = canonical(child);
-            if assignments.contains_key(&(child, true))
-                || layer.stroke_index(child).is_none()
-                || page_assigned(child)
-            {
+            if layer.stroke_index(child).is_none() {
                 continue;
             }
             let mut current = child;
@@ -951,10 +976,10 @@ pub(super) fn project(
                 if let Some(found) = resolved.get(&current) {
                     break *found;
                 }
-                if let Some((_, route)) = assignments.get(&(current, true)) {
-                    break (route.owner == owner).then_some(*route);
+                if let Some(found) = own(current) {
+                    break found;
                 }
-                if page_assigned(current) || path.len() > layer.bases.cut_parents.len() {
+                if path.len() > layer.bases.cut_parents.len() {
                     break None;
                 }
                 let Some(&parent) = layer.bases.cut_parents.get(&current) else {
@@ -1006,12 +1031,15 @@ pub(super) fn project(
             && let Some(at) = from.blocks.iter().position(|b| b.id == id)
         {
             if to.blocks.iter().any(|b| b.id == id) {
+                // A cached destination still holds what it took before; that is no repeat.
+                clash |= to.imports.get(&id) != Some(&route.owner);
                 continue;
             }
             transfer_block(from, to, at);
         } else if route.ink
             && let Some(index) = from.stroke_index(id)
         {
+            clash |= to.stroke_index(id).is_some() && to.imports.get(&id) != Some(&route.owner);
             if !from.bases.get(index).is_some_and(|v| v.0 == id)
                 || to.stroke_index(id).is_some()
             {
@@ -1027,4 +1055,5 @@ pub(super) fn project(
         from.placements.order.take();
         to.placements.order.take();
     }
+    clash
 }

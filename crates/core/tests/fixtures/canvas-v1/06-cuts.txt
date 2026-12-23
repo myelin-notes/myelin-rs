@@ -10,6 +10,8 @@ layer #a visible true locked false
   stroke #15 [palette 1 radius 2] (0, 30)-(18, 30)
   stroke #25 [palette 5 radius 2] (40, 30)-(100, 30)
   stroke #16 [palette 1 radius 2] (0, 40)-(100, 40)
+  stroke #17 [palette 1 radius 2] (0, 50)-(25.5625, 50)
+  stroke #27 [palette 1 radius 2] (29.5625, 50)-(43.3125, 50)
 layer #b visible true locked false
 style {}
 palette {}

@@ -35,6 +35,12 @@ fn close(a: &[f32], b: &[f32]) -> bool {
             .all(|(a, b)| (a - b).abs() <= 0.13 + 1e-5 * a.abs())
 }
 
+/// Drawn points: core rounds a position to a sixteenth once more, the reader does not.
+fn near(a: &[f32], b: &[f32]) -> bool {
+    (a[2] - b[2]).abs() <= 1e-5 * a[2].abs()
+        && (a[..2].iter().zip(&b[..2])).all(|(a, b)| (a - b).abs() <= 1. / 32. + 4e-7 * a.abs())
+}
+
 struct Diff(Vec<String>);
 
 impl Diff {
@@ -59,7 +65,7 @@ impl Diff {
                 a.color == b.palette
                     // The first point has nothing to connect to, whatever its flag says.
                     && (a.connected == b.connected || std::ptr::eq(b, &mine.points[0]))
-                    && close(&a.point, &[b.at[0], b.at[1], b.radius])
+                    && near(&a.point, &[b.at[0], b.at[1], b.radius])
             });
         self.check(
             || format!("{what}: {:?}\n  reader {:?}", theirs, mine.points),
@@ -3011,6 +3017,118 @@ fn damaged(value: yrs::Out, pick: &mut dyn FnMut(usize) -> usize) -> Option<Any>
 /// A stranger damages one value at a time in a document in use. `SEEDS=<n>` runs more.
 #[test]
 fn random_damage_inside_a_document_reads_the_same_without_our_codecs() {
+    random_damage(false);
+}
+
+#[test]
+fn layers_going_from_a_document_with_repeated_uuids_read_the_same_without_our_codecs() {
+    random_damage(true);
+}
+
+/// Copies strokes with their registers, and simple blocks, into other buckets.
+fn repeat(txn: &mut yrs::TransactionMut, pick: &mut dyn FnMut(usize) -> usize) {
+    use yrs::{Out, ReadTxn};
+    let buckets = txn.get_map("buckets").unwrap();
+    let mut all: Vec<(String, yrs::MapRef)> = buckets
+        .iter(txn)
+        .filter_map(|(k, v)| match v {
+            Out::YMap(m) => Some((k.to_owned(), m)),
+            _ => None,
+        })
+        .collect();
+    all.sort_by(|a, b| a.0.cmp(&b.0));
+    let inner = |txn: &yrs::TransactionMut, m: &yrs::MapRef, k: &str| match m.get(txn, k) {
+        Some(Out::YMap(m)) => Some(m),
+        _ => None,
+    };
+    for (from, to) in [(0, 1), (1, 0)] {
+        let [Some(a), Some(b)] = [all.get(from), all.get(to)] else {
+            return;
+        };
+        let (Some(Out::YArray(records)), Some(Out::YArray(into))) =
+            (a.1.get(txn, "strokes"), b.1.get(txn, "strokes"))
+        else {
+            continue;
+        };
+        let found: Vec<_> = records
+            .iter(txn)
+            .filter_map(|v| match v {
+                Out::Any(Any::Buffer(x)) if x.len() > 33 => Some(x),
+                _ => None,
+            })
+            .collect();
+        let owner: Id = b.0.parse().unwrap();
+        for record in found {
+            if pick(3) != 0 {
+                continue;
+            }
+            let id = raw::id_text(u128::from_be_bytes(record[..16].try_into().unwrap()));
+            let at = pick(into.len(txn) as usize + 1) as u32;
+            into.insert(txn, at, Any::Buffer(record));
+            let entry = inner(txn, &a.1, "inkPlacement").and_then(|m| m.get(txn, &id));
+            let (Some(Out::Any(Any::Buffer(value))), Some(register)) =
+                (entry, inner(txn, &b.1, "inkPlacement"))
+            else {
+                continue;
+            };
+            let mut value = value.to_vec();
+            // A route names its own bucket.
+            if value.len() == 48 {
+                value[..16].copy_from_slice(owner.as_bytes());
+            }
+            register.insert(txn, id, Any::Buffer(value.into()));
+        }
+        let (Some(blocks), Some(into)) =
+            (inner(txn, &a.1, "blocks"), inner(txn, &b.1, "blocks"))
+        else {
+            continue;
+        };
+        let mut found: Vec<_> = blocks
+            .iter(txn)
+            .filter_map(|(k, v)| match v {
+                Out::YMap(m) => Some((k.to_owned(), m)),
+                _ => None,
+            })
+            .collect();
+        found.sort_by(|a, b| a.0.cmp(&b.0));
+        for (key, block) in found {
+            let fields: Option<Vec<(String, Any)>> = block
+                .iter(txn)
+                .map(|(k, v)| match v {
+                    Out::Any(v) => Some((k.to_owned(), v)),
+                    _ => None,
+                })
+                .collect();
+            if let Some(fields) = fields.filter(|_| pick(3) == 0) {
+                into.insert(txn, key, MapPrelim::from_iter(fields));
+            }
+        }
+    }
+}
+
+/// Deletes a layer's record, or puts back one that is gone.
+fn toggle_layer(txn: &mut yrs::TransactionMut, pick: &mut dyn FnMut(usize) -> usize) -> String {
+    use yrs::ReadTxn;
+    let layers = txn.get_map("layers").unwrap();
+    let mut keys: Vec<String> = (txn.get_map("buckets").unwrap().keys(txn))
+        .map(str::to_owned)
+        .collect();
+    keys.sort();
+    if keys.is_empty() {
+        return "no bucket left".into();
+    }
+    let key = keys[pick(keys.len())].clone();
+    if layers.remove(txn, &key).is_some() {
+        format!("layers/{key} removed")
+    } else {
+        let id: Id = key.parse().unwrap();
+        let record = [("placement", Any::Buffer(id.as_bytes().as_slice().into()))];
+        layers.insert(txn, key.clone(), MapPrelim::from_iter(record));
+        format!("layers/{key} added")
+    }
+}
+
+fn random_damage(repeats: bool) {
     let seeds: u64 = std::env::var("SEEDS").map_or(30, |s| s.parse().unwrap());
     let mut wrong = Vec::new();
     for seed in 0..seeds {
@@ -3039,9 +3157,20 @@ fn random_damage_inside_a_document_reads_the_same_without_our_codecs() {
         // Reopened, because the edits left the layout of a text here that is not stored.
         let mut d = Document::load(&d.encode()).unwrap();
         let stranger = raw::open(&d.encode()).unwrap();
+        if repeats {
+            let before = stranger.transact().state_vector();
+            repeat(&mut stranger.transact_mut(), &mut pick);
+            let update = stranger.transact().encode_state_as_update_v1(&before);
+            d.session(Document::FORMAT)
+                .unwrap()
+                .apply_update(&update)
+                .unwrap();
+        }
         for step in 0..40 {
             let before = stranger.transact().state_vector();
-            let what = {
+            let what = if repeats && pick(3) == 0 {
+                toggle_layer(&mut stranger.transact_mut(), &mut pick)
+            } else {
                 let mut txn = stranger.transact_mut();
                 let mut all = Vec::new();
                 for root in ["layers", "buckets", "destinations"] {

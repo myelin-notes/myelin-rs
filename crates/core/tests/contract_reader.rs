@@ -165,9 +165,13 @@ fn samples(mut b: &[u8]) -> Option<Vec<[i64; 3]>> {
     b.is_empty().then_some(out)
 }
 
+// Packed points can start with the same four bytes; only the length tells the two apart.
+fn is_wide(line: &[u8]) -> bool {
+    line.starts_with(b"IKW\x01") && !line.len().is_multiple_of(8)
+}
+
 pub fn geometry(b: &[u8]) -> Option<Vec<Point>> {
-    // Packed points can start with the same four bytes; only the length tells the two apart.
-    if let Some(wide) = b.strip_prefix(b"IKW\x01").filter(|_| b.len() % 8 != 0) {
+    if let Some(wide) = b.strip_prefix(b"IKW\x01").filter(|_| is_wide(b)) {
         let ok = |v: f32| v.is_finite() && v.abs() <= 8_388_608.;
         let n = wide.len() / 16;
         if wide.len() % 16 != 0 || !(2..=1_000_000).contains(&n) {
@@ -266,6 +270,10 @@ pub fn record(b: &[u8]) -> Option<Record> {
     let mut rest = &b[at..];
     let n = varint(&mut rest)? as usize;
     let centreline = rest.get(..n).filter(|l| l.len() < rest.len())?.to_vec();
+    // A centreline that begins like a pen record is malformed.
+    if centreline.starts_with(b"IKS") && centreline.get(7) == Some(&0x80) {
+        return None;
+    }
     Some(Record {
         points: geometry(&centreline)?,
         samples: samples(&rest[n..]),
@@ -494,6 +502,7 @@ fn cut(value: &Out) -> Option<Cut> {
         starts: starts
             .chunks(24)
             .map(|c| (long(&c[..8]), id_bytes(&c[8..])))
+            .filter(|s| s.1 != 0)
             .collect(),
         parent,
         look: Look {
@@ -531,13 +540,13 @@ fn survivors(line: &[Point], wide: bool, gaps: &[[u64; 2]]) -> Vec<(u64, Vec<Poi
         let connected = i > 0 && b.connected;
         open &= connected;
         let point = |k: u64, connected| {
-            let t = (k + 1) as f64 / n as f64;
             let mix = |a: f32, b: f32| {
-                let v = f64::from(a) + (f64::from(b) - f64::from(a)) * t;
                 if wide {
-                    v as f32
+                    let t = (k + 1) as f64 / n as f64;
+                    (f64::from(a) + (f64::from(b) - f64::from(a)) * t) as f32
                 } else {
-                    ((v * 16.).round() / 16.) as f32
+                    let t = (k + 1) as f32 / n as f32;
+                    ((a + (b - a) * t) * 16.).round() / 16.
                 }
             };
             let whole = k + 1 == n;
@@ -751,8 +760,7 @@ impl Bucket {
                 None => clusters.push(*g),
             }
         }
-        let wide = p.body.centreline.starts_with(b"IKW\x01")
-            && !p.body.centreline.len().is_multiple_of(8);
+        let wide = is_wide(&p.body.centreline);
         let mut seen = BTreeSet::new();
         let mut out = Vec::new();
         for (from, points) in survivors(&p.body.points, wide, &gaps) {
@@ -783,7 +791,8 @@ impl Bucket {
                 look: cut.map_or_else(|| p.look.clone(), |c| c.look.clone()),
                 body: Record {
                     header: p.body.header.clone(),
-                    centreline: Vec::new(),
+                    // The source's, which tells packed from wide.
+                    centreline: p.body.centreline.clone(),
                     points,
                     samples: None,
                 },
@@ -840,8 +849,17 @@ impl Bucket {
         let thickness = header.map(|h| look.width.unwrap_or(h.width) * h.scale);
         let factor = thickness.map_or(1., |t| t / 40.);
         let mut points = p.body.points.clone();
+        // Packed radii are rounded to a sixteenth, unless one no longer fits a packed word.
+        let rounded = |r: f32| (r * 16. * factor + 0.5).floor();
+        let packed = header.is_some()
+            && !is_wide(&p.body.centreline)
+            && points.iter().all(|q| rounded(q.radius) <= 1023.);
         for q in &mut points {
-            q.radius *= factor * conversion;
+            q.radius = if packed {
+                rounded(q.radius) / 16.
+            } else {
+                q.radius * factor
+            } * conversion;
             q.at = [0, 1].map(|i| q.at[i] * conversion + at[i] + look.offset[i]);
             q.palette = look.color.map_or(q.palette, |c| c | q.palette & 128);
         }
@@ -1568,16 +1586,18 @@ fn boundary<T: ReadTxn>(
         .iter()
         .map(|(id, r)| (*id, token(bytes(r, "placement"))))
         .collect();
+    let shown: BTreeSet<Id> = nodes.iter().map(|n| n.id).collect();
     let mut seen = BTreeSet::new();
     for v in order.iter(t).take(found.index as usize) {
         if let Out::Any(Any::Buffer(b)) = v
             && let Some((id, won)) = marker(&b)
             && tokens.get(&id) == Some(&Some(won))
+            && shown.contains(&id)
         {
             seen.insert(id);
         }
     }
-    Some(seen.len().min(nodes.len()))
+    Some(seen.len())
 }
 
 pub enum Item {
@@ -1750,7 +1770,6 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                 if held.contains(&p.id) {
                     continue;
                 }
-                shown.insert(p.id);
                 let at = |offset, scale| bucket.show(p, offset, scale);
                 let mut hang = |frame| {
                     let ids = std::iter::once(p.id).chain(p.aliases.iter().copied());
@@ -1766,6 +1785,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                         let Some(layer) = landing(&route) else {
                             continue;
                         };
+                        shown.insert(p.id);
                         let rank = if layer != *owner {
                             ((2, p.id), 0)
                         } else {
@@ -1797,6 +1817,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                             && let Some(node) =
                                 boundary(&t, m, &b.nodes, node, trailing, &position)
                         {
+                            shown.insert(p.id);
                             let ink = at(d, scale);
                             // Undrawable ink reserves no space in the text.
                             if !ink.drawn {
@@ -1840,6 +1861,7 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                             && let Some(rect) = page_rect(b, page)
                         {
                             let s = b.page_scale;
+                            shown.insert(p.id);
                             hang(frame);
                             pdf_ink.push((
                                 frame,
@@ -1860,13 +1882,13 @@ pub fn read(snapshot: &[u8]) -> Option<Canvas> {
                     .chain([*owner])
                     .find(|l| live.contains_key(l))
                 {
+                    shown.insert(p.id);
                     fallback.push((layer, at(world, scale)));
                 }
             }
         }
-        if live.contains_key(owner) {
-            held.append(&mut shown);
-        }
+        // Only what shows counts, whether or not the bucket's own layer is left.
+        held.append(&mut shown);
     }
     fallback.sort_by_key(|f| f.1.id);
     pdf_ink.sort_by_key(|f| f.1.id);

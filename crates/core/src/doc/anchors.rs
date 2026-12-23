@@ -236,7 +236,7 @@ impl Document {
         a: &Anchor,
         len: usize,
         placed: &OnceCell<Vec<u32>>,
-        index_of: impl FnOnce(Id) -> Option<usize>,
+        index_of: impl Fn(Id) -> Option<usize>,
     ) -> Option<usize> {
         let Some(node) = a.node else {
             return Some(if a.trailing { 0 } else { len });
@@ -259,10 +259,11 @@ impl Document {
         let placed = placed.get_or_init(|| {
             placement::ordered(&txn, &order, &records)
                 .into_iter()
-                .filter_map(|(_, at, _)| at)
+                // Hidden nodes keep their markers and are not counted.
+                .filter_map(|(id, at, _)| index_of(id).and(at))
                 .collect()
         });
-        Some(placed.partition_point(|at| *at < offset.index).min(len))
+        Some(placed.partition_point(|at| *at < offset.index))
     }
 
     /// Whether text ink can be placed: its node is here, or was and is now deleted.

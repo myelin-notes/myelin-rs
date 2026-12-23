@@ -934,6 +934,10 @@ impl Document {
                 rebuild.insert(key.clone());
             }
         }
+        // So can a placement that now attaches it.
+        for (key, ids) in &p.page_ink_edits {
+            arrived.extend(ids.iter().map(|&id| (key.clone(), id)));
+        }
         let node_dirty = p.nodes;
         let (mut shifted, mut blocks_changed) = (false, false);
         for (key, ops) in &mut p.strokes {
@@ -948,11 +952,37 @@ impl Document {
             }
         }
         p.strokes.retain(|(_, ops)| !ops.is_empty());
+        let mut clash = false;
         let previous_routes = (p.destinations || !rebuild.is_empty()).then(|| {
-            let routes = destinations::read_routes(&txn, &self.destinations, &self.buckets);
+            let (routes, twice) = destinations::read_routes(
+                &txn,
+                &self.destinations,
+                &self.buckets,
+                &HashSet::new(),
+            );
+            clash = twice;
             self.routed = destinations::involved(&routes);
             std::mem::replace(&mut self.routes, routes)
         });
+        // A route can bring a copy into view from a bucket without a layer. Kept apart from
+        // `p.blocks`, which would end a pure move.
+        let mut routed_blocks = Vec::new();
+        if !everything
+            && !settling
+            && let Some(previous) = &previous_routes
+        {
+            for (&(id, ink), route) in &self.routes {
+                if previous.get(&(id, ink)) == Some(route) {
+                    continue;
+                }
+                let owner: Arc<str> = route.owner.to_string().into();
+                if ink {
+                    arrived.push((owner, id));
+                } else {
+                    routed_blocks.push((owner, id.to_string().into()));
+                }
+            }
+        }
         let pure_move = rebuild.is_empty()
             && p.strokes.is_empty()
             && p.cuts.is_empty()
@@ -1217,19 +1247,32 @@ impl Document {
             }
             self.layers.push(layer);
         }
+        let mut affected = affected;
         if settling {
-            let routed = &self.routed;
             let taken;
-            (self.shadowed, taken) = identity::settle_repeats(&mut self.layers, |l| {
-                live.contains(&l.id) || routed.contains(&l.key)
-            });
+            (self.shadowed, taken) = identity::settle_repeats(
+                &txn,
+                &mut self.layers,
+                &self.destinations,
+                &self.buckets,
+                &live,
+            );
             self.doubled = taken;
-            // Read again from their registers, less what is shadowed.
+            // Routes and registers are read again, less what is shadowed.
+            let (routes, _) = destinations::read_routes(
+                &txn,
+                &self.destinations,
+                &self.buckets,
+                &self.shadowed,
+            );
+            self.routed = destinations::involved(&routes);
+            self.routes = routes;
+            affected = self.layers.iter().map(|l| l.id).collect();
             self.registered_ink.clear();
             self.awaiting_ink.clear();
         }
         if !affected.is_empty() {
-            destinations::project(
+            clash |= destinations::project(
                 &txn,
                 &self.buckets,
                 &mut self.layers,
@@ -1324,6 +1367,7 @@ impl Document {
                 &mut self.origins,
                 p.page_ink_fresh,
                 &self.shadowed,
+                &mut clash,
             );
             if reproject_pages || !changed.is_empty() {
                 let parked = if reproject_pages {
@@ -1392,7 +1436,10 @@ impl Document {
         if p.layer_order || !rebuild.is_empty() || !p.meta.is_empty() {
             self.sort();
         }
-        if !settling && self.repeated(&arrived, &p.blocks, everything) {
+        p.blocks.extend(routed_blocks);
+        // Two register entries of one UUID stay, though neither may show and lose just now.
+        self.doubled |= settling && clash;
+        if !settling && (clash || self.repeated(&arrived, &p.blocks, everything)) {
             self.doubled = true;
             self.project_pending();
         }

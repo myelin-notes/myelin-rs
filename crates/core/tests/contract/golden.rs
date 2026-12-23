@@ -18,6 +18,66 @@ use yrs::{
     updates::{decoder::Decode, encoder::Encode},
 };
 
+/// Every golden file and its SHA-256: core's own documents cannot be generated again.
+#[rustfmt::skip]
+const FILES: [(&str, &str); 55] = [
+    ("01-empty.myelin", "688e92e0a6ce91690c3b032ea76e5139a77c73bba00ceb19ed71ee9daf9d651a"),
+    ("01-empty.txt", "6e462dadac83656c10f689f8d1f5a4b7a069a727f88a38255305dfe82a0860ab"),
+    ("02-layers.myelin", "c71223f288356a7e92fc9882d77973066901893cde46dda0e8d453e4ad3e6408"),
+    ("02-layers.txt", "e634e5b1d3e4f118dee24173f364f45c51aeb0225bac0a6972b9a5c30616ef64"),
+    ("03-bare-ink.myelin", "d4bd7a2cc65039f32e43b32d609bb6b6d8246713a6f7379fbcc48188f5df41a8"),
+    ("03-bare-ink.txt", "6d6a027e6c960526722454978cb8a24d456b34868604e13951375cca05f9ecaa"),
+    ("04-pen-ink.myelin", "b7556ce90a1a366d5078d25e5f20599074a320af797575cbdecf7968a6729ddc"),
+    ("04-pen-ink.txt", "7e65e57252b5a7cc45a2d49073e066be3260337190684e93ab5924d9f2df0618"),
+    ("05-properties.myelin", "4361b3d89b77047d08605a0b111e49ddf461a80e90193806658a34e276cc5ea1"),
+    ("05-properties.txt", "4df9f901fe332ba37cc8a22069c4e53c033cd012303c2b9537abdff4098d57c9"),
+    ("06-cuts.myelin", "a6f06bbf54933f2dc44c574a4dea0c1dd6e88c4508f2007254795a8ab500d5d0"),
+    ("06-cuts.txt", "7dd4121684a99fc2baa43d54d8e4ff6adabba4ce99aef6e1fe59bff2033b03cf"),
+    ("07-routes.myelin", "ed4064973a0daf5dd55b84199358973dbe4cabdb044424724e94f3581a22dfdb"),
+    ("07-routes.txt", "76279e53f19a38f1bc5ddbda201f4cca578900a72d2c836836fb74b207e81842"),
+    ("08-text-ink.myelin", "ba6bc61f48f2587d41f8c372b9340d86f670b45818452cdbe9601ee2248355e1"),
+    ("08-text-ink.txt", "fa851bb582539d2cdad47d2fc0ef20ebcaa8f54f285ab67402a75e04b80f61c7"),
+    ("09-pdf-ink.myelin", "cb066de1ae4403b256f3de664245a02c32832f431601c3b88908cabfa3c464c7"),
+    ("09-pdf-ink.txt", "bf9f6b248e316b357cabaf638bbb0f3130d562aa93bc7d1d1f79369cca19259f"),
+    ("10-page-nodes.myelin", "fa0d765583123fbb32c72fe4b00cdca8ad37e4c88d3e6c1bbebb5138efd2b576"),
+    ("10-page-nodes.txt", "64d50eb0147d27caa5ca05c75686db1b2e066e29333e2f565b19d9b1a9bc8744"),
+    ("11-tables.myelin", "0f5a3f938a84f0dab3340dae62f831db5f560e2d5e2c9fc5c65d5c6e4268454e"),
+    ("11-tables.txt", "dc6b17301021d845f63da027c271390ee132960451e02c6c3f4b0eaf604c76b8"),
+    ("12-simple-blocks.myelin", "ec6dced249ece52579e2dfbbdf41f27fd6d9661b0e011e129f9303d6bf501162"),
+    ("12-simple-blocks.txt", "a92b15747160463abc3042e19c31b3711014eb96398c258679b323ede09c88ed"),
+    ("13-pdf.myelin", "7e30e23e01d5465d58f85f910f1d32e37f7994e95678e76e0f4efb5856c3bd7f"),
+    ("13-pdf.txt", "b48eaad0724ac49dbb064852ee3502e1b37c1e0d9e629c73ad88d58c5c4f7248"),
+    ("14-audio.myelin", "bb06b64fe3dbe38b22e3c7dd022c9e9d0bce6506b4a3ceb4582256dfeb6d5f4c"),
+    ("14-audio.txt", "276cf2151aaee37bcd3526eb56251f002ba624fea311e4c2181a3b5bc9f527b0"),
+    ("15-code-output.myelin", "12a0d09cbb8efc167bd7ed99de8052f2319d4103d8ac74c674ded0bba76b36d6"),
+    ("15-code-output.txt", "18487a303ed5b92caf15ce4d82ffbd12610dceca9fa0e8e53f1c153b5081a0d3"),
+    ("16-anchored.myelin", "6e30940b196a33de5a171c96a2c461895d056d1bda7526b8511c6da12aaf1ddf"),
+    ("16-anchored.txt", "632a18599ab0f64e90b4ad5af7d0e141ea351a35fa0118b97c2797cc8b3cf3aa"),
+    ("17-metadata.myelin", "57fc4a07223510cd92f8e966a71a3409c77eee6d34b89f91dec73813eda0da28"),
+    ("17-metadata.txt", "fb2a2ff19d19a14ed4d1aaa9322801bc19ae4ed1e9286097d2d933f061976c2e"),
+    ("18-03-append.1.delta", "0bc813453b36f0a959636acc445b8737169f84f385bfe882c45b196bf3dbb74e"),
+    ("18-03-append.txt", "b33b2b1aebe34b6850ba74119f820a6efd053b79add2b351dc6bb3ecbcffda0d"),
+    ("18-03-late.1.delta", "1c199fb4e38682684fad9db97e7107219b637f272e1ea6d12490ff866870869c"),
+    ("18-03-late.2.delta", "0bc813453b36f0a959636acc445b8737169f84f385bfe882c45b196bf3dbb74e"),
+    ("18-03-late.txt", "dd454c8c12a2aa5a98e40814aa9853952dbfaa06088c5bdf0fb78e471e3e8472"),
+    ("18-03-properties.1.delta", "adfa17d59ea9b54b03de0cc2c99de82e27592fa5008f47066213a48630b6e5c1"),
+    ("18-03-properties.txt", "7ee2e818d8c927ddff073cf535ef61753be27e88e73483bdc26f6101a3de76c3"),
+    ("18-06-cut.1.delta", "b9f68ca2a08bf5a7b63b0f40c4ca8c19b7f5fc9571a8085254f36133fbf787fc"),
+    ("18-06-cut.txt", "b9c7da449ee10980afc7f4d484c5687082a9d09641b4169b6aaf19ce26d49220"),
+    ("18-08-attach.1.delta", "f195527160ae8595645dcef57b9879121fa0aecf2ebc477c75dd3a339a916e7e"),
+    ("18-08-attach.txt", "de5fa95e965b5aa3ac932d1821f1a08a9722f6caf41a3952aa0b10b9184778af"),
+    ("18-08-delete.1.delta", "53550fa5bbaf3bc417ac31fe4bf3d6bbbde16bdc74d3d4d3b6af103134e07625"),
+    ("18-08-delete.txt", "807b7207da2b7937e90dcc2349f5962116eb6b88cf138f98ac016c5c2aed5d24"),
+    ("18-11-typing.1.delta", "35d5bcbf1494b7206ecb17efc17ff91fcbb30509fdf0aede164446cebb787744"),
+    ("18-11-typing.txt", "41f3e521626c4220a0b556a460a46c910c04389ca9f4325481b20a80beda7e80"),
+    ("19-core-ink.myelin", "096c0d01842a26ba6d6eb341035cae07c74b5524ad3a8cf5067f19e1386a1f03"),
+    ("19-core-ink.txt", "09a9a3f80abe8285996b978f4ad89094263fda60eb619a39846c2ae133300563"),
+    ("20-core-blocks.myelin", "18dcd71563fbc4724529a29e3079a11c30e9b104439f9dbe023dff16d6cf7659"),
+    ("20-core-blocks.txt", "1cbc1c232aa3f866a2f1218319bb5ad0e9c52eca9470cbef87e0ee48e3c5cc80"),
+    ("21-core-attached.myelin", "a9ed3a1f20dc7b12462e82fe027192194d388483061678a4723b9f01bc5428f7"),
+    ("21-core-attached.txt", "5648fb5993364e5001feb6d30daf1d5c47f8d39baaf1cb4575e909b0afa72306"),
+];
+
 /// A value to write, in an order that fixes the bytes.
 enum V {
     Any(Any),
@@ -531,6 +591,12 @@ fn cuts() -> Doc {
     let (three, three_key) = source(0x13, &long);
     let (four, _) = source(0x14, &line(20, 1));
     let (five, five_key) = source(0x15, &line(30, 1));
+    let odd = [
+        word(0, 50 * 16, 32, 1, false),
+        word(693, 50 * 16, 32, 1, true),
+    ]
+    .concat();
+    let (seven, seven_key) = source(0x17, &odd);
     let look = [
         ("offset", buf(floats(&[4., -2.]))),
         ("color", 6.0.into()),
@@ -581,8 +647,18 @@ fn cuts() -> Doc {
             0x99,
             cut(&revision(0x16, &line(40, 1)), &[10, 20], &[(20, 0x11)], &[]),
         ),
+        // Both new ends round differently in f32 and in f64.
+        (0x9a, cut(&seven_key, &[14, 15], &[(15, 0x27)], &[])),
     ];
-    let strokes = vec![one, two, three, four, five, stored(0x16, line(40, 1))];
+    let strokes = vec![
+        one,
+        two,
+        three,
+        four,
+        five,
+        stored(0x16, line(40, 1)),
+        seven,
+    ];
     let extra = vec![
         ("strokeColors", keyed(vec![(0x21, a(7.))])),
         ("strokeGeometry", Tree(vec![(piece, b(&again))])),
@@ -1567,6 +1643,29 @@ fn agrees(name: &str, bytes: &[u8], doc: &Document) -> Result<(), String> {
 #[test]
 fn golden_files_are_reproducible_and_read_as_reviewed_in_core_and_in_the_independent_reader() {
     reproduce();
+    let found: Vec<_> = checked_in("")
+        .into_iter()
+        .map(|file| {
+            let bytes = fs::read(folder().join(&file)).unwrap();
+            let digest: String = Sha256::digest(bytes)
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
+            (file, digest)
+        })
+        .collect();
+    let pinned = FILES.map(|(file, digest)| (file.to_owned(), digest.to_owned()));
+    let changed = |a: &[(String, String)], b: &[(String, String)]| {
+        let mut only = a.to_vec();
+        only.retain(|file| !b.contains(file));
+        only
+    };
+    assert!(
+        found == pinned,
+        "pinned but missing or different: {:?}\nfound instead: {:?}",
+        changed(&pinned, &found),
+        changed(&found, &pinned)
+    );
     let mut wrong = Vec::new();
     for file in checked_in(".myelin") {
         let bytes = fs::read(folder().join(&file)).unwrap();

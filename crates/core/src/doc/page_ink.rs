@@ -473,6 +473,8 @@ impl Document {
         origins: &mut HashMap<Id, [f32; 2]>,
         fresh: Option<Id>,
         shadowed: &HashSet<(Id, Id)>,
+        // Set when two buckets register one UUID.
+        clash: &mut bool,
     ) -> HashSet<Id> {
         let (records, awaiting) = registry;
         for key in whole {
@@ -578,6 +580,8 @@ impl Document {
                         awaiting.remove(&owner);
                     }
                 }
+                *clash |=
+                    next.is_some() && old.as_ref().is_some_and(|old| old.owner != owner_id);
                 // A bucket with a register entry and no record takes nothing from another.
                 if let Some(next) = next.or_else(|| old.filter(|old| old.owner != owner_id)) {
                     records.insert(id, next);
@@ -586,7 +590,15 @@ impl Document {
         }
         // A stroke just drawn is uncut and no piece inherits from it; skip the scan of every record.
         if changed.len() != 1 || !fresh.is_some_and(|id| changed.contains(&id)) {
-            Self::refresh_cut_placements(txn, records, layers, shadowed, &mut changed);
+            Self::refresh_cut_placements(
+                txn,
+                buckets,
+                records,
+                layers,
+                shadowed,
+                &mut changed,
+                clash,
+            );
         }
         // A piece whose cut was undone is not its whole source stroke. It waits for a redo.
         for &id in &changed {
@@ -605,10 +617,12 @@ impl Document {
 
     fn refresh_cut_placements(
         txn: &impl ReadTxn,
+        buckets: &MapRef,
         records: &mut HashMap<Id, RegisteredInk>,
         layers: &[Layer],
         shadowed: &HashSet<(Id, Id)>,
         changed: &mut HashSet<Id>,
+        clash: &mut bool,
     ) {
         let affected: HashSet<_> = changed.iter().copied().collect();
         let former: Vec<_> = records
@@ -640,6 +654,35 @@ impl Document {
             groups
                 .entry((entry.owner, entry.source()))
                 .or_insert_with(|| (entry.backing.clone(), entry.bucket.clone()));
+        }
+        // A source another bucket holds (D111) still gives its pieces their placement.
+        for &(owner, id) in shadowed {
+            let Some((bucket, register)) =
+                Self::page_ink_maps(txn, buckets, &owner.to_string())
+            else {
+                continue;
+            };
+            if !matches!(register.get(txn, &id.to_string()),
+                Some(Out::Any(Any::Buffer(bytes))) if AttachedInk::decode(&bytes).is_some())
+            {
+                continue;
+            }
+            let cuts = cut_indexes
+                .entry(owner)
+                .or_insert_with(|| strokes::CutIndex::read(txn, &bucket));
+            if cuts.is_none() {
+                continue;
+            }
+            let parents = strokes::recorded_cut_parents(txn, &bucket);
+            let mut source = id;
+            for _ in 0..parents.len() {
+                source = parents.get(&source).copied().unwrap_or(source);
+            }
+            if let Some(backing) =
+                locate_packed(txn, &bucket, layers, owner, source, &mut Default::default())
+            {
+                groups.entry((owner, source)).or_insert((backing, bucket));
+            }
         }
         let mut members: HashMap<_, Vec<Id>> = HashMap::new();
         if !groups.is_empty() {
@@ -742,7 +785,7 @@ impl Document {
                 if shadowed.contains(&(owner, id)) {
                     continue;
                 }
-                records.insert(
+                let replaced = records.insert(
                     id,
                     RegisteredInk {
                         id,
@@ -755,6 +798,7 @@ impl Document {
                         inherited_from: inherited.then_some(source),
                     },
                 );
+                *clash |= replaced.is_some_and(|old| old.owner != owner);
                 changed.insert(id);
             }
         }
@@ -982,11 +1026,36 @@ impl Document {
         let entry = self.registered_ink.get(&id)?;
         (entry.placement.frame() == page
             && self.unprojected_ink.contains(&id)
-            && match entry.placement {
-                AttachedInk::Text(_) => true,
-                AttachedInk::Pdf(place) => self.pdf_ink_affine(txn, &place, rects).is_none(),
+            && match &entry.placement {
+                AttachedInk::Text(place) => !self.undrawable_on_page(txn, entry, place),
+                AttachedInk::Pdf(place) => self.pdf_ink_affine(txn, place, rects).is_none(),
             })
         .then(|| self.fallback_layer(entry))?
+    }
+
+    /// Ink its page places beyond what can be drawn shows nowhere, not at its fallback.
+    fn undrawable_on_page(
+        &self,
+        txn: &impl ReadTxn,
+        entry: &RegisteredInk,
+        place: &PageInkPlacement,
+    ) -> bool {
+        let resolves = || -> Option<bool> {
+            let (layer, block) = self.find_block(place.page)?;
+            let bucket = self.bucket_map(self.owner(layer, place.page))?;
+            let Out::YMap(blocks) = bucket.get(txn, "blocks")? else {
+                return None;
+            };
+            let Out::YMap(record) = blocks.get(txn, &place.page.to_string())? else {
+                return None;
+            };
+            Some(
+                matches!(block.kind, BlockKind::Page(_))
+                    && Self::anchor_resolves(txn, &record, &place.placement.pos),
+            )
+        };
+        resolves() == Some(true)
+            && Self::posed_points(txn, entry, (place.displacement, place.scale)).is_none()
     }
 
     fn pdf_ink_affine(

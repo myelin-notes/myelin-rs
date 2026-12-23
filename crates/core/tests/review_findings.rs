@@ -776,3 +776,483 @@ fn a_marker_shared_by_a_stroke_and_a_block_places_the_block() {
         .collect();
     assert_eq!(read, ["block 20", "2", "20", "3"]);
 }
+
+/// Every element where it shows: layer, UUID and what tells the copies apart, a stroke's
+/// palette or a block's label. `d` must reopen and read independently to the same.
+fn agreed(d: &Document) -> Vec<(u128, u128, String)> {
+    let core = |d: &Document| {
+        let hung = d.pdf_ink();
+        let mut out = Vec::new();
+        for l in d.layers() {
+            for run in l.paint_order() {
+                match run {
+                    PaintRun::Strokes(r) => out.extend(r.filter_map(|i| {
+                        let color = d.display_stroke(l.id, i)?.samples().next()?.color;
+                        Some((u(l.id), u(d.stroke_id(l.id, i)?), color.to_string()))
+                    })),
+                    PaintRun::Block(id) => {
+                        let BlockKind::Flag { label, .. } = &d.find_block(id).unwrap().1.kind
+                        else {
+                            continue;
+                        };
+                        out.push((u(l.id), u(id), label.clone()));
+                    }
+                    PaintRun::Ink(_, ids) => out.extend(ids.iter().map(|&id| {
+                        let ink = hung.iter().find(|ink| ink.id == id).unwrap();
+                        let color = myelin_core::stroke::unpack(ink.points[0]).1;
+                        (u(l.id), u(id), color.to_string())
+                    })),
+                }
+            }
+        }
+        out.extend(d.fallback_ink().iter().map(|ink| {
+            let color = myelin_core::stroke::unpack(ink.points[0]).1;
+            (u(ink.layer), u(ink.id), color.to_string())
+        }));
+        out.sort();
+        out
+    };
+    let live = core(d);
+    let bytes = d.encode();
+    assert_eq!(live, core(&Document::load(&bytes).unwrap()), "reopened");
+    let c = raw::read(&bytes).unwrap();
+    let mut read = Vec::new();
+    for l in &c.layers {
+        for item in &l.items {
+            match item {
+                raw::Item::Stroke(s) => {
+                    read.push((l.id, s.id, s.points[0].palette.to_string()))
+                }
+                raw::Item::Block(b) => {
+                    let Some(Any::String(label)) = b.fields.get("label") else {
+                        continue;
+                    };
+                    read.push((l.id, b.id, label.to_string()));
+                }
+                raw::Item::Attached(i) => {
+                    let ink = &c.pdf_ink.iter().find(|ink| ink.1.id == *i).unwrap().1;
+                    read.push((l.id, *i, ink.points[0].palette.to_string()));
+                }
+            }
+        }
+    }
+    for (layer, ink) in &c.fallback {
+        read.push((*layer, ink.id, ink.points[0].palette.to_string()));
+    }
+    read.sort();
+    assert_eq!(live, read, "independent reader");
+    live
+}
+
+/// What a peer does to the whole document.
+fn remote(d: &mut Document, raw: impl FnOnce(&mut yrs::TransactionMut)) {
+    let other = raw::open(&d.encode()).unwrap();
+    let before = other.transact().state_vector();
+    raw(&mut other.transact_mut());
+    let update = other.transact().encode_state_as_update_v1(&before);
+    d.session(Document::FORMAT)
+        .unwrap()
+        .apply_update(&update)
+        .unwrap();
+}
+
+fn root(txn: &yrs::TransactionMut, name: &str) -> yrs::MapRef {
+    txn.get_map(name).unwrap()
+}
+
+fn drop_layer(txn: &mut yrs::TransactionMut, layer: u128) {
+    root(txn, "layers").remove(txn, &raw::id_text(layer));
+}
+
+fn add_layer(txn: &mut yrs::TransactionMut, layer: u128) {
+    let record = MapPrelim::from_iter([("placement", token(layer))]);
+    root(txn, "layers").insert(txn, raw::id_text(layer), record);
+}
+
+/// Where each copy of UUID 1 shows, given what the lower layer's bucket holds.
+fn one_in_both(lower: Bucket, routed_block: bool) -> Vec<u8> {
+    let upper = (
+        vec![stored(1, &line(50., 2))],
+        vec![(0x20, flag("upper"))],
+        vec![],
+    );
+    let bytes = write(lower, upper, vec![]);
+    if !routed_block {
+        return bytes;
+    }
+    let mut d = Document::load(&bytes).unwrap();
+    remote(&mut d, |txn| {
+        let route = b(ids(&[LAYER, LAYER, UPPER]));
+        root(txn, "destinations").insert(txn, raw::id_text(0x20), route);
+    });
+    d.encode()
+}
+
+fn without_lower(bytes: &[u8]) -> Vec<u8> {
+    let mut d = Document::load(bytes).unwrap();
+    remote(&mut d, |txn| drop_layer(txn, LAYER));
+    d.encode()
+}
+
+/// The layer and copy of stroke 1 and of block 0x20 that show, checked as loaded and after the
+/// lower layer is deleted and restored under a loaded document.
+fn holders(bytes: &[u8]) -> [Vec<(u128, u128, String)>; 2] {
+    let mut d = Document::load(bytes).unwrap();
+    let with = agreed(&d);
+    remote(&mut d, |txn| drop_layer(txn, LAYER));
+    let without = agreed(&d);
+    assert_eq!(
+        without,
+        agreed(&Document::load(&without_lower(bytes)).unwrap())
+    );
+    remote(&mut d, |txn| add_layer(txn, LAYER));
+    assert_eq!(agreed(&d), with, "restored");
+    [with, without]
+}
+
+fn at(layer: u128, id: u128, copy: &str) -> (u128, u128, String) {
+    (layer, id, copy.to_owned())
+}
+
+#[test]
+fn a_bucket_without_its_layer_counts_when_its_copy_shows() {
+    let route = |owner, to| b(ids(&[owner, owner, to]));
+    let register = |id, value| vec![("inkPlacement", keyed([(id, value)]))];
+    // A routed stroke and block of the smaller bucket stay the holders.
+    let lower = (
+        vec![stored(1, &line(0., 1))],
+        vec![(0x20, flag("lower"))],
+        register(1, route(LAYER, UPPER)),
+    );
+    let [with, without] = holders(&one_in_both(lower, true));
+    let kept = vec![at(UPPER, 1, "1"), at(UPPER, 0x20, "lower")];
+    assert_eq!([with, without], [kept.clone(), kept]);
+    // Unrouted, they show nothing once their layer is gone, and the next bucket's do.
+    let lower = (
+        vec![stored(1, &line(0., 1))],
+        vec![(0x20, flag("lower"))],
+        vec![],
+    );
+    let [with, without] = holders(&one_in_both(lower, false));
+    assert_eq!(with, [at(LAYER, 1, "1"), at(LAYER, 0x20, "lower")]);
+    assert_eq!(without, [at(UPPER, 1, "2"), at(UPPER, 0x20, "upper")]);
+    // So do they when the smaller bucket's stroke is wholly erased.
+    let body = line(0., 1);
+    let mut extra = register(1, route(LAYER, UPPER));
+    extra.push(("strokeCuts", keyed([(90, cut(1, &body, [0, 51], 5, &[]))])));
+    let lower = (vec![stored(1, &body)], vec![], extra);
+    let [with, without] = holders(&one_in_both(lower, false));
+    assert_eq!(with, [at(UPPER, 1, "2"), at(UPPER, 0x20, "upper")]);
+    assert_eq!(with, without);
+}
+
+#[test]
+fn a_stroke_uses_only_the_registers_of_its_own_bucket() {
+    let register = |value| vec![("inkPlacement", keyed([(1, value)]))];
+    let own = b(ids(&[UPPER, UPPER, LAYER]));
+    // The smaller bucket holds no stroke 1, only a route left over under its UUID.
+    let lower = (vec![], vec![], register(b(ids(&[LAYER, LAYER, LAYER]))));
+    let upper = (vec![stored(1, &line(50., 2))], vec![], register(own));
+    let bytes = write(lower, upper, vec![]);
+    let mut d = Document::load(&bytes).unwrap();
+    assert_eq!(agreed(&d), [at(LAYER, 1, "2")]);
+    // The same when the leftover arrives at a loaded document.
+    let without = (vec![], vec![], vec![]);
+    let upper = (
+        vec![stored(1, &line(50., 2))],
+        vec![],
+        register(b(ids(&[UPPER, UPPER, LAYER]))),
+    );
+    d = Document::load(&write(without, upper, vec![])).unwrap();
+    peer(&mut d, LAYER, |txn, bucket| {
+        let Some(yrs::Out::YMap(m)) = bucket.get(txn, "inkPlacement") else {
+            unreachable!()
+        };
+        m.insert(txn, raw::id_text(1), b(ids(&[LAYER, LAYER, LAYER])));
+    });
+    assert_eq!(agreed(&d), [at(LAYER, 1, "2")]);
+}
+
+#[test]
+fn pieces_and_attached_ink_of_a_bucket_without_its_layer_count_when_they_show() {
+    let body = line(0., 1);
+    // A piece of the smaller bucket beats a record of the larger one.
+    let lower = (
+        vec![stored(1, &body)],
+        vec![],
+        vec![("strokeCuts", keyed([(90, cut(1, &body, [10, 20], 5, &[]))]))],
+    );
+    let upper = (vec![stored(5, &line(50., 2))], vec![], vec![]);
+    let [with, without] = holders(&write(lower, upper, vec![]));
+    assert_eq!(with, [at(LAYER, 1, "1"), at(LAYER, 5, "1")]);
+    assert_eq!(without, [at(UPPER, 5, "2")]);
+
+    // Ink on a PDF of the upper layer shows without its own layer, and so do its pieces.
+    let media = Any::Buffer([&b"MYELIN-MEDIA\x01"[..], &[7; 32]].concat().into());
+    let sheet = Any::Buffer([ids(&[0x51]), floats(&[100., 100.])].concat().into());
+    let source = Any::from(vec![media, sheet]);
+    let on_pdf = |frame| {
+        [
+            &[3, 1, 0, 0][..],
+            &ids(&[frame, 0x51, LAYER]),
+            &floats(&[0., 0., 1., 0., 0., 1.]),
+        ]
+        .concat()
+    };
+    for (frame, kept) in [(0x30, true), (0x31, false)] {
+        let extra = vec![
+            ("strokeCuts", keyed([(90, cut(1, &body, [10, 20], 5, &[]))])),
+            ("inkPlacement", keyed([(1, b(on_pdf(frame)))])),
+        ];
+        let lower = (vec![stored(1, &body)], vec![], extra);
+        let pdf = block("pdf", vec![("pdfSource", In::Any(source.clone()))]);
+        let upper = (
+            vec![stored(1, &line(50., 2)), stored(5, &line(60., 3))],
+            vec![(0x30, pdf)],
+            vec![],
+        );
+        let [with, without] = holders(&write(lower, upper, vec![]));
+        let of = |all: &[(u128, u128, String)]| {
+            all.iter().map(|s| (s.1, s.2.clone())).collect::<Vec<_>>()
+        };
+        let lower = [(1, "1".to_owned()), (5, "1".to_owned())];
+        assert_eq!(of(&with), lower);
+        if kept {
+            assert_eq!(of(&without), lower);
+        } else {
+            assert_eq!(of(&without), [(1, "2".to_owned()), (5, "3".to_owned())]);
+        }
+    }
+}
+
+#[test]
+fn copies_change_hands_as_layers_are_deleted_and_undone() {
+    let lower = (
+        vec![stored(1, &line(0., 1))],
+        vec![(0x20, flag("lower"))],
+        vec![],
+    );
+    let upper = (
+        vec![stored(1, &line(50., 2))],
+        vec![(0x20, flag("upper"))],
+        vec![],
+    );
+    let mut d = Document::load(&write(lower, upper, vec![])).unwrap();
+    d.enable_canvas_history();
+    let both = agreed(&d);
+    assert_eq!(both, [at(LAYER, 1, "1"), at(LAYER, 0x20, "lower")]);
+    let next = [at(UPPER, 1, "2"), at(UPPER, 0x20, "upper")];
+    d.canvas_undo_boundary();
+    d.remove_layer(id(LAYER));
+    assert_eq!(agreed(&d), next);
+    d.canvas_undo_boundary();
+    assert!(d.canvas_undo(false));
+    assert_eq!(agreed(&d), both);
+    assert!(d.canvas_undo(true));
+    assert_eq!(agreed(&d), next);
+    assert!(d.canvas_undo(false));
+
+    // A copy routed out of its layer before that layer goes keeps the UUID.
+    assert!(d.move_to_layer(&ElementHandle::Block(id(0x20)), id(UPPER)));
+    let index = d.layers()[0].stroke_index(id(1)).unwrap();
+    let stroke = ElementHandle::Stroke {
+        layer: id(LAYER),
+        index,
+    };
+    assert!(d.move_to_layer(&stroke, id(UPPER)));
+    let moved = [at(UPPER, 1, "1"), at(UPPER, 0x20, "lower")];
+    assert_eq!(agreed(&d), moved);
+    remote(&mut d, |txn| drop_layer(txn, LAYER));
+    assert_eq!(agreed(&d), moved);
+}
+
+#[test]
+fn a_hidden_node_is_not_counted_in_a_position() {
+    use yrs::{Assoc, IndexedSequence, updates::encoder::Encode};
+    let p = |id: u128, s: &str| {
+        let fields = [
+            ("kind", t("p")),
+            ("placement", token(id)),
+            ("text", TextPrelim::new(s).into()),
+        ];
+        (id, m(fields))
+    };
+    // a, a node of a later version, b, c.
+    let hidden = (7, m([("kind", t("later")), ("placement", token(7))]));
+    let nodes = vec![p(9, "a"), hidden, p(11, "b"), p(13, "c")];
+    let lower = (
+        vec![stored(1, &line(0., 1))],
+        vec![(0x20, page(nodes))],
+        vec![],
+    );
+    let base = write(lower, Default::default(), vec![]);
+    // Before the hidden node's item, after b's, before c's, and before the start of b's.
+    for (flags, index, assoc, expect) in [
+        (0, 1, Assoc::After, 1),
+        (8, 3, Assoc::Before, 2),
+        (0, 3, Assoc::After, 2),
+        (0, 2, Assoc::After, 1),
+    ] {
+        let mut d = Document::load(&base).unwrap();
+        remote(&mut d, |txn| {
+            let Some(yrs::Out::YMap(bucket)) =
+                root(txn, "buckets").get(txn, &raw::id_text(LAYER))
+            else {
+                unreachable!()
+            };
+            let Some(yrs::Out::YMap(page)) = blocks(txn, &bucket).get(txn, &raw::id_text(0x20))
+            else {
+                unreachable!()
+            };
+            let Some(yrs::Out::YArray(order)) = page.get(txn, "nodeOrder") else {
+                unreachable!()
+            };
+            let position = order.sticky_index(txn, index, assoc).unwrap().encode_v1();
+            // The ink's own node is gone, so only the position decides.
+            let place = [
+                &[2, 1, flags, 0][..],
+                &ids(&[0x20, LAYER]),
+                &floats(&[5., 6., 7., 8., 0.]),
+                &[0; 4],
+                &ids(&[0x99]),
+                &(position.len() as u16).to_le_bytes(),
+                &position,
+            ]
+            .concat();
+            let Some(yrs::Out::YMap(register)) = bucket.get(txn, "inkPlacement") else {
+                unreachable!()
+            };
+            register.insert(txn, raw::id_text(1), b(place));
+        });
+        let core: Vec<_> = d.page_slots(id(0x20)).iter().map(|s| s.node).collect();
+        let read = raw::read(&d.encode()).unwrap();
+        let read: Vec<_> = read.layers[0]
+            .items
+            .iter()
+            .filter_map(|i| match i {
+                raw::Item::Block(b) => Some(b.ink.iter().map(|k| k.node)),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert_eq!(
+            (core, read),
+            (vec![expect], vec![expect]),
+            "{flags} {index}"
+        );
+    }
+}
+
+#[test]
+fn of_two_records_whose_cuts_name_one_piece_the_earlier_keeps_it() {
+    let (one, two) = (line(0., 1), line(9., 2));
+    for keys in [[90, 91], [91, 90]] {
+        let cuts = keyed([
+            (keys[0], cut(1, &one, [10, 20], 5, &[])),
+            (keys[1], cut(2, &two, [10, 20], 5, &[])),
+        ]);
+        let lower = (
+            vec![stored(1, &one), stored(2, &two)],
+            vec![],
+            vec![("strokeCuts", cuts)],
+        );
+        let bytes = write(lower, Default::default(), vec![]);
+        let all = agreed(&Document::load(&bytes).unwrap());
+        let expect = [at(LAYER, 1, "1"), at(LAYER, 2, "2"), at(LAYER, 5, "1")];
+        assert_eq!(all, expect);
+    }
+}
+
+#[test]
+fn the_reader_reads_nil_pieces_and_pen_centrelines_as_core_does() {
+    let body = line(0., 1);
+    let mut inner = line(0., 1);
+    inner[..3].copy_from_slice(b"IKS");
+    inner[7] = 0x80;
+    let pen = [
+        &b"IKS\x01\x01\x00\x00\x80"[..],
+        &floats(&[5., 4., 1.5]),
+        &[inner.len() as u8],
+        &inner,
+        &[0],
+    ]
+    .concat();
+    let lower = (
+        vec![stored(1, &body), stored(2, &pen)],
+        vec![],
+        vec![("strokeCuts", keyed([(90, cut(1, &body, [10, 20], 0, &[]))]))],
+    );
+    let bytes = write(lower, Default::default(), vec![]);
+    let d = Document::load(&bytes).unwrap();
+    let ids: BTreeSet<_> = agreed(&d).into_iter().map(|s| s.1).collect();
+    assert_eq!(ids, BTreeSet::from([1]));
+}
+
+#[test]
+fn a_piece_takes_the_placement_of_a_source_another_bucket_holds() {
+    let body = line(0., 1);
+    let media = Any::Buffer([&b"MYELIN-MEDIA\x01"[..], &[7; 32]].concat().into());
+    let sheet = Any::Buffer([ids(&[0x51]), floats(&[100., 100.])].concat().into());
+    let source = Any::from(vec![media, sheet]);
+    let on_pdf = [
+        &[3, 1, 0, 0][..],
+        &ids(&[0x30, 0x51, UPPER]),
+        &floats(&[0., 0., 1., 0., 0., 1.]),
+    ]
+    .concat();
+    // The upper bucket's stroke 1 loses to the lower one's, its piece 5 does not.
+    for (place, layer) in [(b(ids(&[UPPER, UPPER, LAYER])), LAYER), (b(on_pdf), UPPER)] {
+        let lower = (vec![stored(1, &line(9., 1))], vec![], vec![]);
+        let pdf = block("pdf", vec![("pdfSource", In::Any(source.clone()))]);
+        let cuts = keyed([(90, cut(1, &body, [10, 20], 5, &[]))]);
+        let extra = vec![("strokeCuts", cuts), ("inkPlacement", keyed([(1, place)]))];
+        let upper = (vec![stored(1, &body)], vec![(0x30, pdf)], extra);
+        let d = Document::load(&write(lower, upper, vec![])).unwrap();
+        assert_eq!(agreed(&d), [at(LAYER, 1, "1"), at(layer, 5, "1")]);
+    }
+}
+
+#[test]
+fn ink_its_page_places_beyond_drawing_shows_nowhere() {
+    let p = m([
+        ("kind", t("p")),
+        ("placement", token(9)),
+        ("text", TextPrelim::new("a").into()),
+    ]);
+    let place = [
+        &[2, 1, 0, 0][..],
+        &ids(&[0x20, LAYER]),
+        &floats(&[1e38, 6., 7., 8., 0.]),
+        &[0; 4],
+        &ids(&[9]),
+        &[0; 2],
+    ]
+    .concat();
+    let lower = (
+        vec![stored(1, &line(0., 1))],
+        vec![(0x20, page(vec![(9, p)]))],
+        vec![("inkPlacement", keyed([(1, b(place))]))],
+    );
+    let d = Document::load(&write(lower, Default::default(), vec![])).unwrap();
+    assert!(d.fallback_ink().is_empty() && agreed(&d).is_empty());
+}
+
+#[test]
+fn a_repeat_no_copy_of_which_shows_is_still_known_when_layers_return() {
+    // Each copy hangs on a frame that is gone, having left the other copy's layer.
+    let copy = |previous, color| {
+        let place = [
+            &[3, 1, 0, 0][..],
+            &ids(&[0x31, 0x51, previous]),
+            &floats(&[0., 0., 1., 0., 0., 1.]),
+        ]
+        .concat();
+        let register = vec![("inkPlacement", keyed([(1, b(place))]))];
+        (vec![stored(1, &line(0., color))], vec![], register)
+    };
+    let mut d = Document::load(&write(copy(UPPER, 1), copy(LAYER, 2), vec![])).unwrap();
+    remote(&mut d, |txn| drop_layer(txn, LAYER));
+    remote(&mut d, |txn| drop_layer(txn, UPPER));
+    remote(&mut d, |txn| add_layer(txn, UPPER));
+    assert_eq!(agreed(&d), [at(UPPER, 1, "1")]);
+}

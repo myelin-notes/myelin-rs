@@ -390,7 +390,11 @@ impl Document {
         Self::pdf_frame_in(&self.doc.transact(), &record, rect)
     }
 
-    fn pdf_frame_in(txn: &impl ReadTxn, record: &MapRef, rect: [f32; 4]) -> Option<PdfFrame> {
+    pub(super) fn pdf_frame_in(
+        txn: &impl ReadTxn,
+        record: &MapRef,
+        rect: [f32; 4],
+    ) -> Option<PdfFrame> {
         let pages = Self::read_pdf_pages(txn, record)?;
         let (_, originals) = block::read_pdf_source(record.get(txn, "pdfSource")?)?;
         let originals: Vec<_> = originals.iter().map(|p| p.size).collect();
