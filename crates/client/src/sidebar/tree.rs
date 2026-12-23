@@ -55,6 +55,9 @@ pub struct Tree {
     cursor_at: usize,
 }
 
+/// Stands in for the templates folder until something creates it.
+pub const TEMPLATES_PLACEHOLDER: &str = "templates-placeholder";
+
 fn glyph(file_type: Option<&str>) -> &'static str {
     match file_type.unwrap_or_default() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "svg" | "bmp" => icons::PICTURE,
@@ -90,6 +93,19 @@ impl Tree {
             library.rows(&slots(expanded), sort, &mut self.walk);
         }
         self.rows.clear();
+        if !filter.active() && library.templates_root().is_none() {
+            self.rows.push(TreeRow {
+                id: TEMPLATES_PLACEHOLDER.into(),
+                name: "".into(),
+                depth: 0,
+                folder: true,
+                expanded: false,
+                files: 0,
+                color: None,
+                glyph: icons::TEMPLATE,
+                templates_root: true,
+            });
+        }
         self.rows.extend(self.walk.iter().filter_map(|row| {
             let item = library.get(row.slot)?;
             let (id, name) = library.handles(row.slot)?;
@@ -119,6 +135,23 @@ impl Tree {
                     self.cursor = self.rows.get(self.cursor_at).map(|r| r.id.clone());
                 }
             }
+        }
+    }
+
+    /// Puts the keyboard's row there and leaves the selection alone, as a right-click does.
+    pub fn focus_row(&mut self, at: usize) {
+        self.set_cursor(at);
+    }
+
+    /// The nodes an action on row `id` is for: the selection when the row is part of it.
+    pub fn targets(&self, id: &str) -> Vec<Arc<str>> {
+        let selection = self.selection();
+        match self.is_selected(id) {
+            true => selection,
+            false => self
+                .index_of(id)
+                .map(|at| vec![self.rows[at].id.clone()])
+                .unwrap_or_default(),
         }
     }
 

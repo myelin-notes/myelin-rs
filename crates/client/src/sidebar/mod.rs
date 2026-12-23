@@ -1,28 +1,38 @@
 //! The desktop sidebar's library tree. The shell places it; phase 5's drawer can place the same entity.
 
+mod dialogs;
+mod dnd;
+mod menu;
 mod sync_line;
+mod tags;
 mod tree;
 
-use std::{collections::HashSet, ops::Range, sync::Arc, time::Duration};
+use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
 use editor::Editor;
 use gpui::{
     AccessibleAction, AnyElement, App, ClickEvent, ColorExt as _, Context, Div, ElementId,
     Empty, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
-    KeyDownEvent, MouseButton, Render, Role, ScrollStrategy, SharedString, StyleRefinement,
-    StyledText, Subscription, Task, UniformListScrollHandle, Window, accesskit::ActionData,
-    anchored, deferred, div, point, prelude::*, px, uniform_list,
+    KeyDownEvent, MouseButton, Pixels, Point, Render, Role, ScrollStrategy, SharedString,
+    StyleRefinement, StyledText, Subscription, Task, UniformListScrollHandle, Window,
+    accesskit::ActionData, anchored, canvas, deferred, div, point, prelude::*, px,
+    uniform_list,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage, TextChanged,
-    actions::{Enter, Escape},
+    actions::{Enter, Escape, NavDown, NavUp},
     text_input,
 };
-use myelin_core::repository::{RepositoryConfig, library::SortMode};
+use myelin_core::repository::{
+    RepositoryConfig,
+    library::{SortMode, TagEntry, normalize_tag},
+};
 use ui::{Layout, Theme, icon, icons};
 
+pub use dnd::HOVER_OPEN;
 pub use sync_line::SyncLine;
-pub use tree::{ExpandedFolders, Filter, Tree, TreeRow, match_ranges};
+pub use tags::{MAX_HEIGHT as TAGS_MAX_HEIGHT, MIN_HEIGHT as TAGS_MIN_HEIGHT, TAGS_HEIGHT};
+pub use tree::{ExpandedFolders, Filter, TEMPLATES_PLACEHOLDER, Tree, TreeRow, match_ranges};
 
 use crate::{
     prefs::Prefs,
@@ -49,7 +59,8 @@ const GUIDE: f32 = 15.;
 
 const TREE: &str = "sidebar-tree";
 const NEW: &str = "sidebar-new";
-const NEW_MENU: &str = "sidebar-new-menu";
+/// The file type of the notes this app can open.
+const NOTE_TYPE: &str = "myelin";
 
 pub enum SidebarEvent {
     /// A note was asked for, so whatever covers the canvas should go.
@@ -65,6 +76,12 @@ struct Renaming {
 }
 
 struct Resize;
+
+enum New {
+    Folder,
+    /// Blank, or a copy of a template.
+    Note(Option<Arc<str>>),
+}
 
 pub struct Sidebar {
     editor: Entity<Editor>,
@@ -89,7 +106,13 @@ pub struct Sidebar {
     /// The press now down ended a rename, so its click does nothing.
     swallow_click: bool,
     after_delete: Option<usize>,
-    new_menu: bool,
+    menu: Option<menu::Menu>,
+    dialog: Option<dialogs::Dialog>,
+    drag: Option<dnd::Drag>,
+    tags: tags::Tags,
+    /// Where the tree was last drawn, which a drag has to be inside.
+    tree_bounds: Rc<Cell<gpui::Bounds<Pixels>>>,
+    _escape: Subscription,
     opened: OpenState,
     /// Opened by pointer, so the tree takes focus back once the note has taken it.
     keep_focus: Option<Arc<str>>,
@@ -123,6 +146,7 @@ impl Sidebar {
         let store = workspace.read(cx).library_store().clone();
         cx.default_global::<ExpandedFolders>();
         cx.observe_in(&store, window, |this, _, window, cx| {
+            this.refresh_tags(cx);
             this.rebuild(cx);
             this.start_pending_rename(window, cx);
         })
@@ -137,6 +161,20 @@ impl Sidebar {
             this.search_changed(cx)
         })
         .detach();
+        let me = cx.weak_entity();
+        // A drag holds no focus, so its Escape is caught before anything else sees it.
+        let escape = cx.intercept_keystrokes(move |e, window, cx| {
+            if e.keystroke.key != "escape" || !cx.has_active_drag() {
+                return;
+            }
+            me.update(cx, |this, cx| {
+                if this.drag.is_some() {
+                    this.cancel_drag(window, cx);
+                    cx.stop_propagation();
+                }
+            })
+            .ok();
+        });
         let mut this = Self {
             editor,
             workspace,
@@ -156,11 +194,17 @@ impl Sidebar {
             pending_rename: None,
             swallow_click: false,
             after_delete: None,
-            new_menu: false,
+            menu: None,
+            dialog: None,
+            drag: None,
+            tags: tags::Tags::new(cx),
+            tree_bounds: Rc::default(),
+            _escape: escape,
             opened: OpenState::Scratch,
             keep_focus: None,
             repository: None,
         };
+        this.refresh_tags(cx);
         this.rebuild(cx);
         this
     }
@@ -175,7 +219,8 @@ impl Sidebar {
 
     pub fn toggle_collapsed(&mut self, cx: &mut Context<Self>) {
         self.collapsed = !self.collapsed;
-        self.new_menu = false;
+        self.menu = None;
+        self.dialog = None;
         cx.notify();
     }
 
@@ -198,8 +243,7 @@ impl Sidebar {
     fn filter(&self) -> Filter<'_> {
         Filter {
             query: &self.query,
-            // Phase 3b's tags panel fills these.
-            tags: &[],
+            tags: &self.tags.active,
             collapsed: &self.collapsed_results,
         }
     }
@@ -218,6 +262,10 @@ impl Sidebar {
             self.pending_rename = None;
             self.after_delete = None;
             self.collapsed_results.clear();
+            self.menu = None;
+            self.dialog = None;
+            self.drag = None;
+            self.tags.active.clear();
             self.repository = repository;
         }
         let Some(library) = store.library() else {
@@ -226,7 +274,7 @@ impl Sidebar {
         };
         let filter = Filter {
             query: &self.query,
-            tags: &[],
+            tags: &self.tags.active,
             collapsed: &self.collapsed_results,
         };
         let expanded = &cx.global::<ExpandedFolders>().0;
@@ -241,6 +289,11 @@ impl Sidebar {
             .is_some_and(|r| !library.contains(&r.id))
         {
             self.renaming = None;
+        }
+        if let Some(menu::Target::Row(id)) = self.menu.as_ref().map(|m| &m.target)
+            && self.tree.index_of(id).is_none()
+        {
+            self.menu = None;
         }
         cx.notify();
     }
@@ -300,6 +353,9 @@ impl Sidebar {
     }
 
     pub fn toggle_folder(&mut self, id: &Arc<str>, cx: &mut Context<Self>) {
+        if id.as_ref() == TEMPLATES_PLACEHOLDER {
+            return self.open_templates(cx);
+        }
         let ids = if self.filter().active() {
             &mut self.collapsed_results
         } else {
@@ -309,6 +365,32 @@ impl Sidebar {
             ids.insert(id.clone());
         }
         self.rebuild(cx);
+    }
+
+    /// Creates the templates folder on first use, so an unsynced device can't add a second one.
+    fn open_templates(&mut self, cx: &mut Context<Self>) {
+        let created = self.store.update(cx, |s, cx| s.ensure_templates_root(cx));
+        cx.spawn(async move |this, cx| {
+            let Some(id) = created.await else { return };
+            this.update(cx, |this, cx| {
+                cx.global_mut::<ExpandedFolders>().0.insert(id.into());
+                this.rebuild(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn new_template(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let created = self.store.update(cx, |s, cx| s.ensure_templates_root(cx));
+        cx.spawn_in(window, async move |this, cx| {
+            let Some(root) = created.await else { return };
+            this.update_in(cx, |this, window, cx| {
+                this.create(New::Note(None), Some(root.into()), window, cx)
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn activate(
@@ -361,6 +443,10 @@ impl Sidebar {
         }
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
+        if (key == "f10" && m.shift) || key == "menu" {
+            cx.stop_propagation();
+            return self.open_cursor_menu(window, cx);
+        }
         let delete = (key == "delete" && !m.modified())
             || (cfg!(target_os = "macos") && key == "backspace" && m.platform);
         if delete {
@@ -431,11 +517,16 @@ impl Sidebar {
     /// Deletes the selected rows, which the store can undo for a few seconds.
     pub fn delete_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let ids = self.tree.selection();
+        self.delete_ids(ids, window, cx);
+    }
+
+    fn delete_ids(&mut self, ids: Vec<Arc<str>>, window: &mut Window, cx: &mut Context<Self>) {
         let first = ids.first().and_then(|id| self.tree.index_of(id));
         if first.is_none() || self.store.read(cx).library().is_none() {
             return;
         }
-        self.after_delete = first;
+        // A row from outside the selection goes without disturbing it.
+        self.after_delete = first.filter(|_| ids.iter().any(|id| self.tree.is_selected(id)));
         let ids = ids.iter().map(|id| id.to_string()).collect();
         self.store.update(cx, |s, cx| s.delete(ids, cx));
         // Closing a deleted open note puts focus on the blank canvas.
@@ -498,7 +589,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.create(false, parent, window, cx);
+        self.create(New::Note(None), parent, window, cx);
     }
 
     pub fn new_folder(
@@ -507,43 +598,53 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.create(true, parent, window, cx);
+        self.create(New::Folder, parent, window, cx);
     }
 
     fn create(
         &mut self,
-        folder: bool,
+        what: New,
         parent: Option<Arc<str>>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let base = if folder {
-            ui::t!(cx, library.createNew.unnamedFolder)
-        } else {
-            ui::t!(cx, library.createNew.untitledCanvas)
+        let base = match what {
+            New::Folder => ui::t!(cx, library.createNew.unnamedFolder),
+            New::Note(_) => ui::t!(cx, library.createNew.untitledCanvas),
         };
         let Some(library) = self.store.read(cx).library() else {
             return ui::toast_error(ui::t!(cx, library.notReady), cx);
         };
         let name = library.unique_name(&base, parent.as_deref().and_then(|p| library.slot(p)));
         let created = self.store.update(cx, |s, cx| {
-            if folder {
-                s.create_folder(&name, parent.as_deref(), cx)
-            } else {
-                s.create_note(&name, parent.as_deref(), cx)
+            let parent = parent.as_deref();
+            match &what {
+                New::Folder => s.create_folder(&name, parent, cx),
+                New::Note(None) => s.create_note(&name, parent, cx),
+                New::Note(Some(template)) => {
+                    s.create_from_template(template, &name, parent, cx)
+                }
             }
         });
         cx.spawn_in(window, async move |this, cx| {
             let Some(id) = created.await else { return };
             this.update_in(cx, |this, window, cx| {
-                if let Some(parent) = parent {
-                    cx.global_mut::<ExpandedFolders>().0.insert(parent);
-                }
                 // The new row has to be on screen to be named.
+                if let (Some(parent), Some(library)) = (parent, this.store.read(cx).library())
+                    && let Some(slot) = library.slot(&parent)
+                {
+                    let chain: Vec<Arc<str>> = library
+                        .folder_chain(slot)
+                        .into_iter()
+                        .filter_map(|s| Some(library.handles(s)?.0.clone()))
+                        .collect();
+                    cx.global_mut::<ExpandedFolders>().0.extend(chain);
+                }
                 if !this.search.read(cx).as_str().is_empty() {
                     this.clear_search(cx);
                 }
                 this.apply_query(String::new(), cx);
+                this.tags.active.clear();
                 this.pending_rename = Some(id);
                 this.rebuild(cx);
                 this.start_pending_rename(window, cx);
@@ -600,18 +701,6 @@ impl Sidebar {
         if cx.has_global::<Prefs>() && stored_width(cx) != self.width {
             cx.global_mut::<Prefs>().set(SIDEBAR_WIDTH, self.width);
         }
-    }
-
-    fn set_new_menu(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.new_menu = open;
-        let id: ElementId = if open { NEW_MENU } else { NEW }.into();
-        if open {
-            // The menu has to be drawn before it can take focus.
-            window.on_next_frame(move |window, cx| ui::focus(&id, window, cx));
-        } else {
-            ui::focus(&id, window, cx);
-        }
-        cx.notify();
     }
 }
 
@@ -720,7 +809,10 @@ impl Sidebar {
             cx,
         )
         .on_click(cx.listener(|this, _, _, cx| this.cycle_sort(cx)));
-        let open = self.new_menu;
+        let open = matches!(
+            self.menu.as_ref().map(|m| &m.target),
+            Some(menu::Target::Header)
+        );
         let new = header_button(
             NEW,
             ui::t!(cx, library.createNew.button),
@@ -729,7 +821,9 @@ impl Sidebar {
             cx,
         )
         .aria_expanded(open)
-        .on_click(cx.listener(move |this, _, window, cx| this.set_new_menu(!open, window, cx)));
+        .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+            this.open_menu(menu::Target::Header, None, e.is_keyboard(), window, cx)
+        }));
         let explorer = ui::t!(cx, sidebar.explorer);
         div()
             .flex_none()
@@ -752,55 +846,8 @@ impl Sidebar {
                     .child(
                         div()
                             .child(new)
-                            .children(open.then(|| self.new_popup(th, cx))),
+                            .children(open.then(|| self.menu_layer(th, cx)).flatten()),
                     ),
-            )
-    }
-
-    fn new_popup(&self, th: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let me = cx.entity();
-        let note = ui::t!(cx, library.createNew.canvas);
-        let folder = ui::t!(cx, library.createNew.folder);
-        let items = vec![
-            ("sidebar-new-note".into(), note.clone()),
-            ("sidebar-new-folder".into(), folder.clone()),
-        ];
-        let menu = ui::menu(th)
-            .id(NEW_MENU)
-            .child(
-                ui::menu_item("sidebar-new-note", icons::CANVAS, note, th, cx).on_click(
-                    cx.listener(|this, _, window, cx| {
-                        this.set_new_menu(false, window, cx);
-                        this.new_note(None, window, cx);
-                    }),
-                ),
-            )
-            .child(
-                ui::menu_item("sidebar-new-folder", icons::FOLDER_PLUS, folder, th, cx)
-                    .on_click(cx.listener(|this, _, window, cx| {
-                        this.set_new_menu(false, window, cx);
-                        this.new_folder(None, window, cx);
-                    })),
-            );
-        let menu = ui::menu_nav(menu, NEW_MENU.into(), items, cx, move |window, cx| {
-            me.update(cx, |this, cx| this.set_new_menu(false, window, cx))
-        });
-        let backdrop = div().size(px(10_000.)).occlude().on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, cx| this.set_new_menu(false, window, cx)),
-        );
-        div()
-            .child(deferred(
-                anchored().position(point(px(0.), px(0.))).child(backdrop),
-            ))
-            .child(
-                deferred(
-                    anchored()
-                        .offset(point(px(0.), px(4.)))
-                        .snap_to_window_with_margin(px(8.))
-                        .child(menu),
-                )
-                .priority(1),
             )
     }
 
@@ -851,7 +898,7 @@ impl Sidebar {
                     .child(open_settings(cx))
                     .into_any_element()
             }
-            LibraryState::Ready if self.tree.rows().is_empty() => {
+            LibraryState::Ready if self.nothing_listed() => {
                 let filter = self.filter();
                 let text = if !filter.query.is_empty() {
                     ui::t!(cx, library.explorerTree.emptySearch)
@@ -860,16 +907,36 @@ impl Sidebar {
                 } else {
                     ui::t!(cx, library.explorerTree.emptyDefault)
                 };
-                ui::named(
+                let empty = ui::named(
                     Self::message(th, text.clone()),
                     Role::Status,
                     "sidebar-empty",
                     text,
-                )
-                .into_any_element()
+                );
+                if self.tree.rows().is_empty() {
+                    return empty.into_any_element();
+                }
+                // Under the templates placeholder.
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex_none()
+                            .h(px(ROW_HEIGHT + 2.))
+                            .child(self.list(th, window, cx)),
+                    )
+                    .child(empty)
+                    .into_any_element()
             }
             LibraryState::Ready => self.list(th, window, cx).into_any_element(),
         }
+    }
+
+    fn nothing_listed(&self) -> bool {
+        let rows = self.tree.rows();
+        rows.iter().all(|r| r.id.as_ref() == TEMPLATES_PLACEHOLDER)
     }
 
     fn list(&self, th: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
@@ -926,6 +993,8 @@ impl Sidebar {
             _ => workspace.current().map(str::to_owned),
         };
         let keyboard = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let drop_on = self.drop_target().flatten().map(str::to_owned);
+        let dragged = self.drag.as_ref().map(|d| d.origin.clone());
         let terms: Vec<String> = self
             .query
             .split_whitespace()
@@ -941,6 +1010,8 @@ impl Sidebar {
                     selected: self.tree.is_selected(&row.id),
                     cursor: self.tree.cursor() == Some(&*row.id),
                     ring: keyboard,
+                    drop: drop_on.as_deref() == Some(&*row.id),
+                    dragged: dragged.as_deref() == Some(&*row.id),
                 };
                 let name: SharedString = if row.templates_root {
                     templates.clone()
@@ -1044,6 +1115,9 @@ impl Sidebar {
         };
         let id = row.id.clone();
         let renaming = rename.is_some();
+        let drag = (!renaming && !row.templates_root).then(|| dnd::DragRows { id: id.clone() });
+        let me = cx.entity();
+        let menu_id = id.clone();
         let ring = th.recipes.focus.color;
         ui::named(
             div(),
@@ -1077,7 +1151,11 @@ impl Sidebar {
             d.bg(p.card)
                 .shadow(th.tokens.shadows.card.iter().map(|s| s.to_gpui()).collect())
         })
-        .when(!state.current && !state.selected, |d| {
+        .when(state.drop, |d| {
+            d.bg(p.accent.opacity(0.18)).border_color(p.signal_ink)
+        })
+        .when(state.dragged, |d| d.opacity(0.4))
+        .when(!state.current && !state.selected && !state.drop, |d| {
             let (hover, fg) = (p.hover, p.fg);
             d.hover_style(move |s| s.bg(hover).text_color(fg))
         })
@@ -1113,7 +1191,21 @@ impl Sidebar {
                 }
             }),
         )
+        .on_mouse_down(
+            MouseButton::Right,
+            cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
+                cx.stop_propagation();
+                window.prevent_default();
+                let target = menu::Target::Row(menu_id.clone());
+                this.open_menu(target, Some(e.position), false, window, cx);
+            }),
+        )
         .on_click(cx.listener(move |this, e, window, cx| this.row_clicked(&id, e, window, cx)))
+        .when_some(drag, |d, drag| {
+            d.on_drag(drag, move |drag, offset, _, cx| {
+                me.update(cx, |this, cx| this.begin_drag(&drag.id, offset, cx))
+            })
+        })
         .into_any_element()
     }
 }
@@ -1124,25 +1216,85 @@ struct RowState {
     selected: bool,
     cursor: bool,
     ring: bool,
+    drop: bool,
+    dragged: bool,
 }
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // A release outside the tree ends the drag without telling anyone.
+        if !cx.has_active_drag() {
+            self.drag = None;
+        }
         let th = Theme::get(cx);
+        let p = &th.tokens.palette;
         let search = self.search_field(&th, window, cx);
         let header = self.header(&th, cx);
         let body = self.body(&th, window, cx);
+        let ready = self.store.read(cx).state(cx) == LibraryState::Ready;
+        let root = self.drop_target() == Some(None);
+        let bounds = self.tree_bounds.clone();
+        let body = div()
+            .id("sidebar-explorer")
+            .flex_1()
+            .min_h_0()
+            .relative()
+            .child(
+                canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(body)
+            // Laid over the tree, so showing it moves nothing.
+            .when(root, |d| {
+                d.child(
+                    div()
+                        .absolute()
+                        .size_full()
+                        .rounded(px(8.))
+                        .border_1()
+                        .border_color(p.signal_ink)
+                        .bg(p.accent.opacity(0.08)),
+                )
+            })
+            .on_drag_move::<dnd::DragRows>(cx.listener(
+                |this, e: &gpui::DragMoveEvent<dnd::DragRows>, _, cx| {
+                    this.drag_moved(e.event.position, cx)
+                },
+            ))
+            .on_drop::<dnd::DragRows>(cx.listener(|this, _, _, cx| this.drop_rows(cx)))
+            .when(ready, |d| {
+                d.on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(|this, e: &gpui::MouseDownEvent, window, cx| {
+                        window.prevent_default();
+                        let at = Some(e.position);
+                        this.open_menu(menu::Target::Empty, at, false, window, cx);
+                    }),
+                )
+            });
+        let tags = ready.then(|| self.tags_panel(&th, window, cx));
+        // The header draws its own menu under its button.
+        let menu = self
+            .menu
+            .as_ref()
+            .is_some_and(|m| !matches!(m.target, menu::Target::Header))
+            .then(|| self.menu_layer(&th, cx))
+            .flatten();
+        let dialog = self.dialog_layer(&th, window, cx);
         div()
             .size_full()
             .flex()
             .flex_col()
             .font_family(th.tokens.fonts.ui.clone())
             .text_size(px(13.))
-            .text_color(th.tokens.palette.fg)
+            .text_color(p.fg)
             .child(search)
             .child(header)
-            // Phase 3b's tags panel goes under the tree.
-            .child(div().flex_1().min_h_0().child(body))
+            .child(body)
+            .children(tags)
+            .children(menu)
+            .children(dialog)
     }
 }
 

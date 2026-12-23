@@ -9,7 +9,10 @@ use std::{
 
 use client::{
     prefs::Prefs,
-    sidebar::{SEARCH_DEBOUNCE, SIDEBAR_WIDTH, Sidebar, Tree, match_ranges},
+    sidebar::{
+        HOVER_OPEN, SEARCH_DEBOUNCE, SIDEBAR_WIDTH, Sidebar, TAGS_HEIGHT,
+        TEMPLATES_PLACEHOLDER, Tree, match_ranges,
+    },
     store::{LibraryStore, UNDO_WINDOW},
     sync,
     tab_bar::Shell,
@@ -231,6 +234,127 @@ impl Desk {
         self.settle();
     }
 
+    fn right_click_at(&mut self, at: Point<Pixels>) {
+        let button = MouseButton::Right;
+        self.dispatch(vec![
+            PlatformInput::MouseDown(MouseDownEvent {
+                button,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+                first_mouse: false,
+            }),
+            PlatformInput::MouseUp(MouseUpEvent {
+                button,
+                position: at,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+        ]);
+        self.settle();
+    }
+
+    fn right_click(&mut self, id: &str) {
+        let at = self.center(&row(id));
+        self.right_click_at(at);
+    }
+
+    /// Clicks a control that isn't a row.
+    fn choose(&mut self, id: &str) {
+        let at = self.center(id);
+        self.drag(at, at, Modifiers::default());
+    }
+
+    /// Presses at `from` and moves to `to` without letting go.
+    fn hold(&mut self, from: Point<Pixels>, to: Point<Pixels>) {
+        let button = MouseButton::Left;
+        self.dispatch(vec![PlatformInput::MouseDown(MouseDownEvent {
+            button,
+            position: from,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        })]);
+        for step in 1..=4 {
+            let t = step as f32 / 4.0;
+            self.move_held(from + point((to.x - from.x) * t, (to.y - from.y) * t));
+        }
+    }
+
+    fn move_held(&mut self, to: Point<Pixels>) {
+        self.dispatch(vec![PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        })]);
+        self.settle();
+    }
+
+    fn release(&mut self, at: Point<Pixels>) {
+        self.dispatch(vec![PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        })]);
+        self.settle();
+    }
+
+    fn drag_row(&mut self, id: &str, onto: &str) {
+        let (from, to) = (self.center(&row(id)), self.center(&row(onto)));
+        self.hold(from, to);
+        self.release(to);
+    }
+
+    /// Where a release would put the rows being dragged; `Some(None)` is the root.
+    fn target(&mut self) -> Option<Option<String>> {
+        self.update(|s, _, _| s.drop_target().map(|t| t.map(str::to_owned)))
+    }
+
+    fn parent_of(&mut self, id: &str) -> Option<String> {
+        let store = self.store.clone();
+        self.ui.cx.update(|cx| {
+            let library = store.read(cx).library().unwrap();
+            let parent = library.get(library.slot(id).unwrap()).unwrap().parent?;
+            Some(library.get(parent).unwrap().id.to_owned())
+        })
+    }
+
+    fn tags_of(&mut self, id: &str) -> Vec<String> {
+        let store = self.store.clone();
+        self.ui.cx.update(|cx| {
+            let library = store.read(cx).library().unwrap();
+            library
+                .tags(library.slot(id).unwrap())
+                .map(str::to_owned)
+                .collect()
+        })
+    }
+
+    fn has(&mut self, id: &str) -> bool {
+        self.ui.find(id).is_some()
+    }
+
+    fn focused(&mut self) -> String {
+        self.ui.focused().unwrap_or_default()
+    }
+
+    fn destinations(&mut self) -> Vec<String> {
+        self.update(|s, _, _| {
+            let found = s.move_destinations().into_iter();
+            found.map(|d| d.unwrap_or("root").to_owned()).collect()
+        })
+    }
+
+    fn color_of(&mut self, id: &str) -> Option<String> {
+        let store = self.store.clone();
+        self.ui.cx.update(|cx| {
+            let library = store.read(cx).library().unwrap();
+            let item = library.get(library.slot(id).unwrap()).unwrap();
+            item.color.map(str::to_owned)
+        })
+    }
+
     fn center(&mut self, id: &str) -> Point<Pixels> {
         self.ui.get(id).bounds.unwrap().center()
     }
@@ -277,7 +401,12 @@ impl Desk {
     }
 
     fn rows(&mut self) -> Vec<String> {
-        self.update(|s, _, _| s.tree().rows().iter().map(|r| r.name.to_string()).collect())
+        self.update(|s, _, _| {
+            let rows = s.tree().rows().iter();
+            rows.filter(|r| r.id.as_ref() != TEMPLATES_PLACEHOLDER)
+                .map(|r| r.name.to_string())
+                .collect()
+        })
     }
 
     fn selection(&mut self) -> Vec<String> {
@@ -444,9 +573,18 @@ fn keys_move_expand_and_stop_at_the_edges() {
     let (mut app, ids) = open("keys");
     app.ui.focus("sidebar-tree");
     app.press("down");
+    assert_eq!(app.cursor().as_deref(), Some(TEMPLATES_PLACEHOLDER));
+    app.press("down");
     let archive = app.cursor().unwrap();
     app.press("up");
-    assert_eq!(app.cursor().as_ref(), Some(&archive), "stops at the top");
+    app.press("up");
+    assert_eq!(
+        app.cursor().as_deref(),
+        Some(TEMPLATES_PLACEHOLDER),
+        "stops at the top"
+    );
+    app.press("down");
+    assert_eq!(app.cursor().as_ref(), Some(&archive));
     app.press("down");
     assert_eq!(app.cursor().as_ref(), Some(&ids.school));
     app.press("right");
@@ -767,7 +905,596 @@ fn it_looks_right_dark() {
     goldens(true);
 }
 
-/// 10,000 nodes: 100 folders, the first holding 1,000 notes and the rest 90 or 91 each. Run with `MYELIN_MEASURE=1`.
+/// Tags: `uni` and `uni/math` on notes, `home` on one, and `spare` only registered.
+fn tagged(data: &std::path::Path) -> Ids {
+    let ids = fill(data);
+    let mut repo = Repository::open(FsStorage(root(data))).unwrap();
+    for (id, tags) in [
+        (&ids.cells, &["uni", "home"][..]),
+        (&ids.dna, &["uni/math"][..]),
+        (&ids.ideas, &["home"][..]),
+    ] {
+        let tags = tags.iter().map(|t| t.to_string()).collect();
+        repo.set_tags(id, tags, 3).unwrap();
+    }
+    repo.add_registry_tags(&["uni/math", "home", "spare"])
+        .unwrap();
+    ids
+}
+
+fn a_right_click_acts_on_the_selection_only_from_inside_it() {
+    let (mut app, ids) = open("right-click");
+    app.click(&ids.school);
+    app.click(&ids.maths);
+    app.click_with(&ids.ideas, secondary());
+    let selection = app.selection();
+
+    app.right_click(&ids.todo);
+    for entry in ["rename", "move", "tags", "save-template", "remove"] {
+        assert!(app.has(&format!("sidebar-menu-{entry}")), "{entry}");
+    }
+    assert!(!app.has("sidebar-menu-color"));
+    assert!(!app.has("sidebar-menu-new"));
+    assert_eq!(app.selection(), selection, "a right-click selects nothing");
+    app.choose("sidebar-menu-remove");
+    assert!(!app.rows().contains(&"Todo".to_owned()));
+    assert!(
+        app.rows().contains(&"Ideas".to_owned()),
+        "outside the selection"
+    );
+
+    app.right_click(&ids.ideas);
+    app.choose("sidebar-menu-remove");
+    let rows = app.rows();
+    assert!(!rows.contains(&"Ideas".to_owned()));
+    assert!(!rows.contains(&"Maths revision".to_owned()), "both went");
+
+    app.right_click(&ids.school);
+    for entry in ["new", "rename", "move", "tags", "color", "remove"] {
+        assert!(app.has(&format!("sidebar-menu-{entry}")), "{entry}");
+    }
+    app.press("escape");
+    app.right_click(TEMPLATES_PLACEHOLDER);
+    assert!(app.has("sidebar-menu-new-template"));
+    assert!(!app.has("sidebar-menu-remove"));
+    app.press("escape");
+    let empty = app.ui.get("sidebar-tree").bounds.unwrap();
+    app.right_click_at(point(px(100.), empty.bottom() - px(20.)));
+    assert!(app.has("sidebar-new-note") && app.has("sidebar-new-folder"));
+    assert!(!app.has("sidebar-new-from-template"), "there are none yet");
+}
+
+fn menus_work_from_the_keyboard_and_give_focus_back() {
+    let (mut app, ids) = open("menu-keys");
+    app.ui.focus("sidebar-tree");
+    for _ in 0..3 {
+        app.press("down");
+    }
+    assert_eq!(app.cursor().as_ref(), Some(&ids.school));
+    app.press("shift-f10");
+    assert_eq!(app.focused(), "sidebar-menu-new");
+    app.press("right");
+    assert_eq!(app.focused(), "sidebar-new-note");
+    app.press("down");
+    assert_eq!(app.focused(), "sidebar-new-folder");
+    app.press("left");
+    assert_eq!(app.focused(), "sidebar-menu-new");
+    assert!(!app.has("sidebar-new-note"));
+    app.press("escape");
+    assert!(!app.has("sidebar-menu-new"));
+    assert!(app.tree_focused());
+    assert_eq!(app.cursor().as_ref(), Some(&ids.school));
+
+    app.press("shift-f10");
+    for _ in 0..4 {
+        app.press("down");
+    }
+    assert_eq!(app.focused(), "sidebar-menu-color");
+    app.press("enter");
+    assert_eq!(app.focused(), "sidebar-color-fbbf24");
+    app.press("right");
+    app.press("enter");
+    assert_eq!(app.color_of(&ids.school).as_deref(), Some("#ef4444"));
+    assert!(app.tree_focused());
+
+    // The first swatch is the default, stored as no colour.
+    app.right_click(&ids.school);
+    app.choose("sidebar-menu-color");
+    app.choose("sidebar-color-fbbf24");
+    assert_eq!(app.color_of(&ids.school), None);
+
+    app.press("shift-f10");
+    app.press("down");
+    app.press("enter");
+    assert_eq!(
+        app.update(|s, _, _| s.renaming().map(str::to_owned)),
+        Some(ids.school)
+    );
+}
+
+fn new_items_are_made_inside_the_folder_and_from_templates() {
+    let data = home("create-in");
+    let ids = tagged(&data);
+    let mut app = start(&data, 1100., 720.);
+    app.click(&ids.school);
+    app.right_click(&ids.biology);
+    app.choose("sidebar-menu-new");
+    app.choose("sidebar-new-folder");
+    let folder = app
+        .update(|s, _, _| s.renaming().map(str::to_owned))
+        .unwrap();
+    assert_eq!(app.parent_of(&folder), Some(ids.biology.clone()));
+    assert_eq!(app.name_of(&folder).as_deref(), Some("Unnamed Folder"));
+    app.press("escape");
+
+    app.right_click(&ids.cells);
+    app.choose("sidebar-menu-save-template");
+    let templates = app.update(|s, _, _| s.tree().rows()[0].id.to_string());
+    assert_ne!(templates, TEMPLATES_PLACEHOLDER);
+    app.click(&templates);
+    let template = app.update(|s, _, _| s.tree().rows()[1].id.to_string());
+    assert_ne!(template, ids.cells);
+    assert_eq!(app.name_of(&template).as_deref(), Some("Cell structure"));
+    app.right_click(&template);
+    assert!(!app.has("sidebar-menu-save-template"), "it already is one");
+    app.press("escape");
+    app.update(|s, _, cx| s.toggle_folder(&templates.as_str().into(), cx));
+    let store = app.store.clone();
+    let tags = vec!["uni".to_owned(), "home".to_owned()];
+    app.ui
+        .cx
+        .update(|cx| store.update(cx, |s, cx| s.set_tags(&template, tags, cx)));
+    app.settle();
+
+    app.right_click(&ids.school);
+    app.choose("sidebar-menu-new");
+    app.choose("sidebar-new-from-template");
+    app.choose(&format!("sidebar-new-template-{template}"));
+    let note = app
+        .update(|s, _, _| s.renaming().map(str::to_owned))
+        .unwrap();
+    assert!(note != template && note != ids.cells);
+    assert_eq!(app.parent_of(&note), Some(ids.school.clone()));
+    assert_eq!(app.tags_of(&note), ["uni", "home"]);
+    let store = app.store.clone();
+    app.ui.cx.update(|cx| {
+        let repository = store.read(cx).repository().unwrap().lock().unwrap();
+        let content = |id: &str| repository.load_document(id).unwrap().encode();
+        assert_eq!(content(&note), content(&template));
+    });
+}
+
+fn a_drag_is_only_offered_places_it_can_go() {
+    let (mut app, ids) = open("targets");
+    app.click(&ids.school);
+    app.click(&ids.biology);
+    let school = app.center(&row(&ids.school));
+    let below = point(
+        school.x,
+        app.ui.get("sidebar-tree").bounds.unwrap().bottom() - px(40.),
+    );
+
+    {
+        let p1 = app.center(&row(&ids.school)) + point(px(20.), px(0.));
+        app.hold(school, p1);
+    }
+    assert_eq!(app.target(), None, "into itself");
+    {
+        let p0 = app.center(&row(&ids.biology));
+        app.move_held(p0);
+    }
+    assert_eq!(app.target(), None, "into a descendant");
+    {
+        let p0 = app.center(&row(&ids.cells));
+        app.move_held(p0);
+    }
+    assert_eq!(app.target(), None, "a descendant's file is that descendant");
+    app.move_held(below);
+    assert_eq!(app.target(), None, "already at the root");
+    {
+        let p0 = app.center(&row(TEMPLATES_PLACEHOLDER));
+        app.move_held(p0);
+    }
+    assert_eq!(app.target(), None, "the placeholder is part of the root");
+    app.release(below);
+
+    let cells = app.center(&row(&ids.cells));
+    {
+        let p1 = app.center(&row(&ids.dna));
+        app.hold(cells, p1);
+    }
+    assert_eq!(app.target(), None, "its own folder");
+    {
+        let p0 = app.center(&row(&ids.ideas));
+        app.move_held(p0);
+    }
+    assert_eq!(app.target(), Some(None), "a root file stands for the root");
+    app.move_held(point(px(700.), px(300.)));
+    assert_eq!(app.target(), None, "off the tree");
+    app.release(point(px(700.), px(300.)));
+    assert_eq!(app.parent_of(&ids.cells), Some(ids.biology.clone()));
+
+    app.drag_row(&ids.cells, &ids.maths);
+    assert_eq!(
+        app.parent_of(&ids.cells),
+        Some(ids.school.clone()),
+        "a file's folder"
+    );
+    app.drag_row(&ids.cells, &ids.todo);
+    assert_eq!(app.parent_of(&ids.cells), None);
+    app.drag_row(&ids.cells, &ids.biology);
+    assert_eq!(app.parent_of(&ids.cells), Some(ids.biology.clone()));
+
+    app.right_click(TEMPLATES_PLACEHOLDER);
+    app.choose("sidebar-menu-new-template");
+    app.press("escape");
+    let templates = app.update(|s, _, _| s.tree().rows()[0].id.to_string());
+    let from = app.center(&row(&templates));
+    {
+        let p1 = app.center(&row(&ids.school));
+        app.hold(from, p1);
+    }
+    assert_eq!(app.target(), None, "the templates folder stays put");
+    app.release(from);
+    app.drag_row(&ids.todo, &templates);
+    assert_eq!(app.parent_of(&ids.todo), Some(templates));
+}
+
+fn a_dragged_selection_moves_together_without_flattening() {
+    let (mut app, ids) = open("multi-drag");
+    app.click(&ids.school);
+    app.click(&ids.biology);
+    app.click(&ids.biology);
+    app.click(&ids.biology);
+    app.click(&ids.ideas);
+    app.click_with(&ids.biology, secondary());
+    app.click_with(&ids.cells, secondary());
+    let archive = app.update(|s, _, _| s.tree().rows()[1].id.to_string());
+    app.drag_row(&ids.cells, &archive);
+    assert_eq!(app.parent_of(&ids.biology), Some(archive.clone()));
+    assert_eq!(app.parent_of(&ids.ideas), Some(archive.clone()));
+    assert_eq!(
+        app.parent_of(&ids.cells),
+        Some(ids.biology.clone()),
+        "still nested"
+    );
+
+    let data = platform_adapter::app_data_dir().unwrap();
+    let store = app.store.clone();
+    app.ui.cx.update(|cx| {
+        let repository = store.read(cx).repository().unwrap().lock().unwrap();
+        let ideas = repository.get(&ids.ideas).unwrap();
+        assert_eq!(ideas.parent_id.as_ref(), Some(&archive), "stored");
+    });
+    assert!(data.exists());
+}
+
+fn a_small_move_is_a_click_and_escape_cancels_a_drag() {
+    let (mut app, ids) = open("cancel");
+    let at = app.center(&row(&ids.school));
+    app.hold(at, at + point(px(1.), px(1.)));
+    assert_eq!(app.target(), None);
+    app.release(at + point(px(1.), px(1.)));
+    assert!(app.rows().contains(&"Biology".to_owned()), "it was a click");
+
+    let ideas = app.center(&row(&ids.ideas));
+    let over = app.center(&row(&ids.school));
+    app.hold(ideas, over);
+    assert_eq!(app.target(), Some(Some(ids.school.clone())));
+    app.press("escape");
+    assert_eq!(app.target(), None);
+    app.release(over);
+    assert_eq!(app.parent_of(&ids.ideas), None);
+    assert_eq!(app.current(), None, "and no click either");
+}
+
+fn a_drag_opens_folders_and_scrolls_at_the_edges() {
+    let data = home("edges");
+    let ids = fill(&data);
+    let mut repo = Repository::open(FsStorage(root(&data))).unwrap();
+    for i in 0..40 {
+        repo.create_document(&format!("Note {i:02}"), None, &Document::new(), 1)
+            .unwrap();
+    }
+    drop(repo);
+    let mut app = start(&data, 1100., 720.);
+    let from = app.center(&row(&ids.school)) + point(px(0.), px(56.));
+    {
+        let p1 = app.center(&row(&ids.school));
+        app.hold(from, p1);
+    }
+    app.ui
+        .cx
+        .advance_clock(HOVER_OPEN - Duration::from_millis(20));
+    app.settle();
+    assert!(!app.rows().contains(&"Biology".to_owned()));
+    app.pass(Duration::from_millis(40));
+    assert!(app.rows().contains(&"Biology".to_owned()));
+
+    let tree = app.ui.get("sidebar-tree").bounds.unwrap();
+    let offset = |app: &mut Desk| {
+        app.update(|s, _, _| s.scroll_handle().0.borrow().base_handle.offset().y)
+    };
+    app.move_held(point(px(120.), tree.bottom() - px(12.)));
+    for _ in 0..20 {
+        app.pass(Duration::from_millis(16));
+    }
+    let down = offset(&mut app);
+    assert!(down < px(-40.), "scrolled: {down:?}");
+    app.move_held(point(px(120.), tree.center().y));
+    let held = offset(&mut app);
+    for _ in 0..5 {
+        app.pass(Duration::from_millis(16));
+    }
+    assert_eq!(offset(&mut app), held, "stops away from the edge");
+    app.move_held(point(px(120.), tree.top() + px(6.)));
+    for _ in 0..80 {
+        app.pass(Duration::from_millis(16));
+    }
+    assert_eq!(offset(&mut app), px(0.));
+    app.press("escape");
+}
+
+fn the_move_dialog_offers_only_places_the_nodes_can_go() {
+    let (mut app, ids) = open("move-dialog");
+    app.click(&ids.school);
+    let archive = app.update(|s, _, _| s.tree().rows()[1].id.to_string());
+    app.right_click(&ids.school);
+    app.choose("sidebar-menu-move");
+    assert_eq!(
+        app.destinations(),
+        std::slice::from_ref(&archive),
+        "not itself, inside it, or here"
+    );
+    app.press("escape");
+    app.settle();
+    assert!(app.destinations().is_empty());
+    assert!(app.tree_focused());
+
+    app.right_click(&ids.maths);
+    app.choose("sidebar-menu-move");
+    assert_eq!(
+        app.destinations(),
+        ["root".to_owned(), archive.clone(), ids.biology.clone()]
+    );
+    app.type_text("bio");
+    app.settle();
+    assert_eq!(app.destinations(), std::slice::from_ref(&ids.biology));
+    app.press("enter");
+    assert_eq!(app.parent_of(&ids.maths), Some(ids.biology.clone()));
+    assert!(app.destinations().is_empty());
+    assert!(app.tree_focused());
+
+    app.right_click(&ids.ideas);
+    app.choose("sidebar-menu-move");
+    app.press("down");
+    app.press("up");
+    app.press("down");
+    app.choose("sidebar-dialog-confirm");
+    assert_eq!(app.parent_of(&ids.ideas), Some(ids.school.clone()));
+}
+
+#[cfg(unix)]
+fn a_move_that_fails_leaves_the_tree_as_it_was() {
+    use std::os::unix::fs::PermissionsExt;
+    let data = home("fail");
+    let ids = fill(&data);
+    let mut app = start(&data, 1100., 720.);
+    app.click(&ids.school);
+    let before = app.rows();
+    let mut locked = Vec::new();
+    let mut walk = vec![root(&data)];
+    while let Some(dir) = walk.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                walk.push(path);
+            }
+        }
+        locked.push(dir);
+    }
+    let set = |mode: u32| {
+        for dir in &locked {
+            std::fs::set_permissions(dir, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    };
+    set(0o500);
+    app.drag_row(&ids.ideas, &ids.school);
+    app.settle();
+    set(0o700);
+    assert_eq!(app.parent_of(&ids.ideas), None);
+    assert_eq!(app.rows(), before);
+}
+
+fn the_tag_filter_combines_with_search_and_matches_children() {
+    let data = home("tag-filter");
+    let ids = tagged(&data);
+    let mut app = start(&data, 1100., 720.);
+    app.choose("sidebar-tags-toggle");
+    app.choose("sidebar-tag-uni");
+    assert_eq!(
+        app.rows(),
+        ["School", "Biology", "Cell structure", "DNA replication"],
+        "a parent tag matches its children"
+    );
+    app.click(&ids.biology);
+    assert_eq!(app.rows(), ["School", "Biology"], "results fold");
+    app.choose("sidebar-tag-home");
+    assert_eq!(
+        app.rows(),
+        [
+            "School",
+            "Biology",
+            "Cell structure",
+            "DNA replication",
+            "Ideas"
+        ],
+        "any of the tags, and folds start over"
+    );
+    let search = app.center("sidebar-search");
+    app.drag(search, search, Modifiers::default());
+    app.type_text("dna");
+    app.pass(SEARCH_DEBOUNCE);
+    assert_eq!(app.rows(), ["School", "Biology", "DNA replication"]);
+    app.ui.click("sidebar-search-clear");
+    app.settle();
+    app.choose("sidebar-tags-clear");
+    assert_eq!(app.rows(), ["Archive", "School", "Ideas", "Todo"]);
+
+    // Collapsing a parent hides its children in the panel.
+    app.choose("sidebar-tag-toggle-uni");
+    assert!(!app.has("sidebar-tag-uni/math"));
+    app.choose("sidebar-tag-toggle-uni");
+    assert!(app.has("sidebar-tag-uni/math"));
+}
+
+fn deleting_a_tag_takes_its_children_and_asks_first_when_used() {
+    let data = home("tag-delete");
+    let ids = tagged(&data);
+    let mut app = start(&data, 1100., 720.);
+    let registry = |app: &mut Desk| {
+        let store = app.store.clone();
+        let mut tags = app
+            .ui
+            .cx
+            .update(|cx| store.read(cx).tag_registry().to_vec());
+        tags.sort();
+        tags
+    };
+    app.choose("sidebar-tags-toggle");
+    app.choose("sidebar-tag-delete-spare");
+    assert!(!app.has("sidebar-dialog-confirm"), "nothing used it");
+    assert_eq!(registry(&mut app), ["home", "uni", "uni/math"]);
+
+    app.choose("sidebar-tag-uni/math");
+    app.choose("sidebar-tag-delete-uni");
+    app.choose("sidebar-dialog-cancel");
+    assert_eq!(app.tags_of(&ids.dna), ["uni/math"]);
+    app.choose("sidebar-tag-delete-uni");
+    app.choose("sidebar-dialog-confirm");
+    assert!(app.tags_of(&ids.dna).is_empty());
+    assert_eq!(app.tags_of(&ids.cells), ["home"]);
+    assert_eq!(registry(&mut app), ["home"]);
+    assert!(
+        app.update(|s, _, _| s.active_tags().is_empty()),
+        "filter went too"
+    );
+
+    app.choose("sidebar-tag-child-home");
+    app.type_text("work");
+    app.press("enter");
+    assert_eq!(registry(&mut app), ["home", "home/work"]);
+    app.choose("sidebar-tags-add");
+    app.type_text("no");
+    app.press("escape");
+    assert_eq!(registry(&mut app), ["home", "home/work"]);
+}
+
+fn tags_on_an_item_are_edited_from_its_menu() {
+    let data = home("tag-dialog");
+    let ids = tagged(&data);
+    let mut app = start(&data, 1100., 720.);
+    app.right_click(&ids.ideas);
+    app.choose("sidebar-menu-tags");
+    app.choose("tag-dialog-add-spare");
+    app.choose("tag-dialog-on-home");
+    assert_eq!(app.tags_of(&ids.ideas), ["spare"]);
+    app.choose("tag-dialog-create");
+    app.type_text("new");
+    app.press("enter");
+    assert_eq!(app.tags_of(&ids.ideas), ["spare", "new"]);
+    app.press("escape");
+    assert!(!app.has("tag-dialog-create"));
+}
+
+fn the_tags_panel_resizes_and_keeps_its_height() {
+    let data = home("tag-height");
+    fill(&data);
+    let mut app = start(&data, 1100., 720.);
+    app.choose("sidebar-tags-toggle");
+    let height = |app: &mut Desk| app.update(|s, _, _| s.tags_height());
+    assert_eq!(height(&mut app), 180.);
+    let at = app.center("sidebar-tags-resize");
+    app.drag(at, at - point(px(0.), px(40.)), Modifiers::default());
+    assert_eq!(height(&mut app), 220.);
+    app.ui.focus("sidebar-tags-resize");
+    app.press("up");
+    assert_eq!(height(&mut app), 236.);
+    app.ui.set_value("sidebar-tags-resize", 1000.);
+    assert_eq!(height(&mut app), 400.);
+    app.ui.set_value("sidebar-tags-resize", 0.);
+    assert_eq!(height(&mut app), 80.);
+    app.press("down");
+    let stored = app
+        .ui
+        .cx
+        .update(|cx| cx.global::<Prefs>().get::<f32>(TAGS_HEIGHT));
+    assert_eq!(stored, Some(80.));
+}
+
+fn action_goldens(dark: bool) {
+    let data = home(if dark { "act-dark" } else { "act-light" });
+    let ids = tagged(&data);
+    let mut app = start(&data, 1100., 720.);
+    if dark {
+        app.ui
+            .cx
+            .update_window(app.ui.window, |_, window, cx| {
+                ui::Theme::set_color_mode(ui::theme::ColorMode::Dark, window, cx)
+            })
+            .unwrap();
+        app.settle();
+    }
+    let mode = if dark { "dark" } else { "light" };
+    let dir = env!("CARGO_MANIFEST_DIR");
+    let area = |w: f32, h: f32| Bounds::new(point(px(0.), px(0.)), size(px(w), px(h)));
+    app.click(&ids.school);
+
+    let at = app.center(&row(&ids.school));
+    app.right_click_at(at);
+    app.choose("sidebar-menu-new");
+    app.pass(Duration::from_secs(1));
+    app.ui
+        .golden(dir, &format!("sidebar_{mode}_menu"), area(600., 620.));
+    app.press("escape");
+
+    let ideas = app.center(&row(&ids.ideas));
+    let biology = app.center(&row(&ids.biology));
+    app.hold(ideas, biology + point(px(60.), px(0.)));
+    app.ui
+        .golden(dir, &format!("sidebar_{mode}_drag"), area(340., 420.));
+    app.press("escape");
+    app.release(ideas);
+
+    app.right_click(&ids.maths);
+    app.choose("sidebar-menu-move");
+    app.pass(Duration::from_secs(1));
+    // The canvas's frame-rate readout behind the scrim is left out.
+    let dialog = Bounds::new(point(px(400.), px(140.)), size(px(300.), px(440.)));
+    app.ui.golden(dir, &format!("sidebar_{mode}_move"), dialog);
+    app.press("escape");
+
+    app.choose("sidebar-tags-toggle");
+    app.choose("sidebar-tag-uni");
+    app.dispatch(vec![PlatformInput::MouseMove(MouseMoveEvent {
+        position: point(px(700.), px(300.)),
+        pressed_button: None,
+        modifiers: Modifiers::default(),
+    })]);
+    app.pass(Duration::from_secs(1));
+    app.ui
+        .golden(dir, &format!("sidebar_{mode}_tags"), area(340., 720.));
+}
+
+fn actions_look_right_light() {
+    action_goldens(false);
+}
+
+fn actions_look_right_dark() {
+    action_goldens(true);
+}
+
+/// 10,000 nodes and 500 tags: 100 folders, the first holding 1,000 notes and the rest 90 or 91 each. Run with `MYELIN_MEASURE=1`.
 fn measure() {
     let data = home("measure");
     let mut repo = Repository::open(FsStorage(root(&data))).unwrap();
@@ -776,7 +1503,9 @@ fn measure() {
         let mut node = Node::new(&id, &name, kind, 1);
         node.parent_id = parent;
         if kind == NodeKind::File {
-            node.file_type = Some("mcanvas".into());
+            node.file_type = Some("myelin".into());
+            let n: usize = node.id[1..].parse().unwrap();
+            node.tags = vec![format!("area{}/tag{:03}", n % 20, n % 500)];
         }
         repo.put_node(&node).unwrap();
     };
@@ -822,7 +1551,7 @@ fn measure() {
                 };
                 let started = Instant::now();
                 tree.rebuild(library, SortMode::NameAsc, &expanded, filter);
-                assert_eq!(tree.rows().len(), 10_000);
+                assert_eq!(tree.rows().len(), 10_001, "with the templates row");
                 ms(started.elapsed())
             })
         })
@@ -905,7 +1634,112 @@ fn measure() {
         }
     }
 
+    let big_ids: Vec<String> = (0..1000).map(|n| format!("n{n:05}")).collect();
+    app.ui.cx.update(|cx| {
+        cx.global_mut::<client::sidebar::ExpandedFolders>().0 = expanded.clone();
+    });
+    app.update(|s, _, cx| {
+        s.rebuild(cx);
+        s.scroll_handle()
+            .0
+            .borrow()
+            .base_handle
+            .set_offset(point(px(0.), px(0.)));
+    });
+    app.settle();
+
+    // Folder 000's notes are the rows under it, so the drag starts on one and wanders.
+    let from = app.center(&row("n00000"));
+    app.hold(from, from + point(px(0.), px(30.)));
+    let mut drag: Vec<f64> = (0..60)
+        .map(|i| {
+            let to = point(px(120.), px(150. + (i % 20) as f32 * 23.));
+            let started = Instant::now();
+            app.move_held(to);
+            ms(started.elapsed())
+        })
+        .collect();
+    app.press("escape");
+    app.release(from);
+
+    app.choose("sidebar-tags-toggle");
+    let mut filter = Vec::new();
+    for i in 0..18 {
+        let tag = format!("area{}/tag{:03}", i % 20 / 2, i % 20 / 2);
+        let sidebar = app.sidebar.clone();
+        let started = Instant::now();
+        app.ui
+            .cx
+            .update(|cx| sidebar.update(cx, |s, cx| s.toggle_tag(&tag, cx)));
+        app.ui.frame();
+        filter.push(ms(started.elapsed()));
+    }
+    assert!(app.update(|s, _, _| s.active_tags().is_empty()));
+
+    let mut open_dialog = Vec::new();
+    let mut keystroke = Vec::new();
+    for _ in 0..7 {
+        let sidebar = app.sidebar.clone();
+        let started = Instant::now();
+        app.ui
+            .cx
+            .update_window(app.ui.window, |_, window, cx| {
+                let ids = vec!["n00000".into()];
+                sidebar.update(cx, |s, cx| s.open_move(ids, window, cx));
+            })
+            .unwrap();
+        app.ui.frame();
+        open_dialog.push(ms(started.elapsed()));
+        app.settle();
+        for key in ["0", "7"] {
+            let started = Instant::now();
+            app.ui.press(key);
+            keystroke.push(ms(started.elapsed()));
+        }
+        assert!(!app.destinations().is_empty() && app.destinations().len() < 100);
+        app.press("escape");
+        app.pass(Duration::from_secs(1));
+    }
+
+    let repository = app.ui.cx.update(|cx| {
+        let sync = sync::global(cx);
+        sync.read(cx).repository().unwrap().clone()
+    });
+    let moved_to = |parent: &str| {
+        let repository = repository.lock().unwrap();
+        let node = repository.get("n00999").unwrap();
+        node.parent_id.as_deref() == Some(parent)
+    };
+    let mut ui_thread = Vec::new();
+    let mut stored = Vec::new();
+    for parent in ["f001", "f000", "f001"] {
+        let store = app.store.clone();
+        let ids = big_ids.clone();
+        let started = Instant::now();
+        app.ui
+            .cx
+            .update(|cx| store.update(cx, |s, cx| s.move_nodes(ids, Some(parent), cx)));
+        // Shown before it is written: nothing has run the write yet.
+        app.ui
+            .cx
+            .update_window(app.ui.window, |_, window, cx| window.draw(cx).clear(cx))
+            .unwrap();
+        ui_thread.push(ms(started.elapsed()));
+        while !moved_to(parent) {
+            app.ui.cx.run_until_parked();
+            std::thread::yield_now();
+        }
+        stored.push(ms(started.elapsed()));
+        app.settle();
+    }
+
     for (what, times, limit) in [
+        ("frame during a drag", &mut drag, 8.3),
+        ("tag filter toggle", &mut filter, 16.0),
+        ("opening the move dialog", &mut open_dialog, 8.3),
+        ("a keystroke in the move dialog", &mut keystroke, 8.3),
+        ("moving 1,000, UI thread", &mut ui_thread, 16.0),
+        ("moving 1,000, until stored", &mut stored, 1000.0),
         ("rows rebuild", &mut rebuild, 8.3),
         ("frame while scrolling", &mut scroll, 8.3),
         ("search keystroke after the debounce", &mut search, 16.0),
@@ -970,5 +1804,60 @@ fn main() {
         ),
         ("it_looks_right_light", it_looks_right_light),
         ("it_looks_right_dark", it_looks_right_dark),
+        (
+            "a_right_click_acts_on_the_selection_only_from_inside_it",
+            a_right_click_acts_on_the_selection_only_from_inside_it,
+        ),
+        (
+            "menus_work_from_the_keyboard_and_give_focus_back",
+            menus_work_from_the_keyboard_and_give_focus_back,
+        ),
+        (
+            "new_items_are_made_inside_the_folder_and_from_templates",
+            new_items_are_made_inside_the_folder_and_from_templates,
+        ),
+        (
+            "a_drag_is_only_offered_places_it_can_go",
+            a_drag_is_only_offered_places_it_can_go,
+        ),
+        (
+            "a_dragged_selection_moves_together_without_flattening",
+            a_dragged_selection_moves_together_without_flattening,
+        ),
+        (
+            "a_small_move_is_a_click_and_escape_cancels_a_drag",
+            a_small_move_is_a_click_and_escape_cancels_a_drag,
+        ),
+        (
+            "a_drag_opens_folders_and_scrolls_at_the_edges",
+            a_drag_opens_folders_and_scrolls_at_the_edges,
+        ),
+        (
+            "the_move_dialog_offers_only_places_the_nodes_can_go",
+            the_move_dialog_offers_only_places_the_nodes_can_go,
+        ),
+        (
+            "the_tag_filter_combines_with_search_and_matches_children",
+            the_tag_filter_combines_with_search_and_matches_children,
+        ),
+        (
+            "deleting_a_tag_takes_its_children_and_asks_first_when_used",
+            deleting_a_tag_takes_its_children_and_asks_first_when_used,
+        ),
+        (
+            "tags_on_an_item_are_edited_from_its_menu",
+            tags_on_an_item_are_edited_from_its_menu,
+        ),
+        (
+            "the_tags_panel_resizes_and_keeps_its_height",
+            the_tags_panel_resizes_and_keeps_its_height,
+        ),
+        ("actions_look_right_light", actions_look_right_light),
+        ("actions_look_right_dark", actions_look_right_dark),
+        #[cfg(unix)]
+        (
+            "a_move_that_fails_leaves_the_tree_as_it_was",
+            a_move_that_fails_leaves_the_tree_as_it_was,
+        ),
     ]);
 }

@@ -260,16 +260,115 @@ impl LibraryStore {
         })
     }
 
+    /// Shown at once, and put back if the write fails.
     pub fn move_nodes(
         &mut self,
         ids: Vec<String>,
         parent: Option<&str>,
         cx: &mut Context<Self>,
     ) {
+        let shown = match &mut self.library {
+            Some(library) => library.reparent(&ids, parent),
+            None => Vec::new(),
+        };
+        let repository = self.repository.clone();
         let parent = parent.map(str::to_owned);
-        self.edit(cx, move |r| {
-            let moved = r.move_many(&ids, parent.as_deref(), now_ms())?;
+        let target = parent.clone();
+        let done = self.edit(cx, move |r| {
+            let moved = r.move_many(&ids, target.as_deref(), now_ms())?;
             Ok(((), moved))
+        });
+        if !shown.is_empty() {
+            cx.notify();
+        }
+        cx.spawn(async move |this, cx| {
+            if done.await.is_some() {
+                return;
+            }
+            this.update(cx, |this, cx| {
+                this.put_back(repository, shown, parent.as_deref(), cx)
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn put_back(
+        &mut self,
+        repository: Option<SharedRepository>,
+        shown: Vec<(Arc<str>, Option<Arc<str>>)>,
+        moved_to: Option<&str>,
+        cx: &mut Context<Self>,
+    ) {
+        let same = matches!(
+            (&self.repository, &repository),
+            (Some(a), Some(b)) if Arc::ptr_eq(a, b)
+        );
+        let (true, Some(library)) = (same, &mut self.library) else {
+            return;
+        };
+        for (id, was) in shown {
+            // Unless sync has since put it somewhere else.
+            let parent = library.slot(&id).and_then(|s| library.get(s)?.parent);
+            if parent.and_then(|p| Some(library.get(p)?.id)) == moved_to {
+                library.reparent(&[id], was.as_deref());
+            }
+        }
+        cx.notify();
+    }
+
+    /// A new note with the template's content, media and tags. Resolves to its id.
+    // ponytail: `{title}` and `{date}` fields stay as typed; filling them needs a text rewrite in core.
+    pub fn create_from_template(
+        &mut self,
+        template: &str,
+        name: &str,
+        parent: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<String>> {
+        let (template, name, parent) = (
+            template.to_owned(),
+            name.to_owned(),
+            parent.map(str::to_owned),
+        );
+        self.edit(cx, move |r| {
+            let doc = r.load_document(&template)?;
+            let tags = r.get(&template).map(|n| n.tags.clone()).unwrap_or_default();
+            let node = r.create_document(&name, parent.as_deref(), &doc, now_ms())?;
+            if !tags.is_empty() {
+                r.set_tags(&node.id, tags, now_ms())?;
+            }
+            Ok((node.id.clone(), vec![node.id]))
+        })
+    }
+
+    /// Copies a note into the templates folder, creating that if need be.
+    pub fn save_as_template(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(library) = &self.library else {
+            return Self::not_ready(cx);
+        };
+        let Some(source) = library.slot(id).and_then(|s| library.get(s)) else {
+            return;
+        };
+        let shown = source.name.to_owned();
+        let name = match library.templates_root() {
+            Some(root) => library.unique_name(source.name, Some(root)),
+            None => shown.clone(),
+        };
+        let id = id.to_owned();
+        let done = self.edit(cx, move |r| {
+            let doc = r.load_document(&id)?;
+            let root = r.ensure_templates_root(now_ms())?;
+            let node = r.create_document(&name, Some(&root.id), &doc, now_ms())?;
+            Ok(((), vec![root.id, node.id]))
+        });
+        cx.spawn(async move |_, cx| {
+            if done.await.is_some() {
+                cx.update(|cx| {
+                    let text = ui::t!(cx, library.templates.savedAsTemplate, name = shown);
+                    ui::toast(text, ui::icons::TEMPLATE, cx);
+                });
+            }
         })
         .detach();
     }
