@@ -1062,7 +1062,8 @@ pub(crate) fn embed(latex: &str) -> Any {
 /// Inserts `d` into `t` at byte `at`, each run with exactly its own marks.
 pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &NodeData) {
     let rich = d.kind.is_rich();
-    let (mut idx, mut off) = (at as u32, 0);
+    let mut runs = Vec::new();
+    let mut off = 0;
     for (n, m) in d.runs() {
         let attrs = if rich { mark_attrs(&m) } else { Attrs::new() };
         let end = off + n;
@@ -1070,8 +1071,7 @@ pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &N
         for (o, _) in d.text[off..end].match_indices(OBJECT) {
             let o = off + o;
             if o > cur {
-                t.insert_with_attributes(txn, idx, &d.text[cur..o], attrs.clone());
-                idx += (o - cur) as u32;
+                runs.push((Any::from(&d.text[cur..o]), attrs.clone()));
             }
             let value = d
                 .inline
@@ -1084,20 +1084,15 @@ pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &N
                         .find(|(p, _)| *p == o)
                         .map(|(_, latex)| embed(latex))
                 });
-            if let Some(value) = value {
-                t.insert_embed_with_attributes(txn, idx, value, attrs.clone());
-            } else {
-                t.insert_with_attributes(txn, idx, " ", attrs.clone());
-            }
-            idx += 1;
+            runs.push((value.unwrap_or_else(|| " ".into()), attrs.clone()));
             cur = o + 1;
         }
         if cur < end {
-            t.insert_with_attributes(txn, idx, &d.text[cur..end], attrs);
-            idx += (end - cur) as u32;
+            runs.push((Any::from(&d.text[cur..end]), attrs));
         }
         off = end;
     }
+    t.insert_runs(txn, at as u32, runs);
 }
 
 fn prelim(d: &NodeData, style: &Props) -> MapPrelim {
