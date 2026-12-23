@@ -25,6 +25,7 @@ pub mod page;
 pub mod pdf;
 pub mod shape;
 pub mod text;
+pub(crate) mod widget;
 
 #[derive(Clone, Copy)]
 pub struct Caps {
@@ -47,9 +48,10 @@ pub fn caps(kind: &BlockKind) -> Caps {
         BlockKind::Pdf { .. } => (true, false, false, None),
         BlockKind::Audio { .. } => (false, false, false, None),
         BlockKind::Shape { .. } => (false, false, true, None),
-        BlockKind::CodeOutput { .. } | BlockKind::Image(_) | BlockKind::Flag { .. } => {
-            (false, false, false, None)
-        }
+        BlockKind::CodeOutput { .. }
+        | BlockKind::Widget { .. }
+        | BlockKind::Image(_)
+        | BlockKind::Flag { .. } => (false, false, false, None),
     };
     Caps {
         backdrop,

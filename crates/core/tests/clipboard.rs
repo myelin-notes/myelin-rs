@@ -150,6 +150,11 @@ fn rich() -> (Document, LayerId) {
             source: OutputSource::Snapshot(run_output()),
             sizing: Sizing::Manual,
         },
+        BlockKind::Widget {
+            html: "<title>é</title>".into(),
+            state: Some(r#"{"n":1}"#.into()),
+            sizing: Sizing::Manual,
+        },
         BlockKind::Pdf {
             blob: blob.clone(),
             pages: vec![[600., 800.], [600., 800.], [600., 800.]],
@@ -283,7 +288,7 @@ fn every_kind_and_unread_field_survives_a_paste_into_another_document() {
     let mut peer = Document::load(&target.encode()).unwrap();
     let empty = target.encode();
     let pasted = target.paste_elements(&clip, to, [10., 20.]);
-    assert_eq!(pasted.len(), 9);
+    assert_eq!(pasted.len(), 10);
     assert_eq!(
         target.blobs.get(&sha256_hex(b"media")).unwrap()[..],
         *b"media"

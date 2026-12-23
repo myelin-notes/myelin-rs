@@ -522,8 +522,20 @@ fn positive(v: f32) -> bool {
     v.is_finite() && v > 0.
 }
 
-/// Puts `kind` in the form the reader returns; false when the reader would hide it.
-pub(crate) fn admit(kind: &mut BlockKind) -> bool {
+/// Most a writer stores in a widget, in UTF-8 bytes. Both sit inline in the document, and readers take any size.
+pub const MAX_WIDGET_HTML: usize = 256 * 1024;
+pub const MAX_WIDGET_STATE: usize = 64 * 1024;
+
+pub(crate) fn widget_state_fits(state: Option<&str>) -> bool {
+    state.is_none_or(|json| {
+        json.len() <= MAX_WIDGET_STATE
+            && serde_json::from_str::<serde::de::IgnoredAny>(json).is_ok()
+    })
+}
+
+/// Puts `kind` in the form the reader returns; false when the reader would hide it or it is over a
+/// writer's limit. What `was` already holds is never refused.
+pub(crate) fn admit(kind: &mut BlockKind, was: Option<&BlockKind>) -> bool {
     match kind {
         BlockKind::Page(page) => {
             page.settle();
@@ -541,6 +553,14 @@ pub(crate) fn admit(kind: &mut BlockKind) -> bool {
         }
         // A recording and its captions have their own writers.
         BlockKind::Audio { blob, transcript } => blob.is_none() && transcript.is_empty(),
+        BlockKind::Widget { html, state, .. } => {
+            let (old_html, old_state) = match was {
+                Some(BlockKind::Widget { html, state, .. }) => (Some(html), Some(state)),
+                _ => (None, None),
+            };
+            (html.len() <= MAX_WIDGET_HTML || old_html == Some(html))
+                && (widget_state_fits(state.as_deref()) || old_state == Some(state))
+        }
         _ => true,
     }
 }
@@ -582,6 +602,13 @@ pub enum BlockKind {
     },
     CodeOutput {
         source: OutputSource,
+        sizing: Sizing,
+    },
+    /// Untrusted content: core stores both strings and never runs or renders them.
+    Widget {
+        html: Arc<str>,
+        /// The JSON the widget last saved, as text and unchecked; `None` until it saves.
+        state: Option<Arc<str>>,
         sizing: Sizing,
     },
 }
@@ -733,6 +760,21 @@ pub(crate) fn string(v: Option<Out>) -> Option<String> {
     }
 }
 
+/// Shares the stored string, for values too large to copy on each projection.
+fn shared_string(v: Option<Out>) -> Option<Arc<str>> {
+    match v {
+        Some(Out::Any(Any::String(s))) => Some(s),
+        _ => None,
+    }
+}
+
+fn sizing(txn: &impl ReadTxn, m: &MapRef) -> Sizing {
+    match m.get(txn, "auto_size") {
+        Some(Out::Any(Any::Bool(false))) => Sizing::Manual,
+        _ => Sizing::Automatic,
+    }
+}
+
 fn color(txn: &impl ReadTxn, m: &MapRef) -> u32 {
     number(m.get(txn, "color"))
         .filter(|&c| (c as f32).is_finite())
@@ -872,12 +914,16 @@ pub(crate) fn parse(txn: &impl ReadTxn, id: BlockId, m: &MapRef) -> Option<Block
                 },
                 (None, None) => OutputSource::Empty { placement },
             };
-            let sizing = match m.get(txn, "auto_size") {
-                Some(Out::Any(Any::Bool(false))) => Sizing::Manual,
-                _ => Sizing::Automatic,
-            };
-            BlockKind::CodeOutput { source, sizing }
+            BlockKind::CodeOutput {
+                source,
+                sizing: sizing(txn, m),
+            }
         }
+        "widget" => BlockKind::Widget {
+            html: shared_string(m.get(txn, "html")).unwrap_or_default(),
+            state: shared_string(m.get(txn, "state")),
+            sizing: sizing(txn, m),
+        },
         "shape" => {
             let pts: Vec<f32> = match m.get(txn, "pts") {
                 Some(Out::Any(Any::Buffer(b))) if b.len() % 4 == 0 => {
@@ -1025,6 +1071,19 @@ pub(crate) fn kind_fields(k: &BlockKind) -> Vec<(&'static str, Any)> {
             }
             fields
         }
+        BlockKind::Widget {
+            html,
+            state,
+            sizing,
+        } => vec![
+            ("kind", Any::from("widget")),
+            ("html", Any::String(html.clone())),
+            (
+                "state",
+                state.as_ref().map_or(Any::Null, |s| Any::String(s.clone())),
+            ),
+            ("auto_size", Any::from(*sizing == Sizing::Automatic)),
+        ],
         BlockKind::Shape {
             shape,
             color,

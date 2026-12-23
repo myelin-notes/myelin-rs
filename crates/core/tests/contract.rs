@@ -652,6 +652,26 @@ fn block(d: &mut Diff, doc: &Document, id: Id, mine: &RawBlock) {
             let theirs = doc.output_provenance(id).map(|p| (u(p.frame), u(p.node)));
             d.eq(&what, theirs, authored.or(live));
         }
+        BlockKind::Widget {
+            html,
+            state,
+            sizing,
+        } => {
+            let stored = |k: &str| match mine.fields.get(k) {
+                Some(Any::String(s)) => Some(s.to_string()),
+                _ => None,
+            };
+            let manual = mine.fields.get("auto_size") == Some(&Any::Bool(false));
+            d.eq(
+                &what,
+                (
+                    html.to_string(),
+                    state.as_deref().map(str::to_owned),
+                    *sizing == Sizing::Manual,
+                ),
+                (string("html"), stored("state"), manual),
+            );
+        }
         BlockKind::Pdf { blob, .. } => {
             let media = match &mine.fields["pdfSource"] {
                 Any::Array(a) => raw::digest(&a[0]),
@@ -1051,7 +1071,7 @@ fn add_media(
     page: Id,
     pick: &mut dyn FnMut(usize) -> usize,
 ) {
-    let kind = match pick(4) {
+    let kind = match pick(5) {
         0 => BlockKind::Shape {
             shape: [
                 Shape::Line([[0., 1.], [1., 0.25]]),
@@ -1074,6 +1094,11 @@ fn add_media(
         2 => BlockKind::Audio {
             blob: None,
             transcript: vec![],
+        },
+        3 => BlockKind::Widget {
+            html: format!("<p>{x}</p>").into(),
+            state: (pick(2) == 0).then(|| y.to_string().into()),
+            sizing: Sizing::Automatic,
         },
         _ => {
             let node = d
@@ -1105,7 +1130,9 @@ fn edit_media(d: &mut Document, pick: &mut dyn FnMut(usize) -> usize) {
         .filter(|b| {
             matches!(
                 b.kind,
-                BlockKind::Audio { .. } | BlockKind::CodeOutput { .. }
+                BlockKind::Audio { .. }
+                    | BlockKind::CodeOutput { .. }
+                    | BlockKind::Widget { .. }
             )
         })
         .collect();
@@ -1138,6 +1165,19 @@ fn edit_media(d: &mut Document, pick: &mut dyn FnMut(usize) -> usize) {
             };
             d.set_audio_source(b.id, source);
         }
+        (BlockKind::Widget { .. }, 0) => {
+            let state = format!("[{}]", rect[1]);
+            assert!(d.set_widget_state(b.id, (pick(3) > 0).then_some(&*state)));
+        }
+        (BlockKind::Widget { state, sizing, .. }, 1) => d.set_kind(
+            b.id,
+            BlockKind::Widget {
+                html: format!("<b>{}</b>", rect[2]).into(),
+                state: state.clone(),
+                sizing: *sizing,
+            },
+        ),
+        (BlockKind::Widget { .. }, _) => d.set_output_rect(b.id, rect, OutputEdit::Resize),
         (_, 0) => d.set_output_rect(b.id, rect, OutputEdit::Pin),
         (_, 1) => d.set_output_rect(b.id, rect, OutputEdit::Resize),
         _ => _ = d.snapshot_output(b.id, rect, run()),

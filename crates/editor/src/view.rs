@@ -825,6 +825,7 @@ impl CanvasView {
                     }
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
                     BlockKind::CodeOutput { .. } => {}
+                    BlockKind::Widget { .. } => crate::blocks::widget::prepare(&mut ctx, srgb),
                     BlockKind::Shape { .. } => {} // drawn with the ink so it layers and previews drags like a stroke
                 }
                 if start < ctx.quads.len() {

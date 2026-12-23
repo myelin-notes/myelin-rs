@@ -3,7 +3,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 
 use editor::session::{Handle, Phase, Session, Tool};
 use myelin_core::{
-    block::{BlockId, BlockKind},
+    block::{BlockId, BlockKind, Sizing},
     doc::{Document, ElementHandle, LayerId},
     shape::Shape,
     stroke,
@@ -428,4 +428,29 @@ fn a_group_of_ink_and_a_shape_turns_as_one_step() {
     assert!(d.replay_canvas_history(false) == myelin_core::doc::HistoryResult::Applied);
     assert_eq!([width(&d, &ink), width(&d, &attached)], before);
     assert_eq!(block(&d, shaped), (rect, [1.0; 2], 0.0));
+}
+
+#[test]
+fn dragging_a_widgets_edge_fixes_its_size_and_keeps_its_source_and_state() {
+    let (mut d, mut s, l) = setup();
+    let widget = |sizing| BlockKind::Widget {
+        html: "<script>1</script>".into(),
+        state: Some("[1]".into()),
+        sizing,
+    };
+    let id = d
+        .add_block(l, [100., 100., 300., 200.], widget(Sizing::Automatic))
+        .unwrap();
+    click(&mut s, &mut d, [200., 150.]);
+    let from = s.outline(&d).unwrap().handle(Handle::BottomRight, 4.0);
+    gesture(&mut s, &mut d, &[from, [from[0] + 60., from[1] + 40.]]);
+    let kept = |d: &Document| d.find_block(id).unwrap().1.clone();
+    near(kept(&d).rect, [100., 100., 360., 240.]);
+    assert_eq!(kept(&d).kind, widget(Sizing::Manual));
+
+    let from = s.outline(&d).unwrap().handle(Handle::BottomRight, 4.0);
+    gesture(&mut s, &mut d, &[from, [110., 105.]]);
+    near(kept(&d).rect, [100., 100., 160., 40.]);
+    let reopened = Document::load(&d.encode()).unwrap();
+    assert_eq!(kept(&reopened).kind, widget(Sizing::Manual));
 }

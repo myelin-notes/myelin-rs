@@ -333,23 +333,6 @@ fn fixed_size(doc: &Document, e: &ElementHandle) -> bool {
     )
 }
 
-/// The placement of a code output card, if selected.
-fn code_card(doc: &Document, e: &ElementHandle) -> Option<OutputPlacement> {
-    let ElementHandle::Block(id) = e else {
-        return None;
-    };
-    match doc.find_block(*id) {
-        Some((
-            _,
-            Block {
-                kind: BlockKind::CodeOutput { source, .. },
-                ..
-            },
-        )) => Some(source.placement()),
-        _ => None,
-    }
-}
-
 /// What the selection toolbar shows for an element that can hang in a page's text.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub struct AnchorUi {
@@ -453,6 +436,9 @@ fn handle_drag(
     match kind {
         Some(BlockKind::CodeOutput { .. }) => {
             kept_above(rect, handle, myelin_core::code::MIN_SIZE)
+        }
+        Some(BlockKind::Widget { .. }) => {
+            kept_above(rect, handle, crate::blocks::widget::MIN_SIZE)
         }
         Some(BlockKind::Text { .. }) => kept_above(rect, handle, [MIN_W, 1.0]),
         _ => rect,
@@ -671,7 +657,11 @@ impl Session {
                     shape: Shape::Line(_),
                     ..
                 }) => &CORNERS,
-                Some(BlockKind::CodeOutput { .. } | BlockKind::Shape { .. }) => &ALL,
+                Some(
+                    BlockKind::CodeOutput { .. }
+                    | BlockKind::Widget { .. }
+                    | BlockKind::Shape { .. },
+                ) => &ALL,
                 Some(BlockKind::Page(_)) => &SIDES,
                 _ => &CORNERS,
             },
@@ -872,7 +862,10 @@ impl Session {
             return None;
         }
         if let ElementHandle::Block(id) = e
-            && code_card(doc, e).is_some()
+            && matches!(
+                doc.find_block(*id)?.1.kind,
+                BlockKind::CodeOutput { .. } | BlockKind::Widget { .. }
+            )
         {
             doc.set_output_rect(*id, rect, edit);
             self.output_rects.remove(id);

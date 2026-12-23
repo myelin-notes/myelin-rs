@@ -1436,7 +1436,7 @@ fn block<T: ReadTxn>(id: Id, m: &MapRef, t: &T) -> Option<Block> {
                 && crop[0] + crop[2] <= w
                 && crop[1] + crop[3] <= h
         }
-        "flag" => true,
+        "flag" | "widget" => true,
         "latex" => text(&f, "src").is_some(),
         "page" => {
             let stores = matches!(m.get(t, "nodeOrder"), Some(Out::YArray(_)))

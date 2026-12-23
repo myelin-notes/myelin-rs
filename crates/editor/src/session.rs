@@ -862,6 +862,7 @@ impl Session {
             | BlockKind::Page(_)
             | BlockKind::Shape { .. }
             | BlockKind::CodeOutput { .. }
+            | BlockKind::Widget { .. }
             | BlockKind::Image(_)
             | BlockKind::Flag { .. } => None,
         }

@@ -2147,7 +2147,10 @@ impl Document {
         mut kind: BlockKind,
         extra: Vec<(&'static str, Any)>,
     ) -> Option<BlockId> {
-        if self.layer_locked(layer) || !block::admit(&mut kind) || !block::valid_rect(rect) {
+        if self.layer_locked(layer)
+            || !block::admit(&mut kind, None)
+            || !block::valid_rect(rect)
+        {
             return None;
         }
         if let BlockKind::Page(p) = &mut kind {
@@ -2429,13 +2432,17 @@ impl Document {
         let pdf = self.updated_pdf_anchor(id, rect);
         let into_frame = self.anchor_inverse(id);
         self.edit_block(id, LOCAL, |el, write| {
-            let BlockKind::CodeOutput { source, sizing } = &mut el.kind else {
-                return;
+            let (source, sizing) = match &mut el.kind {
+                BlockKind::CodeOutput { source, sizing } => (Some(source), sizing),
+                BlockKind::Widget { sizing, .. } => (None, sizing),
+                _ => return,
             };
             match edit {
                 OutputEdit::Pin => {
-                    if let OutputSource::Live { placement, .. }
-                    | OutputSource::Empty { placement } = source
+                    if let Some(
+                        OutputSource::Live { placement, .. }
+                        | OutputSource::Empty { placement },
+                    ) = source
                         && *placement == OutputPlacement::Attached
                     {
                         *placement = OutputPlacement::Pinned;
@@ -2479,6 +2486,31 @@ impl Document {
                 .get(&self.doc.transact(), "saved"),
         )
         .filter(|payload| !payload.is_empty())
+    }
+
+    /// Saves what a running widget handed over, `None` to clear it. This is use of the widget and not
+    /// an edit of the canvas, so it is outside undo and a lock does not stop it; `set_kind` is the
+    /// undoable way to replace the state. False when nothing could be saved.
+    pub fn set_widget_state(&mut self, id: BlockId, state: Option<&str>) -> bool {
+        let Some((layer, block)) = self.find_block(id) else {
+            return false;
+        };
+        let BlockKind::Widget { state: old, .. } = &block.kind else {
+            return false;
+        };
+        if old.as_deref() == state {
+            return true;
+        }
+        if !block::widget_state_fits(state) {
+            return false;
+        }
+        let Some(map) = self.block_map(layer, id) else {
+            return false;
+        };
+        let value = state.map_or(Any::Null, Any::from);
+        map.insert(&mut self.doc.transact_mut_with(REMOTE), "state", value);
+        self.project_pending();
+        true
     }
 
     /// Persist the displayed rect and unlink a live card in one update, retaining its sizing mode.
@@ -2556,7 +2588,7 @@ impl Document {
 
     /// A page's nodes are never touched here; edit them with the node methods.
     pub fn set_kind(&mut self, id: BlockId, mut kind: BlockKind) {
-        if !block::admit(&mut kind) {
+        if !block::admit(&mut kind, self.find_block(id).map(|(_, b)| &b.kind)) {
             return;
         }
         if !matches!(kind, BlockKind::Page(_))

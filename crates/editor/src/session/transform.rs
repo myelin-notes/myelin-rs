@@ -87,10 +87,10 @@ impl Similarity {
         let to = self.point(origin);
         let d = [to[0] - origin[0], to[1] - origin[1]];
         // Pages and flags only move: ink cannot follow a page transform yet, a flag has no size.
-        // A code card scales as drawn, the rest re-lay out in a larger box.
+        // A card scales as drawn, the rest re-lay out in a larger box.
         let (size, scale) = match b.kind {
             BlockKind::Page(_) | BlockKind::Flag { .. } => (1.0, 1.0),
-            BlockKind::CodeOutput { .. } => (1.0, self.by),
+            BlockKind::CodeOutput { .. } | BlockKind::Widget { .. } => (1.0, self.by),
             _ => (self.by, 1.0),
         };
         // A turn goes into the transform alone, so a concurrent move of the rect survives it.
