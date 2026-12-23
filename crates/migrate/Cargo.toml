@@ -1,0 +1,18 @@
+[package]
+name = "migrate"
+version.workspace = true
+edition.workspace = true
+
+[dependencies]
+myelin-core.workspace = true
+yrs.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+base64.workspace = true
+hayro.workspace = true
+svgtypes = "0.16"
+ratex-parser = "0.1.16"
+ratex-layout = "0.1.16"
+ratex-types = "0.1.16"
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "gif", "webp"] }

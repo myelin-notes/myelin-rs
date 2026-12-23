@@ -4146,6 +4146,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "migrate"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hayro",
+ "image",
+ "myelin-core",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "svgtypes",
+ "yrs",
+]
+
+[[package]]
 name = "mimalloc"
 version = "0.1.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
