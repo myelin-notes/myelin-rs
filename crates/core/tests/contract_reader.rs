@@ -1104,6 +1104,10 @@ fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
     }
 
     // Merged cells: (first position, row UUID, column) decides who takes contested positions.
+    let mut row_at = BTreeMap::new();
+    for (i, r) in rows.iter().enumerate() {
+        row_at.entry(*r).or_insert(i);
+    }
     let mut merged = Vec::new();
     for (id, r) in &stored {
         let owners: BTreeSet<_> = r
@@ -1124,17 +1128,14 @@ fn table<T: ReadTxn>(m: &MapRef, t: &T) -> Table {
                     .collect(),
                 _ => Vec::new(),
             };
-            let own = (
-                rows.iter().position(|r| r == id),
-                columns.iter().position(|x| x == c),
-            );
+            let own = (row_at.get(id).copied(), columns.iter().position(|x| x == c));
             let hull = |own: Option<usize>, others: Vec<usize>| {
                 let all = || own.into_iter().chain(others.iter().copied());
                 Some((all().min()?, all().max()?))
             };
             let at_row = members("rows")
                 .iter()
-                .filter_map(|m| rows.iter().position(|r| Some(*r) == id_of(m)))
+                .filter_map(|m| row_at.get(&id_of(m)?).copied())
                 .collect();
             let at_col = members("cols")
                 .iter()

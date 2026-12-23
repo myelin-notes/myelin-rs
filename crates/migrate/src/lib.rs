@@ -9,10 +9,12 @@ mod pdf;
 mod report;
 mod source;
 mod text;
+mod verify;
 
 pub use media::{Media, MediaState, MediaUse};
 pub use report::{Category, Note, Report, What};
 pub use source::{Legacy, Refused, Revision};
+pub use verify::{Class, Finding, Verdict, verify};
 
 use element::{Anchor, Element, Kind};
 use myelin_core::{
