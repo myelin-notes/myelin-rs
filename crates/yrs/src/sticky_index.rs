@@ -256,6 +256,20 @@ impl StickyIndex {
         Some(ID::new(item.ptr.id.client, item.ptr.id.clock + item.start))
     }
 
+    /// The same position in the redone copy of what it names, `None` when there is no copy.
+    pub fn redone<T: ReadTxn>(&self, txn: &T) -> Option<Self> {
+        let (IndexScope::Relative(id) | IndexScope::Nested(id)) = &self.scope else {
+            return None;
+        };
+        let item = txn.store().follow_redone(id)?;
+        let copy = ID::new(item.ptr.id.client, item.ptr.id.clock + item.start);
+        let scope = match &self.scope {
+            IndexScope::Relative(_) => IndexScope::Relative(copy),
+            _ => IndexScope::Nested(copy),
+        };
+        (copy != *id).then(|| Self::new(scope, self.assoc))
+    }
+
     pub fn at<T: ReadTxn>(
         txn: &T,
         branch: BranchPtr,

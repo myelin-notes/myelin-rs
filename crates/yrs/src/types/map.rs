@@ -214,6 +214,21 @@ pub trait Map: AsRef<Branch> + Sized {
         }
     }
 
+    /// Like [Map::insert], but undo and redo treat the new value as the redone copy of the one it
+    /// replaces, so a correction outside the undo history doesn't conflict with it.
+    fn supersede<K>(&self, txn: &mut TransactionMut, key: K, value: Any)
+    where
+        K: Into<Arc<str>>,
+    {
+        let key = key.into();
+        let last = |map: &Self| map.as_ref().map.get(&key).copied();
+        let replaced = last(self);
+        self.insert(txn, key.clone(), value);
+        if let (Some(mut old), Some(new)) = (replaced, last(self)) {
+            old.redone = Some(*new.id());
+        }
+    }
+
     /// Tries to update a value stored under a given `key` within current map, if it's different
     /// from the current one. Returns `true` if the value was updated, `false` otherwise.
     ///
