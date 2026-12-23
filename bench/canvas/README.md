@@ -223,7 +223,7 @@ D57 adds a sparse 16-byte-per-sample full-precision record on the outlier path; 
 
 ## Deep cuts, page-heavy and PDF-scale workloads
 
-Draft method. No timings are claimed here. From this directory:
+Results are under [Final measurements](#final-measurements). From this directory:
 
 ```sh
 cargo build --release --offline --locked
@@ -241,3 +241,69 @@ Defaults are 3 trials, depths 1,8,64,256 in layers of 10,000 and 100,000 strokes
 - pdf-scale: resize, page reorder, attach, release, precise erase, page removal, frame deletion and undo. The run fails if the resize or reorder update size depends on the ink count.
 
 The first trial compares UUID locations, geometry and free-layer paint order between both peers and a reload, and rejects a second visible instance of a UUID. The `probe_undo_delete_page` step is the exception: it requires the peer to match the reload and prints on stderr how many UUIDs the undoing replica still draws differently. A nonzero count is a defect, not an accepted result.
+
+## Final measurements
+
+Taken on 22 December 2026 on an M4 Mac with nothing else running, release build of `6b96253`. The placement and density rows include the reorder fix described below. Medians of three runs unless noted. Times are CPU work in core; there is no GPU, layout, disk or network work. The earlier datasets in this folder are unchanged.
+
+`run.py R 3`, against the R rows recorded for D5. R runs the core in use. Its D5 rows are the core after D4, which rewrote a stroke to move or recolour it and had no undo for free ink.
+
+| 100,000 strokes | 12 samples, D5 | 12 samples, final | 96 samples, D5 | 96 samples, final |
+|---|---:|---:|---:|---:|
+| Snapshot bytes | 11,400,164 | 11,400,452 | 78,700,164 | 78,700,452 |
+| Live memory MB | 32.2 | 37.9 | 176.3 | 182.0 |
+| Load ms | 28.4 | 30.2 | 145.2 | 121.4 |
+| Save ms | 2.17 | 1.69 | 6.60 | 5.69 |
+| Append ms, local / remote | 0.016 / 0.012 | 0.015 / 0.022 | 0.023 / 0.017 | 0.021 / 0.028 |
+| Move 100 strokes ms, local / remote | 1.09 / 0.10 | 0.21 / 0.19 | 3.96 / 0.23 | 0.37 / 0.37 |
+| Recolour 100 strokes ms | 1.06 | 0.12 | 4.00 | 0.24 |
+
+With half of the 100,000 long strokes moved and recoloured, the snapshot is 84.4 MB (78.7 before), live memory 231 MB (176) and load 240 ms (146). The original geometry now stays and the edits are stored beside it.
+
+### Undo memory
+
+`target/release/canvas-matrix history CASE COUNT` prints the case, the count, the bytes of memory the undo steps hold, the growth of the snapshot and the milliseconds to undo one step. The canvas holds 100,000 strokes.
+
+| Case | Memory per step | Undo ms per step |
+|---|---:|---:|
+| draw, move, recolour, reorder | 450 bytes | 0.003 to 0.07 |
+| cut | 450 bytes | 0.50 |
+| delete | 610 bytes | 5.9 |
+| draw, 10,000 steps | 489 bytes | 0.67 |
+| move 10,000 strokes in one step | 640 bytes | 8.5 |
+| delete 10,000 strokes in one step | 1.5 MB | 6.2 |
+
+A deleted stroke is held until its step leaves the history. Undoing a deletion takes 6 ms for one stroke and for 10,000, because the layer is read again.
+
+### Leftovers of erased pieces
+
+`target/release/canvas-matrix leftovers PIECES` cuts a 10,000 stroke canvas, styles every piece on its own and then erases some. With 500 cuts the snapshot goes from 1,140,451 bytes to 2,435,463 after moving and recolouring all 10,500 pieces, about 113 bytes each, and to 2,628,463 after 1,000 of them are erased. Properties of erased pieces stay so that undo and a concurrent edit can bring them back. Accepted: the cost is bounded by the pieces that were styled.
+
+### Markers
+
+Moving one element in the stacking order of 100,000 strokes takes 17 µs locally and 16 µs remotely. The first final run measured 1.85 ms: planning a move had begun to collect every stroke of the layer, which only layers with imported strokes need. It now skips that.
+
+| Strokes moved on their own, of 100,000 | Snapshot growth | Bulk edit ms | Next edit and projection ms |
+|---:|---:|---:|---:|
+| 1,000 | 0.14 MB | 4.1 | 2.1 |
+| 10,000 | 1.39 MB | 72 | 2.5 |
+| 50,000 | 6.93 MB | 1,479 | 13.7 |
+
+The last row moves every second stroke by one step at once and holds about 56 MB. No command selects such a pattern in practice, and later edits stay fast. Accepted.
+
+### Cuts, pages and PDFs
+
+| Step | Local ms | Remote ms |
+|---|---:|---:|
+| Cut a stroke that already has 256 nested cuts, 100,000 strokes | 0.51 | 0.43 |
+| Undo it / redo it | 0.50 / 0.48 | 0.38 / 0.36 |
+| Cut 256 strokes in one gesture, 100,000 strokes | 4.1 | 2.6 |
+| Move attached ink to another page, 10,000 attached | 0.30 | 0.23 |
+| Release or precisely erase one attached stroke, 1,000 attached | 1.6 / 2.4 | 1.6 / 2.4 |
+| The same, 10,000 attached to pages | 22 / 31 | 22 / 30 |
+| Release or precisely erase one PDF annotation, 4,000 attached | 4.7 / 7.9 | 5.0 / 8.0 |
+| Resize a PDF or reorder its pages, 4,000 attached | 0.01 / 0.02 | 1.2 / 1.2 |
+
+Resizing a PDF writes 52 to 57 bytes and reordering its pages 150 to 155, whatever the ink count. Loading 10,000 strokes attached to pages takes 25 ms.
+
+Open: releasing or cutting attached ink reads all attached ink of its layer again, about 3 µs each. At 10,000 that is two dropped frames. Reading only the changed strokes again would fix it and needs no change to the format.

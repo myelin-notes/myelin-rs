@@ -684,19 +684,18 @@ impl Layer {
         let mut moves = Moves::default();
         let mut explicit = HashSet::new();
         // The unmarked ones among `above` end the stack.
-        let unmarked: HashSet<_> = order
-            .iter()
-            .filter_map(|run| match run {
-                (PaintRun::Strokes(r), None) => Some(r.clone()),
-                _ => None,
-            })
-            .flatten()
-            .collect();
-        let above: Vec<u32> = self
-            .above()
-            .into_iter()
-            .filter(|i| unmarked.contains(i))
-            .collect();
+        let mut above = self.above();
+        if !above.is_empty() {
+            let unmarked: HashSet<_> = order
+                .iter()
+                .filter_map(|run| match run {
+                    (PaintRun::Strokes(r), None) => Some(r.clone()),
+                    _ => None,
+                })
+                .flatten()
+                .collect();
+            above.retain(|i| unmarked.contains(i));
+        }
         let rank: HashMap<u32, usize> = above.iter().copied().zip(0..).collect();
         // Page frames and PDFs lead the order and only trade places among themselves.
         let (mut background, mut foreground): (Vec<_>, Vec<_>) = order

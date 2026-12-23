@@ -51,10 +51,11 @@ fn step(doc: &mut Document, layer: LayerId, case: &str, i: usize) {
     }
 }
 
-/// Each case runs twice from the same document, with and without undo steps kept.
+/// Each case runs twice from the same document, with and without undo steps kept. Undo memory is
+/// the difference: both runs also free what loading left behind.
 pub fn run(args: &[String]) {
     let (case, count) = (args[2].as_str(), args[3].parse::<usize>().unwrap());
-    let mut cells = Vec::new();
+    let mut runs = Vec::new();
     for keep in [false, true] {
         let (mut doc, layer) = filled(STROKES);
         if keep {
@@ -66,16 +67,19 @@ pub fn run(args: &[String]) {
             doc.canvas_undo_boundary();
         }
         let held = live() - before;
-        let grown = doc.encode().len() - bytes;
+        let grown = doc.encode().len() as i64 - bytes as i64;
         let (mut undone, start) = (0, Instant::now());
         while doc.canvas_undo(false) {
             undone += 1;
         }
         assert_eq!(undone, if keep { count } else { 0 });
         let undo = ms(start) / count as f64;
-        cells.push(format!("{held},{grown},{undo:.4}"));
+        runs.push((held, grown, undo));
     }
-    println!("{case},{count},{}", cells.join(","));
+    let [(plain, _, _), (kept, grown, undo)] = runs[..] else {
+        unreachable!()
+    };
+    println!("{case},{count},{},{grown},{undo:.4}", kept - plain);
 }
 
 /// What stays in a document after pieces were cut, styled one by one and erased.
