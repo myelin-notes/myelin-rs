@@ -13,6 +13,7 @@ mod nodes;
 mod page_ink;
 mod palette;
 mod pdf;
+mod save;
 pub use page_ink::UnresolvedInk;
 pub use palette::FIRST_CUSTOM;
 mod placement;

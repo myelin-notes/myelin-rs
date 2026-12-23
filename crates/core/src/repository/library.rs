@@ -578,6 +578,19 @@ impl Library {
         self.visible().next().is_none()
     }
 
+    /// Every node held, shown or hidden.
+    pub fn ids(&self) -> impl Iterator<Item = &str> {
+        self.by_id
+            .iter()
+            .filter(|&(_, &s)| self.entry(s).present)
+            .map(|(id, _)| &**id)
+    }
+
+    /// Whether the node is held at all, shown or hidden.
+    pub fn contains(&self, id: &str) -> bool {
+        self.by_id.get(id).is_some_and(|&s| self.entry(s).present)
+    }
+
     pub fn slot(&self, id: &str) -> Option<Slot> {
         self.by_id
             .get(id)

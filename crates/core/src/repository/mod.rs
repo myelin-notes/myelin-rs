@@ -5,6 +5,7 @@ pub mod library;
 pub mod manifest;
 pub mod outbox;
 pub mod remote;
+mod save;
 pub mod storage;
 pub mod sync;
 
@@ -24,6 +25,7 @@ pub use flags::{NoteFlag, new_uuid};
 use manifest::{DIR, SETTINGS_KEY, meta_key};
 pub use manifest::{Entry, Manifest, Node, NodeKind, Settings};
 pub use outbox::{Op, OpKind, SettingKind};
+pub use save::{Saved, Snapshot};
 pub use storage::{FsStorage, MemStorage, Storage};
 use storage::{Op as Write, read_json};
 
@@ -127,6 +129,8 @@ pub struct Repository<S> {
     sync: SyncState,
     tracked: bool,
     ids: IdSource,
+    /// A failed commit was finished later, so what callers were told of it is wrong.
+    recovered: bool,
 }
 
 impl<S: Storage> Repository<S> {
@@ -163,6 +167,7 @@ impl<S: Storage> Repository<S> {
             sync,
             tracked,
             ids,
+            recovered: false,
         })
     }
 
