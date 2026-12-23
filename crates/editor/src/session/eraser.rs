@@ -88,7 +88,7 @@ impl Erasing {
 }
 
 /// Hardware eraser state, as myelin's canvas interaction controller keeps it.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub(super) struct Hardware {
     /// The tool to go back to while the eraser override is in effect.
     pub saved: Option<Tool>,

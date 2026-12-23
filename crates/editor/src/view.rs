@@ -219,7 +219,221 @@ fn target_size(window: &Window) -> gpui::Size<DevicePixels> {
     )
 }
 
+type Feeds = (
+    Rc<Feed<PenSample>>,
+    Rc<Feed<TouchEvent>>,
+    Rc<Feed<PencilGesture>>,
+);
+
+/// Subscribes to the platform's input and insets, which have one subscriber: the canvas on screen.
+fn subscribe_input(cx: &mut Context<CanvasView>) -> Feeds {
+    let pen = Feed::new(pen::subscribe());
+    let touch = Feed::new(touch::subscribe());
+    let pencil = Feed::new(pencil::subscribe());
+    pen.pump(cx);
+    touch.pump(cx);
+    pencil.pump(cx);
+    let mut insets = platform_adapter::insets::subscribe();
+    cx.spawn(async move |this, cx| {
+        while let Some(insets) = insets.next().await {
+            let updated = this.update(cx, |this, cx| {
+                this.insets = insets;
+                cx.notify();
+            });
+            if updated.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+    (pen, touch, pencil)
+}
+
+/// The GPU state of one note: caches are keyed by ids that another note may repeat.
+fn gpu_state(
+    ctx: WgpuContextHandle,
+    renderer: Renderer,
+    target: WgpuRenderTarget,
+    window: &Window,
+    executor: BackgroundExecutor,
+    wake: UnboundedSender<()>,
+) -> Gpu {
+    let textures = TextureCache::new(
+        ctx.device(),
+        renderer.quad_layout().clone(),
+        ctx.texture_format().is_srgb(),
+        executor,
+        wake,
+    );
+    let init = RendererInit {
+        device: ctx.device(),
+        queue: ctx.queue(),
+        format: ctx.texture_format(),
+        quad_layout: renderer.quad_layout(),
+        text_system: window.text_system().clone(),
+    };
+    let (text, latex, pdf, page) = (
+        TextRenderer::new(&init),
+        LatexRenderer::new(&init),
+        PdfRenderer::new(&init),
+        PageRenderer::new(&init),
+    );
+    Gpu {
+        ctx,
+        target,
+        renderer,
+        textures,
+        text,
+        latex,
+        pdf,
+        audio: AudioRenderer::default(),
+        page,
+        layers: HashMap::new(),
+    }
+}
+
+/// An empty document that records undo and writes recordings under this device's id.
+pub(crate) fn new_document(peer: Option<&str>) -> Document {
+    let mut doc = Document::new();
+    if let Some(peer) = peer {
+        doc.set_peer_id(peer);
+    }
+    doc.enable_canvas_history();
+    doc
+}
+
+/// One note's canvas and everything that belongs to it, so nothing carries over to the next note.
+#[derive(Clone)]
+pub struct NoteView(pub(crate) gpui::Entity<CanvasView>);
+
+impl NoteView {
+    pub fn document<'a>(&self, cx: &'a App) -> &'a Document {
+        &self.0.read(cx).doc
+    }
+
+    pub fn edit_document<R>(&self, cx: &mut App, f: impl FnOnce(&mut Document) -> R) -> R {
+        self.0.update(cx, |c, cx| {
+            cx.notify();
+            f(&mut c.doc)
+        })
+    }
+
+    /// Takes the document out, so a large one can be dropped off the UI thread.
+    pub fn take_document(&self, cx: &mut App) -> Document {
+        self.0
+            .update(cx, |c, _| std::mem::replace(&mut c.doc, Document::new()))
+    }
+
+    /// Zoom and offset.
+    pub fn camera(&self, cx: &App) -> (f32, [f32; 2]) {
+        let camera = &self.0.read(cx).session.camera;
+        (camera.zoom, camera.offset)
+    }
+
+    pub fn set_camera(&self, zoom: f32, offset: [f32; 2], cx: &mut App) {
+        self.0.update(cx, |c, cx| {
+            (c.session.camera.zoom, c.session.camera.offset) = (zoom, offset);
+            cx.notify();
+        });
+    }
+
+    /// Whether a text or formula box is open, whose input would overwrite a merged change.
+    pub fn typing_in_box(&self, cx: &App) -> bool {
+        let c = self.0.read(cx);
+        c.session
+            .editing()
+            .and_then(|id| c.doc.find_block(id))
+            .is_some_and(|(_, b)| Session::edit_text(&b.kind).is_some())
+    }
+
+    pub fn end_editing(&self, cx: &mut App) {
+        self.0.update(cx, |c, cx| {
+            if c.session.editing().is_some() {
+                c.session.set_editing(&mut c.doc, None);
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn recording(&self, cx: &App) -> bool {
+        self.0.read(cx).audio.recording()
+    }
+
+    pub fn stop_recording(&self, cx: &mut App) {
+        self.0.update(cx, |c, cx| {
+            c.audio.stop_recording(&mut c.doc);
+            cx.notify();
+        });
+    }
+
+    /// What rendering does for audio, for a view that is off screen while it records.
+    pub fn pump_audio(&self, cx: &mut App) {
+        self.0.update(cx, |c, _| c.audio.sync(&mut c.doc));
+    }
+
+    /// Merges changes that are already stored, with the media they cite, and returns that media's ids.
+    pub fn apply_remote(
+        &self,
+        update: &[u8],
+        media: Vec<std::sync::Arc<[u8]>>,
+        cx: &mut App,
+    ) -> Result<Vec<myelin_core::block::BlobId>, String> {
+        self.0.update(cx, |c, cx| {
+            let media = media.into_iter().map(|b| c.doc.blobs.insert(b)).collect();
+            let layout = |doc: &Document| {
+                doc.layers()
+                    .iter()
+                    .map(|l| (l.id, l.epoch(), l.removed().len(), l.splice_revision()))
+                    .collect::<Vec<_>>()
+            };
+            let before = layout(&c.doc);
+            c.doc.apply_remote(update).map_err(|e| e.to_string())?;
+            if layout(&c.doc) != before {
+                c.session.drop_stroke_selection(&c.doc);
+            }
+            cx.notify();
+            Ok(media)
+        })
+    }
+
+    pub fn observe<T: 'static>(
+        &self,
+        cx: &mut Context<T>,
+        f: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    ) -> gpui::Subscription {
+        let mut f = f;
+        cx.observe(&self.0, move |this, _, cx| f(this, cx))
+    }
+}
+
 impl CanvasView {
+    /// Takes over from the canvas that was on screen.
+    pub(crate) fn adopt(
+        &mut self,
+        from: &mut CanvasView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.pen, self.touch, self.pencil) = subscribe_input(cx);
+        window.focus(&self.focus, cx);
+        self.session.take_choices(&from.session);
+        self.insets = from.insets.clone();
+        if let Some(old) = from.gpu.take() {
+            self.gpu = Some(gpu_state(
+                old.ctx,
+                old.renderer,
+                old.target,
+                window,
+                self.executor.clone(),
+                self.wake.clone(),
+            ));
+        }
+        if from.headless_page.is_some() {
+            self.headless_page =
+                Some(PageRenderer::with_text(window.text_system().clone(), true));
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (wake, mut woken) = unbounded();
         cx.spawn(async move |this, cx| {
@@ -235,26 +449,8 @@ impl CanvasView {
             .detach();
         window.focus(&focus, cx);
         crate::blocks::flag::observe(cx);
-        let pen = Feed::new(pen::subscribe());
-        let touch = Feed::new(touch::subscribe());
-        let pencil = Feed::new(pencil::subscribe());
-        pen.pump(cx);
-        touch.pump(cx);
-        pencil.pump(cx);
         tablet::install(window);
-        let mut insets = platform_adapter::insets::subscribe();
-        cx.spawn(async move |this, cx| {
-            while let Some(insets) = insets.next().await {
-                let updated = this.update(cx, |this, cx| {
-                    this.insets = insets;
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let (pen, touch, pencil) = subscribe_input(cx);
         Self {
             pen,
             touch,
@@ -264,14 +460,7 @@ impl CanvasView {
             gpu: None,
             headless_page: None,
             edit: Edit::default(),
-            doc: {
-                let mut doc = Document::new();
-                if let Some(peer) = cx.try_global::<audio::PeerId>() {
-                    doc.set_peer_id(&peer.0);
-                }
-                doc.enable_canvas_history();
-                doc
-            },
+            doc: new_document(cx.try_global::<audio::PeerId>().map(|p| p.0.as_str())),
             session: Session::default(),
             live: Vec::new(),
             moved: Vec::new(),
@@ -321,38 +510,14 @@ impl CanvasView {
         if self.gpu.is_none() {
             let renderer = Renderer::new(ctx.device(), ctx.queue(), ctx.texture_format());
             let target = WgpuRenderTarget::new(&ctx, target_size(window));
-            let textures = TextureCache::new(
-                ctx.device(),
-                renderer.quad_layout().clone(),
-                ctx.texture_format().is_srgb(),
+            self.gpu = Some(gpu_state(
+                ctx,
+                renderer,
+                target,
+                window,
                 self.executor.clone(),
                 self.wake.clone(),
-            );
-            let init = RendererInit {
-                device: ctx.device(),
-                queue: ctx.queue(),
-                format: ctx.texture_format(),
-                quad_layout: renderer.quad_layout(),
-                text_system: window.text_system().clone(),
-            };
-            let (text, latex, pdf, page) = (
-                TextRenderer::new(&init),
-                LatexRenderer::new(&init),
-                PdfRenderer::new(&init),
-                PageRenderer::new(&init),
-            );
-            self.gpu = Some(Gpu {
-                ctx,
-                target,
-                renderer,
-                textures,
-                text,
-                latex,
-                pdf,
-                audio: AudioRenderer::default(),
-                page,
-                layers: HashMap::new(),
-            });
+            ));
         }
     }
 

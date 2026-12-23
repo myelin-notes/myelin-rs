@@ -453,6 +453,10 @@ struct Built {
     used: bool,
 }
 
+struct KeysBound;
+
+impl gpui::Global for KeysBound {}
+
 pub struct PageRenderer {
     system: Arc<WindowTextSystem>,
     marks: HashMap<BlockId, Marks>,
@@ -460,7 +464,6 @@ pub struct PageRenderer {
     tick: u64,
     editing: Option<BlockId>,
     state: Option<Entity<PageEditor>>,
-    bound: bool,
     pending: bool,
     ink: [f32; 4],
     paper: [f32; 4],
@@ -611,7 +614,6 @@ impl PageRenderer {
             tick: 0,
             editing: None,
             state: None,
-            bound: false,
             pending: false,
             ink: [0.0, 0.0, 0.0, 1.0],
             paper: [1.0; 4],
@@ -1002,7 +1004,9 @@ impl PageRenderer {
         if std::mem::take(&mut self.pending) {
             window.request_animation_frame();
         }
-        if !std::mem::replace(&mut self.bound, true) {
+        // A new renderer is made for every note, but the keymap is the app's.
+        if !cx.has_global::<KeysBound>() {
+            cx.set_global(KeysBound);
             cx.bind_keys(ui::bindings());
         }
 
