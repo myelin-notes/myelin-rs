@@ -529,3 +529,40 @@ fn saving_verified_content_repairs_a_corrupt_blob_at_the_same_digest() {
         b"verified bytes"
     );
 }
+
+#[test]
+fn batch_delete_is_all_or_nothing_across_a_crash() {
+    let ids: Vec<String> = (0..4).map(|i| format!("n{i}")).collect();
+    // 0 fails before the journal is durable; anything later must finish the whole batch.
+    for spend in [0, 1, 3, 9] {
+        let inner = Arc::new(MemStorage::default());
+        let (s, budget) = Crashy::new(&inner);
+        let mut r = Repository::open_with(s, true, self::ids()).unwrap();
+        for id in &ids {
+            r.put_node(&file(id)).unwrap();
+        }
+        budget.store(spend, Ordering::SeqCst);
+        assert!(r.delete_many(&ids).is_err());
+        assert!(ids.iter().all(|id| r.get(id).is_some()));
+        let r = tracked(&inner);
+        let left = ids.iter().filter(|id| r.get(id).is_some()).count();
+        let deletes = kinds(&r)
+            .iter()
+            .filter(|k| **k == OpKind::DeleteNode)
+            .count();
+        let want = if spend == 0 { (4, 0) } else { (0, 4) };
+        assert_eq!((left, deletes), want, "budget {spend}");
+    }
+}
+
+#[test]
+fn deleting_a_synced_image_removes_its_bytes() {
+    let inner = Arc::new(MemStorage::default());
+    let mut r = tracked(&inner);
+    let mut pic = file("pic");
+    pic.file_type = Some("png".into());
+    r.put_node(&pic).unwrap();
+    inner.write("files/pic.png", b"pixels").unwrap();
+    r.delete_many(&["pic"]).unwrap();
+    assert!(inner.read("files/pic.png").unwrap().is_none());
+}
