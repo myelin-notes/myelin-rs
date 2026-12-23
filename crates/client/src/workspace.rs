@@ -48,9 +48,9 @@ pub enum OpenError {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub enum OpenState {
-    /// A blank canvas that is never saved.
+    /// No note: the home page shows.
     #[default]
-    Scratch,
+    Closed,
     /// The note on screen, if any, stays until this one is read.
     Loading(String),
     Open(String),
@@ -90,6 +90,8 @@ pub struct Workspace {
     opening: Option<Task<()>>,
     /// Closed by a delete that can still be undone.
     reopen: Option<String>,
+    /// The library showed the note that failed to open, so its absence means it was removed.
+    failed_listed: bool,
     viewports: Viewports,
     viewport_path: Option<PathBuf>,
     viewport_timer: Option<Task<()>>,
@@ -184,12 +186,13 @@ impl Workspace {
             sync,
             store,
             thumbnails,
-            state: OpenState::Scratch,
+            state: OpenState::Closed,
             current: None,
             notes: Vec::new(),
             next_key: 0,
             opening: None,
             reopen: None,
+            failed_listed: false,
             viewports: Viewports::new(),
             viewport_path,
             viewport_timer: None,
@@ -293,7 +296,7 @@ impl Workspace {
         self.opening = None;
         self.reopen = None;
         self.close(window, cx);
-        self.state = OpenState::Scratch;
+        self.state = OpenState::Closed;
         cx.notify();
     }
 
@@ -396,7 +399,7 @@ impl Workspace {
         }
     }
 
-    /// Leaves the note on screen for the scratch canvas.
+    /// Leaves the note on screen for a blank canvas, which nothing shows or saves.
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.current.is_none() {
             return;
@@ -415,6 +418,8 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close(window, cx);
+        let library = self.store.read(cx).library();
+        self.failed_listed = library.is_some_and(|l| l.slot(id).is_some());
         self.state = OpenState::Failed(id.to_owned(), error);
         cx.notify();
     }
@@ -802,11 +807,25 @@ impl Workspace {
                 gone.push((n.key, n.view.clone(), library.contains(&n.id), n.id.clone()));
             }
         }
+        // `Some` once the file the failure is about has been deleted.
+        let mut failed_gone = None;
+        if let OpenState::Failed(id, _) = &self.state {
+            if library.slot(id).is_some() {
+                self.failed_listed = true;
+            } else if self.failed_listed {
+                failed_gone = Some(library.contains(id).then(|| id.clone()));
+            }
+        }
         let back = self
             .reopen
             .as_ref()
             .filter(|id| library.slot(id).is_some())
             .cloned();
+        if let Some(reopen) = failed_gone {
+            self.reopen = reopen;
+            self.state = OpenState::Closed;
+            cx.notify();
+        }
         for (key, view, hidden, id) in gone {
             if view.recording(cx) {
                 view.stop_recording(cx);
@@ -814,7 +833,7 @@ impl Workspace {
             if Some(key) == self.current {
                 self.close(window, cx);
                 self.opening = None;
-                self.state = OpenState::Scratch;
+                self.state = OpenState::Closed;
                 self.reopen = hidden.then_some(id);
                 cx.notify();
             } else {

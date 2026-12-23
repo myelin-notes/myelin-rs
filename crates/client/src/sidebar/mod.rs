@@ -25,20 +25,23 @@ use gpui_elements::editable_text::{
 };
 use myelin_core::repository::{
     RepositoryConfig,
-    library::{SortMode, TagEntry, normalize_tag},
+    library::{Library, SortMode, TagEntry, normalize_tag},
 };
 use ui::{Layout, Theme, icon, icons};
 
+pub(crate) use dialogs::Dialogs;
 pub use dnd::HOVER_OPEN;
+pub(crate) use menu::{Act, Entry, Then, item_entries, popup, template_entries, templates};
 pub use sync_line::SyncLine;
 pub use tags::{MAX_HEIGHT as TAGS_MAX_HEIGHT, MIN_HEIGHT as TAGS_MIN_HEIGHT, TAGS_HEIGHT};
+pub(crate) use tree::glyph;
 pub use tree::{ExpandedFolders, Filter, TEMPLATES_PLACEHOLDER, Tree, TreeRow, match_ranges};
 
 use crate::{
     prefs::Prefs,
-    store::{LibraryState, LibraryStore},
+    store::{LibraryState, LibraryStore, SharedRepositoryId},
     sync,
-    workspace::{OpenError, OpenState, Workspace},
+    workspace::{OpenState, Workspace},
 };
 
 /// Tauri's key for the width.
@@ -60,7 +63,7 @@ const GUIDE: f32 = 15.;
 const TREE: &str = "sidebar-tree";
 const NEW: &str = "sidebar-new";
 /// The file type of the notes this app can open.
-const NOTE_TYPE: &str = "myelin";
+pub(crate) const NOTE_TYPE: &str = "myelin";
 
 pub enum SidebarEvent {
     /// A note was asked for, so whatever covers the canvas should go.
@@ -68,11 +71,66 @@ pub enum SidebarEvent {
     RepositorySettings,
 }
 
-struct Renaming {
-    id: Arc<str>,
+/// A name being edited where the item is listed.
+pub(crate) struct Renaming {
+    pub(crate) id: Arc<str>,
     name: Arc<str>,
     input: Entity<EditableTextState>,
     _blur: Subscription,
+}
+
+impl Renaming {
+    /// Takes the keys, with the whole name selected.
+    pub(crate) fn start<T: 'static>(
+        id: Arc<str>,
+        name: Arc<str>,
+        window: &mut Window,
+        cx: &mut Context<T>,
+        blur: fn(&mut T, &mut Context<T>),
+    ) -> Self {
+        let input = cx.new(|cx| EditableTextState::new(StringStorage::from(&*name), cx));
+        input.update(cx, |s, cx| s.select_document(cx));
+        let handle = input.focus_handle(cx);
+        window.focus(&handle, cx);
+        let _blur = cx.on_blur(&handle, window, move |this, _, cx| blur(this, cx));
+        Self {
+            id,
+            name,
+            input,
+            _blur,
+        }
+    }
+
+    /// Tauri's rules: a blank or unchanged name cancels.
+    pub(crate) fn commit(self, store: &Entity<LibraryStore>, cx: &mut App) {
+        let typed = self.input.read(cx).as_str().trim().to_owned();
+        if !typed.is_empty() && typed != *self.name {
+            store.update(cx, |s, cx| s.rename(&self.id, &typed, cx));
+        }
+    }
+
+    /// The underlined field; `text_id` is for the input inside it.
+    pub(crate) fn field(
+        &self,
+        id: &'static str,
+        text_id: &'static str,
+        label: SharedString,
+        th: &Theme,
+    ) -> Div {
+        div()
+            .border_b_1()
+            .border_color(th.tokens.palette.signal_ink)
+            .child(
+                ui::named(div(), Role::TextInput, id, label).child(
+                    text_input(text_id)
+                        .state(self.input.downgrade())
+                        .caret_color(th.recipes.field.caret)
+                        .selection_color(th.recipes.field.selection)
+                        .whitespace_nowrap()
+                        .w_full(),
+                ),
+            )
+    }
 }
 
 struct Resize;
@@ -107,7 +165,7 @@ pub struct Sidebar {
     swallow_click: bool,
     after_delete: Option<usize>,
     menu: Option<menu::Menu>,
-    dialog: Option<dialogs::Dialog>,
+    dialogs: Entity<dialogs::Dialogs>,
     drag: Option<dnd::Drag>,
     tags: tags::Tags,
     /// Where the tree was last drawn, which a drag has to be inside.
@@ -116,7 +174,7 @@ pub struct Sidebar {
     opened: OpenState,
     /// Opened by pointer, so the tree takes focus back once the note has taken it.
     keep_focus: Option<Arc<str>>,
-    repository: Option<crate::sync::SharedRepository>,
+    repository: SharedRepositoryId,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -175,6 +233,8 @@ impl Sidebar {
             })
             .ok();
         });
+        let focus = ui::focus_handle(&TREE.into(), cx);
+        let dialogs = cx.new(|_| dialogs::Dialogs::new(store.clone(), focus.clone()));
         let mut this = Self {
             editor,
             workspace,
@@ -188,21 +248,21 @@ impl Sidebar {
             query: String::new(),
             debounce: None,
             collapsed_results: HashSet::new(),
-            focus: ui::focus_handle(&TREE.into(), cx),
+            focus,
             scroll: UniformListScrollHandle::new(),
             renaming: None,
             pending_rename: None,
             swallow_click: false,
             after_delete: None,
             menu: None,
-            dialog: None,
+            dialogs,
             drag: None,
             tags: tags::Tags::new(cx),
             tree_bounds: Rc::default(),
             _escape: escape,
-            opened: OpenState::Scratch,
+            opened: OpenState::Closed,
             keep_focus: None,
-            repository: None,
+            repository: SharedRepositoryId::default(),
         };
         this.refresh_tags(cx);
         this.rebuild(cx);
@@ -220,7 +280,7 @@ impl Sidebar {
     pub fn toggle_collapsed(&mut self, cx: &mut Context<Self>) {
         self.collapsed = !self.collapsed;
         self.menu = None;
-        self.dialog = None;
+        self.dialogs.update(cx, |d, cx| d.clear(cx));
         cx.notify();
     }
 
@@ -249,26 +309,19 @@ impl Sidebar {
     }
 
     pub fn rebuild(&mut self, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
         // Another repository's ids mean nothing here.
-        let repository = store.repository().cloned();
-        let same = match (&self.repository, &repository) {
-            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
-            (a, b) => a.is_none() && b.is_none(),
-        };
-        if !same {
+        if self.repository.changed(self.store.read(cx).repository()) {
             self.tree.clear();
             self.renaming = None;
             self.pending_rename = None;
             self.after_delete = None;
             self.collapsed_results.clear();
             self.menu = None;
-            self.dialog = None;
+            self.dialogs.update(cx, |d, cx| d.clear(cx));
             self.drag = None;
             self.tags.active.clear();
-            self.repository = repository;
         }
-        let Some(library) = store.library() else {
+        let Some(library) = self.store.read(cx).library() else {
             self.tree.clear();
             return cx.notify();
         };
@@ -306,23 +359,9 @@ impl Sidebar {
     ) {
         let state = workspace.read(cx).state().clone();
         if state != self.opened {
-            if let OpenState::Failed(_, error) = &state {
-                let text = match error {
-                    OpenError::NotReady => ui::t!(cx, library.notReady),
-                    OpenError::Missing => ui::t!(cx, library.openMissing),
-                    OpenError::Unsupported(kind) => {
-                        ui::t!(cx, library.openUnsupported, r#type = kind)
-                    }
-                    OpenError::Corrupt(reason) => {
-                        ui::t!(cx, library.openCorrupt, reason = reason)
-                    }
-                };
-                ui::toast_error(text, cx);
-                self.keep_focus = None;
-            }
             self.opened = state;
         }
-        if let OpenState::Open(id) = &self.opened
+        if let OpenState::Open(id) | OpenState::Failed(id, _) = &self.opened
             && self.keep_focus.as_deref() == Some(id.as_str())
         {
             self.keep_focus = None;
@@ -340,8 +379,6 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // So that a second failed attempt at the same note is reported again.
-        self.opened = OpenState::Scratch;
         self.keep_focus = (!keyboard).then(|| id.clone());
         self.workspace
             .update(cx, |w, cx| w.open_note(&id, window, cx));
@@ -543,30 +580,19 @@ impl Sidebar {
             return;
         }
         let (id, name) = (row.id.clone(), row.name.clone());
-        let input = cx.new(|cx| EditableTextState::new(StringStorage::from(&*name), cx));
-        input.update(cx, |s, cx| s.select_document(cx));
-        let handle = input.focus_handle(cx);
-        window.focus(&handle, cx);
-        let blur = cx.on_blur(&handle, window, |this, _, cx| this.end_rename(true, cx));
-        self.renaming = Some(Renaming {
-            id,
-            name,
-            input,
-            _blur: blur,
-        });
+        self.renaming = Some(Renaming::start(id, name, window, cx, |this, cx| {
+            this.end_rename(true, cx)
+        }));
         self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         cx.notify();
     }
 
-    /// Tauri's rules: a blank or unchanged name cancels.
     fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
         let Some(renaming) = self.renaming.take() else {
             return;
         };
-        let typed = renaming.input.read(cx).as_str().trim().to_owned();
-        if commit && !typed.is_empty() && typed != *renaming.name {
-            self.store
-                .update(cx, |s, cx| s.rename(&renaming.id, &typed, cx));
+        if commit {
+            renaming.commit(&self.store, cx);
         }
         cx.notify();
     }
@@ -718,7 +744,30 @@ fn header_button(
         .tooltip(ui::tip(label, None))
 }
 
+fn message(th: &Theme, text: SharedString) -> Div {
+    div().px(px(14.)).py(px(8.)).child(
+        th.text(div(), &th.recipes.text.muted)
+            .text_size(px(12.))
+            .child(text),
+    )
+}
+
 impl Sidebar {
+    pub fn move_destinations(&self, cx: &App) -> Vec<Option<String>> {
+        let found = self.dialogs.read(cx).move_destinations().into_iter();
+        found.map(|d| d.map(str::to_owned)).collect()
+    }
+
+    pub fn open_move(
+        &mut self,
+        ids: Vec<Arc<str>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dialogs
+            .update(cx, |d, cx| d.open_move(ids, window, cx));
+    }
+
     fn search_field(&self, th: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let p = &th.tokens.palette;
         let focused = self.search.focus_handle(cx).is_focused(window);
@@ -851,14 +900,6 @@ impl Sidebar {
             )
     }
 
-    fn message(th: &Theme, text: SharedString) -> Div {
-        div().px(px(14.)).py(px(8.)).child(
-            th.text(div(), &th.recipes.text.muted)
-                .text_size(px(12.))
-                .child(text),
-        )
-    }
-
     fn body(&self, th: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let state = self.store.read(cx).state(cx);
         let open_settings = |cx: &mut Context<Self>| {
@@ -878,10 +919,10 @@ impl Sidebar {
         };
         match state {
             LibraryState::Loading => {
-                Self::message(th, ui::t!(cx, library.repositoryLoading)).into_any_element()
+                message(th, ui::t!(cx, library.repositoryLoading)).into_any_element()
             }
             LibraryState::SetupRequired => div()
-                .child(Self::message(
+                .child(message(
                     th,
                     ui::t!(cx, library.explorerTree.repositorySetupRequired),
                 ))
@@ -890,11 +931,8 @@ impl Sidebar {
             LibraryState::Unavailable => {
                 let error = sync::global(cx).read(cx).status().last_error.clone();
                 div()
-                    .child(Self::message(
-                        th,
-                        ui::t!(cx, library.explorerTree.unavailable),
-                    ))
-                    .children(error.map(|e| Self::message(th, e.into())))
+                    .child(message(th, ui::t!(cx, library.explorerTree.unavailable)))
+                    .children(error.map(|e| message(th, e.into())))
                     .child(open_settings(cx))
                     .into_any_element()
             }
@@ -908,7 +946,7 @@ impl Sidebar {
                     ui::t!(cx, library.explorerTree.emptyDefault)
                 };
                 let empty = ui::named(
-                    Self::message(th, text.clone()),
+                    message(th, text.clone()),
                     Role::Status,
                     "sidebar-empty",
                     text,
@@ -989,7 +1027,7 @@ impl Sidebar {
         let th = Theme::get(cx);
         let workspace = self.workspace.read(cx);
         let current = match workspace.state() {
-            OpenState::Loading(id) => Some(id.clone()),
+            OpenState::Loading(id) | OpenState::Failed(id, _) => Some(id.clone()),
             _ => workspace.current().map(str::to_owned),
         };
         let keyboard = self.focus.is_focused(window) && window.last_input_was_keyboard();
@@ -1050,11 +1088,10 @@ impl Sidebar {
             p.muted
         };
         let label: AnyElement = match rename {
-            Some(renaming) => div()
+            Some(renaming) => renaming
+                .field("sidebar-rename", "sidebar-rename-text", name.clone(), th)
                 .flex_1()
                 .min_w_0()
-                .border_b_1()
-                .border_color(p.signal_ink)
                 .capture_action(cx.listener(|this, _: &Enter, window, cx| {
                     cx.stop_propagation();
                     this.end_rename(true, cx);
@@ -1065,16 +1102,6 @@ impl Sidebar {
                     this.end_rename(false, cx);
                     window.focus(&this.focus, cx);
                 }))
-                .child(
-                    ui::named(div(), Role::TextInput, "sidebar-rename", name.clone()).child(
-                        text_input("sidebar-rename-text")
-                            .state(renaming.input.downgrade())
-                            .caret_color(th.recipes.field.caret)
-                            .selection_color(th.recipes.field.selection)
-                            .whitespace_nowrap()
-                            .w_full(),
-                    ),
-                )
                 .into_any_element(),
             None => {
                 let found = match_ranges(&name, terms);
@@ -1281,7 +1308,6 @@ impl Render for Sidebar {
             .is_some_and(|m| !matches!(m.target, menu::Target::Header))
             .then(|| self.menu_layer(&th, cx))
             .flatten();
-        let dialog = self.dialog_layer(&th, window, cx);
         div()
             .size_full()
             .flex()
@@ -1294,7 +1320,7 @@ impl Render for Sidebar {
             .child(body)
             .children(tags)
             .children(menu)
-            .children(dialog)
+            .child(self.dialogs.clone())
     }
 }
 

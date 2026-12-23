@@ -37,6 +37,27 @@
       "year": {
         "other": "{count} years ago"
       }
+    },
+    "relativeTimeShort": {
+      "minute": {
+        "other": "{count} min ago"
+      },
+      "hour": {
+        "other": "{count} hr ago"
+      },
+      "day": {
+        "one": "{count} day ago",
+        "other": "{count} days ago"
+      },
+      "week": {
+        "other": "{count} wk ago"
+      },
+      "month": {
+        "other": "{count} mo ago"
+      },
+      "year": {
+        "other": "{count} yr ago"
+      }
     }
   },
   "plan": {
@@ -447,9 +468,17 @@
       "createNew": "Create new tag",
       "placeholder": "Tag name..."
     },
-    "openMissing": "That note no longer exists.",
-    "openUnsupported": "{type} files can't be opened yet.",
-    "openCorrupt": "Couldn't open that note: {reason}"
+    "problem": {
+      "back": "Back to library",
+      "unsupportedTitle": "Preview unavailable",
+      "unsupported": "{kind} files can be stored here, but opening them is not supported yet.",
+      "missingTitle": "File not found",
+      "missing": "That note no longer exists.",
+      "damagedTitle": "This note couldn't be read",
+      "damaged": "The file was left as it is.",
+      "notReadyTitle": "Library not ready",
+      "notReady": "The library isn't ready yet."
+    }
   },
   "flagsPage": {
     "title": "Flags",

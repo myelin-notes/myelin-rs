@@ -37,6 +37,27 @@
       "year": {
         "other": "il y a {count} ans"
       }
+    },
+    "relativeTimeShort": {
+      "minute": {
+        "other": "il y a {count} min"
+      },
+      "hour": {
+        "other": "il y a {count} h"
+      },
+      "day": {
+        "other": "il y a {count} j"
+      },
+      "week": {
+        "other": "il y a {count} sem."
+      },
+      "month": {
+        "other": "il y a {count} m."
+      },
+      "year": {
+        "one": "il y a {count} an",
+        "other": "il y a {count} ans"
+      }
     }
   },
   "plan": {
@@ -447,9 +468,17 @@
       "createNew": "Créer une étiquette",
       "placeholder": "Nom de l’étiquette..."
     },
-    "openMissing": "Cette note n’existe plus.",
-    "openUnsupported": "Les fichiers {type} ne peuvent pas encore être ouverts.",
-    "openCorrupt": "Impossible d’ouvrir la note : {reason}"
+    "problem": {
+      "back": "Retour à la bibliothèque",
+      "unsupportedTitle": "Aperçu indisponible",
+      "unsupported": "Les fichiers {kind} peuvent être conservés ici, mais ne peuvent pas encore être ouverts.",
+      "missingTitle": "Fichier introuvable",
+      "missing": "Cette note n’existe plus.",
+      "damagedTitle": "Impossible de lire cette note",
+      "damaged": "Le fichier a été laissé tel quel.",
+      "notReadyTitle": "Bibliothèque pas encore prête",
+      "notReady": "La bibliothèque n’est pas encore prête."
+    }
   },
   "flagsPage": {
     "title": "Drapeaux",

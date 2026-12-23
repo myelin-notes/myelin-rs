@@ -37,6 +37,26 @@
       "year": {
         "other": "{count}年前"
       }
+    },
+    "relativeTimeShort": {
+      "minute": {
+        "other": "{count}分钟前"
+      },
+      "hour": {
+        "other": "{count}小时前"
+      },
+      "day": {
+        "other": "{count}天前"
+      },
+      "week": {
+        "other": "{count}周前"
+      },
+      "month": {
+        "other": "{count}个月前"
+      },
+      "year": {
+        "other": "{count}年前"
+      }
     }
   },
   "plan": {
@@ -431,9 +451,17 @@
       "createNew": "创建新标签",
       "placeholder": "标签名称…"
     },
-    "openMissing": "该笔记已不存在。",
-    "openUnsupported": "暂时无法打开 {type} 文件。",
-    "openCorrupt": "无法打开笔记：{reason}"
+    "problem": {
+      "back": "返回资料库",
+      "unsupportedTitle": "无法预览",
+      "unsupported": "{kind} 文件可以保存在这里，但暂时还无法打开。",
+      "missingTitle": "找不到文件",
+      "missing": "该笔记已不存在。",
+      "damagedTitle": "无法读取此笔记",
+      "damaged": "该文件保持原样，未做任何改动。",
+      "notReadyTitle": "资料库尚未就绪",
+      "notReady": "资料库还没有准备好。"
+    }
   },
   "flagsPage": {
     "title": "旗标",

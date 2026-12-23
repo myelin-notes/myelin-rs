@@ -113,6 +113,19 @@ pub(crate) fn time_ago(cx: &App, then_ms: u64) -> SharedString {
     }
 }
 
+/// `time_ago` for a card, which has room for a few characters only.
+pub(crate) fn time_ago_short(cx: &App, then_ms: u64) -> SharedString {
+    match ago(then_ms, now_ms()) {
+        Ago::Minutes(n) => ui::t!(cx, common.relativeTimeShort.minute, count = n),
+        Ago::Hours(n) => ui::t!(cx, common.relativeTimeShort.hour, count = n),
+        Ago::Days(n) if n > 2 => ui::t!(cx, common.relativeTimeShort.day, count = n),
+        Ago::Weeks(n) if n > 1 => ui::t!(cx, common.relativeTimeShort.week, count = n),
+        Ago::Months(n) if n > 1 => ui::t!(cx, common.relativeTimeShort.month, count = n),
+        Ago::Years(n) if n > 1 => ui::t!(cx, common.relativeTimeShort.year, count = n),
+        _ => time_ago(cx, then_ms),
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Field {
     Owner,

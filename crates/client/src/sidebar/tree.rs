@@ -58,7 +58,7 @@ pub struct Tree {
 /// Stands in for the templates folder until something creates it.
 pub const TEMPLATES_PLACEHOLDER: &str = "templates-placeholder";
 
-fn glyph(file_type: Option<&str>) -> &'static str {
+pub(crate) fn glyph(file_type: Option<&str>) -> &'static str {
     match file_type.unwrap_or_default() {
         "jpg" | "jpeg" | "png" | "gif" | "webp" | "avif" | "svg" | "bmp" => icons::PICTURE,
         "mp4" | "mov" | "m4v" | "webm" | "avi" | "mkv" => icons::FILM,

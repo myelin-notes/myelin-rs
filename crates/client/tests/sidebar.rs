@@ -64,8 +64,11 @@ fn fill(data: &std::path::Path) -> Ids {
     let school = folder("School", None);
     let biology = folder("Biology", Some(&school));
     let _archive = folder("Archive", None);
+    // Distinct times, so the home page behind the goldens keeps one order.
+    let mut at = 1;
     let mut note = |name: &str, parent: Option<&str>| {
-        repo.create_document(name, parent, &Document::new(), 1)
+        at += 1;
+        repo.create_document(name, parent, &Document::new(), at)
             .unwrap()
             .id
     };
@@ -340,9 +343,11 @@ impl Desk {
     }
 
     fn destinations(&mut self) -> Vec<String> {
-        self.update(|s, _, _| {
-            let found = s.move_destinations().into_iter();
-            found.map(|d| d.unwrap_or("root").to_owned()).collect()
+        self.update(|s, _, cx| {
+            let found = s.move_destinations(cx).into_iter();
+            found
+                .map(|d| d.unwrap_or_else(|| "root".to_owned()))
+                .collect()
         })
     }
 

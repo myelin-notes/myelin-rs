@@ -7,21 +7,32 @@ use ui::{FormFactor, Layout, Theme, icon, icons};
 use crate::settings::Settings;
 #[cfg(not(target_family = "wasm"))]
 use crate::{
+    home::{Home, HomeEvent},
     sidebar::{self, Sidebar, SidebarEvent, SyncLine},
-    workspace,
+    workspace::{self, Workspace},
 };
 
 // Short enough on macOS that the overlaid traffic lights centre in it.
 pub const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 40. };
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
 
-/// The window's top bar, overlaid on the editor, or on the settings page that replaces it while open, so the canvas keeps its window-space coordinates.
+#[cfg(not(target_family = "wasm"))]
+struct LibraryViews {
+    sidebar: Entity<Sidebar>,
+    sync_line: Entity<SyncLine>,
+    home: Entity<Home>,
+    workspace: Entity<Workspace>,
+    /// No note is open, so the home page stands where the canvas would.
+    at_home: bool,
+}
+
+/// The window's top bar, overlaid on the editor, or on the home or settings page that replaces it, so the canvas keeps its window-space coordinates.
 pub struct Shell {
     editor: Entity<editor::Editor>,
     settings: Entity<Settings>,
     settings_open: bool,
     #[cfg(not(target_family = "wasm"))]
-    library: Option<(Entity<Sidebar>, Entity<SyncLine>)>,
+    library: Option<LibraryViews>,
 }
 
 impl Shell {
@@ -37,10 +48,28 @@ impl Shell {
         let settings = cx.new(|cx| Settings::new(editor.clone(), cx));
         #[cfg(not(target_family = "wasm"))]
         let library = workspace::try_global(cx).map(|workspace| {
-            let sidebar = cx.new(|cx| Sidebar::new(editor.clone(), workspace, window, cx));
+            let sidebar =
+                cx.new(|cx| Sidebar::new(editor.clone(), workspace.clone(), window, cx));
             cx.subscribe_in(&sidebar, window, Self::on_sidebar).detach();
             cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
-            (sidebar, cx.new(SyncLine::new))
+            let home = cx.new(|cx| Home::new(workspace.clone(), window, cx));
+            cx.subscribe_in(&home, window, |this, _, event, window, cx| match event {
+                HomeEvent::RepositorySettings => this.reveal_repository(window, cx),
+            })
+            .detach();
+            cx.observe_in(&workspace, window, Self::on_workspace)
+                .detach();
+            let at_home = workspace.read(cx).current().is_none();
+            if at_home {
+                home.update(cx, |h, cx| h.focus(window, cx));
+            }
+            LibraryViews {
+                sidebar,
+                sync_line: cx.new(SyncLine::new),
+                home,
+                workspace,
+                at_home,
+            }
         });
         #[cfg(target_family = "wasm")]
         let _ = window;
@@ -55,7 +84,43 @@ impl Shell {
 
     #[cfg(not(target_family = "wasm"))]
     pub fn sidebar(&self) -> Option<&Entity<Sidebar>> {
-        self.library.as_ref().map(|(sidebar, _)| sidebar)
+        self.library.as_ref().map(|l| &l.sidebar)
+    }
+
+    /// Hands the keys back to whichever of the home page and the canvas is showing.
+    fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        if let Some(library) = self.library.as_ref().filter(|l| l.at_home) {
+            return library.home.update(cx, |h, cx| h.focus(window, cx));
+        }
+        self.editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn on_workspace(
+        &mut self,
+        workspace: Entity<Workspace>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at_home = workspace.read(cx).current().is_none();
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        if std::mem::replace(&mut library.at_home, at_home) == at_home {
+            return;
+        }
+        if at_home {
+            // The blank canvas the workspace put up was given the keys, and is not on screen.
+            cx.defer_in(window, |this, window, cx| {
+                let lost =
+                    this.editor.read(cx).is_focused(window, cx) || window.focused(cx).is_none();
+                if lost && !this.settings_open {
+                    this.focus_page(window, cx);
+                }
+            });
+        }
+        cx.notify();
     }
 
     fn show_settings(&mut self, open: bool, window: &mut Window, cx: &mut Context<Self>) {
@@ -65,7 +130,7 @@ impl Shell {
         self.settings_open = open;
         if !open {
             self.settings.update(cx, |s, cx| s.closed(cx));
-            self.editor.update(cx, |e, cx| e.focus(window, cx));
+            self.focus_page(window, cx);
         }
         cx.notify();
     }
@@ -86,11 +151,14 @@ impl Shell {
                 cx.notify();
             }
             SidebarEvent::Opened => {}
-            SidebarEvent::RepositorySettings => {
-                self.show_settings(true, window, cx);
-                self.settings.update(cx, |s, cx| s.reveal_sync(window, cx));
-            }
+            SidebarEvent::RepositorySettings => self.reveal_repository(window, cx),
         }
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn reveal_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_settings(true, window, cx);
+        self.settings.update(cx, |s, cx| s.reveal_sync(window, cx));
     }
 }
 
@@ -119,7 +187,28 @@ impl Render for Shell {
             .as_ref()
             .filter(|_| Layout::get(cx).form_factor == FormFactor::Desktop);
         #[cfg(not(target_family = "wasm"))]
-        let toggle = column.map(|(sidebar, _)| {
+        let home = self.library.as_ref().map(|library| {
+            ui::mini_button(
+                "tab-bar-home",
+                ui::t!(cx, tabBar.library),
+                icons::HOUSE,
+                library.at_home && !self.settings_open,
+                &th,
+                Layout::get(cx),
+            )
+            .occlude()
+            .on_click(cx.listener(|this, _, window, cx| {
+                this.show_settings(false, window, cx);
+                if let Some(library) = &this.library {
+                    let workspace = library.workspace.clone();
+                    workspace.update(cx, |w, cx| w.close_note(window, cx));
+                }
+            }))
+        });
+        #[cfg(target_family = "wasm")]
+        let home = None::<gpui::Div>;
+        #[cfg(not(target_family = "wasm"))]
+        let toggle = column.map(|LibraryViews { sidebar, .. }| {
             let collapsed = sidebar.read(cx).collapsed();
             let label = if collapsed {
                 ui::t!(cx, sidebar.expand)
@@ -142,9 +231,9 @@ impl Render for Shell {
         #[cfg(target_family = "wasm")]
         let toggle = None::<gpui::Div>;
         #[cfg(not(target_family = "wasm"))]
-        let column = column.filter(|(sidebar, _)| !sidebar.read(cx).collapsed());
+        let column = column.filter(|l| !l.sidebar.read(cx).collapsed());
         #[cfg(not(target_family = "wasm"))]
-        let covered = column.map_or(0., |(sidebar, _)| sidebar.read(cx).width());
+        let covered = column.map_or(0., |l| l.sidebar.read(cx).width());
         #[cfg(target_family = "wasm")]
         let covered = 0.;
         // The canvas keeps the whole window; its controls only need to know what is over it.
@@ -166,43 +255,61 @@ impl Render for Shell {
             .border_b_1()
             .border_color(p.border)
             .window_control_area(WindowControlArea::Drag)
-            .child(div().flex().items_center().px_2().children(toggle))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(2.))
+                    .px_2()
+                    .children(toggle)
+                    .children(home),
+            )
             .child(div().flex_1())
             .child(div().flex().items_center().px_2().child(settings))
             .when(cfg!(target_os = "windows"), |bar| {
                 bar.child(window_controls(window, cx))
             });
+        #[cfg(not(target_family = "wasm"))]
+        let page = self.library.as_ref().filter(|l| l.at_home).map(|l| {
+            l.home.update(cx, |h, _| h.covered = covered);
+            l.home.clone()
+        });
+        #[cfg(target_family = "wasm")]
+        let page = None::<gpui::Empty>;
+        let beside = || div().absolute().bottom_0().right_0().left(px(covered));
         let content = if self.settings_open {
-            div()
-                .absolute()
+            beside()
                 .top_0()
-                .bottom_0()
-                .right_0()
-                .left(px(covered))
                 .child(self.settings.clone())
                 .into_any_element()
+        } else if let Some(home) = page {
+            beside().top(px(HEIGHT)).child(home).into_any_element()
         } else {
             self.editor.clone().into_any_element()
         };
         #[cfg(not(target_family = "wasm"))]
-        let panel = column.map(|(sidebar, sync_line)| {
-            [
-                sidebar::column(sidebar, sync_line, window, cx)
-                    .absolute()
-                    .top(px(HEIGHT))
-                    .bottom_0()
-                    .left_0()
-                    .w(px(covered))
-                    .into_any_element(),
-                div()
-                    .absolute()
-                    .top(px(HEIGHT))
-                    .bottom_0()
-                    .left(px(covered - 1.))
-                    .child(sidebar::resize_handle(sidebar, window, cx))
-                    .into_any_element(),
-            ]
-        });
+        let panel = column.map(
+            |LibraryViews {
+                 sidebar, sync_line, ..
+             }| {
+                [
+                    sidebar::column(sidebar, sync_line, window, cx)
+                        .absolute()
+                        .top(px(HEIGHT))
+                        .bottom_0()
+                        .left_0()
+                        .w(px(covered))
+                        .into_any_element(),
+                    div()
+                        .absolute()
+                        .top(px(HEIGHT))
+                        .bottom_0()
+                        .left(px(covered - 1.))
+                        .child(sidebar::resize_handle(sidebar, window, cx))
+                        .into_any_element(),
+                ]
+            },
+        );
         #[cfg(target_family = "wasm")]
         let panel = None::<[gpui::AnyElement; 0]>;
         div()

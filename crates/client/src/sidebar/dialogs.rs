@@ -4,7 +4,15 @@ use super::*;
 
 const DIALOG: &str = "sidebar-dialog";
 
-pub(super) struct Dialog {
+/// The dialogs an item's menu opens, which the sidebar and the home page each hold.
+pub(crate) struct Dialogs {
+    store: Entity<LibraryStore>,
+    dialog: Option<Dialog>,
+    /// Takes the keys back when a dialog is done with.
+    focus: FocusHandle,
+}
+
+struct Dialog {
     kind: Kind,
     /// Cleared to close; the contents stay while it fades.
     open: bool,
@@ -73,14 +81,36 @@ fn chip(
     .child(label)
 }
 
-impl Sidebar {
+impl Render for Dialogs {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let th = Theme::get(cx);
+        div().children(self.dialog_layer(&th, window, cx))
+    }
+}
+
+impl Dialogs {
+    pub(crate) fn new(store: Entity<LibraryStore>, focus: FocusHandle) -> Self {
+        Self {
+            store,
+            dialog: None,
+            focus,
+        }
+    }
+
+    /// Drops any dialog without a fade, for when what it was about is gone.
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
+        if self.dialog.take().is_some() {
+            cx.notify();
+        }
+    }
+
     fn show(&mut self, kind: Kind, cx: &mut Context<Self>) {
         self.dialog = Some(Dialog { kind, open: true });
         cx.notify();
     }
 
     /// The folders in the move dialog that the search leaves, `None` being the root.
-    pub fn move_destinations(&self) -> Vec<Option<&str>> {
+    pub(crate) fn move_destinations(&self) -> Vec<Option<&str>> {
         match self.dialog.as_ref().filter(|d| d.open).map(|d| &d.kind) {
             Some(Kind::Move(d)) => d
                 .shown
@@ -91,7 +121,7 @@ impl Sidebar {
         }
     }
 
-    pub fn open_move(
+    pub(crate) fn open_move(
         &mut self,
         ids: Vec<Arc<str>>,
         window: &mut Window,
@@ -172,7 +202,7 @@ impl Sidebar {
         self.show(Kind::Move(dialog), cx);
     }
 
-    pub(super) fn open_tags(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
+    pub(crate) fn open_tags(&mut self, id: Arc<str>, cx: &mut Context<Self>) {
         let store = self.store.read(cx);
         let Some(library) = store.library() else {
             return;
@@ -336,7 +366,7 @@ impl Sidebar {
         );
         let label = ui::t!(cx, library.itemMenu.moveTo);
         let list = if d.shown.is_empty() {
-            Self::message(th, ui::t!(cx, library.explorerTree.emptySearch)).into_any_element()
+            message(th, ui::t!(cx, library.explorerTree.emptySearch)).into_any_element()
         } else {
             uniform_list(
                 "sidebar-move-rows",
@@ -551,7 +581,7 @@ impl Sidebar {
             .child(create)
     }
 
-    pub(super) fn dialog_layer(
+    fn dialog_layer(
         &self,
         th: &Theme,
         window: &mut Window,

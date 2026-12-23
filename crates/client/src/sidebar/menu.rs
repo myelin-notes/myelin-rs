@@ -25,14 +25,14 @@ pub(super) struct Menu {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Level {
+pub(crate) enum Level {
     New,
     FromTemplate,
     Color,
 }
 
 #[derive(Clone)]
-enum Act {
+pub(crate) enum Act {
     NewNote,
     FromTemplate(Arc<str>),
     NewFolder,
@@ -46,19 +46,40 @@ enum Act {
 }
 
 #[derive(Clone)]
-enum Then {
+pub(crate) enum Then {
     Do(Act),
     Open(Level),
 }
 
-struct Entry {
-    id: SharedString,
+pub(crate) struct Entry {
+    pub(crate) id: SharedString,
     glyph: &'static str,
-    label: SharedString,
-    then: Then,
+    pub(crate) label: SharedString,
+    pub(crate) then: Then,
     /// A destructive action, set apart from the rest.
     danger: bool,
     separated: bool,
+}
+
+impl Entry {
+    pub(crate) fn item(&self, th: &Theme, cx: &App) -> gpui::Stateful<Div> {
+        let (id, label) = (self.id.clone(), self.label.clone());
+        match self.danger {
+            true => ui::menu_item_danger(id, self.glyph, label, th, cx),
+            false => ui::menu_item(id, self.glyph, label, th, cx),
+        }
+    }
+
+    pub(crate) fn separator(&self, th: &Theme) -> Option<Div> {
+        self.separated.then(|| {
+            div()
+                .flex_none()
+                .h(px(1.))
+                .mx(px(4.))
+                .my(px(4.))
+                .bg(th.tokens.palette.border)
+        })
+    }
 }
 
 fn entry(
@@ -86,27 +107,140 @@ fn level_id(level: Option<Level>) -> &'static str {
     }
 }
 
+/// The templates a new note can start from.
+pub(crate) fn templates(library: &Library) -> Vec<(Arc<str>, SharedString)> {
+    library
+        .templates()
+        .into_iter()
+        .filter(|&s| {
+            library
+                .get(s)
+                .is_some_and(|i| i.file_type == Some(NOTE_TYPE))
+        })
+        .filter_map(|s| library.handles(s))
+        .map(|(id, name)| (id.clone(), name.clone().into()))
+        .collect()
+}
+
+/// A blank canvas, then one from each template.
+pub(crate) fn template_entries(
+    templates: Vec<(Arc<str>, SharedString)>,
+    cx: &App,
+) -> Vec<Entry> {
+    let mut out = vec![entry(
+        "sidebar-new-blank",
+        icons::CANVAS,
+        ui::t!(cx, library.templates.blankCanvas),
+        Then::Do(Act::NewNote),
+    )];
+    for (i, (id, name)) in templates.into_iter().enumerate() {
+        out.push(Entry {
+            separated: i == 0,
+            ..entry(
+                format!("sidebar-new-template-{id}"),
+                icons::PAGE,
+                name,
+                Then::Do(Act::FromTemplate(id)),
+            )
+        });
+    }
+    out
+}
+
+/// The menu of a folder or file, wherever it is listed; `note` offers saving it as a template.
+pub(crate) fn item_entries(folder: bool, note: bool, cx: &App) -> Vec<Entry> {
+    let mut out = Vec::new();
+    if folder {
+        out.push(entry(
+            "sidebar-menu-new",
+            icons::PLUS,
+            ui::t!(cx, library.createNew.button),
+            Then::Open(Level::New),
+        ));
+    }
+    out.extend([
+        entry(
+            "sidebar-menu-rename",
+            icons::PENCIL,
+            ui::t!(cx, library.itemMenu.rename),
+            Then::Do(Act::Rename),
+        ),
+        entry(
+            "sidebar-menu-move",
+            icons::FOLDER_INPUT,
+            ui::t!(cx, library.itemMenu.moveTo),
+            Then::Do(Act::Move),
+        ),
+        entry(
+            "sidebar-menu-tags",
+            icons::TAG,
+            ui::t!(cx, library.itemMenu.manageTags),
+            Then::Do(Act::Tags),
+        ),
+    ]);
+    if folder {
+        out.push(entry(
+            "sidebar-menu-color",
+            icons::PALETTE,
+            ui::t!(cx, library.itemMenu.color),
+            Then::Open(Level::Color),
+        ));
+    } else if note {
+        out.push(entry(
+            "sidebar-menu-save-template",
+            icons::TEMPLATE,
+            ui::t!(cx, library.templates.saveAsTemplate),
+            Then::Do(Act::SaveTemplate),
+        ));
+    }
+    out.push(Entry {
+        danger: true,
+        separated: true,
+        ..entry(
+            "sidebar-menu-remove",
+            icons::TRASH,
+            ui::t!(cx, library.itemMenu.remove),
+            Then::Do(Act::Remove),
+        )
+    });
+    out
+}
+
+/// A menu over a backdrop that takes the click closing it. `None` puts it under whatever holds it.
+pub(crate) fn popup(
+    at: Option<Point<Pixels>>,
+    body: AnyElement,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
+    let close = Rc::new(close);
+    let close_right = close.clone();
+    let backdrop = div()
+        .size(px(10_000.))
+        .occlude()
+        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+            cx.stop_propagation();
+            close(window, cx);
+        })
+        .on_mouse_down(MouseButton::Right, move |_, window, cx| {
+            cx.stop_propagation();
+            close_right(window, cx);
+        });
+    let placed = anchored()
+        .snap_to_window_with_margin(px(8.))
+        .map(|a| match at {
+            Some(at) => a.position(at),
+            None => a.offset(point(px(0.), px(4.))),
+        });
+    div()
+        .child(deferred(
+            anchored().position(point(px(0.), px(0.))).child(backdrop),
+        ))
+        .child(deferred(placed.child(body)).priority(1))
+}
+
 impl Sidebar {
     fn row(&self, id: &str) -> Option<&TreeRow> {
         self.tree.rows().get(self.tree.index_of(id)?)
-    }
-
-    /// The templates a new note can start from.
-    fn templates(&self, cx: &App) -> Vec<(Arc<str>, SharedString)> {
-        let Some(library) = self.store.read(cx).library() else {
-            return Vec::new();
-        };
-        library
-            .templates()
-            .into_iter()
-            .filter(|&s| {
-                library
-                    .get(s)
-                    .is_some_and(|i| i.file_type == Some(NOTE_TYPE))
-            })
-            .filter_map(|s| library.handles(s))
-            .map(|(id, name)| (id.clone(), name.clone().into()))
-            .collect()
     }
 
     fn create_entries(&self, cx: &App) -> Vec<Entry> {
@@ -116,7 +250,8 @@ impl Sidebar {
             ui::t!(cx, library.createNew.canvas),
             Then::Do(Act::NewNote),
         )];
-        if !self.templates(cx).is_empty() {
+        let library = self.store.read(cx).library();
+        if library.is_some_and(|l| !templates(l).is_empty()) {
             out.push(entry(
                 "sidebar-new-from-template",
                 icons::TEMPLATE,
@@ -145,65 +280,13 @@ impl Sidebar {
                 Then::Do(Act::NewTemplate),
             )];
         }
-        let mut out = Vec::new();
-        if row.folder {
-            out.push(entry(
-                "sidebar-menu-new",
-                icons::PLUS,
-                ui::t!(cx, library.createNew.button),
-                Then::Open(Level::New),
-            ));
-        }
-        out.extend([
-            entry(
-                "sidebar-menu-rename",
-                icons::PENCIL,
-                ui::t!(cx, library.itemMenu.rename),
-                Then::Do(Act::Rename),
-            ),
-            entry(
-                "sidebar-menu-move",
-                icons::FOLDER_INPUT,
-                ui::t!(cx, library.itemMenu.moveTo),
-                Then::Do(Act::Move),
-            ),
-            entry(
-                "sidebar-menu-tags",
-                icons::TAG,
-                ui::t!(cx, library.itemMenu.manageTags),
-                Then::Do(Act::Tags),
-            ),
-        ]);
-        if row.folder {
-            out.push(entry(
-                "sidebar-menu-color",
-                icons::PALETTE,
-                ui::t!(cx, library.itemMenu.color),
-                Then::Open(Level::Color),
-            ));
-        } else if self.store.read(cx).library().is_some_and(|l| {
+        let library = self.store.read(cx).library();
+        let note = library.is_some_and(|l| {
             l.slot(id)
                 .and_then(|s| l.get(s))
                 .is_some_and(|i| i.file_type == Some(NOTE_TYPE) && !i.is_template)
-        }) {
-            out.push(entry(
-                "sidebar-menu-save-template",
-                icons::TEMPLATE,
-                ui::t!(cx, library.templates.saveAsTemplate),
-                Then::Do(Act::SaveTemplate),
-            ));
-        }
-        out.push(Entry {
-            danger: true,
-            separated: true,
-            ..entry(
-                "sidebar-menu-remove",
-                icons::TRASH,
-                ui::t!(cx, library.itemMenu.remove),
-                Then::Do(Act::Remove),
-            )
         });
-        out
+        item_entries(row.folder, note, cx)
     }
 
     fn entries(&self, level: Option<Level>, cx: &App) -> Vec<Entry> {
@@ -217,24 +300,8 @@ impl Sidebar {
             },
             Some(Level::New) => self.create_entries(cx),
             Some(Level::FromTemplate) => {
-                let mut out = vec![entry(
-                    "sidebar-new-blank",
-                    icons::CANVAS,
-                    ui::t!(cx, library.templates.blankCanvas),
-                    Then::Do(Act::NewNote),
-                )];
-                for (i, (id, name)) in self.templates(cx).into_iter().enumerate() {
-                    out.push(Entry {
-                        separated: i == 0,
-                        ..entry(
-                            format!("sidebar-new-template-{id}"),
-                            icons::PAGE,
-                            name,
-                            Then::Do(Act::FromTemplate(id)),
-                        )
-                    });
-                }
-                out
+                let library = self.store.read(cx).library();
+                template_entries(library.map(templates).unwrap_or_default(), cx)
             }
             Some(Level::Color) => Vec::new(),
         }
@@ -377,7 +444,9 @@ impl Sidebar {
                 let ids = self.tree.targets(&id);
                 self.open_move(ids, window, cx);
             }
-            (Act::Tags, Some(id)) => self.open_tags(id, cx),
+            (Act::Tags, Some(id)) => {
+                self.dialogs.update(cx, |d, cx| d.open_tags(id, cx));
+            }
             (Act::SaveTemplate, Some(id)) => {
                 self.store.update(cx, |s, cx| s.save_as_template(&id, cx));
             }
@@ -399,34 +468,12 @@ impl Sidebar {
         th: &Theme,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
-        let menu = self.menu.as_ref()?;
-        let close = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-            cx.stop_propagation();
-            this.close_menu(window, cx);
-        });
-        let close_right = cx.listener(|this, _: &gpui::MouseDownEvent, window, cx| {
-            cx.stop_propagation();
-            this.close_menu(window, cx);
-        });
-        let backdrop = div()
-            .size(px(10_000.))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, close)
-            .on_mouse_down(MouseButton::Right, close_right);
+        let at = self.menu.as_ref()?.at;
         let body = self.menu_level(0, th, cx);
-        let placed = anchored()
-            .snap_to_window_with_margin(px(8.))
-            .map(|a| match menu.at {
-                Some(at) => a.position(at),
-                None => a.offset(point(px(0.), px(4.))),
-            });
-        Some(
-            div()
-                .child(deferred(
-                    anchored().position(point(px(0.), px(0.))).child(backdrop),
-                ))
-                .child(deferred(placed.child(body)).priority(1)),
-        )
+        let me = cx.entity();
+        Some(popup(at, body, move |window, cx| {
+            me.update(cx, |this, cx| this.close_menu(window, cx))
+        }))
     }
 
     fn menu_level(&self, depth: usize, th: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -459,20 +506,8 @@ impl Sidebar {
             .collect();
         let mut menu = ui::menu(th).id(id).role(Role::Menu).aria_label(label);
         for e in entries {
-            if e.separated {
-                menu = menu.child(
-                    div()
-                        .flex_none()
-                        .h(px(1.))
-                        .mx(px(4.))
-                        .my(px(4.))
-                        .bg(th.tokens.palette.border),
-                );
-            }
-            let item = match e.danger {
-                true => ui::menu_item_danger(e.id.clone(), e.glyph, e.label, th, cx),
-                false => ui::menu_item(e.id.clone(), e.glyph, e.label, th, cx),
-            };
+            menu = menu.children(e.separator(th));
+            let item = e.item(th, cx);
             let sub = match e.then {
                 Then::Open(level) => Some(level),
                 Then::Do(_) => None,

@@ -37,6 +37,26 @@
       "year": {
         "other": "hace {count} años"
       }
+    },
+    "relativeTimeShort": {
+      "minute": {
+        "other": "hace {count} min"
+      },
+      "hour": {
+        "other": "hace {count} h"
+      },
+      "day": {
+        "other": "hace {count} d"
+      },
+      "week": {
+        "other": "hace {count} sem"
+      },
+      "month": {
+        "other": "hace {count} m"
+      },
+      "year": {
+        "other": "hace {count} a"
+      }
     }
   },
   "plan": {
@@ -447,9 +467,17 @@
       "createNew": "Crear nueva etiqueta",
       "placeholder": "Nombre de la etiqueta..."
     },
-    "openMissing": "Esa nota ya no existe.",
-    "openUnsupported": "Los archivos {type} aún no se pueden abrir.",
-    "openCorrupt": "No se pudo abrir la nota: {reason}"
+    "problem": {
+      "back": "Volver a la biblioteca",
+      "unsupportedTitle": "Vista previa no disponible",
+      "unsupported": "Los archivos {kind} se pueden guardar aquí, pero todavía no se pueden abrir.",
+      "missingTitle": "No se encontró el archivo",
+      "missing": "Esa nota ya no existe.",
+      "damagedTitle": "No se pudo leer esta nota",
+      "damaged": "El archivo se ha dejado tal como estaba.",
+      "notReadyTitle": "La biblioteca no está lista",
+      "notReady": "La biblioteca todavía no está lista."
+    }
   },
   "flagsPage": {
     "title": "Banderas",

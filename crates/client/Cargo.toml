@@ -50,3 +50,7 @@ harness = false
 [[test]]
 name = "sidebar"
 harness = false
+
+[[test]]
+name = "home"
+harness = false

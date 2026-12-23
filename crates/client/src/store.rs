@@ -27,6 +27,21 @@ pub enum LibraryState {
     Unavailable,
 }
 
+/// Notices that the library is now another repository's.
+#[derive(Default)]
+pub(crate) struct SharedRepositoryId(Option<SharedRepository>);
+
+impl SharedRepositoryId {
+    pub(crate) fn changed(&mut self, now: Option<&SharedRepository>) -> bool {
+        let same = match (&self.0, now) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (a, b) => a.is_none() && b.is_none(),
+        };
+        self.0 = now.cloned();
+        !same
+    }
+}
+
 /// Hidden, not yet deleted.
 struct PendingDelete {
     token: u64,

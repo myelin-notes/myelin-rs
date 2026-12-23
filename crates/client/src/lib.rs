@@ -1,6 +1,8 @@
 #[cfg(not(target_family = "wasm"))]
 pub mod flags;
 #[cfg(not(target_family = "wasm"))]
+pub mod home;
+#[cfg(not(target_family = "wasm"))]
 pub mod models;
 pub mod prefs;
 #[cfg(not(target_family = "wasm"))]

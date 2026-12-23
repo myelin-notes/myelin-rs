@@ -297,7 +297,7 @@ fn a_delete_hides_the_open_note_until_undone_or_committed() {
     app.open_note(&a);
     app.canvas(|doc, _| draw(doc, 1));
     app.delete(&a);
-    assert_eq!((app.current(), app.state()), (None, OpenState::Scratch));
+    assert_eq!((app.current(), app.state()), (None, OpenState::Closed));
     assert!(app.exists(&a));
     assert_eq!(app.stored(&a), 1, "saved before closing");
 

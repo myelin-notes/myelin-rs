@@ -211,7 +211,9 @@ impl Sidebar {
             .map(|t| t.count);
         match count {
             Some(0) => self.store.update(cx, |s, cx| s.delete_tag(tag, cx)),
-            Some(count) => self.confirm_tag_delete(tag.to_owned(), count, cx),
+            Some(count) => self
+                .dialogs
+                .update(cx, |d, cx| d.confirm_tag_delete(tag.to_owned(), count, cx)),
             None => {}
         }
     }

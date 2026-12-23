@@ -107,6 +107,8 @@ icons! {
     ARROW_UP = "arrow-up",
     ARROW_DOWN = "arrow-down",
     LINK = "link",
+    HOUSE = "house",
+    FILE_QUESTION = "file-question",
 }
 
 pub fn assets() -> AssetRegistry {
