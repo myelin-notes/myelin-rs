@@ -1183,6 +1183,12 @@ impl Chrome {
         }
         self.popover = Some(p);
         self.insert_at = None;
+        if p == Popover::Insert {
+            self.canvas.update(cx, |c, cx| {
+                c.session.cancel_placement();
+                cx.notify();
+            });
+        }
         if keyboard {
             self.focus_popover(p, window, cx);
         }
@@ -1274,11 +1280,13 @@ impl Chrome {
                       p: Popover,
                       label: SharedString,
                       glyph: &'static str| {
+            // Something waiting to be placed has no button of its own.
+            let placing = p == Popover::Insert && c.session.tool.placed_size().is_some();
             ui::tool_button(
                 id,
                 label.clone(),
                 glyph,
-                self.popover == Some(p),
+                self.popover == Some(p) || placing,
                 th,
                 layout,
             )
@@ -1364,24 +1372,6 @@ impl Chrome {
                 Tool::Text,
                 icons::TEXT,
                 ui::t!(cx, canvas.tools.text),
-                cx,
-            ))
-            .child(self.tool_button(
-                c,
-                th,
-                layout,
-                Tool::Latex,
-                icons::SIGMA,
-                ui::t!(cx, canvas.insert.latex.label),
-                cx,
-            ))
-            .child(self.tool_button(
-                c,
-                th,
-                layout,
-                Tool::Page,
-                icons::PAGE,
-                ui::t!(cx, canvas.tools.page),
                 cx,
             ))
             .child(self.tool_button(

@@ -5,8 +5,8 @@ use editor::{
     session::{Session, Tool},
 };
 use gpui::{
-    AppContext as _, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat,
-    Keystroke, MouseButton, PlatformInput, point, px,
+    AppContext as _, ClipboardItem, ExternalPaths, FileDropEvent, Focusable as _, Image,
+    ImageFormat, Keystroke, MouseButton, PlatformInput, point, px,
 };
 use myelin_core::{
     block::{BlockKind, Page, Preset},
@@ -224,6 +224,56 @@ fn a_double_click_on_empty_canvas_opens_the_insert_menu_there() {
     let placed = state(&mut ui, |d, _| kinds(d));
     let [x, y, w, h] = placed[1].1;
     assert_eq!([x + w / 2., y + h / 2.], [500., 400.]);
+}
+
+fn pages_and_formulas_come_from_the_insert_menu() {
+    let mut ui = open();
+    // Without a GPU, the formula gets its text input only this way.
+    ui.cx
+        .update_window(ui.window, |root, window, cx| {
+            let editor = root.downcast::<Editor>().unwrap();
+            editor.update(cx, |e, cx| e.use_headless_page_ui(window, cx));
+        })
+        .unwrap();
+    let tool = |ui: &mut Harness| state(ui, |_, s| s.tool);
+    for (item, placing) in [("insert-page", Tool::Page), ("insert-latex", Tool::Latex)] {
+        state(&mut ui, |_, s| s.set_tool(Tool::Highlighter));
+        ui.click("insert");
+        ui.click(item);
+        assert_eq!(tool(&mut ui), placing);
+        assert_eq!(ui.get("insert").selected, Some(true));
+        // Without a keyboard, the button is the way out.
+        ui.click("insert");
+        assert_eq!(tool(&mut ui), Tool::Highlighter);
+        ui.press("escape");
+    }
+    assert!(state(&mut ui, |d, _| kinds(d)).is_empty());
+
+    ui.click("tool-1");
+    double_click_at(&mut ui, 400., 300.);
+    ui.click("insert-latex");
+    assert_eq!(tool(&mut ui), Tool::Select);
+    let focused = ui
+        .cx
+        .update_window(ui.window, |root, window, cx| {
+            let input = root.downcast::<Editor>().unwrap().read(cx).text_input(cx);
+            input.is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window))
+        })
+        .unwrap();
+    assert!(focused, "the formula is ready to type into");
+    let placed = state(&mut ui, |d, _| kinds(d));
+    assert!(matches!(placed[0].0, BlockKind::Latex { .. }));
+    assert_eq!(placed[0].1[..2], [400., 300.]);
+    ui.press("escape");
+
+    double_click_at(&mut ui, 300., 500.);
+    ui.click("insert-page");
+    let placed = state(&mut ui, |d, _| kinds(d));
+    let page = placed
+        .iter()
+        .find(|p| matches!(p.0, BlockKind::Page(_)))
+        .unwrap();
+    assert_eq!(page.1[..2], [300., 500.]);
 }
 
 fn a_double_click_or_the_button_crops() {
@@ -679,6 +729,10 @@ fn main() {
         (
             "a_double_click_on_empty_canvas_opens_the_insert_menu_there",
             a_double_click_on_empty_canvas_opens_the_insert_menu_there,
+        ),
+        (
+            "pages_and_formulas_come_from_the_insert_menu",
+            pages_and_formulas_come_from_the_insert_menu,
         ),
         (
             "a_double_click_or_the_button_crops",

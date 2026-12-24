@@ -1356,8 +1356,7 @@
       "highlighter": "Resaltador",
       "eraser": "Borrador",
       "text": "Texto",
-      "flag": "Bandera",
-      "page": "Página"
+      "flag": "Bandera"
     },
     "toolOptions": {
       "color": "Color",

@@ -2,10 +2,13 @@ use gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude
 use ui::{Theme, icons};
 
 use super::{
-    super::{SYNTH_BATCH, centring_size, visible_center},
+    super::{SYNTH_BATCH, TOOL_KEYS, centring_size, visible_center},
     Chrome, Popover,
 };
-use crate::blocks::{audio, image::ImageFetcher};
+use crate::{
+    blocks::{audio, image::ImageFetcher},
+    session::Tool,
+};
 
 impl Chrome {
     /// Where on screen the open insert menu puts things.
@@ -28,6 +31,35 @@ impl Chrome {
                 cx.notify();
             }))
         });
+        let placed = |id: &'static str, glyph, label: SharedString, tool: Tool| {
+            let key = TOOL_KEYS.iter().find(|k| k.0 == tool).map(|k| {
+                th.text(div().ml_auto().pl_3(), &th.recipes.menu.shortcut)
+                    .child(k.1)
+            });
+            ui::menu_item(id, glyph, label, th, cx)
+                .children(key)
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    this.close_popover(window, cx);
+                    let at = this.insert_at;
+                    this.canvas.update(cx, |c, cx| {
+                        c.session.insert(&mut c.doc, tool, at);
+                        cx.notify();
+                    });
+                    cx.notify();
+                }))
+        };
+        let page = placed(
+            "insert-page",
+            icons::PAGE,
+            ui::t!(cx, canvas.insert.frame.label),
+            Tool::Page,
+        );
+        let latex = placed(
+            "insert-latex",
+            icons::SIGMA,
+            ui::t!(cx, canvas.insert.latex.label),
+            Tool::Latex,
+        );
         let menu = ui::menu(th)
             .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
             .child(
@@ -48,6 +80,7 @@ impl Chrome {
                     cx.notify();
                 })),
             )
+            .child(page)
             .children(embed)
             .child(
                 ui::menu_item(
@@ -85,6 +118,7 @@ impl Chrome {
                     cx.notify();
                 })),
             )
+            .child(latex)
             .child(
                 ui::menu_item(
                     "insert-audio",
@@ -125,13 +159,15 @@ impl Chrome {
         });
         let mut items: Vec<(ElementId, SharedString)> = vec![
             ("insert-paste".into(), ui::t!(cx, canvas.insert.paste.label)),
+            ("insert-page".into(), ui::t!(cx, canvas.insert.frame.label)),
             ("insert-image".into(), ui::t!(cx, canvas.insert.importImage)),
             ("import-pdf".into(), ui::t!(cx, canvas.insert.importPdf)),
+            ("insert-latex".into(), ui::t!(cx, canvas.insert.latex.label)),
             ("insert-audio".into(), ui::t!(cx, canvas.insert.audio.label)),
         ];
         if cx.has_global::<ImageFetcher>() {
             let label = ui::t!(cx, canvas.insert.embed.label);
-            items.insert(1, ("insert-embed".into(), label));
+            items.insert(2, ("insert-embed".into(), label));
         }
         if dev.is_some() {
             items.extend([

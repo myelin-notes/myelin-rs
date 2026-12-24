@@ -358,7 +358,13 @@ fn the_insert_menu_opens_walks_chooses_and_closes_by_key() {
 
     ui.press("down");
     assert_eq!(ui.focused().as_deref(), Some("insert-paste"));
-    for next in ["insert-image", "import-pdf", "insert-audio"] {
+    for next in [
+        "insert-page",
+        "insert-image",
+        "import-pdf",
+        "insert-latex",
+        "insert-audio",
+    ] {
         ui.press("down");
         assert_eq!(ui.focused().as_deref(), Some(next));
     }

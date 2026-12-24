@@ -907,6 +907,14 @@ impl Session {
         }
     }
 
+    /// Places what `tool` places at `at` (screen px), or with the next press when there is no point yet.
+    pub fn insert(&mut self, doc: &mut Document, tool: Tool, at: Option<[f32; 2]>) {
+        self.pick_tool(doc, tool);
+        if let Some(at) = at {
+            self.place_block(doc, at);
+        }
+    }
+
     /// Goes back to the tool before an unfinished placement.
     pub fn cancel_placement(&mut self) {
         if self.tool.placed_size().is_some() {
