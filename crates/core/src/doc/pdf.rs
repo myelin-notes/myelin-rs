@@ -422,6 +422,13 @@ impl Document {
             .is_some_and(|record| Self::pdf_horizontal_in(&self.doc.transact(), &record))
     }
 
+    /// Applies a change to a PDF's page order or layout, which moves what is attached to it.
+    fn repaged(&mut self) {
+        self.blocks_rev += 1;
+        self.project_pending();
+        self.relocate();
+    }
+
     /// Lays the pages out in a row or a column; true when it changed.
     pub fn set_pdf_horizontal(&mut self, id: BlockId, horizontal: bool) -> bool {
         let Some(record) = self.pdf_record(id) else {
@@ -437,8 +444,7 @@ impl Document {
             record.remove(&mut txn, PAGE_LAYOUT);
         }
         drop(txn);
-        self.project_pending();
-        self.relocate();
+        self.repaged();
         true
     }
 
@@ -547,8 +553,7 @@ impl Document {
             order.removed.remove(&mut txn, &only.page.id.to_string());
         }
         drop(txn);
-        self.project_pending();
-        self.relocate();
+        self.repaged();
         Some(page)
     }
 
@@ -589,8 +594,7 @@ impl Document {
             .nth(index);
         order.place(&mut txn, page, before);
         drop(txn);
-        self.project_pending();
-        self.relocate();
+        self.repaged();
         true
     }
 
@@ -638,6 +642,7 @@ impl Document {
         order.forget_markers(&mut txn, page);
         self.write_baked(&mut txn, baked);
         drop(txn);
+        self.blocks_rev += 1;
         self.project_pending();
         // Ink on the removed page now resolves to nothing.
         self.hang_ink(None, None);
