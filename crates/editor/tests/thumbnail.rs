@@ -10,7 +10,8 @@ use gpui::AppContext as _;
 use myelin_core::{
     block::{BlockKind, OutputSource, Sizing},
     code::{Lang, RunOutput},
-    doc::Document,
+    doc::{Document, ElementHandle},
+    stroke::{Geometry, pack_stroke},
 };
 use ui::testing::{Harness, run};
 use web_time::Instant;
@@ -95,7 +96,8 @@ fn drag(doc: &mut Document, s: &mut Session, id: u64, y: f32, lift: bool) {
     }
 }
 
-fn a_shot_holds_the_document_and_none_of_the_editing_overlays() {
+/// `None` without a GPU adapter.
+fn open() -> Option<Harness> {
     let mut ui = Harness::open(
         900.,
         700.,
@@ -111,9 +113,58 @@ fn a_shot_holds_the_document_and_none_of_the_editing_overlays() {
         })
         .expect("window");
     if !gpu {
-        return eprintln!("GPU test skipped: no adapter");
+        eprintln!("GPU test skipped: no adapter");
+        return None;
     }
     ui.frame();
+    Some(ui)
+}
+
+// The 900x700 view grows to 1120x700 world units, 110 past each side.
+fn px(r: &Raster, [x, y]: [f32; 2]) -> Vec<u8> {
+    let [x, y] = [(x + 110.0) * 600.0 / 1120.0, y * 600.0 / 1120.0];
+    let at = (y as u32 * r.width + x as u32) as usize * 4;
+    r.rgba[at..at + 4].to_vec()
+}
+
+fn attached_ink_does_not_join_up_with_ink_that_is_gone() {
+    let Some(mut ui) = open() else { return };
+    // Longest first, so the short stroke's records end where the long one's middle was.
+    let (pdf, long) = edit(&mut ui, |doc, _| {
+        let layer = doc.add_layer();
+        let kind = BlockKind::Pdf {
+            blob: doc.blobs.insert(b"pdf".as_slice().into()),
+            pages: vec![[600.0, 500.0]],
+        };
+        let pdf = (doc.add_block(layer, [100.0, 50.0, 600.0, 500.0], kind)).unwrap();
+        let sheet = doc.pdf_pages(pdf).unwrap()[0].id;
+        let mut draw = |n: u32, y: f32| {
+            let line: Vec<_> = (0..n).map(|i| [200.0 + 10.0 * i as f32, y, 4.0]).collect();
+            let line = Geometry::Packed(pack_stroke(&line, 1));
+            match doc.add_pdf_ink(pdf, sheet, layer, &line) {
+                Some(ElementHandle::Ink { id, .. }) => id,
+                other => panic!("{other:?}"),
+            }
+        };
+        let long = draw(40, 120.0);
+        draw(4, 400.0);
+        (pdf, long)
+    });
+    let paper = |r: &Raster| px(r, [600.0, 450.0]);
+    let both = shot(&mut ui);
+    assert_ne!(px(&both, [400.0, 120.0]), paper(&both), "the long stroke");
+    edit(&mut ui, |doc, _| doc.remove_ink(pdf, long));
+    let one = shot(&mut ui);
+    assert_ne!(px(&one, [215.0, 400.0]), paper(&one), "the short stroke");
+    for x in (150..650).step_by(2) {
+        for y in [120.0, 200.0, 300.0] {
+            assert_eq!(px(&one, [x as f32, y]), paper(&one), "at {x}, {y}");
+        }
+    }
+}
+
+fn a_shot_holds_the_document_and_none_of_the_editing_overlays() {
+    let Some(mut ui) = open() else { return };
     let shape = edit(&mut ui, |doc, s| {
         s.set_tool(Tool::Pen);
         drag(doc, s, 1, 100.0, true);
@@ -131,12 +182,6 @@ fn a_shot_holds_the_document_and_none_of_the_editing_overlays() {
     });
     let drawn = shot(&mut ui);
     assert_eq!([drawn.width, drawn.height], [600, 375]);
-    // The 900x700 view grows to 1120x700 world units, 110 past each side.
-    let px = |r: &Raster, [x, y]: [f32; 2]| {
-        let [x, y] = [(x + 110.0) * 600.0 / 1120.0, y * 600.0 / 1120.0];
-        let at = (y as u32 * r.width + x as u32) as usize * 4;
-        r.rgba[at..at + 4].to_vec()
-    };
     let page = px(&drawn, [700.0, 200.0]);
     assert_eq!(page[3], 255);
     assert_ne!(px(&drawn, [300.0, 100.0]), page, "ink");
@@ -170,6 +215,7 @@ fn main() {
     cases!(
         a_thumbnail_covers_the_view_grown_to_16_by_10_about_its_centre,
         copied_rows_lose_their_padding_and_come_out_rgba,
+        attached_ink_does_not_join_up_with_ink_that_is_gone,
         a_shot_holds_the_document_and_none_of_the_editing_overlays
     );
 }

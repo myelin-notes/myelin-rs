@@ -1347,6 +1347,10 @@ impl CanvasView {
             groups.last_mut().unwrap().3 = true;
         }
         self.drag.finish();
+        // The shader reads two records past the last stroke, where older frames leave theirs.
+        if !self.anchored.is_empty() {
+            self.anchored.extend([[0; 2]; 2]);
+        }
         if !full.is_empty() {
             full.extend([[0; 4]; 2]);
         }
