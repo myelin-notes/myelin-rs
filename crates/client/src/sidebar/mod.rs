@@ -246,6 +246,16 @@ impl Sidebar {
             this.insets_changed(window, cx)
         })
         .detach();
+        Layout::update(window, cx);
+        cx.observe_global_in::<Layout>(window, |this, _, cx| {
+            let paged = Layout::get(cx).comfortable();
+            if paged != this.page.shown {
+                this.page.shown = paged;
+                this.menu = None;
+                this.rebuild(cx);
+            }
+        })
+        .detach();
         let focus = ui::focus_handle(&TREE.into(), cx);
         let dialogs = cx.new(|_| dialogs::Dialogs::new(store.clone(), focus.clone()));
         let mut this = Self {
@@ -276,7 +286,7 @@ impl Sidebar {
             opened: OpenState::Closed,
             keep_focus: None,
             repository: SharedRepositoryId::default(),
-            page: page::Page::new(),
+            page: page::Page::new(Layout::get(cx).comfortable()),
         };
         this.refresh_tags(cx);
         this.rebuild(cx);
@@ -1368,13 +1378,7 @@ impl Render for Sidebar {
             self.drag = None;
         }
         let th = Theme::get(cx);
-        let paged = Layout::get(cx).comfortable();
-        if paged != self.page.shown {
-            self.page.shown = paged;
-            self.menu = None;
-            self.rebuild(cx);
-        }
-        if paged {
+        if self.page.shown {
             return self.render_page(&th, window, cx);
         }
         let p = &th.tokens.palette;

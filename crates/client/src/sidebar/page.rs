@@ -24,7 +24,7 @@ const SHADOW: f32 = 16.;
 const PAGE: &str = "library";
 
 pub(super) struct Page {
-    /// The last render was this page, so the rows are one folder's and not the tree's.
+    /// The device shows this page, so the rows are one folder's and not the tree's.
     pub(super) shown: bool,
     /// The folders from the root to the one on screen.
     pub(super) trail: Vec<Arc<str>>,
@@ -44,9 +44,9 @@ pub(super) struct Page {
 }
 
 impl Page {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(shown: bool) -> Self {
         Self {
-            shown: false,
+            shown,
             trail: Vec::new(),
             grid: false,
             dirty: false,
