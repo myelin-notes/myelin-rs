@@ -48,7 +48,7 @@ use crate::{
     ink::{self, Ink},
     palette::{self, Palette},
     render::{FillVertex, Frame, LayerDraw, Placed, Quad, Renderer, target_color},
-    session::{Phase, Session},
+    session::{Phase, Session, world_ink_geometry},
     textures::TextureCache,
 };
 
@@ -1135,13 +1135,13 @@ impl CanvasView {
         for (ink, resolved) in pdf_ink.chain(fallback_ink) {
             let (id, layer, page, bounds) = (ink.id, ink.layer, ink.page, ink.bounds);
             let preview = self.session.ink_preview(doc, page, ink.id);
-            let mut geometry = crate::session::world_ink_geometry(ink);
-            let mut bounds = if let Some(map) = preview {
-                let Some(preview) = geometry.mapped(map, None) else {
+            // Set while a drag shows the ink away from where the document has it.
+            let mut moved = None;
+            if let Some(map) = preview {
+                moved = world_ink_geometry(&ink).mapped(map, None);
+                if moved.is_none() {
                     continue;
-                };
-                geometry = preview;
-                geometry.bounds()
+                }
             } else if resolved
                 && let Some((_, frame)) = doc.find_block(page)
                 && let to = self.session.block_rect(frame)
@@ -1149,7 +1149,7 @@ impl CanvasView {
             {
                 let base = frame.rect;
                 let scale = to[2] / base[2];
-                let Some(preview) = geometry.mapped(
+                moved = world_ink_geometry(&ink).mapped(
                     |[x, y, r]| {
                         [
                             to[0] + (x - base[0]) * scale,
@@ -1158,14 +1158,12 @@ impl CanvasView {
                         ]
                     },
                     None,
-                ) else {
+                );
+                if moved.is_none() {
                     continue;
-                };
-                geometry = preview;
-                geometry.bounds()
-            } else {
-                bounds
-            };
+                }
+            }
+            let mut bounds = moved.as_ref().map_or(bounds, stroke::Geometry::bounds);
             if resolved
                 && let Some((_, frame)) = doc.find_block(page)
                 && let Some(affine) = self.session.block_affine(frame)
@@ -1176,6 +1174,7 @@ impl CanvasView {
             }
             let [x, y, right, bottom] = bounds;
             if x <= emax[0] && y <= emax[1] && right >= emin[0] && bottom >= emin[1] {
+                let geometry = moved.unwrap_or_else(|| world_ink_geometry(&ink));
                 if resolved {
                     hung.insert(id, geometry);
                 } else {

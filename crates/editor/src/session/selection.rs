@@ -128,15 +128,8 @@ pub(super) fn anchored_geometry(
         return Some(ink.geometry());
     }
     doc.pdf_ink_target(page, id)?;
-    doc.pdf_ink()
-        .into_iter()
-        .find(|ink| ink.page == page && ink.id == id)
-        .or_else(|| {
-            doc.fallback_ink()
-                .into_iter()
-                .find(|ink| ink.page == page && ink.id == id)
-        })
-        .map(world_ink_geometry)
+    doc.world_ink_of(page, id)
+        .map(|ink| world_ink_geometry(&ink))
 }
 
 /// The colour byte of a stroke or shape.
@@ -228,7 +221,7 @@ fn swept(
     let mut out = Vec::new();
     let fallback = doc.fallback_ink();
     let pdf = doc.pdf_ink();
-    let pdf_ink: HashMap<_, _> = pdf.iter().map(|ink| (ink.id, ink)).collect();
+    let pdf_ink: HashMap<_, _> = pdf.iter().map(|ink| (ink.id, &**ink)).collect();
     let collect = |ink: &myelin_core::doc::FallbackInk| {
         let [x, y, right, bottom] = ink.bounds;
         let handle = ElementHandle::Ink {
@@ -305,6 +298,7 @@ fn swept(
         out.extend(
             fallback
                 .iter()
+                .map(|ink| &**ink)
                 .filter(|ink| ink.layer == l.id)
                 .filter_map(collect),
         );

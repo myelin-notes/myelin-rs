@@ -634,7 +634,7 @@ impl Document {
         b: &Block,
         // `b`'s own ink by id, empty unless it is a page.
         page: &HashMap<Id, &Ink>,
-        pdf: &HashMap<Id, FallbackInk>,
+        pdf: &HashMap<Id, Arc<FallbackInk>>,
         ids: &[Id],
         world: [f32; 2],
         tol: f32,

@@ -511,3 +511,86 @@ fn moving_and_resizing_ink_on_a_turned_page_follows_the_world() {
         assert!((shown[2] / to[2] - 1.).abs() < 0.02);
     }
 }
+
+#[test]
+fn ink_already_shown_follows_every_later_edit() {
+    let mut canvas = Document::new();
+    let owner = canvas.add_layer();
+    let blob = canvas.blobs.insert(b"source".as_slice().into());
+    let kind = BlockKind::Pdf {
+        blob,
+        pages: vec![[200., 200.]; 2],
+    };
+    let pdf = canvas.add_block(owner, [0., 0., 200., 440.], kind).unwrap();
+    let page = canvas.pdf_pages(pdf).unwrap()[1].id;
+    for y in [260., 320.] {
+        canvas
+            .add_stroke_geometry(owner, &record([20., y]))
+            .unwrap();
+    }
+    let ids = [0, 1].map(|index| canvas.stroke_id(owner, index).unwrap());
+    for _ in ids {
+        let free = ElementHandle::Stroke {
+            layer: owner,
+            index: 0,
+        };
+        canvas.anchor_ink_to_pdf(&free, pdf, page).unwrap();
+    }
+    let ink = ElementHandle::Ink {
+        page: pdf,
+        id: ids[0],
+    };
+    let mut peer = Document::load(&canvas.encode()).unwrap();
+    canvas.enable_canvas_history();
+
+    let shown = |canvas: &Document| -> Vec<_> {
+        let (pdf, fallback) = (canvas.pdf_ink(), canvas.fallback_ink());
+        let read = |ink: &std::sync::Arc<myelin_core::doc::FallbackInk>| {
+            (ink.id, ink.layer, ink.points.clone(), ink.bounds)
+        };
+        [pdf, fallback]
+            .map(|inks| inks.iter().map(read).collect::<Vec<_>>())
+            .into()
+    };
+    let mut before = shown(&canvas);
+    let mut check = |name: &str, canvas: &Document| {
+        let now = shown(canvas);
+        assert_ne!(now, before, "{name} changed nothing");
+        let fresh = shown(&Document::load(&canvas.encode()).unwrap());
+        assert_eq!(now, fresh, "{name} left old ink");
+        before = now;
+    };
+
+    canvas.recolor_ink(pdf, ids[0], 9);
+    check("recolour", &canvas);
+    canvas.set_ink_thickness(std::slice::from_ref(&ink), 7.);
+    check("thickness", &canvas);
+    let [x, y, w, h] = canvas.bounds(&ink).unwrap();
+    canvas.set_rect(&ink, [x + 5., y + 3., w, h]).unwrap();
+    check("move", &canvas);
+    canvas
+        .set_rect(&ElementHandle::Block(pdf), [5., 7., 400., 880.])
+        .unwrap();
+    check("PDF resize", &canvas);
+    assert!(canvas.move_pdf_page(pdf, page, 0));
+    check("page order", &canvas);
+    assert!(canvas.remove_pdf_page(pdf, page));
+    check("page removal", &canvas);
+    assert_eq!(canvas.replay_canvas_history(false), HistoryResult::Applied);
+    check("undo", &canvas);
+    sync(&mut canvas, &mut peer);
+    assert_eq!(shown(&peer), shown(&canvas));
+    peer.recolor_ink(pdf, ids[1], 12);
+    sync(&mut peer, &mut canvas);
+    check("remote recolour", &canvas);
+    canvas.remove_ink(pdf, ids[0]);
+    check("removal", &canvas);
+    let rest = ElementHandle::Ink {
+        page: pdf,
+        id: ids[1],
+    };
+    let [x, y, _] = points(&canvas, &rest)[1];
+    canvas.cut_registered_ink(pdf, ids[1], &[([x, y], 5.)]);
+    assert_eq!(canvas.pdf_ink().len(), 2);
+    check("cut", &canvas);
+}

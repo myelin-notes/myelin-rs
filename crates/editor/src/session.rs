@@ -96,11 +96,11 @@ fn own_id(e: &ElementHandle) -> Option<Id> {
     }
 }
 
-pub(crate) fn world_ink_geometry(ink: myelin_core::doc::FallbackInk) -> stroke::Geometry {
+pub(crate) fn world_ink_geometry(ink: &myelin_core::doc::FallbackInk) -> stroke::Geometry {
     if ink.wide.is_empty() {
-        stroke::Geometry::Packed(ink.points)
+        stroke::Geometry::Packed(ink.points.clone())
     } else {
-        stroke::Geometry::Wide(ink.wide)
+        stroke::Geometry::Wide(ink.wide.clone())
     }
 }
 

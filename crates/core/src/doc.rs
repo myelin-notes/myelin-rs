@@ -2021,12 +2021,8 @@ impl Document {
                     let b = ink.bounds;
                     return Some([b[0] + ox, b[1] + oy, b[2] - b[0], b[3] - b[1]]);
                 }
-                let txn = self.doc.transact();
-                let ink = self
-                    .read_pdf_ink(&txn, *id, &mut Default::default())
-                    .or_else(|| self.read_fallback_ink(&txn, *id, &mut Default::default()))?;
-                let [x, y, right, bottom] = ink.bounds;
-                (ink.page == *page).then_some([x, y, right - x, bottom - y])
+                let [x, y, right, bottom] = self.world_ink_of(*page, *id)?.bounds;
+                Some([x, y, right - x, bottom - y])
             }
         }
     }
