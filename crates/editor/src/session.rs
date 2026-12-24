@@ -25,7 +25,7 @@ use crate::{
         caps, latex,
         page::flow::{Flow, reservations},
         shape::{self as shape_block, PointDrag},
-        text::controls::TextDefaults,
+        text::{LINE_HEIGHT, controls::TextDefaults},
     },
     palette::{self, SwatchTool, Swatches},
     pen::{Pen, StrokeBuilder},
@@ -68,6 +68,15 @@ impl Tool {
             _ => None,
         }
     }
+
+    /// The size of what one press places, for the tools that place a single thing and hand over to select.
+    pub fn placed_size(self) -> Option<[f32; 2]> {
+        match self {
+            Self::Latex => Some([140.0, 44.0]),
+            Self::Page => Some([680.0, Page::custom().page_h]),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
@@ -106,8 +115,17 @@ pub(crate) fn world_ink_geometry(ink: &myelin_core::doc::FallbackInk) -> stroke:
 
 const FIT_MARGIN_PX: f32 = 48.0;
 const TAP_SLOP_PX: f32 = 8.0;
+/// A press that moved this far on an axis (screen px) is a drag to the text and flag tools.
+const CLICK_PX: f32 = 5.0;
+/// The pin's default text box; its height then follows the text.
+const TEXT_BOX: [f32; 2] = [200.0, 80.0];
+const MIN_TEXT_W: f32 = 40.0;
 const HOLD_MS: u128 = 600;
 const HOLD_SLOP_PX: f32 = 3.0;
+
+fn is_click(from: [f32; 2], to: [f32; 2]) -> bool {
+    (to[0] - from[0]).abs() < CLICK_PX && (to[1] - from[1]).abs() < CLICK_PX
+}
 
 struct Pinch {
     mid: [f32; 2],
@@ -233,7 +251,8 @@ pub struct Session {
     // The stroke that held still and became a shape, steered by this pointer until it lifts.
     snapped: Option<u64>,
     hold: Option<([f32; 2], Option<Instant>)>,
-    tap: Option<(u64, [f32; 2])>,
+    /// A text or flag tool press: where it started and where it is now.
+    tap: Option<(u64, [f32; 2], [f32; 2])>,
     last_tap: Option<(Instant, [f32; 2])>,
     finger_tap: Option<(u64, [f32; 2])>,
     fingers: Vec<(u64, [f32; 2])>,
@@ -670,7 +689,11 @@ impl Session {
                 None
             }
             (Phase::Ended, Some((i, _))) if i == id => {
-                self.double_tap(doc, pos, now);
+                if self.tool.placed_size().is_some() {
+                    self.place_block(doc, pos);
+                } else {
+                    self.double_tap(doc, pos, now);
+                }
                 None
             }
             (Phase::Cancelled, _) => None,
@@ -731,8 +754,13 @@ impl Session {
     }
 
     pub fn pan_end(&mut self) {
-        self.mouse_pan = None;
-        self.camera.cancel_inertia();
+        if self.mouse_pan.take().is_some() {
+            self.camera.cancel_inertia();
+        }
+    }
+
+    pub fn panning(&self) -> bool {
+        self.mouse_pan.is_some()
     }
 
     pub fn scroll(&mut self, delta: [f32; 2], pos: [f32; 2], zoom: bool) {
@@ -844,12 +872,44 @@ impl Session {
 
     pub fn set_tool(&mut self, tool: Tool) {
         let selected = self.selected_tool();
-        if tool != selected {
+        // A placement is one action, not a tool to go back to.
+        if tool != selected && selected.placed_size().is_none() {
             self.previous = Some(selected);
         }
         self.hardware = Default::default();
         self.erasing.reset();
         self.activate(tool);
+        // The text tool restyles the box that is selected.
+        if tool != Tool::Text {
+            self.selected = None;
+            self.sel.group.clear();
+            self.sel.point_edit = None;
+        }
+    }
+
+    /// Switches tools as the user does, which first ends the edit and keeps the stroke in progress.
+    pub fn pick_tool(&mut self, doc: &mut Document, tool: Tool) {
+        self.set_editing(doc, None);
+        self.finish_ink(doc);
+        self.set_tool(tool);
+    }
+
+    pub(crate) fn finish_ink(&mut self, doc: &mut Document) {
+        if let Some((id, _)) = self.live {
+            self.stroke_end(doc, id, true);
+        }
+        if self.snapped.take().is_some()
+            && let Some(pd) = self.sel.take_vertex()
+        {
+            pd.commit(doc);
+        }
+    }
+
+    /// Goes back to the tool before an unfinished placement.
+    pub fn cancel_placement(&mut self) {
+        if self.tool.placed_size().is_some() {
+            self.set_tool(self.previous.unwrap_or(Tool::Select));
+        }
     }
 
     fn activate(&mut self, tool: Tool) {
@@ -1148,71 +1208,108 @@ impl Session {
     }
 
     fn tap_pointer(&mut self, doc: &mut Document, id: u64, phase: Phase, pos: [f32; 2]) {
+        if self.tool.placed_size().is_some() {
+            if phase == Phase::Started {
+                self.place_block(doc, pos);
+            }
+            return;
+        }
         match phase {
-            Phase::Started => self.tap = Some((id, pos)),
+            // A press away from the box being edited only ends the edit.
+            Phase::Started if self.editing.is_some() => self.set_editing(doc, None),
+            Phase::Started => self.tap = Some((id, pos, pos)),
             Phase::Moved => {
-                if self.tap.is_some_and(|(i, p)| {
-                    i == id && (pos[0] - p[0]).hypot(pos[1] - p[1]) > TAP_SLOP_PX
-                }) {
-                    self.tap = None;
+                if let Some((_, _, to)) = self.tap.as_mut().filter(|t| t.0 == id) {
+                    *to = pos;
                 }
             }
             Phase::Cancelled => self.tap = None,
             Phase::Ended => {
-                let Some((_, from)) = self.tap.take().filter(|(i, _)| *i == id) else {
+                let Some((_, from, _)) = self.tap.take().filter(|t| t.0 == id) else {
                     return;
                 };
-                let world = self.camera.screen_to_world(pos);
-                let tool = self.tool;
-                if tool == Tool::Flag {
-                    return self.place_flag(doc, from, pos);
+                if self.tool == Tool::Flag {
+                    self.place_flag(doc, from, pos);
+                } else {
+                    self.text_box(doc, from, pos);
                 }
-                let hit = doc.hit(world, 0.0, false, |k| caps(k).tool == Some(tool));
-                let id = match hit {
-                    Some(ElementHandle::Block(id)) => Some(id),
-                    _ => {
-                        let layer = self.target_layer(doc);
-                        let (size, kind) = match tool {
-                            Tool::Latex => (
-                                [140.0, 44.0],
-                                BlockKind::Latex {
-                                    src: String::new(),
-                                    color: 0,
-                                },
-                            ),
-                            Tool::Page => {
-                                let page = Page::custom();
-                                ([680.0, page.page_h], BlockKind::Page(page))
-                            }
-                            _ => {
-                                let style = &self.text_style;
-                                let rgb = style.color;
-                                let color =
-                                    rgb.map_or(0, |rgb| crate::palette::declare(doc, rgb));
-                                let kind = BlockKind::Text {
-                                    text: String::new(),
-                                    size: f32::from(style.size),
-                                    color: color.into(),
-                                };
-                                ([200.0, 80.0], kind)
-                            }
-                        };
-                        let rect = [world[0], world[1], size[0], size[1]];
-                        if tool == Tool::Text {
-                            let face = TextFace {
-                                family: Some(self.text_style.family.as_str().into()),
-                                ..Default::default()
-                            };
-                            doc.add_text_block(layer, rect, kind, &face)
-                        } else {
-                            doc.add_block(layer, rect, kind)
-                        }
-                    }
-                };
-                self.selected = id.map(ElementHandle::Block);
-                self.edit_at = Some(world);
-                self.set_editing(doc, id);
             }
         }
+    }
+
+    /// Adds the formula or page the tool places, its corner at `pos` (screen px), and hands over to the select tool.
+    fn place_block(&mut self, doc: &mut Document, pos: [f32; 2]) {
+        let Some([w, h]) = self.tool.placed_size() else {
+            return;
+        };
+        let world = self.camera.screen_to_world(pos);
+        let formula = self.tool == Tool::Latex;
+        let kind = if formula {
+            BlockKind::Latex {
+                src: String::new(),
+                color: 0,
+            }
+        } else {
+            BlockKind::Page(Page::custom())
+        };
+        let layer = self.target_layer(doc);
+        let Some(id) = doc.add_block(layer, [world[0], world[1], w, h], kind) else {
+            return;
+        };
+        self.set_tool(Tool::Select);
+        self.select(doc, Some(ElementHandle::Block(id)));
+        if formula {
+            self.edit_at = Some(world);
+            self.set_editing(doc, Some(id));
+        }
+    }
+
+    /// A click edits the text box under it; elsewhere it adds one, as a drag does at the size drawn, and hands over to the select tool.
+    fn text_box(&mut self, doc: &mut Document, from: [f32; 2], to: [f32; 2]) {
+        let click = is_click(from, to);
+        let [a, b] = [from, to].map(|p| self.camera.screen_to_world(p));
+        let hit = doc.hit(b, 0.0, false, |k| caps(k).tool == Some(Tool::Text));
+        let id = if let Some(ElementHandle::Block(id)) = hit.filter(|_| click) {
+            self.sel.group.clear();
+            id
+        } else {
+            let style = &self.text_style;
+            let size = f32::from(style.size);
+            let rect = if click {
+                [a[0], a[1], TEXT_BOX[0], TEXT_BOX[1]]
+            } else {
+                [
+                    a[0].min(b[0]),
+                    a[1].min(b[1]),
+                    (a[0] - b[0]).abs().max(MIN_TEXT_W),
+                    (a[1] - b[1]).abs().max(size * LINE_HEIGHT),
+                ]
+            };
+            let face = TextFace {
+                family: Some(style.family.as_str().into()),
+                ..Default::default()
+            };
+            let color = style.color.map_or(0, |rgb| palette::declare(doc, rgb));
+            let kind = BlockKind::Text {
+                text: String::new(),
+                size,
+                color: color.into(),
+            };
+            let layer = self.target_layer(doc);
+            let Some(id) = doc.add_text_block(layer, rect, kind, &face) else {
+                return;
+            };
+            self.set_tool(Tool::Select);
+            id
+        };
+        self.select(doc, Some(ElementHandle::Block(id)));
+        self.edit_at = Some(b);
+        self.set_editing(doc, Some(id));
+    }
+
+    /// The text box being drawn, as opposite corners in screen px.
+    pub fn drawn_box(&self) -> Option<[[f32; 2]; 2]> {
+        let (_, from, to) = self.tap.filter(|_| self.tool == Tool::Text)?;
+        (!is_click(from, to)).then_some([from, to])
     }
 }

@@ -1508,6 +1508,22 @@ impl Session {
         self.retarget(doc, next);
     }
 
+    /// Selects everything visible and unlocked, as a marquee around it all would.
+    pub fn select_all(&mut self, doc: &mut Document) {
+        if !self.sel.is_idle() {
+            return;
+        }
+        let path = vec![[f32::MIN; 2], [f32::MAX; 2]];
+        let zoom = self.camera.zoom;
+        self.select(doc, None);
+        self.sel.group = swept(doc, &self.output_rects, SelectMode::Rect, &path, zoom);
+        self.sel.gesture = Gesture::Sweep(Sweep {
+            path,
+            backdrop: None,
+        });
+        self.gesture_ended(doc);
+    }
+
     pub(super) fn select_pointer(&mut self, doc: &mut Document, phase: Phase, pos: [f32; 2]) {
         let world = self.camera.screen_to_world(pos);
         match phase {
@@ -1588,6 +1604,22 @@ impl Session {
                 .min_by(|a, b| dist(a).total_cmp(&dist(b)))
                 .copied()
         });
+        // A handle or a press away closes the open editor, and the press away does nothing more.
+        if let Some(id) = self.editing
+            && (on_handle.is_some()
+                || doc
+                    .find_block(id)
+                    .is_none_or(|(_, b)| !doc.block_contains(b, world, 0.0)))
+        {
+            self.set_editing(doc, None);
+            let gone = doc.find_block(id).is_none();
+            if gone {
+                self.select(doc, None);
+            }
+            if gone || on_handle.is_none() {
+                return;
+            }
+        }
         if !self.sel.group.is_empty() {
             let bounds = self.group_rect(doc);
             if let Some(handle) = on_handle

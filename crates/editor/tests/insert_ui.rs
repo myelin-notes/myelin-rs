@@ -6,7 +6,7 @@ use editor::{
 };
 use gpui::{
     AppContext as _, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat,
-    PlatformInput, point, px,
+    Keystroke, MouseButton, PlatformInput, point, px,
 };
 use myelin_core::{
     block::{BlockKind, Page, Preset},
@@ -230,6 +230,92 @@ fn a_flag_is_placed_typed_labelled_and_follows_its_definitions() {
     ui.click("flag-remove-0");
     assert!(state(&mut ui, |d, _| kinds(d)).is_empty());
     assert!(ui.find("flags-chip").is_none());
+}
+
+fn keys_pick_tools_and_leave_typing_alone() {
+    let mut ui = open();
+    let tool = |ui: &mut Harness| state(ui, |_, s| s.tool);
+    ui.press("h");
+    assert_eq!(tool(&mut ui), Tool::Highlighter);
+    ui.press("f");
+    assert_eq!(tool(&mut ui), Tool::Page);
+    ui.press("escape");
+    assert_eq!(tool(&mut ui), Tool::Highlighter);
+    ui.press("f");
+    click_at(&mut ui, 300., 200.);
+    let (tool_now, page) = state(&mut ui, |_, s| (s.tool, s.selected.clone()));
+    assert_eq!(tool_now, Tool::Select);
+    assert!(page.is_some());
+
+    ui.press("t");
+    click_at(&mut ui, 100., 100.);
+    ui.frame();
+    ui.press("p");
+    let (tool_now, editing) = state(&mut ui, |_, s| (s.tool, s.editing()));
+    assert_eq!(tool_now, Tool::Select, "a letter typed into the box");
+    assert!(editing.is_some());
+}
+
+fn a_left_drag_pans_while_space_is_held() {
+    let mut ui = open();
+    ui.press("v");
+    let offset = |ui: &mut Harness| state(ui, |_, s| s.camera.offset);
+    let from = offset(&mut ui);
+    let send = |ui: &mut Harness, event: PlatformInput| {
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+        ui.frame();
+    };
+    let drag = |ui: &mut Harness| {
+        let (a, b) = (point(px(400.), px(300.)), point(px(450.), px(320.)));
+        send(
+            ui,
+            PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: a,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+        );
+        send(
+            ui,
+            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: b,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+        );
+        send(
+            ui,
+            PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: b,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+        );
+    };
+    let space = Keystroke::parse("space").unwrap();
+    send(
+        &mut ui,
+        PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        }),
+    );
+    drag(&mut ui);
+    let panned = offset(&mut ui);
+    assert_eq!([panned[0] - from[0], panned[1] - from[1]], [50., 20.]);
+    send(
+        &mut ui,
+        PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: space }),
+    );
+    drag(&mut ui);
+    assert_eq!(offset(&mut ui), panned);
 }
 
 fn the_text_tool_gives_a_box_the_stored_style_and_the_bar_restyles_it() {
@@ -458,6 +544,14 @@ fn main() {
         (
             "the_insert_menu_offers_images",
             the_insert_menu_offers_images,
+        ),
+        (
+            "keys_pick_tools_and_leave_typing_alone",
+            keys_pick_tools_and_leave_typing_alone,
+        ),
+        (
+            "a_left_drag_pans_while_space_is_held",
+            a_left_drag_pans_while_space_is_held,
         ),
         (
             "a_double_click_or_the_button_crops",

@@ -5,13 +5,10 @@ use myelin_core::{
     doc::{Clip, Document, ElementHandle},
 };
 
-use super::Session;
+use super::{Session, TEXT_BOX};
 
 /// World units each repeated paste cascades by.
 const PASTE_NUDGE: f32 = 24.0;
-
-/// The pin's default text box; its height then follows the text.
-const TEXT_BOX: [f32; 2] = [200.0, 80.0];
 
 /// Copied elements and the box they were copied from; independent of any document.
 pub struct Clipboard {

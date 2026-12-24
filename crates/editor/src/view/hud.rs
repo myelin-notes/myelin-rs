@@ -25,7 +25,7 @@ pub use style::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
 };
 
-use super::{CanvasView, NoteView, centring_size, covered};
+use super::{CanvasView, NoteView, TOOL_KEYS, centring_size, covered};
 use crate::blocks::page::PageRenderer;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
@@ -102,6 +102,20 @@ pub(super) fn ruler_cursor(r: &Ruler, part: Part) -> CursorStyle {
             }
         }
     }
+}
+
+/// The dashed box between two corners, in screen px.
+fn dashed_rect(a: [f32; 2], b: [f32; 2], color: Hsla) -> Div {
+    div()
+        .absolute()
+        .left(px(a[0].min(b[0])))
+        .top(px(a[1].min(b[1])))
+        .w(px((a[0] - b[0]).abs()))
+        .h(px((a[1] - b[1]).abs()))
+        .bg(color.opacity(0.08))
+        .border(px(1.))
+        .border_dashed()
+        .border_color(color)
 }
 
 /// Root view: the canvas is cached so chrome animations repaint without re-running its render.
@@ -547,6 +561,17 @@ impl CanvasView {
         )
     }
 
+    /// The outline under the pointer of what the next press places, or of the text box being drawn.
+    pub(super) fn placement_overlay(&self, th: &Theme) -> Option<Div> {
+        let sel = th.tokens.palette.selection;
+        let Some([w, h]) = self.session.tool.placed_size() else {
+            let [a, b] = self.session.drawn_box()?;
+            return Some(dashed_rect(a, b, sel).rounded(px(3.)));
+        };
+        let ([x, y], z) = (self.hover?, self.session.camera.zoom);
+        Some(dashed_rect([x, y], [x + w * z, y + h * z], sel).rounded(px(6.)))
+    }
+
     /// The marquee or lasso being dragged out.
     fn sweep_overlay(&self, th: &Theme) -> Option<gpui::AnyElement> {
         let (mode, path) = self.session.sweep()?;
@@ -557,21 +582,8 @@ impl CanvasView {
             .collect();
         let sel = th.tokens.palette.selection;
         if mode == SelectMode::Rect {
-            let [a, b] = [pts[0], *pts.last()?];
-            let rect = div()
-                .absolute()
-                .left(px(a[0].min(b[0])))
-                .top(px(a[1].min(b[1])))
-                .w(px((a[0] - b[0]).abs()))
-                .h(px((a[1] - b[1]).abs()));
-            return Some(
-                rect.rounded(px(3.))
-                    .bg(sel.opacity(0.08))
-                    .border(px(1.))
-                    .border_dashed()
-                    .border_color(sel)
-                    .into_any_element(),
-            );
+            let rect = dashed_rect(pts[0], *pts.last()?, sel);
+            return Some(rect.rounded(px(3.)).into_any_element());
         }
         if pts.len() < 2 {
             return None;
@@ -1030,6 +1042,7 @@ impl Chrome {
                 .justify_center()
                 .child(div().w(px(12.)).h(px(2.)).rounded_full().bg(color))
         });
+        let key = TOOL_KEYS.iter().find(|k| k.0 == tool).map(|k| k.1);
         let options = match tool {
             Tool::Pen => Some(Popover::Pen),
             Tool::Highlighter => Some(Popover::Highlighter),
@@ -1064,7 +1077,7 @@ impl Chrome {
         .children(dot)
         .children(more)
         .track_focus(&ui::focus_handle(&("tool", tool as usize).into(), cx))
-        .tooltip(ui::tip(label, None))
+        .tooltip(ui::tip(label, key))
         .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
             if let Some(p) =
                 options.filter(|_| this.canvas.read(cx).session.selected_tool() == tool)
@@ -1073,7 +1086,7 @@ impl Chrome {
             }
             this.popover = None;
             this.canvas.update(cx, |c, cx| {
-                c.session.set_tool(tool);
+                c.session.pick_tool(&mut c.doc, tool);
                 cx.notify();
             });
             cx.notify();
