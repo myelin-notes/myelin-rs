@@ -17,7 +17,7 @@ pub use focus::{
     OnSelect, focus, focus_handle, focusable, menu_nav, menu_step, radio, radio_step,
 };
 pub use hud::*;
-pub use layout::{FormFactor, Layout};
+pub use layout::{ForceLayout, FormFactor, Layout};
 pub use presence::{EnterAnimation, PresenceState, enter, enter_after, presence};
 pub use theme::{ButtonVariant, Theme};
 pub use toast::{dismiss_toast, toast, toast_action, toast_error, toasts};

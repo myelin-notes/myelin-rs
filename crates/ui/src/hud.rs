@@ -109,6 +109,7 @@ icons! {
     LINK = "link",
     HOUSE = "house",
     FILE_QUESTION = "file-question",
+    LIST = "list",
 }
 
 pub fn assets() -> AssetRegistry {
