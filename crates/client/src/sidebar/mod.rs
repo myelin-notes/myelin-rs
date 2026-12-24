@@ -835,6 +835,22 @@ fn header_button(
         .tooltip(ui::tip(label, None))
 }
 
+/// A row's name, with what the search found marked.
+fn marked_name(name: SharedString, terms: &[String], th: &Theme) -> Div {
+    let p = &th.tokens.palette;
+    let mark = HighlightStyle {
+        color: Some(p.fg),
+        background_color: Some(p.accent.opacity(0.35)),
+        font_weight: Some(FontWeight::MEDIUM),
+        ..Default::default()
+    };
+    let found = match_ranges(&name, terms);
+    div()
+        .min_w_0()
+        .truncate()
+        .child(StyledText::new(name).with_highlights(found.into_iter().map(|r| (r, mark))))
+}
+
 fn message(th: &Theme, text: SharedString) -> Div {
     div().px(px(14.)).py(px(8.)).child(
         th.text(div(), &th.recipes.text.muted)
@@ -1142,6 +1158,49 @@ impl Sidebar {
             .children(bar)
     }
 
+    fn row_label(&self, row: &TreeRow, cx: &App) -> SharedString {
+        match row.templates_root {
+            true => ui::t!(cx, library.templates.title),
+            false => row.name.clone().into(),
+        }
+    }
+
+    fn glyph_color(row: &TreeRow, th: &Theme) -> gpui::Hsla {
+        let p = &th.tokens.palette;
+        match (row.templates_root, row.folder) {
+            (true, _) => p.signal_ink,
+            (false, true) => row.color.map_or(p.folder[0], ui::color_picker::srgb),
+            (false, false) => p.muted,
+        }
+    }
+
+    fn search_terms(&self) -> Vec<String> {
+        let words = self.query.split_whitespace();
+        words.map(str::to_lowercase).collect()
+    }
+
+    /// The field in place of the name being edited; Enter and Escape hand the keys back to the list.
+    fn rename_field(
+        &self,
+        renaming: &Renaming,
+        name: SharedString,
+        th: &Theme,
+        cx: &Context<Self>,
+    ) -> Div {
+        renaming
+            .field("sidebar-rename", "sidebar-rename-text", name, th)
+            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                cx.stop_propagation();
+                this.end_rename(true, cx);
+                window.focus(&this.focus, cx);
+            }))
+            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                cx.stop_propagation();
+                this.end_rename(false, cx);
+                window.focus(&this.focus, cx);
+            }))
+    }
+
     fn render_rows(
         &mut self,
         range: Range<usize>,
@@ -1158,12 +1217,7 @@ impl Sidebar {
         let tint = self.shows_selection(window, cx);
         let drop_on = self.drop_target().flatten().map(str::to_owned);
         let dragged = self.drag.as_ref().map(|d| d.origin.clone());
-        let terms: Vec<String> = self
-            .query
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect();
-        let templates = ui::t!(cx, library.templates.title);
+        let terms = self.search_terms();
         let range = range.start..range.end.min(self.tree.rows().len());
         range
             .map(|at| {
@@ -1177,11 +1231,7 @@ impl Sidebar {
                     drop: drop_on.as_deref() == Some(&*row.id),
                     dragged: dragged.as_deref() == Some(&*row.id),
                 };
-                let name: SharedString = if row.templates_root {
-                    templates.clone()
-                } else {
-                    row.name.clone().into()
-                };
+                let name = self.row_label(row, cx);
                 let rename = self.renaming.as_ref().filter(|r| r.id == row.id);
                 self.render_row(row, name, state, rename, &terms, &th, cx)
             })
@@ -1202,53 +1252,12 @@ impl Sidebar {
         let p = &th.tokens.palette;
         let depth = f32::from(row.depth);
         let left = PADDING + depth * INDENT + if row.folder { 0. } else { CHEVRON + GAP };
-        let color = row.color.map_or(p.folder[0], ui::color_picker::srgb);
-        let glyph_color = if row.folder && !row.templates_root {
-            color
-        } else if row.templates_root {
-            p.signal_ink
-        } else {
-            p.muted
-        };
-        let label: AnyElement = match rename {
-            Some(renaming) => renaming
-                .field("sidebar-rename", "sidebar-rename-text", name.clone(), th)
-                .flex_1()
-                .min_w_0()
-                .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                    cx.stop_propagation();
-                    this.end_rename(true, cx);
-                    window.focus(&this.focus, cx);
-                }))
-                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                    cx.stop_propagation();
-                    this.end_rename(false, cx);
-                    window.focus(&this.focus, cx);
-                }))
-                .into_any_element(),
-            None => {
-                let found = match_ranges(&name, terms);
-                let text = if found.is_empty() {
-                    name.clone().into_any_element()
-                } else {
-                    let mark = HighlightStyle {
-                        color: Some(p.fg),
-                        background_color: Some(p.accent.opacity(0.35)),
-                        font_weight: Some(FontWeight::MEDIUM),
-                        ..Default::default()
-                    };
-                    StyledText::new(name.clone())
-                        .with_highlights(found.into_iter().map(|r| (r, mark)))
-                        .into_any_element()
-                };
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .child(text)
-                    .into_any_element()
-            }
-        };
+        let label = match rename {
+            Some(renaming) => self.rename_field(renaming, name.clone(), th, cx),
+            None => marked_name(name.clone(), terms, th),
+        }
+        .flex_1()
+        .min_w_0();
         let end = if state.current {
             Some(ui::controls::node(th).into_any_element())
         } else if row.folder && row.files > 0 {
@@ -1327,7 +1336,7 @@ impl Sidebar {
             };
             d.child(icon(chevron, px(CHEVRON), p.muted))
         })
-        .child(icon(row.glyph, px(15.), glyph_color))
+        .child(icon(row.glyph, px(15.), Self::glyph_color(row, th)))
         .child(label)
         .children(end)
         .on_mouse_down(

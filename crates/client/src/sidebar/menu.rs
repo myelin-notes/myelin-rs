@@ -9,6 +9,7 @@ const FOLDER_COLORS: [&str; 8] = [
     "#fbbf24", "#ef4444", "#f97316", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899",
 ];
 
+#[derive(Clone)]
 pub(super) enum Target {
     /// The explorer's empty space.
     Empty,

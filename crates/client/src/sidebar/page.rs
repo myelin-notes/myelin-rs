@@ -649,23 +649,7 @@ impl Sidebar {
                 .min_w_0()
                 .into_any_element();
         }
-        let terms: Vec<String> = self
-            .query
-            .split_whitespace()
-            .map(str::to_lowercase)
-            .collect();
-        let found = match_ranges(&name, &terms);
-        let mark = HighlightStyle {
-            color: Some(th.tokens.palette.fg),
-            background_color: Some(th.tokens.palette.accent.opacity(0.35)),
-            font_weight: Some(FontWeight::MEDIUM),
-            ..Default::default()
-        };
-        div()
-            .min_w_0()
-            .truncate()
-            .child(StyledText::new(name).with_highlights(found.into_iter().map(|r| (r, mark))))
-            .into_any_element()
+        marked_name(name, &self.search_terms(), th).into_any_element()
     }
 
     fn page_field(
@@ -675,30 +659,19 @@ impl Sidebar {
         th: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        renaming
-            .field("sidebar-rename", "sidebar-rename-text", name, th)
-            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                cx.stop_propagation();
-                this.end_rename(true, cx);
-                window.focus(&this.focus, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                cx.stop_propagation();
-                this.end_rename(false, cx);
-                window.focus(&this.focus, cx);
-            }))
+        self.rename_field(renaming, name, th, cx)
             // A press in the field is not a press elsewhere.
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
     }
 
-    /// Tap, long press and right click, which rows and grid cards share.
+    /// Tap, long press and right click, which rows and cards share.
     fn row_events(
         &self,
         el: gpui::Stateful<Div>,
-        id: Arc<str>,
+        target: menu::Target,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<Div> {
-        let (click, right, held) = (id.clone(), id.clone(), id);
+        let (click, right, held) = (target.clone(), target.clone(), target);
         let me = cx.entity();
         let el = el
             .relative()
@@ -718,41 +691,31 @@ impl Sidebar {
                 cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     window.prevent_default();
-                    let target = menu::Target::Row(right.clone());
-                    this.open_menu(target, Some(e.position), false, window, cx);
+                    this.open_menu(right.clone(), Some(e.position), false, window, cx);
                 }),
             )
             .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
                 if std::mem::take(&mut this.swallow_click) || this.renaming.is_some() {
                     return;
                 }
-                if let Some(at) = this.tree.index_of(&click) {
-                    this.tree.focus_row(at);
-                    this.activate(at, e.is_keyboard(), window, cx);
+                match &click {
+                    menu::Target::Recent(id) => {
+                        this.open(id.clone(), e.is_keyboard(), window, cx)
+                    }
+                    menu::Target::Row(id) => {
+                        if let Some(at) = this.tree.index_of(id) {
+                            this.tree.focus_row(at);
+                            this.activate(at, e.is_keyboard(), window, cx);
+                        }
+                    }
+                    menu::Target::Empty | menu::Target::Header => {}
                 }
             }));
         ui::controls::long_press(el, move |at, window, cx| {
             me.update(cx, |this, cx| {
-                let target = menu::Target::Row(held.clone());
-                this.open_menu(target, Some(at), false, window, cx);
+                this.open_menu(held.clone(), Some(at), false, window, cx);
             });
         })
-    }
-
-    fn row_label(&self, row: &TreeRow, cx: &App) -> SharedString {
-        match row.templates_root {
-            true => ui::t!(cx, library.templates.title),
-            false => row.name.clone().into(),
-        }
-    }
-
-    fn glyph_color(row: &TreeRow, th: &Theme) -> gpui::Hsla {
-        let p = &th.tokens.palette;
-        match (row.templates_root, row.folder) {
-            (true, _) => p.signal_ink,
-            (false, true) => row.color.map_or(p.folder[0], ui::color_picker::srgb),
-            (false, false) => p.muted,
-        }
     }
 
     fn page_row(
@@ -822,7 +785,8 @@ impl Sidebar {
                         .child(tag)
                 })),
         );
-        self.row_events(element, id, cx).into_any_element()
+        self.row_events(element, menu::Target::Row(id), cx)
+            .into_any_element()
     }
 
     fn page_card(
@@ -881,7 +845,7 @@ impl Sidebar {
             .flex_col()
             .flex_none()
             .w(px(width))
-            .child(self.row_events(element, id, cx))
+            .child(self.row_events(element, menu::Target::Row(id), cx))
             .into_any_element()
     }
 
@@ -924,8 +888,6 @@ impl Sidebar {
                     .truncate()
                     .child(SharedString::from(card.name.clone())),
             };
-            let me = cx.entity();
-            let (click, right, held) = (id.clone(), id.clone(), id.clone());
             let element = card_frame(
                 format!("library-recent-{id}").into(),
                 card_label(&card.name, &card.tags),
@@ -945,36 +907,8 @@ impl Sidebar {
                     ))
                     .child(card_title(title, th))
                     .children(card_tags(&card.tags, th)),
-            )
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    this.swallow_click = this.renaming.is_some();
-                    window.prevent_default();
-                    cx.stop_propagation();
-                    this.end_rename(true, cx);
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, e: &gpui::MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    window.prevent_default();
-                    let target = menu::Target::Recent(right.clone());
-                    this.open_menu(target, Some(e.position), false, window, cx);
-                }),
-            )
-            .on_click(cx.listener(move |this, e: &ClickEvent, window, cx| {
-                if !std::mem::take(&mut this.swallow_click) && this.renaming.is_none() {
-                    this.open(click.clone(), e.is_keyboard(), window, cx);
-                }
-            }));
-            cards.push(ui::controls::long_press(element, move |at, window, cx| {
-                me.update(cx, |this, cx| {
-                    let target = menu::Target::Recent(held.clone());
-                    this.open_menu(target, Some(at), false, window, cx);
-                });
-            }));
+            );
+            cards.push(self.row_events(element, menu::Target::Recent(id), cx));
         }
         Some(
             div()
