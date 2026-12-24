@@ -765,3 +765,45 @@ fn select_tool_enters_edit_on_double_click_or_a_still_click_on_the_selected_box(
         )
     );
 }
+
+#[test]
+fn only_a_still_double_press_on_empty_canvas_asks_for_the_insert_menu() {
+    let at = [300.0, 300.0];
+    let press_twice = |d: &mut Document, s: &mut Session| {
+        tap(s, d, at);
+        p(s, d, 1, Phase::Started, at);
+        s.edit_at(d, at);
+    };
+    let (mut d, mut s) = setup(Tool::Select);
+    press_twice(&mut d, &mut s);
+    assert_eq!(s.take_insert_at(), None, "not before the release");
+    p(&mut s, &mut d, 1, Phase::Ended, at);
+    assert_eq!((s.take_insert_at(), s.take_insert_at()), (Some(at), None));
+
+    press_twice(&mut d, &mut s);
+    p(&mut s, &mut d, 1, Phase::Moved, [400.0, 400.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [400.0, 400.0]);
+    assert_eq!(s.take_insert_at(), None, "a drag sweeps instead");
+
+    let now = Instant::now();
+    for _ in 0..2 {
+        s.touch(&mut d, 1, Phase::Started, at, now);
+        s.touch(&mut d, 1, Phase::Ended, at, now);
+    }
+    assert_eq!(s.take_insert_at(), Some(at), "two finger taps");
+
+    s.toggle_ruler([600.0, 600.0]);
+    press_twice(&mut d, &mut s);
+    p(&mut s, &mut d, 1, Phase::Ended, at);
+    assert_eq!(s.take_insert_at(), None, "the ruler lies there");
+
+    let (mut d, mut s) = setup(Tool::Pen);
+    drag(&mut s, &mut d, [200.0, 300.0], [400.0, 300.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [400.0, 300.0]);
+    s.edit_at(&mut d, [300.0, 500.0]);
+    assert_eq!(s.take_insert_at(), None, "only the select tool");
+    s.set_tool(Tool::Select);
+    press_twice(&mut d, &mut s);
+    p(&mut s, &mut d, 1, Phase::Ended, at);
+    assert_eq!(s.take_insert_at(), None, "ink lies there");
+}

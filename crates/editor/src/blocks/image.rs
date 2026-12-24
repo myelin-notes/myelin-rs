@@ -13,7 +13,7 @@ use crate::{
     render::Quad,
     session::{Handle, Session},
     textures::TextureKey,
-    view::{CanvasView, covered, visible_center},
+    view::{CanvasView, covered},
 };
 
 /// Share of the viewport a new image may fill.
@@ -308,21 +308,25 @@ pub fn crop_resize(
 }
 
 impl CanvasView {
-    /// Prompts for image files and adds them at the centre of the view.
-    pub(crate) fn import_images(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// Prompts for image files and adds them centred on `at` (screen px).
+    pub(crate) fn import_images(
+        &mut self,
+        at: [f32; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let picked = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
             multiple: true,
             prompt: None,
         });
-        let center = visible_center(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
             };
             let _ = this.update_in(cx, |view, window, cx| {
-                view.add_image_files(paths, center, window, cx)
+                view.add_image_files(paths, at, window, cx)
             });
         })
         .detach();
@@ -393,10 +397,11 @@ impl CanvasView {
         .detach();
     }
 
-    /// Adds a downloaded picture at the centre of the view, keeping its address.
+    /// Adds a downloaded picture centred on `at` (screen px), keeping its address.
     pub(crate) fn embed_download(
         &mut self,
         got: &Downloaded,
+        at: [f32; 2],
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -408,7 +413,7 @@ impl CanvasView {
             got.bytes.clone(),
             got.size,
             Some(got.url.clone()),
-            visible_center(window, cx),
+            at,
             [vp.width.as_f32(), vp.height.as_f32()],
         );
         if placed.is_none() {
@@ -417,12 +422,16 @@ impl CanvasView {
         cx.notify();
     }
 
-    /// Adds the clipboard's images and image files at the centre of the view; false when it holds none.
-    pub(crate) fn paste_images(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Adds the clipboard's images and image files centred on `at` (screen px); false when it holds none.
+    pub(crate) fn paste_images(
+        &mut self,
+        at: [f32; 2],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
-        let at = visible_center(window, cx);
         let mut any = false;
         for entry in item.entries() {
             match entry {

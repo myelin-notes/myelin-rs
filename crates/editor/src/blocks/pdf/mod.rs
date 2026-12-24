@@ -174,7 +174,12 @@ impl PdfRenderer {
     }
 
     /// Prompts for a PDF and adds it to the active layer; may complete asynchronously through `cx`.
-    pub fn import(&mut self, window: &mut Window, cx: &mut Context<CanvasView>) {
+    pub fn import(
+        &mut self,
+        at: Option<[f32; 2]>,
+        window: &mut Window,
+        cx: &mut Context<CanvasView>,
+    ) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
@@ -207,7 +212,7 @@ impl PdfRenderer {
                 Err(e) => return log::error!("PDF import failed: {e}"),
             };
             let _ = this.update(cx, |view, cx| {
-                add(&mut view.doc, &mut view.session, vp, bytes, pages, name);
+                add(&mut view.doc, &mut view.session, at, vp, bytes, pages, name);
                 cx.notify();
             });
         })
@@ -215,10 +220,12 @@ impl PdfRenderer {
     }
 }
 
-/// Places a parsed PDF in the middle of the view on the active layer and selects it, as one undo step.
+/// Places a parsed PDF on the active layer and selects it, as one undo step: its top centre at `at` (screen px), or else in
+/// the middle of the view.
 pub fn add(
     doc: &mut Document,
     s: &mut Session,
+    at: Option<[f32; 2]>,
     vp: [f32; 2],
     bytes: Arc<[u8]>,
     pages: Vec<[f32; 2]>,
@@ -233,6 +240,10 @@ pub fn add(
     } else {
         (min[1] + max[1] - h) / 2.0
     };
+    let [x, y] = at.map_or([x, y], |p| {
+        let [cx, top] = s.camera.screen_to_world(p);
+        [cx - w / 2.0, top]
+    });
     doc.canvas_undo_boundary();
     let layer = s.active_layer(doc).unwrap_or_else(|| doc.add_layer());
     s.set_active_layer(doc, layer);

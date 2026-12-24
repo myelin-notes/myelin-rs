@@ -243,6 +243,8 @@ pub struct Session {
     ruled: Option<Side>,
     editing: Option<BlockId>,
     edit_at: Option<[f32; 2]>,
+    /// Where on screen a double click or tap landed on empty canvas.
+    insert_at: Option<[f32; 2]>,
     edit_size: Option<[f32; 2]>,
     active: Option<LayerId>,
     sel: Selection,
@@ -927,6 +929,16 @@ impl Session {
     /// Where in the world the tap that started the current edit landed, once.
     pub fn take_edit_at(&mut self) -> Option<[f32; 2]> {
         self.edit_at.take()
+    }
+
+    /// Whether `take_insert_at` has a point to give. It waits for the release, as moving on turns the press into a sweep.
+    pub fn insert_ready(&self) -> bool {
+        self.insert_at.is_some() && self.sel.is_idle()
+    }
+
+    /// Where on screen the insert menu was asked for, once.
+    pub fn take_insert_at(&mut self) -> Option<[f32; 2]> {
+        self.insert_ready().then(|| self.insert_at.take())?
     }
 
     /// Ending or switching an edit removes the previous block if it was left empty.

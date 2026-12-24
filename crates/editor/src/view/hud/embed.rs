@@ -131,8 +131,9 @@ impl Chrome {
         let Some(Phase::Ready { got, .. }) = self.embed.take().map(|s| s.phase) else {
             return;
         };
+        let at = self.insert_point(window, cx);
         self.canvas
-            .update(cx, |c, cx| c.embed_download(&got, window, cx));
+            .update(cx, |c, cx| c.embed_download(&got, at, window, cx));
         self.close_popover(window, cx);
     }
 

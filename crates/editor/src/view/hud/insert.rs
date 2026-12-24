@@ -1,13 +1,18 @@
-use gpui::{Context, Div, ElementId, SharedString, Stateful, div, prelude::*};
+use gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*};
 use ui::{Theme, icons};
 
 use super::{
-    super::{SYNTH_BATCH, centring_size},
+    super::{SYNTH_BATCH, centring_size, visible_center},
     Chrome, Popover,
 };
 use crate::blocks::{audio, image::ImageFetcher};
 
 impl Chrome {
+    /// Where on screen the open insert menu puts things.
+    pub(super) fn insert_point(&self, window: &Window, cx: &Context<Self>) -> [f32; 2] {
+        self.insert_at.unwrap_or_else(|| visible_center(window, cx))
+    }
+
     pub(super) fn insert_menu(&self, th: &Theme, cx: &Context<Self>) -> Stateful<Div> {
         // Hidden where the app installs no fetcher.
         let embed = cx.has_global::<ImageFetcher>().then(|| {
@@ -35,8 +40,9 @@ impl Chrome {
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_popover(window, cx);
+                    let at = this.insert_point(window, cx);
                     this.canvas.update(cx, |c, cx| {
-                        c.paste(window, cx);
+                        c.paste(at, window, cx);
                         cx.notify();
                     });
                     cx.notify();
@@ -53,7 +59,9 @@ impl Chrome {
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_popover(window, cx);
-                    this.canvas.update(cx, |c, cx| c.import_images(window, cx));
+                    let at = this.insert_point(window, cx);
+                    this.canvas
+                        .update(cx, |c, cx| c.import_images(at, window, cx));
                     cx.notify();
                 })),
             )
@@ -67,9 +75,10 @@ impl Chrome {
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_popover(window, cx);
+                    let at = this.insert_at;
                     this.canvas.update(cx, |c, cx| {
                         if let Some(g) = c.gpu.as_mut() {
-                            g.pdf.import(window, cx);
+                            g.pdf.import(at, window, cx);
                         }
                         cx.notify();
                     });
@@ -86,8 +95,9 @@ impl Chrome {
                 )
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_popover(window, cx);
+                    let at = this.insert_at;
                     this.canvas.update(cx, |c, cx| {
-                        audio::insert(c, centring_size(window, cx));
+                        audio::insert(c, at, centring_size(window, cx));
                         cx.notify();
                     });
                     cx.notify();

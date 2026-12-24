@@ -750,6 +750,8 @@ impl CanvasView {
         let plain = free && !e.keystroke.modifiers.modified();
         match e.keystroke.key.as_str() {
             "escape" => {
+                // A popover opened by pointer leaves focus here.
+                self.presses += 1;
                 self.session.cancel_placement();
                 self.session.end_crop(&mut self.doc, false);
                 self.session.set_editing(&mut self.doc, None);
@@ -788,7 +790,7 @@ impl CanvasView {
                 }
             }
             key @ ("c" | "x" | "v") if free && e.keystroke.modifiers.secondary() => match key {
-                "v" => self.paste(window, cx),
+                "v" => self.paste(visible_center(window, cx), window, cx),
                 _ => self.copy(key == "x", cx),
             },
             _ => return,
@@ -1599,7 +1601,14 @@ impl Render for CanvasView {
         self.audio.sync(&mut self.doc);
         self.runs.prune(&self.doc);
         let moved = self.runs.layout_cards(&self.doc, &mut self.session);
-        if self.session.animating() || self.audio.animating() || self.runs.live() || moved {
+        // The HUD may have drawn before the touch or pen input that asked for the insert menu was drained.
+        let insert = self.session.insert_ready();
+        if self.session.animating()
+            || self.audio.animating()
+            || self.runs.live()
+            || moved
+            || insert
+        {
             window.request_animation_frame();
         }
         self.render_window(window, &th, cx);

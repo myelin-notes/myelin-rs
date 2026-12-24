@@ -157,6 +157,75 @@ fn the_insert_menu_offers_images() {
     ui.get("insert-paste");
 }
 
+fn double_click_at(ui: &mut Harness, x: f32, y: f32) {
+    click_at(ui, x, y);
+    let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+    for event in [
+        PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button,
+            position,
+            modifiers: Default::default(),
+            click_count: 2,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button,
+            position,
+            modifiers: Default::default(),
+            click_count: 2,
+        }),
+    ] {
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+        ui.frame();
+    }
+}
+
+fn a_double_click_on_empty_canvas_opens_the_insert_menu_there() {
+    let mut ui = open();
+    ui.click("tool-1");
+    double_click_at(&mut ui, 400., 300.);
+    ui.advance(std::time::Duration::from_secs(1));
+    let item = ui.get("insert-audio").bounds.unwrap();
+    assert!(
+        item.left() >= px(400.) && item.left() < px(420.),
+        "{item:?}"
+    );
+    assert!(item.top() > px(300.), "{item:?}");
+    ui.press("escape");
+    assert!(ui.find("insert-audio").is_none());
+
+    double_click_at(&mut ui, 400., 300.);
+    ui.click("insert-audio");
+    assert!(ui.find("insert-audio").is_none());
+    let placed = state(&mut ui, |d, _| kinds(d));
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].1[..2], [400., 300.]);
+
+    double_click_at(&mut ui, 410., 310.);
+    assert!(
+        ui.find("insert-audio").is_none(),
+        "the card is not empty canvas"
+    );
+
+    // The corner has no room for the menu, which stays on screen.
+    double_click_at(&mut ui, 700., 780.);
+    ui.advance(std::time::Duration::from_secs(1));
+    let item = ui.get("insert-audio").bounds.unwrap();
+    assert!(item.bottom() < px(800.), "{item:?}");
+
+    // From the button, things still go to the middle of the view.
+    click_at(&mut ui, 700., 700.);
+    ui.click("insert");
+    ui.click("insert-audio");
+    let placed = state(&mut ui, |d, _| kinds(d));
+    let [x, y, w, h] = placed[1].1;
+    assert_eq!([x + w / 2., y + h / 2.], [500., 400.]);
+}
+
 fn a_double_click_or_the_button_crops() {
     let mut ui = open();
     let bytes = png();
@@ -606,6 +675,10 @@ fn main() {
         (
             "a_left_drag_pans_while_space_is_held",
             a_left_drag_pans_while_space_is_held,
+        ),
+        (
+            "a_double_click_on_empty_canvas_opens_the_insert_menu_there",
+            a_double_click_on_empty_canvas_opens_the_insert_menu_there,
         ),
         (
             "a_double_click_or_the_button_crops",

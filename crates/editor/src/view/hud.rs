@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc};
 use gpui::{
     App, Bounds, ClickEvent, ColorExt as _, Context, CursorStyle, Div, ElementId, Entity,
     Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
-    StyleRefinement, Window, canvas, div, prelude::*, px,
+    StyleRefinement, Window, anchored, canvas, div, point, prelude::*, px,
 };
 use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
@@ -50,6 +50,8 @@ const INK_MENU_ROOM_PX: f32 = 160.0;
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Popover {
     Insert,
+    /// The insert menu at `Chrome::insert_at`, from a double click on empty canvas.
+    InsertHere,
     Layers,
     Pen,
     Highlighter,
@@ -65,8 +67,10 @@ const PANEL: &str = "popover-panel";
 const INK_PANEL: &str = "ink-menu-panel";
 
 impl Popover {
-    fn trigger(self) -> ElementId {
-        match self {
+    /// The button that opens it; `None` when the canvas does.
+    fn trigger(self) -> Option<ElementId> {
+        Some(match self {
+            Popover::InsertHere => return None,
             Popover::Insert | Popover::Embed => "insert".into(),
             Popover::Layers => "layers-toggle".into(),
             Popover::Pen => ("tool", Tool::Pen as usize).into(),
@@ -75,7 +79,7 @@ impl Popover {
             Popover::Select => ("tool", Tool::Select as usize).into(),
             Popover::Flag => ("tool", Tool::Flag as usize).into(),
             Popover::Flags => "flags-chip".into(),
-        }
+        })
     }
 }
 
@@ -134,6 +138,7 @@ fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrom
         embed_requests: canvas.read(cx).embed_requests,
         canvas,
         popover: None,
+        insert_at: None,
         picker: None,
         picker_open: false,
         picker_target: None,
@@ -333,6 +338,8 @@ struct Chrome {
     canvas: Entity<CanvasView>,
     style: Entity<CanvasStyleEditor>,
     popover: Option<Popover>,
+    /// Where on screen the insert menu was opened by a double click; `None` when its button or key did.
+    insert_at: Option<[f32; 2]>,
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
     picker_target: Option<pen::ColorTarget>,
@@ -364,6 +371,11 @@ impl Render for Chrome {
             && cx.has_global::<ImageFetcher>()
         {
             self.popover = Some(Popover::Embed);
+            self.insert_at = None;
+        }
+        if let Some(at) = self.canvas.update(cx, |c, _| c.session.take_insert_at()) {
+            self.popover = Some(Popover::InsertHere);
+            self.insert_at = Some(at);
         }
         self.settle_embed(cx);
         self.settle_types(cx);
@@ -385,6 +397,7 @@ impl Render for Chrome {
             .child(self.rail(c, &th, layout, window, cx))
             .child(self.status(c, &th, layout, window, cx))
             .children(self.flags_chip(c, &th, layout, cx))
+            .children(self.insert_here(c, &th, window, cx))
             .children(self.color_modal(&th, layout, window, cx))
             .children(self.flag_removal_modal(&th, layout, window, cx))
     }
@@ -1169,6 +1182,7 @@ impl Chrome {
             return self.close_popover(window, cx);
         }
         self.popover = Some(p);
+        self.insert_at = None;
         if keyboard {
             self.focus_popover(p, window, cx);
         }
@@ -1177,7 +1191,7 @@ impl Chrome {
 
     fn focus_popover(&self, p: Popover, window: &mut Window, cx: &mut App) {
         let first: Option<ElementId> = match p {
-            Popover::Insert => Some("insert-paste".into()),
+            Popover::Insert | Popover::InsertHere => Some("insert-paste".into()),
             Popover::Layers => {
                 let c = self.canvas.read(cx);
                 let active = c.session.active_layer(&c.doc);
@@ -1197,14 +1211,52 @@ impl Chrome {
         }
     }
 
-    /// Closes the open popover; focus goes back to its button only if it was inside, so a pointer close leaves the canvas its keys.
+    /// Closes the open popover; focus goes back to what opened it only if it was inside, so a pointer close leaves the canvas its keys.
     fn close_popover(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(p) = self.popover.take()
             && ui::focus_handle(&PANEL.into(), cx).contains_focused(window, cx)
         {
-            ui::focus(&p.trigger(), window, cx);
+            match p.trigger() {
+                Some(id) => ui::focus(&id, window, cx),
+                None => {
+                    let canvas = self.canvas.read(cx).focus.clone();
+                    window.focus(&canvas, cx);
+                }
+            }
         }
         cx.notify();
+    }
+
+    fn popover_root(&self, root: Div, cx: &Context<Self>) -> Div {
+        root.track_focus(&ui::focus_handle(&PANEL.into(), cx).tab_stop(false))
+            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
+                if is_plain(e, "escape") {
+                    cx.stop_propagation();
+                    this.close_popover(window, cx);
+                }
+            }))
+    }
+
+    /// The insert menu with its corner where the canvas was double-clicked, nudged to stay on screen.
+    fn insert_here(
+        &self,
+        c: &CanvasView,
+        th: &Theme,
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Option<impl IntoElement> {
+        let [x, y] = self
+            .insert_at
+            .filter(|_| self.popover == Some(Popover::InsertHere))?;
+        let pop = ui::EnterAnimation::Pop;
+        let root = ui::enter(div(), "popover-insert-here", pop, th, window, cx);
+        let margin = c.insets.effective().map(|inset| *inset + px(8.));
+        Some(
+            anchored()
+                .position(point(px(x), px(y)))
+                .snap_to_window_with_margin(margin)
+                .child(self.popover_root(root, cx).child(self.insert_menu(th, cx))),
+        )
     }
 
     /// The tool rail with its popovers: a column on the left, a row along the bottom on phones.
@@ -1344,7 +1396,8 @@ impl Chrome {
             .child(ui::divider(th, vertical))
             .child(ruler)
             .child(layers);
-        let panel = self.popover.filter(|p| *p != Popover::Flags).map(|p| {
+        let elsewhere = [Popover::Flags, Popover::InsertHere];
+        let panel = self.popover.filter(|p| !elsewhere.contains(p)).map(|p| {
             let panel = match p {
                 Popover::Insert => div().child(self.insert_menu(th, cx)),
                 Popover::Layers => self.layers_panel(c, th, layout, cx),
@@ -1357,11 +1410,13 @@ impl Chrome {
                 Popover::Eraser => div().child(self.eraser_panel(c, th, layout, cx)),
                 Popover::Select => self.select_panel(c, th, cx),
                 Popover::Flag => self.flag_tool_panel(c, th, layout, cx),
-                Popover::Flags => unreachable!("the flags panel hangs from its chip"),
+                Popover::Flags | Popover::InsertHere => unreachable!("drawn outside the rail"),
                 Popover::Embed => self.embed_panel(th, layout, cx),
             };
             let (key, kind) = match p {
-                Popover::Insert => ("popover-insert", ui::EnterAnimation::Pop),
+                Popover::Insert | Popover::InsertHere => {
+                    ("popover-insert", ui::EnterAnimation::Pop)
+                }
                 Popover::Layers => ("popover-layers", ui::EnterAnimation::Pop),
                 Popover::Pen => ("popover-pen", ui::EnterAnimation::Slide(-8.)),
                 Popover::Highlighter => ("popover-highlighter", ui::EnterAnimation::Slide(-8.)),
@@ -1370,15 +1425,8 @@ impl Chrome {
                 Popover::Flag | Popover::Flags => ("popover-flag", ui::EnterAnimation::Pop),
                 Popover::Embed => ("popover-embed", ui::EnterAnimation::Pop),
             };
-            let anchor = ui::enter(div().absolute(), key, kind, th, window, cx)
-                .track_focus(&ui::focus_handle(&PANEL.into(), cx).tab_stop(false))
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                    if is_plain(e, "escape") {
-                        cx.stop_propagation();
-                        this.close_popover(window, cx);
-                    }
-                }));
-            let anchor = anchor.child(panel);
+            let anchor = ui::enter(div().absolute(), key, kind, th, window, cx);
+            let anchor = self.popover_root(anchor, cx).child(panel);
             if vertical {
                 anchor.top_0().left_full().ml(px(12.))
             } else {
