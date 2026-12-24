@@ -752,6 +752,14 @@ impl Sidebar {
             || self.dialogs.read(cx).is_open()
     }
 
+    /// Whether selected rows are tinted: only while the tree, or something opened from it, is in use.
+    pub fn shows_selection(&self, window: &Window, cx: &App) -> bool {
+        self.focus.is_focused(window)
+            || self.renaming.is_some()
+            || self.dialogs.read(cx).is_open()
+            || matches!(&self.menu, Some(m) if matches!(m.target, menu::Target::Row(_)))
+    }
+
     fn search_changed(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).as_str().trim().to_owned();
         cx.notify();
@@ -1137,6 +1145,7 @@ impl Sidebar {
             _ => workspace.current().map(str::to_owned),
         };
         let keyboard = self.focus.is_focused(window) && window.last_input_was_keyboard();
+        let tint = self.shows_selection(window, cx);
         let drop_on = self.drop_target().flatten().map(str::to_owned);
         let dragged = self.drag.as_ref().map(|d| d.origin.clone());
         let terms: Vec<String> = self
@@ -1152,6 +1161,7 @@ impl Sidebar {
                 let state = RowState {
                     current: current.as_deref() == Some(&*row.id),
                     selected: self.tree.is_selected(&row.id),
+                    tint: tint && self.tree.is_selected(&row.id),
                     cursor: self.tree.cursor() == Some(&*row.id),
                     ring: keyboard,
                     drop: drop_on.as_deref() == Some(&*row.id),
@@ -1279,7 +1289,7 @@ impl Sidebar {
         })
         .cursor_pointer()
         .text_color(if state.current { p.fg } else { p.fg_soft })
-        .when(state.selected, |d| d.bg(p.press))
+        .when(state.tint, |d| d.bg(p.press))
         .when(state.current, |d| {
             d.bg(p.card)
                 .shadow(th.tokens.shadows.card.iter().map(|s| s.to_gpui()).collect())
@@ -1288,7 +1298,7 @@ impl Sidebar {
             d.bg(p.accent.opacity(0.18)).border_color(p.signal_ink)
         })
         .when(state.dragged, |d| d.opacity(0.4))
-        .when(!state.current && !state.selected && !state.drop, |d| {
+        .when(!state.current && !state.tint && !state.drop, |d| {
             let (hover, fg) = (p.hover, p.fg);
             d.hover_style(move |s| s.bg(hover).text_color(fg))
         })
@@ -1347,6 +1357,7 @@ impl Sidebar {
 struct RowState {
     current: bool,
     selected: bool,
+    tint: bool,
     cursor: bool,
     ring: bool,
     drop: bool,

@@ -797,6 +797,29 @@ fn deleting_moves_on_and_can_be_undone() {
     );
 }
 
+fn the_selection_shows_only_while_the_tree_is_in_use() {
+    let (mut app, ids) = open("selection-shows");
+    let shows = |app: &mut Desk| app.update(|s, window, cx| s.shows_selection(window, cx));
+    app.click(&ids.ideas);
+    app.click(&ids.school);
+    assert!(shows(&mut app));
+    app.drag(
+        point(px(600.), px(400.)),
+        point(px(760.), px(560.)),
+        Modifiers::default(),
+    );
+    assert!(!shows(&mut app), "the canvas was clicked");
+    assert_eq!(app.selection(), std::slice::from_ref(&ids.school));
+
+    app.right_click(&ids.school);
+    assert!(shows(&mut app), "the menu acts on it");
+    app.choose("sidebar-menu-move");
+    assert!(shows(&mut app), "so does the dialog");
+    app.press("escape");
+    app.press("f2");
+    assert!(shows(&mut app), "and the rename");
+}
+
 fn the_canvas_gets_no_input_meant_for_the_sidebar() {
     let (mut app, ids) = open("input");
     app.click(&ids.ideas);
@@ -1872,6 +1895,10 @@ fn main() {
         (
             "deleting_moves_on_and_can_be_undone",
             deleting_moves_on_and_can_be_undone,
+        ),
+        (
+            "the_selection_shows_only_while_the_tree_is_in_use",
+            the_selection_shows_only_while_the_tree_is_in_use,
         ),
         (
             "the_canvas_gets_no_input_meant_for_the_sidebar",
