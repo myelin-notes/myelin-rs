@@ -6,7 +6,7 @@ use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget, wgpu};
 use myelin_core::camera::Camera;
 use ui::Theme;
 
-use super::{CanvasView, Editor, NoteView, covered, gpu_state};
+use super::{CanvasView, Editor, NoteView, covered, gpu_state, paint::Scene};
 use crate::{render::Renderer, textures::Raster};
 
 pub const MAX_SIDE: f32 = 600.0;
@@ -177,13 +177,6 @@ pub fn unpad(data: &[u8], width: u32, bgra: bool) -> Vec<u8> {
     rgba
 }
 
-/// What `render_gpu` draws instead of the window: no gesture previews or editing state, and no on-screen cache upkeep.
-pub(super) struct Still {
-    pub camera: Camera,
-    pub size: [u32; 2],
-    pub view: wgpu::TextureView,
-}
-
 #[cfg(not(target_family = "wasm"))]
 pub struct Shot {
     /// Read back off the UI thread; `None` if the GPU never answered.
@@ -220,19 +213,20 @@ impl CanvasView {
         let target = Offscreen::new(&ctx, framing.size);
         let mut camera = Camera::default();
         (camera.offset, camera.zoom) = (framing.offset, framing.zoom);
-        let still = Still {
-            camera,
-            size: target.size,
-            view: target.view.clone(),
-        };
         let text = gpu.text.set_aside();
         let page = gpu.page.set_aside();
         gpu.textures.take_missing();
-        let drag = std::mem::take(&mut self.drag);
-        let size = target.size.map(|v| v as f32);
-        self.render_gpu(size, 1.0, Some(&still), &Theme::get(cx), cx);
-        self.drag = drag;
-        let gpu = self.gpu.as_mut()?;
+        let drag = std::mem::take(&mut self.paint.drag);
+        let scene = Scene::still(camera, target.size.map(|v| v as f32));
+        gpu.paint(
+            &mut self.paint,
+            (&self.doc, &self.session, &self.audio),
+            &scene,
+            (&target.view, target.size),
+            &Theme::get(cx),
+            cx,
+        );
+        self.paint.drag = drag;
         let glyphs = gpu.text.restore(text) | gpu.page.restore(page);
         let incomplete = gpu.textures.take_missing() | glyphs;
         if incomplete && !leaving {
