@@ -666,17 +666,15 @@ impl Sidebar {
             .p(px(10.))
             .min_w_0()
             .w(px(142.));
-        for (id, act, [r, g, b]) in swatches {
-            let [cr, cg, cb] = [r, g, b].map(|c| f32::from(c) / 255.0);
-            let color = gpui::rgb_to_hsla(gpui::Rgba::new(cr, cg, cb, 1.0));
-            let hex = ui::color_picker::to_hex([r, g, b]);
+        for (id, act, rgb) in swatches {
+            let hex = ui::color_picker::to_hex(rgb);
             menu =
                 menu.child(
                     ui::controls::swatch(
                         id.clone(),
                         hex,
-                        color,
-                        current == Some([r, g, b]),
+                        ui::color_picker::srgb(rgb),
+                        current == Some(rgb),
                         th,
                         layout,
                     )

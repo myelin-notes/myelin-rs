@@ -17,10 +17,10 @@ use myelin_core::{
     table::Align,
 };
 
-use ui::{Theme, icons};
+use ui::{Theme, color_picker::srgb, icons};
 
 use crate::{
-    blocks::text::controls::{Controls, MONO_STACK, Menu, SERIF, TextEdit, pressable, srgb},
+    blocks::text::controls::{Controls, MONO_STACK, Menu, SERIF, TextEdit, pressable},
     palette::{PRESETS, Palette},
 };
 

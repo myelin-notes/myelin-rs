@@ -750,10 +750,7 @@ impl Sidebar {
         let p = &th.tokens.palette;
         match (row.templates_root, row.folder) {
             (true, _) => p.signal_ink,
-            (false, true) => row.color.map_or(p.folder[0], |[r, g, b]| {
-                let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
-                gpui::rgb_to_hsla(gpui::Rgba::new(r, g, b, 1.0))
-            }),
+            (false, true) => row.color.map_or(p.folder[0], ui::color_picker::srgb),
             (false, false) => p.muted,
         }
     }

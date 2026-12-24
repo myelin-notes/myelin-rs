@@ -74,15 +74,6 @@ pub struct Controls {
 
 type Run = Rc<dyn Fn(TextEdit, &mut Window, &mut App)>;
 
-pub fn srgb([r, g, b]: [u8; 3]) -> Hsla {
-    gpui::rgb_to_hsla(gpui::Rgba::new(
-        f32::from(r) / 255.0,
-        f32::from(g) / 255.0,
-        f32::from(b) / 255.0,
-        1.0,
-    ))
-}
-
 /// A toolbar button that leaves the text focused.
 pub fn button(
     id: impl Into<gpui::ElementId>,

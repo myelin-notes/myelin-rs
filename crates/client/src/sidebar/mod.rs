@@ -1192,10 +1192,7 @@ impl Sidebar {
         let p = &th.tokens.palette;
         let depth = f32::from(row.depth);
         let left = PADDING + depth * INDENT + if row.folder { 0. } else { CHEVRON + GAP };
-        let color = row.color.map_or(p.folder[0], |[r, g, b]| {
-            let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
-            gpui::rgb_to_hsla(gpui::Rgba::new(r, g, b, 1.0))
-        });
+        let color = row.color.map_or(p.folder[0], ui::color_picker::srgb);
         let glyph_color = if row.folder && !row.templates_root {
             color
         } else if row.templates_root {

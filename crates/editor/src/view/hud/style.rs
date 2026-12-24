@@ -12,12 +12,15 @@ use myelin_core::{
     block::{BlobId, Blobs},
     doc::{CanvasColorMode, CanvasPattern, CanvasStyle, CanvasStyleEdit, CanvasTile},
 };
-use ui::{Layout, Theme, color_picker, color_picker::ColorPicker, icons};
+use ui::{
+    Layout, Theme, color_picker,
+    color_picker::{ColorPicker, srgb},
+    icons,
+};
 
 use super::{
     super::{CanvasEvent, CanvasView},
     is_plain,
-    pen::srgb,
 };
 use crate::Gate;
 

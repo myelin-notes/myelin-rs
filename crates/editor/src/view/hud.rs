@@ -802,8 +802,8 @@ impl Chrome {
                     |t| t.session.toggle_fill(&mut t.doc),
                 )
             });
-            let ink_color =
-                ink.map(|i| pen::srgb(Palette::of(&c.doc).rgb(i, palette::ink(th))));
+            let ink_color = ink
+                .map(|i| ui::color_picker::srgb(Palette::of(&c.doc).rgb(i, palette::ink(th))));
             let ink_button = ink_color.map(|color| {
                 let open = self.ink_menu.get();
                 let label = ui::t!(cx, canvas.toolOptions.color);
@@ -1069,7 +1069,7 @@ impl Chrome {
         let p = &th.tokens.palette;
         let dot = tool.ink_profile().is_some().then(|| {
             let ink = c.session.ink(tool);
-            let color = pen::srgb(
+            let color = ui::color_picker::srgb(
                 ink.custom
                     .unwrap_or_else(|| Palette::of(&c.doc).rgb(ink.color, palette::ink(th))),
             );
