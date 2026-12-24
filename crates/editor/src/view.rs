@@ -502,6 +502,9 @@ impl CanvasView {
         cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
         window.focus(&focus, cx);
+        // The release goes to whatever has the keys by then.
+        cx.on_focus_out(&focus, window, |this, _, _, cx| this.release_space(cx))
+            .detach();
         cx.observe_global::<Covered>(|_, cx| cx.notify()).detach();
         crate::blocks::flag::observe(cx);
         tablet::install(window);
@@ -734,7 +737,13 @@ impl CanvasView {
     }
 
     fn key_up(&mut self, e: &KeyUpEvent, cx: &mut Context<Self>) {
-        if e.keystroke.key == "space" && std::mem::take(&mut self.space) {
+        if e.keystroke.key == "space" {
+            self.release_space(cx);
+        }
+    }
+
+    fn release_space(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.space) {
             cx.notify();
         }
     }
