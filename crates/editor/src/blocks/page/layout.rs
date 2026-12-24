@@ -1192,6 +1192,13 @@ pub(super) fn layout_gaps_with_spacing(
             at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y
         }
     };
+    let band_of = |at: &At| {
+        if g.continuous {
+            (at.y / g.page_h) as u32
+        } else {
+            at.page
+        }
+    };
     let gap_y: Vec<f32> = gap_item
         .iter()
         .map(|&i| flow.at[i].first().map_or(0.0, |a| y_of(*a)))
@@ -1243,11 +1250,7 @@ pub(super) fn layout_gaps_with_spacing(
             };
             for (r, at) in at.iter().enumerate() {
                 let y = y_of(*at);
-                let band = if g.continuous {
-                    (at.y / g.page_h) as u32
-                } else {
-                    at.page
-                };
+                let band = band_of(at);
                 tb.rows.push((band, y, grid.heights[r]));
             }
             let out = (&mut cells, &mut decos, &mut objects);
@@ -1256,16 +1259,8 @@ pub(super) fn layout_gaps_with_spacing(
             continue;
         }
         if let (Some(bx), Some(at)) = (&boxes[pi], at.first()) {
-            let y = if g.continuous {
-                g.margin + at.y
-            } else {
-                at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y
-            };
-            let band = if g.continuous {
-                (at.y / g.page_h) as u32
-            } else {
-                at.page
-            };
+            let y = y_of(*at);
+            let band = band_of(at);
             let mut runs = Vec::new();
             if let (Some(Widget::Figure { caption, .. }), Some(shaped)) =
                 (&p.widget, &bx.caption)
@@ -1324,16 +1319,8 @@ pub(super) fn layout_gaps_with_spacing(
         });
         let mut code_bg: Option<usize> = None;
         for (i, (sl, at)) in shaped.iter().zip(at).enumerate() {
-            let y = if g.continuous {
-                g.margin + at.y
-            } else {
-                at.page as f32 * (g.page_h + Page::GAP) + g.margin + at.y
-            };
-            let band = if g.continuous {
-                (at.y / g.page_h) as u32
-            } else {
-                at.page
-            };
+            let y = y_of(*at);
+            let band = band_of(at);
             let y = if p.role == Role::Code && i == 0 {
                 y + CODE_HEAD
             } else {
