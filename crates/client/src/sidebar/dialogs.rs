@@ -97,6 +97,23 @@ impl Dialogs {
         }
     }
 
+    /// The actions that do the same wherever an item is listed. `ids` is what moves with it.
+    pub(crate) fn perform(
+        &mut self,
+        act: Act,
+        id: Arc<str>,
+        ids: Vec<Arc<str>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match act {
+            Act::Move => self.open_move(ids, window, cx),
+            Act::Tags => self.open_tags(id, cx),
+            Act::SaveTemplate => self.store.update(cx, |s, cx| s.save_as_template(&id, cx)),
+            _ => {}
+        }
+    }
+
     /// Drops any dialog without a fade, for when what it was about is gone.
     pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         if self.dialog.take().is_some() {

@@ -32,7 +32,9 @@ use ui::{Layout, Theme, icon, icons};
 
 pub(crate) use dialogs::Dialogs;
 pub use dnd::HOVER_OPEN;
-pub(crate) use menu::{Act, Entry, Then, item_entries, popup, template_entries, templates};
+pub(crate) use menu::{
+    Act, Entry, Then, focus_menu, item_entries, popup, template_entries, templates,
+};
 pub use sync_line::SyncLine;
 pub use tags::{MAX_HEIGHT as TAGS_MAX_HEIGHT, MIN_HEIGHT as TAGS_MIN_HEIGHT, TAGS_HEIGHT};
 pub(crate) use tree::glyph;

@@ -13,7 +13,7 @@ use ui::{Theme, icon, icons, theme::Shadow};
 use crate::{
     repository::{refresh_interval, time_ago_short},
     sidebar::{
-        Act, Dialogs, Entry, NOTE_TYPE, Renaming, Then, glyph, item_entries, popup,
+        Act, Dialogs, Entry, NOTE_TYPE, Renaming, Then, focus_menu, glyph, item_entries, popup,
         template_entries, templates,
     },
     store::{LibraryState, LibraryStore, SharedRepositoryId},
@@ -351,12 +351,7 @@ impl Home {
         self.end_rename(true, cx);
         self.menu = Some(Menu { target, at });
         let first = self.entries(cx).first().map(|e| e.id.clone());
-        let focus: ElementId = match first.filter(|_| keyboard) {
-            Some(id) => id.into(),
-            None => MENU.into(),
-        };
-        // The menu has to be drawn before it can take focus.
-        window.on_next_frame(move |window, cx| ui::focus(&focus, window, cx));
+        focus_menu(MENU, first.filter(|_| keyboard), window);
         cx.notify();
     }
 
@@ -390,14 +385,10 @@ impl Home {
             (Act::NewNote, _) => self.create(None, window, cx),
             (Act::FromTemplate(template), _) => self.create(Some(template), window, cx),
             (Act::Rename, Some(id)) => self.start_rename(&id, window, cx),
-            (Act::Move, Some(id)) => self
-                .dialogs
-                .update(cx, |d, cx| d.open_move(vec![id], window, cx)),
-            (Act::Tags, Some(id)) => self.dialogs.update(cx, |d, cx| d.open_tags(id, cx)),
-            (Act::SaveTemplate, Some(id)) => {
-                self.store.update(cx, |s, cx| s.save_as_template(&id, cx));
-            }
             (Act::Remove, Some(id)) => self.delete(&id, window, cx),
+            (act, Some(id)) => self
+                .dialogs
+                .update(cx, |d, cx| d.perform(act, id.clone(), vec![id], window, cx)),
             _ => {}
         }
     }
