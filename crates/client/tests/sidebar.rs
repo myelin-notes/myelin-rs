@@ -846,6 +846,61 @@ fn the_canvas_gets_no_input_meant_for_the_sidebar() {
     assert_eq!(app.strokes(), before + 2);
 }
 
+/// The harness forces accessibility on, which turns off the reuse of the sidebar's last drawing that everyone else gets.
+fn typing_shows_at_once_when_the_sidebar_is_reused() {
+    let (mut app, ids) = open("typing-shows");
+    let check = |app: &mut Desk, field: &str| {
+        let force = |app: &mut Desk, on: bool| {
+            app.ui
+                .cx
+                .update_window(app.ui.window, |_, w, _| w.set_a11y_forced(on))
+                .unwrap();
+            app.ui.frame();
+        };
+        force(app, false);
+        app.ui.frame();
+        let shot = |app: &mut Desk| app.ui.cx.capture_screenshot(app.ui.window).unwrap();
+        let before = shot(app);
+        // No time passes, so nothing but the key can have drawn it.
+        app.ui.press("w");
+        let after = shot(app);
+        assert!(before != after, "{field}: the key shows nothing");
+        app.ui
+            .cx
+            .update_window(app.ui.window, |_, w, _| w.refresh())
+            .unwrap();
+        app.ui.frame();
+        assert!(after == shot(app), "{field}: only part of the key shows");
+        force(app, true);
+    };
+
+    app.choose("sidebar-search");
+    check(&mut app, "search");
+    app.press("escape");
+
+    let todo = ids.todo.clone();
+    app.update(|s, window, cx| s.start_rename(&todo, window, cx));
+    app.settle();
+    check(&mut app, "rename");
+    app.press("escape");
+
+    app.choose("sidebar-tags-add");
+    check(&mut app, "new tag");
+    app.press("escape");
+
+    let id: std::sync::Arc<str> = ids.ideas.as_str().into();
+    app.update(|s, window, cx| s.open_move(vec![id], window, cx));
+    app.settle();
+    check(&mut app, "move dialog");
+    app.press("escape");
+    app.pass(Duration::from_secs(1));
+
+    app.right_click(&ids.ideas);
+    app.choose("sidebar-menu-tags");
+    app.choose("tag-dialog-create");
+    check(&mut app, "tag dialog");
+}
+
 fn width_resizes_by_pointer_and_keys_and_is_kept() {
     let data = home("width");
     fill(&data);
@@ -1821,6 +1876,10 @@ fn main() {
         (
             "the_canvas_gets_no_input_meant_for_the_sidebar",
             the_canvas_gets_no_input_meant_for_the_sidebar,
+        ),
+        (
+            "typing_shows_at_once_when_the_sidebar_is_reused",
+            typing_shows_at_once_when_the_sidebar_is_reused,
         ),
         (
             "width_resizes_by_pointer_and_keys_and_is_kept",

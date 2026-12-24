@@ -744,6 +744,14 @@ impl Sidebar {
         .detach();
     }
 
+    /// Whether any of the sidebar's text fields may have the keys.
+    fn typing(&self, window: &Window, cx: &App) -> bool {
+        self.search.focus_handle(cx).is_focused(window)
+            || self.renaming.is_some()
+            || self.adding_tag()
+            || self.dialogs.read(cx).is_open()
+    }
+
     fn search_changed(&mut self, cx: &mut Context<Self>) {
         let query = self.search.read(cx).as_str().trim().to_owned();
         cx.notify();
@@ -1519,8 +1527,8 @@ pub fn column(
 ) -> Div {
     let th = Theme::get(cx);
     let view = gpui::AnyView::from(sidebar.clone());
-    // A reused view leaves its nodes out of the accessibility tree, so only cache when nothing reads it.
-    let view = if window.is_a11y_active() {
+    // A reused view leaves its nodes out of the accessibility tree, and a field's own changes don't redraw it.
+    let view = if window.is_a11y_active() || sidebar.read(cx).typing(window, cx) {
         view.into_any_element()
     } else {
         view.cached(StyleRefinement::default().size_full())
