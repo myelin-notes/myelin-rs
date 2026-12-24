@@ -27,9 +27,10 @@ use platform_adapter::{
 use ui::Theme;
 
 use myelin_core::{
-    block::BlockKind,
+    block::{BlockId, BlockKind},
     doc::{Document, LayerId, PaintRun},
     stroke,
+    transform::Affine,
 };
 
 use crate::{
@@ -54,9 +55,11 @@ use crate::{
 
 mod clipboard;
 mod hud;
+mod hung;
 mod text_bar;
 pub use text_bar::TextStore;
 pub mod thumbnail;
+use hung::Hung;
 use thumbnail::{Still, Target};
 
 pub use hud::{
@@ -116,6 +119,7 @@ struct Gpu {
     audio: AudioRenderer,
     page: PageRenderer,
     layers: HashMap<LayerId, LayerGpu>,
+    hung: HashMap<BlockId, Hung>,
 }
 
 struct LayerGpu {
@@ -326,6 +330,7 @@ fn gpu_state(
         audio: AudioRenderer::default(),
         page,
         layers: HashMap::new(),
+        hung: HashMap::new(),
     }
 }
 
@@ -873,6 +878,8 @@ impl CanvasView {
             anchored: Range<u32>,
             fills: Range<u32>,
             full: Vec<Range<u32>>,
+            /// The frame whose attached ink the group's ranges are in, and their level of detail.
+            hung: Option<(BlockId, usize)>,
         }
         fn append_full(
             stream: &mut Vec<[u32; 4]>,
@@ -920,8 +927,6 @@ impl CanvasView {
                 }
             }
         }
-        // Resolved attached ink in view, drawn where its layer's paint order names it.
-        let mut hung = HashMap::new();
         let mut prepared = HashMap::new();
         // Visible blocks with a transform: their slot in `placed` and the layout area that shows.
         let mut transformed = HashMap::new();
@@ -1076,7 +1081,21 @@ impl CanvasView {
                 i += 1;
             }
         }
-        // ponytail: anchored ink is drawn at full detail, re-packed at its origin each frame, culled per stroke; give it LOD and chunks if pages carry thousands.
+        let orders: Vec<_> = visible.iter().map(|l| l.paint_order()).collect();
+        let mut runs = HashMap::<BlockId, Vec<_>>::new();
+        for run in orders.iter().flatten() {
+            if let PaintRun::Ink(frame, ids) = run {
+                runs.entry(*frame).or_default().push(ids.clone());
+            }
+        }
+        gpu.hung.retain(|frame, _| runs.contains_key(frame));
+        for (id, runs) in runs {
+            if let Some(frame) = hung::frame_of(doc, id) {
+                let hung = gpu.hung.entry(id);
+                hung.or_insert_with(|| Hung::new(device, &gpu.renderer))
+                    .sync((device, queue), doc, frame, runs, &self.session.flow);
+            }
+        }
         self.anchored.clear();
         self.fills.clear();
         let colors = *gpu.renderer.colors();
@@ -1095,29 +1114,6 @@ impl CanvasView {
                         &mut self.anchored,
                         &mut self.fills,
                     );
-                } else if let BlockKind::Page(p) = &b.kind {
-                    let rect = self.session.block_rect(b);
-                    for ink in &p.ink {
-                        let o = self.session.flow.origin(b.id, ink.id).unwrap_or_default();
-                        let at = [rect[0] + o[0], rect[1] + o[1]];
-                        if ink.bounds[0] + at[0] > emax[0]
-                            || ink.bounds[1] + at[1] > emax[1]
-                            || ink.bounds[2] + at[0] < emin[0]
-                            || ink.bounds[3] + at[1] < emin[1]
-                        {
-                            continue;
-                        }
-                        let preview = self.session.ink_preview(doc, b.id, ink.id);
-                        if let Some(geometry) = ink.geometry().mapped(
-                            |p| {
-                                let p = [p[0] + at[0], p[1] + at[1], p[2]];
-                                preview.as_ref().map_or(p, |f| f(p))
-                            },
-                            None,
-                        ) {
-                            hung.insert(ink.id, geometry);
-                        }
-                    }
                 }
                 if matches!(b.kind, BlockKind::Shape { .. })
                     && (self.anchored.len() as u32 != start
@@ -1130,57 +1126,16 @@ impl CanvasView {
             }
         }
         let mut fallback = HashMap::<_, Vec<BlockDraw>>::new();
-        let pdf_ink = doc.pdf_ink().into_iter().map(|ink| (ink, true));
-        let fallback_ink = doc.fallback_ink().into_iter().map(|ink| (ink, false));
-        for (ink, resolved) in pdf_ink.chain(fallback_ink) {
-            let (id, layer, page, bounds) = (ink.id, ink.layer, ink.page, ink.bounds);
-            let preview = self.session.ink_preview(doc, page, ink.id);
-            // Set while a drag shows the ink away from where the document has it.
-            let mut moved = None;
-            if let Some(map) = preview {
-                moved = world_ink_geometry(&ink).mapped(map, None);
-                if moved.is_none() {
-                    continue;
-                }
-            } else if resolved
-                && let Some((_, frame)) = doc.find_block(page)
-                && let to = self.session.block_rect(frame)
-                && to != frame.rect
-            {
-                let base = frame.rect;
-                let scale = to[2] / base[2];
-                moved = world_ink_geometry(&ink).mapped(
-                    |[x, y, r]| {
-                        [
-                            to[0] + (x - base[0]) * scale,
-                            to[1] + (y - base[1]) * scale,
-                            r * scale,
-                        ]
-                    },
-                    None,
-                );
-                if moved.is_none() {
-                    continue;
-                }
-            }
-            let mut bounds = moved.as_ref().map_or(bounds, stroke::Geometry::bounds);
-            if resolved
-                && let Some((_, frame)) = doc.find_block(page)
-                && let Some(affine) = self.session.block_affine(frame)
-            {
-                let [x, y, right, bottom] = bounds;
-                let [x, y, w, h] = affine.bounds([x, y, right - x, bottom - y]);
-                bounds = [x, y, x + w, y + h];
-            }
-            let [x, y, right, bottom] = bounds;
+        for ink in doc.fallback_ink() {
+            let geometry = match self.session.ink_preview(doc, ink.page, ink.id) {
+                Some(map) => world_ink_geometry(&ink).mapped(map, None),
+                None => Some(world_ink_geometry(&ink)),
+            };
+            let Some(geometry) = geometry else { continue };
+            let [x, y, right, bottom] = geometry.bounds();
             if x <= emax[0] && y <= emax[1] && right >= emin[0] && bottom >= emin[1] {
-                let geometry = moved.unwrap_or_else(|| world_ink_geometry(&ink));
-                if resolved {
-                    hung.insert(id, geometry);
-                } else {
-                    let band = fallback.entry(layer).or_default();
-                    push_ink(band, geometry, &mut self.anchored, &mut full);
-                }
+                let band = fallback.entry(ink.layer).or_default();
+                push_ink(band, geometry, &mut self.anchored, &mut full);
             }
         }
         if still.is_none() {
@@ -1197,6 +1152,10 @@ impl CanvasView {
                 draw.transform = transformed.get(&key.1).map(|t| t.0);
             }
         }
+        // How each frame's ink shows now, against where it was uploaded: its transform, detail and visible area.
+        let mut shown =
+            HashMap::<BlockId, Option<(Option<usize>, usize, [[f32; 2]; 2])>>::new();
+        let mut dragged = HashMap::new();
         for (layer_index, l) in visible.iter().enumerate() {
             let ink = &gpu.layers[&l.id].ink;
             self.drag.layer(
@@ -1227,9 +1186,9 @@ impl CanvasView {
                     });
                     ink.visible_run(slots, lod, min, max, &mut ranges[i]);
                 };
-            for run in l.paint_order() {
+            for run in &orders[layer_index] {
                 match run {
-                    PaintRun::Block(id) => {
+                    &PaintRun::Block(id) => {
                         if let Some(block) = prepared.remove(&(l.id, id)) {
                             pending = None;
                             // Keep adjacent quads in one texture/pipeline batch.
@@ -1251,18 +1210,120 @@ impl CanvasView {
                             }
                         }
                     }
-                    PaintRun::Ink(frame, ids) => {
-                        let mut runs = Vec::new();
-                        for geometry in ids.iter().filter_map(|id| hung.remove(id)) {
-                            push_ink(&mut runs, geometry, &mut self.anchored, &mut full);
+                    PaintRun::Ink(id, ids) => {
+                        let Some((hung, frame)) =
+                            gpu.hung.get(id).zip(hung::frame_of(doc, *id))
+                        else {
+                            continue;
+                        };
+                        let slot = transformed.get(id).map(|t| t.0);
+                        let &mut Some((transform, lod, [min, max])) =
+                            shown.entry(*id).or_insert_with(|| {
+                                let (from, to) = (frame.rect, self.session.block_rect(frame));
+                                let drag = (from != to).then(|| match frame.kind {
+                                    BlockKind::Page(_) => Affine::between(
+                                        [from[0], from[1], 1., 1.],
+                                        [to[0], to[1], 1., 1.],
+                                    ),
+                                    _ => Affine::between(from, to),
+                                });
+                                let map = match (drag, self.session.block_affine(frame)) {
+                                    (None, None) => return Some((None, lod, [min, max])),
+                                    (Some(drag), Some(affine)) => drag.then(affine),
+                                    (drag, affine) => drag.or(affine)?,
+                                };
+                                let placed = Placed::new(map, [from[0], from[1]])?;
+                                let [x, y, w, h] = map.inverse()?.bounds([
+                                    min[0],
+                                    min[1],
+                                    max[0] - min[0],
+                                    max[1] - min[1],
+                                ]);
+                                let slot =
+                                    slot.filter(|_| drag.is_none()).unwrap_or_else(|| {
+                                        self.placed.push(placed);
+                                        self.placed.len() - 1
+                                    });
+                                let lod = ink::lod_level(camera.zoom * placed.stretch);
+                                Some((Some(slot), lod, [[x, y], [x + w, y + h]]))
+                            })
+                        else {
+                            continue;
+                        };
+                        let slots = hung.slots(ids);
+                        // What the frame's buffers can't draw: full precision ink and ink on the move.
+                        let mut loose: Vec<_> = hung
+                            .ink
+                            .wide
+                            .range(slots.clone())
+                            .map(|(&i, samples)| {
+                                (i, transform, Some(stroke::Geometry::Wide(samples.clone())))
+                            })
+                            .collect();
+                        if self.session.moves_ink() {
+                            // A page's ink is mapped from where the page shows; a PDF's from where it was.
+                            let shift = match frame.kind {
+                                BlockKind::Page(_) => {
+                                    let to = self.session.block_rect(frame);
+                                    [to[0] - frame.rect[0], to[1] - frame.rect[1]]
+                                }
+                                _ => [0.; 2],
+                            };
+                            for (i, &ink) in slots.clone().zip(ids.iter()) {
+                                if let Some(map) = self.session.ink_preview(doc, *id, ink) {
+                                    let sources = dragged.entry(*id).or_insert_with(|| {
+                                        let flow = &self.session.flow;
+                                        hung::sources(doc, frame, flow)
+                                    });
+                                    let moved = sources
+                                        .get(&ink)
+                                        .and_then(hung::Source::geometry)
+                                        .and_then(|ink| {
+                                            let [dx, dy] = shift;
+                                            ink.mapped(
+                                                |[x, y, r]| map([x + dx, y + dy, r]),
+                                                None,
+                                            )
+                                        });
+                                    if hung.ink.wide.contains_key(&i) {
+                                        loose.retain(|l| l.0 != i);
+                                    }
+                                    loose.push((i, slot, moved));
+                                }
+                            }
+                            loose.sort_unstable_by_key(|l| l.0);
                         }
-                        if !runs.is_empty() {
-                            pending = None;
+                        let mut push_hung = |slots: Range<u32>, groups: &mut Vec<_>| {
+                            let i = groups.len();
+                            if self.ranges.len() <= i {
+                                self.ranges.resize_with(i + 1, Vec::new);
+                            }
+                            self.ranges[i].clear();
+                            hung.ink
+                                .visible_run(slots, lod, min, max, &mut self.ranges[i]);
+                            if !self.ranges[i].is_empty() {
+                                pending = None;
+                                let draw = BlockDraw {
+                                    transform,
+                                    hung: Some((*id, lod)),
+                                    ..Default::default()
+                                };
+                                groups.push((layer_index, draw, Some(i), false));
+                            }
+                        };
+                        let mut start = slots.start;
+                        for (i, transform, geometry) in loose {
+                            push_hung(start..i, &mut groups);
+                            start = i + 1;
+                            let mut runs = Vec::new();
+                            if let Some(geometry) = geometry {
+                                push_ink(&mut runs, geometry, &mut self.anchored, &mut full);
+                            }
+                            groups.extend(runs.into_iter().map(|run| {
+                                (layer_index, BlockDraw { transform, ..run }, None, false)
+                            }));
                         }
-                        let transform = transformed.get(&frame).map(|t| t.0);
-                        groups.extend(runs.into_iter().map(|run| {
-                            (layer_index, BlockDraw { transform, ..run }, None, false)
-                        }));
+                        push_hung(start..slots.end, &mut groups);
                     }
                     PaintRun::Strokes(slots) => {
                         let mut packed_start = slots.start;
@@ -1331,16 +1392,17 @@ impl CanvasView {
                     false,
                 ));
             }
-            for (_, _, index, _) in groups.iter().rev().take_while(|g| g.0 == layer_index) {
-                if let Some(i) = index {
+            for (_, draw, index, _) in groups.iter().rev().take_while(|g| g.0 == layer_index) {
+                if let Some(i) = index
+                    && draw.hung.is_none()
+                {
                     self.drag.exclude_dragged(&mut self.ranges[*i]);
                 }
             }
-            // Live and dragged ink draw with the last group, which must be untransformed.
-            if groups
-                .last()
-                .is_none_or(|g| g.0 != layer_index || g.1.transform.is_some())
-            {
+            // Live and dragged ink draw with the last group, which must be untransformed and the layer's own.
+            if groups.last().is_none_or(|g| {
+                g.0 != layer_index || g.1.transform.is_some() || g.1.hung.is_some()
+            }) {
                 groups.push((layer_index, BlockDraw::default(), None, false));
             }
             groups.last_mut().unwrap().3 = true;
@@ -1357,18 +1419,25 @@ impl CanvasView {
             .iter()
             .filter(|(_, _, run, last)| *last || run.is_none_or(|r| !self.ranges[r].is_empty()))
             .map(|(i, draw, run, last)| {
-                let l = visible[*i];
+                let own = &gpu.layers[&visible[*i].id];
+                let (ink, buffers, lod) = match draw.hung {
+                    Some((frame, lod)) => {
+                        let hung = &gpu.hung[&frame];
+                        (&hung.ink, &hung.gpu, lod)
+                    }
+                    None => (&own.ink, &own.gpu, lod),
+                };
                 LayerDraw {
                     quads: draw.quads.clone(),
                     anchored: draw.anchored.clone(),
                     fills: draw.fills.clone(),
                     full_ranges: &draw.full,
-                    bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
-                    highlights: gpu.layers[&l.id].ink.highlights(lod),
+                    bind_group: buffers.bind_group(lod),
+                    highlights: ink.highlights(lod),
                     ranges: run.map_or(&[][..], |r| self.ranges[r].as_slice()),
                     moved: if *last { &self.moved[*i] } else { &[] },
-                    live: *last && active == Some(l.id),
-                    preview: *last && preview_layer == Some(l.id),
+                    live: *last && active == Some(visible[*i].id),
+                    preview: *last && preview_layer == Some(visible[*i].id),
                     transform: draw.transform,
                 }
             })
@@ -1424,18 +1493,21 @@ impl CanvasView {
 
     fn stats_text(&self) -> String {
         let s = &self.stats;
-        let caches = self.gpu.iter().flat_map(|g| g.layers.values());
-        let strokes: u32 = caches.clone().map(|l| l.ink.strokes).sum();
-        let l0: u32 = caches.clone().map(|l| l.ink.total(0)).sum();
+        let caches = self.gpu.iter().flat_map(|g| {
+            let hung = g.hung.values().map(|h| (&h.ink, &h.gpu));
+            g.layers.values().map(|l| (&l.ink, &l.gpu)).chain(hung)
+        });
+        let strokes: u32 = caches.clone().map(|l| l.0.strokes).sum();
+        let l0: u32 = caches.clone().map(|l| l.0.total(0)).sum();
         let bytes: u64 = caches
             .clone()
             .map(|l| {
                 (0..ink::LEVELS)
-                    .map(|k| l.ink.total(k) as u64 * 8)
+                    .map(|k| l.0.total(k) as u64 * 8)
                     .sum::<u64>()
             })
             .sum();
-        let gpu_bytes: u64 = caches.map(|l| l.gpu.gpu_bytes()).sum();
+        let gpu_bytes: u64 = caches.map(|l| l.1.gpu_bytes()).sum();
         format!(
             "{:.0} fps | gpu fn {:.2} ms | strokes {strokes} | L0 pts {l0} | {:.2} MB gpu | tex {:.1} MB / {} | {:.0} B/stroke | inst {} | LOD {} | zoom {:.2} | age {}",
             if s.frame_ms > 0.0 {

@@ -26,6 +26,7 @@ mod text;
 mod transforms;
 
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -349,6 +350,8 @@ pub struct Document {
     awaiting_ink: HashMap<Arc<str>, HashSet<Id>>,
     projected_ink: HashMap<Id, Id>,
     unprojected_ink: BTreeSet<Id>,
+    /// What `pdf_ink` and `fallback_ink` last found, at that `blocks_rev`.
+    world_ink: RefCell<[Option<(u64, page_ink::WorldInk)>; 2]>,
     routed: HashSet<Arc<str>>,
     /// Placements written for pieces that did not move, which a lock on them must not hold back.
     pinned: HashSet<(Id, Arc<[u8]>)>,
@@ -607,6 +610,7 @@ impl Document {
             awaiting_ink: HashMap::new(),
             projected_ink: HashMap::new(),
             unprojected_ink: BTreeSet::new(),
+            world_ink: RefCell::default(),
             routed: HashSet::new(),
             pinned: HashSet::new(),
             moving_cuts: HashMap::new(),

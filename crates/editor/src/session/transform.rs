@@ -331,6 +331,11 @@ impl Session {
         map.filter(|_| !doc.is_locked(e))
     }
 
+    /// Whether a gesture in flight could move anchored ink.
+    pub fn moves_ink(&self) -> bool {
+        matches!(self.sel.gesture, Gesture::Group { .. } | Gesture::Drag(_))
+    }
+
     /// The preview of a gesture on anchored ink, in the ink's layout space.
     pub fn ink_preview(
         &self,

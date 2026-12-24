@@ -574,6 +574,10 @@ fn ink_already_shown_follows_every_later_edit() {
     check("PDF resize", &canvas);
     assert!(canvas.move_pdf_page(pdf, page, 0));
     check("page order", &canvas);
+    canvas.insert_pdf_blank(pdf, 0, [200., 200.]).unwrap();
+    check("blank page", &canvas);
+    assert!(canvas.set_pdf_horizontal(pdf, true));
+    check("page layout", &canvas);
     assert!(canvas.remove_pdf_page(pdf, page));
     check("page removal", &canvas);
     assert_eq!(canvas.replay_canvas_history(false), HistoryResult::Applied);

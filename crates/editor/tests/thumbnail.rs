@@ -163,6 +163,41 @@ fn attached_ink_does_not_join_up_with_ink_that_is_gone() {
     }
 }
 
+fn attached_ink_follows_its_pdf_while_it_is_dragged() {
+    let Some(mut ui) = open() else { return };
+    let at = Instant::now();
+    edit(&mut ui, |doc, s| {
+        let layer = doc.add_layer();
+        let kind = BlockKind::Pdf {
+            blob: doc.blobs.insert(b"pdf".as_slice().into()),
+            pages: vec![[300.0, 300.0]],
+        };
+        let pdf = (doc.add_block(layer, [100.0, 50.0, 300.0, 300.0], kind)).unwrap();
+        let sheet = doc.pdf_pages(pdf).unwrap()[0].id;
+        let line =
+            Geometry::Packed(pack_stroke(&[[150.0, 100.0, 4.0], [250.0, 100.0, 4.0]], 1));
+        doc.add_pdf_ink(pdf, sheet, layer, &line).unwrap();
+        s.set_tool(Tool::Select);
+        s.selected = Some(ElementHandle::Block(pdf));
+    });
+    let before = shot(&mut ui);
+    let ink = px(&before, [200.0, 100.0]);
+    assert_ne!(ink, px(&before, [200.0, 200.0]));
+    let mut send = |phase, to| {
+        edit(&mut ui, |doc, s| {
+            s.mouse_input(doc, 7, phase, false, to, at)
+        });
+        shot(&mut ui)
+    };
+    send(Phase::Started, [200.0, 250.0]);
+    let held = send(Phase::Moved, [400.0, 350.0]);
+    let dropped = send(Phase::Ended, [400.0, 350.0]);
+    for r in [held, dropped] {
+        assert_eq!(px(&r, [400.0, 200.0]), ink, "where it went");
+        assert_ne!(px(&r, [200.0, 100.0]), ink, "where it was");
+    }
+}
+
 fn a_shot_holds_the_document_and_none_of_the_editing_overlays() {
     let Some(mut ui) = open() else { return };
     let shape = edit(&mut ui, |doc, s| {
@@ -216,6 +251,7 @@ fn main() {
         a_thumbnail_covers_the_view_grown_to_16_by_10_about_its_centre,
         copied_rows_lose_their_padding_and_come_out_rgba,
         attached_ink_does_not_join_up_with_ink_that_is_gone,
+        attached_ink_follows_its_pdf_while_it_is_dragged,
         a_shot_holds_the_document_and_none_of_the_editing_overlays
     );
 }

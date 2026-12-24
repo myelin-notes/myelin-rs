@@ -1,8 +1,7 @@
 use super::*;
 use crate::anchor::{Hang, PageInkPlacement, PdfInkPlacement, Placement, PreviousInkLocation};
 use crate::transform::Affine;
-use std::cell::RefCell;
-use yrs::{Assoc, IndexedSequence, StickyIndex};
+use yrs::{Assoc, IndexedSequence, StickyIndex, Transaction};
 
 mod copy;
 mod remove;
@@ -83,6 +82,8 @@ pub(super) struct RegisteredInk {
     /// As last placed in the world. An edit replaces the whole entry, so only the place can go stale.
     shown: RefCell<Option<(WorldAffine, Arc<FallbackInk>)>>,
 }
+
+pub(super) type WorldInk = Vec<Arc<FallbackInk>>;
 
 /// An offset and a uniform scale.
 type WorldAffine = ([f32; 2], f32);
@@ -1010,15 +1011,28 @@ impl Document {
     }
 
     pub fn fallback_ink(&self) -> Vec<Arc<FallbackInk>> {
+        self.listed_ink(0, |txn, id, rects| self.read_fallback_ink(txn, id, rects))
+    }
+
+    fn listed_ink<'a>(
+        &'a self,
+        list: usize,
+        read: impl Fn(&Transaction<'a>, Id, &mut pdf::PdfRects) -> Option<Arc<FallbackInk>>,
+    ) -> WorldInk {
         if self.unprojected_ink.is_empty() {
             return Vec::new();
         }
+        if let Some((rev, ink)) = &self.world_ink.borrow()[list]
+            && *rev == self.blocks_rev
+        {
+            return ink.clone();
+        }
         let txn = self.doc.transact();
         let mut rects = Default::default();
-        self.unprojected_ink
-            .iter()
-            .filter_map(|&id| self.read_fallback_ink(&txn, id, &mut rects))
-            .collect()
+        let ids = self.unprojected_ink.iter();
+        let ink: WorldInk = ids.filter_map(|&id| read(&txn, id, &mut rects)).collect();
+        self.world_ink.borrow_mut()[list] = Some((self.blocks_rev, ink.clone()));
+        ink
     }
 
     pub fn fallback_ink_layer(&self, page: BlockId, id: Id) -> Option<LayerId> {
@@ -1080,15 +1094,7 @@ impl Document {
 
     /// Resolved PDF annotations in world coordinates. Missing targets are exposed by fallback_ink.
     pub fn pdf_ink(&self) -> Vec<Arc<FallbackInk>> {
-        if self.unprojected_ink.is_empty() {
-            return Vec::new();
-        }
-        let txn = self.doc.transact();
-        let mut rects = Default::default();
-        self.unprojected_ink
-            .iter()
-            .filter_map(|&id| self.read_pdf_ink(&txn, id, &mut rects))
-            .collect()
+        self.listed_ink(1, |txn, id, rects| self.read_pdf_ink(txn, id, rects))
     }
 
     /// PDF or fallback ink by its id, in world coordinates.

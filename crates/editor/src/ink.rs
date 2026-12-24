@@ -1,8 +1,9 @@
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, HashMap, HashSet},
     ops::Range,
 };
 
+use myelin_core::block::Id;
 use myelin_core::doc::{Document, Layer, LayerId};
 use myelin_core::stroke::{self, P3, dedupe, pack, rdp, unpack};
 use myelin_core::transform::Affine;
@@ -306,15 +307,7 @@ impl Ink {
             };
         }
         for &i in layer.removed().iter().skip(self.removed) {
-            self.remove(i as usize);
-            if i < self.seen && !self.wide.is_empty() {
-                let tail = self.wide.split_off(&i);
-                self.wide.extend(
-                    tail.into_iter().filter_map(|(index, samples)| {
-                        (index > i).then(|| (index - 1, samples))
-                    }),
-                );
-            }
+            self.drop_slot(i);
             self.seen -= (i < self.seen) as u32;
         }
         // Resolve after deletions so several edits between frames address the
@@ -330,7 +323,10 @@ impl Ink {
                 .collect();
             indices.sort_unstable();
             indices.dedup();
-            if !self.patch_edits(doc, layer.id, &indices) {
+            let edits = indices
+                .iter()
+                .map(|&i| (i, doc.display_stroke(layer.id, i)));
+            if !self.patch_edits(edits) {
                 // A larger LOD no longer fits its old slot.
                 *self = Ink {
                     epoch: layer.epoch(),
@@ -342,27 +338,74 @@ impl Ink {
         self.removed = layer.removed().len();
         self.edited = layer.edit_cursor();
         if layer.strokes() > self.seen {
-            let entries: Vec<_> = layer
-                .stroke_display_from(self.seen)
-                .enumerate()
-                .map(|(i, geometry)| match geometry {
-                    Some(stroke::Geometry::Packed(words)) => Some(words),
-                    Some(stroke::Geometry::Wide(samples)) => {
-                        self.wide.insert(self.seen + i as u32, samples);
-                        None
-                    }
-                    None => None,
-                })
-                .collect();
-            self.extend(&entries.iter().map(Option::as_deref).collect::<Vec<_>>());
+            self.append(self.seen, layer.stroke_display_from(self.seen));
             self.seen = layer.strokes();
         }
     }
 
-    fn patch_edits(&mut self, doc: &Document, layer: LayerId, indices: &[u32]) -> bool {
-        let mut records = Vec::with_capacity(indices.len());
-        for &index in indices {
-            match doc.display_stroke(layer, index) {
+    /// Makes the strokes those of `want`, given what it `have`: each an id and a mark that changes with its look.
+    // ponytail: a stroke put between others rebuilds them all; place it out of order if cutting a heavily inked page lags.
+    pub(crate) fn follow(
+        &mut self,
+        have: &mut Vec<(Id, u64)>,
+        want: Vec<(Id, u64)>,
+        geometry: impl Fn(Id) -> Option<stroke::Geometry>,
+    ) {
+        let kept: HashSet<Id> = want.iter().map(|w| w.0).collect();
+        for i in (0..have.len())
+            .rev()
+            .filter(|&i| !kept.contains(&have[i].0))
+        {
+            self.drop_slot(i as u32);
+        }
+        have.retain(|h| kept.contains(&h.0));
+        let in_order =
+            have.len() <= want.len() && have.iter().zip(&want).all(|(h, w)| h.0 == w.0);
+        let edits: Vec<_> = (0u32..)
+            .zip(have.iter().zip(&want))
+            .filter(|(_, (h, w))| h.1 != w.1)
+            .map(|(i, (_, w))| (i, geometry(w.0)))
+            .collect();
+        if !in_order || edits.len() * 2 > have.len() || !self.patch_edits(edits) {
+            *self = Self::default();
+            have.clear();
+        }
+        let new = have.len();
+        self.append(new as u32, want[new..].iter().map(|w| geometry(w.0)));
+        *have = want;
+    }
+
+    fn append(&mut self, from: u32, entries: impl Iterator<Item = Option<stroke::Geometry>>) {
+        let entries: Vec<_> = entries
+            .enumerate()
+            .map(|(i, geometry)| match geometry {
+                Some(stroke::Geometry::Packed(words)) => Some(words),
+                Some(stroke::Geometry::Wide(samples)) => {
+                    self.wide.insert(from + i as u32, samples);
+                    None
+                }
+                None => None,
+            })
+            .collect();
+        self.extend(&entries.iter().map(Option::as_deref).collect::<Vec<_>>());
+    }
+
+    fn drop_slot(&mut self, i: u32) {
+        self.remove(i as usize);
+        let tail = self.wide.split_off(&i);
+        self.wide.extend(
+            tail.into_iter()
+                .filter_map(|(index, samples)| (index > i).then(|| (index - 1, samples))),
+        );
+    }
+
+    fn patch_edits(
+        &mut self,
+        edits: impl IntoIterator<Item = (u32, Option<stroke::Geometry>)>,
+    ) -> bool {
+        let mut records = Vec::new();
+        for (index, geometry) in edits {
+            match geometry {
                 Some(stroke::Geometry::Packed(words)) => {
                     if self.wide.contains_key(&index) {
                         return false;
@@ -1144,5 +1187,83 @@ mod outliers {
         ink.sync(&doc, &doc.layers()[0]);
         assert_eq!(ink.wide.keys().copied().collect::<Vec<_>>(), [0]);
         assert_eq!(ink.stroke_range(1, 0).unwrap().len(), 2);
+    }
+}
+
+#[cfg(test)]
+mod following {
+    use super::*;
+
+    #[test]
+    fn followed_strokes_match_their_source_after_any_change() {
+        let mut seed = 7u32;
+        let mut roll = |n: usize| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 8) as usize % n
+        };
+        let look = |mark: u64| {
+            let wide = if mark.is_multiple_of(11) { 1e6 } else { 0. };
+            let n = 2 + mark as usize % 9;
+            let points = (0..n).map(|i| stroke::Sample {
+                point: [
+                    wide + (i * 40) as f32,
+                    ((mark * 7 + i as u64 * 31) % 90) as f32,
+                    2.,
+                ],
+                color: 1,
+                connected: i > 0,
+            });
+            (!mark.is_multiple_of(13))
+                .then(|| stroke::Geometry::from_samples(points.collect()).unwrap())
+        };
+        let (mut ink, mut have) = (Ink::default(), Vec::new());
+        let mut gpu: [Vec<[u32; 2]>; LEVELS] = Default::default();
+        let mut want: Vec<(Id, u64)> = Vec::new();
+        let (mut mark, mut patched) = (0, 0);
+        for _ in 0..600 {
+            mark += 1;
+            let at = roll(want.len() + 1);
+            match roll(8) {
+                0 => want.insert(at, (Id::new(), mark)),
+                1 | 2 if at < want.len() => drop(want.remove(at)),
+                3 | 4 if at < want.len() => want[at].1 = mark,
+                5 if at < want.len() => want.swap(at, 0),
+                _ => want.push((Id::new(), mark)),
+            }
+            let looks: HashMap<_, _> = want.iter().copied().collect();
+            ink.follow(&mut have, want.clone(), |id| look(looks[&id]));
+
+            for (k, patches) in ink.take_patches().into_iter().enumerate() {
+                let (base, staged) = ink.staged(k);
+                gpu[k].truncate(base as usize);
+                assert_eq!(gpu[k].len(), base as usize);
+                gpu[k].extend_from_slice(staged);
+                patched += patches.len();
+                for (start, words) in patches {
+                    gpu[k][start as usize..][..words.len()].copy_from_slice(&words);
+                }
+            }
+            for (k, r) in ink.take_clears() {
+                gpu[k][r.start as usize..r.end as usize].fill([0; 2]);
+            }
+            ink.clear_staged();
+
+            for (i, &(_, mark)) in want.iter().enumerate() {
+                let drawn = ink
+                    .stroke_range(i, 0)
+                    .map(|r| gpu[0][r.start as usize..r.end as usize].to_vec());
+                let wide = ink.wide.get(&(i as u32)).cloned();
+                match look(mark) {
+                    Some(stroke::Geometry::Packed(words)) => {
+                        assert_eq!((drawn, wide), (Some(words), None))
+                    }
+                    Some(stroke::Geometry::Wide(samples)) => {
+                        assert_eq!((drawn, wide), (None, Some(samples)))
+                    }
+                    None => assert_eq!((drawn, wide), (None, None)),
+                }
+            }
+        }
+        assert!(patched > 0);
     }
 }
