@@ -941,14 +941,9 @@ impl Session {
         self.edit_at.take()
     }
 
-    /// Whether `take_insert_at` has a point to give. It waits for the release, as moving on turns the press into a sweep.
-    pub fn insert_ready(&self) -> bool {
-        self.insert_at.is_some() && self.sel.is_idle()
-    }
-
-    /// Where on screen the insert menu was asked for, once.
+    /// Where on screen the insert menu was asked for, once. It waits for the release, as moving on turns the press into a sweep.
     pub fn take_insert_at(&mut self) -> Option<[f32; 2]> {
-        self.insert_ready().then(|| self.insert_at.take())?
+        self.insert_at.take_if(|_| self.sel.is_idle())
     }
 
     /// Ending or switching an edit removes the previous block if it was left empty.

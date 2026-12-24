@@ -25,7 +25,7 @@ pub use style::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
 };
 
-use super::{CanvasView, NoteView, TOOL_KEYS, centring_size, covered};
+use super::{CanvasEvent, CanvasView, NoteView, TOOL_KEYS, centring_size, covered};
 use crate::blocks::page::PageRenderer;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
@@ -131,23 +131,23 @@ pub struct Editor {
 fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrome> {
     let style = cx.new(|cx| CanvasStyleEditor::canvas(canvas.clone(), cx));
     let canvas = canvas.clone();
-    cx.new(|cx| Chrome {
-        style,
-        // A new chrome must not take the canvas's past presses as new ones.
-        presses: canvas.read(cx).presses,
-        embed_requests: canvas.read(cx).embed_requests,
-        canvas,
-        popover: None,
-        insert_at: None,
-        picker: None,
-        picker_open: false,
-        picker_target: None,
-        flag: Default::default(),
-        latex_edit: None,
-        embed: None,
-        ink_menu: Cell::new(false),
-        last_bar: Cell::new(None),
-        bar_size: Rc::default(),
+    cx.new(|cx| {
+        cx.subscribe(&canvas, Chrome::on_canvas).detach();
+        Chrome {
+            style,
+            canvas,
+            popover: None,
+            insert_at: None,
+            picker: None,
+            picker_open: false,
+            picker_target: None,
+            flag: Default::default(),
+            latex_edit: None,
+            embed: None,
+            ink_menu: Cell::new(false),
+            last_bar: Cell::new(None),
+            bar_size: Rc::default(),
+        }
     })
 }
 
@@ -343,12 +343,10 @@ struct Chrome {
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
     picker_target: Option<pen::ColorTarget>,
-    presses: u64,
     flag: flag::State,
     /// The formula whose font size is being typed.
     latex_edit: Option<BlockField>,
     embed: Option<embed::State>,
-    embed_requests: u64,
     ink_menu: Cell<bool>,
     last_bar: Cell<Option<BarState>>,
     bar_size: Rc<Cell<[f32; 2]>>,
@@ -359,24 +357,6 @@ impl Render for Chrome {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         self.settle_rename(window, cx);
         self.settle_latex(window, cx);
-        // A press on the canvas closes the open popover.
-        let presses = self.canvas.read(cx).presses;
-        if std::mem::replace(&mut self.presses, presses) != presses
-            && self.popover != Some(Popover::Embed)
-        {
-            self.popover = None;
-        }
-        let requests = self.canvas.read(cx).embed_requests;
-        if std::mem::replace(&mut self.embed_requests, requests) != requests
-            && cx.has_global::<ImageFetcher>()
-        {
-            self.popover = Some(Popover::Embed);
-            self.insert_at = None;
-        }
-        if let Some(at) = self.canvas.update(cx, |c, _| c.session.take_insert_at()) {
-            self.popover = Some(Popover::InsertHere);
-            self.insert_at = Some(at);
-        }
         self.settle_embed(cx);
         self.settle_types(cx);
         let c = self.canvas.read(cx);
@@ -400,6 +380,30 @@ impl Render for Chrome {
             .children(self.insert_here(c, &th, window, cx))
             .children(self.color_modal(&th, layout, window, cx))
             .children(self.flag_removal_modal(&th, layout, window, cx))
+    }
+}
+
+impl Chrome {
+    fn on_canvas(
+        &mut self,
+        _: Entity<CanvasView>,
+        event: &CanvasEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match *event {
+            CanvasEvent::Pressed if self.popover == Some(Popover::Embed) => return,
+            CanvasEvent::Pressed => self.popover = None,
+            CanvasEvent::Embed if !cx.has_global::<ImageFetcher>() => return,
+            CanvasEvent::Embed => {
+                self.popover = Some(Popover::Embed);
+                self.insert_at = None;
+            }
+            CanvasEvent::Insert(at) => {
+                self.popover = Some(Popover::InsertHere);
+                self.insert_at = Some(at);
+            }
+        }
+        cx.notify();
     }
 }
 

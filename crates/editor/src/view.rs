@@ -186,10 +186,6 @@ pub struct CanvasView {
     /// Pen and finger contacts that start where this is hovered draw; the rest reach gpui.
     capture: Rc<Cell<Option<HitboxId>>>,
     renders: u64,
-    /// Pointer presses that landed on the canvas; the HUD closes its popover when this changes.
-    presses: u64,
-    /// Presses of the key that opens the web address composer.
-    embed_requests: u64,
     hover: Option<[f32; 2]>,
     /// Space is down, so a left drag pans.
     space: bool,
@@ -197,6 +193,18 @@ pub struct CanvasView {
     pub(crate) runs: Runs,
     pdf_ui: PdfUi,
 }
+
+/// What the canvas asks of the HUD over it.
+enum CanvasEvent {
+    /// A press, or a key that leaves the open popover out of date.
+    Pressed,
+    /// The key that opens the web address composer.
+    Embed,
+    /// The insert menu, at this point on screen.
+    Insert([f32; 2]),
+}
+
+impl gpui::EventEmitter<CanvasEvent> for CanvasView {}
 
 fn xy(p: Point<Pixels>) -> [f32; 2] {
     [p.x.as_f32(), p.y.as_f32()]
@@ -538,8 +546,6 @@ impl CanvasView {
             insets: WindowInsets::default(),
             capture: Rc::default(),
             renders: 0,
-            presses: 0,
-            embed_requests: 0,
             hover: None,
             space: false,
             audio: AudioIo::new(Default::default()),
@@ -585,9 +591,9 @@ impl CanvasView {
         }
     }
 
-    fn pen_sample(&mut self, s: &PenSample, at: Instant) {
+    fn pen_sample(&mut self, s: &PenSample, at: Instant, cx: &mut Context<Self>) {
         if !s.predicted && phase(s.phase) == Phase::Started {
-            self.presses += 1;
+            cx.emit(CanvasEvent::Pressed);
             self.doc.canvas_undo_boundary();
         }
         self.session.pen_input(
@@ -614,7 +620,7 @@ impl CanvasView {
         }
     }
 
-    fn drain_input(&mut self) {
+    fn drain_input(&mut self, cx: &mut Context<Self>) {
         let mut buf = std::mem::take(&mut self.pen_buf);
         self.pen.drain(&mut buf);
         let (now, up) = (Instant::now(), uptime());
@@ -623,7 +629,7 @@ impl CanvasView {
             let at = up
                 .and_then(|up| now.checked_sub(up.checked_sub(s.timestamp)?))
                 .unwrap_or(drained);
-            self.pen_sample(&s, at);
+            self.pen_sample(&s, at, cx);
         }
         self.pen_buf = buf;
         let mut buf = std::mem::take(&mut self.touch_buf);
@@ -631,7 +637,7 @@ impl CanvasView {
         for (e, at) in buf.drain(..) {
             let phase = phase(e.phase);
             if phase == Phase::Started {
-                self.presses += 1;
+                cx.emit(CanvasEvent::Pressed);
                 self.doc.canvas_undo_boundary();
             }
             self.session
@@ -656,10 +662,17 @@ impl CanvasView {
                 _ => {}
             }
         }
+        self.ask_insert(cx);
+    }
+
+    fn ask_insert(&mut self, cx: &mut Context<Self>) {
+        if let Some(at) = self.session.take_insert_at() {
+            cx.emit(CanvasEvent::Insert(at));
+        }
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        self.presses += 1;
+        cx.emit(CanvasEvent::Pressed);
         self.doc.canvas_undo_boundary();
         self.session.shift = e.modifiers.shift;
         match e.button {
@@ -721,18 +734,19 @@ impl CanvasView {
             _ => {}
         }
         self.doc.canvas_undo_boundary();
+        self.ask_insert(cx);
         cx.notify();
     }
 
     /// Picks the tool `key` stands for; false when it stands for none.
-    fn tool_key(&mut self, key: &str) -> bool {
+    fn tool_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
         let Some((tool, _)) = TOOL_KEYS.iter().find(|(_, k)| k.eq_ignore_ascii_case(key))
         else {
             return false;
         };
         self.session.pick_tool(&mut self.doc, *tool);
         // An open popover holds the last tool's options.
-        self.presses += 1;
+        cx.emit(CanvasEvent::Pressed);
         true
     }
 
@@ -760,7 +774,7 @@ impl CanvasView {
         match e.keystroke.key.as_str() {
             "escape" => {
                 // A popover opened by pointer leaves focus here.
-                self.presses += 1;
+                cx.emit(CanvasEvent::Pressed);
                 self.session.cancel_placement();
                 self.session.end_crop(&mut self.doc, false);
                 self.session.set_editing(&mut self.doc, None);
@@ -779,7 +793,7 @@ impl CanvasView {
             {
                 cx.stop_propagation()
             }
-            "m" if plain => self.embed_requests += 1,
+            "m" if plain => cx.emit(CanvasEvent::Embed),
             "space" if plain => self.space = true,
             key @ ("[" | "]") if plain => {
                 let size = centring_size(window, cx);
@@ -788,7 +802,7 @@ impl CanvasView {
             "enter" if plain && self.session.point_editing(&self.doc).is_none() => {
                 self.session.toggle_point_edit(&self.doc)
             }
-            key if plain && self.tool_key(key) => {}
+            key if plain && self.tool_key(key, cx) => {}
             "a" if free && e.keystroke.modifiers.secondary() => {
                 self.session.select_all(&mut self.doc)
             }
@@ -1608,19 +1622,12 @@ impl Render for CanvasView {
             page = "{page}"
         )
         .to_string();
-        self.drain_input();
+        self.drain_input(cx);
         self.session.tick(&mut self.doc, now);
         self.audio.sync(&mut self.doc);
         self.runs.prune(&self.doc);
         let moved = self.runs.layout_cards(&self.doc, &mut self.session);
-        // The HUD may have drawn before the touch or pen input that asked for the insert menu was drained.
-        let insert = self.session.insert_ready();
-        if self.session.animating()
-            || self.audio.animating()
-            || self.runs.live()
-            || moved
-            || insert
-        {
+        if self.session.animating() || self.audio.animating() || self.runs.live() || moved {
             window.request_animation_frame();
         }
         self.render_window(window, &th, cx);
