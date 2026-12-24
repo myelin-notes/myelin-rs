@@ -346,7 +346,7 @@ pub struct Document {
     layer_records: MapRef,
     destinations: MapRef,
     routes: destinations::Routes,
-    registered_ink: HashMap<Id, page_ink::RegisteredInk>,
+    registered_ink: page_ink::Registry,
     awaiting_ink: HashMap<Arc<str>, HashSet<Id>>,
     projected_ink: HashMap<Id, Id>,
     unprojected_ink: BTreeSet<Id>,
@@ -606,7 +606,7 @@ impl Document {
             layer_records,
             destinations,
             routes: destinations::Routes::new(),
-            registered_ink: HashMap::new(),
+            registered_ink: Default::default(),
             awaiting_ink: HashMap::new(),
             projected_ink: HashMap::new(),
             unprojected_ink: BTreeSet::new(),
@@ -866,11 +866,7 @@ impl Document {
                         }
                     }
                     Change::Removed(_) => {
-                        if self
-                            .registered_ink
-                            .values()
-                            .any(|entry| entry.owner == owner)
-                        {
+                        if self.registered_ink.owns_any(owner) {
                             p.page_ink.insert(key.clone());
                         }
                     }
@@ -921,10 +917,9 @@ impl Document {
             }
         }
         for owner in p.cuts.keys() {
-            if self
-                .registered_ink
-                .values()
-                .any(|entry| entry.owner.to_string() == **owner)
+            if owner
+                .parse()
+                .is_ok_and(|id| self.registered_ink.owns_any(id))
                 || p.page_ink_edits.contains_key(owner)
                 || self.awaiting_ink.contains_key(owner)
             {
@@ -1062,9 +1057,7 @@ impl Document {
                     }
                     // One replaced by a page placement is handled as page ink; one removed may inherit.
                     (Some(old), None) => {
-                        self.registered_ink
-                            .values()
-                            .any(|entry| entry.owner == old.owner)
+                        self.registered_ink.owns_any(old.owner)
                             && self.ink_placement(&txn, old.owner).is_some_and(|map| {
                                 !matches!(map.get(&txn, &id.to_string()),
                                     Some(Out::Any(Any::Buffer(bytes)))
@@ -1233,7 +1226,7 @@ impl Document {
                 _ if self.routed.contains(key)
                     || p.page_ink.contains(key)
                     || p.page_ink_edits.contains_key(key)
-                    || self.registered_ink.values().any(|entry| entry.owner == id) =>
+                    || self.registered_ink.owns_any(id) =>
                 {
                     m.clone()
                 }
@@ -1351,11 +1344,7 @@ impl Document {
             }
         }
         for key in &rebuild {
-            if self
-                .registered_ink
-                .values()
-                .any(|entry| entry.owner.to_string() == **key)
-            {
+            if key.parse().is_ok_and(|id| self.registered_ink.owns_any(id)) {
                 p.page_ink.insert(key.clone());
             }
         }
