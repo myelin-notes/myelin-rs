@@ -959,6 +959,21 @@ fn a_repair_is_approved_only_with_its_note() {
 }
 
 #[test]
+fn every_smoothing_the_pen_offers_passes() {
+    let line = [0., 0., 0.5, 30., 4., 0.5];
+    let strokes = (0..=100).map(|n| {
+        let smooth = num(f64::from(n) / 100.);
+        element(
+            0,
+            n + 1,
+            [("points", numbers(&line)), ("stabilization", smooth)],
+        )
+    });
+    let (source, done) = converted(strokes.collect());
+    assert_eq!(check(&source, &done), [""; 0]);
+}
+
+#[test]
 fn an_unmeasured_text_box_is_as_tall_as_its_lines() {
     let boxed = |size: f64| {
         let fields = [("text", text("a\nb")), ("fontSize", num(size))];

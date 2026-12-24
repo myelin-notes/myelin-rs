@@ -602,7 +602,7 @@ impl<'a, T: ReadTxn> Cx<'a, T> {
             .num("stabilization")
             .filter(|v| v.is_finite())
             .unwrap_or(0.5);
-        let streamline = (smooth.clamp(0., 1.) * 6.) as f32;
+        let streamline = smooth.clamp(0., 1.) as f32 * 6.;
         check.eq(e.id, "streamline", header.streamline == streamline);
         match e
             .any("color")
