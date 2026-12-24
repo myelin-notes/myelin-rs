@@ -69,13 +69,23 @@ impl Tool {
         }
     }
 
-    /// The size of what one press places, for the tools that place a single thing and hand over to select.
-    pub fn placed_size(self) -> Option<[f32; 2]> {
+    /// The size and kind of what one press places, for the tools that place a single thing and hand over to select.
+    fn placed(self) -> Option<([f32; 2], BlockKind)> {
         match self {
-            Self::Latex => Some([140.0, 44.0]),
-            Self::Page => Some([680.0, Page::custom().page_h]),
+            Self::Latex => {
+                let (src, color) = (String::new(), 0);
+                Some(([140.0, 44.0], BlockKind::Latex { src, color }))
+            }
+            Self::Page => {
+                let page = Page::custom();
+                Some(([680.0, page.page_h], BlockKind::Page(page)))
+            }
             _ => None,
         }
+    }
+
+    pub fn placed_size(self) -> Option<[f32; 2]> {
+        self.placed().map(|(size, _)| size)
     }
 }
 
@@ -1256,19 +1266,11 @@ impl Session {
 
     /// Adds the formula or page the tool places, its corner at `pos` (screen px), and hands over to the select tool.
     fn place_block(&mut self, doc: &mut Document, pos: [f32; 2]) {
-        let Some([w, h]) = self.tool.placed_size() else {
+        let Some(([w, h], kind)) = self.tool.placed() else {
             return;
         };
         let world = self.camera.screen_to_world(pos);
-        let formula = self.tool == Tool::Latex;
-        let kind = if formula {
-            BlockKind::Latex {
-                src: String::new(),
-                color: 0,
-            }
-        } else {
-            BlockKind::Page(Page::custom())
-        };
+        let formula = matches!(kind, BlockKind::Latex { .. });
         let layer = self.target_layer(doc);
         let Some(id) = doc.add_block(layer, [world[0], world[1], w, h], kind) else {
             return;
