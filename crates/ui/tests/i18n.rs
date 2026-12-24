@@ -54,6 +54,9 @@ fn missing_keys_and_forms_fall_back_to_english() {
     );
     assert_eq!(t.text("n", Some(5), &[("count", &5)]), "5 elements");
     assert_eq!(t.text("nowhere", None, &[]), "nowhere");
+    let hours = r#"{"h": {"other": "{count} hr ago"}}"#;
+    let t = translator("en", hours, hours);
+    assert_eq!(t.text("h", Some(1), &[("count", &1)]), "1 hr ago");
 }
 
 #[test]
