@@ -1,7 +1,7 @@
 //! Stored transforms and the gestures that write them, through real pointer events.
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use editor::session::{Handle, Phase, Session, Tool, set_latex_size};
+use editor::session::{Handle, Phase, SELECT_PAD_PX, Session, Tool, set_latex_size};
 use myelin_core::{
     block::{BlockId, BlockKind, Sizing},
     doc::{Document, ElementHandle, LayerId},
@@ -453,4 +453,46 @@ fn dragging_a_widgets_edge_fixes_its_size_and_keeps_its_source_and_state() {
     near(kept(&d).rect, [100., 100., 160., 40.]);
     let reopened = Document::load(&d.encode()).unwrap();
     assert_eq!(kept(&reopened).kind, widget(Sizing::Manual));
+}
+
+#[test]
+fn a_side_longer_than_the_view_is_grabbed_midway_along_its_visible_part() {
+    let (mut d, mut s, l) = setup();
+    let id = shape(&mut d, l, [100.0, 100.0, 200.0, 800.0]);
+    click(&mut s, &mut d, [200.0, 200.0]);
+    let at = |s: &Session, h| s.handle_at(&s.outline(&d).unwrap(), h);
+    let rest = s.outline(&d).unwrap();
+    let pad = 100.0 - at(&s, Handle::Left)[0];
+    s.visible = Some([[0.0, 0.0], [220.0, 300.0]]);
+    near(at(&s, Handle::Left), [100.0 - pad, 200.0]);
+    near(at(&s, Handle::Top), rest.handle(Handle::Top, pad));
+    near(at(&s, Handle::TopLeft), rest.handle(Handle::TopLeft, pad));
+    s.camera.offset = [0.0, -200.0];
+    let left = at(&s, Handle::Left);
+    near(left, [100.0 - pad, 350.0]);
+    let press = [left[0], left[1] - 200.0];
+    gesture(&mut s, &mut d, &[press, [press[0] - 50.0, press[1]]]);
+    near(block(&d, id).0, [50.0, 100.0, 250.0, 800.0]);
+}
+
+#[test]
+fn a_turned_side_keeps_its_handle_on_the_edge_and_in_view() {
+    let (mut d, mut s, l) = setup();
+    let id = shape(&mut d, l, [100.0, 100.0, 200.0, 2000.0]);
+    d.edit_block_transform(id, None, None, Some(0.6));
+    let centre = |d: &Document, p| d.find_block(id).unwrap().1.affine().unwrap().apply(p);
+    let inside = centre(&d, [200.0, 400.0]);
+    click(&mut s, &mut d, inside);
+    s.camera.zoom = 2.0;
+    s.camera.offset = [200.0 - inside[0], 200.0 - inside[1]];
+    s.visible = Some([[0.0, 0.0], [800.0, 800.0]]);
+    let o = s.outline(&d).unwrap();
+    let at = s.handle_at(&o, Handle::Left);
+    let [a, b] =
+        [Handle::TopLeft, Handle::BottomLeft].map(|h| o.handle(h, SELECT_PAD_PX / 2.0));
+    let [x, y] = [0, 1].map(|i| at[i] + s.camera.offset[i]);
+    assert!((0.0..=400.0).contains(&x) && (0.0..=400.0).contains(&y));
+    let [u, v] = [[b[0] - a[0], b[1] - a[1]], [at[0] - a[0], at[1] - a[1]]];
+    let off_edge = (u[0] * v[1] - u[1] * v[0]) / u[0].hypot(u[1]);
+    assert!(off_edge.abs() < 0.05, "{off_edge}");
 }

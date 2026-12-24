@@ -214,6 +214,8 @@ pub struct Session {
     pub swatches: Swatches,
     pub text_style: TextDefaults,
     pub camera: Camera,
+    /// The uncovered part of the canvas, as its min and max corners in screen px.
+    pub visible: Option<[[f32; 2]; 2]>,
     pub flow: Flow,
     /// Resolved output geometry before drag previews. Never synced to the document.
     pub(crate) output_rects: HashMap<BlockId, [f32; 4]>,

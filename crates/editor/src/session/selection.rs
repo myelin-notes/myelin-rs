@@ -1633,7 +1633,7 @@ impl Session {
             return;
         }
         let on_handle = outline.and_then(|o| {
-            let dist = |h: &Handle| near(o.handle(*h, pad));
+            let dist = |h: &Handle| near(self.handle_at(&o, *h));
             self.handles(doc)
                 .iter()
                 .filter(|h| dist(h) <= reach)

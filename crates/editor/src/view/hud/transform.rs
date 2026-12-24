@@ -76,8 +76,9 @@ pub(super) fn selection(
             })
     };
     for &h in c.session.handles(&c.doc) {
-        let (at, inner) = (outline.handle(h, pad), outline.handle(h, 0.0));
-        let cursor = cursor([at[0] - inner[0], at[1] - inner[1]]);
+        let (outer, inner) = (outline.handle(h, pad), outline.handle(h, 0.0));
+        let cursor = cursor([outer[0] - inner[0], outer[1] - inner[1]]);
+        let at = c.session.handle_at(&outline, h);
         out.push(dot(screen(at), cursor, false).into_any_element());
     }
     if let Some((stem, knob)) = c.session.rotate_knob(&c.doc) {

@@ -1588,6 +1588,9 @@ impl Render for CanvasView {
         let th = Theme::get(cx);
         self.ensure_gpu(window);
         self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
+        let vp = window.viewport_size();
+        self.session.visible =
+            Some([[covered(cx), 0.0], [vp.width.as_f32(), vp.height.as_f32()]]);
         self.session.flag_types = crate::blocks::flag::types(cx);
         self.session.flag_pdf_label = ui::t!(
             cx,

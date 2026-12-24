@@ -204,6 +204,28 @@ impl Outline {
         self.point(h.at(), pad)
     }
 
+    /// `handle`, but a side longer than the `view` (world min and max) has its handle midway along the part in view.
+    fn handle_in(&self, h: Handle, pad: f32, (min, max): ([f32; 2], [f32; 2])) -> [f32; 2] {
+        let at = self.handle(h, pad);
+        let Some(along) = h.at().iter().position(|&f| f == 0.5) else {
+            return at;
+        };
+        let (dir, length) = (self.axes()[along], self.size()[along]);
+        if (0..2).all(|i| dir[i].abs() * length <= max[i] - min[i]) {
+            return at;
+        }
+        let (mut start, mut end) = (-length / 2.0, length / 2.0);
+        for i in (0..2).filter(|&i| dir[i].abs() > 1e-6) {
+            let (a, b) = ((min[i] - at[i]) / dir[i], (max[i] - at[i]) / dir[i]);
+            start = start.max(a.min(b));
+            end = end.min(a.max(b));
+        }
+        if start >= end {
+            return at;
+        }
+        [0, 1].map(|i| at[i] + dir[i] * (start + end) / 2.0)
+    }
+
     /// The rotate knob `reach` above the top edge's outline.
     pub fn knob(&self, pad: f32, reach: f32) -> [f32; 2] {
         let top = self.handle(Handle::Top, pad);
@@ -292,6 +314,18 @@ impl Session {
             .map_or(p, |inverse| inverse.apply(p))
     }
 
+    /// Where handle `h` of the selection's `outline` is drawn and grabbed, in world units.
+    pub fn handle_at(&self, outline: &Outline, h: Handle) -> [f32; 2] {
+        let pad = super::SELECT_PAD_PX / self.camera.zoom;
+        match self.visible {
+            Some([min, max]) => {
+                let view = [min, max].map(|p| self.camera.screen_to_world(p));
+                outline.handle_in(h, pad, view.into())
+            }
+            None => outline.handle(h, pad),
+        }
+    }
+
     /// Whether a finger at `pos` (screen px) lands on the selection or one of its handles.
     pub(super) fn on_selection(&self, doc: &Document, pos: [f32; 2]) -> bool {
         const FINGER_PX: f32 = 44.0;
@@ -304,13 +338,12 @@ impl Session {
         };
         let world = self.camera.screen_to_world(pos);
         let px = 1.0 / self.camera.zoom;
-        let pad = super::SELECT_PAD_PX * px;
         let near = |p: [f32; 2]| (world[0] - p[0]).hypot(world[1] - p[1]) <= REACH_PX * px;
         outline.covers(world, FINGER_PX * px)
             || self
                 .handles(doc)
                 .iter()
-                .any(|&h| near(outline.handle(h, pad)))
+                .any(|&h| near(self.handle_at(&outline, h)))
             || self.rotate_knob(doc).is_some_and(|(_, knob)| near(knob))
     }
 
