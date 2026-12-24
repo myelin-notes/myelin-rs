@@ -182,8 +182,15 @@ pub(super) fn identify(
         if shown {
             paired.extend(e.id);
         } else {
-            let note = skips.get(&e.id).copied();
-            check.push(e.id, "element missing", note.map_or(Class::Unexpected, why));
+            // Leaving out a stroke with no points loses nothing, but still needs its note.
+            let empty =
+                e.kind == 0 && matches!(e.any("points"), Some(Any::Array(p)) if p.is_empty());
+            let class = match skips.get(&e.id) {
+                Some(_) if empty => Class::Approved,
+                Some(note) => why(*note),
+                None => Class::Unexpected,
+            };
+            check.push(e.id, "element missing", class);
         }
     }
     for id in &target.order {

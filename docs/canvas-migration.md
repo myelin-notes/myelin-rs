@@ -68,7 +68,7 @@ The exit code is 0 when every document converted, 1 when at least one needs atte
 | Already migrated | yes, unchanged |
 | Approved normalization | yes |
 | Missing dependencies | yes, never counted as fully successful |
-| Invalid input, unsupported content | yes if everything in the document could be checked; no if an element was left out |
+| Invalid input, unsupported content | yes if everything in the document could be checked; no if an element was left out, other than a stroke with no points |
 | Unexpected loss | no |
 | Validation failure, refused, failed | no |
 | Recoverable failure | no; run it again |

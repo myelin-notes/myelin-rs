@@ -1,7 +1,7 @@
 mod common;
 
 use common::{Files, element, id, legacy, uuid};
-use migrate::{Class, Converted, Legacy, Report, Verdict, verify};
+use migrate::{Class, Converted, Legacy, Report, Verdict, output, verify};
 use myelin_core::{
     anchor::{Hang, SharedGap, TextSpot},
     block::{
@@ -971,6 +971,25 @@ fn every_smoothing_the_pen_offers_passes() {
     });
     let (source, done) = converted(strokes.collect());
     assert_eq!(check(&source, &done), [""; 0]);
+}
+
+#[test]
+fn only_a_stroke_without_points_can_be_left_out() {
+    let held = |fields: Vec<(&'static str, Any)>| {
+        let (source, done) = converted(vec![element(0, 1, fields)]);
+        let validation = output::validate(&source, &done, &Files::default());
+        !output::publishable(validation, &done.report)
+    };
+    let line = numbers(&[0., 0., 0.5, 30., 4., 0.5]);
+    assert!(!held(vec![("points", numbers(&[]))]));
+    assert!(held(vec![("points", numbers(&[1., 2.]))]));
+    assert!(held(vec![("points", text("nope"))]));
+    assert!(held(vec![]));
+    assert!(held(vec![("points", line), ("size", num(0.))]));
+
+    let (source, mut done) = converted(vec![element(0, 1, [("points", numbers(&[]))])]);
+    done.report.notes.clear();
+    assert_eq!(check(&source, &done), ["element missing"]);
 }
 
 #[test]
