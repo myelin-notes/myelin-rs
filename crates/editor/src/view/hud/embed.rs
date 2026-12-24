@@ -11,7 +11,7 @@ use gpui_elements::editable_text::{
 };
 use ui::{Layout, Theme, icons};
 
-use super::{Chrome, Popover};
+use super::{super::visible_center, Chrome, Popover};
 use crate::blocks::image::{
     Downloaded, ImageFetcher, UrlError, check_download, url_host, web_url,
 };
@@ -52,7 +52,7 @@ fn preview(bytes: &[u8]) -> Option<Arc<Image>> {
 impl Chrome {
     /// Opens or drops the composer's state to follow the popover.
     pub(super) fn settle_embed(&mut self, cx: &mut Context<Self>) {
-        if self.popover != Some(Popover::Embed) {
+        if !matches!(self.popover, Some(Popover::Embed(_))) {
             self.embed = None;
         } else if self.embed.is_none() {
             let input = cx.new(|cx| EditableTextState::new(StringStorage::from(""), cx));
@@ -131,7 +131,10 @@ impl Chrome {
         let Some(Phase::Ready { got, .. }) = self.embed.take().map(|s| s.phase) else {
             return;
         };
-        let at = self.insert_point(window, cx);
+        let at = match self.popover {
+            Some(Popover::Embed(Some(at))) => at,
+            _ => visible_center(window, cx),
+        };
         self.canvas
             .update(cx, |c, cx| c.embed_download(&got, at, window, cx));
         self.close_popover(window, cx);

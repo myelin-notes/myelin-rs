@@ -14,7 +14,11 @@ use myelin_core::{
 };
 use ui::{Layout, Theme, color_picker, color_picker::ColorPicker, icons};
 
-use super::{super::{CanvasEvent, CanvasView}, is_plain, pen::srgb};
+use super::{
+    super::{CanvasEvent, CanvasView},
+    is_plain,
+    pen::srgb,
+};
 use crate::Gate;
 
 const IMAGE_MAX_PX: u32 = 512;
