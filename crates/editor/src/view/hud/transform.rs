@@ -1,11 +1,17 @@
 use gpui::Role;
 use gpui::{
-    Bounds, CursorStyle, PathBuilder, Pixels, SharedString, Window, canvas, div, prelude::*, px,
+    Bounds, Context, CursorStyle, PathBuilder, Pixels, SharedString, Window, canvas, div,
+    prelude::*, px,
 };
+use gpui_elements::editable_text::{
+    actions::{Enter, Escape},
+    text_input,
+};
+use myelin_core::doc::ElementHandle;
 use ui::{Layout, Theme};
 
-use super::{Chrome, HANDLE_GRAB_PX, HANDLE_PX, OUTLINE_PX};
-use crate::session::{LATEX_SIZE, LATEX_STEP, Outline, SELECT_PAD_PX};
+use super::{BlockField, Chrome, HANDLE_GRAB_PX, HANDLE_PX, OUTLINE_PX};
+use crate::session::{LATEX_SIZE, LATEX_STEP, Outline, SELECT_PAD_PX, set_latex_size};
 use crate::view::CanvasView;
 
 /// The dashed box, handles and rotate knob of the selection.
@@ -126,36 +132,121 @@ fn line(points: Vec<[f32; 2]>, closed: bool, color: gpui::Hsla) -> gpui::AnyElem
         .into_any_element()
 }
 
+/// The whole number `text` starts with, read as Tauri's `parseInt` does.
+fn typed_size(text: &str) -> Option<f32> {
+    let text = text.trim_start();
+    let end = text.find(|c: char| !c.is_ascii_digit());
+    text[..end.unwrap_or(text.len())].parse().ok()
+}
+
 impl Chrome {
-    /// The font size stepper shown for a selected formula.
+    /// Commits the typed font size once its field has lost focus.
+    pub(super) fn settle_latex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let canvas = self.canvas.read(cx);
+        let Some(edit) = self
+            .latex_edit
+            .take_if(|edit| edit.settled(canvas, window, cx))
+        else {
+            return;
+        };
+        if let Some(size) = typed_size(edit.state.read(cx).as_str()) {
+            self.canvas.update(cx, |c, cx| {
+                set_latex_size(&mut c.doc, edit.id, size);
+                cx.notify();
+            });
+        }
+    }
+
+    fn focus_canvas(&self, window: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.canvas.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        cx.notify();
+    }
+
+    /// The font size field and its stepper, shown for a selected formula.
     pub(super) fn latex_controls(
         &self,
         c: &CanvasView,
         th: &Theme,
         layout: Layout,
         live: bool,
-        cx: &gpui::App,
+        cx: &Context<Self>,
     ) -> Option<[gpui::AnyElement; 3]> {
         let size = c.session.latex_size(&c.doc)?;
+        let Some(&ElementHandle::Block(id)) = c.session.selected.as_ref() else {
+            return None;
+        };
         let locked = c.session.selected_lock(&c.doc).is_some_and(|(_, l)| l);
-        let step = |id: &'static str, label: SharedString, glyph: &'static str, to: f32| {
+        let step = |button: &'static str, label: SharedString, glyph: &'static str, to: f32| {
             let disabled = !live || locked || !LATEX_SIZE.contains(&to);
-            let button =
-                ui::bar_button(id, label.clone(), None, false, disabled, None, th, layout)
-                    .child(glyph)
-                    .tooltip(ui::tip(label, None));
+            let button = ui::bar_button(
+                button,
+                label.clone(),
+                None,
+                false,
+                disabled,
+                None,
+                th,
+                layout,
+            )
+            .child(glyph)
+            .tooltip(ui::tip(label, None));
             if disabled {
                 return button.into_any_element();
             }
             button
-                .on_click(
-                    self.act(move |this, _, _| this.session.set_latex_size(&mut this.doc, to)),
-                )
+                .on_click(cx.listener(move |this, _, window, cx| {
+                    // As in Tauri, stepping drops a half-typed size.
+                    if this.latex_edit.take().is_some() {
+                        this.focus_canvas(window, cx);
+                    }
+                    this.canvas.update(cx, |c, cx| {
+                        set_latex_size(&mut c.doc, id, to);
+                        cx.notify();
+                    });
+                }))
                 .into_any_element()
         };
         let label = ui::t!(cx, canvas.toolOptions.fontSize);
-        let value = ui::named(div(), Role::Label, "latex-size", label)
-            .child(ui::controls::value_readout(th, format!("{size:.0}")));
+        let value = match self.latex_edit.as_ref().filter(|e| e.id == id) {
+            Some(edit) => ui::named(div(), Role::TextInput, "latex-size", label)
+                .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                    cx.stop_propagation();
+                    this.focus_canvas(window, cx);
+                }))
+                .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                    cx.stop_propagation();
+                    this.latex_edit = None;
+                    this.focus_canvas(window, cx);
+                }))
+                .child(
+                    ui::controls::value_box(th).text_right().child(
+                        text_input("latex-size-input")
+                            .state(edit.state.downgrade())
+                            .caret_color(th.recipes.field.caret)
+                            .w_full(),
+                    ),
+                ),
+            None => {
+                let text = format!("{size:.0}");
+                let shown = ui::controls::value_readout(th, text.clone());
+                let name = format!("{label} {text}");
+                if live && !locked {
+                    ui::focusable(ui::named(div(), Role::Button, "latex-size", name), th)
+                        .rounded(th.tokens.radius.md)
+                        .cursor_text()
+                        .on_click(cx.listener(move |this, _, window, cx| {
+                            let edit = BlockField::open(id, &text, window, cx);
+                            edit.state.update(cx, |s, cx| s.select_document(cx));
+                            this.latex_edit = Some(edit);
+                            cx.notify();
+                        }))
+                        .child(shown)
+                } else {
+                    ui::named(div(), Role::Label, "latex-size", name).child(shown)
+                }
+            }
+        };
         Some([
             step(
                 "latex-smaller",

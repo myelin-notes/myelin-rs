@@ -37,7 +37,7 @@ pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
 pub use reorder::can_reorder;
 use selection::{AnchorSite, Gesture, Selection, anchor_site};
 pub use selection::{AnchorUi, Handle, SELECT_PAD_PX, THICKNESS};
-pub use transform::{LATEX_SIZE, LATEX_STEP, Outline};
+pub use transform::{LATEX_SIZE, LATEX_STEP, Outline, set_latex_size};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {

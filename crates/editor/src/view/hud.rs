@@ -1,11 +1,11 @@
 use crate::blocks::{image::ImageFetcher, text::controls::TextDefaults};
-use gpui_elements::editable_text::EditableTextState;
+use gpui_elements::editable_text::{EditableTextState, StringStorage};
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
     App, Bounds, ClickEvent, ColorExt as _, Context, CursorStyle, Div, ElementId, Entity,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful, StyleRefinement,
-    Window, canvas, div, prelude::*, px,
+    Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
+    StyleRefinement, Window, canvas, div, prelude::*, px,
 };
 use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
@@ -33,7 +33,7 @@ use crate::{
     palette::{self, Palette, Swatches},
     session::THICKNESS,
 };
-use myelin_core::doc::FIRST_CUSTOM;
+use myelin_core::{block::BlockId, doc::FIRST_CUSTOM};
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
@@ -138,6 +138,7 @@ fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrom
         picker_open: false,
         picker_target: None,
         flag: Default::default(),
+        latex_edit: None,
         embed: None,
         ink_menu: Cell::new(false),
         last_bar: Cell::new(None),
@@ -301,6 +302,32 @@ type BarState = (
     [bool; 2],
 );
 
+/// Text being typed in the selection bar for one block, committed once the field loses focus.
+struct BlockField {
+    id: BlockId,
+    state: Entity<EditableTextState>,
+    was_focused: bool,
+}
+
+impl BlockField {
+    fn open(id: BlockId, text: &str, window: &mut Window, cx: &mut App) -> Self {
+        let state = cx.new(|cx| EditableTextState::new(StringStorage::from(text), cx));
+        window.focus(&state.read(cx).focus_handle(cx), cx);
+        Self {
+            id,
+            state,
+            was_focused: false,
+        }
+    }
+
+    /// Whether the field has lost focus or its block is gone.
+    fn settled(&mut self, c: &CanvasView, window: &Window, cx: &App) -> bool {
+        let focused = self.state.read(cx).focus_handle(cx).is_focused(window);
+        self.was_focused |= focused;
+        !focused && (self.was_focused || c.doc.find_block(self.id).is_none())
+    }
+}
+
 /// Screen-fixed HUD; it reads the canvas, so it re-renders when the canvas notifies and not the other way round.
 struct Chrome {
     canvas: Entity<CanvasView>,
@@ -311,6 +338,8 @@ struct Chrome {
     picker_target: Option<pen::ColorTarget>,
     presses: u64,
     flag: flag::State,
+    /// The formula whose font size is being typed.
+    latex_edit: Option<BlockField>,
     embed: Option<embed::State>,
     embed_requests: u64,
     ink_menu: Cell<bool>,
@@ -322,6 +351,7 @@ impl Render for Chrome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         self.settle_rename(window, cx);
+        self.settle_latex(window, cx);
         // A press on the canvas closes the open popover.
         let presses = self.canvas.read(cx).presses;
         if std::mem::replace(&mut self.presses, presses) != presses

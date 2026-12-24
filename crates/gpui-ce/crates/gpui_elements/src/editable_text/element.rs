@@ -712,11 +712,13 @@ impl PrelayoutState {
                     unicode_bidi,
                 };
 
-                if let Some(size) = self.prev_layout_state.size
+                // Measuring runs several times a frame, so the last pass's layout is the one to reuse.
+                let current = self.state.read(cx).layout_data.state;
+                if let Some(size) = current.size
                     && self.document.is_none()
                     && truncation.width.is_none()
-                    && self.storage_version == self.prev_layout_state.last_seen_storage_version
-                    && self.prev_layout_state.options == options
+                    && self.storage_version == current.last_seen_storage_version
+                    && current.options == options
                 {
                     return size;
                 }
@@ -1806,6 +1808,38 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn right_aligned_text_stays_put_across_redraws() {
+        struct NumberField(Entity<EditableTextState>);
+
+        impl Render for NumberField {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let input = text_input("number").state(self.0.downgrade()).w_full();
+                let field = div().flex().flex_none().w(px(60.)).text_right().child(input);
+                div().absolute().flex().child(div().child(field))
+            }
+        }
+
+        let mut fixture = BidiInputFixture::new("16", 0., 320., false, 1.);
+        let cx = &mut fixture.cx;
+        let input = cx.update(|cx| cx.new(|cx| EditableTextState::new(StringStorage::from("16"), cx)));
+        let window = cx
+            .open_window(size(px(500.), px(240.)), |_, cx| {
+                cx.new(|_| NumberField(input.clone()))
+            })
+            .unwrap();
+        let lefts = [(); 6].map(|_| {
+            window.update(cx, |_, _, cx| cx.notify()).unwrap();
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let layout = &input.read(cx).layout_data;
+                let document = layout.document.as_ref().unwrap();
+                document.selection_bounds(0..2, layout.line_height)[0].left()
+            })
+        });
+        assert!(lefts.iter().all(|left| *left > px(20.)), "{lefts:?}");
     }
 
     #[test]

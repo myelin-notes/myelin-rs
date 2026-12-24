@@ -1,7 +1,7 @@
 //! Stored transforms and the gestures that write them, through real pointer events.
 use std::f32::consts::{FRAC_PI_2, PI};
 
-use editor::session::{Handle, Phase, Session, Tool};
+use editor::session::{Handle, Phase, Session, Tool, set_latex_size};
 use myelin_core::{
     block::{BlockId, BlockKind, Sizing},
     doc::{Document, ElementHandle, LayerId},
@@ -275,11 +275,11 @@ fn a_formula_resizes_by_font_size() {
         .unwrap();
     d.edit_block_transform(id, None, Some([2.0, 2.0]), None);
     click(&mut s, &mut d, [110.0, 110.0]);
-    s.set_latex_size(&mut d, 32.0);
+    set_latex_size(&mut d, id, 32.0);
     assert_eq!(s.latex_size(&d), Some(32.0));
     assert_eq!(block(&d, id).1, [1.0; 2]);
     let wide = block(&d, id).0[2];
-    s.set_latex_size(&mut d, 1000.0);
+    set_latex_size(&mut d, id, 1000.0);
     assert_eq!(s.latex_size(&d), Some(72.0));
     near([block(&d, id).0[2] / wide], [72.0 / 32.0]);
 }

@@ -232,6 +232,56 @@ fn a_flag_is_placed_typed_labelled_and_follows_its_definitions() {
     assert!(ui.find("flags-chip").is_none());
 }
 
+fn a_typed_formula_size_commits_to_the_formula_it_was_opened_on() {
+    let mut ui = open();
+    let id = state(&mut ui, |d, s| {
+        let layer = d.add_layer();
+        let kind = BlockKind::Latex {
+            src: "x^2".into(),
+            color: 0,
+        };
+        let id = d.add_block(layer, [400., 400., 40., 20.], kind).unwrap();
+        editor::session::set_latex_size(d, id, 16.0);
+        s.set_tool(Tool::Select);
+        s.selected = Some(ElementHandle::Block(id));
+        id
+    });
+    let size = |ui: &mut Harness| {
+        state(ui, |d, s| {
+            s.selected = Some(ElementHandle::Block(id));
+            s.latex_size(d).unwrap()
+        })
+    };
+    let typing = |ui: &mut Harness, keys: &[&str]| {
+        // The bar is placed from its measured size, a frame behind.
+        ui.frame();
+        ui.frame();
+        let at = ui.get("latex-size").bounds.unwrap().center();
+        ui.mouse_click(at);
+        ui.frame();
+        keys.iter().for_each(|k| ui.press(k));
+        ui.frame();
+    };
+
+    typing(&mut ui, &["3", "2", "enter"]);
+    assert_eq!(size(&mut ui), 32.0);
+    typing(&mut ui, &["4", "0", "escape"]);
+    assert_eq!(size(&mut ui), 32.0);
+    typing(&mut ui, &["backspace", "enter"]);
+    assert_eq!(size(&mut ui), 32.0);
+    typing(&mut ui, &["4", "0"]);
+    ui.click("latex-larger");
+    ui.frame();
+    assert_eq!(size(&mut ui), 34.0);
+
+    // Pressing empty canvas deselects the formula before the field settles.
+    typing(&mut ui, &["2", "0"]);
+    click_at(&mut ui, 700., 650.);
+    ui.frame();
+    assert!(state(&mut ui, |_, s| s.selected.is_none()));
+    assert_eq!(size(&mut ui), 20.0);
+}
+
 fn keys_pick_tools_and_leave_typing_alone() {
     let mut ui = open();
     let tool = |ui: &mut Harness| state(ui, |_, s| s.tool);
@@ -521,6 +571,10 @@ fn a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named
 
 fn main() {
     run(&[
+        (
+            "a_typed_formula_size_commits_to_the_formula_it_was_opened_on",
+            a_typed_formula_size_commits_to_the_formula_it_was_opened_on,
+        ),
         (
             "a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named",
             a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named,

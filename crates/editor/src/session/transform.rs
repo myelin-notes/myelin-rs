@@ -483,42 +483,43 @@ impl Session {
 
     /// The sole selected formula's font size, when the selection is one and it lays out.
     pub fn latex_size(&self, doc: &Document) -> Option<f32> {
-        let (width, natural, scale) = self.selected_latex(doc)?;
-        Some((width / natural[0] * scale * LATEX_BASE).round())
-    }
-
-    /// Resizes the selected formula to `size`, its top left staying put.
-    pub fn set_latex_size(&mut self, doc: &mut Document, size: f32) {
-        let Some(e @ ElementHandle::Block(id)) = self.selected.clone() else {
-            return;
-        };
-        let Some((_, natural, _)) = self.selected_latex(doc) else {
-            return;
-        };
-        let Some((_, b)) = doc.find_block(id) else {
-            return;
-        };
-        let k = size.clamp(*LATEX_SIZE.start(), *LATEX_SIZE.end()) / LATEX_BASE;
-        let rect = [b.rect[0], b.rect[1], natural[0] * k, natural[1] * k];
-        if doc.is_locked(&e) {
-            return;
-        }
-        doc.canvas_undo_boundary();
-        doc.set_rect(&e, rect);
-        // The pin's size replaces the scale.
-        doc.edit_block_transform(id, None, Some([1.0; 2]), None);
-        doc.canvas_undo_boundary();
-    }
-
-    fn selected_latex(&self, doc: &Document) -> Option<(f32, [f32; 2], f32)> {
         let ElementHandle::Block(id) = self.selected.as_ref()? else {
             return None;
         };
-        let (_, b) = doc.find_block(*id)?;
-        let BlockKind::Latex { src, .. } = &b.kind else {
-            return None;
-        };
-        let natural = latex::natural_size(src)?;
-        Some((b.rect[2], natural, b.transform.scale()[0].abs()))
+        latex_size(doc, *id).map(|(size, _)| size)
     }
+}
+
+/// A formula's font size, and its natural size at `LATEX_BASE`.
+fn latex_size(doc: &Document, id: BlockId) -> Option<(f32, [f32; 2])> {
+    let (_, b) = doc.find_block(id)?;
+    let BlockKind::Latex { src, .. } = &b.kind else {
+        return None;
+    };
+    let natural = latex::natural_size(src)?;
+    let scale = b.transform.scale()[0].abs();
+    let size = (b.rect[2] / natural[0] * scale * LATEX_BASE).round();
+    Some((size, natural))
+}
+
+/// Resizes formula `id` to `size`, its top left staying put.
+pub fn set_latex_size(doc: &mut Document, id: BlockId, size: f32) {
+    let size = size.clamp(*LATEX_SIZE.start(), *LATEX_SIZE.end());
+    let Some((_, natural)) = latex_size(doc, id).filter(|(now, _)| *now != size) else {
+        return;
+    };
+    let Some((_, b)) = doc.find_block(id) else {
+        return;
+    };
+    let k = size / LATEX_BASE;
+    let rect = [b.rect[0], b.rect[1], natural[0] * k, natural[1] * k];
+    let e = ElementHandle::Block(id);
+    if doc.is_locked(&e) {
+        return;
+    }
+    doc.canvas_undo_boundary();
+    doc.set_rect(&e, rect);
+    // The pin's size replaces the scale.
+    doc.edit_block_transform(id, None, Some([1.0; 2]), None);
+    doc.canvas_undo_boundary();
 }
