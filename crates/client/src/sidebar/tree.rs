@@ -4,7 +4,7 @@ use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use myelin_core::repository::{
     NodeKind,
-    library::{Library, Row, SortMode},
+    library::{Library, Row, Slot, SortMode},
 };
 use ui::icons;
 
@@ -67,6 +67,41 @@ pub(crate) fn glyph(file_type: Option<&str>) -> &'static str {
     }
 }
 
+fn placeholder() -> TreeRow {
+    TreeRow {
+        id: TEMPLATES_PLACEHOLDER.into(),
+        name: "".into(),
+        depth: 0,
+        folder: true,
+        expanded: false,
+        files: 0,
+        color: None,
+        glyph: icons::TEMPLATE,
+        templates_root: true,
+    }
+}
+
+fn row(library: &Library, slot: Slot, depth: u16, expanded: bool) -> Option<TreeRow> {
+    let item = library.get(slot)?;
+    let (id, name) = library.handles(slot)?;
+    let folder = item.kind == NodeKind::Folder;
+    Some(TreeRow {
+        id: id.clone(),
+        name: name.clone(),
+        depth,
+        folder,
+        expanded,
+        files: item.file_count,
+        color: item.color.and_then(ui::color_picker::parse_hex),
+        glyph: match (folder, item.is_templates_root) {
+            (_, true) => icons::TEMPLATE,
+            (true, false) => icons::FOLDER,
+            _ => glyph(item.file_type),
+        },
+        templates_root: item.is_templates_root,
+    })
+}
+
 impl Tree {
     pub fn rows(&self) -> &[TreeRow] {
         &self.rows
@@ -94,39 +129,47 @@ impl Tree {
         }
         self.rows.clear();
         if !filter.active() && library.templates_root().is_none() {
-            self.rows.push(TreeRow {
-                id: TEMPLATES_PLACEHOLDER.into(),
-                name: "".into(),
-                depth: 0,
-                folder: true,
-                expanded: false,
-                files: 0,
-                color: None,
-                glyph: icons::TEMPLATE,
-                templates_root: true,
-            });
+            self.rows.push(placeholder());
         }
-        self.rows.extend(self.walk.iter().filter_map(|row| {
-            let item = library.get(row.slot)?;
-            let (id, name) = library.handles(row.slot)?;
-            let folder = item.kind == NodeKind::Folder;
-            Some(TreeRow {
-                id: id.clone(),
-                name: name.clone(),
-                depth: row.depth,
-                folder,
-                expanded: row.expanded,
-                files: item.file_count,
-                color: item.color.and_then(ui::color_picker::parse_hex),
-                glyph: match (folder, item.is_templates_root) {
-                    (_, true) => icons::TEMPLATE,
-                    (true, false) => icons::FOLDER,
-                    _ => glyph(item.file_type),
-                },
-                templates_root: item.is_templates_root,
-            })
-        }));
-        // A cursor whose row went away stays where it was on screen.
+        self.rows.extend(
+            self.walk
+                .iter()
+                .filter_map(|r| row(library, r.slot, r.depth, r.expanded)),
+        );
+        self.follow_cursor();
+    }
+
+    /// The phone and tablet list: one folder's contents, or a flat list of what the search and tags find.
+    pub fn browse(
+        &mut self,
+        library: &Library,
+        folder: Option<Slot>,
+        sort: SortMode,
+        filter: Filter,
+    ) {
+        let slots = match filter.active() {
+            true => library.flat(filter.query, filter.tags, folder, sort),
+            false => {
+                let mut slots = Vec::new();
+                library.children(folder, sort, &mut slots);
+                slots
+            }
+        };
+        self.rows.clear();
+        let root = folder.is_none() && !filter.active();
+        if root && !slots.is_empty() && library.templates_root().is_none() {
+            self.rows.push(placeholder());
+        }
+        self.rows.extend(
+            slots
+                .into_iter()
+                .filter_map(|slot| row(library, slot, 0, false)),
+        );
+        self.follow_cursor();
+    }
+
+    // A cursor whose row went away stays where it was on screen.
+    fn follow_cursor(&mut self) {
         if let Some(id) = &self.cursor {
             match self.index_of(id) {
                 Some(at) => self.cursor_at = at,
@@ -148,10 +191,7 @@ impl Tree {
         let selection = self.selection();
         match self.is_selected(id) {
             true => selection,
-            false => self
-                .index_of(id)
-                .map(|at| vec![self.rows[at].id.clone()])
-                .unwrap_or_default(),
+            false => vec![id.into()],
         }
     }
 

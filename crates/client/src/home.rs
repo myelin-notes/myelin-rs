@@ -3,7 +3,8 @@ use std::{sync::Arc, time::Duration};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, EventEmitter, FocusHandle,
     FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, Render,
-    Role, SharedString, Stateful, Task, Window, div, img, point, prelude::*, px, relative,
+    RenderImage, Role, SharedString, Stateful, Task, Window, div, img, point, prelude::*, px,
+    relative,
 };
 use gpui_elements::editable_text::actions::{Enter, Escape};
 use myelin_core::repository::{library::Library, remote::oauth::now_ms};
@@ -35,17 +36,17 @@ pub enum HomeEvent {
     RepositorySettings,
 }
 
-struct Card {
-    id: Arc<str>,
-    name: Arc<str>,
+pub(crate) struct Card {
+    pub(crate) id: Arc<str>,
+    pub(crate) name: Arc<str>,
     element: SharedString,
-    kind: SharedString,
-    glyph: &'static str,
+    pub(crate) kind: SharedString,
+    pub(crate) glyph: &'static str,
     /// A canvas, which can be saved as a template.
     note: bool,
-    modified: u64,
+    pub(crate) modified: u64,
     time: SharedString,
-    tags: Vec<SharedString>,
+    pub(crate) tags: Vec<SharedString>,
 }
 
 /// A file that could not open.
@@ -105,9 +106,9 @@ fn kind_label(file_type: Option<&str>, cx: &App) -> SharedString {
     }
 }
 
-fn read_cards(library: &Library, cx: &App) -> Vec<Card> {
+pub(crate) fn read_cards(library: &Library, limit: usize, cx: &App) -> Vec<Card> {
     library
-        .recents(RECENT_LIMIT)
+        .recents(limit)
         .into_iter()
         .filter_map(|slot| {
             let item = library.get(slot)?;
@@ -221,7 +222,9 @@ impl Home {
             self.dialogs.update(cx, |d, cx| d.clear(cx));
         }
         let library = self.store.read(cx).library();
-        self.cards = library.map(|l| read_cards(l, cx)).unwrap_or_default();
+        self.cards = library
+            .map(|l| read_cards(l, RECENT_LIMIT, cx))
+            .unwrap_or_default();
         self.templates = library.map(templates).unwrap_or_default();
         if let (Some(problem), Some(library)) = (&mut self.problem, library)
             && let Some(slot) = library.slot(&problem.id)
@@ -481,8 +484,150 @@ impl Home {
     }
 }
 
+/// The surface every library card shares.
+pub(crate) fn card_frame(
+    element: SharedString,
+    label: SharedString,
+    th: &Theme,
+    cx: &App,
+) -> Stateful<Div> {
+    let p = &th.tokens.palette;
+    let shadows = |s: &[Shadow]| s.iter().map(Shadow::to_gpui).collect::<Vec<_>>();
+    let ring = Shadow::ring(2., th.recipes.focus.color).to_gpui();
+    let mut focused = shadows(&th.tokens.shadows.card);
+    focused.push(ring);
+    let lifted = shadows(&th.tokens.shadows.elevated);
+    Theme::fade(
+        ui::named(div(), Role::Button, element.clone(), label),
+        &th.tokens.motion.smooth,
+    )
+    .track_focus(&ui::focus_handle(&element.into(), cx))
+    .tab_index(0)
+    .flex_1()
+    .flex()
+    .flex_col()
+    .min_w_0()
+    .rounded(th.tokens.radius.xl)
+    .bg(p.card)
+    .shadow(shadows(&th.tokens.shadows.card))
+    .cursor_pointer()
+    .hover_style(move |s| s.shadow(lifted).translate(point(px(0.), px(-3.))))
+    .active_style(|s| s.scale(0.99))
+    .focus_visible_style(move |s| s.shadow(focused))
+}
+
+/// The picture on a card, or the file's glyph until there is one.
+pub(crate) fn card_thumb(
+    image: Option<Arc<RenderImage>>,
+    glyph: &'static str,
+    height: f32,
+    th: &Theme,
+) -> Div {
+    let p = &th.tokens.palette;
+    let radius = th.tokens.radius.xl;
+    div()
+        .flex_none()
+        .w_full()
+        .h(px(height))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_t(radius)
+        .bg(p.surface)
+        .map(|d| match image {
+            Some(image) => d.child(
+                img(image)
+                    .size_full()
+                    .rounded_t(radius)
+                    .object_fit(ObjectFit::Cover),
+            ),
+            None => d.child(icon(glyph, px(28.), p.muted)),
+        })
+}
+
+pub(crate) fn card_body() -> Div {
+    div()
+        .flex_1()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .px(px(16.))
+        .pt(px(12.))
+        .pb(px(16.))
+}
+
+pub(crate) fn card_meta(kind: SharedString, time: SharedString, th: &Theme) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(8.))
+        .child(
+            th.text(div(), &th.recipes.text.eyebrow)
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(kind.to_uppercase())),
+        )
+        .child(
+            th.text(div(), &th.recipes.text.mono)
+                .flex_none()
+                .text_size(px(11.))
+                .text_color(th.tokens.palette.muted)
+                .child(time),
+        )
+}
+
+pub(crate) fn card_title(content: Div, th: &Theme) -> Div {
+    th.text(content, &th.recipes.text.heading)
+        .text_size(px(18.))
+        .line_height(relative(1.3))
+}
+
+pub(crate) fn card_tags(tags: &[SharedString], th: &Theme) -> Option<Div> {
+    let p = &th.tokens.palette;
+    (!tags.is_empty()).then(|| {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(5.))
+            .mt(px(8.))
+            .children(tags.iter().map(|tag| {
+                div()
+                    .max_w_full()
+                    .truncate()
+                    .px(px(7.))
+                    .py(px(1.))
+                    .rounded(px(5.))
+                    .bg(p.tag)
+                    .text_color(p.tag_text)
+                    .text_size(px(11.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(tag.clone())
+            }))
+    })
+}
+
+/// A card's accessibility label: its name, then its tags.
+pub(crate) fn card_label(name: &str, tags: &[SharedString]) -> SharedString {
+    match tags.is_empty() {
+        true => SharedString::from(name.to_owned()),
+        false => format!("{name}, {}", tags.join(" ")).into(),
+    }
+}
+
+/// The mock's page title.
+pub(crate) fn display(id: &'static str, text: SharedString, th: &Theme, width: f32) -> Div {
+    // The mock's `clamp(2.4rem, 1.7rem + 2.4vw, 3.5rem)`.
+    let size = (27.2 + 0.024 * width).clamp(38.4, 56.);
+    div().child(heading(id, 1, text.clone(), text).map(|d| {
+        th.text(d, &th.recipes.text.display)
+            .text_size(px(size))
+            .line_height(relative(1.08))
+    }))
+}
+
 /// The mock's solid button.
-fn solid_button(
+pub(crate) fn solid_button(
     id: &'static str,
     label: SharedString,
     glyph: Option<&'static str>,
@@ -545,7 +690,7 @@ fn paragraph(text: impl Into<SharedString>) -> Div {
     div().w_full().max_w(px(340.)).child(text.into())
 }
 
-fn heading(
+pub(crate) fn heading(
     id: &'static str,
     level: usize,
     text: SharedString,
@@ -557,16 +702,6 @@ fn heading(
 }
 
 impl Home {
-    fn display(&self, id: &'static str, text: SharedString, th: &Theme, width: f32) -> Div {
-        // The mock's `clamp(2.4rem, 1.7rem + 2.4vw, 3.5rem)`.
-        let size = (27.2 + 0.024 * width).clamp(38.4, 56.);
-        div().child(heading(id, 1, text.clone(), text).map(|d| {
-            th.text(d, &th.recipes.text.display)
-                .text_size(px(size))
-                .line_height(relative(1.08))
-        }))
-    }
-
     fn settings_button(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
         div().mt(px(14.)).child(
             solid_button(SETTINGS, ui::t!(cx, sidebar.openSettings), None, th, cx)
@@ -599,7 +734,7 @@ impl Home {
         }));
         let menu = open.then(|| self.menu_layer(th, cx)).flatten();
         blank_page(icons::CANVAS, th)
-            .child(div().mt(px(12.)).child(self.display(
+            .child(div().mt(px(12.)).child(display(
                 "home-title",
                 ui::t!(cx, library.emptyState.title),
                 th,
@@ -699,26 +834,7 @@ impl Home {
         let card = &self.cards[at];
         let id = card.id.clone();
         let image = self.thumbnails.update(cx, |t, cx| t.image(&id, pixels, cx));
-        let p = &th.tokens.palette;
-        let radius = th.tokens.radius.xl;
-        let thumb = div()
-            .flex_none()
-            .w_full()
-            .h(px((width * 10. / 16.).round()))
-            .flex()
-            .items_center()
-            .justify_center()
-            .rounded_t(radius)
-            .bg(p.surface)
-            .map(|d| match image {
-                Some(image) => d.child(
-                    img(image)
-                        .size_full()
-                        .rounded_t(radius)
-                        .object_fit(ObjectFit::Cover),
-                ),
-                None => d.child(icon(card.glyph, px(28.), p.muted)),
-            });
+        let thumb = card_thumb(image, card.glyph, (width * 10. / 16.).round(), th);
         let renaming = self.renaming.as_ref().filter(|r| r.id == id);
         let title = match renaming {
             Some(renaming) => renaming
@@ -742,120 +858,44 @@ impl Home {
                 .truncate()
                 .child(SharedString::from(card.name.clone())),
         };
-        let title = th
-            .text(title, &th.recipes.text.heading)
-            .text_size(px(18.))
-            .line_height(relative(1.3));
-        let meta = div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(8.))
-            .child(
-                th.text(div(), &th.recipes.text.eyebrow)
-                    .min_w_0()
-                    .truncate()
-                    .child(SharedString::from(card.kind.to_uppercase())),
-            )
-            .child(
-                th.text(div(), &th.recipes.text.mono)
-                    .flex_none()
-                    .text_size(px(11.))
-                    .text_color(p.muted)
-                    .child(card.time.clone()),
-            );
-        let tags = (!card.tags.is_empty()).then(|| {
-            div()
-                .flex()
-                .flex_wrap()
-                .gap(px(5.))
-                .mt(px(8.))
-                .children(card.tags.iter().map(|tag| {
-                    div()
-                        .max_w_full()
-                        .truncate()
-                        .px(px(7.))
-                        .py(px(1.))
-                        .rounded(px(5.))
-                        .bg(p.tag)
-                        .text_color(p.tag_text)
-                        .text_size(px(11.))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(tag.clone())
-                }))
-        });
-        let label: SharedString = if card.tags.is_empty() {
-            card.name.clone().into()
-        } else {
-            format!("{}, {}", card.name, card.tags.join(" ")).into()
-        };
-        let shadows = |s: &[Shadow]| s.iter().map(Shadow::to_gpui).collect::<Vec<_>>();
-        let ring = Shadow::ring(2., th.recipes.focus.color).to_gpui();
-        let mut focused = shadows(&th.tokens.shadows.card);
-        focused.push(ring);
-        let lifted = shadows(&th.tokens.shadows.elevated);
+        let title = card_title(title, th);
+        let meta = card_meta(card.kind.clone(), card.time.clone(), th);
+        let tags = card_tags(&card.tags, th);
+        let label = card_label(&card.name, &card.tags);
         let element = card.element.clone();
         let (click, right, keys) = (id.clone(), id.clone(), id.clone());
-        let body = Theme::fade(
-            ui::named(div(), Role::Button, element.clone(), label),
-            &th.tokens.motion.smooth,
-        )
-        .track_focus(&ui::focus_handle(&element.into(), cx))
-        .tab_index(0)
-        .flex_1()
-        .flex()
-        .flex_col()
-        .min_w_0()
-        .rounded(radius)
-        .bg(p.card)
-        .shadow(shadows(&th.tokens.shadows.card))
-        .cursor_pointer()
-        .hover_style(move |s| s.shadow(lifted).translate(point(px(0.), px(-3.))))
-        .active_style(|s| s.scale(0.99))
-        .focus_visible_style(move |s| s.shadow(focused))
-        .child(thumb)
-        .child(
-            div()
-                .flex_1()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .px(px(16.))
-                .pt(px(12.))
-                .pb(px(16.))
-                .child(meta)
-                .child(title)
-                .children(tags),
-        )
-        // A pointer press must neither take focus nor, during a rename, open the card.
-        .on_mouse_down(
-            MouseButton::Left,
-            cx.listener(|this, _, window, cx| {
-                window.prevent_default();
-                this.end_rename(true, cx);
-            }),
-        )
-        .on_mouse_down(
-            MouseButton::Right,
-            cx.listener(move |this, e: &MouseDownEvent, window, cx| {
-                cx.stop_propagation();
-                window.prevent_default();
-                let target = Target::Card(right.clone());
-                this.open_menu(target, Some(e.position), false, window, cx);
-            }),
-        )
-        .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
-            let k = &e.keystroke;
-            if (k.key == "f10" && k.modifiers.shift) || k.key == "menu" {
-                cx.stop_propagation();
-                this.open_menu(Target::Card(keys.clone()), None, true, window, cx);
-            }
-        }))
-        .on_click(cx.listener(move |this, _, window, cx| {
-            if this.renaming.is_none() {
-                this.open(&click, window, cx);
-            }
-        }));
+        let body = card_frame(element, label, th, cx)
+            .child(thumb)
+            .child(card_body().child(meta).child(title).children(tags))
+            // A pointer press must neither take focus nor, during a rename, open the card.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.prevent_default();
+                    this.end_rename(true, cx);
+                }),
+            )
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, e: &MouseDownEvent, window, cx| {
+                    cx.stop_propagation();
+                    window.prevent_default();
+                    let target = Target::Card(right.clone());
+                    this.open_menu(target, Some(e.position), false, window, cx);
+                }),
+            )
+            .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
+                let k = &e.keystroke;
+                if (k.key == "f10" && k.modifiers.shift) || k.key == "menu" {
+                    cx.stop_propagation();
+                    this.open_menu(Target::Card(keys.clone()), None, true, window, cx);
+                }
+            }))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if this.renaming.is_none() {
+                    this.open(&click, window, cx);
+                }
+            }));
         let menu = matches!(
             &self.menu,
             Some(Menu { target: Target::Card(at), at: None }) if *at == id
@@ -916,7 +956,12 @@ impl Home {
             .px(px(side))
             .pt(px(top))
             .pb(px(64.))
-            .child(self.display("home-title", ui::t!(cx, library.title), th, window_width))
+            .child(display(
+                "home-title",
+                ui::t!(cx, library.title),
+                th,
+                window_width,
+            ))
             .child(
                 div().mt(px(44.)).mb(px(16.)).child(
                     heading(

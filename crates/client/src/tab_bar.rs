@@ -1,7 +1,10 @@
 use editor::Covered;
 use gpui::{
-    Context, Entity, IntoElement, Render, Role, Window, WindowControlArea, div, prelude::*, px,
+    Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Role, Window,
+    WindowControlArea, div, point, prelude::*, px,
 };
+#[cfg(not(target_family = "wasm"))]
+use gpui_elements::editable_text::actions::Escape;
 use ui::{FormFactor, Layout, Theme, icon, icons};
 
 use crate::settings::Settings;
@@ -9,8 +12,10 @@ use crate::settings::Settings;
 use crate::{
     home::{Home, HomeEvent},
     sidebar::{self, Sidebar, SidebarEvent, SyncLine},
-    workspace::{self, Workspace},
+    workspace::{self, OpenState, Workspace},
 };
+#[cfg(not(target_family = "wasm"))]
+use futures::StreamExt;
 
 // Short enough on macOS that the overlaid traffic lights centre in it.
 pub const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 40. };
@@ -24,6 +29,11 @@ struct LibraryViews {
     workspace: Entity<Workspace>,
     /// No note is open, so the home page stands where the canvas would.
     at_home: bool,
+    /// Kept while the window is wider, as Tauri does.
+    drawer_open: bool,
+    drawer_focus: FocusHandle,
+    /// What had the keys before the drawer took them.
+    drawer_opener: Option<FocusHandle>,
 }
 
 /// The window's top bar, overlaid on the editor, or on the home or settings page that replaces it, so the canvas keeps its window-space coordinates.
@@ -33,6 +43,8 @@ pub struct Shell {
     settings_open: bool,
     #[cfg(not(target_family = "wasm"))]
     library: Option<LibraryViews>,
+    /// Whether the system's back is the app's to handle, as last told to the platform.
+    back_enabled: bool,
 }
 
 impl Shell {
@@ -45,6 +57,7 @@ impl Shell {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        Layout::update(window, cx);
         let settings = cx.new(|cx| Settings::new(editor.clone(), cx));
         #[cfg(not(target_family = "wasm"))]
         let library = workspace::try_global(cx).map(|workspace| {
@@ -60,7 +73,21 @@ impl Shell {
             cx.observe_in(&workspace, window, Self::on_workspace)
                 .detach();
             let at_home = workspace.read(cx).current().is_none();
-            if at_home {
+            cx.observe_global::<editor::Insets>(|_, cx| cx.notify())
+                .detach();
+            let mut presses = platform_adapter::back::subscribe();
+            cx.spawn_in(window, async move |this, cx| {
+                while presses.next().await.is_some() {
+                    if this
+                        .update_in(cx, |this, window, cx| this.back(window, cx))
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            })
+            .detach();
+            if at_home && !Layout::get(cx).comfortable() {
                 home.update(cx, |h, cx| h.focus(window, cx));
             }
             LibraryViews {
@@ -69,17 +96,26 @@ impl Shell {
                 home,
                 workspace,
                 at_home,
+                drawer_open: false,
+                drawer_focus: cx.focus_handle(),
+                drawer_opener: None,
             }
         });
         #[cfg(target_family = "wasm")]
         let _ = window;
-        Self {
+        let mut this = Self {
             editor,
             settings,
             settings_open: false,
             #[cfg(not(target_family = "wasm"))]
             library,
+            back_enabled: false,
+        };
+        // Phones and tablets have no home page to focus: the library takes its place.
+        if Layout::get(cx).comfortable() {
+            this.focus_page(window, cx);
         }
+        this
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -91,9 +127,97 @@ impl Shell {
     fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         if let Some(library) = self.library.as_ref().filter(|l| l.at_home) {
+            if Self::shows_library_page(library, cx) {
+                let focus = library.sidebar.read(cx).tree_focus().clone();
+                return window.focus(&focus, cx);
+            }
             return library.home.update(cx, |h, cx| h.focus(window, cx));
         }
         self.editor.update(cx, |e, cx| e.focus(window, cx));
+    }
+
+    /// Phones and tablets list the library where the home page stands, except for a file that can't open.
+    #[cfg(not(target_family = "wasm"))]
+    fn shows_library_page(library: &LibraryViews, cx: &Context<Self>) -> bool {
+        Layout::get(cx).comfortable()
+            && !matches!(library.workspace.read(cx).state(), OpenState::Failed(..))
+    }
+
+    #[cfg(not(target_family = "wasm"))]
+    fn open_drawer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        library.drawer_open = true;
+        library.drawer_opener = window.focused(cx);
+        let drawer = library.drawer_focus.clone();
+        window.focus(&drawer, cx);
+        // Onto the tree once it has drawn; the drawer keeps the keys while there is none.
+        let tree = library.sidebar.read(cx).tree_focus().clone();
+        window.on_next_frame(move |window, cx| {
+            if drawer.is_focused(window) && drawer.contains(&tree, window) {
+                window.focus(&tree, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// Gives the keys back, unless something else is about to take them.
+    #[cfg(not(target_family = "wasm"))]
+    fn close_drawer(&mut self, restore: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(library) = &mut self.library else {
+            return;
+        };
+        if !std::mem::take(&mut library.drawer_open) {
+            return;
+        }
+        let opener = library.drawer_opener.take();
+        library.sidebar.update(cx, |s, cx| s.release_focus(cx));
+        if restore {
+            match opener {
+                Some(opener) => window.focus(&opener, cx),
+                None => self.focus_page(window, cx),
+            }
+        }
+        cx.notify();
+    }
+
+    /// The system's back: a menu or dialog, then the search, then a folder, then the note.
+    #[cfg(not(target_family = "wasm"))]
+    pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return self.show_settings(false, window, cx);
+        }
+        let Some(library) = &self.library else { return };
+        if library.at_home && Self::shows_library_page(library, cx) {
+            let sidebar = library.sidebar.clone();
+            sidebar.update(cx, |s, cx| s.back(window, cx));
+        } else {
+            let workspace = library.workspace.clone();
+            workspace.update(cx, |w, cx| w.close_note(window, cx));
+            self.focus_page(window, cx);
+        }
+    }
+
+    /// Whether [`Self::back`] has anything to do; otherwise the system backgrounds the app.
+    pub fn back_enabled(&self) -> bool {
+        self.back_enabled
+    }
+
+    fn update_back(&mut self, cx: &mut Context<Self>) {
+        #[cfg(not(target_family = "wasm"))]
+        let enabled = self.settings_open
+            || self.library.as_ref().is_some_and(|l| {
+                !l.at_home
+                    || !Self::shows_library_page(l, cx)
+                    || l.sidebar.read(cx).can_back(cx)
+            });
+        #[cfg(target_family = "wasm")]
+        let enabled = false;
+        if std::mem::replace(&mut self.back_enabled, enabled) != enabled {
+            platform_adapter::back::set_enabled(enabled);
+        }
+        let _ = cx;
     }
 
     #[cfg(not(target_family = "wasm"))]
@@ -144,14 +268,24 @@ impl Shell {
         cx: &mut Context<Self>,
     ) {
         match event {
-            // The editor keeps the focus it was just given.
-            SidebarEvent::Opened if self.settings_open => {
-                self.settings_open = false;
-                self.settings.update(cx, |s, cx| s.closed(cx));
-                cx.notify();
+            SidebarEvent::Opened => {
+                // The editor keeps the focus it was just given.
+                if self.settings_open {
+                    self.settings_open = false;
+                    self.settings.update(cx, |s, cx| s.closed(cx));
+                    cx.notify();
+                }
+                if self.library.as_ref().is_some_and(|l| l.drawer_open) {
+                    self.close_drawer(false, window, cx);
+                    self.focus_page(window, cx);
+                }
             }
-            SidebarEvent::Opened => {}
-            SidebarEvent::RepositorySettings => self.reveal_repository(window, cx),
+            SidebarEvent::Settings => self.show_settings(true, window, cx),
+            SidebarEvent::Dismiss => self.close_drawer(true, window, cx),
+            SidebarEvent::RepositorySettings => {
+                self.close_drawer(false, window, cx);
+                self.reveal_repository(window, cx)
+            }
         }
     }
 
@@ -166,6 +300,18 @@ impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The editor normally does this, but it isn't rendered while settings is open.
         Layout::update(window, cx);
+        self.update_back(cx);
+        let layout = Layout::get(cx);
+        let safe = cx
+            .try_global::<editor::Insets>()
+            .map(|i| i.0.safe_area)
+            .unwrap_or_default();
+        // Never shorter than the home button.
+        let bar = match layout.comfortable() {
+            true => px(HEIGHT).max(Theme::get(cx).space(layout).control_sm),
+            false => px(HEIGHT),
+        };
+        let bar_height = bar + safe.top;
         let th = Theme::get(cx);
         let p = &th.tokens.palette;
         let settings = ui::mini_button(
@@ -180,12 +326,16 @@ impl Render for Shell {
         .on_click(cx.listener(|this, _, window, cx| {
             this.show_settings(!this.settings_open, window, cx)
         }));
-        // Narrow windows and touch devices have no column; phase 5 gives the narrow ones a drawer.
+        #[cfg(not(target_family = "wasm"))]
+        let phone_library = layout.phone() && self.library.is_some();
+        #[cfg(target_family = "wasm")]
+        let phone_library = false;
+        // Narrow windows have the drawer instead, and phones and tablets the full page.
         #[cfg(not(target_family = "wasm"))]
         let column = self
             .library
             .as_ref()
-            .filter(|_| Layout::get(cx).form_factor == FormFactor::Desktop);
+            .filter(|_| layout.form_factor == FormFactor::Desktop);
         #[cfg(not(target_family = "wasm"))]
         let home = self.library.as_ref().map(|library| {
             ui::mini_button(
@@ -208,25 +358,40 @@ impl Render for Shell {
         #[cfg(target_family = "wasm")]
         let home = None::<gpui::Div>;
         #[cfg(not(target_family = "wasm"))]
-        let toggle = column.map(|LibraryViews { sidebar, .. }| {
-            let collapsed = sidebar.read(cx).collapsed();
-            let label = if collapsed {
-                ui::t!(cx, sidebar.expand)
+        let narrow = self
+            .library
+            .as_ref()
+            .filter(|_| layout.form_factor == FormFactor::SmallDesktop);
+        #[cfg(not(target_family = "wasm"))]
+        let toggle = column.or(narrow).map(|library| {
+            let drawer = narrow.is_some();
+            let shown = if drawer {
+                library.drawer_open
             } else {
-                ui::t!(cx, sidebar.collapse)
+                !library.sidebar.read(cx).collapsed()
             };
-            let sidebar = sidebar.clone();
+            let label = if shown {
+                ui::t!(cx, sidebar.collapse)
+            } else {
+                ui::t!(cx, sidebar.expand)
+            };
             ui::mini_button(
                 "tab-bar-sidebar",
                 label,
                 icons::PANEL_LEFT,
                 false,
                 &th,
-                Layout::get(cx),
+                layout,
             )
-            .aria_expanded(!collapsed)
+            .aria_expanded(shown)
             .occlude()
-            .on_click(move |_, _, cx| sidebar.update(cx, |s, cx| s.toggle_collapsed(cx)))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                if drawer {
+                    this.open_drawer(window, cx);
+                } else if let Some(library) = &this.library {
+                    library.sidebar.update(cx, |s, cx| s.toggle_collapsed(cx));
+                }
+            }))
         });
         #[cfg(target_family = "wasm")]
         let toggle = None::<gpui::Div>;
@@ -247,8 +412,10 @@ impl Render for Shell {
             .top_0()
             .left_0()
             .right_0()
-            .h(px(HEIGHT))
-            .pl(px(TRAFFIC_LIGHT_INSET))
+            .h(bar_height)
+            .pt(safe.top)
+            .pl(px(TRAFFIC_LIGHT_INSET) + safe.left)
+            .pr(safe.right)
             .flex()
             .items_center()
             .bg(p.surface)
@@ -265,14 +432,20 @@ impl Render for Shell {
                     .children(home),
             )
             .child(div().flex_1())
-            .child(div().flex().items_center().px_2().child(settings))
+            .children(
+                // A phone's settings button is on the library page, as in Tauri.
+                (!phone_library).then(|| div().flex().items_center().px_2().child(settings)),
+            )
             .when(cfg!(target_os = "windows"), |bar| {
                 bar.child(window_controls(window, cx))
             });
         #[cfg(not(target_family = "wasm"))]
         let page = self.library.as_ref().filter(|l| l.at_home).map(|l| {
+            if Self::shows_library_page(l, cx) {
+                return gpui::AnyView::from(l.sidebar.clone());
+            }
             l.home.update(cx, |h, _| h.covered = covered);
-            l.home.clone()
+            gpui::AnyView::from(l.home.clone())
         });
         #[cfg(target_family = "wasm")]
         let page = None::<gpui::Empty>;
@@ -282,8 +455,8 @@ impl Render for Shell {
                 .top_0()
                 .child(self.settings.clone())
                 .into_any_element()
-        } else if let Some(home) = page {
-            beside().top(px(HEIGHT)).child(home).into_any_element()
+        } else if let Some(page) = page {
+            beside().top(bar_height).child(page).into_any_element()
         } else {
             self.editor.clone().into_any_element()
         };
@@ -312,13 +485,145 @@ impl Render for Shell {
         );
         #[cfg(target_family = "wasm")]
         let panel = None::<[gpui::AnyElement; 0]>;
+        #[cfg(not(target_family = "wasm"))]
+        let drawer = self.drawer(window, cx);
+        #[cfg(target_family = "wasm")]
+        let drawer = None::<gpui::Empty>;
         div()
             .size_full()
             .relative()
             .child(content)
             .children(panel.into_iter().flatten())
             .child(bar)
+            .children(drawer)
             .child(ui::toasts(window, cx))
+    }
+}
+
+#[cfg(not(target_family = "wasm"))]
+impl Shell {
+    /// The sidebar over the content, in windows too narrow for the column.
+    fn drawer(
+        &self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let library = self
+            .library
+            .as_ref()
+            .filter(|_| Layout::get(cx).form_factor == FormFactor::SmallDesktop)?;
+        let th = Theme::get(cx);
+        let open = library.drawer_open;
+        let width = (window.viewport_size().width * 0.85).min(px(320.));
+        let focus = library.drawer_focus.clone();
+        let (sidebar, sync_line) = (library.sidebar.clone(), library.sync_line.clone());
+        // Closing the open note can hand the keys to the blank canvas underneath.
+        if open && self.editor.read(cx).is_focused(window, cx) {
+            let tree = sidebar.read(cx).tree_focus().clone();
+            window.on_next_frame(move |window, cx| window.focus(&tree, cx));
+        }
+        let me = cx.entity();
+        let close = move |window: &mut Window, cx: &mut gpui::App| {
+            me.update(cx, |this, cx| this.close_drawer(true, window, cx))
+        };
+        let label = ui::t!(cx, sidebar.close);
+        let button = ui::mini_button(
+            "drawer-close",
+            label.clone(),
+            icons::CLOSE,
+            false,
+            &th,
+            Layout::get(cx),
+        )
+        .track_focus(&ui::focus_handle(&"drawer-close".into(), cx))
+        .on_click({
+            let close = close.clone();
+            move |_, window, cx| close(window, cx)
+        });
+        let column = sidebar::column(&sidebar, &sync_line, window, cx)
+            .flex_1()
+            .min_h_0()
+            .w_full();
+        let layer = ui::presence("drawer-layer", open, &th, window, cx, |phase| {
+            let live = phase.live;
+            let p = &th.tokens.palette;
+            let backdrop = ui::named(div(), Role::Button, "drawer-backdrop", label.clone())
+                .absolute()
+                .size_full()
+                .bg(p.scrim)
+                .when(live, |d| {
+                    let close = close.clone();
+                    d.occlude().on_click(move |_, window, cx| close(window, cx))
+                });
+            let trap = focus.clone();
+            let keys = close.clone();
+            let escape = close.clone();
+            let panel = ui::named(div(), Role::Dialog, "drawer", ui::t!(cx, tabBar.library))
+                .track_focus(&focus)
+                .tab_group()
+                .occlude()
+                .absolute()
+                .top_0()
+                .bottom_0()
+                .left_0()
+                .w(width)
+                .translate(point(-width * (1. - phase.t), px(0.)))
+                .flex()
+                .flex_col()
+                .bg(p.sidebar)
+                .shadow(
+                    th.tokens
+                        .shadows
+                        .elevated
+                        .iter()
+                        .map(|s| s.to_gpui())
+                        .collect(),
+                )
+                // Menus, dialogs, fields and drags stop their own Escape before it gets here.
+                .on_action(move |_: &Escape, window, cx| escape(window, cx))
+                .on_key_down(move |e: &KeyDownEvent, window, cx| {
+                    match e.keystroke.key.as_str() {
+                        "escape" => {
+                            cx.stop_propagation();
+                            keys(window, cx);
+                        }
+                        // The cap only guards a drawer with no tab stop inside.
+                        "tab" => {
+                            cx.stop_propagation();
+                            for _ in 0..256 {
+                                if e.keystroke.modifiers.shift {
+                                    window.focus_prev(cx)
+                                } else {
+                                    window.focus_next(cx)
+                                }
+                                if trap.contains_focused(window, cx) {
+                                    break;
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                })
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(HEIGHT))
+                        .flex()
+                        .items_center()
+                        .justify_end()
+                        .px_2()
+                        .child(button),
+                )
+                .child(column);
+            div()
+                .size_full()
+                .relative()
+                .child(backdrop)
+                .child(panel)
+                .into_any_element()
+        });
+        // Absolute without an origin, a presence sits after whatever came before it.
+        layer.map(|d| d.top_0().left_0())
     }
 }
 

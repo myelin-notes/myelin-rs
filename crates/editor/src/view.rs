@@ -236,6 +236,12 @@ pub struct Covered(pub f32);
 
 impl gpui::Global for Covered {}
 
+/// The system's safe area and keyboard, republished because the platform's stream has one subscriber, the canvas.
+#[derive(Clone, Default)]
+pub struct Insets(pub WindowInsets);
+
+impl gpui::Global for Insets {}
+
 pub(crate) fn covered(cx: &App) -> f32 {
     cx.try_global::<Covered>().map_or(0.0, |c| c.0)
 }
@@ -267,6 +273,7 @@ fn subscribe_input(cx: &mut Context<CanvasView>) -> Feeds {
     cx.spawn(async move |this, cx| {
         while let Some(insets) = insets.next().await {
             let updated = this.update(cx, |this, cx| {
+                cx.set_global(Insets(insets.clone()));
                 this.insets = insets;
                 cx.notify();
             });

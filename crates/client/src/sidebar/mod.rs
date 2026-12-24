@@ -1,8 +1,9 @@
-//! The desktop sidebar's library tree. The shell places it; phase 5's drawer can place the same entity.
+//! The library. On desktop it is the sidebar column or drawer; on phones and tablets the same entity is the full page.
 
 mod dialogs;
 mod dnd;
 mod menu;
+mod page;
 mod sync_line;
 mod tags;
 mod tree;
@@ -38,9 +39,10 @@ pub(crate) use tree::glyph;
 pub use tree::{ExpandedFolders, Filter, TEMPLATES_PLACEHOLDER, Tree, TreeRow, match_ranges};
 
 use crate::{
+    home::read_cards,
     prefs::Prefs,
     store::{LibraryState, LibraryStore, SharedRepositoryId},
-    sync,
+    sync, thumbnails,
     workspace::{OpenState, Workspace},
 };
 
@@ -69,6 +71,10 @@ pub enum SidebarEvent {
     /// A note was asked for, so whatever covers the canvas should go.
     Opened,
     RepositorySettings,
+    /// The page's own settings button, on phones.
+    Settings,
+    /// Escape in the empty search field, which would otherwise keep it to itself.
+    Dismiss,
 }
 
 /// A name being edited where the item is listed.
@@ -175,6 +181,7 @@ pub struct Sidebar {
     /// Opened by pointer, so the tree takes focus back once the note has taken it.
     keep_focus: Option<Arc<str>>,
     repository: SharedRepositoryId,
+    page: page::Page,
 }
 
 impl EventEmitter<SidebarEvent> for Sidebar {}
@@ -233,6 +240,12 @@ impl Sidebar {
             })
             .ok();
         });
+        cx.observe(&thumbnails::global(cx), |_, _, cx| cx.notify())
+            .detach();
+        cx.observe_global_in::<editor::Insets>(window, |this, window, cx| {
+            this.insets_changed(window, cx)
+        })
+        .detach();
         let focus = ui::focus_handle(&TREE.into(), cx);
         let dialogs = cx.new(|_| dialogs::Dialogs::new(store.clone(), focus.clone()));
         let mut this = Self {
@@ -263,6 +276,7 @@ impl Sidebar {
             opened: OpenState::Closed,
             keep_focus: None,
             repository: SharedRepositoryId::default(),
+            page: page::Page::new(),
         };
         this.refresh_tags(cx);
         this.rebuild(cx);
@@ -320,9 +334,12 @@ impl Sidebar {
             self.dialogs.update(cx, |d, cx| d.clear(cx));
             self.drag = None;
             self.tags.active.clear();
+            self.page.forget();
         }
+        self.page.dirty = true;
         let Some(library) = self.store.read(cx).library() else {
             self.tree.clear();
+            self.page.recents.clear();
             return cx.notify();
         };
         let filter = Filter {
@@ -330,8 +347,14 @@ impl Sidebar {
             tags: &self.tags.active,
             collapsed: &self.collapsed_results,
         };
-        let expanded = &cx.global::<ExpandedFolders>().0;
-        self.tree.rebuild(library, self.sort, expanded, filter);
+        if self.page.shown {
+            let folder = self.page.follow_folder(library);
+            self.tree.browse(library, folder, self.sort, filter);
+            self.page.recents = read_cards(library, page::RECENT_LIMIT, cx);
+        } else {
+            let expanded = &cx.global::<ExpandedFolders>().0;
+            self.tree.rebuild(library, self.sort, expanded, filter);
+        }
         if let Some(at) = self.after_delete.take() {
             self.tree
                 .move_to(at.min(self.tree.rows().len().saturating_sub(1)), false);
@@ -343,8 +366,10 @@ impl Sidebar {
         {
             self.renaming = None;
         }
-        if let Some(menu::Target::Row(id)) = self.menu.as_ref().map(|m| &m.target)
-            && self.tree.index_of(id).is_none()
+        if let Some(menu::Target::Row(id) | menu::Target::Recent(id)) =
+            self.menu.as_ref().map(|m| &m.target)
+            && id.as_ref() != TEMPLATES_PLACEHOLDER
+            && library.slot(id).is_none()
         {
             self.menu = None;
         }
@@ -379,7 +404,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.keep_focus = (!keyboard).then(|| id.clone());
+        self.keep_focus = (!keyboard && !self.page.shown).then(|| id.clone());
         self.workspace
             .update(cx, |w, cx| w.open_note(&id, window, cx));
         // Already on screen, so nothing else will hand the canvas the keys.
@@ -389,9 +414,19 @@ impl Sidebar {
         cx.emit(SidebarEvent::Opened);
     }
 
+    /// What closes with the drawer: the tree no longer takes the keys back, and no menu waits for it.
+    pub(crate) fn release_focus(&mut self, cx: &mut Context<Self>) {
+        self.keep_focus = None;
+        self.menu = None;
+        cx.notify();
+    }
+
     pub fn toggle_folder(&mut self, id: &Arc<str>, cx: &mut Context<Self>) {
         if id.as_ref() == TEMPLATES_PLACEHOLDER {
             return self.open_templates(cx);
+        }
+        if self.page.shown {
+            return self.enter(Some(id.clone()), cx);
         }
         let ids = if self.filter().active() {
             &mut self.collapsed_results
@@ -410,6 +445,9 @@ impl Sidebar {
         cx.spawn(async move |this, cx| {
             let Some(id) = created.await else { return };
             this.update(cx, |this, cx| {
+                if this.page.shown {
+                    return this.enter(Some(id.into()), cx);
+                }
                 cx.global_mut::<ExpandedFolders>().0.insert(id.into());
                 this.rebuild(cx);
             })
@@ -470,7 +508,7 @@ impl Sidebar {
 
     fn reveal_cursor(&self) {
         if let Some(at) = self.tree.cursor_index() {
-            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+            self.reveal(at);
         }
     }
 
@@ -559,7 +597,7 @@ impl Sidebar {
 
     fn delete_ids(&mut self, ids: Vec<Arc<str>>, window: &mut Window, cx: &mut Context<Self>) {
         let first = ids.first().and_then(|id| self.tree.index_of(id));
-        if first.is_none() || self.store.read(cx).library().is_none() {
+        if ids.is_empty() || self.store.read(cx).library().is_none() {
             return;
         }
         // A row from outside the selection goes without disturbing it.
@@ -580,11 +618,32 @@ impl Sidebar {
             return;
         }
         let (id, name) = (row.id.clone(), row.name.clone());
+        self.begin_rename(id, name, false, window, cx);
+        self.reveal(at);
+    }
+
+    fn begin_rename(
+        &mut self,
+        id: Arc<str>,
+        name: Arc<str>,
+        recent: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.page.renaming_recent = recent;
         self.renaming = Some(Renaming::start(id, name, window, cx, |this, cx| {
             this.end_rename(true, cx)
         }));
-        self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         cx.notify();
+    }
+
+    /// Scrolls the list so that row `at` is on screen.
+    fn reveal(&self, at: usize) {
+        if self.page.shown {
+            self.page.reveal(at);
+        } else {
+            self.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
+        }
     }
 
     fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
@@ -664,7 +723,12 @@ impl Sidebar {
                         .into_iter()
                         .filter_map(|s| Some(library.handles(s)?.0.clone()))
                         .collect();
+                    if this.page.shown {
+                        this.page.trail = chain.clone();
+                    }
                     cx.global_mut::<ExpandedFolders>().0.extend(chain);
+                } else if this.page.shown {
+                    this.page.trail.clear();
                 }
                 if !this.search.read(cx).as_str().is_empty() {
                     this.clear_search(cx);
@@ -699,6 +763,7 @@ impl Sidebar {
         }
         self.query = query;
         self.collapsed_results.clear();
+        self.page.to_top();
         self.scroll.scroll_to_item(0, ScrollStrategy::Top);
         self.rebuild(cx);
     }
@@ -773,6 +838,7 @@ impl Sidebar {
         let focused = self.search.focus_handle(cx).is_focused(window);
         let label = ui::t!(cx, sidebar.searchPlaceholder);
         let typed = !self.search.read(cx).as_str().is_empty();
+        let paged = self.page.shown;
         let clear = typed.then(|| {
             header_button(
                 "sidebar-search-clear",
@@ -787,9 +853,10 @@ impl Sidebar {
             .flex()
             .items_center()
             .gap(px(8.))
-            .h(px(34.))
-            .px(px(10.))
-            .rounded(px(10.))
+            .h(px(if paged { 48. } else { 34. }))
+            .px(px(if paged { 14. } else { 10. }))
+            .rounded(px(if paged { 16. } else { 10. }))
+            .when(paged, |d| d.text_size(px(16.)))
             .border_1()
             .bg(p.card.opacity(0.7))
             .border_color(if focused { p.signal_ink } else { p.border })
@@ -814,24 +881,36 @@ impl Sidebar {
             .children(clear);
         div()
             .flex_none()
-            .px(px(10.))
-            .pt(px(10.))
-            .pb(px(8.))
+            // The first Escape empties the field; the next is the drawer's.
+            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
+                cx.stop_propagation();
+                if this.search.read(cx).as_str().is_empty() {
+                    cx.emit(SidebarEvent::Dismiss);
+                } else {
+                    this.clear_search(cx);
+                }
+            }))
+            .when(!paged, |d| d.px(px(10.)).pt(px(10.)).pb(px(8.)))
             .child(field)
     }
 
-    fn header(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
+    fn refresh_button(
+        &self,
+        size: f32,
+        th: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
         let p = &th.tokens.palette;
         let status = sync::global(cx).read(cx).status();
         let refreshable =
             matches!(status.config, RepositoryConfig::GitHub { .. }) && !status.initializing;
         let pending = status.refresh_pending;
-        let refresh = refreshable.then(|| {
+        refreshable.then(|| {
             let label = ui::t!(cx, library.refreshRepository.label);
             if pending {
                 ui::named(div(), Role::Button, "sidebar-refresh", label)
                     .aria_disabled(true)
-                    .size(px(24.))
+                    .size(px(size))
                     .flex()
                     .items_center()
                     .justify_center()
@@ -841,23 +920,33 @@ impl Sidebar {
                         p.muted,
                         cx.reduce_motion(),
                     ))
+                    .into_any_element()
             } else {
-                header_button("sidebar-refresh", label, icons::REFRESH, th, cx).on_click(
-                    cx.listener(|_, _, _, cx| {
+                header_button("sidebar-refresh", label, icons::REFRESH, th, cx)
+                    .size(px(size))
+                    .on_click(cx.listener(|_, _, _, cx| {
                         sync::global(cx).update(cx, |s, cx| s.sync_now(cx));
-                    }),
-                )
+                    }))
+                    .into_any_element()
             }
-        });
+        })
+    }
+
+    fn sort_button(&self, th: &Theme, cx: &mut Context<Self>) -> gpui::Stateful<Div> {
         let (name, glyph) = sort_name(self.sort, cx);
-        let sort = header_button(
+        header_button(
             "sidebar-sort",
             ui::t!(cx, library.sortLabel, label = name),
             glyph,
             th,
             cx,
         )
-        .on_click(cx.listener(|this, _, _, cx| this.cycle_sort(cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.cycle_sort(cx)))
+    }
+
+    fn header(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
+        let refresh = self.refresh_button(24., th, cx);
+        let sort = self.sort_button(th, cx);
         let open = matches!(
             self.menu.as_ref().map(|m| &m.target),
             Some(menu::Target::Header)
@@ -900,8 +989,8 @@ impl Sidebar {
             )
     }
 
-    fn body(&self, th: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let state = self.store.read(cx).state(cx);
+    /// What shows in place of the rows until the library is ready.
+    fn not_ready(&self, th: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let open_settings = |cx: &mut Context<Self>| {
             div().px(px(14.)).child(
                 div().flex().child(
@@ -917,7 +1006,7 @@ impl Sidebar {
                 ),
             )
         };
-        match state {
+        Some(match self.store.read(cx).state(cx) {
             LibraryState::Loading => {
                 message(th, ui::t!(cx, library.repositoryLoading)).into_any_element()
             }
@@ -936,7 +1025,16 @@ impl Sidebar {
                     .child(open_settings(cx))
                     .into_any_element()
             }
-            LibraryState::Ready if self.nothing_listed() => {
+            LibraryState::Ready => return None,
+        })
+    }
+
+    fn body(&self, th: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(state) = self.not_ready(th, cx) {
+            return state;
+        }
+        match self.nothing_listed() {
+            true => {
                 let filter = self.filter();
                 let text = if !filter.query.is_empty() {
                     ui::t!(cx, library.explorerTree.emptySearch)
@@ -968,7 +1066,7 @@ impl Sidebar {
                     .child(empty)
                     .into_any_element()
             }
-            LibraryState::Ready => self.list(th, window, cx).into_any_element(),
+            false => self.list(th, window, cx).into_any_element(),
         }
     }
 
@@ -1254,6 +1352,15 @@ impl Render for Sidebar {
             self.drag = None;
         }
         let th = Theme::get(cx);
+        let paged = Layout::get(cx).comfortable();
+        if paged != self.page.shown {
+            self.page.shown = paged;
+            self.menu = None;
+            self.rebuild(cx);
+        }
+        if paged {
+            return self.render_page(&th, window, cx);
+        }
         let p = &th.tokens.palette;
         let search = self.search_field(&th, window, cx);
         let header = self.header(&th, cx);
@@ -1321,6 +1428,7 @@ impl Render for Sidebar {
             .children(tags)
             .children(menu)
             .child(self.dialogs.clone())
+            .into_any_element()
     }
 }
 

@@ -30,6 +30,9 @@ use myelin_core::{
 };
 use ui::testing::{Harness, run};
 
+#[path = "sidebar/narrow.rs"]
+mod narrow;
+
 /// A fresh home, so the app's data directory is this test's own.
 fn home(name: &str) -> PathBuf {
     let dir =
@@ -124,6 +127,7 @@ fn setup_required_leads_to_the_repository_settings() {
 
 /// The handles come first: the app checks on drop that none outlive it.
 struct Desk {
+    shell: Entity<Shell>,
     sidebar: Entity<Sidebar>,
     workspace: Entity<Workspace>,
     store: Entity<LibraryStore>,
@@ -141,12 +145,29 @@ fn start_with(
     height: f32,
     config: RepositoryConfig,
 ) -> Desk {
+    start_as(data, width, height, config, None)
+}
+
+fn start_as(
+    data: &std::path::Path,
+    width: f32,
+    height: f32,
+    config: RepositoryConfig,
+    layout: Option<ui::FormFactor>,
+) -> Desk {
     let prefs = data.join("prefs.json");
     let mut parts = None;
     let ui = Harness::open(
         width,
         height,
         |cx| {
+            // The narrow layouts' goldens are read by eye; the column's predate the fonts.
+            if width < 768. || layout.is_some() {
+                cx.text_system().add_fonts(ui::fonts()).unwrap();
+            }
+            if let Some(layout) = layout {
+                cx.set_global(ui::ForceLayout(layout));
+            }
             editor::bind_text_input_keys(cx);
             cx.set_global(Prefs::open(prefs));
             cx.set_reduce_motion(true);
@@ -158,12 +179,13 @@ fn start_with(
             let shell = cx.new(|cx| Shell::new(editor.clone(), window, cx));
             let sidebar = shell.read(cx).sidebar().unwrap().clone();
             let store = workspace.read(cx).library_store().clone();
-            parts = Some((sidebar, workspace, store, editor));
+            parts = Some((shell.clone(), sidebar, workspace, store, editor));
             shell
         },
     );
-    let (sidebar, workspace, store, editor) = parts.unwrap();
+    let (shell, sidebar, workspace, store, editor) = parts.unwrap();
     let mut desk = Desk {
+        shell,
         ui,
         sidebar,
         workspace,
@@ -852,10 +874,10 @@ fn width_resizes_by_pointer_and_keys_and_is_kept() {
     let mut app = start(&data, 1100., 720.);
     assert_eq!(width(&mut app), 236.);
     drop(app);
-    // Phase 5 gives narrow windows a drawer.
+    // Narrow windows have the drawer, closed until asked for.
     let mut narrow = start(&data, 700., 600.);
     assert!(narrow.ui.find("sidebar-tree").is_none());
-    assert!(narrow.ui.find("tab-bar-sidebar").is_none());
+    assert!(narrow.ui.find("tab-bar-sidebar").is_some());
 }
 
 fn goldens(dark: bool) {
@@ -1763,8 +1785,9 @@ fn measure() {
 
 fn main() {
     if std::env::var_os("MYELIN_MEASURE").is_some() {
-        return run(&[("measure", measure)]);
+        return run(&[("measure", measure), ("measure_narrow", narrow::measure)]);
     }
+    run(narrow::CASES);
     run(&[
         (
             "matches_are_found_ignoring_case_and_merged",

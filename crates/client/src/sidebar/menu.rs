@@ -1,6 +1,7 @@
 //! The context menus, which the header's New button shares.
 
 use super::*;
+use myelin_core::repository::{NodeKind, library::Item};
 
 const MENU: &str = "sidebar-menu";
 /// Tauri's folder colours. The first is the default, stored as no colour.
@@ -14,6 +15,8 @@ pub(super) enum Target {
     /// The header's New button.
     Header,
     Row(Arc<str>),
+    /// A card among the page's recent notes, which may not be in the rows.
+    Recent(Arc<str>),
 }
 
 pub(super) struct Menu {
@@ -243,6 +246,11 @@ impl Sidebar {
         self.tree.rows().get(self.tree.index_of(id)?)
     }
 
+    fn item<'a>(&self, id: &str, cx: &'a App) -> Option<Item<'a>> {
+        let library = self.store.read(cx).library()?;
+        library.get(library.slot(id)?)
+    }
+
     fn create_entries(&self, cx: &App) -> Vec<Entry> {
         let mut out = vec![entry(
             "sidebar-new-note",
@@ -269,10 +277,8 @@ impl Sidebar {
     }
 
     fn row_entries(&self, id: &str, cx: &App) -> Vec<Entry> {
-        let Some(row) = self.row(id) else {
-            return Vec::new();
-        };
-        if row.templates_root {
+        let item = self.item(id, cx);
+        if id == TEMPLATES_PLACEHOLDER || item.as_ref().is_some_and(|i| i.is_templates_root) {
             return vec![entry(
                 "sidebar-menu-new-template",
                 icons::PLUS,
@@ -280,13 +286,11 @@ impl Sidebar {
                 Then::Do(Act::NewTemplate),
             )];
         }
-        let library = self.store.read(cx).library();
-        let note = library.is_some_and(|l| {
-            l.slot(id)
-                .and_then(|s| l.get(s))
-                .is_some_and(|i| i.file_type == Some(NOTE_TYPE) && !i.is_template)
-        });
-        item_entries(row.folder, note, cx)
+        let Some(item) = item else {
+            return Vec::new();
+        };
+        let note = item.file_type == Some(NOTE_TYPE) && !item.is_template;
+        item_entries(item.kind == NodeKind::Folder, note, cx)
     }
 
     fn entries(&self, level: Option<Level>, cx: &App) -> Vec<Entry> {
@@ -296,7 +300,7 @@ impl Sidebar {
         match level {
             None => match &menu.target {
                 Target::Empty | Target::Header => self.create_entries(cx),
-                Target::Row(id) => self.row_entries(id, cx),
+                Target::Row(id) | Target::Recent(id) => self.row_entries(id, cx),
             },
             Some(Level::New) => self.create_entries(cx),
             Some(Level::FromTemplate) => {
@@ -424,21 +428,31 @@ impl Sidebar {
 
     fn perform(&mut self, act: Act, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = &self.menu else { return };
-        let row = match &menu.target {
-            Target::Row(id) => self.row(id).map(|r| (r.id.clone(), r.folder)),
+        let id = match &menu.target {
+            Target::Row(id) | Target::Recent(id) => Some(id.clone()),
             _ => None,
         };
+        let recent = matches!(menu.target, Target::Recent(_));
         self.close_menu(window, cx);
-        let parent = row
-            .as_ref()
-            .filter(|(_, folder)| *folder)
-            .map(|(id, _)| id.clone());
-        let id = row.map(|(id, _)| id);
+        let parent = match &id {
+            Some(id) => self
+                .item(id, cx)
+                .is_some_and(|i| i.kind == NodeKind::Folder)
+                .then(|| id.clone()),
+            // The page's New button makes things in the folder on screen.
+            None => self.page.folder(),
+        };
         match (act, id) {
             (Act::NewNote, _) => self.create(New::Note(None), parent, window, cx),
             (Act::FromTemplate(t), _) => self.create(New::Note(Some(t)), parent, window, cx),
             (Act::NewFolder, _) => self.create(New::Folder, parent, window, cx),
             (Act::NewTemplate, _) => self.new_template(window, cx),
+            (Act::Rename, Some(id)) if recent => {
+                if let Some(card) = self.page.recents.iter().find(|c| c.id == id) {
+                    let name = card.name.clone();
+                    self.begin_rename(id, name, true, window, cx);
+                }
+            }
             (Act::Rename, Some(id)) => self.start_rename(&id, window, cx),
             (Act::Move, Some(id)) => {
                 let ids = self.tree.targets(&id);
@@ -486,10 +500,16 @@ impl Sidebar {
         let id = level_id(level);
         let entries = self.entries(level, cx);
         let label = match self.menu.as_ref().map(|m| &m.target) {
-            Some(Target::Row(id)) => self.row(id).map(|r| match r.templates_root {
-                true => ui::t!(cx, library.templates.title),
-                false => r.name.clone().into(),
-            }),
+            Some(Target::Row(id) | Target::Recent(id)) => {
+                let library = self.store.read(cx).library();
+                library.and_then(|l| {
+                    let slot = l.slot(id)?;
+                    Some(match l.get(slot)?.is_templates_root {
+                        true => ui::t!(cx, library.templates.title),
+                        false => l.handles(slot)?.1.clone().into(),
+                    })
+                })
+            }
             _ => None,
         }
         .unwrap_or_else(|| ui::t!(cx, library.createNew.button));

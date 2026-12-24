@@ -8,6 +8,7 @@ pub const MIN_HEIGHT: f32 = 80.;
 pub const MAX_HEIGHT: f32 = 400.;
 const DEFAULT_HEIGHT: f32 = 180.;
 const TAG_ROW: f32 = 26.;
+const PAGE_TAGS_MAX: f32 = 300.;
 
 struct TagRow {
     tag: SharedString,
@@ -186,10 +187,16 @@ impl Sidebar {
         if let Some(at) = self.tags.adding_at() {
             self.tags.scroll.scroll_to_item(at, ScrollStrategy::Nearest);
         }
+        // On the page the panel is at the end, where the keyboard would cover it.
+        self.page.reveal_tags();
         cx.notify();
     }
 
-    fn end_add_tag(&mut self, commit: bool, cx: &mut Context<Self>) {
+    pub(super) fn adding_tag(&self) -> bool {
+        self.tags.adding.is_some()
+    }
+
+    pub(super) fn end_add_tag(&mut self, commit: bool, cx: &mut Context<Self>) {
         let Some(adding) = self.tags.adding.take() else {
             return;
         };
@@ -316,7 +323,9 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> Div {
         let p = &th.tokens.palette;
-        let open = self.tags.open;
+        // The page's panel has no fold or resize: it is as tall as its tags, up to a limit.
+        let paged = self.page.shown;
+        let open = paged || self.tags.open;
         let title = ui::t!(cx, sidebar.tags);
         let toggle = ui::focusable(
             ui::named(div(), Role::Button, "sidebar-tags-toggle", title.clone()),
@@ -356,6 +365,23 @@ impl Sidebar {
             this.tags.open = !this.tags.open;
             cx.notify();
         }));
+        let toggle = if paged {
+            div()
+                .flex()
+                .flex_1()
+                .items_center()
+                .gap(px(GAP))
+                .h(px(30.))
+                .px(px(8.))
+                .child(icon(icons::HASH, px(13.), p.muted))
+                .child(
+                    th.text(div(), &th.recipes.text.eyebrow)
+                        .child(SharedString::from(title.to_uppercase())),
+                )
+                .into_any_element()
+        } else {
+            toggle.into_any_element()
+        };
         let clear = (!self.tags.active.is_empty()).then(|| {
             header_button(
                 "sidebar-tags-clear",
@@ -393,13 +419,13 @@ impl Sidebar {
                     .child(self.tags.list.len().to_string()),
             )
             .child(add);
-        let top = open.then(|| self.tags_handle(th, window, cx));
+        let top = (open && !paged).then(|| self.tags_handle(th, window, cx));
         let list = open.then(|| self.tag_body(th, window, cx));
         div()
             .flex_none()
             .flex()
             .flex_col()
-            .when(!open, |d| d.border_t_1().border_color(p.border))
+            .when(!open && !paged, |d| d.border_t_1().border_color(p.border))
             .children(top)
             .child(bar)
             .children(list)
@@ -408,8 +434,16 @@ impl Sidebar {
     fn tag_body(&self, th: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = &th.tokens.palette;
         let label = ui::t!(cx, sidebar.tags);
+        let height = match self.page.shown {
+            false => Some(self.tags.height),
+            true if self.tags.list.is_empty() && self.tags.adding.is_none() => None,
+            true => {
+                let len = self.tags.rows.len() + usize::from(self.tags.adding.is_some());
+                Some((len as f32 * TAG_ROW + 6.).min(PAGE_TAGS_MAX))
+            }
+        };
         let body = div()
-            .h(px(self.tags.height))
+            .when_some(height, |d, h| d.h(px(h)))
             .flex()
             .flex_col()
             .px(px(5.))

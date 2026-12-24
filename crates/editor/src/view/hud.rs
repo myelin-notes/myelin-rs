@@ -1464,7 +1464,8 @@ impl Chrome {
         let insets = c.insets.effective();
         let at = div().absolute().right(px(STATUS_EDGE_PX));
         if layout.phone() {
-            at.top(insets.top + px(14.)).child(col)
+            // Clear of the shell's top bar, 40px on phones.
+            at.top(insets.top + px(54.)).child(col)
         } else {
             at.bottom(insets.bottom + px(14.)).child(col)
         }

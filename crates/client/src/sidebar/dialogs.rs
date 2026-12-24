@@ -242,6 +242,31 @@ impl Dialogs {
         cx.notify();
     }
 
+    pub(crate) fn is_open(&self) -> bool {
+        self.dialog.as_ref().is_some_and(|d| d.open)
+    }
+
+    /// The system's back: the new tag's field first, then the dialog. False with neither.
+    pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(dialog) = self.dialog.as_ref().filter(|d| d.open) else {
+            return false;
+        };
+        if let Kind::Tags(TagDialog {
+            adding: Some(_), ..
+        }) = dialog.kind
+        {
+            if let Some(Kind::Tags(d)) = self.dialog.as_mut().map(|d| &mut d.kind) {
+                d.adding = None;
+            }
+            ui::focus(&"tag-dialog-create".into(), window, cx);
+            cx.notify();
+        } else {
+            self.close_dialog(cx);
+            window.focus(&self.focus, cx);
+        }
+        true
+    }
+
     fn confirm_dialog(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(dialog) = self.dialog.as_ref().filter(|d| d.open) else {
             return;
@@ -660,7 +685,11 @@ impl Dialogs {
             ui::controls::modal(th, DIALOG, title, content, dismiss, confirm, &phase, cx)
                 .into_any_element()
         })?;
-        let view = window.viewport_size();
+        let mut view = window.viewport_size();
+        // Centred in what the on-screen keyboard leaves.
+        view.height -= cx
+            .try_global::<editor::Insets>()
+            .map_or(px(0.), |i| i.0.ime.bottom);
         Some(
             deferred(
                 anchored().position(point(px(0.), px(0.))).child(
