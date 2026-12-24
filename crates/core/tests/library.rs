@@ -366,3 +366,36 @@ fn a_move_shown_early_follows_the_write_rules_and_can_be_put_back() {
     }
     assert_eq!(all_rows(&l, SortMode::NameAsc), before);
 }
+
+#[test]
+fn a_flat_list_keeps_tagged_items_under_the_folder_and_searches_everywhere() {
+    let tagged = |mut n: Node| {
+        n.tags = vec!["exam".into()];
+        n
+    };
+    let l = library(&[
+        folder("dir", None),
+        tagged(folder("sub", Some("dir"))),
+        tagged(file("deep", Some("sub"))),
+        tagged(file("near", Some("dir"))),
+        file("plain", Some("dir")),
+        tagged(file("outside", None)),
+    ]);
+    let flat = |query: &str, tags: &[&str], within: Option<&str>, sort| {
+        let within = within.and_then(|w| l.slot(w));
+        ids(&l, &l.flat(query, tags, within, sort))
+    };
+    assert_eq!(
+        flat("", &["exam"], Some("dir"), SortMode::NameAsc),
+        ["sub", "deep", "near"]
+    );
+    assert_eq!(
+        flat("", &["exam"], None, SortMode::NameDesc),
+        ["sub", "outside", "near", "deep"]
+    );
+    assert_eq!(
+        flat("outside", &[], Some("dir"), SortMode::NameAsc),
+        ["outside"]
+    );
+    assert!(flat("plain", &["exam"], None, SortMode::NameAsc).is_empty());
+}

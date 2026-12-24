@@ -809,6 +809,37 @@ impl Library {
         );
     }
 
+    /// The search hits, or without a query everything tagged inside `within`, as one flat list.
+    pub fn flat<I: AsRef<str>>(
+        &self,
+        query: &str,
+        tags: &[I],
+        within: Option<Slot>,
+        sort: SortMode,
+    ) -> Vec<Slot> {
+        let tagged = self.tagged(tags);
+        if !query.trim().is_empty() {
+            let mut hits = self.search(query);
+            hits.retain(|&s| tags.is_empty() || tagged(s));
+            return hits;
+        }
+        let inside = |slot| {
+            within.is_none_or(|folder| {
+                std::iter::successors(self.parent_of(slot), |&p| self.parent_of(p))
+                    .any(|p| p == folder)
+            })
+        };
+        let mut items: Vec<(Slot, u16)> = self
+            .visible()
+            .filter(|&s| !self.entry(s).templates_root && tagged(s) && inside(s))
+            .map(|s| (s, 0))
+            .collect();
+        // `order` keeps ties in the order given, which has to be by name.
+        items.sort_by(|a, b| self.compare(a.0, b.0));
+        self.order(sort, &mut items);
+        items.into_iter().map(|(s, _)| s).collect()
+    }
+
     /// Name and tag matches, best first. Every term must match; templates are left out.
     pub fn search(&self, query: &str) -> Vec<Slot> {
         let query = query.to_lowercase();
