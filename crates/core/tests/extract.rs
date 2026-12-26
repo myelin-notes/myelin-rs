@@ -3,9 +3,9 @@ mod common;
 use common::new_page;
 use myelin_core::{
     block::{AudioSource, BlockKind, ImageBlock, sha256_hex},
-    doc::{CanvasStyleEdit, CanvasTile, Document},
+    doc::{CanvasStyleEdit, CanvasTile, Document, ElementHandle},
     extract::{media_references, note_links, search_text, update_media_references},
-    node::{InlineObject, Kind, NodeData, OBJECT},
+    node::{InlineObject, Kind, MarkEdit, NodeData, OBJECT, Pos},
     table::{CellData, Table},
 };
 
@@ -182,4 +182,61 @@ fn media_is_found_in_every_holder_and_in_pending_updates() {
         hashes(&["pending"])
     );
     assert!(media_references(&delta).is_err());
+}
+
+#[test]
+fn renaming_a_note_retitles_its_links_everywhere_in_a_locked_page() {
+    let (mut d, page) = new_page(&["unrelated"]);
+    let other = InlineObject::NoteLink {
+        title: "Other".into(),
+        note_id: Some("other".into()),
+        page_frame_id: None,
+    };
+    d.insert_node(
+        page,
+        1,
+        rich(
+            Kind::Para,
+            "é @ and @ and @",
+            vec![link("Old"), other, link("Old|x")],
+        ),
+    )
+    .unwrap();
+    d.set_marks(
+        page,
+        Pos { node: 1, at: 0 },
+        Pos { node: 1, at: 6 },
+        &MarkEdit::Bold(true),
+    );
+    let mut cell = CellData::new(1, 0);
+    cell.inline = vec![(0, link("Old"))];
+    let table = Table {
+        columns: vec!["a".into()],
+        align: vec![Default::default()],
+        header: vec!["head".into()],
+        rows: vec![vec![OBJECT.to_string()]],
+        col_style: vec![Default::default()],
+        cells: vec![cell],
+        ..Table::default()
+    };
+    d.insert_node(page, 2, NodeData::new(Kind::Table(Box::new(table))))
+        .unwrap();
+    assert!(d.set_locked(&ElementHandle::Block(page), true));
+    let marks = |d: &Document| d.nodes(page)[1].marks.clone();
+    let before = marks(&d);
+
+    let count = d.retitle_links(|title, note, _| {
+        (note == Some("target")).then(|| title.replace("Old", "New"))
+    });
+    assert_eq!(count, 3);
+    let titles = |d: &Document| {
+        note_links(d)
+            .into_iter()
+            .map(|l| l.title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(titles(&d), ["New", "Other", "New|x", "New"]);
+    assert_eq!(marks(&d), before);
+    assert_eq!(titles(&Document::load(&d.encode()).unwrap()), titles(&d));
+    assert_eq!(d.retitle_links(|title, _, _| Some(title.into())), 0);
 }

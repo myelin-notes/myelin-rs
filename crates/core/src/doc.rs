@@ -8,6 +8,7 @@ mod history;
 mod identity;
 mod import;
 mod ink_style;
+mod links;
 mod locks;
 mod nodes;
 mod page_ink;
@@ -397,7 +398,7 @@ impl CanvasSession<'_> {
     }
 
     pub fn apply_update(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.0.apply_update(bytes)
+        self.0.apply_update(bytes).map(|_| ())
     }
 }
 
@@ -536,7 +537,8 @@ impl Document {
         encoder.to_vec()
     }
 
-    pub fn apply_snapshot(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    /// Whether it held anything new.
+    pub fn apply_snapshot(&mut self, bytes: &[u8]) -> Result<bool, Error> {
         self.apply_update(Self::snapshot_payload(bytes)?)
     }
 
@@ -593,8 +595,9 @@ impl Document {
         Ok(update)
     }
 
-    fn apply_update(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    fn apply_update(&mut self, bytes: &[u8]) -> Result<bool, Error> {
         let update = Self::decode_update(bytes)?;
+        let held = self.held();
         let mut txn = self.doc.transact_mut_with(REMOTE);
         if let Err(error) = Self::validate_update_roots(&update, Some(ReadTxn::store(&txn))) {
             // D75: a held item must not veto the honest update it waits for. Discarded items
@@ -607,9 +610,20 @@ impl Document {
             }
         }
         txn.apply_update(update)?;
+        let changed = !txn.delete_set().is_empty() || txn.before_state() != txn.after_state();
         drop(txn);
         self.project_pending();
-        Ok(())
+        Ok(changed || held != self.held())
+    }
+
+    /// What is still waiting for updates it builds on.
+    fn held(&self) -> (Option<Vec<u8>>, Option<yrs::IdSet>) {
+        use yrs::updates::encoder::Encode;
+
+        let txn = self.doc.transact();
+        let store = txn.store();
+        let update = store.pending_update().map(|held| held.update.encode_v1());
+        (update, store.pending_ds().cloned())
     }
 
     /// Takes each `(owner, id)` stroke that is attached elsewhere out of its layer.

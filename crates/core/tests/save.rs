@@ -153,7 +153,8 @@ fn watched_updates_rebuild_every_local_change() {
     for update in sent.lock().unwrap().iter() {
         copy.apply_remote(update).unwrap();
     }
-    copy.apply_snapshot(&other.encode()).unwrap();
+    assert!(copy.apply_snapshot(&other.encode()).unwrap());
+    assert!(!copy.apply_snapshot(&other.encode()).unwrap());
     assert_eq!(copy.state_vector(), doc.state_vector());
     assert_eq!(strokes(&copy), strokes(&doc));
     for id in [id, flag] {

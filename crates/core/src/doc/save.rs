@@ -54,13 +54,13 @@ impl Document {
     }
 
     /// Merges an update that is already stored: it is neither undoable nor a local change.
-    pub fn apply_remote(&mut self, update: &[u8]) -> Result<(), Error> {
+    /// Returns whether it held anything new.
+    pub fn apply_remote(&mut self, update: &[u8]) -> Result<bool, Error> {
         self.apply_update(update)
     }
 
     /// Whether an applied update is still waiting for something it builds on.
     pub(crate) fn has_pending(&self) -> bool {
-        let txn = self.doc.transact();
-        txn.store().pending_update().is_some() || txn.store().pending_ds().is_some()
+        self.held() != (None, None)
     }
 }
