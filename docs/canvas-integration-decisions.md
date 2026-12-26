@@ -1,0 +1,120 @@
+# Canvas integration decisions
+
+Phase 4: the Tauri app on [canvas version 1](canvas-schema.md). Earlier decisions: D1 to D118 in [canvas-schema-decisions.md](canvas-schema-decisions.md), M1 to M8 in [canvas-migration-decisions.md](canvas-migration-decisions.md).
+
+## P1 — Where the document lives
+
+The webview edits a Yjs document synchronously, and the native side keeps a second copy for saving, sync and live peers. Both must become `myelin-core`.
+
+- A compiles core to WebAssembly for the webview, and links core natively for the repository. The same split as today, with core at both ends and only updates crossing.
+- B keeps the only document in the native process. The webview holds a projection, applies edits optimistically and sends operations over IPC.
+
+Evidence: [benchmarks](canvas-integration-benchmarks.md). Both are fast enough on a Mac. Core compiles to wasm unchanged. Page edits are addressed by node index and byte offset, and free strokes by array index, so queued operations go stale in B unless core gets operations addressed by id with an expected revision. ProseMirror, anchoring (`drawable-canvas.ts:397`) and gesture cancel (`select-tool.ts:641`) read or undo the document synchronously. The website's `/try` canvas has no native process.
+
+Selected A by the owner on 2026-12-26, as recommended. Conditions from the owner:
+
+- Edits stay synchronous. The two instances exchange incremental updates only.
+- Before the bindings are built: compare memory with Yjs, measure webview and native memory together, measure what stays after closing and switching documents, test iOS limits as early as practical, and prove that a document survives a webview crash or reload.
+- Both builds of core come from one source revision.
+- Memory is a priority. P1 is opened again if a platform turns out to have a hard limit.
+- A new minimum system version or a change to the content security policy is a separate decision, asked before it is built.
+
+## P2 — How the public Tauri repository gets the private crates
+
+`myelin` is public and `myelin-rs` is private. Tauri needs `myelin-core`, `migrate`, the patched `yrs` and `hayro`. `migrate` also compiles a test file of core by path.
+
+- A is a cargo git dependency pinned to a commit. Works today without changes. CI needs a read-only key, and nobody else can build the app from source.
+- B moves the four crates to a public repository that both apps depend on. Anyone can build, no key is needed, and the code becomes public for good.
+
+Evidence: a scratch crate built core, migrate and yrs 0.26 together from a pinned commit, including the path to the test file.
+
+Selected A by the owner on 2026-12-26, as recommended.
+
+## P3 — Oldest supported systems
+
+The app declares iOS 15.0 and macOS 10.15. Its interface already needs more: Tailwind 4.2 is built for Safari 16.4 and Chrome 111, and Vite 7 compiles for Safari 16 by default. WebAssembly under a content security policy needs `'wasm-unsafe-eval'`, which Safari has since 16 and Chrome since 97 (MDN compatibility data).
+
+- A raises the declared minimum to iOS 16.4 and macOS 13.3, the releases that shipped Safari 16.4.
+- B keeps iOS 15.0 and macOS 10.15, and allows WebAssembly there through `'unsafe-eval'`.
+
+Not checked: how many testers are below A, and whether the macOS updater would offer the new version to a Mac that cannot run it.
+
+Selected A by the owner on 2026-12-26, as recommended.
+
+## P4 — Content security policy for WebAssembly
+
+The policy has no `script-src`, so scripts fall under `default-src 'self'` and WebAssembly is blocked. Measured in a scratch Tauri app: it runs with `script-src 'self' 'wasm-unsafe-eval'`.
+
+- A adds `script-src 'self' 'wasm-unsafe-eval'`. Allows compiling WebAssembly, and nothing else new.
+- B adds `script-src 'self' 'unsafe-eval'`. Also allows `eval` of text, which turns an injection bug into running code. Works before Safari 16.
+
+P3 B needs P4 B. P3 A works with either.
+
+Selected A by the owner on 2026-12-26, as recommended.
+
+## P5 — How ProseMirror edits reach core
+
+Today `y-prosemirror` compares the whole page after each edit and writes the difference to Yjs. Core needs its own binding, addressed by paragraph and text offset. Both options run after each edit, write only what changed, and then compare the page with core and repair the editor if they differ.
+
+- A follows paragraphs through ProseMirror's own position mapping, and takes the exact changed range from the edit. Splits, joins, moves and table columns are recognised as such.
+- B compares the page before and after and works out what changed from the content alone, as `y-prosemirror` does.
+
+A keeps the identity of paragraphs, so another person's edits, attached ink and gaps stay with the right one after a split, move or paste. It is more code. B is smaller and cannot miss an edit, but guesses between similar paragraphs and repeated letters, and a wrong guess rewrites content someone else is editing.
+
+From reading both code bases, no prototype.
+
+Selected A by the owner on 2026-12-26, as recommended.
+
+## P6 — Which engine stores a Tauri repository
+
+Tauri's engine and core's repository write the same `files/` folder but differ in the rest. Core's does not open a repository with a Tauri outbox that has entries, ignores Tauri's journal and `.native-updates`, never flushes to disk, and has no Google Drive.
+
+- A keeps Tauri's engine and gives the document work inside it (merge, snapshot, links, text, media) to core. Most of the engine treats a note as bytes already.
+- B replaces it with core's repository, after adding flushing, Google Drive and an import of Tauri's outbox and journal.
+
+A is the smaller change and keeps tested crash recovery. Two engines remain, and both must follow the same file rules. B leaves one engine, but rebuilds what protects unsaved edits during the same phase as the format change.
+
+Selected A by the owner on 2026-12-26, as recommended.
+
+## P7 — How pen strokes look while drawing and after
+
+Tauri outlines strokes with perfect-freehand each time it draws them. Version 1 stores the finished shape: a centre line with a radius per point.
+
+- A uses core's pen in the web view from the first point, so the line under the pen is the line that is stored, and the same in the Rust app.
+- B keeps perfect-freehand for the live line and converts it when the pen lifts.
+
+A changes the feel of the pen slightly for Tauri users, by an amount not yet measured. B keeps the live feel, but the line can shift when the pen lifts, and two pen models stay in use.
+
+Selected A by the owner on 2026-12-26, as recommended.
+
+## P8 — Deleting a page with attached elements
+
+Tauri deletes every element attached to a deleted page. The Rust app deletes the page's ink and leaves attached blocks on the canvas.
+
+- A keeps Tauri's behaviour, as one undo step. If anything attached is locked, the page and everything on it stay, because core refuses to delete such a page (D18).
+- B leaves attached blocks in place, as the Rust app does.
+
+Selected A by the owner on 2026-12-26, as recommended. The question said that only the locked element would stay behind. That was wrong and was corrected afterwards.
+
+## P9 — Notes with several layers
+
+- A draws layers in order, hides hidden ones and refuses edits in locked ones. New elements go to the top visible, unlocked layer. No layer controls.
+- B adds a layer panel to Tauri.
+
+Selected A by the owner on 2026-12-26, as recommended.
+
+## P10 — Type name of a version 1 note
+
+- A writes `myelin`, as the converter and the Rust app do. Tauri accepts both names wherever it checks for a note. Older Tauri versions list these notes as unsupported.
+- B keeps `mcanvas` and tells the format from the header alone. The Rust app and core's sync would have to learn the old name.
+
+Selected A by the owner on 2026-12-26, as recommended.
+
+## P11 — A note that cannot be synced
+
+One unreadable note makes every sync in Tauri fail, without naming the note.
+
+- A skips that note, leaves its local and remote copies unchanged, names it in the app, and syncs the rest. A skipped note must never count as synced or deleted.
+- B stops all sync, but names the note.
+
+Selected A by the owner on 2026-12-26, as recommended.
