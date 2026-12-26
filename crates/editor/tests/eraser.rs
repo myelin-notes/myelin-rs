@@ -152,7 +152,7 @@ fn a_dash_gap_of_page_and_pdf_ink_erases_like_one_of_free_ink() {
                 BlockKind::Page(p) => p.ink.iter().map(|i| i.points.clone()).collect(),
                 _ => Vec::new(),
             };
-            let pdf_ink: Vec<_> = d.pdf_ink().into_iter().map(|i| i.points).collect();
+            let pdf_ink: Vec<_> = d.pdf_ink().into_iter().map(|i| i.points.clone()).collect();
             (page_ink, pdf_ink)
         };
         let before: (Vec<_>, Vec<_>) = drawn(&d);

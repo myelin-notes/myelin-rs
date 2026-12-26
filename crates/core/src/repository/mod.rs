@@ -1,8 +1,11 @@
 pub mod config;
+mod edit;
 mod flags;
+pub mod library;
 pub mod manifest;
 pub mod outbox;
 pub mod remote;
+mod save;
 pub mod storage;
 pub mod sync;
 
@@ -22,6 +25,7 @@ pub use flags::{NoteFlag, new_uuid};
 use manifest::{DIR, SETTINGS_KEY, meta_key};
 pub use manifest::{Entry, Manifest, Node, NodeKind, Settings};
 pub use outbox::{Op, OpKind, SettingKind};
+pub use save::{Saved, Snapshot};
 pub use storage::{FsStorage, MemStorage, Storage};
 use storage::{Op as Write, read_json};
 
@@ -125,6 +129,8 @@ pub struct Repository<S> {
     sync: SyncState,
     tracked: bool,
     ids: IdSource,
+    /// A failed commit was finished later, so what callers were told of it is wrong.
+    recovered: bool,
 }
 
 impl<S: Storage> Repository<S> {
@@ -161,6 +167,7 @@ impl<S: Storage> Repository<S> {
             sync,
             tracked,
             ids,
+            recovered: false,
         })
     }
 
@@ -197,9 +204,7 @@ impl<S: Storage> Repository<S> {
         let mut outbox = None;
         if !c.queue.is_empty() {
             let mut o = self.outbox.clone();
-            for (kind, id, rev) in c.queue {
-                outbox::queue(&mut o, kind, id, rev);
-            }
+            outbox::queue_all(&mut o, c.queue);
             c.writes
                 .push(Write::Put(OUTBOX.into(), serde_json::to_vec(&o)?));
             outbox = Some(o);
@@ -238,10 +243,11 @@ impl<S: Storage> Repository<S> {
         revisions: &[String],
         sync: Option<SyncState>,
     ) -> io::Result<()> {
+        let acked: HashSet<&String> = revisions.iter().collect();
         let kept: Vec<Op> = self
             .outbox
             .iter()
-            .filter(|o| !revisions.contains(&o.queue_revision))
+            .filter(|o| !acked.contains(&o.queue_revision))
             .cloned()
             .collect();
         let mut batch = Vec::new();
@@ -349,50 +355,33 @@ impl<S: Storage> Repository<S> {
             .collect()
     }
 
-    fn delete_into(&mut self, c: &mut Change, id: &str) {
-        let ids = self.manifest.subtree(id);
-        let rev = self.queue(c, OpKind::DeleteNode, Some(id));
-        for i in ids {
-            c.writes.push(Write::Delete(content(&i)));
-            c.writes.push(Write::Delete(media(&i)));
-            c.entries.push((i.clone(), Entry::deleted(&i, &rev)));
-        }
-    }
-
-    /// Tombstones the node and all its descendants.
-    pub fn delete(&mut self, id: &str) -> io::Result<()> {
-        self.live(id)?;
-        let mut c = Change::default();
-        self.delete_into(&mut c, id);
-        self.commit(c)
-    }
-
     pub fn save_document(&mut self, id: &str, doc: &Document, now: u64) -> io::Result<()> {
         let mut c = Change::default();
-        self.stage_document(&mut c, id, doc, now)?;
+        let node = self.live(id)?;
+        self.stage_document(&mut c, node, doc, now)?;
         self.commit(c)
     }
 
     fn stage_document(
         &mut self,
         c: &mut Change,
-        id: &str,
+        mut node: Node,
         doc: &Document,
         now: u64,
     ) -> io::Result<()> {
-        let mut node = self.live(id)?;
+        let id = node.id.clone();
         let bytes = doc.encode();
         for r in refs(&bytes)? {
             if let Some(b) = doc.blobs.get(&r) {
                 self.stage_media(c, &r, &b)?;
             }
         }
-        c.writes.push(Write::Put(content(id), bytes));
+        c.writes.push(Write::Put(content(&id), bytes));
         node.modified_at = now;
         node.file_type.get_or_insert_with(|| TYPE_DOC.into());
-        c.entries.push((id.into(), self.entry_for(&node, None)?));
-        self.queue(c, push(), Some(id));
-        self.queue(c, OpKind::UpsertNode, Some(id));
+        c.entries.push((id.clone(), self.entry_for(&node, None)?));
+        self.queue(c, push(), Some(&id));
+        self.queue(c, OpKind::UpsertNode, Some(&id));
         Ok(())
     }
 
@@ -466,17 +455,17 @@ impl<S: Storage> Repository<S> {
             .map(|n| n.id.clone())
             .collect();
         let mut c = Change::default();
-        let mut removed = Vec::new();
+        let mut expired = Vec::new();
         let mut keep = HashMap::new();
         for id in candidates {
             let t = since.remove(&id).unwrap_or(now);
             if now.saturating_sub(t) >= MEDIA_TTL_MS {
-                self.delete_into(&mut c, &id);
-                removed.push(id);
+                expired.push(id);
             } else {
                 keep.insert(id, t);
             }
         }
+        let removed = self.delete_into(&mut c, &expired);
         c.writes
             .push(Write::Put(UNUSED.into(), serde_json::to_vec(&keep)?));
         self.commit(c)?;

@@ -2,7 +2,7 @@ use std::rc::Rc;
 
 use gpui::{ClipboardItem, Context, Global, Window};
 
-use super::CanvasView;
+use super::{CanvasView, visible_center};
 use crate::session::Clipboard;
 
 /// The system clipboard's text while a canvas selection is on it.
@@ -37,8 +37,7 @@ impl CanvasView {
     pub(super) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = cx.read_from_clipboard().and_then(|item| item.text());
         let ours = text.as_deref() == Some(LABEL);
-        let size = window.viewport_size();
-        let center = [size.width.as_f32() / 2.0, size.height.as_f32() / 2.0];
+        let center = visible_center(window, cx);
         if let Some(copied) = cx
             .try_global::<Copied>()
             .filter(|_| ours)

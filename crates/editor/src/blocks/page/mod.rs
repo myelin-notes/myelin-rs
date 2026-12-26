@@ -453,6 +453,16 @@ struct Built {
     used: bool,
 }
 
+struct KeysBound;
+
+impl gpui::Global for KeysBound {}
+
+pub(crate) struct Aside {
+    built: HashMap<BlockId, Built>,
+    marks: HashMap<BlockId, Marks>,
+    pending: bool,
+}
+
 pub struct PageRenderer {
     system: Arc<WindowTextSystem>,
     marks: HashMap<BlockId, Marks>,
@@ -460,7 +470,6 @@ pub struct PageRenderer {
     tick: u64,
     editing: Option<BlockId>,
     state: Option<Entity<PageEditor>>,
-    bound: bool,
     pending: bool,
     ink: [f32; 4],
     paper: [f32; 4],
@@ -611,7 +620,6 @@ impl PageRenderer {
             tick: 0,
             editing: None,
             state: None,
-            bound: false,
             pending: false,
             ink: [0.0, 0.0, 0.0, 1.0],
             paper: [1.0; 4],
@@ -691,7 +699,12 @@ impl PageRenderer {
                     },
                 );
             }
-            let marks = &self.marks[&id].rects;
+            // Find highlights belong to the live view only.
+            let marks = if ctx.still {
+                &[]
+            } else {
+                self.marks[&id].rects.as_slice()
+            };
 
             let mut hasher = DefaultHasher::new();
             (
@@ -856,6 +869,22 @@ impl PageRenderer {
         }
     }
 
+    /// Lifts the on-screen quad caches out while a thumbnail is prepared.
+    pub(crate) fn set_aside(&mut self) -> Aside {
+        Aside {
+            built: std::mem::take(&mut self.built),
+            marks: std::mem::take(&mut self.marks),
+            pending: std::mem::take(&mut self.pending),
+        }
+    }
+
+    /// Puts them back; whether the thumbnail was short of glyphs.
+    pub(crate) fn restore(&mut self, aside: Aside) -> bool {
+        self.built = aside.built;
+        self.marks = aside.marks;
+        std::mem::replace(&mut self.pending, aside.pending)
+    }
+
     pub fn end_frame(&mut self, flow: &Flow) {
         self.built.retain(|_, b| std::mem::take(&mut b.used));
         for b in self.built.values_mut() {
@@ -1002,7 +1031,9 @@ impl PageRenderer {
         if std::mem::take(&mut self.pending) {
             window.request_animation_frame();
         }
-        if !std::mem::replace(&mut self.bound, true) {
+        // A new renderer is made for every note, but the keymap is the app's.
+        if !cx.has_global::<KeysBound>() {
+            cx.set_global(KeysBound);
             cx.bind_keys(ui::bindings());
         }
 

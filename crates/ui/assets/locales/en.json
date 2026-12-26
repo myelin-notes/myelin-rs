@@ -37,6 +37,27 @@
       "year": {
         "other": "{count} years ago"
       }
+    },
+    "relativeTimeShort": {
+      "minute": {
+        "other": "{count} min ago"
+      },
+      "hour": {
+        "other": "{count} hr ago"
+      },
+      "day": {
+        "one": "{count} day ago",
+        "other": "{count} days ago"
+      },
+      "week": {
+        "other": "{count} wk ago"
+      },
+      "month": {
+        "other": "{count} mo ago"
+      },
+      "year": {
+        "other": "{count} yr ago"
+      }
     }
   },
   "plan": {
@@ -105,7 +126,12 @@
     "close": "Close sidebar",
     "resize": "Resize sidebar",
     "resizeTags": "Resize tags",
-    "graph": "Open graph"
+    "graph": "Open graph",
+    "openSettings": "Open repository settings",
+    "synced": "Synced with GitHub · {when}",
+    "syncedNever": "Synced with GitHub",
+    "syncing": "Syncing with GitHub…",
+    "savedLocally": "Saved on this device"
   },
   "commandPalette": {
     "title": "Command Palette",
@@ -162,6 +188,14 @@
   },
   "library": {
     "title": "Digital Library",
+    "deleted": {
+      "one": "Deleted {count} item",
+      "other": "Deleted {count} items"
+    },
+    "undo": "Undo",
+    "editFailed": "Couldn't save that change: {reason}",
+    "noteSaveFailed": "Couldn't save your note: {reason}",
+    "notReady": "The library isn't ready yet.",
     "emptyState": {
       "title": "Your library is empty",
       "description": "Create a canvas to start collecting ideas, notes, and research.",
@@ -367,7 +401,8 @@
       "selectedCount": {
         "one": "{count} item",
         "other": "{count} items"
-      }
+      },
+      "unavailable": "Couldn't open the repository."
     },
     "templates": {
       "title": "Templates",
@@ -404,6 +439,7 @@
     },
     "itemMenu": {
       "moveTo": "Move to…",
+      "searchFolders": "Search folders",
       "moveHere": "Move here",
       "workspace": "Workspace",
       "back": "Back",
@@ -431,6 +467,17 @@
       "available": "Available",
       "createNew": "Create new tag",
       "placeholder": "Tag name..."
+    },
+    "problem": {
+      "back": "Back to library",
+      "unsupportedTitle": "Preview unavailable",
+      "unsupported": "{kind} files can be stored here, but opening them is not supported yet.",
+      "missingTitle": "File not found",
+      "missing": "That note no longer exists.",
+      "damagedTitle": "This note couldn't be read",
+      "damaged": "The file was left as it is.",
+      "notReadyTitle": "Library not ready",
+      "notReady": "The library isn't ready yet."
     }
   },
   "flagsPage": {

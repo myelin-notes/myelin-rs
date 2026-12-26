@@ -96,11 +96,11 @@ fn own_id(e: &ElementHandle) -> Option<Id> {
     }
 }
 
-pub(crate) fn world_ink_geometry(ink: myelin_core::doc::FallbackInk) -> stroke::Geometry {
+pub(crate) fn world_ink_geometry(ink: &myelin_core::doc::FallbackInk) -> stroke::Geometry {
     if ink.wide.is_empty() {
-        stroke::Geometry::Packed(ink.points)
+        stroke::Geometry::Packed(ink.points.clone())
     } else {
-        stroke::Geometry::Wide(ink.wide)
+        stroke::Geometry::Wide(ink.wide.clone())
     }
 }
 
@@ -248,11 +248,38 @@ pub struct Session {
 }
 
 impl Session {
+    /// Carries over what the user chose in the toolbar; everything else belongs to one note.
+    pub fn take_choices(&mut self, from: &Session) {
+        self.pen = from.pen;
+        self.highlighter = from.highlighter;
+        self.eraser = from.eraser;
+        self.pen_barrel_immediate = from.pen_barrel_immediate;
+        self.swatches = from.swatches.clone();
+        self.text_style = from.text_style.clone();
+        self.tool = from.tool;
+        self.previous = from.previous;
+        self.hardware = from.hardware;
+        self.select_mode = from.select_mode;
+        self.tap_through_ink = from.tap_through_ink;
+        self.zoom_locked = from.zoom_locked;
+        self.ruler = from.ruler;
+        self.flag_types = from.flag_types.clone();
+        self.flag_type = from.flag_type.clone();
+    }
+
     pub fn active_layer(&self, doc: &Document) -> Option<LayerId> {
         let layers = doc.layers();
         match &self.active {
             Some(a) if layers.iter().any(|l| l.id == *a) => Some(*a),
             _ => layers.last().map(|l| l.id),
+        }
+    }
+
+    /// Deselects strokes, whose handles are array positions that a merged change can move.
+    pub fn drop_stroke_selection(&mut self, doc: &Document) {
+        let stroke = |e: &ElementHandle| matches!(e, ElementHandle::Stroke { .. });
+        if self.selected.as_ref().is_some_and(stroke) || self.sel.group.iter().any(stroke) {
+            self.select(doc, None);
         }
     }
 
@@ -343,6 +370,13 @@ impl Session {
         let id = self.active_layer(doc).unwrap_or_else(|| doc.add_layer());
         self.active = Some(id);
         id
+    }
+
+    pub(crate) fn gesturing(&self) -> bool {
+        self.live.is_some()
+            || self.snapped.is_some()
+            || self.finger_drag.is_some()
+            || !self.sel.is_idle()
     }
 
     pub fn animating(&self) -> bool {

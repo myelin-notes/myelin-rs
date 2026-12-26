@@ -1,7 +1,7 @@
 use super::*;
 use crate::anchor::{Hang, PageInkPlacement, PdfInkPlacement, Placement, PreviousInkLocation};
 use crate::transform::Affine;
-use yrs::{Assoc, IndexedSequence, StickyIndex};
+use yrs::{Assoc, IndexedSequence, StickyIndex, Transaction};
 
 mod copy;
 mod remove;
@@ -79,7 +79,14 @@ pub(super) struct RegisteredInk {
     cut: Option<strokes::SourcePiece>,
     suppressed: bool,
     inherited_from: Option<Id>,
+    /// As last placed in the world. An edit replaces the whole entry, so only the place can go stale.
+    shown: RefCell<Option<(WorldAffine, Arc<FallbackInk>)>>,
 }
+
+pub(super) type WorldInk = Vec<Arc<FallbackInk>>;
+
+/// An offset and a uniform scale.
+type WorldAffine = ([f32; 2], f32);
 
 impl RegisteredInk {
     pub(super) fn source(&self) -> Id {
@@ -443,6 +450,7 @@ impl Document {
                 cut: None,
                 suppressed: false,
                 inherited_from: None,
+                shown: RefCell::default(),
             },
         );
         if moved.is_some() {
@@ -562,6 +570,7 @@ impl Document {
                         cut: None,
                         suppressed: false,
                         inherited_from: None,
+                        shown: RefCell::default(),
                     })
                 });
                 if old.as_ref().map(|entry| &entry.placement)
@@ -796,6 +805,7 @@ impl Document {
                         cut: Some(piece),
                         suppressed: false,
                         inherited_from: inherited.then_some(source),
+                        shown: RefCell::default(),
                     },
                 );
                 *clash |= replaced.is_some_and(|old| old.owner != owner);
@@ -1000,16 +1010,29 @@ impl Document {
         }
     }
 
-    pub fn fallback_ink(&self) -> Vec<FallbackInk> {
+    pub fn fallback_ink(&self) -> Vec<Arc<FallbackInk>> {
+        self.listed_ink(0, |txn, id, rects| self.read_fallback_ink(txn, id, rects))
+    }
+
+    fn listed_ink<'a>(
+        &'a self,
+        list: usize,
+        read: impl Fn(&Transaction<'a>, Id, &mut pdf::PdfRects) -> Option<Arc<FallbackInk>>,
+    ) -> WorldInk {
         if self.unprojected_ink.is_empty() {
             return Vec::new();
         }
+        if let Some((rev, ink)) = &self.world_ink.borrow()[list]
+            && *rev == self.blocks_rev
+        {
+            return ink.clone();
+        }
         let txn = self.doc.transact();
         let mut rects = Default::default();
-        self.unprojected_ink
-            .iter()
-            .filter_map(|&id| self.read_fallback_ink(&txn, id, &mut rects))
-            .collect()
+        let ids = self.unprojected_ink.iter();
+        let ink: WorldInk = ids.filter_map(|&id| read(&txn, id, &mut rects)).collect();
+        self.world_ink.borrow_mut()[list] = Some((self.blocks_rev, ink.clone()));
+        ink
     }
 
     pub fn fallback_ink_layer(&self, page: BlockId, id: Id) -> Option<LayerId> {
@@ -1070,24 +1093,24 @@ impl Document {
     }
 
     /// Resolved PDF annotations in world coordinates. Missing targets are exposed by fallback_ink.
-    pub fn pdf_ink(&self) -> Vec<FallbackInk> {
-        if self.unprojected_ink.is_empty() {
-            return Vec::new();
-        }
-        let txn = self.doc.transact();
-        let mut rects = Default::default();
-        self.unprojected_ink
-            .iter()
-            .filter_map(|&id| self.read_pdf_ink(&txn, id, &mut rects))
-            .collect()
+    pub fn pdf_ink(&self) -> Vec<Arc<FallbackInk>> {
+        self.listed_ink(1, |txn, id, rects| self.read_pdf_ink(txn, id, rects))
     }
 
-    pub(super) fn read_pdf_ink(
+    /// PDF or fallback ink by its id, in world coordinates.
+    pub fn world_ink_of(&self, page: BlockId, id: Id) -> Option<Arc<FallbackInk>> {
+        let txn = self.doc.transact();
+        self.read_pdf_ink(&txn, id, &mut Default::default())
+            .or_else(|| self.read_fallback_ink(&txn, id, &mut Default::default()))
+            .filter(|ink| ink.page == page)
+    }
+
+    fn read_pdf_ink(
         &self,
         txn: &impl ReadTxn,
         id: Id,
         rects: &mut pdf::PdfRects,
-    ) -> Option<FallbackInk> {
+    ) -> Option<Arc<FallbackInk>> {
         let entry = self.registered_ink.get(&id)?;
         let AttachedInk::Pdf(place) = &entry.placement else {
             return None;
@@ -1126,12 +1149,12 @@ impl Document {
             .find(|id| self.layers.iter().any(|layer| layer.id == *id))
     }
 
-    pub(super) fn read_fallback_ink(
+    fn read_fallback_ink(
         &self,
         txn: &impl ReadTxn,
         id: Id,
         rects: &mut pdf::PdfRects,
-    ) -> Option<FallbackInk> {
+    ) -> Option<Arc<FallbackInk>> {
         let entry = self.registered_ink.get(&id)?;
         let layer = self.fallback_ink_layer_in(txn, entry.placement.frame(), id, rects)?;
         Self::world_ink(txn, entry, layer, entry.placement.fallback())
@@ -1141,22 +1164,30 @@ impl Document {
         txn: &impl ReadTxn,
         entry: &RegisteredInk,
         layer: LayerId,
-        affine: ([f32; 2], f32),
-    ) -> Option<FallbackInk> {
+        affine: WorldAffine,
+    ) -> Option<Arc<FallbackInk>> {
+        if let Some((at, ink)) = &*entry.shown.borrow()
+            && *at == affine
+            && ink.layer == layer
+        {
+            return Some(ink.clone());
+        }
         let points = Self::posed_points(txn, entry, affine)?;
         let bounds = points.bounds();
         let (points, wide) = match points {
             stroke::Geometry::Packed(points) => (points, Vec::new()),
             stroke::Geometry::Wide(points) => (Vec::new(), points),
         };
-        Some(FallbackInk {
+        let ink = Arc::new(FallbackInk {
             id: entry.id,
             layer,
             page: entry.placement.frame(),
             points,
             wide,
             bounds,
-        })
+        });
+        *entry.shown.borrow_mut() = Some((affine, ink.clone()));
+        Some(ink)
     }
 
     pub fn unresolved_ink(&self) -> Vec<UnresolvedInk> {

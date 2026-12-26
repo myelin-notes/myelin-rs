@@ -96,7 +96,7 @@ pub fn refresh_interval(then_ms: u64, now_ms: u64) -> Duration {
     }
 }
 
-fn time_ago(cx: &App, then_ms: u64) -> SharedString {
+pub(crate) fn time_ago(cx: &App, then_ms: u64) -> SharedString {
     match ago(then_ms, now_ms()) {
         Ago::Now => ui::t!(cx, common.relativeTime.now),
         Ago::Minutes(n) => ui::t!(cx, common.relativeTime.minute, count = n),
@@ -110,6 +110,19 @@ fn time_ago(cx: &App, then_ms: u64) -> SharedString {
         Ago::Months(n) => ui::t!(cx, common.relativeTime.month, count = n),
         Ago::Years(1) => ui::t!(cx, common.relativeTime.lastYear),
         Ago::Years(n) => ui::t!(cx, common.relativeTime.year, count = n),
+    }
+}
+
+/// `time_ago` for a card, which has room for a few characters only.
+pub(crate) fn time_ago_short(cx: &App, then_ms: u64) -> SharedString {
+    match ago(then_ms, now_ms()) {
+        Ago::Minutes(n) => ui::t!(cx, common.relativeTimeShort.minute, count = n),
+        Ago::Hours(n) => ui::t!(cx, common.relativeTimeShort.hour, count = n),
+        Ago::Days(n) if n > 2 => ui::t!(cx, common.relativeTimeShort.day, count = n),
+        Ago::Weeks(n) if n > 1 => ui::t!(cx, common.relativeTimeShort.week, count = n),
+        Ago::Months(n) if n > 1 => ui::t!(cx, common.relativeTimeShort.month, count = n),
+        Ago::Years(n) if n > 1 => ui::t!(cx, common.relativeTimeShort.year, count = n),
+        _ => time_ago(cx, then_ms),
     }
 }
 
@@ -588,7 +601,12 @@ fn avatar(th: &Theme, url: Option<&str>, fallback: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-fn spinner(id: &'static str, size: Pixels, color: Hsla, reduce_motion: bool) -> AnyElement {
+pub(crate) fn spinner(
+    id: &'static str,
+    size: Pixels,
+    color: Hsla,
+    reduce_motion: bool,
+) -> AnyElement {
     let glyph = icon(icons::LOADER, size, color);
     if reduce_motion {
         return glyph.into_any_element();

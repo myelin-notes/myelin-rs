@@ -141,7 +141,7 @@ impl Shadow {
         Self::drop(0., 0., spread, color)
     }
 
-    pub(crate) fn to_gpui(&self) -> BoxShadow {
+    pub fn to_gpui(&self) -> BoxShadow {
         let s = BoxShadow::new(self.x, self.y, self.color)
             .blur_radius(self.blur)
             .spread_radius(self.spread);

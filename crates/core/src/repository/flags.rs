@@ -81,7 +81,8 @@ impl<S: Storage> Repository<S> {
                 .session(Document::FORMAT)
                 .map_err(invalid)?
                 .update_since(&before);
-            self.stage_document(&mut c, canvas, &doc, now)?;
+            let node = self.live(canvas)?;
+            self.stage_document(&mut c, node, &doc, now)?;
             updates.push((canvas.clone(), update));
         }
         if !updates.is_empty() {

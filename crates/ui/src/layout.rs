@@ -20,10 +20,17 @@ pub struct Layout {
 
 impl Global for Layout {}
 
+/// Lays out as this device class whatever the window says, so tests reach the phone and tablet screens.
+pub struct ForceLayout(pub FormFactor);
+
+impl Global for ForceLayout {}
+
 impl Layout {
     /// Called once per frame by the app root; only writes the global when the class changes.
     pub fn update(window: &Window, cx: &mut App) {
-        let form_factor = if MOBILE {
+        let form_factor = if let Some(forced) = cx.try_global::<ForceLayout>() {
+            forced.0
+        } else if MOBILE {
             // The display's short edge, not the window's, so split-screen or rotation can't turn a tablet into a phone.
             let edge = window.display(cx).map_or_else(
                 || {

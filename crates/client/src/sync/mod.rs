@@ -7,9 +7,12 @@ pub mod loopback;
 mod tokens;
 
 use std::{
+    cell::RefCell,
+    collections::HashMap,
     future::Future,
+    io,
     path::PathBuf,
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, Weak},
     time::{Duration, Instant},
 };
 
@@ -19,10 +22,11 @@ use futures::{
     future::{AbortHandle, abortable},
     select_biased,
 };
-use gpui::{App, AppContext, Context, Entity, Global, Task};
+use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 pub use myelin_core::repository::remote::{Account, Branch, Repo};
 use myelin_core::repository::{
-    FsStorage, Repository, RepositoryConfig, SettingKind,
+    FsStorage, Repository, RepositoryConfig, SettingKind, Settings,
+    library::Library,
     remote::{
         Error, GitHub, HttpClient, Remote, SyncOutcome, begin, branches, exchange, finish,
         oauth::{self, ClientConfig, CredentialStore, OAuthTokens, now_ms},
@@ -30,6 +34,7 @@ use myelin_core::repository::{
     },
 };
 
+use crate::writer::{Delta, Queue, Touched, transact};
 use auth::Browser;
 use http::Http;
 pub(crate) use http::install_provider;
@@ -65,6 +70,8 @@ pub struct RepositoryStatus {
     pub data_version: u64,
     /// A manual `sync_now` is queued or running.
     pub refresh_pending: bool,
+    /// The stored sign-in was looked for and there is none.
+    pub needs_sign_in: bool,
 }
 
 impl RepositoryStatus {
@@ -79,6 +86,7 @@ impl RepositoryStatus {
             last_error: None,
             data_version: 0,
             refresh_pending: false,
+            needs_sign_in: false,
         }
     }
 }
@@ -98,8 +106,15 @@ pub struct Owners {
 
 type Job = Box<dyn FnOnce(&mut App) + Send>;
 
+/// A repository just opened, with what was read from it off the UI thread.
+struct Opened {
+    repository: SharedRepository,
+    library: Box<Library>,
+    settings: Box<Settings>,
+}
+
 enum Update {
-    Repository(SharedRepository),
+    Opened(Opened),
     Status(RepositoryStatus),
     Refreshed,
 }
@@ -107,7 +122,27 @@ enum Update {
 enum Msg {
     Job(Job),
     Update(u64, Update),
+    /// Keyed by the repository rather than the worker, which a new sign-in replaces.
+    Delta {
+        repository: SharedRepository,
+        delta: Box<Delta>,
+        local: bool,
+    },
 }
+
+pub enum RepoEvent {
+    Opened {
+        repository: SharedRepository,
+        /// Taken by the one subscriber that keeps it.
+        library: RefCell<Option<Box<Library>>>,
+    },
+    Changed(Box<Delta>),
+    /// The config now names another repository; `Opened` follows.
+    Switched,
+}
+
+/// The open repositories by folder, so one never has two instances writing it.
+type OpenRepositories = Arc<Mutex<HashMap<PathBuf, Weak<Mutex<Repository<FsStorage>>>>>>;
 
 /// Runs closures on the main thread for background tasks; gpui's platform calls need it.
 #[derive(Clone)]
@@ -132,6 +167,7 @@ struct Env {
     main: Main,
     epoch: u64,
     root: Option<PathBuf>,
+    opened: OpenRepositories,
 }
 
 enum Wake {
@@ -148,6 +184,8 @@ struct Reporter {
     main: Main,
     epoch: u64,
     status: RepositoryStatus,
+    /// As last sent to the UI.
+    settings: Settings,
 }
 
 impl Reporter {
@@ -191,15 +229,23 @@ fn message(e: &Error) -> String {
     }
 }
 
+fn recovered(
+    repo: &Mutex<Repository<FsStorage>>,
+) -> myelin_core::repository::remote::Result<std::sync::MutexGuard<'_, Repository<FsStorage>>> {
+    let mut repo = repo.lock().unwrap();
+    repo.recover()?;
+    Ok(repo)
+}
+
 async fn sync_once(
     repo: &Mutex<Repository<FsStorage>>,
     remote: &impl Remote,
 ) -> myelin_core::repository::remote::Result<SyncOutcome> {
     for _ in 0..ATTEMPTS {
-        let begun = begin(&mut repo.lock().unwrap())?;
+        let begun = begin(&mut *recovered(repo)?)?;
         match exchange(remote, begun).await {
             Err(Error::HeadMoved) => continue,
-            x => return finish(&mut repo.lock().unwrap(), x?),
+            x => return finish(&mut *recovered(repo)?, x?),
         }
     }
     Err(Error::HeadMoved)
@@ -209,7 +255,7 @@ async fn sync_once(
 async fn cycle(
     env: &Env,
     report: &mut Reporter,
-    repo: &Mutex<Repository<FsStorage>>,
+    repo: &SharedRepository,
     remote: &impl Remote,
 ) -> bool {
     let mut run = Box::pin(sync_once(repo, remote).fuse());
@@ -230,8 +276,28 @@ async fn cycle(
             report.status.online = true;
             report.status.last_error = None;
             report.status.last_remote_sync_at = Some(now_ms());
-            if !outcome.changes.changed.is_empty() || !outcome.changes.deleted.is_empty() {
+            let changed = outcome.changes.changed;
+            let mut ids = outcome.changes.deleted;
+            if !changed.is_empty() || !ids.is_empty() {
                 report.status.data_version += 1;
+            }
+            ids.extend_from_slice(&changed);
+            let mut repo_now = repo.lock().unwrap();
+            let delta = Delta::of(
+                &mut repo_now,
+                Touched {
+                    ids,
+                    content: changed,
+                },
+            );
+            let nodes = !delta.upserted.is_empty() || !delta.removed.is_empty();
+            if delta.full || nodes || delta.settings != report.settings {
+                report.settings = delta.settings.clone();
+                let _ = env.main.0.unbounded_send(Msg::Delta {
+                    repository: repo.clone(),
+                    delta: Box::new(delta),
+                    local: false,
+                });
             }
         }
         Err(e) => {
@@ -248,7 +314,7 @@ async fn cycle(
 async fn session(
     env: &Env,
     report: &mut Reporter,
-    repo: &Mutex<Repository<FsStorage>>,
+    repo: &SharedRepository,
     remote: &impl Remote,
     wake: &mut mpsc::Receiver<Wake>,
 ) -> bool {
@@ -296,29 +362,52 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
         main: env.main.clone(),
         epoch: env.epoch,
         status: RepositoryStatus::new(config.clone()),
+        settings: Settings::default(),
     };
     report.send();
     let Some(dir) = env.root.as_ref().map(|r| r.join(config.storage_dir())) else {
         return report.stop(Some("No app data directory is available.".into()));
     };
     let github = matches!(config, RepositoryConfig::GitHub { .. });
-    let opened = if github {
-        Repository::open_tracked(FsStorage(dir))
-    } else {
-        Repository::open(FsStorage(dir))
+    let opened = {
+        let mut open = env.opened.lock().unwrap();
+        open.retain(|_, r| r.strong_count() > 0);
+        match open.get(&dir).and_then(Weak::upgrade) {
+            Some(repo) => Ok(repo),
+            None => {
+                let storage = FsStorage(dir.clone());
+                let repo = if github {
+                    Repository::open_tracked(storage)
+                } else {
+                    Repository::open(storage)
+                };
+                repo.map(|r| {
+                    let repo = Arc::new(Mutex::new(r));
+                    open.insert(dir, Arc::downgrade(&repo));
+                    repo
+                })
+            }
+        }
     };
     let repo = match opened {
-        Ok(r) => Arc::new(Mutex::new(r)),
+        Ok(r) => r,
         Err(e) => return report.stop(Some(format!("Could not open the repository: {e}"))),
     };
-    let _ = env
-        .main
-        .0
-        .unbounded_send(Msg::Update(env.epoch, Update::Repository(repo.clone())));
     {
         let r = repo.lock().unwrap();
         report.status.pending_remote_writes = r.outbox().len();
         report.status.last_remote_sync_at = r.sync_state().last_remote_sync_at;
+        report.settings = r.settings().clone();
+        // Sent under the lock, so no later write's delta can overtake it.
+        let opened = Opened {
+            repository: repo.clone(),
+            library: Box::new(Library::new(r.manifest())),
+            settings: Box::new(report.settings.clone()),
+        };
+        let _ = env
+            .main
+            .0
+            .unbounded_send(Msg::Update(env.epoch, Update::Opened(opened)));
     }
     let RepositoryConfig::GitHub {
         owner,
@@ -347,6 +436,7 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
         let Some(credentials) = credentials else {
             report.status.initializing = false;
             report.status.online = false;
+            report.status.needs_sign_in = true;
             report.send();
             env.http.sleep(READINESS_RETRY).await;
             continue;
@@ -357,6 +447,7 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
             Err(e) => return report.stop(Some(e.to_string())),
         };
         report.status.online = true;
+        report.status.needs_sign_in = false;
         if !session(&env, &mut report, &repo, &remote, &mut wake).await {
             return;
         }
@@ -408,6 +499,10 @@ pub struct RepositorySync {
     status: RepositoryStatus,
     root: Option<PathBuf>,
     repository: Option<SharedRepository>,
+    /// The open repository's settings as last read or written; no frame has to lock for them.
+    settings: Option<Settings>,
+    queue: Queue,
+    opened: OpenRepositories,
     /// The swatches the toolbar was last given, and what it held when there was nowhere to save it.
     shown_colors: serde_json::Value,
     unsaved_colors: Option<serde_json::Value>,
@@ -419,6 +514,8 @@ pub struct RepositorySync {
     last_manual: Option<Instant>,
     _pump: Task<()>,
 }
+
+impl EventEmitter<RepoEvent> for RepositorySync {}
 
 struct GlobalSync(Entity<RepositorySync>);
 
@@ -441,6 +538,17 @@ impl RepositorySync {
             while let Some(msg) = rx.next().await {
                 match msg {
                     Msg::Job(job) => cx.update(|cx| job(cx)),
+                    Msg::Delta {
+                        repository,
+                        delta,
+                        local,
+                    } => {
+                        let applied = this
+                            .update(cx, |s, cx| s.apply_delta(&repository, delta, local, cx));
+                        if applied.is_err() {
+                            return;
+                        }
+                    }
                     Msg::Update(epoch, update) => {
                         if this.update(cx, |s, cx| s.apply(epoch, update, cx)).is_err() {
                             return;
@@ -454,6 +562,9 @@ impl RepositorySync {
             status: RepositoryStatus::new(config),
             root: platform_adapter::app_data_dir(),
             repository: None,
+            settings: None,
+            queue: Queue::default(),
+            opened: OpenRepositories::default(),
             shown_colors: Default::default(),
             unsaved_colors: None,
             main: Main(tx),
@@ -473,7 +584,14 @@ impl RepositorySync {
             return;
         }
         match update {
-            Update::Repository(r) => self.repository = Some(r),
+            Update::Opened(opened) => {
+                self.repository = Some(opened.repository.clone());
+                self.settings = Some(*opened.settings);
+                cx.emit(RepoEvent::Opened {
+                    repository: opened.repository,
+                    library: RefCell::new(Some(opened.library)),
+                });
+            }
             Update::Status(s) => {
                 self.status = RepositoryStatus {
                     refresh_pending: self.status.refresh_pending,
@@ -485,15 +603,89 @@ impl RepositorySync {
         cx.notify();
     }
 
+    fn apply_delta(
+        &mut self,
+        repository: &SharedRepository,
+        delta: Box<Delta>,
+        local: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !self
+            .repository
+            .as_ref()
+            .is_some_and(|r| Arc::ptr_eq(r, repository))
+        {
+            return;
+        }
+        if self.settings.as_ref() != Some(&delta.settings)
+            || self.status.pending_remote_writes != delta.pending
+        {
+            self.settings = Some(delta.settings.clone());
+            self.status.pending_remote_writes = delta.pending;
+            cx.notify();
+        }
+        cx.emit(RepoEvent::Changed(delta));
+        if local {
+            self.wake();
+        }
+    }
+
+    fn wake(&mut self) {
+        // A full channel already holds a pending wake.
+        if let Some(w) = &mut self.worker {
+            let _ = w.wake.try_send(Wake::Edit);
+        }
+    }
+
+    /// Runs `job` off the UI thread, after every job queued before it. It runs even if the result is dropped.
+    pub fn run<T: Send + 'static>(
+        &self,
+        cx: &App,
+        job: impl FnOnce() -> T + Send + 'static,
+    ) -> oneshot::Receiver<T> {
+        let (tx, rx) = oneshot::channel();
+        if self.queue.push(move || drop(tx.send(job()))) {
+            let queue = self.queue.clone();
+            cx.background_executor()
+                .spawn(async move { queue.drain() })
+                .detach();
+        }
+        rx
+    }
+
+    /// Queues an edit of `repository`, which need not be the open one, and reports what it changed.
+    pub fn write<T: Send + 'static>(
+        &self,
+        cx: &App,
+        repository: SharedRepository,
+        edit: impl FnOnce(&mut Repository<FsStorage>) -> io::Result<(T, Touched)> + Send + 'static,
+    ) -> oneshot::Receiver<io::Result<T>> {
+        let main = self.main.clone();
+        self.run(cx, move || {
+            transact(&repository, edit, |delta| {
+                let _ = main.0.unbounded_send(Msg::Delta {
+                    repository: repository.clone(),
+                    delta: Box::new(delta),
+                    local: true,
+                });
+            })
+        })
+    }
+
+    /// Finishes every queued job on this thread; only for quitting and backgrounding.
+    pub fn drain(&self) {
+        self.queue.drain();
+    }
+
     fn start(&mut self, cx: &mut Context<Self>) {
         self.epoch += 1;
-        self.repository = None;
         self.status = RepositoryStatus::new(self.status.config.clone());
         let env = Env {
             http: self.http.clone(),
             main: self.main.clone(),
             epoch: self.epoch,
             root: self.root.clone(),
+            opened: self.opened.clone(),
         };
         let (tx, rx) = mpsc::channel(1);
         let task = cx
@@ -510,7 +702,12 @@ impl RepositorySync {
         &self.status
     }
 
-    /// The local repository, once opened. Editing it directly needs `local_changed` afterwards.
+    /// The open repository's settings.
+    pub fn settings(&self) -> Option<&Settings> {
+        self.settings.as_ref()
+    }
+
+    /// The local repository, once opened. Lock it only off the UI thread, and edit it through `write`.
     pub fn repository(&self) -> Option<&SharedRepository> {
         self.repository.as_ref()
     }
@@ -522,18 +719,20 @@ impl RepositorySync {
             return;
         }
         self.status.config = config;
+        self.repository = None;
+        self.settings = None;
+        cx.emit(RepoEvent::Switched);
         self.start(cx);
     }
 
     /// The repository's swatches, with any added before it opened saved into them.
     fn load_colors(&mut self, cx: &mut Context<Self>) -> Option<serde_json::Value> {
-        let repo = self.repository.as_ref()?;
-        let mut colors = repo.lock().unwrap().settings().colors.clone();
+        let mut colors = self.settings.as_ref()?.colors.clone();
         if let Some(unsaved) = self.unsaved_colors.take() {
             let merged = add_colors(colors.clone(), &unsaved, &self.shown_colors);
             if merged != colors {
                 colors = merged.clone();
-                self.save_colors(merged, cx);
+                self.set_setting(SettingKind::Colors, merged, cx);
             }
         }
         self.shown_colors = colors.clone();
@@ -541,33 +740,39 @@ impl RepositorySync {
     }
 
     fn save_colors(&mut self, colors: serde_json::Value, cx: &mut Context<Self>) {
-        let Some(repo) = &self.repository else {
+        if self.repository.is_none() {
             self.unsaved_colors = Some(colors);
             return;
-        };
-        let saved = repo
-            .lock()
-            .unwrap()
-            .set_setting(SettingKind::Colors, colors);
-        match saved {
-            Ok(()) => self.local_changed(cx),
-            Err(e) => {
-                self.status.last_error = Some(format!("Could not save colors: {e}"));
-                cx.notify();
-            }
         }
+        self.set_setting(SettingKind::Colors, colors, cx);
     }
 
-    /// Call after editing the repository so the change is pushed shortly.
-    pub fn local_changed(&mut self, cx: &mut Context<Self>) {
-        if let Some(repo) = &self.repository {
-            self.status.pending_remote_writes = repo.lock().unwrap().outbox().len();
-            cx.notify();
-        }
-        // A full channel already holds a pending wake.
-        if let Some(w) = &mut self.worker {
-            let _ = w.wake.try_send(Wake::Edit);
-        }
+    /// Stores a repository setting; does nothing before the repository opens.
+    pub fn set_setting(
+        &mut self,
+        kind: SettingKind,
+        value: serde_json::Value,
+        cx: &mut Context<Self>,
+    ) {
+        let (Some(repo), Some(settings)) = (self.repository.clone(), &mut self.settings) else {
+            return;
+        };
+        // Shown at once; the write's delta restores what is stored if it fails.
+        settings.set(kind, value.clone());
+        cx.notify();
+        let saved = self.write(cx, repo, move |r| {
+            r.set_setting(kind, value)?;
+            Ok(((), Touched::default()))
+        });
+        cx.spawn(async move |this, cx| {
+            let Ok(Err(e)) = saved.await else { return };
+            this.update(cx, |s, cx| {
+                s.status.last_error = Some(format!("Could not save settings: {e}"));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     /// Runs a sync now, at most once per five seconds and coalescing repeats, like the legacy refresh.

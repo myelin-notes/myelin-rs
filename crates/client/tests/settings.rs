@@ -24,7 +24,7 @@ fn open(path: std::path::PathBuf) -> (Harness, Rc<RefCell<Option<Entity<Editor>>
         move |window, cx| {
             let e = cx.new(|cx| Editor::new(window, cx));
             *slot.borrow_mut() = Some(e.clone());
-            cx.new(|cx| Shell::new(e, cx))
+            cx.new(|cx| Shell::new(e, window, cx))
         },
     );
     (ui, editor)

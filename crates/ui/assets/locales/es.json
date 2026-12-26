@@ -37,6 +37,26 @@
       "year": {
         "other": "hace {count} años"
       }
+    },
+    "relativeTimeShort": {
+      "minute": {
+        "other": "hace {count} min"
+      },
+      "hour": {
+        "other": "hace {count} h"
+      },
+      "day": {
+        "other": "hace {count} d"
+      },
+      "week": {
+        "other": "hace {count} sem"
+      },
+      "month": {
+        "other": "hace {count} m"
+      },
+      "year": {
+        "other": "hace {count} a"
+      }
     }
   },
   "plan": {
@@ -105,7 +125,12 @@
     "close": "Cerrar barra lateral",
     "resize": "Cambiar tamaño de la barra lateral",
     "resizeTags": "Cambiar tamaño de las etiquetas",
-    "graph": "Abrir grafo"
+    "graph": "Abrir grafo",
+    "openSettings": "Abrir ajustes del repositorio",
+    "synced": "Sincronizado con GitHub · {when}",
+    "syncedNever": "Sincronizado con GitHub",
+    "syncing": "Sincronizando con GitHub…",
+    "savedLocally": "Guardado en este dispositivo"
   },
   "commandPalette": {
     "title": "Paleta de comandos",
@@ -162,6 +187,14 @@
   },
   "library": {
     "title": "Biblioteca Digital",
+    "deleted": {
+      "one": "{count} elemento eliminado",
+      "other": "{count} elementos eliminados"
+    },
+    "undo": "Deshacer",
+    "editFailed": "No se pudo guardar el cambio: {reason}",
+    "noteSaveFailed": "No se pudo guardar tu nota: {reason}",
+    "notReady": "La biblioteca aún no está lista.",
     "emptyState": {
       "title": "Tu biblioteca está vacía",
       "description": "Crea un lienzo para empezar a recopilar ideas, notas e investigación.",
@@ -367,7 +400,8 @@
       "selectedCount": {
         "one": "{count} elemento",
         "other": "{count} elementos"
-      }
+      },
+      "unavailable": "No se pudo abrir el repositorio."
     },
     "templates": {
       "title": "Plantillas",
@@ -404,6 +438,7 @@
     },
     "itemMenu": {
       "moveTo": "Mover a…",
+      "searchFolders": "Buscar carpetas",
       "moveHere": "Mover aquí",
       "workspace": "Espacio de trabajo",
       "back": "Atrás",
@@ -431,6 +466,17 @@
       "available": "Disponibles",
       "createNew": "Crear nueva etiqueta",
       "placeholder": "Nombre de la etiqueta..."
+    },
+    "problem": {
+      "back": "Volver a la biblioteca",
+      "unsupportedTitle": "Vista previa no disponible",
+      "unsupported": "Los archivos {kind} se pueden guardar aquí, pero todavía no se pueden abrir.",
+      "missingTitle": "No se encontró el archivo",
+      "missing": "Esa nota ya no existe.",
+      "damagedTitle": "No se pudo leer esta nota",
+      "damaged": "El archivo se ha dejado tal como estaba.",
+      "notReadyTitle": "La biblioteca no está lista",
+      "notReady": "La biblioteca todavía no está lista."
     }
   },
   "flagsPage": {

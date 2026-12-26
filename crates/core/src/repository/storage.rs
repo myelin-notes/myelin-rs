@@ -84,6 +84,11 @@ pub trait Storage {
     fn delete(&self, key: &str) -> io::Result<()>;
     fn list(&self, prefix: &str) -> io::Result<Vec<String>>;
 
+    /// `read` of each key, in order.
+    fn read_many(&self, keys: &[String]) -> io::Result<Vec<Option<Vec<u8>>>> {
+        keys.iter().map(|k| self.read(k)).collect()
+    }
+
     // ponytail: the batch is written twice (journal, then keys) and never fsynced; upgrade if large media makes that costly.
     /// All-or-nothing across keys: the journal is durable before any key changes, and `recover` finishes it.
     fn apply(&self, batch: &[Op]) -> io::Result<()> {
@@ -161,6 +166,30 @@ impl Storage for FsStorage {
 
     fn delete(&self, key: &str) -> io::Result<()> {
         missing_ok(fs::remove_file(self.path(key)?))
+    }
+
+    // Opening a repository is mostly waiting on one small file per node.
+    fn read_many(&self, keys: &[String]) -> io::Result<Vec<Option<Vec<u8>>>> {
+        const THREADS: usize = 8;
+        let read = |keys: &[String]| {
+            keys.iter()
+                .map(|k| self.read(k))
+                .collect::<io::Result<Vec<_>>>()
+        };
+        if keys.len() < 256 || cfg!(target_family = "wasm") {
+            return read(keys);
+        }
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = keys
+                .chunks(keys.len().div_ceil(THREADS))
+                .map(|part| scope.spawn(move || read(part)))
+                .collect();
+            let mut out = Vec::with_capacity(keys.len());
+            for part in parts {
+                out.extend(part.join().expect("reading thread")?);
+            }
+            Ok(out)
+        })
     }
 
     fn list(&self, prefix: &str) -> io::Result<Vec<String>> {

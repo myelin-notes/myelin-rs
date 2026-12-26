@@ -1,15 +1,27 @@
 #[cfg(not(target_family = "wasm"))]
 pub mod flags;
 #[cfg(not(target_family = "wasm"))]
+pub mod home;
+#[cfg(not(target_family = "wasm"))]
 pub mod models;
 pub mod prefs;
 #[cfg(not(target_family = "wasm"))]
 pub mod repository;
 pub mod settings;
+#[cfg(not(target_family = "wasm"))]
+pub mod sidebar;
+#[cfg(not(target_family = "wasm"))]
+pub mod store;
 pub mod tab_bar;
+#[cfg(not(target_family = "wasm"))]
+pub mod thumbnails;
 pub mod toolbar;
 #[cfg(not(target_family = "wasm"))]
 mod transcription;
+#[cfg(not(target_family = "wasm"))]
+pub mod workspace;
+#[cfg(not(target_family = "wasm"))]
+pub mod writer;
 
 use gpui::{
     App, AppContext, Bounds, QuitMode, TitlebarOptions, WindowBounds, WindowOptions, point, px,
@@ -105,8 +117,10 @@ pub fn run() -> gpui::ApplicationHandle {
                 #[cfg(target_family = "wasm")]
                 toolbar::bind_web_swatches(&editor, cx);
                 toolbar::bind_text_style(&editor, cx);
+                #[cfg(not(target_family = "wasm"))]
+                workspace::init(&editor, window, cx);
                 editor.update(cx, |e, cx| e.focus(window, cx));
-                cx.new(|cx| tab_bar::Shell::new(editor, cx))
+                cx.new(|cx| tab_bar::Shell::new(editor, window, cx))
             },
         )
         .unwrap();

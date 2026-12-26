@@ -37,6 +37,26 @@
       "year": {
         "other": "{count} yıl önce"
       }
+    },
+    "relativeTimeShort": {
+      "minute": {
+        "other": "{count} dk. önce"
+      },
+      "hour": {
+        "other": "{count} sa. önce"
+      },
+      "day": {
+        "other": "{count} gün önce"
+      },
+      "week": {
+        "other": "{count} hf. önce"
+      },
+      "month": {
+        "other": "{count} ay önce"
+      },
+      "year": {
+        "other": "{count} yıl önce"
+      }
     }
   },
   "plan": {
@@ -105,7 +125,12 @@
     "close": "Kenar çubuğunu kapat",
     "resize": "Kenar çubuğunu yeniden boyutlandır",
     "resizeTags": "Etiketleri yeniden boyutlandır",
-    "graph": "Grafiği aç"
+    "graph": "Grafiği aç",
+    "openSettings": "Depo ayarlarını aç",
+    "synced": "GitHub ile eşitlendi · {when}",
+    "syncedNever": "GitHub ile eşitlendi",
+    "syncing": "GitHub ile eşitleniyor…",
+    "savedLocally": "Bu cihaza kaydedildi"
   },
   "commandPalette": {
     "title": "Komut Paleti",
@@ -162,6 +187,14 @@
   },
   "library": {
     "title": "Dijital Kütüphane",
+    "deleted": {
+      "one": "{count} öğe silindi",
+      "other": "{count} öğe silindi"
+    },
+    "undo": "Geri al",
+    "editFailed": "Değişiklik kaydedilemedi: {reason}",
+    "noteSaveFailed": "Notunuz kaydedilemedi: {reason}",
+    "notReady": "Kütüphane henüz hazır değil.",
     "emptyState": {
       "title": "Kütüphaneniz boş",
       "description": "Fikirleri, notları ve araştırmaları toplamaya başlamak için bir tuval oluşturun.",
@@ -367,7 +400,8 @@
       "selectedCount": {
         "one": "{count} öğe",
         "other": "{count} öğe"
-      }
+      },
+      "unavailable": "Depo açılamadı."
     },
     "templates": {
       "title": "Şablonlar",
@@ -404,6 +438,7 @@
     },
     "itemMenu": {
       "moveTo": "Taşı…",
+      "searchFolders": "Klasör ara",
       "moveHere": "Buraya taşı",
       "workspace": "Çalışma alanı",
       "back": "Geri",
@@ -431,6 +466,17 @@
       "available": "Kullanılabilir",
       "createNew": "Yeni etiket oluştur",
       "placeholder": "Etiket adı..."
+    },
+    "problem": {
+      "back": "Kitaplığa dön",
+      "unsupportedTitle": "Önizleme kullanılamıyor",
+      "unsupported": "{kind} dosyaları burada saklanabilir ancak henüz açılamıyor.",
+      "missingTitle": "Dosya bulunamadı",
+      "missing": "Bu not artık yok.",
+      "damagedTitle": "Bu not okunamadı",
+      "damaged": "Dosya olduğu gibi bırakıldı.",
+      "notReadyTitle": "Kitaplık hazır değil",
+      "notReady": "Kitaplık henüz hazır değil."
     }
   },
   "flagsPage": {

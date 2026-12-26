@@ -5,7 +5,10 @@ use gpui::{
     SharedString, Stateful, Svg, Window, div, prelude::*, px, svg,
 };
 
-use crate::{Layout, Theme};
+use crate::{
+    Layout, Theme,
+    theme::{Look, States},
+};
 
 macro_rules! icons {
     ($($name:ident = $file:literal),* $(,)?) => {
@@ -25,6 +28,21 @@ icons! {
     TEXT = "type",
     SIGMA = "sigma",
     PAGE = "file-text",
+    FOLDER = "folder",
+    FOLDER_PLUS = "folder-plus",
+    PANEL_LEFT = "panel-left",
+    SEARCH = "search",
+    CHEVRON_RIGHT = "chevron-right",
+    SORT_A_Z = "arrow-down-a-z",
+    SORT_Z_A = "arrow-down-z-a",
+    CLOCK = "clock",
+    CALENDAR_PLUS = "calendar-plus",
+    REFRESH = "refresh-cw",
+    CANVAS = "layout-grid",
+    TEMPLATE = "layout-template",
+    PICTURE = "image",
+    TABLE = "table-2",
+    FILM = "film",
     PLUS = "plus",
     CORNER = "corner",
     CROSSHAIR = "crosshair",
@@ -81,9 +99,17 @@ icons! {
     BUILDING = "building-2",
     COPY = "copy",
     CUT = "scissors",
+    PENCIL = "pencil",
+    FOLDER_INPUT = "folder-input",
+    TAG = "tag",
+    PALETTE = "palette",
+    HASH = "hash",
     ARROW_UP = "arrow-up",
     ARROW_DOWN = "arrow-down",
     LINK = "link",
+    HOUSE = "house",
+    FILE_QUESTION = "file-question",
+    LIST = "list",
 }
 
 pub fn assets() -> AssetRegistry {
@@ -443,6 +469,19 @@ pub fn menu_item(
     )
 }
 
+/// A menu item for an action that removes something.
+pub fn menu_item_danger(
+    id: impl Into<gpui::ElementId>,
+    glyph: &'static str,
+    label: impl Into<SharedString>,
+    th: &Theme,
+    cx: &App,
+) -> Stateful<Div> {
+    let m = &th.recipes.menu.destructive;
+    let leading = icon(glyph, th.tokens.space.icon_sm, m.rest.text.color);
+    menu_row(id.into(), leading, label.into(), m, th, cx)
+}
+
 pub fn menu_item_with(
     id: impl Into<gpui::ElementId>,
     leading: impl IntoElement,
@@ -450,18 +489,23 @@ pub fn menu_item_with(
     th: &Theme,
     cx: &App,
 ) -> Stateful<Div> {
-    let m = &th.recipes.menu;
-    let (hover, active, focus) = (
-        m.item.hover.clone(),
-        m.item.active.clone(),
-        m.item.hover.clone(),
-    );
-    let label: SharedString = label.into();
-    let id: gpui::ElementId = id.into();
+    let m = &th.recipes.menu.item;
+    menu_row(id.into(), leading, label.into(), m, th, cx)
+}
+
+fn menu_row(
+    id: gpui::ElementId,
+    leading: impl IntoElement,
+    label: SharedString,
+    m: &States<Look>,
+    th: &Theme,
+    cx: &App,
+) -> Stateful<Div> {
+    let (hover, active, focus) = (m.hover.clone(), m.active.clone(), m.hover.clone());
     let item = Theme::fade(
         th.look(
             crate::named(div(), Role::MenuItem, id.clone(), label.clone()),
-            &m.item.rest,
+            &m.rest,
         ),
         &th.tokens.motion.snappy,
     )

@@ -165,6 +165,15 @@ impl Settings {
         (self.fly, self.pinned) = (None, None);
     }
 
+    /// Scrolls to the repository settings once the page has been laid out.
+    pub fn reveal_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.on_next_frame(window, |this, _, cx| {
+            if let Some(i) = SECTIONS.iter().position(|s| matches!(s, Section::Sync)) {
+                this.jump(i, cx);
+            }
+        });
+    }
+
     pub fn scroll(&self) -> &ScrollHandle {
         &self.scroll
     }
@@ -524,7 +533,8 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let p = &th.tokens.palette;
-        let wide = f32::from(window.viewport_size().width) >= RAIL_MIN_WIDTH;
+        let covered = cx.try_global::<editor::Covered>().map_or(0., |c| c.0);
+        let wide = f32::from(window.viewport_size().width) - covered >= RAIL_MIN_WIDTH;
         self.follow(&th, window);
         let active = self.active();
         let gutter = if layout.phone() { px(16.) } else { px(32.) };

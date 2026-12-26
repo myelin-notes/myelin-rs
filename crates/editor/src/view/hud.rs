@@ -25,7 +25,7 @@ pub use style::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
 };
 
-use super::CanvasView;
+use super::{CanvasView, NoteView, centring_size, covered};
 use crate::blocks::page::PageRenderer;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
@@ -110,26 +110,69 @@ pub struct Editor {
     chrome: Entity<Chrome>,
 }
 
+fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrome> {
+    let style = cx.new(|cx| CanvasStyleEditor::canvas(canvas.clone(), cx));
+    let canvas = canvas.clone();
+    cx.new(|cx| Chrome {
+        style,
+        // A new chrome must not take the canvas's past presses as new ones.
+        presses: canvas.read(cx).presses,
+        embed_requests: canvas.read(cx).embed_requests,
+        canvas,
+        popover: None,
+        picker: None,
+        picker_open: false,
+        picker_target: None,
+        flag: Default::default(),
+        embed: None,
+        ink_menu: Cell::new(false),
+        last_bar: Cell::new(None),
+        bar_size: Rc::default(),
+    })
+}
+
 impl Editor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let canvas = cx.new(|cx| CanvasView::new(window, cx));
-        let style = cx.new(|cx| CanvasStyleEditor::canvas(canvas.clone(), cx));
-        let chrome = cx.new(|_| Chrome {
-            style,
-            canvas: canvas.clone(),
-            popover: None,
-            picker: None,
-            picker_open: false,
-            picker_target: None,
-            presses: 0,
-            flag: Default::default(),
-            embed: None,
-            embed_requests: 0,
-            ink_menu: Cell::new(false),
-            last_bar: Cell::new(None),
-            bar_size: Rc::default(),
-        });
+        let chrome = chrome(&canvas, cx);
         Self { canvas, chrome }
+    }
+
+    /// The canvas on screen.
+    pub fn view(&self) -> NoteView {
+        NoteView(self.canvas.clone())
+    }
+
+    /// A canvas for `doc`, or a blank scratch one, to hand to `show`.
+    pub fn new_view(
+        &self,
+        doc: Option<myelin_core::doc::Document>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> NoteView {
+        NoteView(cx.new(|cx| {
+            let mut view = CanvasView::new(window, cx);
+            if let Some(doc) = doc {
+                view.doc = doc;
+            }
+            view
+        }))
+    }
+
+    /// Puts `view` on screen with the current tool choices, and returns the one it replaces.
+    pub fn show(
+        &mut self,
+        view: NoteView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> NoteView {
+        let previous = std::mem::replace(&mut self.canvas, view.0.clone());
+        previous.update(cx, |from, cx| {
+            view.0.update(cx, |to, cx| to.adopt(from, window, cx))
+        });
+        self.chrome = chrome(&self.canvas, cx);
+        cx.notify();
+        NoteView(previous)
     }
 
     pub fn set_pen_barrel_immediate(&self, on: bool, cx: &mut App) {
@@ -651,10 +694,11 @@ impl Chrome {
         let lock = c.session.selected_lock(&c.doc);
         let can_delete = c.session.can_delete_selected(&c.doc);
         let (v, insets) = (window.viewport_size(), c.insets.effective());
+        let left = insets.left.as_f32().max(covered(cx));
         let area = [
-            insets.left.as_f32(),
+            left,
             insets.top.as_f32(),
-            (v.width - insets.left - insets.right).as_f32(),
+            v.width.as_f32() - left - insets.right.as_f32(),
             (v.height - insets.top - insets.bottom).as_f32(),
         ];
         ui::presence("selection-bar", shown.is_some(), th, window, cx, |phase| {
@@ -1176,10 +1220,8 @@ impl Chrome {
             layout,
         )
         .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.ruler), None))
-        .on_click(self.act(|this, window, _| {
-            let v = window.viewport_size();
-            this.session
-                .toggle_ruler([v.width.as_f32(), v.height.as_f32()]);
+        .on_click(self.act(|this, window, cx| {
+            this.session.toggle_ruler(centring_size(window, cx));
         }));
         let bar = ui::bar(th, vertical)
             .child(insert)
@@ -1316,14 +1358,14 @@ impl Chrome {
                 .absolute()
                 .top(insets.top)
                 .bottom(insets.bottom)
-                .left(px(RAIL_EDGE_PX))
+                .left(px(covered(cx) + RAIL_EDGE_PX))
                 .flex()
                 .items_center()
                 .child(rail)
         } else {
             div()
                 .absolute()
-                .left_0()
+                .left(px(covered(cx)))
                 .right_0()
                 .bottom(insets.bottom + px(12.))
                 .flex()
@@ -1366,10 +1408,12 @@ impl Chrome {
                     layout,
                 )
                 .tooltip(ui::tip(ui::t!(cx, canvas.statusBar.fitContent), None))
-                .on_click(self.act(|this, window, _| {
+                .on_click(self.act(|this, window, cx| {
                     let v = window.viewport_size();
+                    let left = covered(cx);
                     this.session
-                        .fit_content(&this.doc, [v.width.as_f32(), v.height.as_f32()]);
+                        .fit_content(&this.doc, [v.width.as_f32() - left, v.height.as_f32()]);
+                    this.session.camera.offset[0] += left / this.session.camera.zoom;
                 })),
             )
             .child(
@@ -1420,7 +1464,8 @@ impl Chrome {
         let insets = c.insets.effective();
         let at = div().absolute().right(px(STATUS_EDGE_PX));
         if layout.phone() {
-            at.top(insets.top + px(14.)).child(col)
+            // Clear of the shell's top bar, 40px on phones.
+            at.top(insets.top + px(54.)).child(col)
         } else {
             at.bottom(insets.bottom + px(14.)).child(col)
         }

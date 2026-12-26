@@ -13,6 +13,7 @@ mod nodes;
 mod page_ink;
 mod palette;
 mod pdf;
+mod save;
 pub use page_ink::UnresolvedInk;
 pub use palette::FIRST_CUSTOM;
 mod placement;
@@ -25,6 +26,7 @@ mod text;
 mod transforms;
 
 use std::{
+    cell::RefCell,
     collections::{BTreeSet, HashMap, HashSet},
     sync::{Arc, Mutex, OnceLock},
 };
@@ -348,6 +350,8 @@ pub struct Document {
     awaiting_ink: HashMap<Arc<str>, HashSet<Id>>,
     projected_ink: HashMap<Id, Id>,
     unprojected_ink: BTreeSet<Id>,
+    /// What `pdf_ink` and `fallback_ink` last found, at that `blocks_rev`.
+    world_ink: RefCell<[Option<(u64, page_ink::WorldInk)>; 2]>,
     routed: HashSet<Arc<str>>,
     /// Placements written for pieces that did not move, which a lock on them must not hold back.
     pinned: HashSet<(Id, Arc<[u8]>)>,
@@ -606,6 +610,7 @@ impl Document {
             awaiting_ink: HashMap::new(),
             projected_ink: HashMap::new(),
             unprojected_ink: BTreeSet::new(),
+            world_ink: RefCell::default(),
             routed: HashSet::new(),
             pinned: HashSet::new(),
             moving_cuts: HashMap::new(),
@@ -2020,12 +2025,8 @@ impl Document {
                     let b = ink.bounds;
                     return Some([b[0] + ox, b[1] + oy, b[2] - b[0], b[3] - b[1]]);
                 }
-                let txn = self.doc.transact();
-                let ink = self
-                    .read_pdf_ink(&txn, *id, &mut Default::default())
-                    .or_else(|| self.read_fallback_ink(&txn, *id, &mut Default::default()))?;
-                let [x, y, right, bottom] = ink.bounds;
-                (ink.page == *page).then_some([x, y, right - x, bottom - y])
+                let [x, y, right, bottom] = self.world_ink_of(*page, *id)?.bounds;
+                Some([x, y, right - x, bottom - y])
             }
         }
     }

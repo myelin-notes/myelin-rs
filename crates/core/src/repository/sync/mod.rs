@@ -60,13 +60,13 @@ pub struct Plan {
 }
 
 #[derive(PartialEq)]
-enum Kind {
+pub(crate) enum Kind {
     Doc,
     Media,
     Opaque,
 }
 
-fn kind(n: &Node) -> Kind {
+pub(crate) fn kind(n: &Node) -> Kind {
     match n.file_type.as_deref() {
         None | Some(TYPE_DOC) => Kind::Doc,
         Some(TYPE_MEDIA) => Kind::Media,
@@ -156,10 +156,13 @@ fn conflicted_name(name: &str, ms: u64) -> String {
 
 /// Applies queued ops onto `m`, a tombstone yielding only to a restore that cites it.
 pub fn replay(m: &mut Manifest, local: &Manifest, ops: &[Op]) -> io::Result<()> {
+    // Shared by a run of deletions; anything that can move or add nodes drops it.
+    let mut children = None;
     for op in ops {
         let id = op.node_id.as_deref().unwrap_or("");
         match &op.kind {
             OpKind::UpsertNode | OpKind::PushNote { .. } => {
+                children = None;
                 let Some(Entry::Live { restored_from, .. }) = local.entries.get(id) else {
                     continue;
                 };
@@ -200,7 +203,8 @@ pub fn replay(m: &mut Manifest, local: &Manifest, ops: &[Op]) -> io::Result<()> 
                 }
             }
             OpKind::DeleteNode => {
-                for i in m.subtree(id) {
+                let map = children.get_or_insert_with(|| m.children());
+                for i in m.subtree_in(map, id) {
                     m.entries
                         .insert(i.clone(), Entry::deleted(&i, &op.queue_revision));
                 }

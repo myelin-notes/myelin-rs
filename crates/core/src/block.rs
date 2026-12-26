@@ -738,6 +738,10 @@ impl Blobs {
     pub fn bytes(&self) -> usize {
         self.map.values().map(|b| b.len()).sum()
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&BlobId, &Arc<[u8]>)> {
+        self.map.iter()
+    }
 }
 
 pub(crate) fn insertion_order(txn: &impl ReadTxn, map: &MapRef) -> u32 {

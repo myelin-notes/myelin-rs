@@ -344,7 +344,11 @@ impl<D: Device> AudioIo<D> {
         }
     }
 
-    fn stop_recording(&mut self, doc: &mut Document) {
+    pub fn recording(&self) -> bool {
+        self.rec.is_some()
+    }
+
+    pub fn stop_recording(&mut self, doc: &mut Document) {
         let Some(mut r) = self.rec.take() else { return };
         r.stream = None;
         r.pump();

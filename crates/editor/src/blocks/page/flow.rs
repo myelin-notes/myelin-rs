@@ -244,6 +244,17 @@ impl Flow {
             .map(|o| o.1)
     }
 
+    pub fn origins(&self, page: BlockId) -> HashMap<Id, [f32; 2]> {
+        let state = self.0.borrow();
+        let entry = state.pages.get(&page);
+        entry.map_or_else(HashMap::new, |e| e.origins.iter().copied().collect())
+    }
+
+    /// Changes with the page's latest layout, and so whenever an origin in it moves.
+    pub fn signature(&self, page: BlockId) -> u64 {
+        self.0.borrow().pages.get(&page).map_or(0, |e| e.sig)
+    }
+
     pub fn contains(&self, page: BlockId) -> bool {
         self.0.borrow().pages.contains_key(&page)
     }

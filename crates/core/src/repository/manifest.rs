@@ -203,12 +203,12 @@ impl Manifest {
             settings: read_json(s, SETTINGS_KEY)?.unwrap_or_default(),
             ..Self::default()
         };
-        for k in s.list(DIR)? {
-            if k.ends_with(META_EXT) {
-                m.insert(read_json(s, &k)?.ok_or_else(|| {
-                    io::Error::new(io::ErrorKind::NotFound, "metadata vanished")
-                })?);
-            }
+        let mut keys = s.list(DIR)?;
+        keys.retain(|k| k.ends_with(META_EXT));
+        for bytes in s.read_many(&keys)? {
+            let bytes = bytes
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "metadata vanished"))?;
+            m.insert(serde_json::from_slice(&bytes)?);
         }
         Ok(m)
     }
@@ -259,20 +259,30 @@ impl Manifest {
         })
     }
 
-    /// `id` and every live descendant.
-    pub fn subtree(&self, id: &str) -> Vec<String> {
-        let mut children: HashMap<&str, Vec<&str>> = HashMap::new();
+    /// Live child ids by parent id.
+    pub fn children(&self) -> HashMap<String, Vec<String>> {
+        let mut children: HashMap<String, Vec<String>> = HashMap::new();
         for n in self.live() {
             if let Some(p) = &n.parent_id {
-                children.entry(p).or_default().push(&n.id);
+                children.entry(p.clone()).or_default().push(n.id.clone());
             }
         }
+        children
+    }
+
+    /// `id` and every live descendant.
+    pub fn subtree(&self, id: &str) -> Vec<String> {
+        self.subtree_in(&self.children(), id)
+    }
+
+    /// `subtree` over a `children` map that may predate deletions, but no other change.
+    pub fn subtree_in(&self, children: &HashMap<String, Vec<String>>, id: &str) -> Vec<String> {
         let mut out = vec![id.to_string()];
         let mut seen = std::collections::HashSet::from([id.to_string()]);
         let mut i = 0;
         while i < out.len() {
             for c in children.get(out[i].as_str()).into_iter().flatten() {
-                if seen.insert(c.to_string()) {
+                if self.node(c).is_some() && seen.insert(c.to_string()) {
                     out.push(c.to_string());
                 }
             }

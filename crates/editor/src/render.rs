@@ -199,7 +199,7 @@ pub struct Frame<'a> {
     pub preview: &'a [[u32; 2]],
     /// World offset that each layer's `moved` ranges are drawn at.
     pub moved_by: [f32; 2],
-    /// Page ink and shape outlines, partitioned by drawing group.
+    /// Shape outlines and ink no store holds, partitioned by drawing group.
     pub anchored: &'a [[u32; 2]],
     /// Full-precision world ink and two trailing zero records.
     pub full: &'a [[u32; 4]],

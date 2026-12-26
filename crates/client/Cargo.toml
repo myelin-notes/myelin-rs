@@ -7,6 +7,7 @@ edition.workspace = true
 editor.workspace = true
 ui.workspace = true
 gpui.workspace = true
+gpui_elements.workspace = true
 platform-adapter.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -29,6 +30,7 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 getrandom = "0.3"
 ring = "0.17"
+image = { version = "0.25", default-features = false, features = ["png"] }
 
 [dev-dependencies]
 ui = { workspace = true, features = ["test-support"] }
@@ -39,4 +41,16 @@ harness = false
 
 [[test]]
 name = "swatches"
+harness = false
+
+[[test]]
+name = "workspace"
+harness = false
+
+[[test]]
+name = "sidebar"
+harness = false
+
+[[test]]
+name = "home"
 harness = false

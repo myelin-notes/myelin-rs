@@ -13,7 +13,7 @@ use crate::{
     render::Quad,
     session::{Handle, Session},
     textures::TextureKey,
-    view::CanvasView,
+    view::{CanvasView, covered, visible_center},
 };
 
 /// Share of the viewport a new image may fill.
@@ -316,7 +316,7 @@ impl CanvasView {
             multiple: true,
             prompt: None,
         });
-        let center = center(window);
+        let center = visible_center(window, cx);
         cx.spawn_in(window, async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
@@ -363,7 +363,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         let vp = window.viewport_size();
-        let vp = [vp.width.as_f32(), vp.height.as_f32()];
+        let vp = [vp.width.as_f32() - covered(cx), vp.height.as_f32()];
         cx.spawn(async move |this, cx| {
             let loaded = match load.await {
                 Ok(bytes) => cx
@@ -400,14 +400,15 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vp = window.viewport_size();
+        let mut vp = window.viewport_size();
+        vp.width -= gpui::px(covered(cx));
         let placed = place(
             &mut self.session,
             &mut self.doc,
             got.bytes.clone(),
             got.size,
             Some(got.url.clone()),
-            center(window),
+            visible_center(window, cx),
             [vp.width.as_f32(), vp.height.as_f32()],
         );
         if placed.is_none() {
@@ -421,7 +422,7 @@ impl CanvasView {
         let Some(item) = cx.read_from_clipboard() else {
             return false;
         };
-        let at = center(window);
+        let at = visible_center(window, cx);
         let mut any = false;
         for entry in item.entries() {
             match entry {
@@ -439,11 +440,6 @@ impl CanvasView {
         }
         any
     }
-}
-
-fn center(window: &Window) -> [f32; 2] {
-    let vp = window.viewport_size();
-    [vp.width.as_f32() / 2.0, vp.height.as_f32() / 2.0]
 }
 
 #[cfg(test)]

@@ -37,6 +37,27 @@
       "year": {
         "other": "il y a {count} ans"
       }
+    },
+    "relativeTimeShort": {
+      "minute": {
+        "other": "il y a {count} min"
+      },
+      "hour": {
+        "other": "il y a {count} h"
+      },
+      "day": {
+        "other": "il y a {count} j"
+      },
+      "week": {
+        "other": "il y a {count} sem."
+      },
+      "month": {
+        "other": "il y a {count} m."
+      },
+      "year": {
+        "one": "il y a {count} an",
+        "other": "il y a {count} ans"
+      }
     }
   },
   "plan": {
@@ -105,7 +126,12 @@
     "close": "Fermer la barre latérale",
     "resize": "Redimensionner la barre latérale",
     "resizeTags": "Redimensionner les étiquettes",
-    "graph": "Ouvrir le graphe"
+    "graph": "Ouvrir le graphe",
+    "openSettings": "Ouvrir les réglages du dépôt",
+    "synced": "Synchronisé avec GitHub · {when}",
+    "syncedNever": "Synchronisé avec GitHub",
+    "syncing": "Synchronisation avec GitHub…",
+    "savedLocally": "Enregistré sur cet appareil"
   },
   "commandPalette": {
     "title": "Palette de commandes",
@@ -162,6 +188,14 @@
   },
   "library": {
     "title": "Bibliothèque numérique",
+    "deleted": {
+      "one": "{count} élément supprimé",
+      "other": "{count} éléments supprimés"
+    },
+    "undo": "Annuler",
+    "editFailed": "Impossible d'enregistrer la modification : {reason}",
+    "noteSaveFailed": "Impossible d'enregistrer votre note : {reason}",
+    "notReady": "La bibliothèque n'est pas encore prête.",
     "emptyState": {
       "title": "Votre bibliothèque est vide",
       "description": "Créez un canevas pour commencer à rassembler idées, notes et recherches.",
@@ -367,7 +401,8 @@
       "selectedCount": {
         "one": "{count} élément",
         "other": "{count} éléments"
-      }
+      },
+      "unavailable": "Impossible d’ouvrir le dépôt."
     },
     "templates": {
       "title": "Modèles",
@@ -404,6 +439,7 @@
     },
     "itemMenu": {
       "moveTo": "Déplacer vers…",
+      "searchFolders": "Rechercher des dossiers",
       "moveHere": "Déplacer ici",
       "workspace": "Espace de travail",
       "back": "Retour",
@@ -431,6 +467,17 @@
       "available": "Disponibles",
       "createNew": "Créer une étiquette",
       "placeholder": "Nom de l’étiquette..."
+    },
+    "problem": {
+      "back": "Retour à la bibliothèque",
+      "unsupportedTitle": "Aperçu indisponible",
+      "unsupported": "Les fichiers {kind} peuvent être conservés ici, mais ne peuvent pas encore être ouverts.",
+      "missingTitle": "Fichier introuvable",
+      "missing": "Cette note n’existe plus.",
+      "damagedTitle": "Impossible de lire cette note",
+      "damaged": "Le fichier a été laissé tel quel.",
+      "notReadyTitle": "Bibliothèque pas encore prête",
+      "notReady": "La bibliothèque n’est pas encore prête."
     }
   },
   "flagsPage": {

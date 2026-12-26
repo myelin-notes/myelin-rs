@@ -27,9 +27,10 @@ use platform_adapter::{
 use ui::Theme;
 
 use myelin_core::{
-    block::BlockKind,
+    block::{BlockId, BlockKind},
     doc::{Document, LayerId, PaintRun},
     stroke,
+    transform::Affine,
 };
 
 use crate::{
@@ -48,14 +49,18 @@ use crate::{
     ink::{self, Ink},
     palette::{self, Palette},
     render::{FillVertex, Frame, LayerDraw, Placed, Quad, Renderer, target_color},
-    session::{Phase, Session},
+    session::{Phase, Session, world_ink_geometry},
     textures::TextureCache,
 };
 
 mod clipboard;
 mod hud;
+mod hung;
 mod text_bar;
 pub use text_bar::TextStore;
+pub mod thumbnail;
+use hung::Hung;
+use thumbnail::{Still, Target};
 
 pub use hud::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
@@ -104,8 +109,8 @@ impl<T: 'static> Feed<T> {
 }
 
 struct Gpu {
-    ctx: WgpuContextHandle,
-    target: WgpuRenderTarget,
+    ctx: thumbnail::Context,
+    target: Target,
     renderer: Renderer,
     textures: TextureCache,
     text: TextRenderer,
@@ -114,6 +119,7 @@ struct Gpu {
     audio: AudioRenderer,
     page: PageRenderer,
     layers: HashMap<LayerId, LayerGpu>,
+    hung: HashMap<BlockId, Hung>,
 }
 
 struct LayerGpu {
@@ -143,6 +149,8 @@ pub struct CanvasView {
     pen_buf: Vec<(PenSample, Instant)>,
     touch_buf: Vec<(TouchEvent, Instant)>,
     gpu: Option<Gpu>,
+    /// The window size the last frame drew for, in logical pixels.
+    viewport: Option<[f32; 2]>,
     /// Stands in for the GPU's page renderer so headless tests reach page controls.
     pub(crate) headless_page: Option<PageRenderer>,
     edit: Edit,
@@ -219,7 +227,255 @@ fn target_size(window: &Window) -> gpui::Size<DevicePixels> {
     )
 }
 
+type Feeds = (
+    Rc<Feed<PenSample>>,
+    Rc<Feed<TouchEvent>>,
+    Rc<Feed<PencilGesture>>,
+);
+
+/// Width of the window's left edge that another panel covers. The canvas still draws under it, so only what must
+/// stay reachable moves clear.
+#[derive(Clone, Copy, Default, PartialEq)]
+pub struct Covered(pub f32);
+
+impl gpui::Global for Covered {}
+
+/// The system's safe area and keyboard, republished because the platform's stream has one subscriber, the canvas.
+#[derive(Clone, Default)]
+pub struct Insets(pub WindowInsets);
+
+impl gpui::Global for Insets {}
+
+pub(crate) fn covered(cx: &App) -> f32 {
+    cx.try_global::<Covered>().map_or(0.0, |c| c.0)
+}
+
+/// The middle of the uncovered part of the window.
+pub(crate) fn visible_center(window: &Window, cx: &App) -> [f32; 2] {
+    let v = window.viewport_size();
+    [
+        (v.width.as_f32() + covered(cx)) / 2.0,
+        v.height.as_f32() / 2.0,
+    ]
+}
+
+/// A size whose middle is `visible_center`, for camera and placement calls that centre in the viewport.
+pub(crate) fn centring_size(window: &Window, cx: &App) -> [f32; 2] {
+    let v = window.viewport_size();
+    [v.width.as_f32() + covered(cx), v.height.as_f32()]
+}
+
+/// Subscribes to the platform's input and insets, which have one subscriber: the canvas on screen.
+fn subscribe_input(cx: &mut Context<CanvasView>) -> Feeds {
+    let pen = Feed::new(pen::subscribe());
+    let touch = Feed::new(touch::subscribe());
+    let pencil = Feed::new(pencil::subscribe());
+    pen.pump(cx);
+    touch.pump(cx);
+    pencil.pump(cx);
+    let mut insets = platform_adapter::insets::subscribe();
+    cx.spawn(async move |this, cx| {
+        while let Some(insets) = insets.next().await {
+            let updated = this.update(cx, |this, cx| {
+                cx.set_global(Insets(insets.clone()));
+                this.insets = insets;
+                cx.notify();
+            });
+            if updated.is_err() {
+                break;
+            }
+        }
+    })
+    .detach();
+    (pen, touch, pencil)
+}
+
+/// The GPU state of one note: caches are keyed by ids that another note may repeat.
+fn gpu_state(
+    ctx: thumbnail::Context,
+    renderer: Renderer,
+    target: Target,
+    window: &Window,
+    executor: BackgroundExecutor,
+    wake: UnboundedSender<()>,
+) -> Gpu {
+    let textures = TextureCache::new(
+        ctx.device(),
+        renderer.quad_layout().clone(),
+        ctx.texture_format().is_srgb(),
+        executor,
+        wake,
+    );
+    let init = RendererInit {
+        device: ctx.device(),
+        queue: ctx.queue(),
+        format: ctx.texture_format(),
+        quad_layout: renderer.quad_layout(),
+        text_system: window.text_system().clone(),
+    };
+    let (text, latex, pdf, page) = (
+        TextRenderer::new(&init),
+        LatexRenderer::new(&init),
+        PdfRenderer::new(&init),
+        PageRenderer::new(&init),
+    );
+    Gpu {
+        ctx,
+        target,
+        renderer,
+        textures,
+        text,
+        latex,
+        pdf,
+        audio: AudioRenderer::default(),
+        page,
+        layers: HashMap::new(),
+        hung: HashMap::new(),
+    }
+}
+
+/// An empty document that records undo and writes recordings under this device's id.
+pub(crate) fn new_document(peer: Option<&str>) -> Document {
+    let mut doc = Document::new();
+    if let Some(peer) = peer {
+        doc.set_peer_id(peer);
+    }
+    doc.enable_canvas_history();
+    doc
+}
+
+/// One note's canvas and everything that belongs to it, so nothing carries over to the next note.
+#[derive(Clone)]
+pub struct NoteView(pub(crate) gpui::Entity<CanvasView>);
+
+impl NoteView {
+    pub fn document<'a>(&self, cx: &'a App) -> &'a Document {
+        &self.0.read(cx).doc
+    }
+
+    pub fn edit_document<R>(&self, cx: &mut App, f: impl FnOnce(&mut Document) -> R) -> R {
+        self.0.update(cx, |c, cx| {
+            cx.notify();
+            f(&mut c.doc)
+        })
+    }
+
+    /// Takes the document out, so a large one can be dropped off the UI thread.
+    pub fn take_document(&self, cx: &mut App) -> Document {
+        self.0
+            .update(cx, |c, _| std::mem::replace(&mut c.doc, Document::new()))
+    }
+
+    /// Zoom and offset.
+    pub fn camera(&self, cx: &App) -> (f32, [f32; 2]) {
+        let camera = &self.0.read(cx).session.camera;
+        (camera.zoom, camera.offset)
+    }
+
+    pub fn set_camera(&self, zoom: f32, offset: [f32; 2], cx: &mut App) {
+        self.0.update(cx, |c, cx| {
+            (c.session.camera.zoom, c.session.camera.offset) = (zoom, offset);
+            cx.notify();
+        });
+    }
+
+    /// Whether a text or formula box is open, whose input would overwrite a merged change.
+    pub fn typing_in_box(&self, cx: &App) -> bool {
+        let c = self.0.read(cx);
+        c.session
+            .editing()
+            .and_then(|id| c.doc.find_block(id))
+            .is_some_and(|(_, b)| Session::edit_text(&b.kind).is_some())
+    }
+
+    pub fn end_editing(&self, cx: &mut App) {
+        self.0.update(cx, |c, cx| {
+            if c.session.editing().is_some() {
+                c.session.set_editing(&mut c.doc, None);
+                cx.notify();
+            }
+        });
+    }
+
+    pub fn recording(&self, cx: &App) -> bool {
+        self.0.read(cx).audio.recording()
+    }
+
+    pub fn stop_recording(&self, cx: &mut App) {
+        self.0.update(cx, |c, cx| {
+            c.audio.stop_recording(&mut c.doc);
+            cx.notify();
+        });
+    }
+
+    /// What rendering does for audio, for a view that is off screen while it records.
+    pub fn pump_audio(&self, cx: &mut App) {
+        self.0.update(cx, |c, _| c.audio.sync(&mut c.doc));
+    }
+
+    /// Merges changes that are already stored, with the media they cite, and returns that media's ids.
+    pub fn apply_remote(
+        &self,
+        update: &[u8],
+        media: Vec<std::sync::Arc<[u8]>>,
+        cx: &mut App,
+    ) -> Result<Vec<myelin_core::block::BlobId>, String> {
+        self.0.update(cx, |c, cx| {
+            let media = media.into_iter().map(|b| c.doc.blobs.insert(b)).collect();
+            let layout = |doc: &Document| {
+                doc.layers()
+                    .iter()
+                    .map(|l| (l.id, l.epoch(), l.removed().len(), l.splice_revision()))
+                    .collect::<Vec<_>>()
+            };
+            let before = layout(&c.doc);
+            c.doc.apply_remote(update).map_err(|e| e.to_string())?;
+            if layout(&c.doc) != before {
+                c.session.drop_stroke_selection(&c.doc);
+            }
+            cx.notify();
+            Ok(media)
+        })
+    }
+
+    pub fn observe<T: 'static>(
+        &self,
+        cx: &mut Context<T>,
+        f: impl FnMut(&mut T, &mut Context<T>) + 'static,
+    ) -> gpui::Subscription {
+        let mut f = f;
+        cx.observe(&self.0, move |this, _, cx| f(this, cx))
+    }
+}
+
 impl CanvasView {
+    /// Takes over from the canvas that was on screen.
+    pub(crate) fn adopt(
+        &mut self,
+        from: &mut CanvasView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        (self.pen, self.touch, self.pencil) = subscribe_input(cx);
+        window.focus(&self.focus, cx);
+        self.session.take_choices(&from.session);
+        self.insets = from.insets.clone();
+        if let Some(old) = from.gpu.take() {
+            self.gpu = Some(gpu_state(
+                old.ctx,
+                old.renderer,
+                old.target,
+                window,
+                self.executor.clone(),
+                self.wake.clone(),
+            ));
+        }
+        if from.headless_page.is_some() {
+            self.headless_page =
+                Some(PageRenderer::with_text(window.text_system().clone(), true));
+        }
+    }
+
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let (wake, mut woken) = unbounded();
         cx.spawn(async move |this, cx| {
@@ -234,27 +490,10 @@ impl CanvasView {
         cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
         window.focus(&focus, cx);
+        cx.observe_global::<Covered>(|_, cx| cx.notify()).detach();
         crate::blocks::flag::observe(cx);
-        let pen = Feed::new(pen::subscribe());
-        let touch = Feed::new(touch::subscribe());
-        let pencil = Feed::new(pencil::subscribe());
-        pen.pump(cx);
-        touch.pump(cx);
-        pencil.pump(cx);
         tablet::install(window);
-        let mut insets = platform_adapter::insets::subscribe();
-        cx.spawn(async move |this, cx| {
-            while let Some(insets) = insets.next().await {
-                let updated = this.update(cx, |this, cx| {
-                    this.insets = insets;
-                    cx.notify();
-                });
-                if updated.is_err() {
-                    break;
-                }
-            }
-        })
-        .detach();
+        let (pen, touch, pencil) = subscribe_input(cx);
         Self {
             pen,
             touch,
@@ -262,16 +501,10 @@ impl CanvasView {
             pen_buf: Vec::new(),
             touch_buf: Vec::new(),
             gpu: None,
+            viewport: None,
             headless_page: None,
             edit: Edit::default(),
-            doc: {
-                let mut doc = Document::new();
-                if let Some(peer) = cx.try_global::<audio::PeerId>() {
-                    doc.set_peer_id(&peer.0);
-                }
-                doc.enable_canvas_history();
-                doc
-            },
+            doc: new_document(cx.try_global::<audio::PeerId>().map(|p| p.0.as_str())),
             session: Session::default(),
             live: Vec::new(),
             moved: Vec::new(),
@@ -306,6 +539,10 @@ impl CanvasView {
     }
 
     fn ensure_gpu(&mut self, window: &Window) {
+        // A test's device stands in for the window's.
+        if self.gpu.as_ref().is_some_and(|g| g.ctx.window.is_none()) {
+            return;
+        }
         let Some(ctx) = WgpuContextHandle::from_window(window).filter(|c| !c.device_lost())
         else {
             self.gpu = None;
@@ -314,45 +551,21 @@ impl CanvasView {
         if self
             .gpu
             .as_ref()
-            .is_some_and(|g| !ctx.is_same_device(&g.ctx))
+            .is_some_and(|g| !g.ctx.window.as_ref().is_some_and(|w| ctx.is_same_device(w)))
         {
             self.gpu = None;
         }
         if self.gpu.is_none() {
             let renderer = Renderer::new(ctx.device(), ctx.queue(), ctx.texture_format());
-            let target = WgpuRenderTarget::new(&ctx, target_size(window));
-            let textures = TextureCache::new(
-                ctx.device(),
-                renderer.quad_layout().clone(),
-                ctx.texture_format().is_srgb(),
+            let target = Target::Window(WgpuRenderTarget::new(&ctx, target_size(window)));
+            self.gpu = Some(gpu_state(
+                thumbnail::Context::new(ctx),
+                renderer,
+                target,
+                window,
                 self.executor.clone(),
                 self.wake.clone(),
-            );
-            let init = RendererInit {
-                device: ctx.device(),
-                queue: ctx.queue(),
-                format: ctx.texture_format(),
-                quad_layout: renderer.quad_layout(),
-                text_system: window.text_system().clone(),
-            };
-            let (text, latex, pdf, page) = (
-                TextRenderer::new(&init),
-                LatexRenderer::new(&init),
-                PdfRenderer::new(&init),
-                PageRenderer::new(&init),
-            );
-            self.gpu = Some(Gpu {
-                ctx,
-                target,
-                renderer,
-                textures,
-                text,
-                latex,
-                pdf,
-                audio: AudioRenderer::default(),
-                page,
-                layers: HashMap::new(),
-            });
+            ));
         }
     }
 
@@ -553,13 +766,29 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn render_gpu(&mut self, window: &Window, th: &Theme, cx: &App) {
+    fn render_window(&mut self, window: &Window, th: &Theme, cx: &App) {
+        let Some(gpu) = self.gpu.as_mut() else { return };
+        let vp = window.viewport_size();
+        let vp = [vp.width.as_f32(), vp.height.as_f32()];
+        gpu.target.resize(&gpu.ctx, target_size(window));
+        self.viewport = Some(vp);
+        self.render_gpu(vp, window.scale_factor(), None, th, cx);
+    }
+
+    fn render_gpu(
+        &mut self,
+        vp: [f32; 2],
+        scale: f32,
+        still: Option<&Still>,
+        th: &Theme,
+        cx: &App,
+    ) {
         let Some(gpu) = self.gpu.as_mut() else { return };
         let started = Instant::now();
-        let (vp, scale) = (window.viewport_size(), window.scale_factor());
         let (device, queue) = (gpu.ctx.device(), gpu.ctx.queue());
-        gpu.target.resize(&gpu.ctx, target_size(window));
-        gpu.textures.begin_frame(device, queue);
+        if still.is_none() {
+            gpu.textures.begin_frame(device, queue);
+        }
         let doc = &self.doc;
         gpu.layers.retain(|id, c| {
             doc.layers()
@@ -574,14 +803,16 @@ impl CanvasView {
             cache.ink.sync(doc, l);
             cache.gpu.sync(device, queue, &mut cache.ink);
         }
-        let srgb = gpu.target.format().is_srgb();
+        let srgb = gpu.ctx.texture_format().is_srgb();
         macro_rules! rgba {
             ($c:expr) => {
                 [$c.red, $c.green, $c.blue, $c.alpha]
             };
         }
         let mut colors = Palette::of(doc);
-        if let Some((index, rgb)) = self.session.live_color() {
+        if still.is_none()
+            && let Some((index, rgb)) = self.session.live_color()
+        {
             colors.preview(index, rgb);
         }
         gpu.renderer
@@ -593,7 +824,10 @@ impl CanvasView {
         });
 
         let pen = self.session.live_pen().unwrap_or_default();
-        let mut points: Vec<_> = self.session.live_points().copied().collect();
+        let mut points: Vec<_> = match still {
+            Some(_) => Vec::new(),
+            None => self.session.live_points().copied().collect(),
+        };
         stroke::dedupe(&mut points);
         let live = stroke::from_pen_points(&points, pen.color, pen.dashed.then_some(pen.width));
         self.live.clear();
@@ -608,8 +842,8 @@ impl CanvasView {
             None => None,
         };
 
-        let camera = &self.session.camera;
-        let (mut min, mut max) = camera.visible([vp.width.as_f32(), vp.height.as_f32()]);
+        let camera = still.map_or(&self.session.camera, |s| &s.camera);
+        let (mut min, mut max) = camera.visible(vp);
         let margin = MARGIN_PX / camera.zoom;
         (min, max) = (
             [min[0] - margin, min[1] - margin],
@@ -619,7 +853,10 @@ impl CanvasView {
         let active = self.session.active_layer(doc);
         let visible: Vec<_> = doc.layers().iter().filter(|l| l.visible).collect();
 
-        let drags = self.session.stroke_drags(doc);
+        let drags = match still {
+            Some(_) => Vec::new(),
+            None => self.session.stroke_drags(doc),
+        };
         // Like myelin's per-element offset: a pure move redraws the strokes' uploaded records shifted, so a drag costs nothing per point.
         self.drag.start(&drags, lod);
         self.moved.resize_with(visible.len(), Vec::new);
@@ -641,6 +878,8 @@ impl CanvasView {
             anchored: Range<u32>,
             fills: Range<u32>,
             full: Vec<Range<u32>>,
+            /// The frame whose attached ink the group's ranges are in, and their level of detail.
+            hung: Option<(BlockId, usize)>,
         }
         fn append_full(
             stream: &mut Vec<[u32; 4]>,
@@ -688,8 +927,6 @@ impl CanvasView {
                 }
             }
         }
-        // Resolved attached ink in view, drawn where its layer's paint order names it.
-        let mut hung = HashMap::new();
         let mut prepared = HashMap::new();
         // Visible blocks with a transform: their slot in `placed` and the layout area that shows.
         let mut transformed = HashMap::new();
@@ -701,17 +938,15 @@ impl CanvasView {
             .unwrap_or_default();
         let style = hud::appearance(&doc.canvas_style(), &doc.blobs, &defaults);
         let pattern = style.pattern;
-        let tile = style.tile.and_then(|tile| {
+        // The legacy app's thumbnails leave out the canvas pattern and background.
+        let tile = style.tile.filter(|_| still.is_none()).and_then(|tile| {
             let key = crate::blocks::page::widget::key("canvas-tile", &tile.blob, false);
             if let Some(bytes) = tile.bytes {
                 gpu.textures.request(key, 0, move || {
                     crate::blocks::page::widget::decode_raster(&bytes)
                 });
             }
-            let [w, h] = [
-                vp.width.as_f32() / camera.zoom,
-                vp.height.as_f32() / camera.zoom,
-            ];
+            let [w, h] = [vp[0] / camera.zoom, vp[1] / camera.zoom];
             let [tw, th] = tile.world_size;
             let [x, y] = camera.offset.map(|v| -v);
             let [u, v] = [(x.rem_euclid(tw) / tw), (y.rem_euclid(th) / th)];
@@ -770,7 +1005,7 @@ impl CanvasView {
                 offset: camera.offset,
                 zoom: camera.zoom,
                 scale,
-                viewport_px: [vp.width.as_f32() * scale, vp.height.as_f32() * scale],
+                viewport_px: [vp[0] * scale, vp[1] * scale],
                 device,
                 queue,
                 textures: &mut gpu.textures,
@@ -783,7 +1018,8 @@ impl CanvasView {
                 dark: th.dark,
                 card,
                 soft,
-                editing: self.session.editing(),
+                editing: self.session.editing().filter(|_| still.is_none()),
+                still: still.is_some(),
             };
             let mut i = 0;
             while i < blocks.len() {
@@ -796,11 +1032,7 @@ impl CanvasView {
                         let size = [0, 1].map(|i| (max[i] - min[i]) * zoom * scale);
                         ([-min[0], -min[1]], zoom, size)
                     }
-                    None => (
-                        camera.offset,
-                        camera.zoom,
-                        [vp.width.as_f32() * scale, vp.height.as_f32() * scale],
-                    ),
+                    None => (camera.offset, camera.zoom, [vp[0] * scale, vp[1] * scale]),
                 };
                 (ctx.offset, ctx.zoom, ctx.viewport_px) = (offset, zoom, size);
                 match blocks[i].el.kind {
@@ -818,12 +1050,21 @@ impl CanvasView {
                     BlockKind::Text { .. } => gpu.text.prepare(&mut ctx, doc),
                     BlockKind::Image(_) => crate::blocks::image::prepare(
                         &mut ctx,
-                        self.session.crop_of(doc, blocks[i].el.id),
+                        self.session
+                            .crop_of(doc, blocks[i].el.id)
+                            .filter(|_| still.is_none()),
                     ),
+                    // The legacy app's thumbnails leave flags out.
+                    BlockKind::Flag { .. } if still.is_some() => {}
                     BlockKind::Flag { .. } => {
                         crate::blocks::flag::prepare(&mut ctx, &self.session.flag_types)
                     }
                     BlockKind::Page(_) => gpu.page.prepare(&mut ctx, &mut gpu.text.glyphs),
+                    // Its output is a web view or gpui elements, which a still can't hold.
+                    BlockKind::CodeOutput { .. } if still.is_some() => {
+                        let fill = ctx.soft.map(|v| v * 0.13);
+                        ctx.quads.push(Quad::rounded(blocks[i].rect, 10.0, fill));
+                    }
                     BlockKind::CodeOutput { .. } => {}
                     BlockKind::Widget { .. } => crate::blocks::widget::prepare(&mut ctx, srgb),
                     BlockKind::Shape { .. } => {} // drawn with the ink so it layers and previews drags like a stroke
@@ -840,7 +1081,21 @@ impl CanvasView {
                 i += 1;
             }
         }
-        // ponytail: anchored ink is drawn at full detail, re-packed at its origin each frame, culled per stroke; give it LOD and chunks if pages carry thousands.
+        let orders: Vec<_> = visible.iter().map(|l| l.paint_order()).collect();
+        let mut runs = HashMap::<BlockId, Vec<_>>::new();
+        for run in orders.iter().flatten() {
+            if let PaintRun::Ink(frame, ids) = run {
+                runs.entry(*frame).or_default().push(ids.clone());
+            }
+        }
+        gpu.hung.retain(|frame, _| runs.contains_key(frame));
+        for (id, runs) in runs {
+            if let Some(frame) = hung::frame_of(doc, id) {
+                let hung = gpu.hung.entry(id);
+                hung.or_insert_with(|| Hung::new(device, &gpu.renderer))
+                    .sync((device, queue), doc, frame, runs, &self.session.flow);
+            }
+        }
         self.anchored.clear();
         self.fills.clear();
         let colors = *gpu.renderer.colors();
@@ -859,29 +1114,6 @@ impl CanvasView {
                         &mut self.anchored,
                         &mut self.fills,
                     );
-                } else if let BlockKind::Page(p) = &b.kind {
-                    let rect = self.session.block_rect(b);
-                    for ink in &p.ink {
-                        let o = self.session.flow.origin(b.id, ink.id).unwrap_or_default();
-                        let at = [rect[0] + o[0], rect[1] + o[1]];
-                        if ink.bounds[0] + at[0] > emax[0]
-                            || ink.bounds[1] + at[1] > emax[1]
-                            || ink.bounds[2] + at[0] < emin[0]
-                            || ink.bounds[3] + at[1] < emin[1]
-                        {
-                            continue;
-                        }
-                        let preview = self.session.ink_preview(doc, b.id, ink.id);
-                        if let Some(geometry) = ink.geometry().mapped(
-                            |p| {
-                                let p = [p[0] + at[0], p[1] + at[1], p[2]];
-                                preview.as_ref().map_or(p, |f| f(p))
-                            },
-                            None,
-                        ) {
-                            hung.insert(ink.id, geometry);
-                        }
-                    }
                 }
                 if matches!(b.kind, BlockKind::Shape { .. })
                     && (self.anchored.len() as u32 != start
@@ -894,64 +1126,24 @@ impl CanvasView {
             }
         }
         let mut fallback = HashMap::<_, Vec<BlockDraw>>::new();
-        let pdf_ink = doc.pdf_ink().into_iter().map(|ink| (ink, true));
-        let fallback_ink = doc.fallback_ink().into_iter().map(|ink| (ink, false));
-        for (ink, resolved) in pdf_ink.chain(fallback_ink) {
-            let (id, layer, page, bounds) = (ink.id, ink.layer, ink.page, ink.bounds);
-            let preview = self.session.ink_preview(doc, page, ink.id);
-            let mut geometry = crate::session::world_ink_geometry(ink);
-            let mut bounds = if let Some(map) = preview {
-                let Some(preview) = geometry.mapped(map, None) else {
-                    continue;
-                };
-                geometry = preview;
-                geometry.bounds()
-            } else if resolved
-                && let Some((_, frame)) = doc.find_block(page)
-                && let to = self.session.block_rect(frame)
-                && to != frame.rect
-            {
-                let base = frame.rect;
-                let scale = to[2] / base[2];
-                let Some(preview) = geometry.mapped(
-                    |[x, y, r]| {
-                        [
-                            to[0] + (x - base[0]) * scale,
-                            to[1] + (y - base[1]) * scale,
-                            r * scale,
-                        ]
-                    },
-                    None,
-                ) else {
-                    continue;
-                };
-                geometry = preview;
-                geometry.bounds()
-            } else {
-                bounds
+        for ink in doc.fallback_ink() {
+            let geometry = match self.session.ink_preview(doc, ink.page, ink.id) {
+                Some(map) => world_ink_geometry(&ink).mapped(map, None),
+                None => Some(world_ink_geometry(&ink)),
             };
-            if resolved
-                && let Some((_, frame)) = doc.find_block(page)
-                && let Some(affine) = self.session.block_affine(frame)
-            {
-                let [x, y, right, bottom] = bounds;
-                let [x, y, w, h] = affine.bounds([x, y, right - x, bottom - y]);
-                bounds = [x, y, x + w, y + h];
-            }
-            let [x, y, right, bottom] = bounds;
+            let Some(geometry) = geometry else { continue };
+            let [x, y, right, bottom] = geometry.bounds();
             if x <= emax[0] && y <= emax[1] && right >= emin[0] && bottom >= emin[1] {
-                if resolved {
-                    hung.insert(id, geometry);
-                } else {
-                    let band = fallback.entry(layer).or_default();
-                    push_ink(band, geometry, &mut self.anchored, &mut full);
-                }
+                let band = fallback.entry(ink.layer).or_default();
+                push_ink(band, geometry, &mut self.anchored, &mut full);
             }
         }
-        gpu.pdf.end_frame();
-        gpu.text.end_frame();
-        gpu.page.end_frame(&self.session.flow);
-        gpu.textures.end_frame();
+        if still.is_none() {
+            gpu.pdf.end_frame();
+            gpu.text.end_frame();
+            gpu.page.end_frame(&self.session.flow);
+            gpu.textures.end_frame();
+        }
         // One submission group per visible block or contiguous ink run.
         // Culled blocks don't break ink batches. Preview overlays come last.
         let mut groups: Vec<(usize, BlockDraw, Option<usize>, bool)> = Vec::new();
@@ -960,6 +1152,10 @@ impl CanvasView {
                 draw.transform = transformed.get(&key.1).map(|t| t.0);
             }
         }
+        // How each frame's ink shows now, against where it was uploaded: its transform, detail and visible area.
+        let mut shown =
+            HashMap::<BlockId, Option<(Option<usize>, usize, [[f32; 2]; 2])>>::new();
+        let mut dragged = HashMap::new();
         for (layer_index, l) in visible.iter().enumerate() {
             let ink = &gpu.layers[&l.id].ink;
             self.drag.layer(
@@ -990,9 +1186,9 @@ impl CanvasView {
                     });
                     ink.visible_run(slots, lod, min, max, &mut ranges[i]);
                 };
-            for run in l.paint_order() {
+            for run in &orders[layer_index] {
                 match run {
-                    PaintRun::Block(id) => {
+                    &PaintRun::Block(id) => {
                         if let Some(block) = prepared.remove(&(l.id, id)) {
                             pending = None;
                             // Keep adjacent quads in one texture/pipeline batch.
@@ -1014,18 +1210,120 @@ impl CanvasView {
                             }
                         }
                     }
-                    PaintRun::Ink(frame, ids) => {
-                        let mut runs = Vec::new();
-                        for geometry in ids.iter().filter_map(|id| hung.remove(id)) {
-                            push_ink(&mut runs, geometry, &mut self.anchored, &mut full);
+                    PaintRun::Ink(id, ids) => {
+                        let Some((hung, frame)) =
+                            gpu.hung.get(id).zip(hung::frame_of(doc, *id))
+                        else {
+                            continue;
+                        };
+                        let slot = transformed.get(id).map(|t| t.0);
+                        let &mut Some((transform, lod, [min, max])) =
+                            shown.entry(*id).or_insert_with(|| {
+                                let (from, to) = (frame.rect, self.session.block_rect(frame));
+                                let drag = (from != to).then(|| match frame.kind {
+                                    BlockKind::Page(_) => Affine::between(
+                                        [from[0], from[1], 1., 1.],
+                                        [to[0], to[1], 1., 1.],
+                                    ),
+                                    _ => Affine::between(from, to),
+                                });
+                                let map = match (drag, self.session.block_affine(frame)) {
+                                    (None, None) => return Some((None, lod, [min, max])),
+                                    (Some(drag), Some(affine)) => drag.then(affine),
+                                    (drag, affine) => drag.or(affine)?,
+                                };
+                                let placed = Placed::new(map, [from[0], from[1]])?;
+                                let [x, y, w, h] = map.inverse()?.bounds([
+                                    min[0],
+                                    min[1],
+                                    max[0] - min[0],
+                                    max[1] - min[1],
+                                ]);
+                                let slot =
+                                    slot.filter(|_| drag.is_none()).unwrap_or_else(|| {
+                                        self.placed.push(placed);
+                                        self.placed.len() - 1
+                                    });
+                                let lod = ink::lod_level(camera.zoom * placed.stretch);
+                                Some((Some(slot), lod, [[x, y], [x + w, y + h]]))
+                            })
+                        else {
+                            continue;
+                        };
+                        let slots = hung.slots(ids);
+                        // What the frame's buffers can't draw: full precision ink and ink on the move.
+                        let mut loose: Vec<_> = hung
+                            .ink
+                            .wide
+                            .range(slots.clone())
+                            .map(|(&i, samples)| {
+                                (i, transform, Some(stroke::Geometry::Wide(samples.clone())))
+                            })
+                            .collect();
+                        if self.session.moves_ink() {
+                            // A page's ink is mapped from where the page shows; a PDF's from where it was.
+                            let shift = match frame.kind {
+                                BlockKind::Page(_) => {
+                                    let to = self.session.block_rect(frame);
+                                    [to[0] - frame.rect[0], to[1] - frame.rect[1]]
+                                }
+                                _ => [0.; 2],
+                            };
+                            for (i, &ink) in slots.clone().zip(ids.iter()) {
+                                if let Some(map) = self.session.ink_preview(doc, *id, ink) {
+                                    let sources = dragged.entry(*id).or_insert_with(|| {
+                                        let flow = &self.session.flow;
+                                        hung::sources(doc, frame, flow)
+                                    });
+                                    let moved = sources
+                                        .get(&ink)
+                                        .and_then(hung::Source::geometry)
+                                        .and_then(|ink| {
+                                            let [dx, dy] = shift;
+                                            ink.mapped(
+                                                |[x, y, r]| map([x + dx, y + dy, r]),
+                                                None,
+                                            )
+                                        });
+                                    if hung.ink.wide.contains_key(&i) {
+                                        loose.retain(|l| l.0 != i);
+                                    }
+                                    loose.push((i, slot, moved));
+                                }
+                            }
+                            loose.sort_unstable_by_key(|l| l.0);
                         }
-                        if !runs.is_empty() {
-                            pending = None;
+                        let mut push_hung = |slots: Range<u32>, groups: &mut Vec<_>| {
+                            let i = groups.len();
+                            if self.ranges.len() <= i {
+                                self.ranges.resize_with(i + 1, Vec::new);
+                            }
+                            self.ranges[i].clear();
+                            hung.ink
+                                .visible_run(slots, lod, min, max, &mut self.ranges[i]);
+                            if !self.ranges[i].is_empty() {
+                                pending = None;
+                                let draw = BlockDraw {
+                                    transform,
+                                    hung: Some((*id, lod)),
+                                    ..Default::default()
+                                };
+                                groups.push((layer_index, draw, Some(i), false));
+                            }
+                        };
+                        let mut start = slots.start;
+                        for (i, transform, geometry) in loose {
+                            push_hung(start..i, &mut groups);
+                            start = i + 1;
+                            let mut runs = Vec::new();
+                            if let Some(geometry) = geometry {
+                                push_ink(&mut runs, geometry, &mut self.anchored, &mut full);
+                            }
+                            groups.extend(runs.into_iter().map(|run| {
+                                (layer_index, BlockDraw { transform, ..run }, None, false)
+                            }));
                         }
-                        let transform = transformed.get(&frame).map(|t| t.0);
-                        groups.extend(runs.into_iter().map(|run| {
-                            (layer_index, BlockDraw { transform, ..run }, None, false)
-                        }));
+                        push_hung(start..slots.end, &mut groups);
                     }
                     PaintRun::Strokes(slots) => {
                         let mut packed_start = slots.start;
@@ -1094,21 +1392,26 @@ impl CanvasView {
                     false,
                 ));
             }
-            for (_, _, index, _) in groups.iter().rev().take_while(|g| g.0 == layer_index) {
-                if let Some(i) = index {
+            for (_, draw, index, _) in groups.iter().rev().take_while(|g| g.0 == layer_index) {
+                if let Some(i) = index
+                    && draw.hung.is_none()
+                {
                     self.drag.exclude_dragged(&mut self.ranges[*i]);
                 }
             }
-            // Live and dragged ink draw with the last group, which must be untransformed.
-            if groups
-                .last()
-                .is_none_or(|g| g.0 != layer_index || g.1.transform.is_some())
-            {
+            // Live and dragged ink draw with the last group, which must be untransformed and the layer's own.
+            if groups.last().is_none_or(|g| {
+                g.0 != layer_index || g.1.transform.is_some() || g.1.hung.is_some()
+            }) {
                 groups.push((layer_index, BlockDraw::default(), None, false));
             }
             groups.last_mut().unwrap().3 = true;
         }
         self.drag.finish();
+        // The shader reads two records past the last stroke, where older frames leave theirs.
+        if !self.anchored.is_empty() {
+            self.anchored.extend([[0; 2]; 2]);
+        }
         if !full.is_empty() {
             full.extend([[0; 4]; 2]);
         }
@@ -1116,18 +1419,25 @@ impl CanvasView {
             .iter()
             .filter(|(_, _, run, last)| *last || run.is_none_or(|r| !self.ranges[r].is_empty()))
             .map(|(i, draw, run, last)| {
-                let l = visible[*i];
+                let own = &gpu.layers[&visible[*i].id];
+                let (ink, buffers, lod) = match draw.hung {
+                    Some((frame, lod)) => {
+                        let hung = &gpu.hung[&frame];
+                        (&hung.ink, &hung.gpu, lod)
+                    }
+                    None => (&own.ink, &own.gpu, lod),
+                };
                 LayerDraw {
                     quads: draw.quads.clone(),
                     anchored: draw.anchored.clone(),
                     fills: draw.fills.clone(),
                     full_ranges: &draw.full,
-                    bind_group: gpu.layers[&l.id].gpu.bind_group(lod),
-                    highlights: gpu.layers[&l.id].ink.highlights(lod),
+                    bind_group: buffers.bind_group(lod),
+                    highlights: ink.highlights(lod),
                     ranges: run.map_or(&[][..], |r| self.ranges[r].as_slice()),
                     moved: if *last { &self.moved[*i] } else { &[] },
-                    live: *last && active == Some(l.id),
-                    preview: *last && preview_layer == Some(l.id),
+                    live: *last && active == Some(visible[*i].id),
+                    preview: *last && preview_layer == Some(visible[*i].id),
                     transform: draw.transform,
                 }
             })
@@ -1140,17 +1450,21 @@ impl CanvasView {
             ),
             None => target_color(rgba!(gpui::hsla_to_rgba(inherited)), srgb),
         };
-        let [r, g, b, _] = resolve_color(style.background, th.tokens.palette.page);
+        let custom = style.background.filter(|_| still.is_none());
+        let [r, g, b, _] = resolve_color(custom, th.tokens.palette.page);
         let frame = Frame {
             offset: camera.offset,
             zoom: camera.zoom,
             scale,
-            viewport_px: [
-                gpu.target.size().width.0 as f32,
-                gpu.target.size().height.0 as f32,
-            ],
+            viewport_px: still
+                .map_or_else(|| gpu.target.size(), |s| s.size)
+                .map(|v| v as f32),
+            // Opaque even in a still: the highlighter passes keep their coverage in the target's alpha.
             background: [r, g, b, 1.0],
-            pattern,
+            pattern: match still {
+                Some(_) => myelin_core::doc::CanvasPattern::Blank,
+                None => pattern,
+            },
             grid_color: resolve_color(style.pattern_color, th.tokens.palette.canvas_grid),
             tile,
             layers: &draws,
@@ -1166,7 +1480,12 @@ impl CanvasView {
             color_atlas: gpu.text.color_bind_group(),
             placed: &self.placed,
         };
-        self.stats.instances = gpu.renderer.draw(device, queue, gpu.target.view(), &frame);
+        let view = still.map_or_else(|| gpu.target.view(), |s| &s.view);
+        let instances = gpu.renderer.draw(device, queue, view, &frame);
+        if still.is_some() {
+            return;
+        }
+        self.stats.instances = instances;
         self.stats.lod = lod;
         let ms = started.elapsed().as_secs_f32() * 1000.0;
         self.stats.gpu_ms += 0.1 * (ms - self.stats.gpu_ms);
@@ -1174,18 +1493,21 @@ impl CanvasView {
 
     fn stats_text(&self) -> String {
         let s = &self.stats;
-        let caches = self.gpu.iter().flat_map(|g| g.layers.values());
-        let strokes: u32 = caches.clone().map(|l| l.ink.strokes).sum();
-        let l0: u32 = caches.clone().map(|l| l.ink.total(0)).sum();
+        let caches = self.gpu.iter().flat_map(|g| {
+            let hung = g.hung.values().map(|h| (&h.ink, &h.gpu));
+            g.layers.values().map(|l| (&l.ink, &l.gpu)).chain(hung)
+        });
+        let strokes: u32 = caches.clone().map(|l| l.0.strokes).sum();
+        let l0: u32 = caches.clone().map(|l| l.0.total(0)).sum();
         let bytes: u64 = caches
             .clone()
             .map(|l| {
                 (0..ink::LEVELS)
-                    .map(|k| l.ink.total(k) as u64 * 8)
+                    .map(|k| l.0.total(k) as u64 * 8)
                     .sum::<u64>()
             })
             .sum();
-        let gpu_bytes: u64 = caches.map(|l| l.gpu.gpu_bytes()).sum();
+        let gpu_bytes: u64 = caches.map(|l| l.1.gpu_bytes()).sum();
         format!(
             "{:.0} fps | gpu fn {:.2} ms | strokes {strokes} | L0 pts {l0} | {:.2} MB gpu | tex {:.1} MB / {} | {:.0} B/stroke | inst {} | LOD {} | zoom {:.2} | age {}",
             if s.frame_ms > 0.0 {
@@ -1236,7 +1558,7 @@ impl Render for CanvasView {
         if self.session.animating() || self.audio.animating() || self.runs.live() || moved {
             window.request_animation_frame();
         }
-        self.render_gpu(window, &th, cx);
+        self.render_window(window, &th, cx);
         self.pdf_ui.extract(&self.doc, cx);
 
         let area = div().absolute().size_full().child(
@@ -1361,12 +1683,16 @@ impl Render for CanvasView {
             )
             .on_scroll_wheel(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .on_pinch(cx.listener(|this, e, _, cx| this.pinch(e, cx)))
-            .children(self.gpu.as_ref().map(|g| {
-                g.target
-                    .surface()
-                    .object_fit(ObjectFit::Fill)
-                    .absolute()
-                    .size_full()
+            .children(self.gpu.as_ref().and_then(|g| {
+                match &g.target {
+                    Target::Window(t) => Some(
+                        t.surface()
+                            .object_fit(ObjectFit::Fill)
+                            .absolute()
+                            .size_full(),
+                    ),
+                    Target::Offscreen(_) => None,
+                }
             }))
             .when_some(ruler_cursor, |d, c| d.cursor(c))
             .child(area)

@@ -35,21 +35,21 @@ pub fn toast_error(text: impl Into<SharedString>, cx: &mut App) {
     push(text.into(), icons::CIRCLE_ALERT, true, None, cx);
 }
 
-/// Stays until closed or acted on, so the action can't vanish mid-reach.
+/// Stays until closed or acted on, so the action can't vanish mid-reach. Returns the id `dismiss` takes.
 pub fn toast_action(
     text: impl Into<SharedString>,
     glyph: &'static str,
     label: impl Into<SharedString>,
     run: impl Fn(&mut Window, &mut App) + 'static,
     cx: &mut App,
-) {
+) -> u64 {
     push(
         text.into(),
         glyph,
         false,
         Some((label.into(), Rc::new(run))),
         cx,
-    );
+    )
 }
 
 fn push(
@@ -58,7 +58,7 @@ fn push(
     error: bool,
     action: Option<Action>,
     cx: &mut App,
-) {
+) -> u64 {
     let t = cx.default_global::<Toasts>();
     let id = t.next;
     t.next += 1;
@@ -74,13 +74,14 @@ fn push(
     if !sticky {
         cx.spawn(async move |cx| {
             cx.background_executor().timer(LIFETIME).await;
-            cx.update(|cx| dismiss(id, cx));
+            cx.update(|cx| dismiss_toast(id, cx));
         })
         .detach();
     }
+    id
 }
 
-fn dismiss(id: u64, cx: &mut App) {
+pub fn dismiss_toast(id: u64, cx: &mut App) {
     cx.default_global::<Toasts>().list.retain(|t| t.id != id);
     cx.refresh_windows();
 }
@@ -119,7 +120,7 @@ pub fn toasts(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 .items_center()
                 .on_click(move |_, w, cx| {
                     run(w, cx);
-                    dismiss(id, cx);
+                    dismiss_toast(id, cx);
                 })
         });
         let sticky = error || action_el.is_some();
@@ -132,7 +133,7 @@ pub fn toasts(window: &mut Window, cx: &mut App) -> impl IntoElement {
                 &th,
                 layout,
             )
-            .on_click(move |_, _, cx| dismiss(id, cx))
+            .on_click(move |_, _, cx| dismiss_toast(id, cx))
         });
         th.text(
             Theme::surface(

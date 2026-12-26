@@ -1,8 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, Div, ElementId, Hsla, IntoElement, MouseButton, Pixels, Role, SharedString, Stateful,
-    Toggled, Window, canvas, div, prelude::*, px, relative,
+    App, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla, IntoElement, LongPressEvent,
+    MouseButton, Pixels, Point, Role, SharedString, Stateful, Toggled, TouchPhase, Window,
+    canvas, div, prelude::*, px, relative,
 };
 
 use gpui_elements::editable_text::actions::{Enter, Escape};
@@ -630,8 +631,42 @@ pub fn modal(
             }
             _ => {}
         })
-        .capture_action(move |_: &Escape, w, cx| by_action(w, cx))
-        .capture_action(move |_: &Enter, w, cx| on_confirm(w, cx))
+        // A capture handler lets the action go on, and the field's own would then drop focus.
+        .capture_action(move |_: &Escape, w, cx| {
+            cx.stop_propagation();
+            by_action(w, cx)
+        })
+        .capture_action(move |_: &Enter, w, cx| {
+            cx.stop_propagation();
+            on_confirm(w, cx)
+        })
         .child(enter_focus)
         .child(panel)
+}
+
+/// Calls `f` with the press position when a finger rests on `el`; the lift that follows is then not a tap.
+/// `el` must be positioned, since the hit area fills it.
+pub fn long_press(
+    el: Stateful<Div>,
+    f: impl Fn(Point<Pixels>, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    el.child(
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, hitbox, window, _| {
+                window.on_mouse_event(move |e: &LongPressEvent, phase, window, cx| {
+                    if phase == DispatchPhase::Bubble
+                        && e.phase == TouchPhase::Started
+                        && hitbox.is_hovered(window)
+                    {
+                        window.prevent_default();
+                        cx.stop_propagation();
+                        f(e.start_position, window, cx);
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full(),
+    )
 }

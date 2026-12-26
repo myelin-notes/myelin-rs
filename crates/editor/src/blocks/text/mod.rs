@@ -129,6 +129,12 @@ pub struct Glyphs {
     budget: u32,
 }
 
+pub(crate) struct Aside {
+    built: HashMap<BlockId, Built>,
+    heights: Vec<(BlockId, f32)>,
+    pending: bool,
+}
+
 pub struct TextRenderer {
     pub glyphs: Glyphs,
     layouts: Cache<Layout>,
@@ -534,6 +540,23 @@ impl TextRenderer {
             self.pending |= partial;
             ctx.quads.extend(quad);
         }
+    }
+
+    /// Lifts the on-screen quad caches out while a thumbnail is prepared.
+    pub(crate) fn set_aside(&mut self) -> Aside {
+        Aside {
+            built: std::mem::take(&mut self.built),
+            heights: std::mem::take(&mut self.heights),
+            pending: std::mem::take(&mut self.pending),
+        }
+    }
+
+    /// Puts them back with a full glyph budget; whether the thumbnail was short of glyphs.
+    pub(crate) fn restore(&mut self, aside: Aside) -> bool {
+        self.glyphs.budget = RASTER_BUDGET;
+        self.built = aside.built;
+        self.heights = aside.heights;
+        std::mem::replace(&mut self.pending, aside.pending)
     }
 
     pub fn end_frame(&mut self) {

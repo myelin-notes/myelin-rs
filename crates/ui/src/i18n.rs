@@ -192,6 +192,10 @@ impl Translator {
                     if let Some(one) = one {
                         return Some(one);
                     }
+                    // English is the last resort, so its "other" stands in for a form it never had.
+                    if locale == "en" {
+                        return Some(other);
+                    }
                 }
                 None => {}
             }

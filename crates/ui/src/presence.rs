@@ -1,3 +1,5 @@
+use std::time::Duration;
+
 use gpui::{
     Animated, AnyElement, App, Div, ElementId, Motion, Stateful, Styled, Window, div, point,
     prelude::*, px,
@@ -95,6 +97,21 @@ pub fn enter<E: Styled>(
 ) -> E {
     let s = sample(id.into(), true, kind.motion(th), window, cx);
     kind.apply(el.opacity(s.value), s.value)
+}
+
+/// `enter` with `EnterAnimation::Rise` held back by `delay`, for the items of a list that arrive in turn.
+pub fn enter_after<E: Styled>(
+    el: E,
+    id: impl Into<ElementId>,
+    delay: Duration,
+    th: &Theme,
+    window: &mut Window,
+    cx: &App,
+) -> E {
+    let rise = EnterAnimation::Rise;
+    let motion = rise.motion(th).with_delay(delay);
+    let s = sample(id.into(), true, motion, window, cx);
+    rise.apply(el.opacity(s.value), s.value)
 }
 
 /// Keeps `build`'s element mounted while it fades out, and returns `None` once settled closed. Decided at build time; frames are requested only while animating.
