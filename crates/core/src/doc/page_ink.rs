@@ -1,7 +1,7 @@
 use super::*;
 use crate::anchor::{Hang, PageInkPlacement, PdfInkPlacement, Placement, PreviousInkLocation};
 use crate::transform::Affine;
-use yrs::{Assoc, IndexedSequence, StickyIndex, Transaction};
+use yrs::{Assoc, BranchID, IndexedSequence, StickyIndex, Transaction, branch::Branch};
 
 mod copy;
 mod remove;
@@ -64,7 +64,9 @@ impl AttachedInk {
 /// The record in the owner's strokes array.
 #[derive(Clone)]
 struct Backing {
+    /// Dangles once its bucket is replaced; compare `array_id` before using it across transactions.
     array: ArrayRef,
+    array_id: BranchID,
     slot: StickyIndex,
     /// The record's UUID; a cut piece's differs.
     source: Id,
@@ -159,6 +161,7 @@ impl RegisteredInk {
             array,
             slot,
             source,
+            ..
         } = &self.backing;
         let Some(owner) = layers.iter().find(|layer| layer.id == route.owner) else {
             return false;
@@ -287,11 +290,16 @@ fn packed_index(
     packed_value(txn, array, at.index, id).map(|_| at.index)
 }
 
+fn branch_id(array: &ArrayRef) -> BranchID {
+    AsRef::<Branch>::as_ref(array).id()
+}
+
 fn backing_bytes(txn: &impl ReadTxn, backing: &Backing) -> Option<Arc<[u8]>> {
     let Backing {
         array,
         slot,
         source,
+        ..
     } = backing;
     with_packed(txn, array, slot, *source, |bytes, _| Arc::from(bytes))
 }
@@ -384,6 +392,7 @@ fn locate_packed(
         }
     };
     Some(Backing {
+        array_id: branch_id(&array),
         array,
         slot,
         source,
@@ -482,6 +491,7 @@ impl Document {
         );
         let backing = Backing {
             array: array.clone(),
+            array_id: branch_id(&array),
             slot: StickyIndex::from_id(item, Assoc::After),
             source: id,
         };
@@ -587,7 +597,8 @@ impl Document {
                         .filter(|old| {
                             // Just appended here, so not read back: that walks the whole array.
                             fresh == Some(id)
-                                || stroke_array(txn, bucket).as_ref() == Some(&old.array)
+                                || stroke_array(txn, bucket)
+                                    .is_some_and(|array| branch_id(&array) == old.array_id)
                                     && backing_bytes(txn, old).is_some()
                         })
                         .cloned()
@@ -1331,6 +1342,7 @@ impl Document {
             array,
             slot,
             source,
+            ..
         } = &entry.backing;
         with_packed(txn, array, slot, *source, |_, body| Arc::from(body))
     }
