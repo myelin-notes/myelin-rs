@@ -1334,8 +1334,7 @@
       "highlighter": "荧光笔",
       "eraser": "橡皮擦",
       "text": "文本",
-      "flag": "旗标",
-      "page": "页面"
+      "flag": "旗标"
     },
     "toolOptions": {
       "color": "颜色",

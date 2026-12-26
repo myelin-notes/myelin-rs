@@ -1357,8 +1357,7 @@
       "highlighter": "Highlighter",
       "eraser": "Eraser",
       "text": "Text",
-      "flag": "Flag",
-      "page": "Page"
+      "flag": "Flag"
     },
     "toolOptions": {
       "color": "Color",

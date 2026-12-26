@@ -13,10 +13,11 @@ use futures::{
     future::poll_fn,
 };
 use gpui::{
-    App, BackgroundExecutor, Context, DevicePixels, DispatchPhase, ExternalPaths, FocusHandle,
-    HitboxBehavior, HitboxId, KeyDownEvent, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, Render, ScrollDelta, ScrollWheelEvent,
-    TouchEvent, TouchPhase, Window, WindowInsets, canvas, div, prelude::*, size,
+    App, BackgroundExecutor, Context, CursorStyle, DevicePixels, DispatchPhase, ExternalPaths,
+    FocusHandle, HitboxBehavior, HitboxId, KeyDownEvent, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, Render,
+    ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas, div,
+    prelude::*, size,
 };
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use platform_adapter::{
@@ -49,7 +50,7 @@ use crate::{
     ink::{self, Ink},
     palette::{self, Palette},
     render::{FillVertex, Frame, LayerDraw, Placed, Quad, Renderer, target_color},
-    session::{Phase, Session, world_ink_geometry},
+    session::{Phase, Session, Tool, world_ink_geometry},
     textures::TextureCache,
 };
 
@@ -71,6 +72,15 @@ const MARGIN_PX: f32 = 2.0;
 const MOUSE_ID: u64 = u64::MAX;
 const SYNTH_BATCH: u32 = 10_000;
 const CULL_MARGIN_PX: f32 = 64.0;
+const TOOL_KEYS: [(Tool, &str); 7] = [
+    (Tool::Select, "V"),
+    (Tool::Pen, "P"),
+    (Tool::Highlighter, "H"),
+    (Tool::Eraser, "E"),
+    (Tool::Text, "T"),
+    (Tool::Flag, "B"),
+    (Tool::Page, "F"),
+];
 
 /// A platform event stream readable both by a waking task and synchronously at the top of `render`.
 struct Feed<T> {
@@ -181,6 +191,8 @@ pub struct CanvasView {
     /// Presses of the key that opens the web address composer.
     embed_requests: u64,
     hover: Option<[f32; 2]>,
+    /// Space is down, so a left drag pans.
+    space: bool,
     pub(crate) audio: AudioIo,
     pub(crate) runs: Runs,
     pdf_ui: PdfUi,
@@ -526,6 +538,7 @@ impl CanvasView {
             presses: 0,
             embed_requests: 0,
             hover: None,
+            space: false,
             audio: AudioIo::new(Default::default()),
             runs: Runs::default(),
             pdf_ui: PdfUi::default(),
@@ -628,6 +641,12 @@ impl CanvasView {
         let mut gestures = Vec::new();
         self.pencil.drain(&mut gestures);
         for (g, _) in gestures {
+            if matches!(
+                g.action,
+                PencilAction::SwitchEraser | PencilAction::SwitchPrevious
+            ) {
+                self.session.finish_ink(&mut self.doc);
+            }
             match g.action {
                 PencilAction::SwitchEraser => self.session.switch_eraser(),
                 PencilAction::SwitchPrevious => self.session.switch_previous(),
@@ -641,6 +660,9 @@ impl CanvasView {
         self.doc.canvas_undo_boundary();
         self.session.shift = e.modifiers.shift;
         match e.button {
+            MouseButton::Left if self.space => {
+                self.session.pan_begin(xy(e.position), Instant::now())
+            }
             MouseButton::Left => {
                 self.session.mouse_input(
                     &mut self.doc,
@@ -681,19 +703,40 @@ impl CanvasView {
 
     fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
         match e.button {
-            MouseButton::Left => self.session.mouse_input(
-                &mut self.doc,
-                MOUSE_ID,
-                Phase::Ended,
-                tablet::eraser(),
-                xy(e.position),
-                Instant::now(),
-            ),
+            MouseButton::Left => {
+                self.session.mouse_input(
+                    &mut self.doc,
+                    MOUSE_ID,
+                    Phase::Ended,
+                    tablet::eraser(),
+                    xy(e.position),
+                    Instant::now(),
+                );
+                self.session.pan_end();
+            }
             MouseButton::Middle => self.session.pan_end(),
             _ => {}
         }
         self.doc.canvas_undo_boundary();
         cx.notify();
+    }
+
+    /// Picks the tool `key` stands for; false when it stands for none.
+    fn tool_key(&mut self, key: &str) -> bool {
+        let Some((tool, _)) = TOOL_KEYS.iter().find(|(_, k)| k.eq_ignore_ascii_case(key))
+        else {
+            return false;
+        };
+        self.session.pick_tool(&mut self.doc, *tool);
+        // An open popover holds the last tool's options.
+        self.presses += 1;
+        true
+    }
+
+    fn key_up(&mut self, e: &KeyUpEvent, cx: &mut Context<Self>) {
+        if e.keystroke.key == "space" && std::mem::take(&mut self.space) {
+            cx.notify();
+        }
     }
 
     fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -703,15 +746,20 @@ impl CanvasView {
             .map(|g| &g.page)
             .or(self.headless_page.as_ref());
         let typing = page.is_some_and(|p| p.chrome.typing());
+        let free = !typing && self.session.editing().is_none();
+        let plain = free && !e.keystroke.modifiers.modified();
         match e.keystroke.key.as_str() {
             "escape" => {
+                // A popover opened by pointer leaves focus here.
+                self.presses += 1;
+                self.session.cancel_placement();
                 self.session.end_crop(&mut self.doc, false);
                 self.session.set_editing(&mut self.doc, None);
                 if self.session.point_editing(&self.doc).is_some() {
                     self.session.toggle_point_edit(&self.doc);
                 }
             }
-            "delete" | "backspace" if self.session.editing().is_none() && !typing => {
+            "delete" | "backspace" if free => {
                 self.doc.canvas_undo_boundary();
                 self.session.delete_selected(&mut self.doc);
                 self.doc.canvas_undo_boundary();
@@ -722,31 +770,29 @@ impl CanvasView {
             {
                 cx.stop_propagation()
             }
-            "m" if !typing
-                && self.session.editing().is_none()
-                && !e.keystroke.modifiers.modified() =>
-            {
-                self.embed_requests += 1;
+            "m" if plain => self.embed_requests += 1,
+            "space" if plain => self.space = true,
+            key @ ("[" | "]") if plain => {
+                let size = centring_size(window, cx);
+                self.session.step_flag(&self.doc, key == "]", size);
             }
-            "z" if !typing
-                && self.session.editing().is_none()
-                && e.keystroke.modifiers.secondary() =>
-            {
+            "enter" if plain && self.session.point_editing(&self.doc).is_none() => {
+                self.session.toggle_point_edit(&self.doc)
+            }
+            key if plain && self.tool_key(key) => {}
+            "a" if free && e.keystroke.modifiers.secondary() => {
+                self.session.select_all(&mut self.doc)
+            }
+            "z" if free && e.keystroke.modifiers.secondary() => {
                 self.session.end_crop(&mut self.doc, true);
                 if self.doc.canvas_undo(e.keystroke.modifiers.shift) {
                     self.session.select(&self.doc, None);
                 }
             }
-            key @ ("c" | "x" | "v")
-                if !typing
-                    && self.session.editing().is_none()
-                    && e.keystroke.modifiers.secondary() =>
-            {
-                match key {
-                    "v" => self.paste(window, cx),
-                    _ => self.copy(key == "x", cx),
-                }
-            }
+            key @ ("c" | "x" | "v") if free && e.keystroke.modifiers.secondary() => match key {
+                "v" => self.paste(visible_center(window, cx), window, cx),
+                _ => self.copy(key == "x", cx),
+            },
             _ => return,
         }
         cx.notify();
@@ -1542,6 +1588,9 @@ impl Render for CanvasView {
         let th = Theme::get(cx);
         self.ensure_gpu(window);
         self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
+        let vp = window.viewport_size();
+        self.session.visible =
+            Some([[covered(cx), 0.0], [vp.width.as_f32(), vp.height.as_f32()]]);
         self.session.flag_types = crate::blocks::flag::types(cx);
         self.session.flag_pdf_label = ui::t!(
             cx,
@@ -1555,7 +1604,14 @@ impl Render for CanvasView {
         self.audio.sync(&mut self.doc);
         self.runs.prune(&self.doc);
         let moved = self.runs.layout_cards(&self.doc, &mut self.session);
-        if self.session.animating() || self.audio.animating() || self.runs.live() || moved {
+        // The HUD may have drawn before the touch or pen input that asked for the insert menu was drained.
+        let insert = self.session.insert_ready();
+        if self.session.animating()
+            || self.audio.animating()
+            || self.runs.live()
+            || moved
+            || insert
+        {
             window.request_animation_frame();
         }
         self.render_window(window, &th, cx);
@@ -1581,6 +1637,15 @@ impl Render for CanvasView {
         let audio = audio::overlay(&self.audio, &self.doc, &self.session, window, cx);
         let selection = self.selection(&th, cx);
         let eraser = self.eraser_overlay(&th);
+        let placement = self.placement_overlay(&th);
+        let cursor = if self.session.panning() {
+            Some(CursorStyle::ClosedHand)
+        } else if self.space {
+            Some(CursorStyle::OpenHand)
+        } else {
+            let placing = self.session.tool.placed_size();
+            placing.map(|_| CursorStyle::DragCopy)
+        };
         let ruler = self.ruler_overlay(&th);
         let cam = &self.session.camera;
         let ruler_cursor = self
@@ -1639,6 +1704,7 @@ impl Render for CanvasView {
             .bg(th.tokens.palette.page)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e, window, cx| this.key_down(e, window, cx)))
+            .on_key_up(cx.listener(|this, e, _, cx| this.key_up(e, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let at = xy(window.mouse_position());
                 this.add_image_files(paths.paths().to_vec(), at, window, cx)
@@ -1694,10 +1760,11 @@ impl Render for CanvasView {
                     Target::Offscreen(_) => None,
                 }
             }))
-            .when_some(ruler_cursor, |d, c| d.cursor(c))
+            .when_some(ruler_cursor.or(cursor), |d, c| d.cursor(c))
             .child(area)
             .children(ruler)
             .children(selection)
+            .children(placement)
             .children(eraser)
             .children(audio)
             .children(pdf_ui)

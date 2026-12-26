@@ -16,7 +16,7 @@ use myelin_core::{
 };
 use ui::{Layout, Theme, icons};
 
-use super::{Chrome, PANEL, Popover, STATUS_EDGE_PX, is_plain};
+use super::{BlockField, Chrome, PANEL, Popover, STATUS_EDGE_PX, is_plain};
 use crate::{
     Gate,
     blocks::flag,
@@ -26,7 +26,7 @@ use crate::{
 #[derive(Default)]
 pub(super) struct State {
     /// The flag whose label is being typed.
-    rename: Option<Rename>,
+    rename: Option<BlockField>,
     /// The flag whose type choices are showing in the list.
     picking: Option<BlockId>,
     /// The type being renamed or recoloured, and its name field.
@@ -42,12 +42,6 @@ struct Removal {
     name: String,
     saved: Vec<(String, BlockId)>,
     count: usize,
-}
-
-struct Rename {
-    id: BlockId,
-    state: Entity<EditableTextState>,
-    was_focused: bool,
 }
 
 fn tint(types: &[flag::FlagType], id: &str) -> gpui::Hsla {
@@ -336,9 +330,7 @@ impl Chrome {
         let Some(r) = self.flag.rename.as_mut() else {
             return;
         };
-        let focused = r.state.read(cx).focus_handle(cx).is_focused(window);
-        r.was_focused |= focused;
-        if focused || !r.was_focused && self.canvas.read(cx).doc.find_block(r.id).is_some() {
+        if !r.settled(self.canvas.read(cx), window, cx) {
             return;
         }
         let (id, text) = (r.id, r.state.read(cx).as_str().to_owned());
@@ -355,17 +347,11 @@ impl Chrome {
             return;
         };
         let label = parts(block).1.to_owned();
-        let state = cx.new(|cx| EditableTextState::new(StringStorage::from(&*label), cx));
-        window.focus(&state.read(cx).focus_handle(cx), cx);
-        self.flag.rename = Some(Rename {
-            id,
-            state,
-            was_focused: false,
-        });
+        self.flag.rename = Some(BlockField::open(id, &label, window, cx));
         cx.notify();
     }
 
-    fn label_field(&self, r: &Rename, th: &Theme, cx: &Context<Self>) -> Div {
+    fn label_field(&self, r: &BlockField, th: &Theme, cx: &Context<Self>) -> Div {
         div()
             .w(px(180.0))
             .px_2()

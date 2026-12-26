@@ -1357,8 +1357,7 @@
       "highlighter": "Surligneur",
       "eraser": "Gomme",
       "text": "Texte",
-      "flag": "Drapeau",
-      "page": "Page"
+      "flag": "Drapeau"
     },
     "toolOptions": {
       "color": "Couleur",

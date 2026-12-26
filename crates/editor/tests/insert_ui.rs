@@ -5,8 +5,8 @@ use editor::{
     session::{Session, Tool},
 };
 use gpui::{
-    AppContext as _, ClipboardItem, ExternalPaths, FileDropEvent, Image, ImageFormat,
-    PlatformInput, point, px,
+    AppContext as _, ClipboardItem, ExternalPaths, FileDropEvent, Focusable as _, Image,
+    ImageFormat, Keystroke, MouseButton, PlatformInput, point, px,
 };
 use myelin_core::{
     block::{BlockKind, Page, Preset},
@@ -157,6 +157,125 @@ fn the_insert_menu_offers_images() {
     ui.get("insert-paste");
 }
 
+fn double_click_at(ui: &mut Harness, x: f32, y: f32) {
+    click_at(ui, x, y);
+    let (button, position) = (MouseButton::Left, point(px(x), px(y)));
+    for event in [
+        PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button,
+            position,
+            modifiers: Default::default(),
+            click_count: 2,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button,
+            position,
+            modifiers: Default::default(),
+            click_count: 2,
+        }),
+    ] {
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+        ui.frame();
+    }
+}
+
+fn a_double_click_on_empty_canvas_opens_the_insert_menu_there() {
+    let mut ui = open();
+    ui.click("tool-1");
+    double_click_at(&mut ui, 400., 300.);
+    ui.advance(std::time::Duration::from_secs(1));
+    let item = ui.get("insert-audio").bounds.unwrap();
+    assert!(
+        item.left() >= px(400.) && item.left() < px(420.),
+        "{item:?}"
+    );
+    assert!(item.top() > px(300.), "{item:?}");
+    ui.press("escape");
+    assert!(ui.find("insert-audio").is_none());
+
+    double_click_at(&mut ui, 400., 300.);
+    ui.click("insert-audio");
+    assert!(ui.find("insert-audio").is_none());
+    let placed = state(&mut ui, |d, _| kinds(d));
+    assert_eq!(placed.len(), 1);
+    assert_eq!(placed[0].1[..2], [400., 300.]);
+
+    double_click_at(&mut ui, 410., 310.);
+    assert!(
+        ui.find("insert-audio").is_none(),
+        "the card is not empty canvas"
+    );
+
+    // The corner has no room for the menu, which stays on screen.
+    double_click_at(&mut ui, 700., 780.);
+    ui.advance(std::time::Duration::from_secs(1));
+    let item = ui.get("insert-audio").bounds.unwrap();
+    assert!(item.bottom() < px(800.), "{item:?}");
+
+    // From the button, things still go to the middle of the view.
+    click_at(&mut ui, 700., 700.);
+    ui.click("insert");
+    ui.click("insert-audio");
+    let placed = state(&mut ui, |d, _| kinds(d));
+    let [x, y, w, h] = placed[1].1;
+    assert_eq!([x + w / 2., y + h / 2.], [500., 400.]);
+}
+
+fn pages_and_formulas_come_from_the_insert_menu() {
+    let mut ui = open();
+    // Without a GPU, the formula gets its text input only this way.
+    ui.cx
+        .update_window(ui.window, |root, window, cx| {
+            let editor = root.downcast::<Editor>().unwrap();
+            editor.update(cx, |e, cx| e.use_headless_page_ui(window, cx));
+        })
+        .unwrap();
+    let tool = |ui: &mut Harness| state(ui, |_, s| s.tool);
+    for (item, placing) in [("insert-page", Tool::Page), ("insert-latex", Tool::Latex)] {
+        state(&mut ui, |_, s| s.set_tool(Tool::Highlighter));
+        ui.click("insert");
+        ui.click(item);
+        assert_eq!(tool(&mut ui), placing);
+        assert_eq!(ui.get("insert").selected, Some(true));
+        // Without a keyboard, the button is the way out.
+        ui.click("insert");
+        assert_eq!(tool(&mut ui), Tool::Highlighter);
+        ui.press("escape");
+    }
+    assert!(state(&mut ui, |d, _| kinds(d)).is_empty());
+
+    ui.click("tool-1");
+    double_click_at(&mut ui, 400., 300.);
+    ui.click("insert-latex");
+    assert_eq!(tool(&mut ui), Tool::Select);
+    let focused = ui
+        .cx
+        .update_window(ui.window, |root, window, cx| {
+            let input = root.downcast::<Editor>().unwrap().read(cx).text_input(cx);
+            input.is_some_and(|i| i.read(cx).focus_handle(cx).is_focused(window))
+        })
+        .unwrap();
+    assert!(focused, "the formula is ready to type into");
+    let placed = state(&mut ui, |d, _| kinds(d));
+    assert!(matches!(placed[0].0, BlockKind::Latex { .. }));
+    assert_eq!(placed[0].1[..2], [400., 300.]);
+    ui.press("escape");
+
+    double_click_at(&mut ui, 300., 500.);
+    ui.click("insert-page");
+    let placed = state(&mut ui, |d, _| kinds(d));
+    let page = placed
+        .iter()
+        .find(|p| matches!(p.0, BlockKind::Page(_)))
+        .unwrap();
+    assert_eq!(page.1[..2], [300., 500.]);
+}
+
 fn a_double_click_or_the_button_crops() {
     let mut ui = open();
     let bytes = png();
@@ -230,6 +349,142 @@ fn a_flag_is_placed_typed_labelled_and_follows_its_definitions() {
     ui.click("flag-remove-0");
     assert!(state(&mut ui, |d, _| kinds(d)).is_empty());
     assert!(ui.find("flags-chip").is_none());
+}
+
+fn a_typed_formula_size_commits_to_the_formula_it_was_opened_on() {
+    let mut ui = open();
+    let id = state(&mut ui, |d, s| {
+        let layer = d.add_layer();
+        let kind = BlockKind::Latex {
+            src: "x^2".into(),
+            color: 0,
+        };
+        let id = d.add_block(layer, [400., 400., 40., 20.], kind).unwrap();
+        editor::session::set_latex_size(d, id, 16.0);
+        s.set_tool(Tool::Select);
+        s.selected = Some(ElementHandle::Block(id));
+        id
+    });
+    let size = |ui: &mut Harness| {
+        state(ui, |d, s| {
+            s.selected = Some(ElementHandle::Block(id));
+            s.latex_size(d).unwrap()
+        })
+    };
+    let typing = |ui: &mut Harness, keys: &[&str]| {
+        // The bar is placed from its measured size, a frame behind.
+        ui.frame();
+        ui.frame();
+        let at = ui.get("latex-size").bounds.unwrap().center();
+        ui.mouse_click(at);
+        ui.frame();
+        keys.iter().for_each(|k| ui.press(k));
+        ui.frame();
+    };
+
+    typing(&mut ui, &["3", "2", "enter"]);
+    assert_eq!(size(&mut ui), 32.0);
+    typing(&mut ui, &["4", "0", "escape"]);
+    assert_eq!(size(&mut ui), 32.0);
+    typing(&mut ui, &["backspace", "enter"]);
+    assert_eq!(size(&mut ui), 32.0);
+    typing(&mut ui, &["4", "0"]);
+    ui.click("latex-larger");
+    ui.frame();
+    assert_eq!(size(&mut ui), 34.0);
+
+    // Pressing empty canvas deselects the formula before the field settles.
+    typing(&mut ui, &["2", "0"]);
+    click_at(&mut ui, 700., 650.);
+    ui.frame();
+    assert!(state(&mut ui, |_, s| s.selected.is_none()));
+    assert_eq!(size(&mut ui), 20.0);
+}
+
+fn keys_pick_tools_and_leave_typing_alone() {
+    let mut ui = open();
+    let tool = |ui: &mut Harness| state(ui, |_, s| s.tool);
+    ui.press("h");
+    assert_eq!(tool(&mut ui), Tool::Highlighter);
+    ui.press("f");
+    assert_eq!(tool(&mut ui), Tool::Page);
+    ui.press("escape");
+    assert_eq!(tool(&mut ui), Tool::Highlighter);
+    ui.press("f");
+    click_at(&mut ui, 300., 200.);
+    let (tool_now, page) = state(&mut ui, |_, s| (s.tool, s.selected.clone()));
+    assert_eq!(tool_now, Tool::Select);
+    assert!(page.is_some());
+
+    ui.press("t");
+    click_at(&mut ui, 100., 100.);
+    ui.frame();
+    ui.press("p");
+    let (tool_now, editing) = state(&mut ui, |_, s| (s.tool, s.editing()));
+    assert_eq!(tool_now, Tool::Select, "a letter typed into the box");
+    assert!(editing.is_some());
+}
+
+fn a_left_drag_pans_while_space_is_held() {
+    let mut ui = open();
+    ui.press("v");
+    let offset = |ui: &mut Harness| state(ui, |_, s| s.camera.offset);
+    let from = offset(&mut ui);
+    let send = |ui: &mut Harness, event: PlatformInput| {
+        ui.cx
+            .update_window(ui.window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .unwrap();
+        ui.frame();
+    };
+    let drag = |ui: &mut Harness| {
+        let (a, b) = (point(px(400.), px(300.)), point(px(450.), px(320.)));
+        send(
+            ui,
+            PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: a,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+        );
+        send(
+            ui,
+            PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                position: b,
+                pressed_button: Some(MouseButton::Left),
+                ..Default::default()
+            }),
+        );
+        send(
+            ui,
+            PlatformInput::MouseUp(gpui::MouseUpEvent {
+                position: b,
+                button: MouseButton::Left,
+                click_count: 1,
+                ..Default::default()
+            }),
+        );
+    };
+    let space = Keystroke::parse("space").unwrap();
+    send(
+        &mut ui,
+        PlatformInput::KeyDown(gpui::KeyDownEvent {
+            keystroke: space.clone(),
+            is_held: false,
+            prefer_character_input: false,
+        }),
+    );
+    drag(&mut ui);
+    let panned = offset(&mut ui);
+    assert_eq!([panned[0] - from[0], panned[1] - from[1]], [50., 20.]);
+    send(
+        &mut ui,
+        PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: space }),
+    );
+    drag(&mut ui);
+    assert_eq!(offset(&mut ui), panned);
 }
 
 fn the_text_tool_gives_a_box_the_stored_style_and_the_bar_restyles_it() {
@@ -436,6 +691,10 @@ fn a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named
 fn main() {
     run(&[
         (
+            "a_typed_formula_size_commits_to_the_formula_it_was_opened_on",
+            a_typed_formula_size_commits_to_the_formula_it_was_opened_on,
+        ),
+        (
             "a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named",
             a_picture_in_a_page_is_resized_from_its_handle_and_toolbar_controls_are_named,
         ),
@@ -458,6 +717,22 @@ fn main() {
         (
             "the_insert_menu_offers_images",
             the_insert_menu_offers_images,
+        ),
+        (
+            "keys_pick_tools_and_leave_typing_alone",
+            keys_pick_tools_and_leave_typing_alone,
+        ),
+        (
+            "a_left_drag_pans_while_space_is_held",
+            a_left_drag_pans_while_space_is_held,
+        ),
+        (
+            "a_double_click_on_empty_canvas_opens_the_insert_menu_there",
+            a_double_click_on_empty_canvas_opens_the_insert_menu_there,
+        ),
+        (
+            "pages_and_formulas_come_from_the_insert_menu",
+            pages_and_formulas_come_from_the_insert_menu,
         ),
         (
             "a_double_click_or_the_button_crops",

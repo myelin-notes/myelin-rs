@@ -391,6 +391,10 @@ pub fn setting_group(th: &Theme, rows: impl IntoIterator<Item = impl IntoElement
 }
 
 pub fn value_readout(th: &Theme, text: impl Into<SharedString>) -> Div {
+    value_box(th).child(text.into())
+}
+
+pub fn value_box(th: &Theme) -> Div {
     let f = &th.recipes.field.surface.rest;
     let s = &th.tokens.space;
     th.text(
@@ -410,7 +414,6 @@ pub fn value_readout(th: &Theme, text: impl Into<SharedString>) -> Div {
     .text_size(px(12.))
     .text_color(th.tokens.palette.fg)
     .rounded(th.tokens.radius.md)
-    .child(text.into())
 }
 
 /// Maps a pointer coordinate on the track to a value, snapped to `step` (when positive) and clamped to `[min, max]`.

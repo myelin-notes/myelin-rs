@@ -1277,7 +1277,39 @@ impl Session {
         }
     }
 
+    fn is_empty_at(&self, doc: &Document, world: [f32; 2]) -> bool {
+        let zoom = self.camera.zoom;
+        let tol = STROKE_HIT_PX / zoom;
+        self.editing.is_none()
+            && self.cropping().is_none()
+            && self.ruler.hit(world, zoom).is_none()
+            && doc
+                .hit_where(world, tol, true, |b| self.block_under(doc, b, world, tol))
+                .is_none()
+    }
+
+    /// Whether `b` as drawn, which can differ from its stored rect, is under `world`.
+    fn block_under(&self, doc: &Document, b: &Block, world: [f32; 2], tol: f32) -> bool {
+        match self.output_rects.get(&b.id) {
+            Some(r) => within(*r, self.to_layout(b, world), 0.0),
+            None if matches!(
+                b.kind,
+                BlockKind::CodeOutput { .. } | BlockKind::Audio { .. }
+            ) =>
+            {
+                within(b.rect, self.to_layout(b, world), 0.0)
+            }
+            None if matches!(b.kind, BlockKind::Flag { .. }) => {
+                let [x, y] = [b.rect[0], b.rect[1]];
+                let [x, y] = b.affine().map_or([x, y], |a| a.apply([x, y]));
+                within(flag::bounds([x, y, 0.0, 0.0], self.camera.zoom), world, tol)
+            }
+            None => doc.block_contains(b, world, tol),
+        }
+    }
+
     /// With the select tool, selects the topmost editable element under `pos` and enters its edit mode: a shape edits its points.
+    /// On empty canvas, asks for the insert menu instead.
     pub fn edit_at(&mut self, doc: &mut Document, pos: [f32; 2]) {
         if self.tool != Tool::Select {
             return;
@@ -1289,6 +1321,7 @@ impl Session {
         let Some(e @ ElementHandle::Block(id)) =
             doc.hit(world, STROKE_HIT_PX / self.camera.zoom, false, editable)
         else {
+            self.insert_at = self.is_empty_at(doc, world).then_some(pos);
             return;
         };
         if doc.is_locked(&e) {
@@ -1508,8 +1541,27 @@ impl Session {
         self.retarget(doc, next);
     }
 
+    /// Selects everything visible and unlocked, as a marquee around it all would.
+    pub fn select_all(&mut self, doc: &mut Document) {
+        if !self.sel.is_idle() {
+            return;
+        }
+        let path = vec![[f32::MIN; 2], [f32::MAX; 2]];
+        let zoom = self.camera.zoom;
+        self.select(doc, None);
+        self.sel.group = swept(doc, &self.output_rects, SelectMode::Rect, &path, zoom);
+        self.sel.gesture = Gesture::Sweep(Sweep {
+            path,
+            backdrop: None,
+        });
+        self.gesture_ended(doc);
+    }
+
     pub(super) fn select_pointer(&mut self, doc: &mut Document, phase: Phase, pos: [f32; 2]) {
         let world = self.camera.screen_to_world(pos);
+        if phase == Phase::Cancelled || self.insert_at.is_some_and(|at| !is_click(at, pos)) {
+            self.insert_at = None;
+        }
         match phase {
             Phase::Started if self.sel.is_idle() => self.grab(doc, world),
             Phase::Started => {}
@@ -1581,13 +1633,29 @@ impl Session {
             return;
         }
         let on_handle = outline.and_then(|o| {
-            let dist = |h: &Handle| near(o.handle(*h, pad));
+            let dist = |h: &Handle| near(self.handle_at(&o, *h));
             self.handles(doc)
                 .iter()
                 .filter(|h| dist(h) <= reach)
                 .min_by(|a, b| dist(a).total_cmp(&dist(b)))
                 .copied()
         });
+        // A handle or a press away closes the open editor, and the press away does nothing more.
+        if let Some(id) = self.editing
+            && (on_handle.is_some()
+                || doc
+                    .find_block(id)
+                    .is_none_or(|(_, b)| !doc.block_contains(b, world, 0.0)))
+        {
+            self.set_editing(doc, None);
+            let gone = doc.find_block(id).is_none();
+            if gone {
+                self.select(doc, None);
+            }
+            if gone || on_handle.is_none() {
+                return;
+            }
+        }
         if !self.sel.group.is_empty() {
             let bounds = self.group_rect(doc);
             if let Some(handle) = on_handle
@@ -1619,23 +1687,7 @@ impl Session {
         let through = self.tap_through_ink;
         let tol = STROKE_HIT_PX / zoom;
         let hit = doc.hit_where(world, tol, !through, |b| {
-            !(through && caps(&b.kind).ink_like)
-                && match self.output_rects.get(&b.id) {
-                    Some(r) => within(*r, self.to_layout(b, world), 0.0),
-                    None if matches!(
-                        b.kind,
-                        BlockKind::CodeOutput { .. } | BlockKind::Audio { .. }
-                    ) =>
-                    {
-                        within(b.rect, self.to_layout(b, world), 0.0)
-                    }
-                    None if matches!(b.kind, BlockKind::Flag { .. }) => {
-                        let [x, y] = [b.rect[0], b.rect[1]];
-                        let [x, y] = b.affine().map_or([x, y], |a| a.apply([x, y]));
-                        within(flag::bounds([x, y, 0.0, 0.0], zoom), world, tol)
-                    }
-                    None => doc.block_contains(b, world, tol),
-                }
+            !(through && caps(&b.kind).ink_like) && self.block_under(doc, b, world, tol)
         });
         // What taps pass through can still be dragged once a sweep has selected it.
         let grabbable = matches!(&hit, Some(e @ ElementHandle::Block(id)) if !is_backdrop(doc, *id) || self.selected.as_ref() == Some(e));

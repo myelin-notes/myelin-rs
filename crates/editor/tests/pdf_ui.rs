@@ -79,6 +79,7 @@ fn imported() -> (Harness, BlockId) {
         pdf::add(
             doc,
             session,
+            None,
             VIEW,
             bytes,
             vec![PAGE; 2],

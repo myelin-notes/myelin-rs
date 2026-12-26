@@ -332,20 +332,123 @@ fn stroke_resize_stops_where_radius_would_clip() {
     );
 }
 
+fn blocks(d: &Document) -> Vec<myelin_core::block::Block> {
+    d.layers()
+        .iter()
+        .flat_map(|l| d.blocks(l.id).to_vec())
+        .collect()
+}
+
 #[test]
-fn text_tool_taps_create_and_reuse_but_drags_do_not() {
-    let (mut d, mut s) = setup(Tool::Text);
-    p(&mut s, &mut d, 1, Phase::Started, [100.0, 100.0]);
-    p(&mut s, &mut d, 1, Phase::Moved, [200.0, 100.0]);
-    p(&mut s, &mut d, 1, Phase::Ended, [200.0, 100.0]);
-    assert!(d.layers().iter().all(|l| d.blocks(l.id).is_empty()));
-    for _ in 0..2 {
-        tap(&mut s, &mut d, [100.0, 100.0]);
+fn the_text_tool_adds_one_box_by_click_or_drag_and_hands_over_to_select() {
+    let boxes = [
+        ([103.0, 100.0], [100.0, 100.0, 200.0, 80.0]),
+        ([50.0, 300.0], [50.0, 100.0, 50.0, 200.0]),
+        ([110.0, 90.0], [100.0, 90.0, 40.0, 24.0 * 1.3]),
+    ];
+    for (to, rect) in boxes {
+        let (mut d, mut s) = setup(Tool::Text);
+        p(&mut s, &mut d, 1, Phase::Started, [100.0, 100.0]);
+        p(&mut s, &mut d, 1, Phase::Moved, to);
+        p(&mut s, &mut d, 1, Phase::Ended, to);
+        let made = blocks(&d);
+        assert_eq!(made.len(), 1);
+        assert_eq!(made[0].rect, rect);
+        assert_eq!((s.tool, s.editing()), (Tool::Select, Some(made[0].id)));
+        assert_eq!(s.selected, Some(ElementHandle::Block(made[0].id)));
     }
+}
+
+#[test]
+fn the_text_tool_edits_the_box_it_clicks_and_stays() {
+    let (mut d, mut s) = setup(Tool::Text);
+    let l = d.add_layer();
+    let id = d.add_block(l, [0.0, 0.0, 100.0, 40.0], text("hi")).unwrap();
+    tap(&mut s, &mut d, [50.0, 20.0]);
+    assert_eq!((s.tool, s.editing()), (Tool::Text, Some(id)));
+    tap(&mut s, &mut d, [500.0, 500.0]);
+    assert_eq!((blocks(&d).len(), s.editing()), (1, None));
+}
+
+#[test]
+fn a_formula_or_page_is_placed_once_even_over_another() {
+    for tool in [Tool::Latex, Tool::Page] {
+        let (mut d, mut s) = setup(Tool::Highlighter);
+        let l = d.add_layer();
+        let page = BlockKind::Page(myelin_core::block::Page::custom());
+        d.add_block(l, [0.0, 0.0, 680.0, 880.0], page).unwrap();
+        s.set_tool(tool);
+        drag(&mut s, &mut d, [100.0, 100.0], [300.0, 300.0]);
+        p(&mut s, &mut d, 1, Phase::Ended, [300.0, 300.0]);
+        let made = blocks(&d);
+        assert_eq!(made.len(), 2);
+        assert_eq!(made[1].rect[..2], [100.0, 100.0]);
+        assert_eq!(s.selected, Some(ElementHandle::Block(made[1].id)));
+        assert_eq!(s.tool, Tool::Select);
+        assert_eq!(s.editing().is_some(), tool == Tool::Latex);
+        s.switch_previous();
+        assert_eq!(
+            s.tool,
+            Tool::Highlighter,
+            "a placement is not a tool to go back to"
+        );
+
+        s.set_tool(tool);
+        s.cancel_placement();
+        assert_eq!(s.tool, Tool::Highlighter);
+    }
+}
+
+#[test]
+fn a_finger_tap_places_but_a_pan_does_not() {
+    let (mut d, mut s) = setup(Tool::Page);
+    let now = Instant::now();
+    s.touch(&mut d, 1, Phase::Started, [100.0, 100.0], now);
+    s.touch(&mut d, 1, Phase::Moved, [200.0, 100.0], now);
+    s.touch(&mut d, 1, Phase::Ended, [200.0, 100.0], now);
+    assert!(blocks(&d).is_empty());
+    s.touch(&mut d, 1, Phase::Started, [100.0, 100.0], now);
+    s.touch(&mut d, 1, Phase::Ended, [100.0, 100.0], now);
+    assert_eq!((blocks(&d).len(), s.tool), (1, Tool::Select));
+}
+
+#[test]
+fn picking_a_tool_keeps_the_stroke_and_drops_the_selection_and_edit() {
+    let (mut d, mut s) = setup(Tool::Pen);
+    drag(&mut s, &mut d, [0.0, 300.0], [80.0, 340.0]);
+    s.pick_tool(&mut d, Tool::Select);
+    assert!(s.live_pen().is_none());
+    assert_eq!(d.layers()[0].strokes(), 1);
+
     let l = d.layers()[0].id;
-    assert_eq!(d.blocks(l).len(), 1);
-    assert_eq!(s.editing().map(ElementHandle::Block), s.selected);
-    assert!(s.editing().is_some());
+    let id = d.add_block(l, [0.0, 0.0, 100.0, 40.0], text("hi")).unwrap();
+    tap(&mut s, &mut d, [50.0, 20.0]);
+    s.pick_tool(&mut d, Tool::Text);
+    assert_eq!(s.selected, Some(ElementHandle::Block(id)), "to be restyled");
+    s.set_editing(&mut d, Some(id));
+    s.pick_tool(&mut d, Tool::Pen);
+    assert_eq!((s.selected.clone(), s.editing()), (None, None));
+}
+
+#[test]
+fn select_all_takes_what_is_unlocked() {
+    let (mut d, mut s) = setup(Tool::Select);
+    let l = d.add_layer();
+    d.add_stroke(l, &line(0.0, 0.0, 1));
+    let ids: Vec<_> = (0..3)
+        .map(|i| {
+            let rect = [i as f32 * 500.0, 100.0, 50.0, 20.0];
+            d.add_block(l, rect, text("hi")).unwrap()
+        })
+        .collect();
+    d.set_locked(&ElementHandle::Block(ids[1]), true);
+    s.select_all(&mut d);
+    s.delete_selected(&mut d);
+    assert_eq!(d.layers()[0].strokes(), 0);
+    assert_eq!(
+        blocks(&d).iter().map(|b| b.id).collect::<Vec<_>>(),
+        [ids[1]]
+    );
 }
 
 #[test]
@@ -376,13 +479,24 @@ fn ending_or_switching_edit_removes_only_empty_blocks() {
 }
 
 #[test]
-fn tapping_away_from_an_empty_new_block_removes_it() {
+fn a_press_away_from_the_open_box_only_ends_the_edit() {
     let (mut d, mut s) = setup(Tool::Text);
     tap(&mut s, &mut d, [100.0, 100.0]);
     tap(&mut s, &mut d, [500.0, 500.0]);
+    assert!(blocks(&d).is_empty(), "an empty box goes");
+    assert_eq!((s.selected.clone(), s.editing()), (None, None));
+
     let l = d.layers()[0].id;
-    assert_eq!(d.blocks(l).len(), 1);
-    assert_eq!(s.editing().map(ElementHandle::Block), s.selected);
+    let id = d.add_block(l, [0.0, 0.0, 100.0, 40.0], text("hi")).unwrap();
+    s.edit_at(&mut d, [50.0, 20.0]);
+    assert_eq!(s.editing(), Some(id));
+    tap(&mut s, &mut d, [500.0, 500.0]);
+    assert_eq!(
+        (s.selected.clone(), s.editing()),
+        (Some(ElementHandle::Block(id)), None)
+    );
+    tap(&mut s, &mut d, [500.0, 500.0]);
+    assert_eq!(s.selected, None);
 }
 
 fn page_kind(d: &Document, id: myelin_core::block::BlockId) -> myelin_core::block::Page {
@@ -420,6 +534,7 @@ fn selection_toolbar_steps_aside_only_while_a_page_is_edited() {
     for tool in [Tool::Text, Tool::Page] {
         let (mut d, mut s) = setup(tool);
         tap(&mut s, &mut d, [100.0, 100.0]);
+        s.edit_at(&mut d, [110.0, 110.0]);
         assert_eq!(
             s.toolbar_rect(&d).is_some(),
             tool == Tool::Text,
@@ -649,4 +764,46 @@ fn select_tool_enters_edit_on_double_click_or_a_still_click_on_the_selected_box(
             Some([400.0, 600.0])
         )
     );
+}
+
+#[test]
+fn only_a_still_double_press_on_empty_canvas_asks_for_the_insert_menu() {
+    let at = [300.0, 300.0];
+    let press_twice = |d: &mut Document, s: &mut Session| {
+        tap(s, d, at);
+        p(s, d, 1, Phase::Started, at);
+        s.edit_at(d, at);
+    };
+    let (mut d, mut s) = setup(Tool::Select);
+    press_twice(&mut d, &mut s);
+    assert_eq!(s.take_insert_at(), None, "not before the release");
+    p(&mut s, &mut d, 1, Phase::Ended, at);
+    assert_eq!((s.take_insert_at(), s.take_insert_at()), (Some(at), None));
+
+    press_twice(&mut d, &mut s);
+    p(&mut s, &mut d, 1, Phase::Moved, [400.0, 400.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [400.0, 400.0]);
+    assert_eq!(s.take_insert_at(), None, "a drag sweeps instead");
+
+    let now = Instant::now();
+    for _ in 0..2 {
+        s.touch(&mut d, 1, Phase::Started, at, now);
+        s.touch(&mut d, 1, Phase::Ended, at, now);
+    }
+    assert_eq!(s.take_insert_at(), Some(at), "two finger taps");
+
+    s.toggle_ruler([600.0, 600.0]);
+    press_twice(&mut d, &mut s);
+    p(&mut s, &mut d, 1, Phase::Ended, at);
+    assert_eq!(s.take_insert_at(), None, "the ruler lies there");
+
+    let (mut d, mut s) = setup(Tool::Pen);
+    drag(&mut s, &mut d, [200.0, 300.0], [400.0, 300.0]);
+    p(&mut s, &mut d, 1, Phase::Ended, [400.0, 300.0]);
+    s.edit_at(&mut d, [300.0, 500.0]);
+    assert_eq!(s.take_insert_at(), None, "only the select tool");
+    s.set_tool(Tool::Select);
+    press_twice(&mut d, &mut s);
+    p(&mut s, &mut d, 1, Phase::Ended, at);
+    assert_eq!(s.take_insert_at(), None, "ink lies there");
 }

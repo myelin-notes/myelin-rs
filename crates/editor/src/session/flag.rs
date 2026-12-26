@@ -5,18 +5,15 @@ use myelin_core::{
 };
 
 use super::{
-    Session,
+    Session, is_click,
     selection::{AnchorSite, anchor_site},
 };
 use crate::blocks::flag;
 
-/// A press that moved this far on an axis (screen px) places nothing.
-const CLICK_PX: f32 = 5.0;
-
 impl Session {
     /// Places a flag of the tool's type at `from` (screen px), anchored without space to a page or PDF under it.
     pub(super) fn place_flag(&mut self, doc: &mut Document, from: [f32; 2], to: [f32; 2]) {
-        if (to[0] - from[0]).abs() >= CLICK_PX || (to[1] - from[1]).abs() >= CLICK_PX {
+        if !is_click(from, to) {
             return;
         }
         let at = self.camera.screen_to_world(from);
