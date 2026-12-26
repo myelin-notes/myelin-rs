@@ -225,7 +225,7 @@ impl RegisteredInk {
         self.cut.is_none() && !self.suppressed
     }
 
-    fn explicitly_locked(&self, txn: &impl ReadTxn) -> bool {
+    pub(super) fn explicitly_locked(&self, txn: &impl ReadTxn) -> bool {
         std::iter::once(self.id)
             .chain(self.cut.iter().flat_map(|cut| cut.aliases.iter().copied()))
             .any(|key| locks::is_set(txn, &self.bucket, &format!("locked:{key}")))

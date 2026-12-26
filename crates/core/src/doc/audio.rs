@@ -83,6 +83,15 @@ impl Document {
         })
     }
 
+    /// The device that created the audio block.
+    pub fn audio_creator(&self, id: BlockId) -> Option<String> {
+        let (layer, _) = self.find_block(id)?;
+        block::string(
+            self.block_map(layer, id)?
+                .get(&self.doc.transact(), CREATOR),
+        )
+    }
+
     /// The device transcribing this block; a claim means nothing once a transcript exists.
     pub fn audio_claim(&self, id: BlockId) -> Option<Arc<str>> {
         let (layer, block) = self.find_block(id)?;

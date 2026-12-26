@@ -96,6 +96,34 @@ impl Document {
         })
     }
 
+    /// Every element with a lock of its own, in id order. One in a locked layer or page is not listed for that.
+    pub fn locked_elements(&self) -> Vec<Id> {
+        let txn = self.doc.transact();
+        let mut locked = Vec::new();
+        for layer in &self.layers {
+            let Some(Out::YMap(map)) = self.buckets.get(&txn, &layer.key) else {
+                continue;
+            };
+            let any = map.keys(&txn).any(|key| key.starts_with("locked:"));
+            if any || !layer.imports.is_empty() {
+                let ids = (0..layer.strokes()).filter_map(|i| Some(layer.bases.get(i)?.0));
+                locked.extend(ids.filter(|&id| self.stroke_lock(&txn, layer, id)));
+            }
+            locked.extend(layer.blocks.iter().map(|b| b.id).filter(|&id| {
+                self.block_map(layer.id, id)
+                    .is_some_and(|map| is_set(&txn, &map, LOCKED))
+            }));
+        }
+        let ink = self.registered_ink.iter();
+        locked.extend(
+            ink.filter(|(_, e)| e.explicitly_locked(&txn))
+                .map(|(id, _)| *id),
+        );
+        locked.sort_unstable();
+        locked.dedup();
+        locked
+    }
+
     pub fn is_locked(&self, element: &ElementHandle) -> bool {
         self.is_locked_in(&self.doc.transact(), element)
     }
