@@ -12,9 +12,16 @@ use myelin_core::{
     block::{BlobId, Blobs},
     doc::{CanvasColorMode, CanvasPattern, CanvasStyle, CanvasStyleEdit, CanvasTile},
 };
-use ui::{Layout, Theme, color_picker, color_picker::ColorPicker, icons};
+use ui::{
+    Layout, Theme, color_picker,
+    color_picker::{ColorPicker, srgb},
+    icons,
+};
 
-use super::{super::CanvasView, is_plain, pen::srgb};
+use super::{
+    super::{CanvasEvent, CanvasView},
+    is_plain,
+};
 use crate::Gate;
 
 const IMAGE_MAX_PX: u32 = 512;
@@ -208,7 +215,6 @@ pub struct CanvasStyleEditor {
     picker: Option<(ColorField, Entity<ColorPicker>)>,
     /// The message shown under the image row after a refused or failed choice.
     notice: Option<SharedString>,
-    presses: u64,
 }
 
 impl CanvasStyleEditor {
@@ -222,6 +228,13 @@ impl CanvasStyleEditor {
     /// The button on the canvas with its popover.
     pub(super) fn canvas(canvas: Entity<CanvasView>, cx: &mut Context<Self>) -> Self {
         cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
+        cx.subscribe(&canvas, |this, _, event, cx| {
+            if matches!(event, CanvasEvent::Pressed) {
+                (this.open, this.picker, this.notice) = (false, None, None);
+                cx.notify();
+            }
+        })
+        .detach();
         Self::new(Some(canvas), "canvas-style")
     }
 
@@ -232,7 +245,6 @@ impl CanvasStyleEditor {
             open: false,
             picker: None,
             notice: None,
-            presses: 0,
         }
     }
 
@@ -735,13 +747,8 @@ fn read_image(path: &Path) -> Option<CanvasImage> {
 
 impl Render for CanvasStyleEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let Some(canvas) = self.canvas.clone() else {
+        if self.canvas.is_none() {
             return self.body(cx).into_any_element();
-        };
-        // A press on the canvas closes the popover.
-        let presses = canvas.read(cx).presses;
-        if std::mem::replace(&mut self.presses, presses) != presses {
-            (self.open, self.picker, self.notice) = (false, None, None);
         }
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let label = ui::t!(cx, settings.canvasStyle.perCanvas.button);

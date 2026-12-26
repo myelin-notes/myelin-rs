@@ -45,8 +45,7 @@ struct Removal {
 }
 
 fn tint(types: &[flag::FlagType], id: &str) -> gpui::Hsla {
-    let [r, g, b] = flag::color(types, id).map(|c| f32::from(c) / 255.0);
-    gpui::rgb_to_hsla(gpui::Rgba::new(r, g, b, 1.0))
+    ui::color_picker::srgb(flag::color(types, id))
 }
 
 fn parts(block: &Block) -> (&str, &str) {
@@ -477,14 +476,12 @@ impl Chrome {
                     .w_full(),
             );
         let swatches = flag::COLORS.into_iter().enumerate().map(|(i, hex)| {
-            let [r, g, b] = ui::color_picker::parse_hex(hex)
-                .unwrap_or_default()
-                .map(|c| f32::from(c) / 255.0);
+            let rgb = ui::color_picker::parse_hex(hex).unwrap_or_default();
             let target = id.to_owned();
             ui::controls::swatch(
                 ("flag-color", i),
                 hex,
-                gpui::rgb_to_hsla(gpui::Rgba::new(r, g, b, 1.0)),
+                ui::color_picker::srgb(rgb),
                 color == hex,
                 th,
                 layout,

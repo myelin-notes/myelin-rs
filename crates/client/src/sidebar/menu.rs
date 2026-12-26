@@ -9,6 +9,7 @@ const FOLDER_COLORS: [&str; 8] = [
     "#fbbf24", "#ef4444", "#f97316", "#22c55e", "#14b8a6", "#3b82f6", "#8b5cf6", "#ec4899",
 ];
 
+#[derive(Clone)]
 pub(super) enum Target {
     /// The explorer's empty space.
     Empty,
@@ -209,6 +210,13 @@ pub(crate) fn item_entries(folder: bool, note: bool, cx: &App) -> Vec<Entry> {
     out
 }
 
+/// Focuses the menu `menu`, or its first entry when the keyboard opened it.
+pub(crate) fn focus_menu(menu: &'static str, first: Option<SharedString>, window: &mut Window) {
+    let focus = first.map_or_else(|| ElementId::from(menu), ElementId::from);
+    // The menu has to be drawn before it can take focus.
+    window.on_next_frame(move |window, cx| ui::focus(&focus, window, cx));
+}
+
 /// A menu over a backdrop that takes the click closing it. `None` puts it under whatever holds it.
 pub(crate) fn popup(
     at: Option<Point<Pixels>>,
@@ -331,12 +339,7 @@ impl Sidebar {
             open: Vec::new(),
         });
         let first = self.entries(None, cx).first().map(|e| e.id.clone());
-        let focus: ElementId = match first.filter(|_| keyboard) {
-            Some(id) => id.into(),
-            None => MENU.into(),
-        };
-        // The menu has to be drawn before it can take focus.
-        window.on_next_frame(move |window, cx| ui::focus(&focus, window, cx));
+        focus_menu(MENU, first.filter(|_| keyboard), window);
         cx.notify();
     }
 
@@ -454,16 +457,6 @@ impl Sidebar {
                 }
             }
             (Act::Rename, Some(id)) => self.start_rename(&id, window, cx),
-            (Act::Move, Some(id)) => {
-                let ids = self.tree.targets(&id);
-                self.open_move(ids, window, cx);
-            }
-            (Act::Tags, Some(id)) => {
-                self.dialogs.update(cx, |d, cx| d.open_tags(id, cx));
-            }
-            (Act::SaveTemplate, Some(id)) => {
-                self.store.update(cx, |s, cx| s.save_as_template(&id, cx));
-            }
             (Act::Remove, Some(id)) => {
                 let ids = self.tree.targets(&id);
                 self.delete_ids(ids, window, cx);
@@ -472,6 +465,11 @@ impl Sidebar {
                 let color = custom.as_deref().or(color);
                 self.store
                     .update(cx, |s, cx| s.set_folder_color(&id, color, cx));
+            }
+            (act, Some(id)) => {
+                let ids = self.tree.targets(&id);
+                self.dialogs
+                    .update(cx, |d, cx| d.perform(act, id, ids, window, cx));
             }
             _ => {}
         }
@@ -666,17 +664,15 @@ impl Sidebar {
             .p(px(10.))
             .min_w_0()
             .w(px(142.));
-        for (id, act, [r, g, b]) in swatches {
-            let [cr, cg, cb] = [r, g, b].map(|c| f32::from(c) / 255.0);
-            let color = gpui::rgb_to_hsla(gpui::Rgba::new(cr, cg, cb, 1.0));
-            let hex = ui::color_picker::to_hex([r, g, b]);
+        for (id, act, rgb) in swatches {
+            let hex = ui::color_picker::to_hex(rgb);
             menu =
                 menu.child(
                     ui::controls::swatch(
                         id.clone(),
                         hex,
-                        color,
-                        current == Some([r, g, b]),
+                        ui::color_picker::srgb(rgb),
+                        current == Some(rgb),
                         th,
                         layout,
                     )

@@ -25,7 +25,7 @@ pub use style::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
 };
 
-use super::{CanvasView, NoteView, TOOL_KEYS, centring_size, covered};
+use super::{CanvasEvent, CanvasView, NoteView, TOOL_KEYS, centring_size, covered};
 use crate::blocks::page::PageRenderer;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
@@ -47,11 +47,10 @@ const BAR_GAP_PX: f32 = 12.0;
 // Height the ink colour menu needs to open above the bar.
 const INK_MENU_ROOM_PX: f32 = 160.0;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq)]
 pub(super) enum Popover {
-    Insert,
-    /// The insert menu at `Chrome::insert_at`, from a double click on empty canvas.
-    InsertHere,
+    /// The insert menu, and where on screen a double click on empty canvas opened it.
+    Insert(Option<[f32; 2]>),
     Layers,
     Pen,
     Highlighter,
@@ -60,7 +59,7 @@ pub(super) enum Popover {
     Flag,
     Flags,
     /// The web address composer, which like Tauri's stays open while the canvas is used.
-    Embed,
+    Embed(Option<[f32; 2]>),
 }
 
 const PANEL: &str = "popover-panel";
@@ -70,8 +69,8 @@ impl Popover {
     /// The button that opens it; `None` when the canvas does.
     fn trigger(self) -> Option<ElementId> {
         Some(match self {
-            Popover::InsertHere => return None,
-            Popover::Insert | Popover::Embed => "insert".into(),
+            Popover::Insert(Some(_)) => return None,
+            Popover::Insert(None) | Popover::Embed(_) => "insert".into(),
             Popover::Layers => "layers-toggle".into(),
             Popover::Pen => ("tool", Tool::Pen as usize).into(),
             Popover::Highlighter => ("tool", Tool::Highlighter as usize).into(),
@@ -131,23 +130,22 @@ pub struct Editor {
 fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrome> {
     let style = cx.new(|cx| CanvasStyleEditor::canvas(canvas.clone(), cx));
     let canvas = canvas.clone();
-    cx.new(|cx| Chrome {
-        style,
-        // A new chrome must not take the canvas's past presses as new ones.
-        presses: canvas.read(cx).presses,
-        embed_requests: canvas.read(cx).embed_requests,
-        canvas,
-        popover: None,
-        insert_at: None,
-        picker: None,
-        picker_open: false,
-        picker_target: None,
-        flag: Default::default(),
-        latex_edit: None,
-        embed: None,
-        ink_menu: Cell::new(false),
-        last_bar: Cell::new(None),
-        bar_size: Rc::default(),
+    cx.new(|cx| {
+        cx.subscribe(&canvas, Chrome::on_canvas).detach();
+        Chrome {
+            style,
+            canvas,
+            popover: None,
+            picker: None,
+            picker_open: false,
+            picker_target: None,
+            flag: Default::default(),
+            latex_edit: None,
+            embed: None,
+            ink_menu: Cell::new(false),
+            last_bar: Cell::new(None),
+            bar_size: Rc::default(),
+        }
     })
 }
 
@@ -338,17 +336,13 @@ struct Chrome {
     canvas: Entity<CanvasView>,
     style: Entity<CanvasStyleEditor>,
     popover: Option<Popover>,
-    /// Where on screen the insert menu was opened by a double click; `None` when its button or key did.
-    insert_at: Option<[f32; 2]>,
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
     picker_target: Option<pen::ColorTarget>,
-    presses: u64,
     flag: flag::State,
     /// The formula whose font size is being typed.
     latex_edit: Option<BlockField>,
     embed: Option<embed::State>,
-    embed_requests: u64,
     ink_menu: Cell<bool>,
     last_bar: Cell<Option<BarState>>,
     bar_size: Rc<Cell<[f32; 2]>>,
@@ -359,37 +353,22 @@ impl Render for Chrome {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         self.settle_rename(window, cx);
         self.settle_latex(window, cx);
-        // A press on the canvas closes the open popover.
-        let presses = self.canvas.read(cx).presses;
-        if std::mem::replace(&mut self.presses, presses) != presses
-            && self.popover != Some(Popover::Embed)
-        {
-            self.popover = None;
-        }
-        let requests = self.canvas.read(cx).embed_requests;
-        if std::mem::replace(&mut self.embed_requests, requests) != requests
-            && cx.has_global::<ImageFetcher>()
-        {
-            self.popover = Some(Popover::Embed);
-            self.insert_at = None;
-        }
-        if let Some(at) = self.canvas.update(cx, |c, _| c.session.take_insert_at()) {
-            self.popover = Some(Popover::InsertHere);
-            self.insert_at = Some(at);
-        }
         self.settle_embed(cx);
         self.settle_types(cx);
         let c = self.canvas.read(cx);
         // On phones the press that closes a popover is swallowed rather than drawing.
-        let scrim =
-            (layout.phone() && self.popover.is_some_and(|p| p != Popover::Embed)).then(|| {
-                div().absolute().size_full().occlude().on_mouse_down(
-                    MouseButton::Left,
-                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                        this.close_popover(window, cx)
-                    }),
-                )
-            });
+        let scrim = (layout.phone()
+            && self
+                .popover
+                .is_some_and(|p| !matches!(p, Popover::Embed(_))))
+        .then(|| {
+            div().absolute().size_full().occlude().on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                    this.close_popover(window, cx)
+                }),
+            )
+        });
         div()
             .size_full()
             .children(scrim)
@@ -400,6 +379,24 @@ impl Render for Chrome {
             .children(self.insert_here(c, &th, window, cx))
             .children(self.color_modal(&th, layout, window, cx))
             .children(self.flag_removal_modal(&th, layout, window, cx))
+    }
+}
+
+impl Chrome {
+    fn on_canvas(
+        &mut self,
+        _: Entity<CanvasView>,
+        event: &CanvasEvent,
+        cx: &mut Context<Self>,
+    ) {
+        match *event {
+            CanvasEvent::Pressed if matches!(self.popover, Some(Popover::Embed(_))) => return,
+            CanvasEvent::Pressed => self.popover = None,
+            CanvasEvent::Embed if !cx.has_global::<ImageFetcher>() => return,
+            CanvasEvent::Embed => self.popover = Some(Popover::Embed(None)),
+            CanvasEvent::Insert(at) => self.popover = Some(Popover::Insert(Some(at))),
+        }
+        cx.notify();
     }
 }
 
@@ -805,8 +802,8 @@ impl Chrome {
                     |t| t.session.toggle_fill(&mut t.doc),
                 )
             });
-            let ink_color =
-                ink.map(|i| pen::srgb(Palette::of(&c.doc).rgb(i, palette::ink(th))));
+            let ink_color = ink
+                .map(|i| ui::color_picker::srgb(Palette::of(&c.doc).rgb(i, palette::ink(th))));
             let ink_button = ink_color.map(|color| {
                 let open = self.ink_menu.get();
                 let label = ui::t!(cx, canvas.toolOptions.color);
@@ -1072,7 +1069,7 @@ impl Chrome {
         let p = &th.tokens.palette;
         let dot = tool.ink_profile().is_some().then(|| {
             let ink = c.session.ink(tool);
-            let color = pen::srgb(
+            let color = ui::color_picker::srgb(
                 ink.custom
                     .unwrap_or_else(|| Palette::of(&c.doc).rgb(ink.color, palette::ink(th))),
             );
@@ -1182,8 +1179,7 @@ impl Chrome {
             return self.close_popover(window, cx);
         }
         self.popover = Some(p);
-        self.insert_at = None;
-        if p == Popover::Insert {
+        if p == Popover::Insert(None) {
             self.canvas.update(cx, |c, cx| {
                 c.session.cancel_placement();
                 cx.notify();
@@ -1197,7 +1193,7 @@ impl Chrome {
 
     fn focus_popover(&self, p: Popover, window: &mut Window, cx: &mut App) {
         let first: Option<ElementId> = match p {
-            Popover::Insert | Popover::InsertHere => Some("insert-paste".into()),
+            Popover::Insert(_) => Some("insert-paste".into()),
             Popover::Layers => {
                 let c = self.canvas.read(cx);
                 let active = c.session.active_layer(&c.doc);
@@ -1251,9 +1247,9 @@ impl Chrome {
         window: &mut Window,
         cx: &Context<Self>,
     ) -> Option<impl IntoElement> {
-        let [x, y] = self
-            .insert_at
-            .filter(|_| self.popover == Some(Popover::InsertHere))?;
+        let Some(Popover::Insert(at @ Some([x, y]))) = self.popover else {
+            return None;
+        };
         let pop = ui::EnterAnimation::Pop;
         let root = ui::enter(div(), "popover-insert-here", pop, th, window, cx);
         let margin = c.insets.effective().map(|inset| *inset + px(8.));
@@ -1261,7 +1257,10 @@ impl Chrome {
             anchored()
                 .position(point(px(x), px(y)))
                 .snap_to_window_with_margin(margin)
-                .child(self.popover_root(root, cx).child(self.insert_menu(th, cx))),
+                .child(
+                    self.popover_root(root, cx)
+                        .child(self.insert_menu(at, th, cx)),
+                ),
         )
     }
 
@@ -1281,7 +1280,7 @@ impl Chrome {
                       label: SharedString,
                       glyph: &'static str| {
             // Something waiting to be placed has no button of its own.
-            let placing = p == Popover::Insert && c.session.tool.placed_size().is_some();
+            let placing = p == Popover::Insert(None) && c.session.tool.placed_size().is_some();
             ui::tool_button(
                 id,
                 label.clone(),
@@ -1304,7 +1303,7 @@ impl Chrome {
         };
         let insert = opener(
             "insert",
-            Popover::Insert,
+            Popover::Insert(None),
             ui::t!(cx, canvas.toolbar.insert),
             icons::PLUS,
         );
@@ -1386,42 +1385,42 @@ impl Chrome {
             .child(ui::divider(th, vertical))
             .child(ruler)
             .child(layers);
-        let elsewhere = [Popover::Flags, Popover::InsertHere];
-        let panel = self.popover.filter(|p| !elsewhere.contains(p)).map(|p| {
-            let panel = match p {
-                Popover::Insert => div().child(self.insert_menu(th, cx)),
-                Popover::Layers => self.layers_panel(c, th, layout, cx),
+        let panel = self.popover.and_then(|p| {
+            let (pop, slide) = (ui::EnterAnimation::Pop, ui::EnterAnimation::Slide(-8.));
+            let (key, kind, panel) = match p {
+                Popover::Insert(None) => (
+                    "popover-insert",
+                    pop,
+                    div().child(self.insert_menu(None, th, cx)),
+                ),
+                Popover::Layers => {
+                    ("popover-layers", pop, self.layers_panel(c, th, layout, cx))
+                }
                 Popover::Pen => {
-                    div().child(self.pen_panel(c, th, layout, window, cx, Tool::Pen))
+                    let panel = self.pen_panel(c, th, layout, window, cx, Tool::Pen);
+                    ("popover-pen", slide, div().child(panel))
                 }
                 Popover::Highlighter => {
-                    div().child(self.pen_panel(c, th, layout, window, cx, Tool::Highlighter))
+                    let panel = self.pen_panel(c, th, layout, window, cx, Tool::Highlighter);
+                    ("popover-highlighter", slide, div().child(panel))
                 }
-                Popover::Eraser => div().child(self.eraser_panel(c, th, layout, cx)),
-                Popover::Select => self.select_panel(c, th, cx),
-                Popover::Flag => self.flag_tool_panel(c, th, layout, cx),
-                Popover::Flags | Popover::InsertHere => unreachable!("drawn outside the rail"),
-                Popover::Embed => self.embed_panel(th, layout, cx),
-            };
-            let (key, kind) = match p {
-                Popover::Insert | Popover::InsertHere => {
-                    ("popover-insert", ui::EnterAnimation::Pop)
+                Popover::Eraser => {
+                    let panel = self.eraser_panel(c, th, layout, cx);
+                    ("popover-eraser", slide, div().child(panel))
                 }
-                Popover::Layers => ("popover-layers", ui::EnterAnimation::Pop),
-                Popover::Pen => ("popover-pen", ui::EnterAnimation::Slide(-8.)),
-                Popover::Highlighter => ("popover-highlighter", ui::EnterAnimation::Slide(-8.)),
-                Popover::Eraser => ("popover-eraser", ui::EnterAnimation::Slide(-8.)),
-                Popover::Select => ("popover-select", ui::EnterAnimation::Pop),
-                Popover::Flag | Popover::Flags => ("popover-flag", ui::EnterAnimation::Pop),
-                Popover::Embed => ("popover-embed", ui::EnterAnimation::Pop),
+                Popover::Select => ("popover-select", pop, self.select_panel(c, th, cx)),
+                Popover::Flag => ("popover-flag", pop, self.flag_tool_panel(c, th, layout, cx)),
+                Popover::Embed(_) => ("popover-embed", pop, self.embed_panel(th, layout, cx)),
+                // Drawn where they were opened, outside the rail.
+                Popover::Insert(Some(_)) | Popover::Flags => return None,
             };
             let anchor = ui::enter(div().absolute(), key, kind, th, window, cx);
             let anchor = self.popover_root(anchor, cx).child(panel);
-            if vertical {
+            Some(if vertical {
                 anchor.top_0().left_full().ml(px(12.))
             } else {
                 anchor.bottom_full().left_0().mb(px(12.))
-            }
+            })
         });
         let rail = ui::enter(
             div().relative(),

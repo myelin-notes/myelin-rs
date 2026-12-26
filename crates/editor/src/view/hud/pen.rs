@@ -2,7 +2,11 @@ use gpui::{
     App, ColorExt as _, Context, Div, Hsla, SharedString, Stateful, Window, canvas, div,
     prelude::*, px,
 };
-use ui::{Layout, Theme, color_picker::ColorPicker, icons};
+use ui::{
+    Layout, Theme,
+    color_picker::{ColorPicker, srgb},
+    icons,
+};
 
 use super::{super::CanvasView, Chrome};
 use crate::{
@@ -328,15 +332,6 @@ fn stroke_preview(color: Hsla, width: f32, dashed: bool) -> impl IntoElement {
         },
     )
     .size_full()
-}
-
-pub(super) fn srgb([r, g, b]: [u8; 3]) -> Hsla {
-    gpui::rgb_to_hsla(gpui::Rgba::new(
-        f32::from(r) / 255.0,
-        f32::from(g) / 255.0,
-        f32::from(b) / 255.0,
-        1.0,
-    ))
 }
 
 impl Chrome {

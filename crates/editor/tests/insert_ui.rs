@@ -427,6 +427,11 @@ fn keys_pick_tools_and_leave_typing_alone() {
 
 fn a_left_drag_pans_while_space_is_held() {
     let mut ui = open();
+    // Focus changes are only told to an active window.
+    ui.cx
+        .update_window(ui.window, |_, window, _| window.activate())
+        .unwrap();
+    ui.frame();
     ui.press("v");
     let offset = |ui: &mut Harness| state(ui, |_, s| s.camera.offset);
     let from = offset(&mut ui);
@@ -468,14 +473,12 @@ fn a_left_drag_pans_while_space_is_held() {
         );
     };
     let space = Keystroke::parse("space").unwrap();
-    send(
-        &mut ui,
-        PlatformInput::KeyDown(gpui::KeyDownEvent {
-            keystroke: space.clone(),
-            is_held: false,
-            prefer_character_input: false,
-        }),
-    );
+    let down = PlatformInput::KeyDown(gpui::KeyDownEvent {
+        keystroke: space.clone(),
+        is_held: false,
+        prefer_character_input: false,
+    });
+    send(&mut ui, down.clone());
     drag(&mut ui);
     let panned = offset(&mut ui);
     assert_eq!([panned[0] - from[0], panned[1] - from[1]], [50., 20.]);
@@ -483,6 +486,24 @@ fn a_left_drag_pans_while_space_is_held() {
         &mut ui,
         PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: space }),
     );
+    drag(&mut ui);
+    assert_eq!(offset(&mut ui), panned);
+
+    // Something else takes the keys before the release, which then never reaches the canvas.
+    send(&mut ui, down);
+    let canvas = ui
+        .cx
+        .update_window(ui.window, |_, window, cx| {
+            let canvas = window.focused(cx).unwrap();
+            window.focus(&cx.focus_handle(), cx);
+            canvas
+        })
+        .unwrap();
+    ui.frame();
+    ui.cx
+        .update_window(ui.window, |_, window, cx| window.focus(&canvas, cx))
+        .unwrap();
+    ui.frame();
     drag(&mut ui);
     assert_eq!(offset(&mut ui), panned);
 }

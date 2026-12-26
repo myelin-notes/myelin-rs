@@ -185,7 +185,7 @@ impl Document {
                 let membership_lock = |source| {
                     let by_source = replay.attached.get_or_init(|| {
                         let mut map = HashMap::<_, Vec<_>>::new();
-                        for (&id, entry) in &self.registered_ink {
+                        for (&id, entry) in self.registered_ink.iter() {
                             map.entry((entry.owner, entry.source()))
                                 .or_default()
                                 .push(id);

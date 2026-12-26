@@ -69,13 +69,23 @@ impl Tool {
         }
     }
 
-    /// The size of what one press places, for the tools that place a single thing and hand over to select.
-    pub fn placed_size(self) -> Option<[f32; 2]> {
+    /// The size and kind of what one press places, for the tools that place a single thing and hand over to select.
+    fn placed(self) -> Option<([f32; 2], BlockKind)> {
         match self {
-            Self::Latex => Some([140.0, 44.0]),
-            Self::Page => Some([680.0, Page::custom().page_h]),
+            Self::Latex => {
+                let (src, color) = (String::new(), 0);
+                Some(([140.0, 44.0], BlockKind::Latex { src, color }))
+            }
+            Self::Page => {
+                let page = Page::custom();
+                Some(([680.0, page.page_h], BlockKind::Page(page)))
+            }
             _ => None,
         }
+    }
+
+    pub fn placed_size(self) -> Option<[f32; 2]> {
+        self.placed().map(|(size, _)| size)
     }
 }
 
@@ -941,14 +951,9 @@ impl Session {
         self.edit_at.take()
     }
 
-    /// Whether `take_insert_at` has a point to give. It waits for the release, as moving on turns the press into a sweep.
-    pub fn insert_ready(&self) -> bool {
-        self.insert_at.is_some() && self.sel.is_idle()
-    }
-
-    /// Where on screen the insert menu was asked for, once.
+    /// Where on screen the insert menu was asked for, once. It waits for the release, as moving on turns the press into a sweep.
     pub fn take_insert_at(&mut self) -> Option<[f32; 2]> {
-        self.insert_ready().then(|| self.insert_at.take())?
+        self.insert_at.take_if(|_| self.sel.is_idle())
     }
 
     /// Ending or switching an edit removes the previous block if it was left empty.
@@ -1261,19 +1266,11 @@ impl Session {
 
     /// Adds the formula or page the tool places, its corner at `pos` (screen px), and hands over to the select tool.
     fn place_block(&mut self, doc: &mut Document, pos: [f32; 2]) {
-        let Some([w, h]) = self.tool.placed_size() else {
+        let Some(([w, h], kind)) = self.tool.placed() else {
             return;
         };
         let world = self.camera.screen_to_world(pos);
-        let formula = self.tool == Tool::Latex;
-        let kind = if formula {
-            BlockKind::Latex {
-                src: String::new(),
-                color: 0,
-            }
-        } else {
-            BlockKind::Page(Page::custom())
-        };
+        let formula = matches!(kind, BlockKind::Latex { .. });
         let layer = self.target_layer(doc);
         let Some(id) = doc.add_block(layer, [world[0], world[1], w, h], kind) else {
             return;

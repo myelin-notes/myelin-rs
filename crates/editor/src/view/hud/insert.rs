@@ -2,7 +2,7 @@ use gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude
 use ui::{Theme, icons};
 
 use super::{
-    super::{SYNTH_BATCH, TOOL_KEYS, centring_size, visible_center},
+    super::{CanvasView, SYNTH_BATCH, TOOL_KEYS, centring_size, visible_center},
     Chrome, Popover,
 };
 use crate::{
@@ -10,133 +10,131 @@ use crate::{
     session::Tool,
 };
 
-impl Chrome {
-    /// Where on screen the open insert menu puts things.
-    pub(super) fn insert_point(&self, window: &Window, cx: &Context<Self>) -> [f32; 2] {
-        self.insert_at.unwrap_or_else(|| visible_center(window, cx))
-    }
+/// Adds an item's thing at a point on screen, or where its kind goes by default.
+type Insert = fn(&mut CanvasView, Option<[f32; 2]>, &mut Window, &mut Context<CanvasView>);
 
-    pub(super) fn insert_menu(&self, th: &Theme, cx: &Context<Self>) -> Stateful<Div> {
-        // Hidden where the app installs no fetcher.
-        let embed = cx.has_global::<ImageFetcher>().then(|| {
-            ui::menu_item(
-                "insert-embed",
-                icons::LINK,
-                ui::t!(cx, canvas.insert.embed.label),
-                th,
-                cx,
+struct Item {
+    id: &'static str,
+    glyph: &'static str,
+    label: SharedString,
+    /// The tool that places it, whose key the menu shows.
+    tool: Option<Tool>,
+    /// `None` opens the address composer instead.
+    insert: Option<Insert>,
+}
+
+fn items(cx: &Context<Chrome>) -> Vec<Item> {
+    let item = |id, glyph, label, insert: Insert| Item {
+        id,
+        glyph,
+        label,
+        tool: None,
+        insert: Some(insert),
+    };
+    let mut items = vec![
+        item(
+            "insert-paste",
+            icons::PASTE,
+            ui::t!(cx, canvas.insert.paste.label),
+            |c, at, window, cx| {
+                let at = at.unwrap_or_else(|| visible_center(window, cx));
+                c.paste(at, window, cx)
+            },
+        ),
+        Item {
+            tool: Some(Tool::Page),
+            ..item(
+                "insert-page",
+                icons::PAGE,
+                ui::t!(cx, canvas.insert.frame.label),
+                |c, at, _, _| c.session.insert(&mut c.doc, Tool::Page, at),
             )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.popover = Some(Popover::Embed);
-                cx.notify();
-            }))
+        },
+    ];
+    // Left out where the app installs no fetcher.
+    if cx.has_global::<ImageFetcher>() {
+        items.push(Item {
+            id: "insert-embed",
+            glyph: icons::LINK,
+            label: ui::t!(cx, canvas.insert.embed.label),
+            tool: None,
+            insert: None,
         });
-        let placed = |id: &'static str, glyph, label: SharedString, tool: Tool| {
-            let key = TOOL_KEYS.iter().find(|k| k.0 == tool).map(|k| {
-                th.text(div().ml_auto().pl_3(), &th.recipes.menu.shortcut)
-                    .child(k.1)
-            });
-            ui::menu_item(id, glyph, label, th, cx)
-                .children(key)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.close_popover(window, cx);
-                    let at = this.insert_at;
-                    this.canvas.update(cx, |c, cx| {
-                        c.session.insert(&mut c.doc, tool, at);
-                        cx.notify();
-                    });
-                    cx.notify();
-                }))
-        };
-        let page = placed(
-            "insert-page",
-            icons::PAGE,
-            ui::t!(cx, canvas.insert.frame.label),
-            Tool::Page,
-        );
-        let latex = placed(
-            "insert-latex",
-            icons::SIGMA,
-            ui::t!(cx, canvas.insert.latex.label),
-            Tool::Latex,
-        );
+    }
+    items.extend([
+        item(
+            "insert-image",
+            icons::IMAGE,
+            ui::t!(cx, canvas.insert.importImage),
+            |c, at, window, cx| {
+                let at = at.unwrap_or_else(|| visible_center(window, cx));
+                c.import_images(at, window, cx)
+            },
+        ),
+        item(
+            "import-pdf",
+            icons::IMPORT,
+            ui::t!(cx, canvas.insert.importPdf),
+            |c, at, window, cx| {
+                if let Some(g) = c.gpu.as_mut() {
+                    g.pdf.import(at, window, cx);
+                }
+            },
+        ),
+        Item {
+            tool: Some(Tool::Latex),
+            ..item(
+                "insert-latex",
+                icons::SIGMA,
+                ui::t!(cx, canvas.insert.latex.label),
+                |c, at, _, _| c.session.insert(&mut c.doc, Tool::Latex, at),
+            )
+        },
+        item(
+            "insert-audio",
+            icons::MIC,
+            ui::t!(cx, canvas.insert.audio.label),
+            |c, at, window, cx| audio::insert(c, at, centring_size(window, cx)),
+        ),
+    ]);
+    items
+}
+
+impl Chrome {
+    /// `at` is where on screen things go, if the menu was opened at a point.
+    pub(super) fn insert_menu(
+        &self,
+        at: Option<[f32; 2]>,
+        th: &Theme,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let entries = items(cx);
+        let mut items: Vec<(ElementId, SharedString)> = entries
+            .iter()
+            .map(|e| (e.id.into(), e.label.clone()))
+            .collect();
         let menu = ui::menu(th)
             .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
-            .child(
-                ui::menu_item(
-                    "insert-paste",
-                    icons::PASTE,
-                    ui::t!(cx, canvas.insert.paste.label),
-                    th,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_popover(window, cx);
-                    let at = this.insert_point(window, cx);
-                    this.canvas.update(cx, |c, cx| {
-                        c.paste(at, window, cx);
+            .children(entries.into_iter().map(|e| {
+                let key = TOOL_KEYS.iter().find(|k| Some(k.0) == e.tool).map(|k| {
+                    th.text(div().ml_auto().pl_3(), &th.recipes.menu.shortcut)
+                        .child(k.1)
+                });
+                ui::menu_item(e.id, e.glyph, e.label, th, cx)
+                    .children(key)
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         cx.notify();
-                    });
-                    cx.notify();
-                })),
-            )
-            .child(page)
-            .children(embed)
-            .child(
-                ui::menu_item(
-                    "insert-image",
-                    icons::IMAGE,
-                    ui::t!(cx, canvas.insert.importImage),
-                    th,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_popover(window, cx);
-                    let at = this.insert_point(window, cx);
-                    this.canvas
-                        .update(cx, |c, cx| c.import_images(at, window, cx));
-                    cx.notify();
-                })),
-            )
-            .child(
-                ui::menu_item(
-                    "import-pdf",
-                    icons::IMPORT,
-                    ui::t!(cx, canvas.insert.importPdf),
-                    th,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_popover(window, cx);
-                    let at = this.insert_at;
-                    this.canvas.update(cx, |c, cx| {
-                        if let Some(g) = c.gpu.as_mut() {
-                            g.pdf.import(at, window, cx);
-                        }
-                        cx.notify();
-                    });
-                    cx.notify();
-                })),
-            )
-            .child(latex)
-            .child(
-                ui::menu_item(
-                    "insert-audio",
-                    icons::MIC,
-                    ui::t!(cx, canvas.insert.audio.label),
-                    th,
-                    cx,
-                )
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.close_popover(window, cx);
-                    let at = this.insert_at;
-                    this.canvas.update(cx, |c, cx| {
-                        audio::insert(c, at, centring_size(window, cx));
-                        cx.notify();
-                    });
-                    cx.notify();
-                })),
-            );
+                        let Some(insert) = e.insert else {
+                            this.popover = Some(Popover::Embed(at));
+                            return;
+                        };
+                        this.close_popover(window, cx);
+                        this.canvas.update(cx, |c, cx| {
+                            insert(c, at, window, cx);
+                            cx.notify();
+                        });
+                    }))
+            }));
         let dev = cfg!(debug_assertions).then(|| {
             ui::menu(th)
                 .child(ui::menu_label(th, "Debug"))
@@ -157,18 +155,6 @@ impl Chrome {
                     ),
                 )
         });
-        let mut items: Vec<(ElementId, SharedString)> = vec![
-            ("insert-paste".into(), ui::t!(cx, canvas.insert.paste.label)),
-            ("insert-page".into(), ui::t!(cx, canvas.insert.frame.label)),
-            ("insert-image".into(), ui::t!(cx, canvas.insert.importImage)),
-            ("import-pdf".into(), ui::t!(cx, canvas.insert.importPdf)),
-            ("insert-latex".into(), ui::t!(cx, canvas.insert.latex.label)),
-            ("insert-audio".into(), ui::t!(cx, canvas.insert.audio.label)),
-        ];
-        if cx.has_global::<ImageFetcher>() {
-            let label = ui::t!(cx, canvas.insert.embed.label);
-            items.insert(2, ("insert-embed".into(), label));
-        }
         if dev.is_some() {
             items.extend([
                 ("synth".into(), "+10k strokes".into()),

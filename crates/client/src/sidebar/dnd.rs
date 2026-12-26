@@ -39,10 +39,7 @@ impl Render for DragImage {
         let th = Theme::get(cx);
         let p = &th.tokens.palette;
         let tint = match self.color {
-            Some([r, g, b]) => {
-                let [r, g, b] = [r, g, b].map(|c| f32::from(c) / 255.0);
-                gpui::rgb_to_hsla(gpui::Rgba::new(r, g, b, 1.0))
-            }
+            Some(rgb) => ui::color_picker::srgb(rgb),
             None if self.glyph == icons::FOLDER => p.folder[0],
             None => p.muted,
         };

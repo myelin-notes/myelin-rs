@@ -53,9 +53,13 @@ pub fn to_hex([r, g, b]: [u8; 3]) -> String {
     format!("#{r:02x}{g:02x}{b:02x}")
 }
 
-fn solid(hsv: [f32; 3]) -> Hsla {
-    let [r, g, b] = hsv_to_rgb(hsv).map(|c| f32::from(c) / 255.);
+pub fn srgb(rgb: [u8; 3]) -> Hsla {
+    let [r, g, b] = rgb.map(|c| f32::from(c) / 255.);
     gpui::rgb_to_hsla(gpui::Rgba::new(r, g, b, 1.))
+}
+
+fn solid(hsv: [f32; 3]) -> Hsla {
+    srgb(hsv_to_rgb(hsv))
 }
 
 fn thumb(fill: Hsla) -> Div {

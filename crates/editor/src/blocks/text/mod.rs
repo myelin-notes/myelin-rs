@@ -589,7 +589,7 @@ pub(crate) fn editor(
     let rect = session.block_rect(el);
     let key = SharedString::from(format!("text-edit-{id}"));
 
-    let ink = controls::srgb(Palette::of(doc).rgb(color as u8, ink));
+    let ink = ui::color_picker::srgb(Palette::of(doc).rgb(color as u8, ink));
     let face = doc.text_face(id);
     let runs = doc.text_block_runs(id).unwrap_or_default();
     let (o, z) = session.block_view(el);

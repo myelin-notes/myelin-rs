@@ -1546,15 +1546,31 @@ impl Session {
         if !self.sel.is_idle() {
             return;
         }
-        let path = vec![[f32::MIN; 2], [f32::MAX; 2]];
+        let path = [[f32::MIN; 2], [f32::MAX; 2]];
         let zoom = self.camera.zoom;
         self.select(doc, None);
         self.sel.group = swept(doc, &self.output_rects, SelectMode::Rect, &path, zoom);
-        self.sel.gesture = Gesture::Sweep(Sweep {
-            path,
-            backdrop: None,
+        self.settle_group(doc);
+    }
+
+    /// Drops what a finished sweep can't take from the group; one left over becomes the selection.
+    fn settle_group(&mut self, doc: &Document) {
+        // Whatever hangs in a swept page moves with it.
+        let pages: Vec<BlockId> = self
+            .sel
+            .group
+            .iter()
+            .filter_map(|e| match e {
+                ElementHandle::Block(id) => Some(*id),
+                _ => None,
+            })
+            .collect();
+        self.sel.group.retain(|e| {
+            !doc.is_locked(e) && !doc.anchored(e).is_some_and(|(p, _)| pages.contains(&p))
         });
-        self.gesture_ended(doc);
+        if self.sel.group.len() == 1 {
+            self.selected = self.sel.group.pop();
+        }
     }
 
     pub(super) fn select_pointer(&mut self, doc: &mut Document, phase: Phase, pos: [f32; 2]) {
@@ -1908,32 +1924,12 @@ impl Session {
             }
             Gesture::Group { by, .. } => self.commit_group(doc, by),
             Gesture::Sweep(s) => {
-                // Whatever hangs in a swept page moves with it.
-                let pages: Vec<BlockId> = self
-                    .sel
-                    .group
-                    .iter()
-                    .filter_map(|e| {
-                        if let ElementHandle::Block(id) = e {
-                            Some(*id)
-                        } else {
-                            None
-                        }
-                    })
-                    .collect();
-                self.sel.group.retain(|e| {
-                    !doc.is_locked(e)
-                        && !doc.anchored(e).is_some_and(|(p, _)| pages.contains(&p))
-                });
-                match self.sel.group.len() {
-                    0 => {
-                        self.selected = s
-                            .backdrop
-                            .map(ElementHandle::Block)
-                            .filter(|e| s.path.len() == 1 || !doc.is_locked(e));
-                    }
-                    1 => self.selected = self.sel.group.pop(),
-                    _ => {}
+                self.settle_group(doc);
+                if self.members().is_empty() {
+                    self.selected = s
+                        .backdrop
+                        .map(ElementHandle::Block)
+                        .filter(|e| s.path.len() == 1 || !doc.is_locked(e));
                 }
             }
             Gesture::Drag(d) if d.click_edit && d.rect == d.base => {

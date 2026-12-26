@@ -83,6 +83,54 @@ pub(super) struct RegisteredInk {
     shown: RefCell<Option<(WorldAffine, Arc<FallbackInk>)>>,
 }
 
+/// The attached ink by UUID, and by the bucket that owns it.
+#[derive(Default)]
+pub(super) struct Registry {
+    entries: HashMap<Id, RegisteredInk>,
+    owners: HashMap<Id, HashSet<Id>>,
+}
+
+impl std::ops::Deref for Registry {
+    type Target = HashMap<Id, RegisteredInk>;
+
+    fn deref(&self) -> &Self::Target {
+        &self.entries
+    }
+}
+
+impl Registry {
+    fn insert(&mut self, id: Id, entry: RegisteredInk) -> Option<RegisteredInk> {
+        let old = self.remove(&id);
+        self.owners.entry(entry.owner).or_default().insert(id);
+        self.entries.insert(id, entry);
+        old
+    }
+
+    fn remove(&mut self, id: &Id) -> Option<RegisteredInk> {
+        let old = self.entries.remove(id)?;
+        if let Some(ids) = self.owners.get_mut(&old.owner) {
+            ids.remove(id);
+            if ids.is_empty() {
+                self.owners.remove(&old.owner);
+            }
+        }
+        Some(old)
+    }
+
+    pub fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    pub fn owns_any(&self, owner: Id) -> bool {
+        self.owners.contains_key(&owner)
+    }
+
+    fn owned(&self, owner: Id) -> impl Iterator<Item = &RegisteredInk> {
+        let ids = self.owners.get(&owner).into_iter().flatten();
+        ids.map(|id| &self.entries[id])
+    }
+}
+
 pub(super) type WorldInk = Vec<Arc<FallbackInk>>;
 
 /// An offset and a uniform scale.
@@ -471,10 +519,7 @@ impl Document {
     pub(super) fn refresh_registered_ink(
         txn: &impl ReadTxn,
         buckets: &MapRef,
-        registry: (
-            &mut HashMap<Id, RegisteredInk>,
-            &mut HashMap<Arc<str>, HashSet<Id>>,
-        ),
+        registry: (&mut Registry, &mut HashMap<Arc<str>, HashSet<Id>>),
         layers: &[Layer],
         whole: &HashSet<Arc<str>>,
         mut edits: HashMap<Arc<str>, HashSet<Id>>,
@@ -490,12 +535,12 @@ impl Document {
                 edits.entry(key.clone()).or_default().extend(pending);
             }
         }
-        if !whole.is_empty() {
-            for (id, entry) in records.iter() {
-                let owner = entry.owner.to_string();
-                if whole.contains(owner.as_str()) {
-                    edits.entry(Arc::from(owner)).or_default().insert(*id);
-                }
+        for key in whole {
+            if let Ok(owner) = key.parse()
+                && records.owns_any(owner)
+            {
+                let dirty = edits.entry(key.clone()).or_default();
+                dirty.extend(records.owned(owner).map(|entry| entry.id));
             }
         }
         for key in whole {
@@ -627,7 +672,7 @@ impl Document {
     fn refresh_cut_placements(
         txn: &impl ReadTxn,
         buckets: &MapRef,
-        records: &mut HashMap<Id, RegisteredInk>,
+        records: &mut Registry,
         layers: &[Layer],
         shadowed: &HashSet<(Id, Id)>,
         changed: &mut HashSet<Id>,
@@ -781,7 +826,7 @@ impl Document {
                 assignments.insert(id, (placed, authored(id).is_none()));
             }
             for id in members.get(&(owner, source)).into_iter().flatten() {
-                if let Some(entry) = records.get_mut(id) {
+                if let Some(entry) = records.entries.get_mut(id) {
                     entry.suppressed = true;
                     changed.insert(entry.id);
                 }
@@ -831,7 +876,7 @@ impl Document {
     pub(super) fn project_registered_ink(
         txn: &impl ReadTxn,
         buckets: &MapRef,
-        records: &HashMap<Id, RegisteredInk>,
+        records: &Registry,
         layers: &mut [Layer],
         projection: (&mut HashMap<Id, Id>, &mut BTreeSet<Id>),
         origins: &mut HashMap<Id, [f32; 2]>,
@@ -1716,9 +1761,9 @@ impl Document {
     pub(super) fn retains_page_ink(&self, owner: Id, deleting: &HashSet<Id>) -> bool {
         let txn = self.doc.transact();
         let mut rects = Default::default();
-        self.registered_ink.values().any(|entry| {
-            entry.owner == owner && (!deleting.contains(&entry.placement.frame()) ||
-                matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(&txn, &place, &mut rects).is_none()))
+        self.registered_ink.owned(owner).any(|entry| {
+            !deleting.contains(&entry.placement.frame()) ||
+                matches!(entry.placement, AttachedInk::Pdf(place) if self.pdf_ink_affine(&txn, &place, &mut rects).is_none())
         })
     }
 
