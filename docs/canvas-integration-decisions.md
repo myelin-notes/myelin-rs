@@ -118,3 +118,17 @@ One unreadable note makes every sync in Tauri fail, without naming the note.
 - B stops all sync, but names the note.
 
 Selected A by the owner on 2026-12-26, as recommended.
+
+## P12 — A library that is not converted yet
+
+- A shows its notes for reading only and offers to convert the library.
+- B keeps the old Yjs editor until the library is converted.
+
+The owner chose neither on 2026-12-26 and answered: "why would there be old notes? shouldn't they be converted completely?" Read as: a library is converted completely before it opens, so the app has one editor, for version 1. An unconverted library shows a step to convert it, started by the person, because this phase must not convert anything by itself. Notes the converter refuses are named and their originals kept. This reading was told to the owner, who has not confirmed it.
+
+## P13 — Drawings saved by the website's try-it canvas
+
+- A converts the saved drawing in the visitor's browser and keeps the old copy.
+- B starts blank. The old drawing stays unread in the browser's storage.
+
+Selected B by the owner on 2026-12-26, against the recommendation of A.

@@ -64,16 +64,11 @@ Roughly in the order they block work.
 
 | Topic | Why |
 |---|---|
-| `fileType` during Phase 4 | Tauri hides `myelin` notes, Rust treats `mcanvas` as opaque |
-| Live sessions between old and new apps | The protocol has no format field, and version 1 updates merge silently into a legacy document |
-| Deleting a page with attached elements | Tauri deletes them, core releases blocks and deletes ink |
-| Locked elements | Tauri's eraser and delete ignore locks, core refuses |
-| Several layers in Tauri | Show only, or edit |
 | Page height | Tauri does not store it, Rust does |
-| Website `/try` | Visitors' Yjs documents in IndexedDB |
 
 ## Known facts
 
+- Live sessions need no decision. Released apps drop message types they do not know (`live/protocol.ts`, `decodeMessage`), so version 1 updates get a type of their own and cannot reach a legacy document.
 - Core's edits return nothing when refused (locked, bad offset, missing node). A binding that ignores this shows content the document does not have.
 - Every edit call of core is its own transaction. One paste or table command is several.
 - Two people editing one formula at once duplicate it, because core replaces the whole object. Tauri merges today. Not covered by an approved decision. From reading, not run.
