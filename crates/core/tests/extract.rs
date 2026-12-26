@@ -3,7 +3,7 @@ mod common;
 use common::new_page;
 use myelin_core::{
     block::{AudioSource, BlockKind, ImageBlock, sha256_hex},
-    doc::{CanvasStyleEdit, CanvasTile, Document, ElementHandle},
+    doc::{CanvasStyleEdit, CanvasTile, Document, ElementHandle, LinkTarget},
     extract::{media_references, note_links, search_text, update_media_references},
     node::{InlineObject, Kind, MarkEdit, NodeData, OBJECT, Pos},
     table::{CellData, Table},
@@ -225,8 +225,11 @@ fn renaming_a_note_retitles_its_links_everywhere_in_a_locked_page() {
     let marks = |d: &Document| d.nodes(page)[1].marks.clone();
     let before = marks(&d);
 
-    let count = d.retitle_links(|title, note, _| {
-        (note == Some("target")).then(|| title.replace("Old", "New"))
+    let count = d.change_links(|link| {
+        (link.note_id.as_deref() == Some("target")).then(|| LinkTarget {
+            title: link.title.replace("Old", "New"),
+            ..link.clone()
+        })
     });
     assert_eq!(count, 3);
     let titles = |d: &Document| {
@@ -238,5 +241,5 @@ fn renaming_a_note_retitles_its_links_everywhere_in_a_locked_page() {
     assert_eq!(titles(&d), ["New", "Other", "New|x", "New"]);
     assert_eq!(marks(&d), before);
     assert_eq!(titles(&Document::load(&d.encode()).unwrap()), titles(&d));
-    assert_eq!(d.retitle_links(|title, _, _| Some(title.into())), 0);
+    assert_eq!(d.change_links(|link| Some(link.clone())), 0);
 }

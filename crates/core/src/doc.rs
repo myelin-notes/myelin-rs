@@ -62,6 +62,7 @@ pub use copy::Clip;
 pub use flags::FlagEdit;
 pub use history::HistoryResult;
 pub use import::{Import, ImportBlock, ImportBody, ImportError, ImportPlace};
+pub use links::LinkTarget;
 pub use page_ink::FallbackInk;
 pub use pdf::{PDF_PAGE_GAP, PdfFrame, PdfPage, PdfPageSource, pdf_page_rects, pdf_page_scale};
 pub(crate) use placement::{Marker, TOKEN, ordered};

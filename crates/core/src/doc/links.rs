@@ -12,12 +12,20 @@ fn texts(txn: &impl ReadTxn, value: Out, found: &mut Vec<TextRef>) {
     }
 }
 
+/// What a note link in a page points at.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub struct LinkTarget {
+    pub title: String,
+    pub note_id: Option<String>,
+    pub page_frame_id: Option<String>,
+}
+
 impl Document {
-    /// Gives each note link in a page the title `retitle(title, note id, page frame id)` returns
-    /// for it. Ignores element locks and stays out of undo history, like `edit_flags`.
-    pub fn retitle_links(
+    /// Points each note link in a page at what `change` returns for it. Ignores element locks and
+    /// stays out of undo history, like `edit_flags`.
+    pub fn change_links(
         &mut self,
-        retitle: impl Fn(&str, Option<&str>, Option<&str>) -> Option<String>,
+        change: impl Fn(&LinkTarget) -> Option<LinkTarget>,
     ) -> usize {
         let pages: Vec<_> = self
             .layers
@@ -55,14 +63,18 @@ impl Document {
                 else {
                     continue;
                 };
-                let next = retitle(&title, note_id.as_deref(), page_frame_id.as_deref());
-                let Some(title) = next.filter(|next| *next != title) else {
-                    continue;
-                };
-                let link = InlineObject::NoteLink {
+                let old = LinkTarget {
                     title,
                     note_id,
                     page_frame_id,
+                };
+                let Some(next) = change(&old).filter(|next| *next != old) else {
+                    continue;
+                };
+                let link = InlineObject::NoteLink {
+                    title: next.title,
+                    note_id: next.note_id,
+                    page_frame_id: next.page_frame_id,
                 };
                 let Some(link) = link.wire() else { continue };
                 let attributes = part.attributes.map_or_else(Attrs::new, |a| *a);
