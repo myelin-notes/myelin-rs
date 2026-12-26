@@ -1,3 +1,5 @@
+use crate::stroke;
+
 /// Geometry lives in the unit square of the block's rect, so moving or resizing a shape only rewrites the rect.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Shape {
@@ -12,6 +14,43 @@ pub enum Shape {
 const ELLIPSE_SEGMENTS: usize = 64;
 
 impl Shape {
+    /// Ink records for the outline of the shape at `rect`: the stroke engine draws it, round-capped and dashed like a pen stroke.
+    pub fn outline(
+        &self,
+        rect: [f32; 4],
+        size: f32,
+        dashed: bool,
+        color: u8,
+        out: &mut Vec<[u32; 2]>,
+    ) {
+        let mut pts: Vec<stroke::P3> = self
+            .path(rect)
+            .into_iter()
+            .map(|[x, y]| [x, y, size / 2.0])
+            .collect();
+        if self.closed() {
+            pts.push(pts[0]);
+        }
+        let runs = if dashed {
+            let (on, off) = stroke::dash_pattern(size);
+            stroke::dash(&pts, on, off)
+        } else {
+            pts.iter().enumerate().map(|(i, &p)| (p, i > 0)).collect()
+        };
+        if matches!(self, Shape::Ellipse) {
+            return out.extend(stroke::pack_dashed(&runs, color));
+        }
+        // The ink shader splines through every point, which bows polygon edges; restart the stroke at each corner so edges stay straight.
+        let mut split = Vec::with_capacity(runs.len() * 2);
+        for (i, &(p, cont)) in runs.iter().enumerate() {
+            split.push((p, cont));
+            if cont && runs.get(i + 1).is_some_and(|n| n.1) {
+                split.push((p, false));
+            }
+        }
+        out.extend(stroke::pack_dashed(&split, color));
+    }
+
     pub const fn name(&self) -> &'static str {
         match self {
             Self::Line(_) => "line",

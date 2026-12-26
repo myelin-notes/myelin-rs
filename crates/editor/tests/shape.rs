@@ -1,5 +1,5 @@
 use editor::{
-    blocks::shape::{fill, outline},
+    blocks::shape::fill,
     session::{Handle, Phase, Session, Tool},
 };
 use myelin_core::{
@@ -72,14 +72,7 @@ fn lines_offer_only_corner_handles() {
 #[test]
 fn closed_outline_returns_to_its_start() {
     let mut out = Vec::new();
-    outline(
-        &Shape::Rect,
-        [0.0, 0.0, 10.0, 10.0],
-        2.0,
-        false,
-        3,
-        &mut out,
-    );
+    Shape::Rect.outline([0.0, 0.0, 10.0, 10.0], 2.0, false, 3, &mut out);
     let (first, color, _) = unpack(out[0]);
     let (last, ..) = unpack(*out.last().unwrap());
     assert_eq!((first, last), ([0.0, 0.0, 1.0], [0.0, 0.0, 1.0]));
@@ -93,8 +86,8 @@ fn closed_outline_returns_to_its_start() {
 fn dashed_outline_has_gaps() {
     let (mut solid, mut dashed) = (Vec::new(), Vec::new());
     let line = Shape::Line([[0.0, 0.0], [1.0, 0.0]]);
-    outline(&line, [0.0, 0.0, 200.0, 0.0], 2.0, false, 0, &mut solid);
-    outline(&line, [0.0, 0.0, 200.0, 0.0], 2.0, true, 0, &mut dashed);
+    line.outline([0.0, 0.0, 200.0, 0.0], 2.0, false, 0, &mut solid);
+    line.outline([0.0, 0.0, 200.0, 0.0], 2.0, true, 0, &mut dashed);
     let breaks = |r: &[[u32; 2]]| r.iter().filter(|w| !unpack(**w).2).count();
     assert_eq!(breaks(&solid), 1);
     assert!(breaks(&dashed) > 5);
