@@ -51,18 +51,8 @@ const CAPTURED: &str = "capturedAt";
 const BYTE_LEN: &str = "byteLength";
 
 fn refs(bytes: &[u8]) -> io::Result<HashSet<String>> {
-    let update = Document::snapshot_payload(bytes)
-        .and_then(Document::decode_update)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    Document::validate_update_roots(&update, None)
-        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-    let mut result = HashSet::new();
-    update.visit_binary_values(|bytes| {
-        if let Some(id) = crate::block::media_digest(bytes) {
-            result.insert(id);
-        }
-    });
-    Ok(result)
+    crate::extract::media_references(bytes)
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
 fn err(kind: io::ErrorKind, msg: &str) -> io::Error {
