@@ -192,7 +192,7 @@ impl Document {
                 let seed = Self::metadata_seed();
                 if self
                     .doc
-                    .transact_mut_with(REMOTE)
+                    .transact_mut_with(UNTRACKED)
                     .apply_update(seed)
                     .is_err()
                 {

@@ -204,7 +204,7 @@ impl Document {
         if writes.is_empty() {
             return false;
         }
-        let mut txn = self.doc.transact_mut_with(REMOTE);
+        let mut txn = self.doc.transact_mut_with(UNTRACKED);
         for (map, key, value) in writes {
             if let Some(value) = value {
                 map.supersede(&mut txn, key, value);

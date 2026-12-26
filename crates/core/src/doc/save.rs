@@ -1,24 +1,34 @@
 //! What saving and merging an open document need, as bytes so callers can move them between threads.
-use yrs::{ReadTxn, StateVector, Transact, updates::decoder::Decode, updates::encoder::Encode};
+use yrs::{
+    ReadTxn, StateVector, Transact, TransactionMut, updates::decoder::Decode,
+    updates::encoder::Encode,
+};
 
 use super::{Document, Error, REMOTE};
 
 impl Document {
     /// Calls `changed` after every transaction that wrote something other than a remote merge.
     pub fn watch_local(&mut self, changed: impl Fn() + Send + Sync + 'static) {
+        self.watch("local-watch", move |_| changed());
+    }
+
+    /// Hands `send` the update of each such transaction, in order.
+    pub fn watch_updates(&mut self, send: impl Fn(Vec<u8>) + Send + Sync + 'static) {
+        self.watch("update-watch", move |txn| send(txn.encode_update_v1()));
+    }
+
+    fn watch(&mut self, key: &str, changed: impl Fn(&TransactionMut) + Send + Sync + 'static) {
         // Fails only during a transaction, which `&mut self` rules out.
-        let _ = self
-            .doc
-            .observe_after_transaction("local-watch", move |txn| {
-                let remote = txn
-                    .origin()
-                    .is_some_and(|o| o.as_ref() == REMOTE.as_bytes());
-                if !remote
-                    && (!txn.delete_set().is_empty() || txn.before_state() != txn.after_state())
-                {
-                    changed();
-                }
-            });
+        let _ = self.doc.observe_after_transaction(key, move |txn| {
+            let remote = txn
+                .origin()
+                .is_some_and(|o| o.as_ref() == REMOTE.as_bytes());
+            if !remote
+                && (!txn.delete_set().is_empty() || txn.before_state() != txn.after_state())
+            {
+                changed(txn);
+            }
+        });
     }
 
     pub fn state_vector(&self) -> Vec<u8> {
@@ -37,6 +47,10 @@ impl Document {
             Self::snapshot_payload(snapshot)?,
             state,
         )?)
+    }
+
+    pub fn merge_updates(updates: &[Vec<u8>]) -> Result<Vec<u8>, Error> {
+        Ok(yrs::merge_updates_v1(updates)?)
     }
 
     /// Merges an update that is already stored: it is neither undoable nor a local change.

@@ -1,8 +1,8 @@
 use std::{collections::HashSet, sync::Arc};
 
 use myelin_core::{
-    block::{BlockKind, ImageBlock},
-    doc::Document,
+    block::{BlockKind, ImageBlock, Sizing},
+    doc::{CanvasPattern, CanvasStyleEdit, Document, FlagEdit},
     repository::{MemStorage, OpKind, Repository},
 };
 
@@ -101,6 +101,68 @@ fn only_local_writes_are_reported() {
     assert!(doc.canvas_undo(false));
     assert!(n.load(Relaxed) > local);
     assert_eq!(strokes(&doc), 1, "undo leaves the remote stroke");
+}
+
+#[test]
+fn watched_updates_rebuild_every_local_change() {
+    use std::sync::Mutex;
+    let mut doc = Document::new();
+    doc.enable_canvas_history();
+    let mut copy = Document::load(&doc.encode()).unwrap();
+    let sent = Arc::new(Mutex::new(Vec::new()));
+    let sink = sent.clone();
+    doc.watch_updates(move |update| sink.lock().unwrap().push(update));
+
+    let layer = doc.add_layer();
+    let id = doc
+        .add_block(
+            layer,
+            [0.0, 0.0, 10.0, 10.0],
+            BlockKind::Widget {
+                html: "<p>".into(),
+                state: None,
+                sizing: Sizing::Automatic,
+            },
+        )
+        .unwrap();
+    let flag = doc
+        .add_block(
+            layer,
+            [20.0, 0.0, 10.0, 10.0],
+            BlockKind::Flag {
+                type_id: "todo".into(),
+                label: "old".into(),
+            },
+        )
+        .unwrap();
+    stroke(&mut doc, 5.0);
+    doc.canvas_undo_boundary();
+    stroke(&mut doc, 9.0);
+    assert!(doc.canvas_undo(false));
+    // Local, though outside undo.
+    assert!(doc.set_widget_state(id, Some("7")));
+    doc.edit_flags(&HashSet::from([flag]), &FlagEdit::Rename("new".into()));
+    assert!(doc.edit_canvas_style(CanvasStyleEdit::Pattern(Some(CanvasPattern::Grid))));
+
+    let mut other = Document::new();
+    stroke(&mut other, 0.0);
+    let local = sent.lock().unwrap().len();
+    doc.apply_snapshot(&other.encode()).unwrap();
+    assert_eq!(sent.lock().unwrap().len(), local);
+
+    for update in sent.lock().unwrap().iter() {
+        copy.apply_remote(update).unwrap();
+    }
+    copy.apply_snapshot(&other.encode()).unwrap();
+    assert_eq!(copy.state_vector(), doc.state_vector());
+    assert_eq!(strokes(&copy), strokes(&doc));
+    for id in [id, flag] {
+        assert_eq!(
+            copy.find_block(id).unwrap().1.kind,
+            doc.find_block(id).unwrap().1.kind
+        );
+    }
+    assert_eq!(copy.canvas_style(), doc.canvas_style());
 }
 
 #[test]

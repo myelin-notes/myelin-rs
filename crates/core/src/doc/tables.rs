@@ -159,7 +159,7 @@ impl Document {
         {
             return;
         }
-        self.edit_as(page, REMOTE, |txn, v| {
+        self.edit_as(page, UNTRACKED, |txn, v| {
             let Kind::Table(t) = &v.nodes.get(node)?.kind else {
                 return None;
             };

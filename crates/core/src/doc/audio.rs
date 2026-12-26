@@ -113,8 +113,12 @@ impl Document {
         let Some(block) = self.block_map(layer, id) else {
             return false;
         };
-        // REMOTE is projected but not tracked, so claims stay outside undo.
-        block.insert(&mut self.doc.transact_mut_with(REMOTE), CLAIM, &*self.peer);
+        // UNTRACKED is projected but not tracked, so claims stay outside undo.
+        block.insert(
+            &mut self.doc.transact_mut_with(UNTRACKED),
+            CLAIM,
+            &*self.peer,
+        );
         self.project_pending();
         true
     }
@@ -129,7 +133,7 @@ impl Document {
         let Some(block) = self.find_block(id).and_then(|(l, _)| self.block_map(l, id)) else {
             return false;
         };
-        block.remove(&mut self.doc.transact_mut_with(REMOTE), CLAIM);
+        block.remove(&mut self.doc.transact_mut_with(UNTRACKED), CLAIM);
         self.project_pending();
         true
     }
@@ -172,7 +176,7 @@ impl Document {
             return false;
         };
         // Arrives long after the request, so it must not be an undo step.
-        let mut txn = self.doc.transact_mut_with(REMOTE);
+        let mut txn = self.doc.transact_mut_with(UNTRACKED);
         block.remove(&mut txn, CLAIM);
         let records = match block.get(&txn, CAPTIONS) {
             Some(Out::YMap(records)) => records,

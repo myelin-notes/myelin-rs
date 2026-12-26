@@ -174,6 +174,15 @@ impl Layer {
 }
 
 const REMOTE: &str = "remote";
+// Local writes outside undo. Saving and sync skip `REMOTE`, so those must not use it.
+const UNTRACKED: &str = "untracked";
+
+fn projected(origin: &Origin) -> bool {
+    [REMOTE, UNTRACKED]
+        .iter()
+        .any(|s| origin.as_ref() == s.as_bytes())
+}
+
 const CUT: &str = "cut";
 const LOCAL: &str = "canvas-edit";
 const LAYOUT: &str = "layout";
@@ -411,9 +420,10 @@ impl Document {
         let metadata_sink = pending.clone();
         let metadata_undo = undo_origin.clone();
         layer_records.observe_deep("metadata", move |txn, events| {
-            if txn.origin().is_some_and(|o| {
-                o.as_ref() == REMOTE.as_bytes() || metadata_undo.get() == Some(o)
-            }) {
+            if txn
+                .origin()
+                .is_some_and(|o| projected(o) || metadata_undo.get() == Some(o))
+            {
                 metadata_sink.lock().unwrap().record(txn, events);
             }
         });
@@ -422,7 +432,7 @@ impl Document {
         layer_order.observe_deep("order", move |txn, _| {
             if txn
                 .origin()
-                .is_some_and(|o| o.as_ref() == REMOTE.as_bytes() || order_undo.get() == Some(o))
+                .is_some_and(|o| projected(o) || order_undo.get() == Some(o))
             {
                 order_sink.lock().unwrap().layer_order = true;
             }
@@ -431,9 +441,7 @@ impl Document {
         let bucket_undo = undo_origin.clone();
         buckets.observe_deep("cache", move |txn, events| {
             if txn.origin().is_some_and(|o| {
-                o.as_ref() == REMOTE.as_bytes()
-                    || o.as_ref() == CUT.as_bytes()
-                    || bucket_undo.get() == Some(o)
+                projected(o) || o.as_ref() == CUT.as_bytes() || bucket_undo.get() == Some(o)
             }) {
                 sink.lock().unwrap().record(txn, events);
             }
@@ -1668,7 +1676,7 @@ impl Document {
             return false;
         };
         let value = state.map_or(Any::Null, Any::from);
-        map.insert(&mut self.doc.transact_mut_with(REMOTE), "state", value);
+        map.insert(&mut self.doc.transact_mut_with(UNTRACKED), "state", value);
         self.project_pending();
         true
     }
