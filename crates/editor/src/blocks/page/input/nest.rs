@@ -46,15 +46,17 @@ impl Nested {
     }
 }
 
-fn figure_line(src: &str, alt: &str, caption: &str) -> String {
+fn figure_line(src: &str, alt: &str, caption: &NodeData) -> String {
     markdown::write(&[NodeData::new(Kind::Figure {
         src: src.into(),
         alt: alt.into(),
-        caption: caption.into(),
+        width: None,
+        aspect: None,
+        caption: Box::new(caption.clone()),
     })])
 }
 
-fn looks_like_url(s: &str) -> bool {
+pub(super) fn looks_like_url(s: &str) -> bool {
     ["http://", "https://", "mailto:"]
         .iter()
         .any(|p| s.starts_with(p))
@@ -67,6 +69,7 @@ impl PageEdit {
         let nodes = self.nodes(doc);
         let by_id = |id: Id| nodes.iter().position(|n| n.id == id);
         match &self.nest {
+            Some(Nest::Inline { at, .. }) if self.cell.is_some() => self.cell_formula(doc, *at),
             Some(Nest::Inline { id, at }) => {
                 let node = by_id(*id)?;
                 let (_, latex) = nodes[node].objects.iter().find(|(o, _)| o == at)?;
@@ -79,9 +82,12 @@ impl PageEdit {
             }
             Some(Nest::Link { id, from, .. }) => {
                 let node = by_id(*id)?;
-                let n = &nodes[node];
+                let runs = match &self.cell {
+                    Some(_) => self.runs_here(doc),
+                    None => nodes[node].marks.clone(),
+                };
                 let mut end = 0;
-                let url = n.marks.iter().find(|(len, _)| {
+                let url = runs.iter().find(|(len, _)| {
                     end += len;
                     *from < end
                 });
@@ -90,19 +96,20 @@ impl PageEdit {
                     node,
                     at: None,
                     text: url
-                        .and_then(|(_, m)| m.link.as_deref())
+                        .and_then(|(_, m)| m.link())
                         .unwrap_or_default()
                         .to_owned(),
                 })
             }
-            None if self.collapsed() && self.cell.is_none() => {
+            None if self.cell.is_some() => self.cell_source(doc),
+            None if self.collapsed() => {
                 let (node, n) = (self.head.node, nodes.get(self.head.node)?);
                 let (kind, text) = match &n.kind {
                     Kind::Math => (NestKind::Display, n.text.clone()),
                     Kind::Mermaid => (NestKind::Mermaid, n.text.clone()),
-                    Kind::Figure { src, alt, caption } => {
-                        (NestKind::Figure, figure_line(src, alt, caption))
-                    }
+                    Kind::Figure {
+                        src, alt, caption, ..
+                    } => (NestKind::Figure, figure_line(src, alt, caption)),
                     _ => return None,
                 };
                 Some(Nested {
@@ -138,6 +145,9 @@ impl PageEdit {
 
     /// Toggles a link on a URL-like selection; any other selection opens the address popover.
     pub fn link(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return self.link_cells(doc);
+        }
         let (lo, hi) = self.sel();
         let nodes = doc.nodes(self.id);
         let Some(n) = nodes.get(lo.node).filter(|n| {
@@ -146,7 +156,7 @@ impl PageEdit {
             return;
         };
         let url = n.text[lo.at..hi.at].to_owned();
-        let edit = if keys::all_marked(nodes, lo, hi, |m| m.link.is_some()) {
+        let edit = if keys::all_marked(nodes, lo, hi, |m| m.link().is_some()) {
             MarkEdit::Link(None)
         } else if looks_like_url(&url) {
             MarkEdit::Link(Some(Arc::from(url)))
@@ -174,6 +184,9 @@ impl PageEdit {
     /// Applies the popover's `text`; a blank inline formula is removed.
     pub fn nested_replace(&mut self, doc: &mut Document, text: &str) {
         let Some(n) = self.nested(doc) else { return };
+        if self.cell.is_some() {
+            return self.cell_nested_replace(doc, &n, text);
+        }
         let id = self.id;
         match n.kind {
             NestKind::Inline => {
@@ -192,10 +205,13 @@ impl PageEdit {
             }
             NestKind::Figure => {
                 if let [d] = markdown::parse(&text.replace('\n', " ")).as_slice()
-                    && let Kind::Figure { src, alt, caption } = &d.kind
-                    && self.nodes(doc)[n.node].kind != d.kind
+                    && let Kind::Figure {
+                        src, alt, caption, ..
+                    } = &d.kind
+                    && text != n.text
                 {
-                    doc.set_figure(id, n.node, src, alt, caption);
+                    let caption = markdown::caption_source(caption);
+                    doc.set_figure(id, n.node, src, alt, &caption);
                 }
             }
             NestKind::Link => {
@@ -223,6 +239,9 @@ impl PageEdit {
 
     /// Leaves the source for the text before it.
     fn nested_before(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return self.cell_nested_leave(doc, true);
+        }
         let Some(n) = self.nested(doc) else { return };
         let nodes = self.nodes(doc);
         let to = match (&self.nest, n.at) {
@@ -314,6 +333,9 @@ impl PageEdit {
 
     /// Out of the source, caret after it: for a block in the paragraph after it, made when there is none.
     pub fn nested_exit(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return self.cell_nested_leave(doc, false);
+        }
         let Some(n) = self.nested(doc) else { return };
         match (&self.nest, n.at) {
             (Some(Nest::Link { to, .. }), _) => self.select(
@@ -344,6 +366,9 @@ impl PageEdit {
 
     /// Backspace in an empty popover: a block becomes an empty paragraph, an inline formula goes.
     pub fn nested_delete(&mut self, doc: &mut Document) {
+        if self.cell.is_some() {
+            return self.cell_nested_delete(doc);
+        }
         let Some(n) = self.nested(doc) else { return };
         match n.at {
             Some(at) => self.run(doc, |d, id| {

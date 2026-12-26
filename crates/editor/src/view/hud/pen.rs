@@ -6,9 +6,17 @@ use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
 use super::{super::CanvasView, Chrome};
 use crate::{
-    palette::{self, PRESETS},
+    palette::{self, MAX_SWATCHES, PRESETS, Palette, SwatchTool},
     session::{PenSettings, Tool},
 };
+use myelin_core::doc::FIRST_CUSTOM;
+
+/// What a colour row restyles: the pen in hand, or the selection.
+#[derive(Clone, Copy)]
+pub(super) struct ColorTarget {
+    pub swatches: SwatchTool,
+    pub selection: bool,
+}
 
 impl Chrome {
     pub(super) fn pen_panel(
@@ -48,10 +56,16 @@ impl Chrome {
             layout,
             cx,
             if hl { "highlighter-color" } else { "pen-color" },
-            pen.color,
-            false,
+            (pen.color, pen.custom),
+            ColorTarget {
+                swatches: if hl {
+                    SwatchTool::Highlighter
+                } else {
+                    SwatchTool::Pen
+                },
+                selection: false,
+            },
             profile.theme_ink,
-            |this, i| this.session.select_color(i),
         );
         let colors =
             ui::controls::option_section(th, ui::t!(cx, canvas.toolOptions.color), colors);
@@ -155,10 +169,9 @@ impl Chrome {
                     .text_size(th.tokens.text.body)
                     .child(name),
             );
-        let (rgb, alpha) = c
-            .session
-            .palette
-            .resolve(pen.color | profile.flag, palette::ink(th));
+        let (mut rgb, alpha) =
+            Palette::of(&c.doc).resolve(pen.color | profile.flag, palette::ink(th));
+        rgb = pen.custom.unwrap_or(rgb);
         let preview = div()
             .h(px(60.))
             .mx(px(4.))
@@ -216,7 +229,7 @@ impl Chrome {
 pub(super) const PEN_PANEL_WIDTH: f32 = 284.0;
 
 impl Chrome {
-    /// The palette's swatches and an add button; `recolor` makes a colour added here go to the selection instead of the pen.
+    /// The presets, the saved swatches and an add button, applied to `target`.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn color_row(
         &self,
@@ -225,63 +238,72 @@ impl Chrome {
         layout: Layout,
         cx: &Context<Self>,
         id: &'static str,
-        selected: u8,
-        recolor: bool,
+        (selected, custom): (u8, Option<[u8; 3]>),
+        target: ColorTarget,
         with_ink: bool,
-        pick: fn(&mut CanvasView, u8),
     ) -> Div {
         let me = self.canvas.clone();
+        let saved = c.session.swatches.list(target.swatches);
+        let can_add = saved.len() < MAX_SWATCHES;
         let presets = std::iter::once(palette::ink(th))
             .chain(PRESETS)
             .enumerate()
             .skip(usize::from(!with_ink))
-            .map(|(i, c)| (i as u8, srgb(c), false));
-        let custom = c
-            .session
-            .palette
-            .custom()
-            .iter()
-            .filter(|c| !c.hidden)
-            .map(|c| (c.index, srgb(c.rgb), true));
-        let swatches = presets.chain(custom).map(|(i, c, removable)| {
+            .map(|(i, rgb)| (i, rgb, false));
+        let saved = saved
+            .into_iter()
+            .enumerate()
+            .map(|(i, rgb)| (usize::from(FIRST_CUSTOM) + i, rgb, true));
+        let swatches = presets.chain(saved).map(|(i, rgb, removable)| {
+            let on = match custom {
+                Some(c) => removable && c == rgb,
+                None => !removable && usize::from(selected) == i,
+            };
             let s = ui::controls::swatch(
-                (id, i as usize),
+                (id, i),
                 ui::t!(cx, canvas.toolOptions.swatch, index = i),
-                c,
-                selected == i,
+                srgb(rgb),
+                on,
                 th,
                 layout,
             )
-            .on_click(self.act(move |this, _, _| pick(this, i)));
+            .on_click(self.act(move |this, _, _| {
+                match (target.selection, removable) {
+                    (false, false) => this.session.select_color(i as u8),
+                    (false, true) => this.session.select_custom(rgb),
+                    (true, false) => this.session.set_ink_color(&mut this.doc, i as u8),
+                    (true, true) => this.session.set_ink_custom(&mut this.doc, rgb),
+                }
+            }));
             if !removable {
                 return s;
             }
             let me = me.clone();
             ui::controls::removable_swatch(
-                (SharedString::from(format!("{id}-wrap")), i as usize),
+                (SharedString::from(format!("{id}-wrap")), i),
                 s,
                 th,
                 layout,
                 cx,
                 move |_, cx| {
                     me.update(cx, |this, cx| {
-                        this.session.remove_color(i);
+                        this.session.remove_color(target.swatches, rgb);
+                        this.swatches_changed(cx);
                         cx.notify();
                     })
                 },
             )
         });
-        let add =
+        let add = can_add.then(|| {
             ui::controls::swatch_add(SharedString::from(format!("{id}-add")), th, layout, cx)
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.open_color_modal(recolor, cx)),
-                );
+                .on_click(cx.listener(move |this, _, _, cx| this.open_color_modal(target, cx)))
+        });
         div()
             .flex()
             .flex_wrap()
             .gap(px(6.))
             .children(swatches)
-            .child(add)
+            .children(add)
     }
 }
 
@@ -318,8 +340,8 @@ pub(super) fn srgb([r, g, b]: [u8; 3]) -> Hsla {
 }
 
 impl Chrome {
-    fn open_color_modal(&mut self, recolor: bool, cx: &mut Context<Self>) {
-        self.picker_recolors = recolor;
+    fn open_color_modal(&mut self, target: ColorTarget, cx: &mut Context<Self>) {
+        self.picker_target = Some(target);
         self.picker = Some(ColorPicker::new("pen-color-picker", [210.0, 0.7, 0.8], cx));
         self.picker_open = true;
         cx.notify();
@@ -342,21 +364,20 @@ impl Chrome {
         else {
             return;
         };
-        let recolor = self.picker_recolors;
-        let added = self.canvas.update(cx, |c, cx| {
-            cx.notify();
-            if !recolor {
-                return c.session.add_color(rgb).is_some();
+        let Some(target) = self.picker_target else {
+            return;
+        };
+        self.canvas.update(cx, |c, cx| {
+            if target.selection {
+                c.session.swatches.add(target.swatches, rgb);
+                c.session.set_ink_custom(&mut c.doc, rgb);
+            } else {
+                c.session.add_color(rgb);
             }
-            c.session
-                .palette
-                .add(rgb)
-                .map(|i| c.session.set_ink_color(&mut c.doc, i))
-                .is_some()
+            c.swatches_changed(cx);
+            cx.notify();
         });
-        if added {
-            self.close_color_modal(window, cx);
-        }
+        self.close_color_modal(window, cx);
     }
 
     pub(super) fn color_modal(

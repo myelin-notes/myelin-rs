@@ -1,0 +1,137 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 6,
+   "uuid": "165dde79-a8fd-42c5-ad18-ae7467820236",
+   "keys": [
+    "latex",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "latex": "\\sum_{i=0}^{n} i^2"
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 6,
+   "uuid": "5816177b-bfc3-4923-ad02-7646241e3c00",
+   "keys": [
+    "latex",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 80
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "latex": ""
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 6,
+   "uuid": "b8f1b3dd-4b96-45be-aa5d-13a891183f08",
+   "keys": [
+    "latex",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 150
+   },
+   "scale": {
+    "x": 3,
+    "y": 3
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "latex": "\\frac{a}{b}"
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 6,
+   "uuid": "2132d5d6-940e-4186-a515-ec395fcc3f3b",
+   "keys": [
+    "latex",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "rotation",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 240
+   },
+   "scale": {
+    "x": 2,
+    "y": 2
+   },
+   "rotation": 0.25,
+   "anchor": null,
+   "makesSpace": true,
+   "latex": "\\notamacro{x}"
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

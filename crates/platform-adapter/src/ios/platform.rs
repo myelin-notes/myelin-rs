@@ -295,8 +295,12 @@ impl Platform for IosPlatform {
 
     fn read_from_clipboard(&self) -> Option<ClipboardItem> {
         let mut entries = Vec::new();
-        if let Some(text) = native::clipboard_text() {
-            entries.push(ClipboardEntry::String(ClipboardString::new(text)));
+        let (text, html) = (native::clipboard_text(), native::clipboard_html());
+        if text.is_some() || html.is_some() {
+            entries.push(ClipboardEntry::String(ClipboardString {
+                html,
+                ..ClipboardString::new(text.unwrap_or_default())
+            }));
         }
         if let Some(png) = native::clipboard_image() {
             entries.push(ClipboardEntry::Image(Image::from_bytes(

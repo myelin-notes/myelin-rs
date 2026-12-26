@@ -115,7 +115,7 @@ fn build() -> Vec<Item> {
             k::numberedList::title,
             "1.",
             &["numbered", "ordered", "list", "1."],
-            Action::Kind(Kind::Ordered { level: 0 }),
+            Action::Kind(Kind::Ordered { level: 0, start: 1 }),
         ),
         item(
             "Checklist",
@@ -155,6 +155,7 @@ fn build() -> Vec<Item> {
             &["code", "code block", "fence", "```"],
             Action::Kind(Kind::Code {
                 lang: String::new(),
+                id: None,
             }),
         ),
         item(

@@ -1,5 +1,5 @@
-use crate::ink::{Ink, LEVELS, LevelMove};
-use gpui_wgpu::wgpu::{self, util::DeviceExt};
+use crate::ink::{Ink, LEVELS};
+use gpui_wgpu::wgpu;
 
 const MIN_CAP: u64 = 4096;
 const POINT_BYTES: u64 = 8;
@@ -86,6 +86,7 @@ pub fn pipeline(
         topology,
         blend,
         wgpu::ColorWrites::ALL,
+        &[],
     )
 }
 
@@ -102,6 +103,7 @@ pub fn blend_pipeline(
     topology: wgpu::PrimitiveTopology,
     blend: wgpu::BlendState,
     write_mask: wgpu::ColorWrites,
+    constants: &[(&str, f64)],
 ) -> wgpu::RenderPipeline {
     let layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
         label: Some(label),
@@ -114,7 +116,10 @@ pub fn blend_pipeline(
         vertex: wgpu::VertexState {
             module: shader,
             entry_point: Some(vs),
-            compilation_options: Default::default(),
+            compilation_options: wgpu::PipelineCompilationOptions {
+                constants,
+                ..Default::default()
+            },
             buffers,
         },
         fragment: Some(wgpu::FragmentState {
@@ -141,6 +146,7 @@ pub fn blend_pipeline(
 struct LodBuffer {
     buf: GrowBuffer,
     len: u32,
+    high_water: u32,
     bind_group: wgpu::BindGroup,
 }
 
@@ -184,109 +190,6 @@ pub fn points_bind_group(
     })
 }
 
-#[repr(C)]
-#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
-struct GpuLevelMove {
-    src: u32,
-    dst: u32,
-    len: u32,
-    first: u32,
-    by: [i32; 2],
-}
-
-/// Runs `Ink`'s moves on the GPU: wgpu can't copy a buffer onto itself, and the records need shifting anyway.
-pub struct LevelMover {
-    pipeline: wgpu::ComputePipeline,
-    layout: wgpu::BindGroupLayout,
-}
-
-impl LevelMover {
-    pub fn new(device: &wgpu::Device) -> Self {
-        let storage = |binding, read_only| wgpu::BindGroupLayoutEntry {
-            binding,
-            visibility: wgpu::ShaderStages::COMPUTE,
-            ty: wgpu::BindingType::Buffer {
-                ty: wgpu::BufferBindingType::Storage { read_only },
-                has_dynamic_offset: false,
-                min_binding_size: None,
-            },
-            count: None,
-        };
-        let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
-            label: Some("ink-move-layout"),
-            entries: &[storage(0, false), storage(1, true)],
-        });
-        let module = device.create_shader_module(wgpu::ShaderModuleDescriptor {
-            label: Some("ink-move"),
-            source: wgpu::ShaderSource::Wgsl(include_str!("move.wgsl").into()),
-        });
-        let pl = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
-            label: Some("ink-move"),
-            bind_group_layouts: &[Some(&layout)],
-            immediate_size: 0,
-        });
-        let pipeline = device.create_compute_pipeline(&wgpu::ComputePipelineDescriptor {
-            label: Some("ink-move"),
-            layout: Some(&pl),
-            module: &module,
-            entry_point: Some("move_ink"),
-            compilation_options: Default::default(),
-            cache: None,
-        });
-        Self { pipeline, layout }
-    }
-
-    fn encode(
-        &self,
-        device: &wgpu::Device,
-        enc: &mut wgpu::CommandEncoder,
-        buf: &wgpu::Buffer,
-        moves: impl Iterator<Item = LevelMove>,
-    ) {
-        let mut total = 0;
-        let ops: Vec<GpuLevelMove> = moves
-            .map(|m| {
-                let op = GpuLevelMove {
-                    src: m.src,
-                    dst: m.dst,
-                    len: m.len,
-                    first: total,
-                    by: m.by,
-                };
-                total += m.len;
-                op
-            })
-            .collect();
-        if total == 0 {
-            return;
-        }
-        let ops = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-            label: Some("ink-move-ops"),
-            contents: bytemuck::cast_slice(&ops),
-            usage: wgpu::BufferUsages::STORAGE,
-        });
-        let bind_group = device.create_bind_group(&wgpu::BindGroupDescriptor {
-            label: Some("ink-move"),
-            layout: &self.layout,
-            entries: &[
-                wgpu::BindGroupEntry {
-                    binding: 0,
-                    resource: buf.as_entire_binding(),
-                },
-                wgpu::BindGroupEntry {
-                    binding: 1,
-                    resource: ops.as_entire_binding(),
-                },
-            ],
-        });
-        let groups = total.div_ceil(64);
-        let mut pass = enc.begin_compute_pass(&Default::default());
-        pass.set_pipeline(&self.pipeline);
-        pass.set_bind_group(0, &bind_group, &[]);
-        pass.dispatch_workgroups(groups.min(65535), groups.div_ceil(65535), 1);
-    }
-}
-
 const LEVEL_USAGE: wgpu::BufferUsages =
     wgpu::BufferUsages::COPY_DST.union(wgpu::BufferUsages::COPY_SRC);
 
@@ -303,6 +206,7 @@ impl GpuInk {
             LodBuffer {
                 buf,
                 len: 0,
+                high_water: 0,
                 bind_group,
             }
         });
@@ -317,13 +221,7 @@ impl GpuInk {
         self.levels.iter().map(|l| l.buf.size()).sum()
     }
 
-    pub fn sync(
-        &mut self,
-        device: &wgpu::Device,
-        queue: &wgpu::Queue,
-        mover: &LevelMover,
-        ink: &mut Ink,
-    ) {
+    pub fn sync(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, ink: &mut Ink) {
         for (k, lv) in self.levels.iter_mut().enumerate() {
             let (start, staged) = ink.staged(k);
             if start == 0 {
@@ -350,19 +248,26 @@ impl GpuInk {
                 bytemuck::cast_slice(staged),
             );
             lv.len += staged.len() as u32;
+            // A compacted layer may reuse a longer GPU allocation.
+            if lv.len < lv.high_water {
+                queue.write_buffer(&lv.buf.buf, lv.len as u64 * POINT_BYTES, &[0; 16]);
+            } else {
+                lv.high_water = lv.len;
+            }
         }
-        let (moves, clears) = (ink.take_moves(), ink.take_clears());
-        if !moves.is_empty() || !clears.is_empty() {
-            let mut enc = device.create_command_encoder(&Default::default());
-            // Before the clears: a move reads the records its stroke's removal clears.
-            for (k, lv) in self.levels.iter().enumerate().skip(1) {
-                mover.encode(
-                    device,
-                    &mut enc,
+        // Reserve may have replaced the backing buffer. Patch its final copy.
+        for (lv, patches) in self.levels.iter().zip(ink.take_patches()) {
+            for (start, words) in patches {
+                queue.write_buffer(
                     &lv.buf.buf,
-                    moves.iter().filter(|m| m.k == k).cloned(),
+                    start as u64 * POINT_BYTES,
+                    bytemuck::cast_slice(&words),
                 );
             }
+        }
+        let clears = ink.take_clears();
+        if !clears.is_empty() {
+            let mut enc = device.create_command_encoder(&Default::default());
             for (k, r) in clears {
                 enc.clear_buffer(
                     &self.levels[k].buf.buf,

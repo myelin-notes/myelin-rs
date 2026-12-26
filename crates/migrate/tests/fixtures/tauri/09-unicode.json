@@ -1,0 +1,391 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 3,
+   "uuid": "25eeaa93-28e9-4edc-afd2-0104dd36a74e",
+   "keys": [
+    "contentFormat",
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "displayName": "Ünïcode 🌈",
+   "pageWidth": 680,
+   "pageHeight": 880,
+   "pageMargin": 48,
+   "pagePreset": null,
+   "pageLayout": "vertical",
+   "showPageNumbers": false,
+   "lineSpacing": "normal",
+   "contentFormat": 3
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 1,
+   "uuid": "dcc0d9a4-a8c5-4254-ab94-b651b08d8c12",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 800,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "emoji 🎉 box\nΑλφάβητο",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "emoji 🎉 box"
+     },
+     {
+      "type": "hardBreak"
+     },
+     {
+      "type": "text",
+      "text": "Αλφάβητο"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 9,
+   "uuid": "9d39064c-7d8b-4326-ac2c-7b323c80444e",
+   "keys": [
+    "flagTypeId",
+    "label",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 800,
+    "y": 200
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": false,
+   "label": "vérifier ✅",
+   "flagTypeId": "review"
+  }
+ ],
+ "refused": [],
+ "pages": {
+  "25eeaa93-28e9-4edc-afd2-0104dd36a74e": {
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "heading",
+      "attrs": {
+       "level": 1,
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "多言語 🌍 العربية"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "日本語のテキスト、中文，한국어. "
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "bold"
+         }
+        ],
+        "text": "太字"
+       },
+       {
+        "type": "text",
+        "text": "です"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "שלום עולם and مرحبا بالعالم mixed 123"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "é ñ å combining; precomposed é ñ"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "👨‍👩‍👧‍👦 family 🇺🇸🇯🇵 flags 👍🏽 tone"
+       },
+       {
+        "type": "text",
+        "marks": [
+         {
+          "type": "italic"
+         }
+        ],
+        "text": " 😀"
+       },
+       {
+        "type": "text",
+        "text": "x"
+       }
+      ]
+     },
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "😀 "
+       },
+       {
+        "type": "mathInline",
+        "content": [
+         {
+          "type": "text",
+          "text": "x"
+         }
+        ]
+       },
+       {
+        "type": "text",
+        "text": " end 𝔘𝔫𝔦 "
+       },
+       {
+        "type": "noteLink",
+        "attrs": {
+         "title": "Nöte 📎",
+         "noteId": null,
+         "pageFrameId": null
+        }
+       },
+       {
+        "type": "text",
+        "text": " tail"
+       }
+      ]
+     },
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": null,
+       "blockId": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "print(\"héllo 🌊\")"
+       }
+      ]
+     },
+     {
+      "type": "table",
+      "attrs": {
+       "colRatios": null
+      },
+      "content": [
+       {
+        "type": "table_row",
+        "content": [
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "🧪"
+             }
+            ]
+           }
+          ]
+         },
+         {
+          "type": "table_cell",
+          "attrs": {
+           "colspan": 1,
+           "rowspan": 1,
+           "colwidth": null
+          },
+          "content": [
+           {
+            "type": "paragraph",
+            "attrs": {
+             "lineSpacing": null
+            },
+            "content": [
+             {
+              "type": "text",
+              "text": "ß Ω"
+             }
+            ]
+           }
+          ]
+         }
+        ]
+       }
+      ]
+     }
+    ]
+   },
+   "tables": [
+    {
+     "blockIndex": 7,
+     "width": 2,
+     "height": 1,
+     "colRatios": null,
+     "cells": [
+      {
+       "row": 0,
+       "column": 0,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "🧪"
+        }
+       ]
+      },
+      {
+       "row": 0,
+       "column": 1,
+       "rows": 1,
+       "columns": 1,
+       "header": false,
+       "colwidth": null,
+       "blocks": [
+        {
+         "kind": "paragraph",
+         "text": "ß Ω"
+        }
+       ]
+      }
+     ]
+    }
+   ]
+  }
+ },
+ "orphanFragments": []
+}

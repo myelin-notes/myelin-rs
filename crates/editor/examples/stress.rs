@@ -363,7 +363,7 @@ fn bench_size(raw: &[Raw]) {
         let update = b.encode();
         enc.push(ms(t));
         let t = Instant::now();
-        a.apply_update(&update).expect("apply");
+        a.apply_snapshot(&update).expect("apply");
         apply.push(ms(t));
         let t = Instant::now();
         black_box(build_ink(&a));

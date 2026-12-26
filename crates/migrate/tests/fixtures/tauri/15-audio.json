@@ -1,0 +1,199 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 7,
+   "uuid": "4fc84525-b022-4e80-ad16-d0f66386d48a",
+   "keys": [
+    "audioData",
+    "creatorPeerId",
+    "duration",
+    "fileName",
+    "makesSpace",
+    "mimeType",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "transcribingPeerId",
+    "transcriptSegments",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 10
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "fileName": "recording.webm",
+   "mimeType": "audio/webm;codecs=opus",
+   "duration": 3.25,
+   "transcriptSegments": [
+    {
+     "startSeconds": 0,
+     "endSeconds": 1.5,
+     "text": "hello there"
+    },
+    {
+     "startSeconds": 1.5,
+     "endSeconds": 3.25,
+     "text": "second segment 👋"
+    }
+   ],
+   "creatorPeerId": "peer-a",
+   "transcribingPeerId": "peer-a",
+   "audio": {
+    "$bytes": 204,
+    "sha256": "7e13b3d65f86455459494e25e5b347c7807d62c08f0e8a929dd21d535226a354"
+   }
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 7,
+   "uuid": "b2442ea8-4605-40b6-a1f5-4befc32bcc34",
+   "keys": [
+    "audioData",
+    "creatorPeerId",
+    "duration",
+    "fileName",
+    "makesSpace",
+    "mimeType",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "transcribingPeerId",
+    "transcriptSegments",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "fileName": "clip.m4a",
+   "mimeType": "audio/mp4",
+   "duration": 0.5,
+   "transcriptSegments": [],
+   "creatorPeerId": "peer-a",
+   "transcribingPeerId": "",
+   "audio": {
+    "$bytes": 40,
+    "sha256": "0348b842c8d3014a2d0280cbd326e44a401654243497a6c4137af3084d455e19"
+   }
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 7,
+   "uuid": "18895a4d-da1d-466f-a5bd-24d2478b5c2e",
+   "keys": [
+    "creatorPeerId",
+    "duration",
+    "fileName",
+    "makesSpace",
+    "mimeType",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "transcribingPeerId",
+    "transcriptSegments",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 190
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "fileName": "",
+   "mimeType": "",
+   "duration": 0,
+   "transcriptSegments": [],
+   "creatorPeerId": "peer-a",
+   "transcribingPeerId": "peer-a",
+   "audio": null
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 7,
+   "uuid": "8fbdca98-8219-4a70-a0a7-c79c14e556e6",
+   "keys": [
+    "creatorPeerId",
+    "duration",
+    "fileName",
+    "makesSpace",
+    "mimeType",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "transcribingPeerId",
+    "transcriptSegments",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 280
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "fileName": "",
+   "mimeType": "",
+   "duration": 0,
+   "transcriptSegments": [],
+   "creatorPeerId": "peer-a",
+   "transcribingPeerId": "",
+   "audio": null
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

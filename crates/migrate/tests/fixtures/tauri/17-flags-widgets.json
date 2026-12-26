@@ -1,0 +1,271 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 9,
+   "uuid": "0a1fa6ad-6180-4a51-a002-c819905e51bb",
+   "keys": [
+    "flagTypeId",
+    "label",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 40
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": false,
+   "label": "Ask about this",
+   "flagTypeId": "question"
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 9,
+   "uuid": "82262a9f-e122-4707-a6cd-2904364d3bca",
+   "keys": [
+    "flagTypeId",
+    "label",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 60,
+    "y": 40
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": false,
+   "label": "",
+   "flagTypeId": ""
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 9,
+   "uuid": "35b0fe8d-ae4e-4456-a1f8-30b3f9d92a8f",
+   "keys": [
+    "flagTypeId",
+    "label",
+    "locked",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 1,
+   "locked": true,
+   "offset": {
+    "x": 110,
+    "y": 40
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": false,
+   "label": "locked",
+   "flagTypeId": "deleted-type"
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 10,
+   "uuid": "6e9dd439-c8de-44d0-a284-535079386ec2",
+   "keys": [
+    "autoSize",
+    "height",
+    "html",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "state",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "html": "<!doctype html><p>inert</p><script>window.myelin.setState({})</script>",
+   "state": null,
+   "autoSize": true,
+   "width": 640,
+   "height": 416
+  },
+  {
+   "paintIndex": 4,
+   "arrayIndex": 4,
+   "type": 10,
+   "uuid": "26d35a1b-e072-4890-ad37-b433999b41f7",
+   "keys": [
+    "autoSize",
+    "height",
+    "html",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "state",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": 3,
+   "locked": false,
+   "offset": {
+    "x": 700,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "html": "<!doctype html><p>inert</p><script>window.myelin.setState({})</script>",
+   "state": "{\"count\":3,\"note\":\"é\"}",
+   "autoSize": true,
+   "width": 640,
+   "height": 416
+  },
+  {
+   "paintIndex": 5,
+   "arrayIndex": 5,
+   "type": 10,
+   "uuid": "8baff075-a184-4f59-a9fb-94ed6515c69e",
+   "keys": [
+    "autoSize",
+    "height",
+    "html",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "state",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": 4,
+   "locked": false,
+   "offset": {
+    "x": 10,
+    "y": 600
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "html": "<p>resized</p>",
+   "state": null,
+   "autoSize": false,
+   "width": 320,
+   "height": 312
+  },
+  {
+   "paintIndex": 6,
+   "arrayIndex": 6,
+   "type": 10,
+   "uuid": "973e3100-5361-4eed-a810-51447927a8b1",
+   "keys": [
+    "autoSize",
+    "height",
+    "html",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "state",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": 5,
+   "locked": false,
+   "offset": {
+    "x": 700,
+    "y": 600
+   },
+   "scale": {
+    "x": 1.5,
+    "y": 1.5
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "html": "<p>group scaled</p>",
+   "state": null,
+   "autoSize": true,
+   "width": 640,
+   "height": 416
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

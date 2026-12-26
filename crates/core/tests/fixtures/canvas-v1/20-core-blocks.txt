@@ -1,0 +1,33 @@
+layer 3a6a8404-f2d5-4e5d-a3cc-bcca848eb7c3 visible true locked false
+  page 612cab9c-d09e-44bb-8bb8-609f581bf132 at [0.0, 0.0, 300.0, 400.0] {layout: "vertical", lineSpacing: "normal", margin: 122.5, name: "P245", order: 0, page_h: 880, page_numbers: true, preset: ""}
+    bullet c83f568f-d1b8-4a31-865c-2904e1d17aad level 3 {latex: "y"} "héllo wörld"
+    figure b7e75def-d0b2-4880-8f65-050aea1a5558 level 0 {alt: "alt", aspect: 1.5, src: "https://example.com/a.png", width: 0.5} caption "caption"
+    table 3757fbfc-94d6-4347-a181-bf9fc14d6e00 level 0
+        columns cef7320b-0f72-4518-abb0-81ea43ea7ba2 df72095e-afab-496a-a24e-37204b21cad4 d6358620-420a-4fd0-8aa3-67510a9282c0 align ["", "", ""] ratios [] style {} {} {} widths {}
+        row e339456f-45e3-4cd7-88f7-2f8dc93a7a18 head
+          span [1, 1]
+          span [1, 1]
+          span [1, 1]
+        row e05ccaa2-79b6-4ab2-a368-9de1c4a70ba0
+          span [1, 1]
+          span [1, 1] "cell "
+          span [1, 1] kind {kind: "h", level: 2}
+  pdf 03e1ac8d-dac7-46d4-900d-ef479c27a7da at [400.0, 0.0, 300.0, 900.0] {order: 1, pdfFileName: "a.pdf", pdfLayout: "horizontal", pdfSource: [media c35b21d6.., <cbedfaed404b406196e8b1e6b1460c5e0000484300009643cf69cc3ff6de407ca2e2af92fccfe61e000016430000c842908bebacc444401fbec1897490d6c3090000484300004843>]}
+    page cbedfaed-404b-4061-96e8-b1e6b1460c5e source Some(0) size [200.0, 300.0]
+    page cf69cc3f-f6de-407c-a2e2-af92fccfe61e source Some(1) size [150.0, 100.0]
+    page text {908bebac-c444-401f-bec1-897490d6c309: "page 293", cf69cc3f-f6de-407c-a2e2-af92fccfe61e: "page 271"}
+  text 558cb35a-385f-4a1c-b927-bd6ea214628c at [0.0, 500.0, 80.0, 30.0] {color: 2, fontFamily: "serif", italic: true, order: 2, size: 14}
+    text "wor"{bold: true} "d " "wor"{bold: true} "d " "wor"{bold: true} "d " "wor"{bold: true} "d héy"
+  flag 792bc7a5-9c8f-487b-bd16-d241c18d0785 at [7.0, 83.0, 40.0, 30.0] {flagTypeId: "todo", label: "l", order: 3}
+  code_output 3a1b9b75-4620-4a9f-9417-b739c17cad90 at [236.66667, -22.0, 40.0, 30.0] {auto_size: true, code: "24095f9d-6e9a-4c2b-9ce3-1a61dc2057d5", detached: false, order: 4, page: "612cab9c-d09e-44bb-8bb8-609f581bf132", provenance: <612cab9cd09e44bb8bb8609f581bf13224095f9d6e9a4c2b9ce31a61dc2057d5>, saved: ""}
+    hangs in 612cab9c-d09e-44bb-8bb8-609f581bf132 before node Some(1) gap None before 0 shared None at [236.66667, -22.0] world [274.0, 26.0]
+  code_output 23126884-e48b-4a8c-8530-2333f82607c3 at [103.0, 38.0, 40.0, 30.0] {auto_size: true, code: "3757fbfc-94d6-4347-a181-bf9fc14d6e00", detached: false, order: 5, page: "612cab9c-d09e-44bb-8bb8-609f581bf132", provenance: <612cab9cd09e44bb8bb8609f581bf1323757fbfc94d64347a181bf9fc14d6e00>, saved: ""}
+  shape 26aae12e-1686-4bb9-99b0-eab69664c85f at [150.0, 78.0, 40.0, 30.0] {color: 7, dashed: true, filled: false, order: 6, pts: <000000000000803f0000803f0000803f9a99993e00000000>, shape: "triangle", size: 79}
+  stroke 52fa148a-1cbb-402f-ac37-f8afa118731e [palette 3 radius 2] (259, 155)-(349, 175)
+layer ab304252-76d1-493e-8005-219658b1fac9 visible true locked false
+  latex 640ef4e0-0de4-4557-b53c-5598863be022 at [14.0, 40.0, 40.0, 30.0] {color: 3, order: 0, src: "x^2"}
+    hangs on 03e1ac8d-dac7-46d4-900d-ef479c27a7da page cf69cc3f-f6de-407c-a2e2-af92fccfe61e at [-497.33334, -73.333336] reference 1.5 world [14.0, 40.0, 40.0, 30.0]
+  image 8f9662cd-9308-4881-b7b3-a73e8e997a4d at [228.0, 40.0, 40.0, 30.0] {blob: media 6105d6cc.., cropH: 30, cropW: 20.5, cropX: 228, cropY: 40, order: 1, sourceHeight: 480, sourceUrl: null, sourceWidth: 640}
+  flag db41df75-fa25-4036-8d42-2193edbee7c4 at [206.0, 99.0, 40.0, 30.0] {flagTypeId: "todo", label: "l", order: 2}
+style {}
+palette {}

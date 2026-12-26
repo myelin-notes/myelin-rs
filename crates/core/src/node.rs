@@ -1,4 +1,4 @@
-use std::{collections::HashMap, sync::Arc};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use yrs::{
     Any, Array, ArrayRef, In, Map, MapPrelim, MapRef, Out, ReadTxn, Text, TextPrelim, TextRef,
@@ -7,6 +7,7 @@ use yrs::{
 
 use crate::{
     block::{Id, number, string},
+    doc::{Marker, TOKEN, ordered},
     table::{self, Table},
 };
 
@@ -20,7 +21,51 @@ pub struct Marks {
     pub strike: bool,
     pub underline: bool,
     pub code: bool,
+    /// Explicitly not bold inside a bold text box.
+    #[serde(default)]
+    pub unbold: bool,
+    #[serde(default)]
+    pub unitalic: bool,
+    /// The rare values, boxed so a plain run stays small.
+    #[serde(default)]
+    pub extra: Option<Arc<Extra>>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, Default, PartialEq, Eq, Hash)]
+#[serde(default)]
+pub struct Extra {
     pub link: Option<Arc<str>>,
+    pub title: Option<Arc<str>>,
+    /// A palette index; `None` inherits the container's colour.
+    pub color: Option<u8>,
+    /// Points on a page, pixels in a text box.
+    pub size: Option<u16>,
+    pub family: Option<Arc<str>>,
+}
+
+impl Marks {
+    pub fn extra(&self) -> &Extra {
+        static NONE: Extra = Extra {
+            link: None,
+            title: None,
+            color: None,
+            size: None,
+            family: None,
+        };
+        self.extra.as_deref().unwrap_or(&NONE)
+    }
+
+    /// Keeps the all-default case unboxed, so equal marks compare equal.
+    pub fn with(mut self, f: impl FnOnce(&mut Extra)) -> Self {
+        let mut extra = self.extra().clone();
+        f(&mut extra);
+        self.extra = (extra != Extra::default()).then(|| Arc::new(extra));
+        self
+    }
+
+    pub fn link(&self) -> Option<&str> {
+        self.extra().link.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -31,6 +76,9 @@ pub enum MarkEdit {
     Underline(bool),
     Code(bool),
     Link(Option<Arc<str>>),
+    Color(Option<u8>),
+    Size(Option<u16>),
+    Family(Option<Arc<str>>),
 }
 
 impl MarkEdit {
@@ -46,7 +94,47 @@ impl MarkEdit {
                 "link",
                 l.as_ref().map_or(Any::Null, |u| Any::String(u.clone())),
             ),
+            Self::Color(c) => ("color", c.map_or(Any::Null, |c| Any::from(f64::from(c)))),
+            Self::Size(s) => ("fontSize", s.map_or(Any::Null, |s| Any::from(f64::from(s)))),
+            Self::Family(f) => (
+                "fontFamily",
+                f.as_ref().map_or(Any::Null, |f| Any::String(f.clone())),
+            ),
         }
+    }
+
+    fn adds(&self) -> bool {
+        match self {
+            Self::Bold(on)
+            | Self::Italic(on)
+            | Self::Strike(on)
+            | Self::Underline(on)
+            | Self::Code(on) => *on,
+            Self::Link(v) | Self::Family(v) => v.is_some(),
+            Self::Color(v) => v.is_some(),
+            Self::Size(v) => v.is_some(),
+        }
+    }
+
+    /// The marks typing takes after this change at a caret.
+    pub fn apply(&self, mut m: Marks) -> Marks {
+        match self {
+            Self::Code(true) => m = Marks::default(),
+            _ if m.code && self.adds() => return m,
+            _ => {}
+        }
+        match self {
+            Self::Bold(on) => (m.bold, m.unbold) = (*on, false),
+            Self::Italic(on) => (m.italic, m.unitalic) = (*on, false),
+            Self::Strike(on) => m.strike = *on,
+            Self::Underline(on) => m.underline = *on,
+            Self::Code(on) => m.code = *on,
+            Self::Link(link) => m = m.with(|e| (e.link, e.title) = (link.clone(), None)),
+            Self::Color(color) => m = m.with(|e| e.color = *color),
+            Self::Size(size) => m = m.with(|e| e.size = *size),
+            Self::Family(family) => m = m.with(|e| e.family = family.clone()),
+        }
+        m
     }
 
     pub(crate) fn attrs(&self) -> Attrs {
@@ -83,6 +171,9 @@ pub enum Kind {
     },
     Ordered {
         level: u8,
+        /// The first number of a run; ignored on any other item.
+        #[serde(default = "one")]
+        start: u32,
     },
     Task {
         level: u8,
@@ -90,20 +181,32 @@ pub enum Kind {
     },
     Code {
         lang: String,
+        /// Only a cell block has one, from its first run; a page node's identity is its key.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<Id>,
     },
     Math,
     Mermaid,
     Figure {
         src: String,
         alt: String,
-        caption: String,
+        /// The share of the column it takes; absent is all of it.
+        width: Option<f32>,
+        /// Width over height of the loaded picture.
+        aspect: Option<f32>,
+        caption: Box<NodeData>,
     },
     Rule,
     Break,
-    Table(Table),
+    /// Boxed so that other nodes do not pay for a table's size.
+    Table(Box<Table>),
 }
 
 pub const MAX_LEVEL: u8 = 4;
+
+fn one() -> u32 {
+    1
+}
 
 impl Kind {
     /// Kinds that own a yrs text.
@@ -148,12 +251,131 @@ impl Kind {
     pub(crate) fn clamped(mut self) -> Self {
         match &mut self {
             Self::Heading(l) => *l = (*l).clamp(1, 6),
-            Self::Bullet { level } | Self::Ordered { level } | Self::Task { level, .. } => {
+            Self::Bullet { level } | Self::Ordered { level, .. } | Self::Task { level, .. } => {
                 *level = (*level).min(MAX_LEVEL)
             }
             _ => {}
         }
         self
+    }
+}
+
+/// Durable inline atoms occupy one byte in projected text and one unit in Y.Text.
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug, PartialEq)]
+pub enum InlineObject {
+    HardBreak,
+    Mention {
+        id: String,
+        label: String,
+    },
+    NoteLink {
+        title: String,
+        note_id: Option<String>,
+        page_frame_id: Option<String>,
+    },
+    Opaque(Vec<u8>),
+}
+
+impl InlineObject {
+    pub(crate) fn latex(value: &Any) -> Option<String> {
+        match value {
+            Any::Map(fields) if fields.len() == 1 => match fields.get("latex") {
+                Some(Any::String(source)) => Some(source.to_string()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    pub(crate) fn read(value: &Any) -> Self {
+        if let Any::Map(fields) = value {
+            let string = |key| match fields.get(key) {
+                Some(Any::String(value)) => Some(value.to_string()),
+                _ => None,
+            };
+            match string("type").as_deref() {
+                Some("hardBreak") if fields.len() == 1 => return Self::HardBreak,
+                Some("mention") if fields.len() == 3 => {
+                    if let (Some(id), Some(label)) = (string("id"), string("label")) {
+                        return Self::Mention { id, label };
+                    }
+                }
+                Some("noteLink") if fields.len() == 4 => {
+                    let optional = |key| match fields.get(key)? {
+                        Any::Null => Some(None),
+                        Any::String(value) => Some(Some(value.to_string())),
+                        _ => None,
+                    };
+                    if let (Some(title), Some(note_id), Some(page_frame_id)) =
+                        (string("title"), optional("noteId"), optional("pageFrameId"))
+                    {
+                        return Self::NoteLink {
+                            title,
+                            note_id,
+                            page_frame_id,
+                        };
+                    }
+                }
+                _ => {}
+            }
+        }
+        let mut encoded = Vec::new();
+        value.encode(&mut encoded);
+        Self::Opaque(encoded)
+    }
+
+    pub(crate) fn wire(&self) -> Option<Any> {
+        let fields = match self {
+            Self::HardBreak => vec![("type", Any::from("hardBreak"))],
+            Self::Mention { id, label } => vec![
+                ("type", Any::from("mention")),
+                ("id", Any::from(id.as_str())),
+                ("label", Any::from(label.as_str())),
+            ],
+            Self::NoteLink {
+                title,
+                note_id,
+                page_frame_id,
+            } => vec![
+                ("type", Any::from("noteLink")),
+                ("title", Any::from(title.as_str())),
+                ("noteId", note_id.as_deref().map_or(Any::Null, Any::from)),
+                (
+                    "pageFrameId",
+                    page_frame_id.as_deref().map_or(Any::Null, Any::from),
+                ),
+            ],
+            Self::Opaque(encoded) => {
+                let mut cursor = yrs::encoding::read::Cursor::new(encoded);
+                let value = Any::decode(&mut cursor).ok()?;
+                let mut json = String::new();
+                value.to_json(&mut json);
+                if cursor.next != encoded.len()
+                    || Any::from_json(&json).ok().as_ref() != Some(&value)
+                {
+                    return None;
+                }
+                return Some(value);
+            }
+        };
+        Some(Any::Map(Arc::new(
+            fields
+                .into_iter()
+                .map(|(key, value)| (key.into(), value))
+                .collect(),
+        )))
+    }
+
+    pub(crate) fn plain(&self) -> &str {
+        match self {
+            Self::HardBreak => {
+                "
+"
+            }
+            Self::Mention { label, .. } => label,
+            Self::NoteLink { title, .. } => title,
+            Self::Opaque(_) => " ",
+        }
     }
 }
 
@@ -165,6 +387,8 @@ pub struct NodeData {
     /// Byte lengths covering `text`; may be empty (all default) for plain kinds.
     pub marks: Vec<(usize, Marks)>,
     pub objects: Vec<(usize, String)>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inline: Vec<(usize, InlineObject)>,
 }
 
 pub fn push_run<T: PartialEq>(runs: &mut Vec<(usize, T)>, n: usize, m: T) {
@@ -189,27 +413,49 @@ pub fn cover(len: usize, marks: &[(usize, Marks)]) -> Vec<(usize, Marks)> {
 }
 
 /// Numbers ordered list items by their run at each level; feed it every node in order.
-#[derive(Default)]
-pub struct Numbering([u32; MAX_LEVEL as usize + 1]);
+#[derive(Clone, Default)]
+pub struct Numbering([Option<u32>; MAX_LEVEL as usize + 1]);
 
 impl Numbering {
+    /// Whether `k` would be the first item of an ordered run.
+    pub fn starts_run(&self, k: &Kind) -> bool {
+        matches!(k, Kind::Ordered { level, .. } if self.0[usize::from((*level).min(MAX_LEVEL))].is_none())
+    }
+
     /// The item's number for an ordered node, 0 for anything else.
     pub fn step(&mut self, k: &Kind) -> u32 {
-        let (Kind::Bullet { level } | Kind::Ordered { level } | Kind::Task { level, .. }) = k
+        let (Kind::Bullet { level } | Kind::Ordered { level, .. } | Kind::Task { level, .. }) =
+            k
         else {
             self.0 = Default::default();
             return 0;
         };
         let l = usize::from((*level).min(MAX_LEVEL));
-        self.0[l + 1..].fill(0);
-        self.0[l] = if matches!(k, Kind::Ordered { .. }) {
-            self.0[l] + 1
-        } else {
-            0
+        self.0[l + 1..].fill(None);
+        self.0[l] = match k {
+            Kind::Ordered { start, .. } => {
+                Some(self.0[l].map_or(*start, |n| n.saturating_add(1)))
+            }
+            _ => None,
         };
-        self.0[l]
+        self.0[l].unwrap_or(0)
     }
 }
+
+impl From<&str> for Box<NodeData> {
+    fn from(text: &str) -> Self {
+        Box::new(NodeData::plain(Kind::Para, text))
+    }
+}
+
+impl From<String> for Box<NodeData> {
+    fn from(text: String) -> Self {
+        text.as_str().into()
+    }
+}
+
+/// A figure's narrowest share of its column.
+pub const MIN_FIGURE_WIDTH: f32 = 0.15;
 
 impl NodeData {
     pub fn new(kind: Kind) -> Self {
@@ -218,6 +464,7 @@ impl NodeData {
             text: String::new(),
             marks: Vec::new(),
             objects: Vec::new(),
+            inline: Vec::new(),
         }
     }
 
@@ -235,6 +482,30 @@ impl NodeData {
     /// The marks as runs covering `text` exactly, padding with the default.
     pub fn runs(&self) -> Vec<(usize, Marks)> {
         cover(self.text.len(), &self.marks)
+    }
+
+    /// Every run the node holds, including its caption's and table cells'.
+    pub(crate) fn all_marks(&self) -> Vec<&Marks> {
+        let mut all: Vec<_> = self.marks.iter().map(|m| &m.1).collect();
+        match &self.kind {
+            Kind::Figure { caption, .. } => all.extend(caption.all_marks()),
+            Kind::Table(t) => all.extend(t.cells.iter().flat_map(|c| &c.runs).map(|r| &r.1)),
+            _ => {}
+        }
+        all
+    }
+
+    pub(crate) fn all_marks_mut(&mut self) -> Vec<&mut Marks> {
+        let mut all: Vec<_> = self.marks.iter_mut().map(|m| &mut m.1).collect();
+        match &mut self.kind {
+            Kind::Figure { caption, .. } => all.extend(caption.all_marks_mut()),
+            Kind::Table(t) => {
+                let runs = t.cells.iter_mut().flat_map(|c| &mut c.runs);
+                all.extend(runs.map(|r| &mut r.1));
+            }
+            _ => {}
+        }
+        all
     }
 
     /// The content in `from..to` with the same kind.
@@ -263,6 +534,12 @@ impl NodeData {
             text: self.text[from..to].to_owned(),
             marks,
             objects,
+            inline: self
+                .inline
+                .iter()
+                .filter(|(offset, _)| (from..to).contains(offset))
+                .map(|(offset, value)| (offset - from, value.clone()))
+                .collect(),
         }
     }
 
@@ -276,6 +553,12 @@ impl NodeData {
         self.text.push_str(&other.text);
         self.objects
             .extend(other.objects.iter().map(|(o, l)| (o + base, l.clone())));
+        self.inline.extend(
+            other
+                .inline
+                .iter()
+                .map(|(o, value)| (o + base, value.clone())),
+        );
     }
 
     /// The content as another kind's text: formulas flatten to `$latex$` and marks drop going plain, newlines become spaces going rich.
@@ -286,14 +569,21 @@ impl NodeData {
         } else if !to.is_rich() && self.kind.is_rich() {
             let mut text = String::new();
             let mut at = 0;
-            for (o, latex) in &self.objects {
-                text.push_str(&self.text[at..*o]);
-                text.push_str(&format!("${latex}$"));
-                at = o + 1;
+            for (offset, _) in self.text.match_indices(OBJECT) {
+                text.push_str(&self.text[at..offset]);
+                if let Some((_, latex)) = self.objects.iter().find(|(o, _)| *o == offset) {
+                    text.push_str(&format!("${latex}$"));
+                } else if let Some((_, value)) = self.inline.iter().find(|(o, _)| *o == offset)
+                {
+                    text.push_str(value.plain());
+                }
+                at = offset + 1;
             }
-            text.push_str(&self.text[at.min(self.text.len())..]);
+            text.push_str(&self.text[at..]);
             self.text = text;
-            (self.marks, self.objects) = (Vec::new(), Vec::new());
+            self.marks.clear();
+            self.objects.clear();
+            self.inline.clear();
         }
         self.kind = to.clone();
         self
@@ -307,18 +597,31 @@ pub struct Node {
     pub text: String,
     pub marks: Vec<(usize, Marks)>,
     pub objects: Vec<(usize, String)>,
+    pub inline: Vec<(usize, InlineObject)>,
     /// Document-wide counter value when this node's content last changed; never reused.
     pub rev: u64,
     pub style: Props,
 }
 
 impl Node {
+    pub const LINE_SPACING: &'static str = "lineSpacing";
+
+    pub fn line_spacing(&self) -> Option<crate::block::LineSpacing> {
+        self.style.iter().find_map(|(key, value)| match value {
+            Prop::Str(value) if key == Self::LINE_SPACING => {
+                crate::block::LineSpacing::parse(value)
+            }
+            _ => None,
+        })
+    }
+
     pub fn data(&self) -> NodeData {
         NodeData {
             kind: self.kind.clone(),
             text: self.text.clone(),
             marks: self.marks.clone(),
             objects: self.objects.clone(),
+            inline: self.inline.clone(),
         }
     }
 
@@ -333,48 +636,157 @@ impl Node {
     }
 }
 
-fn flag(a: &Attrs, k: &str) -> bool {
-    matches!(a.get(k), Some(Any::Bool(true)))
+fn flag(a: &Attrs, k: &str) -> Option<bool> {
+    match a.get(k) {
+        Some(Any::Bool(on)) => Some(*on),
+        _ => None,
+    }
 }
 
-fn read_marks(a: &Attrs) -> Marks {
-    let link = match a.get("link") {
+fn non_empty(value: Option<&Any>) -> Option<Arc<str>> {
+    match value {
         Some(Any::String(s)) if !s.is_empty() => Some(s.clone()),
         _ => None,
+    }
+}
+
+fn whole(a: &Attrs, k: &str, max: u16) -> Option<u16> {
+    let Some(Any::Number(n)) = a.get(k) else {
+        return None;
+    };
+    let n = n.as_f64()?;
+    (n.fract() == 0. && (0. ..=f64::from(max)).contains(&n)).then_some(n as u16)
+}
+
+pub(crate) fn read_marks(a: &Attrs) -> Marks {
+    let (link, title) = match a.get("link") {
+        Some(Any::Map(m)) => (non_empty(m.get("href")), non_empty(m.get("title"))),
+        other => (non_empty(other), None),
     };
     Marks {
-        bold: flag(a, "bold"),
-        italic: flag(a, "italic"),
-        strike: flag(a, "strike"),
-        underline: flag(a, "underline"),
-        code: flag(a, "code"),
-        link,
+        bold: flag(a, "bold") == Some(true),
+        italic: flag(a, "italic") == Some(true),
+        strike: flag(a, "strike") == Some(true),
+        underline: flag(a, "underline") == Some(true),
+        code: flag(a, "code") == Some(true),
+        unbold: flag(a, "bold") == Some(false),
+        unitalic: flag(a, "italic") == Some(false),
+        extra: None,
     }
+    .with(|e| {
+        e.title = title.filter(|_| link.is_some());
+        e.link = link;
+        e.color = whole(a, "color", u8::MAX.into()).map(|c| c as u8);
+        e.size = whole(a, "fontSize", u16::MAX).filter(|s| *s > 0);
+        e.family = non_empty(a.get("fontFamily"));
+    })
 }
 
 pub(crate) fn mark_attrs(m: &Marks) -> Attrs {
     let mut a = Attrs::new();
-    for (k, on) in [
-        ("bold", m.bold),
-        ("italic", m.italic),
-        ("strike", m.strike),
-        ("underline", m.underline),
-        ("code", m.code),
+    for (k, on, off) in [
+        ("bold", m.bold, m.unbold),
+        ("italic", m.italic, m.unitalic),
+        ("strike", m.strike, false),
+        ("underline", m.underline, false),
+        ("code", m.code, false),
     ] {
-        if on {
-            a.insert(k.into(), Any::Bool(true));
+        if on || off {
+            a.insert(k.into(), Any::Bool(on));
         }
     }
-    if let Some(l) = &m.link {
-        a.insert("link".into(), Any::String(l.clone()));
+    let e = m.extra();
+    let link = e.link.as_ref().map(|href| match &e.title {
+        None => Any::String(href.clone()),
+        Some(title) => Any::Map(Arc::new(HashMap::from([
+            ("href".to_string(), Any::String(href.clone())),
+            ("title".to_string(), Any::String(title.clone())),
+        ]))),
+    });
+    for edit in [
+        link.map(|v| ("link", v)),
+        e.color.map(|c| MarkEdit::Color(Some(c)).attr()),
+        e.size.map(|s| MarkEdit::Size(Some(s)).attr()),
+        e.family.clone().map(|f| MarkEdit::Family(Some(f)).attr()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        a.insert(edit.0.into(), edit.1);
     }
     a
 }
 
-type Content = (String, Vec<(usize, Marks)>, Vec<(usize, String)>);
+/// Applies one mark change to `range` of shared text. Adding code clears every other mark, and they
+/// are not added to code. Imported text can still combine them, so removing one reaches code too.
+pub(crate) fn format_marks(
+    txn: &mut TransactionMut,
+    text: &TextRef,
+    range: Range<u32>,
+    edit: &MarkEdit,
+    attrs: Attrs,
+) {
+    let len = range.end - range.start;
+    match edit {
+        MarkEdit::Code(true) => {
+            let mut attrs = attrs;
+            for k in MARK_KEYS {
+                attrs.entry(k.into()).or_insert(Any::Null);
+            }
+            text.format(txn, range.start, len, attrs);
+        }
+        _ if !edit.adds() => text.format(txn, range.start, len, attrs),
+        _ => {
+            let mut at = 0;
+            let mut plain: Vec<Range<u32>> = Vec::new();
+            for d in text.diff(txn, |_| ()) {
+                let n = match &d.insert {
+                    Out::Any(Any::String(s)) => s.len() as u32,
+                    _ => 1,
+                };
+                let (s, e) = (range.start.max(at), range.end.min(at + n));
+                at += n;
+                let code = d
+                    .attributes
+                    .as_deref()
+                    .is_some_and(|a| flag(a, "code") == Some(true));
+                if s >= e || code {
+                    continue;
+                }
+                match plain.last_mut() {
+                    Some(last) if last.end == s => last.end = e,
+                    _ => plain.push(s..e),
+                }
+            }
+            for r in plain {
+                text.format(txn, r.start, r.end - r.start, attrs.clone());
+            }
+        }
+    }
+}
+
+const MARK_KEYS: [&str; 9] = [
+    "bold",
+    "italic",
+    "strike",
+    "underline",
+    "code",
+    "link",
+    "color",
+    "fontSize",
+    "fontFamily",
+];
+
+type Content = (
+    String,
+    Vec<(usize, Marks)>,
+    Vec<(usize, String)>,
+    Vec<(usize, InlineObject)>,
+);
 
 fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
-    let (mut s, mut marks, mut objects) = (String::new(), Vec::new(), Vec::new());
+    let (mut s, mut marks, mut objects, mut inline) =
+        (String::new(), Vec::new(), Vec::new(), Vec::new());
     for d in t.diff(txn, |_| ()) {
         let m = if rich {
             d.attributes.as_deref().map(read_marks).unwrap_or_default()
@@ -386,7 +798,7 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
                 let c: String = c
                     .chars()
                     .map(|c| {
-                        if c == OBJECT || (rich && c == '\n') {
+                        if c == OBJECT || (rich && matches!(c, '\n' | '\r')) {
                             ' '
                         } else {
                             c
@@ -396,15 +808,16 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
                 s.push_str(&c);
                 push_run(&mut marks, c.len(), m);
             }
-            other => {
-                let latex = match other {
-                    Out::Any(Any::Map(map)) => match map.get("latex") {
-                        Some(Any::String(l)) => l.to_string(),
-                        _ => String::new(),
-                    },
-                    _ => String::new(),
-                };
-                objects.push((s.len(), latex));
+            Out::Any(value) => {
+                if let Some(latex) = InlineObject::latex(&value) {
+                    objects.push((s.len(), latex));
+                } else {
+                    inline.push((s.len(), InlineObject::read(&value)));
+                }
+                s.push(OBJECT);
+                push_run(&mut marks, 1, m);
+            }
+            _ => {
                 s.push(OBJECT);
                 push_run(&mut marks, 1, m);
             }
@@ -413,24 +826,25 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
     if !rich && marks.len() <= 1 {
         marks.clear();
     }
-    (s, marks, objects)
+    (s, marks, objects, inline)
 }
 
-pub(crate) fn read_props(txn: &impl ReadTxn, v: Option<Out>) -> Props {
-    let Some(Out::YMap(m)) = v else {
-        return Vec::new();
-    };
+pub(crate) fn read_prop(v: &Out) -> Option<Prop> {
+    match v {
+        Out::Any(Any::Number(n)) => n.as_f64().filter(|n| n.is_finite()).map(Prop::Num),
+        Out::Any(Any::String(s)) => Some(Prop::Str(s.to_string())),
+        Out::Any(Any::Bool(b)) => Some(Prop::Bool(*b)),
+        _ => None,
+    }
+}
+
+/// Node style keys sit flat in the record, so first writes of different keys cannot lose each other.
+pub(crate) const STYLE: &str = "style.";
+
+fn read_style(txn: &impl ReadTxn, m: &MapRef) -> Props {
     let mut out: Props = m
         .iter(txn)
-        .filter_map(|(k, v)| match v {
-            Out::Any(Any::Number(n)) => n
-                .as_f64()
-                .filter(|n| n.is_finite())
-                .map(|n| (k.to_string(), Prop::Num(n))),
-            Out::Any(Any::String(s)) => Some((k.to_string(), Prop::Str(s.to_string()))),
-            Out::Any(Any::Bool(b)) => Some((k.to_string(), Prop::Bool(b))),
-            _ => None,
-        })
+        .filter_map(|(k, v)| Some((k.strip_prefix(STYLE)?.to_owned(), read_prop(&v)?)))
         .collect();
     out.sort_by(|a, b| a.0.cmp(&b.0));
     out
@@ -444,51 +858,77 @@ pub(crate) fn prop_any(p: &Prop) -> Any {
     }
 }
 
-pub(crate) fn props_prelim(p: &Props) -> MapPrelim {
-    MapPrelim::from_iter(p.iter().map(|(k, v)| (k.clone(), In::from(prop_any(v)))))
-}
-
 fn level(m: &MapRef, txn: &impl ReadTxn, max: u8, default: u8) -> u8 {
     number(m.get(txn, "level"))
         .filter(|n| n.is_finite())
         .map_or(default, |n| (n as i64).clamp(0, max as i64) as u8)
 }
 
+/// The kind of a record without its text or table cells.
+pub(crate) fn read_list_kind(txn: &impl ReadTxn, m: &MapRef) -> Kind {
+    let level = || level(m, txn, MAX_LEVEL, 0);
+    match string(m.get(txn, "kind")).as_deref() {
+        Some("bullet") => Kind::Bullet { level: level() },
+        Some("ordered") => Kind::Ordered {
+            level: level(),
+            start: number(m.get(txn, "start"))
+                .filter(|n| n.fract() == 0. && (0. ..=f64::from(u32::MAX)).contains(n))
+                .map_or(1, |n| n as u32),
+        },
+        Some("task") => Kind::Task {
+            level: level(),
+            checked: matches!(m.get(txn, "checked"), Some(Out::Any(Any::Bool(true)))),
+        },
+        _ => Kind::Para,
+    }
+}
+
 /// Remote data is untrusted: anything malformed yields `None`.
-pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
-    let Out::YMap(m) = v else { return None };
-    let id: Id = string(m.get(txn, "id"))?.parse().ok()?;
+pub(crate) fn read_node(txn: &impl ReadTxn, id: Id, m: &MapRef) -> Option<Node> {
     let s = |k| string(m.get(txn, k)).unwrap_or_default();
     let kind = match string(m.get(txn, "kind"))?.as_str() {
         "p" => Kind::Para,
-        "h" => Kind::Heading(level(&m, txn, 6, 1).max(1)),
+        "h" => Kind::Heading(level(m, txn, 6, 1).max(1)),
         "quote" => Kind::Quote {
             callout: Some(s("callout")).filter(|c| !c.is_empty()),
         },
-        "bullet" => Kind::Bullet {
-            level: level(&m, txn, MAX_LEVEL, 0),
+        "bullet" | "ordered" | "task" => read_list_kind(txn, m),
+        "code" => Kind::Code {
+            lang: s("lang"),
+            id: None,
         },
-        "ordered" => Kind::Ordered {
-            level: level(&m, txn, MAX_LEVEL, 0),
-        },
-        "task" => Kind::Task {
-            level: level(&m, txn, MAX_LEVEL, 0),
-            checked: matches!(m.get(txn, "checked"), Some(Out::Any(Any::Bool(true)))),
-        },
-        "code" => Kind::Code { lang: s("lang") },
         "math" => Kind::Math,
         "mermaid" => Kind::Mermaid,
         "figure" => Kind::Figure {
-            src: s("src"),
+            src: match m.get(txn, "src") {
+                Some(Out::Any(Any::Buffer(bytes))) => crate::block::media_digest(&bytes)
+                    .map(|id| format!("blob:{id}"))
+                    .unwrap_or_default(),
+                // Only the media buffer is a reference, which is what cleanup counts.
+                _ => Some(s("src"))
+                    .filter(|src| {
+                        let digest = src.strip_prefix("blob:").map(str::to_ascii_lowercase);
+                        digest
+                            .and_then(|d| crate::block::media_reference(&d))
+                            .is_none()
+                    })
+                    .unwrap_or_default(),
+            },
             alt: s("alt"),
-            caption: s("caption"),
+            width: number(m.get(txn, "width"))
+                .map(|w| w as f32)
+                .filter(|w| (MIN_FIGURE_WIDTH..1.).contains(w)),
+            aspect: number(m.get(txn, "aspect"))
+                .map(|a| a as f32)
+                .filter(|a| a.is_finite() && *a > 0.),
+            caption: Box::new(read_caption(txn, m)),
         },
         "rule" => Kind::Rule,
         "break" => Kind::Break,
-        "table" => Kind::Table(table::read_table(txn, &m)),
+        "table" => Kind::Table(Box::new(table::read_table(txn, m))),
         _ => return None,
     };
-    let (text, marks, objects) = if kind.is_text() {
+    let (text, marks, objects, inline) = if kind.is_text() {
         let Some(Out::YText(t)) = m.get(txn, "text") else {
             return None;
         };
@@ -502,25 +942,56 @@ pub(crate) fn read_node(txn: &impl ReadTxn, v: Out) -> Option<Node> {
         text,
         marks,
         objects,
+        inline,
         rev: 0,
-        style: read_props(txn, m.get(txn, "style")),
+        style: read_style(txn, m),
     })
 }
 
-/// The nodes of a page and the array indices of the entries that were skipped.
-pub(crate) fn read_nodes(txn: &impl ReadTxn, arr: &ArrayRef) -> (Vec<Node>, Vec<u32>) {
-    let (mut nodes, mut skipped) = (Vec::new(), Vec::new());
-    for (i, v) in arr.iter(txn).enumerate() {
-        match read_node(txn, v) {
-            Some(n) => nodes.push(n),
-            None => skipped.push(i as u32),
-        }
+fn read_caption(txn: &impl ReadTxn, m: &MapRef) -> NodeData {
+    let mut d = NodeData::new(Kind::Para);
+    if let Some(Out::YText(t)) = m.get(txn, "caption") {
+        (d.text, d.marks, d.objects, d.inline) = read_text(txn, &t, true);
     }
-    (nodes, skipped)
+    d
 }
 
-pub(crate) const FIELD_KEYS: [&str; 7] = [
-    "level", "checked", "callout", "lang", "src", "alt", "caption",
+// ponytail: a changed caption is rewritten whole; diff it when captions are edited in place.
+fn set_caption(txn: &mut TransactionMut, m: &MapRef, caption: Option<&NodeData>) {
+    let Some(caption) = caption.filter(|c| !c.text.is_empty()) else {
+        if m.get(txn, "caption").is_some() {
+            m.remove(txn, "caption");
+        }
+        return;
+    };
+    let old = read_caption(txn, m);
+    if old.text == caption.text
+        && old.runs() == caption.runs()
+        && old.inline == caption.inline
+        && old.objects == caption.objects
+    {
+        return;
+    }
+    let text = match m.get(txn, "caption") {
+        Some(Out::YText(t)) => {
+            t.remove_range(txn, 0, old.text.len() as u32);
+            t
+        }
+        _ => m.insert(txn, "caption", TextPrelim::new("")),
+    };
+    write_frag(txn, &text, 0, caption);
+}
+
+/// A page's nodes in order; unreadable records are left out.
+pub(crate) fn read_nodes(txn: &impl ReadTxn, order: &ArrayRef, records: &MapRef) -> Vec<Node> {
+    ordered(txn, order, records)
+        .into_iter()
+        .filter_map(|(id, _, record)| read_node(txn, id, &record))
+        .collect()
+}
+
+pub(crate) const FIELD_KEYS: [&str; 9] = [
+    "level", "checked", "callout", "lang", "src", "alt", "width", "aspect", "start",
 ];
 
 pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
@@ -529,16 +1000,41 @@ pub(crate) fn kind_fields(k: &Kind) -> Vec<(&'static str, Any)> {
     match k {
         Kind::Heading(l) => f.push(("level", n(*l))),
         Kind::Quote { callout: Some(c) } => f.push(("callout", Any::from(c.as_str()))),
-        Kind::Bullet { level } | Kind::Ordered { level } => f.push(("level", n(*level))),
+        Kind::Bullet { level } => f.push(("level", n(*level))),
+        Kind::Ordered { level, start } => {
+            f.push(("level", n(*level)));
+            if *start != 1 {
+                f.push(("start", Any::from(f64::from(*start))));
+            }
+        }
         Kind::Task { level, checked } => {
             f.extend([("level", n(*level)), ("checked", Any::from(*checked))])
         }
-        Kind::Code { lang } if !lang.is_empty() => f.push(("lang", Any::from(lang.as_str()))),
-        Kind::Figure { src, alt, caption } => f.extend([
-            ("src", Any::from(src.as_str())),
-            ("alt", Any::from(alt.as_str())),
-            ("caption", Any::from(caption.as_str())),
-        ]),
+        Kind::Code { lang, .. } if !lang.is_empty() => {
+            f.push(("lang", Any::from(lang.as_str())))
+        }
+        Kind::Figure {
+            src,
+            alt,
+            width,
+            aspect,
+            ..
+        } => {
+            f.extend([
+                (
+                    "src",
+                    src.strip_prefix("blob:")
+                        .and_then(crate::block::media_reference)
+                        .unwrap_or_else(|| Any::from(src.as_str())),
+                ),
+                ("alt", Any::from(alt.as_str())),
+            ]);
+            for (key, value) in [("width", width), ("aspect", aspect)] {
+                if let Some(value) = value {
+                    f.push((key, Any::from(f64::from(*value))));
+                }
+            }
+        }
         _ => {}
     }
     f
@@ -557,6 +1053,11 @@ pub(crate) fn set_kind_fields(txn: &mut TransactionMut, m: &MapRef, kind: &Kind)
             m.insert(txn, k, v);
         }
     }
+    let caption = match kind {
+        Kind::Figure { caption, .. } => Some(&**caption),
+        _ => None,
+    };
+    set_caption(txn, m, caption);
 }
 
 pub(crate) fn embed(latex: &str) -> Any {
@@ -569,7 +1070,8 @@ pub(crate) fn embed(latex: &str) -> Any {
 /// Inserts `d` into `t` at byte `at`, each run with exactly its own marks.
 pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &NodeData) {
     let rich = d.kind.is_rich();
-    let (mut idx, mut off) = (at as u32, 0);
+    let mut runs = Vec::new();
+    let mut off = 0;
     for (n, m) in d.runs() {
         let attrs = if rich { mark_attrs(&m) } else { Attrs::new() };
         let end = off + n;
@@ -577,54 +1079,129 @@ pub(crate) fn write_frag(txn: &mut TransactionMut, t: &TextRef, at: usize, d: &N
         for (o, _) in d.text[off..end].match_indices(OBJECT) {
             let o = off + o;
             if o > cur {
-                t.insert_with_attributes(txn, idx, &d.text[cur..o], attrs.clone());
-                idx += (o - cur) as u32;
+                runs.push((Any::from(&d.text[cur..o]), attrs.clone()));
             }
-            match d.objects.iter().find(|(p, _)| *p == o) {
-                Some((_, latex)) => {
-                    drop(t.insert_embed_with_attributes(txn, idx, embed(latex), attrs.clone()))
-                }
-                None => t.insert_with_attributes(txn, idx, " ", attrs.clone()),
-            }
-            idx += 1;
+            let value = d
+                .inline
+                .iter()
+                .find(|(p, _)| *p == o)
+                .and_then(|(_, value)| value.wire())
+                .or_else(|| {
+                    d.objects
+                        .iter()
+                        .find(|(p, _)| *p == o)
+                        .map(|(_, latex)| embed(latex))
+                });
+            runs.push((value.unwrap_or_else(|| " ".into()), attrs.clone()));
             cur = o + 1;
         }
         if cur < end {
-            t.insert_with_attributes(txn, idx, &d.text[cur..end], attrs);
-            idx += (end - cur) as u32;
+            runs.push((Any::from(&d.text[cur..end]), attrs));
         }
         off = end;
     }
+    t.insert_runs(txn, at as u32, runs);
 }
 
-/// Inserts a node at `index`; table column ids must already be set. Returns its map.
-pub(crate) fn insert_node(
-    txn: &mut TransactionMut,
-    arr: &ArrayRef,
-    index: u32,
-    id: Id,
-    d: &NodeData,
-    style: &Props,
-) -> MapRef {
+fn prelim(d: &NodeData, style: &Props) -> MapPrelim {
     let mut p = match &d.kind {
         Kind::Table(t) => table::prelim(t, &t.columns),
         _ => MapPrelim::default(),
     };
-    p.insert("id".into(), In::from(Any::from(id.to_string())));
     for (k, v) in kind_fields(&d.kind) {
         p.insert(k.into(), In::from(v));
     }
     if d.kind.is_text() {
         p.insert("text".into(), In::from(TextPrelim::new("")));
     }
-    if !style.is_empty() {
-        p.insert("style".into(), In::from(props_prelim(style)));
+    for (k, v) in style {
+        p.insert(format!("{STYLE}{k}").into(), In::from(prop_any(v)));
     }
-    let m = arr.insert(txn, index, p);
+    p
+}
+
+/// Adds a node record and its order marker at array index `at`; table column ids must already be set.
+pub(crate) fn insert_node(
+    txn: &mut TransactionMut,
+    order: &ArrayRef,
+    records: &MapRef,
+    at: u32,
+    id: Id,
+    d: &NodeData,
+    style: &Props,
+) {
+    let value = insert_record(txn, records, id, d, style);
+    order.insert(txn, at, value);
+}
+
+/// The record alone, returning the order marker it names; many markers go into the array at once.
+pub(crate) fn insert_record(
+    txn: &mut TransactionMut,
+    records: &MapRef,
+    id: Id,
+    d: &NodeData,
+    style: &Props,
+) -> Any {
+    // The index is not part of the marker's bytes.
+    let (marker, value) = Marker::new(0, id);
+    let mut p = prelim(d, style);
+    p.insert(TOKEN.into(), In::from(marker.token_bytes()));
+    let m = records.insert(txn, id.to_string(), p);
+    if let Kind::Table(table) = &d.kind {
+        table::fill(txn, &m, table);
+    }
     if d.kind.is_text()
         && let Some(Out::YText(t)) = m.get(txn, "text")
     {
         write_frag(txn, &t, 0, d);
     }
-    m
+    if let Kind::Figure { caption, .. } = &d.kind {
+        set_caption(txn, &m, Some(caption));
+    }
+    value
+}
+
+/// Drops from shared text what `kind` cannot hold, in place so two peers converting keep one copy.
+fn conform(txn: &mut TransactionMut, t: &TextRef, old: &Kind, kind: &Kind) {
+    let rich = kind.is_rich();
+    if !rich {
+        let (_, _, objects, inline) = read_text(txn, t, true);
+        let mut flat: Vec<_> = objects
+            .into_iter()
+            .map(|(at, latex)| (at, format!("${latex}$")))
+            .chain(inline.into_iter().map(|(at, v)| (at, v.plain().to_owned())))
+            .collect();
+        flat.sort_unstable_by_key(|f| std::cmp::Reverse(f.0));
+        // ponytail: two peers flattening one formula both write it; only plain words stay single.
+        for (at, plain) in flat {
+            t.remove_range(txn, at as u32, 1);
+            t.insert_with_attributes(txn, at as u32, &plain, Attrs::new());
+        }
+    }
+    let len = t.len(txn);
+    if len > 0 && (!rich || (old.is_text() && !old.is_rich())) {
+        let none = MARK_KEYS.map(|k| (k.into(), Any::Null));
+        t.format(txn, 0, len, Attrs::from(none));
+    }
+}
+
+/// Changes a record's kind in place, keeping its id, position, style and unknown fields.
+pub(crate) fn set_kind(txn: &mut TransactionMut, m: &MapRef, old: &Kind, kind: &Kind) {
+    if let Kind::Table(_) = old {
+        table::clear(txn, m);
+    }
+    set_kind_fields(txn, m, kind);
+    // Kinds without text keep it, unread, so a peer's typing survives.
+    if kind.is_text() {
+        match m.get(txn, "text") {
+            Some(Out::YText(text)) => conform(txn, &text, old, kind),
+            _ => drop(m.insert(txn, "text", TextPrelim::new(""))),
+        }
+    }
+    if let Kind::Table(t) = kind {
+        for (key, value) in std::mem::take(&mut *table::prelim(t, &t.columns)) {
+            m.insert(txn, key, value);
+        }
+        table::fill(txn, m, t);
+    }
 }

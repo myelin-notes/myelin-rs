@@ -25,6 +25,7 @@ fn quote() -> Kind {
 fn code() -> Kind {
     Kind::Code {
         lang: String::new(),
+        id: None,
     }
 }
 
@@ -32,7 +33,9 @@ fn fig() -> Kind {
     Kind::Figure {
         src: "s".into(),
         alt: String::new(),
-        caption: String::new(),
+        width: None,
+        aspect: None,
+        caption: String::new().into(),
     }
 }
 
@@ -90,12 +93,12 @@ fn enter_splits_paragraphs_and_continues_or_leaves_lists() {
     assert_eq!(r.ed.head, at(1, 0));
 
     let mut r = Rig::new(&[
-        (Kind::Ordered { level: 0 }, "one"),
-        (Kind::Ordered { level: 0 }, "two"),
+        (Kind::Ordered { level: 0, start: 1 }, "one"),
+        (Kind::Ordered { level: 0, start: 1 }, "two"),
     ]);
     r.at(0, 3);
     r.enter();
-    assert_eq!(r.kinds(), vec![Kind::Ordered { level: 0 }; 3]);
+    assert_eq!(r.kinds(), vec![Kind::Ordered { level: 0, start: 1 }; 3]);
     r.typ("x");
     assert_eq!(r.texts(), ["one", "x", "two"]);
 }
@@ -397,7 +400,11 @@ fn input_rules_fire_in_plain_paragraphs_and_bullets_only() {
     );
     let mut r = Rig::new(&[(Kind::Para, "")]);
     r.typ("1. > ");
-    assert_eq!(r.kinds(), [Kind::Ordered { level: 0 }], "one rule per node");
+    assert_eq!(
+        r.kinds(),
+        [Kind::Ordered { level: 0, start: 1 }],
+        "one rule per node"
+    );
 }
 
 #[test]
@@ -447,7 +454,8 @@ fn enter_after_a_fence_a_dollar_pair_or_dashes_converts_the_node() {
         (r.kinds(), r.texts(), r.ed.head),
         (
             [Kind::Code {
-                lang: "rust".into()
+                lang: "rust".into(),
+                id: None,
             }]
             .to_vec(),
             vec![String::new()],
@@ -591,7 +599,7 @@ fn links_are_set_from_a_selected_address_and_toggled_off() {
     assert_eq!(
         n.marks
             .iter()
-            .map(|m| (m.0, m.1.link.is_some()))
+            .map(|m| (m.0, m.1.link().is_some()))
             .collect::<Vec<_>>(),
         [(4, false), (13, true), (4, false)]
     );
@@ -601,7 +609,7 @@ fn links_are_set_from_a_selected_address_and_toggled_off() {
         r.doc.nodes(r.id)[0]
             .marks
             .iter()
-            .all(|m| m.1.link.is_none())
+            .all(|m| m.1.link().is_none())
     );
 
     r.sel(at(0, 0), at(0, 3));
@@ -616,10 +624,7 @@ fn links_are_set_from_a_selected_address_and_toggled_off() {
         r.doc.nodes(r.id)[0].marks[0],
         (
             3,
-            Marks {
-                link: Some("https://y.org".into()),
-                ..Marks::default()
-            }
+            Marks { ..Marks::default() }.with(|e| e.link = Some("https://y.org".into()))
         )
     );
     assert_eq!(r.ed.head, at(0, 3));
@@ -666,9 +671,9 @@ fn typing_groups_into_one_undo_and_the_caret_follows_undo() {
 
 fn remote(doc: &mut Document, f: impl FnOnce(&mut Document)) {
     let mut other = Document::new();
-    other.apply_update(&doc.encode()).unwrap();
+    other.apply_snapshot(&doc.encode()).unwrap();
     f(&mut other);
-    doc.apply_update(&other.encode()).unwrap();
+    doc.apply_snapshot(&other.encode()).unwrap();
 }
 
 #[test]
@@ -718,37 +723,6 @@ fn ime_composition_replaces_the_marked_range_until_committed() {
     );
 }
 
-fn png() -> std::sync::Arc<[u8]> {
-    let mut b = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    b.extend([0; 16]);
-    b.into()
-}
-
-#[test]
-fn pasted_images_become_blob_figures_with_a_paragraph_after_and_other_bytes_are_ignored() {
-    let mut r = Rig::new(&[(Kind::Para, "ab")]);
-    r.at(0, 1);
-    r.ed.paste_image(&mut r.doc, "my [pic]", png());
-    let kinds = r.kinds();
-    assert_eq!(
-        (kinds.len(), r.texts()[0].as_str(), r.texts()[2].as_str()),
-        (3, "a", "b"),
-        "the paragraph is split around the figure"
-    );
-    let Kind::Figure { src, alt, .. } = &kinds[1] else {
-        panic!("{kinds:?}")
-    };
-    let id = src.strip_prefix("blob:").unwrap();
-    assert!(r.doc.blobs.get(id).is_some());
-    assert_eq!(alt, "my pic");
-    assert_eq!(r.ed.head, at(2, 0));
-    let before = r.kinds();
-    r.ed.paste_image(&mut r.doc, "x", vec![1, 2, 3].into());
-    assert_eq!(r.kinds(), before);
-    r.undo();
-    assert_eq!(r.texts(), ["ab"]);
-}
-
 #[test]
 fn a_page_ending_on_a_picture_always_has_a_way_to_go_on() {
     let mut r = Rig::new(&[(Kind::Para, "a"), (fig(), "")]);
@@ -779,6 +753,7 @@ fn copy_inside_code_preserves_literal_text_and_whitespace() {
         (
             Kind::Code {
                 lang: "rust".into(),
+                id: None,
             },
             code,
         ),
@@ -827,8 +802,9 @@ fn rich_clipboard_uses_plain_text_in_code_and_when_metadata_is_stale() {
     );
     r.at(2, 0);
     r.ed.paste_clipboard(&mut r.doc, &stale);
-    assert_eq!(r.texts()[2], "# new");
-    assert_eq!(r.kinds()[2], Kind::Para);
+    // Read as the pin reads any text: markdown in it makes its blocks.
+    assert_eq!(r.texts()[2], "new");
+    assert_eq!(r.kinds()[2], Kind::Heading(1));
 }
 
 #[test]

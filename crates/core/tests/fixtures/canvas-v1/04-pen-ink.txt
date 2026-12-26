@@ -1,0 +1,12 @@
+layer #a visible true locked false
+  stroke #11 [palette 1 radius 0.25] (0, 10)-(100, 10) thickness 5 pen(pipeline 1 pressure false width 5 streamline 4 zoom 1.5 scale 1 map None samples Some([]))
+  stroke #12 [palette 1 radius 0.25] (0, 20)-(100, 20) thickness 5 pen(pipeline 1 pressure true width 5 streamline 4 zoom 1.5 scale 1 map None samples Some([[0.0, 20.0, 0.50048876], [100.0, 20.0, 1.0]]))
+  stroke #13 [palette 1 radius 0.25] (0, 30)-(100, 30) dashed thickness 5 pen(pipeline 1 pressure false width 5 streamline 4 zoom 1.5 scale 1 map None samples Some([]))
+  stroke #14 [palette 1 radius 0.5] (0, 40)-(100, 40) thickness 10 pen(pipeline 1 pressure false width 5 streamline 4 zoom 1.5 scale 2 map None samples Some([]))
+  stroke #15 [palette 1 radius 0.375] (0, 50)-(100, 50) thickness 7.071068 pen(pipeline 1 pressure false width 5 streamline 4 zoom 1.5 scale 1.4142135 map Some([-1.0, 0.0, 0.0, 2.0]) samples Some([]))
+  stroke #16 [palette 1 radius 0.375] (0, 60)-(100, 60) thickness 7.071068 pen(pipeline 1 pressure true width 5 streamline 4 zoom 1.5 scale 1.4142135 map Some([-1.0, 0.0, 0.0, 2.0]) samples Some([[0.0, 60.0, 0.50048876], [100.0, 60.0, 1.0]]))
+  stroke #17 [palette 1 radius 0.25] (0, 70)-(100, 70) thickness 5 pen(pipeline 1 pressure true width 5 streamline 4 zoom 1.5 scale 1 map None samples None)
+  stroke #19 [palette 1 radius 0.25] (0, 90)-(100, 90) thickness 5 pen(pipeline 9 pressure false width 5 streamline 4 zoom 1.5 scale 1 map None samples Some([]))
+layer #b visible true locked false
+style {}
+palette {}

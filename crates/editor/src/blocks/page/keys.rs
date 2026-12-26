@@ -3,7 +3,7 @@ use std::ops::Range;
 use myelin_core::{
     block::BlockId,
     doc::Document,
-    node::{Kind, MAX_LEVEL, MarkEdit, Marks, Node, NodeData, Pos},
+    node::{InlineObject, Kind, MAX_LEVEL, MarkEdit, Marks, Node, NodeData, Pos},
 };
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -79,13 +79,7 @@ impl Mark {
     }
 
     pub fn put(self, m: &mut Marks, on: bool) {
-        match self {
-            Self::Bold => m.bold = on,
-            Self::Italic => m.italic = on,
-            Self::Strike => m.strike = on,
-            Self::Underline => m.underline = on,
-            Self::Code => m.code = on,
-        }
+        *m = self.edit(on).apply(std::mem::take(m));
     }
 
     pub fn edit(self, on: bool) -> MarkEdit {
@@ -131,6 +125,20 @@ pub fn all_marked(nodes: &[Node], from: Pos, to: Pos, on: impl Fn(&Marks) -> boo
 pub fn fence_lang(line: &str) -> Option<&str> {
     line.strip_prefix("```")
         .filter(|l| !l.contains(char::is_whitespace) && !l.contains('`'))
+}
+
+/// The block Enter makes of a paragraph that is a fence's opening line or `$$`.
+pub fn fence_kind(line: &str) -> Option<Kind> {
+    Some(match line {
+        "$$" => Kind::Math,
+        t => match fence_lang(t)? {
+            "mermaid" => Kind::Mermaid,
+            lang => Kind::Code {
+                lang: lang.to_owned(),
+                id: None,
+            },
+        },
+    })
 }
 
 /// Whether the quote at `i` is a line of a callout, which `Quote { callout: None }` nodes that follow it are.
@@ -275,21 +283,16 @@ pub fn enter(doc: &mut Document, id: BlockId, at: Pos, soft: bool) -> Option<Pos
             }
         },
         k if !k.is_rich() => exit_after(doc, id, node),
-        _ if soft => None,
+        _ if soft => doc.insert_inline_object(id, at, InlineObject::HardBreak),
         Kind::Para if at.at == len => {
-            let kind = match text.as_str() {
-                "$$" => Kind::Math,
-                "---" => {
-                    doc.set_node_kind(id, node, Kind::Rule)?;
-                    return exit_after(doc, id, node);
-                }
-                t => match fence_lang(t) {
-                    Some("mermaid") => Kind::Mermaid,
-                    Some(lang) => Kind::Code {
-                        lang: lang.to_owned(),
-                    },
-                    None => return doc.split(id, at),
-                },
+            if text == "---" {
+                // The marker is consumed, not kept behind the rule.
+                doc.delete(id, Pos { node, at: 0 }, at)?;
+                doc.set_node_kind(id, node, Kind::Rule)?;
+                return exit_after(doc, id, node);
+            }
+            let Some(kind) = fence_kind(&text) else {
+                return doc.split(id, at);
             };
             doc.set_node_kind(id, node, kind)?;
             doc.set_node_text(id, node, "")?;
@@ -406,8 +409,9 @@ fn level_of(k: &Kind, outdent: bool) -> Option<Kind> {
         Kind::Bullet { level } => Kind::Bullet {
             level: step(level)?,
         },
-        Kind::Ordered { level } => Kind::Ordered {
+        Kind::Ordered { level, start } => Kind::Ordered {
             level: step(level)?,
+            start,
         },
         Kind::Task { level, checked } => Kind::Task {
             level: step(level)?,

@@ -13,6 +13,11 @@ private func cString(_ string: String?) -> UnsafeMutablePointer<CChar>? { string
 @_cdecl("mobl_clipboard_text")
 public func moblClipboardText() -> UnsafeMutablePointer<CChar>? { cString(UIPasteboard.general.string) }
 
+@_cdecl("mobl_clipboard_html")
+public func moblClipboardHTML() -> UnsafeMutablePointer<CChar>? {
+    cString(UIPasteboard.general.data(forPasteboardType: "public.html").map { String(decoding: $0, as: UTF8.self) })
+}
+
 /// PNG bytes, malloc'd for Rust to free.
 @_cdecl("mobl_clipboard_image")
 public func moblClipboardImage(_ length: UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<UInt8>? {

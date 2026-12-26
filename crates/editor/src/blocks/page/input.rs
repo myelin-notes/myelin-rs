@@ -1,13 +1,15 @@
 use std::{ops::Range, sync::Arc};
 
 mod cell;
+mod cell_source;
 mod clipboard;
 mod nest;
+mod spacing;
 
 use myelin_core::{
     block::{BlockId, BlockKind, Id, Page},
     doc::Document,
-    node::{Kind, Marks, Node, NodeData, OBJECT, Pos},
+    node::{Kind, MarkEdit, Marks, Node, NodeData, OBJECT, Pos},
 };
 
 use super::{
@@ -17,7 +19,7 @@ use super::{
     slash,
 };
 
-pub use cell::{CellAt, CellSel, TableCmd};
+pub use cell::{CellAt, CellSel, MIN_COLUMN_RATIO, Resize, TableCmd, resize_ratios};
 pub use nest::{NestKind, Nested};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -137,15 +139,78 @@ pub fn doc_end(nodes: &[Node]) -> Pos {
         .map_or(Pos { node: 0, at: 0 }, |i| node_end(nodes, i))
 }
 
+const CHECKBOX_REACH: f32 = 24.0;
+
+/// The marks of the character starting at byte `at`.
+fn marks_at(runs: &[(usize, Marks)], at: usize) -> Marks {
+    let mut end = 0;
+    let run = runs.iter().find(|(len, _)| {
+        end += len;
+        at < end
+    });
+    run.map_or_else(Marks::default, |r| r.1.clone())
+}
+
+/// The pin's `getOpenableHref`: a link with a scheme, or an address that can be given one.
+pub fn openable(href: &str) -> Option<String> {
+    let href = href.trim();
+    let host = &href[..href.find(['/', '?', '#']).unwrap_or(href.len())];
+    let name = match host.rsplit_once(':') {
+        Some((name, port)) if !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()) => {
+            name
+        }
+        _ => host,
+    };
+    let ipv4 = name.split('.').count() == 4
+        && name
+            .split('.')
+            .all(|p| (1..=3).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_digit()));
+    let ipv6 = name.starts_with('[') && name.ends_with(']');
+    if name.eq_ignore_ascii_case("localhost") || ipv4 || ipv6 {
+        return Some(format!("http://{href}"));
+    }
+    let scheme = href.split_once(':').is_some_and(|(s, _)| {
+        s.starts_with(|c: char| c.is_ascii_alphabetic())
+            && s.bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"+.-".contains(&b))
+    });
+    // `example.com:80` also reads as a scheme to the pin, which tests that first.
+    // The pin's opener permits these schemes only, and synced links are untrusted.
+    if scheme {
+        let (s, _) = href.split_once(':')?;
+        let allowed = ["http", "https", "mailto", "tel"];
+        return allowed
+            .iter()
+            .any(|a| s.eq_ignore_ascii_case(a))
+            .then(|| href.to_owned());
+    }
+    if href.starts_with("//") {
+        return Some(format!("https:{href}"));
+    }
+    let label =
+        |l: &str| !l.is_empty() && l.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    let domain = name.split('.').count() > 1
+        && name.split('.').all(label)
+        && name.rsplit('.').next().is_some_and(|tld| tld.len() > 1);
+    domain.then(|| format!("https://{href}"))
+}
+
 /// The marks typing takes at `at`: those of the character before it, except that a link or code does not continue past its end.
 pub fn seed_marks(n: &Node, at: usize) -> Marks {
     if !n.kind.is_rich() || at == 0 {
         return Marks::default();
     }
+    inherit(&n.marks, at)
+}
+
+/// The marks typing at `at` carries on from the runs around it.
+pub(crate) fn inherit(runs: &[(usize, Marks)], at: usize) -> Marks {
+    if at == 0 {
+        return Marks::default();
+    }
     let mark_at = |i: usize| {
         let mut end = 0;
-        n.marks
-            .iter()
+        runs.iter()
             .find(|(len, _)| {
                 end += len;
                 i < end
@@ -154,8 +219,8 @@ pub fn seed_marks(n: &Node, at: usize) -> Marks {
     };
     let mut m = mark_at(at - 1).unwrap_or_default();
     let next = mark_at(at).unwrap_or_default();
-    if m.link != next.link {
-        m.link = None;
+    if m.link() != next.link() {
+        m = m.with(|e| (e.link, e.title) = (None, None));
     }
     if m.code && !next.code {
         m.code = false;
@@ -230,11 +295,15 @@ pub struct PageEdit {
     /// What a double or triple click selected: dragging grows by the same unit (whole nodes when `true`).
     unit: Option<(Pos, Pos, bool)>,
     ids: (Option<Id>, Option<Id>),
-    seen: u64,
+    pub(super) seen: u64,
     /// The open language menu of a code block, which closes with any change of the page or the selection.
     pub lang_menu: Option<LangMenu>,
     /// The caret is in a table cell; the page selection then sits on the table node.
     pub cell: Option<CellSel>,
+    /// The rows and columns `cell` was last known by, so that it follows them.
+    grid: (Vec<Id>, Vec<String>),
+    /// A column boundary being dragged.
+    pub resize: Option<Resize>,
     nest: Option<nest::Nest>,
     /// A selection the open popover's field should take, left by an edit that moved it.
     nest_sel: Option<Range<usize>>,
@@ -267,6 +336,8 @@ impl PageEdit {
             seen: 0,
             lang_menu: None,
             cell: None,
+            grid: Default::default(),
+            resize: None,
             nest: None,
             nest_sel: None,
         };
@@ -353,6 +424,7 @@ impl PageEdit {
         if let Some(c) = &mut self.cell {
             c.node = self.head.node;
         }
+        self.follow_cell(doc);
         self.fix_cell(doc);
         self.fix_nest(doc);
         self.remember(doc);
@@ -409,9 +481,18 @@ impl PageEdit {
     /// Typed or IME-committed text over `range` of the caret's node (default the composition, else the selection). Typing a character may fire an input rule, which is an undo step of its own after the character's.
     pub fn insert(&mut self, doc: &mut Document, range: Option<Range<usize>>, with: &str) {
         if self.cell.is_some() {
+            let typed =
+                (range.is_none() && self.marked.is_none() && self.cell_sel().is_empty())
+                    .then(|| with.chars().next().filter(|_| with.chars().count() == 1))
+                    .flatten()
+                    .filter(|_| self.cell.as_ref().is_some_and(|c| c.from.is_none()));
             let r =
                 range.unwrap_or_else(|| self.marked.clone().unwrap_or_else(|| self.cell_sel()));
-            return self.cell_replace(doc, r, with, true);
+            self.cell_replace(doc, r, with, true);
+            if let Some(c) = typed {
+                self.autoformat_cell(doc, c);
+            }
+            return;
         }
         let n = self.head.node;
         let typed = (range.is_none() && self.marked.is_none() && self.collapsed())
@@ -756,7 +837,16 @@ impl PageEdit {
             return false;
         };
         self.unit = None;
+        if count < 2 && self.toggle_checkbox(doc, &laid, p) {
+            return false;
+        }
         if let Some(cr) = laid.cell_at(p) {
+            if laid.picture_at(p).is_some_and(|o| o.at.is_some())
+                && self.enter_cell(doc, cr.node, cr.row, cr.col, cell::CellAt::Start)
+                && self.open_formula_at(doc, p)
+            {
+                return false;
+            }
             self.click_cell(doc, &laid, cr, p, count, shift);
             return true;
         }
@@ -799,6 +889,9 @@ impl PageEdit {
     }
 
     pub fn drag(&mut self, doc: &mut Document, p: [f32; 2]) {
+        if self.resize.is_some() {
+            return self.drag_column(p[0]);
+        }
         let Some(laid) = self.laid.clone() else {
             return;
         };
@@ -872,10 +965,7 @@ impl PageEdit {
 
     pub fn enter(&mut self, doc: &mut Document, soft: bool) {
         if self.cell.is_some() {
-            if !soft {
-                self.cell_step(doc, true, false);
-            }
-            return;
+            return self.cell_enter(doc, soft);
         }
         let (lo, hi) = self.sel();
         self.run(doc, |d, id| {
@@ -887,6 +977,9 @@ impl PageEdit {
     /// Leaves the code block the caret is in for the paragraph below it.
     pub fn exit_block(&mut self, doc: &mut Document) {
         let n = self.head.node;
+        if self.cell.is_some() {
+            return self.exit_table(doc);
+        }
         if self.cell.is_none()
             && matches!(
                 doc.nodes(self.id).get(n).map(|x| &x.kind),
@@ -916,8 +1009,11 @@ impl PageEdit {
 
     /// Flips the mark for typing at a collapsed caret, else sets it on the selection, or clears it when the whole selection has it.
     pub fn toggle(&mut self, doc: &mut Document, mark: Mark) {
+        if self.cell.is_some() {
+            return self.toggle_cells(doc, mark);
+        }
         let nodes = doc.nodes(self.id);
-        if self.cell.is_some() || !nodes.get(self.head.node).is_some_and(|n| n.kind.is_rich()) {
+        if !nodes.get(self.head.node).is_some_and(|n| n.kind.is_rich()) {
             return;
         }
         let (lo, hi) = self.sel();
@@ -930,6 +1026,91 @@ impl PageEdit {
         doc.set_marks(self.id, lo, hi, &mark.edit(on));
         doc.page_undo_boundary(self.id);
         self.remember(doc);
+    }
+
+    /// Sets a run value on the selection, or on what is typed next at a caret.
+    pub fn restyle(&mut self, doc: &mut Document, edit: MarkEdit) {
+        if let Some(c) = &self.cell
+            && c.from.is_none()
+            && self.cell_sel().is_empty()
+        {
+            let marks = edit.apply(self.shown_marks(doc));
+            if let Some(cell) = &mut self.cell {
+                cell.marks = Some(marks);
+            }
+            return;
+        }
+        if self.cell.is_some() {
+            return self.format_cells(doc, &edit);
+        }
+        if self.collapsed() {
+            self.marks = edit.apply(std::mem::take(&mut self.marks));
+            return;
+        }
+        let (lo, hi) = self.sel();
+        doc.page_undo_boundary(self.id);
+        doc.set_marks(self.id, lo, hi, &edit);
+        doc.page_undo_boundary(self.id);
+        self.remember(doc);
+    }
+
+    /// The run values the toolbar shows: typing marks at a caret, else those of the first selected character.
+    pub fn shown_marks(&self, doc: &Document) -> Marks {
+        match &self.cell {
+            Some(c) if c.from.is_none() && self.cell_sel().is_empty() => c
+                .marks
+                .clone()
+                .unwrap_or_else(|| inherit(&self.runs_here(doc), c.head)),
+            Some(_) => marks_at(&self.runs_here(doc), self.cell_sel().start),
+            None if self.collapsed() => self.marks.clone(),
+            None => marks_at(&self.runs_here(doc), self.sel().0.at),
+        }
+    }
+
+    /// The marked runs of the text holding the caret, or the start of the selection.
+    fn runs_here(&self, doc: &Document) -> Vec<(usize, Marks)> {
+        match &self.cell {
+            Some(c) => self.table(doc).map_or_else(Vec::new, |t| {
+                t.content(c.row, c.col).runs().into_iter().collect()
+            }),
+            None => doc
+                .nodes(self.id)
+                .get(self.sel().0.node)
+                .map_or_else(Vec::new, |n| n.marks.clone()),
+        }
+    }
+
+    /// Ticks or unticks the task whose box, hung left of its first line, is at `p`.
+    fn toggle_checkbox(&mut self, doc: &mut Document, laid: &Laid, p: [f32; 2]) -> bool {
+        if let Some(cr) = laid.cell_at(p) {
+            return self.toggle_cell_checkbox(doc, laid, cr, p);
+        }
+        let node = laid.hit(p).pos.node;
+        let Some(&Kind::Task { level, checked }) =
+            doc.nodes(self.id).get(node).map(|n| &n.kind)
+        else {
+            return false;
+        };
+        let on_box = laid.caret(Pos { node, at: 0 }, false).is_some_and(|c| {
+            (c.x - CHECKBOX_REACH..c.x).contains(&p[0]) && (c.y..c.y + c.h).contains(&p[1])
+        });
+        if on_box {
+            let kind = Kind::Task {
+                level,
+                checked: !checked,
+            };
+            doc.page_undo_boundary(self.id);
+            doc.set_node_kind(self.id, node, kind);
+            doc.page_undo_boundary(self.id);
+            self.seen = doc.blocks_rev();
+        }
+        on_box
+    }
+
+    /// The address to open for the link at the caret.
+    pub fn link_here(&self, doc: &Document) -> Option<String> {
+        let at = self.cell.as_ref().map_or(self.head.at, |c| c.head);
+        openable(marks_at(&self.runs_here(doc), at).link()?)
     }
 
     /// Makes the node the caret is in `kind`, or a paragraph when it already is.
@@ -946,43 +1127,6 @@ impl PageEdit {
         let kind = keys::block_kind(&cur, kind);
         let at = self.head;
         self.run(doc, |d, id| d.set_node_kind(id, n, kind).map(|()| at));
-    }
-
-    /// Stores a pasted or dropped image as a blob and inserts it as a figure of its own; bytes that are not an image are ignored.
-    pub fn paste_image(&mut self, doc: &mut Document, alt: &str, bytes: Arc<[u8]>) {
-        if image::guess_format(&bytes).is_err() || self.cell.is_some() {
-            return;
-        }
-        let src = format!("blob:{}", doc.blobs.insert(bytes));
-        let alt: String = alt
-            .chars()
-            .filter(|c| !matches!(c, '[' | ']' | '\n' | '\r'))
-            .collect();
-        let (lo, hi) = self.sel();
-        self.run(doc, |d, id| {
-            let at = if lo == hi { lo } else { d.delete(id, lo, hi)? };
-            let n = d.nodes(id).get(at.node)?;
-            let (text, rich) = (n.text.len(), n.kind.is_rich());
-            let kind = Kind::Figure {
-                src,
-                alt,
-                caption: String::new(),
-            };
-            let fig = if text == 0 && rich {
-                d.set_node_kind(id, at.node, kind)?;
-                at.node
-            } else {
-                let after = if !rich || at.at == text {
-                    at.node + 1
-                } else if at.at == 0 {
-                    at.node
-                } else {
-                    d.split(id, at)?.node
-                };
-                d.insert_node(id, after, NodeData::new(kind))?
-            };
-            keys::exit_after(d, id, fig)
-        });
     }
 
     pub fn undo(&mut self, doc: &mut Document, redo: bool) {
@@ -1072,7 +1216,9 @@ impl PageEdit {
                 let kind = Kind::Figure {
                     src: String::new(),
                     alt: String::new(),
-                    caption: String::new(),
+                    width: None,
+                    aspect: None,
+                    caption: String::new().into(),
                 };
                 let fig = if empty && doc.set_node_kind(id, node, kind.clone()).is_some() {
                     Some(node)
@@ -1111,7 +1257,9 @@ impl PageEdit {
         let Some(n) = self.nodes(doc).get(node) else {
             return;
         };
-        let Kind::Code { lang } = &n.kind else { return };
+        let Kind::Code { lang, .. } = &n.kind else {
+            return;
+        };
         let pick = highlight::options(lang).iter().position(|r| r.1 == lang);
         self.lang_menu = pick
             .filter(|_| self.lang_menu.is_none_or(|m| m.id != n.id))
@@ -1125,7 +1273,7 @@ impl PageEdit {
     ) -> Option<(LangMenu, usize, LangRows<'a>)> {
         let m = self.lang_menu?;
         let node = self.nodes(doc).iter().position(|n| n.id == m.id)?;
-        let Kind::Code { lang } = &self.nodes(doc)[node].kind else {
+        let Kind::Code { lang, .. } = &self.nodes(doc)[node].kind else {
             return None;
         };
         Some((m, node, highlight::options(lang)))
@@ -1147,7 +1295,7 @@ impl PageEdit {
         };
         let lang = rows[at.unwrap_or(m.pick).min(rows.len() - 1)].1.to_owned();
         doc.page_undo_boundary(self.id);
-        doc.set_node_kind(self.id, node, Kind::Code { lang });
+        doc.set_node_kind(self.id, node, Kind::Code { lang, id: None });
         doc.page_undo_boundary(self.id);
         self.remember(doc);
         true

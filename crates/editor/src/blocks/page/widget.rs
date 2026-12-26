@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use image::{DynamicImage, imageops::FilterType};
+use image::{DynamicImage, ImageDecoder, imageops::FilterType};
 use mermaid_rs_renderer::{RenderOptions, Theme, parse_mermaid_strict, render_with_options};
 
 use crate::textures::Raster;
@@ -178,11 +178,28 @@ pub fn render_mermaid(src: &str, dark: bool, bucket: i32, sizes: &Sizes) -> Opti
     })
 }
 
+/// Decodes with the EXIF orientation applied, as a browser's `createImageBitmap` does.
+pub(crate) fn decode_oriented(bytes: &[u8]) -> Option<DynamicImage> {
+    let mut decoder = image::ImageReader::new(std::io::Cursor::new(bytes))
+        .with_guessed_format()
+        .ok()?
+        .into_decoder()
+        .ok()?;
+    let orientation = decoder.orientation().ok()?;
+    let mut img = DynamicImage::from_decoder(decoder).ok()?;
+    img.apply_orientation(orientation);
+    Some(img)
+}
+
 /// Decodes and shrinks an image to at most `MAX_IMAGE_SIDE`, and records its pixel size.
 pub fn decode_image(bytes: &[u8], key: u64, sizes: &Sizes) -> Option<Raster> {
-    let img = image::load_from_memory(bytes).ok()?;
+    let img = decode_oriented(bytes)?;
     sizes.set(key, [img.width() as f32, img.height() as f32]);
     Some(premultiplied(&img))
+}
+
+pub(crate) fn decode_raster(bytes: &[u8]) -> Option<Raster> {
+    Some(premultiplied(&decode_oriented(bytes)?))
 }
 
 fn premultiplied(img: &DynamicImage) -> Raster {

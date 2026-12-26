@@ -2,17 +2,25 @@ pub mod blocks;
 mod gpu;
 pub mod ink;
 pub mod palette;
-pub mod pen;
+pub use myelin_core::pen;
 mod render;
 pub mod ruler;
 pub mod session;
 pub mod textures;
 mod view;
 
+pub use blocks::audio::PeerId;
 #[cfg(not(target_family = "wasm"))]
 pub use blocks::audio::transcribe::set_model as set_transcription_model;
 pub use blocks::code::runs::Gate;
-pub use view::Editor;
+pub use blocks::flag::{FlagHost, TypeTest, set_flag_types};
+pub use blocks::image::{Fetched, ImageFetcher, MAX_URL_BYTES};
+pub use myelin_core::doc::{CanvasColorMode, CanvasPattern};
+pub use myelin_core::repository::new_uuid;
+pub use view::{
+    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
+    Editor, SwatchStore, TextStore,
+};
 
 pub fn bind_text_input_keys(cx: &mut gpui::App) {
     use gpui_elements::editable_text::actions::{DEFAULT_INPUT_CONTEXT, default_bindings};

@@ -13,7 +13,7 @@ fn quad_vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>, @locati
     let c = vec2<f32>(f32(vi & 1u), f32(vi >> 1u));
     let s = (rect.xy + c * rect.zw + g.offset) * g.px_per_unit;
     var out: QuadOut;
-    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.clip = to_clip(s);
     out.uv = mix(uv.xy, uv.zw, c);
     out.tint = tint;
     return out;
@@ -43,7 +43,7 @@ fn round_vs(@builtin(vertex_index) vi: u32, @location(0) rect: vec4<f32>, @locat
     let c = vec2<f32>(f32(vi & 1u), f32(vi >> 1u));
     let s = (rect.xy + c * rect.zw + g.offset) * g.px_per_unit;
     var out: RoundOut;
-    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.clip = to_clip(s);
     out.p = (c - 0.5) * rect.zw;
     out.tint = tint;
     out.shape = shape;
@@ -110,7 +110,7 @@ struct FillOut {
 fn fill_vs(@location(0) pos: vec2<f32>, @location(1) color: vec4<f32>) -> FillOut {
     let s = (pos + g.offset) * g.px_per_unit;
     var out: FillOut;
-    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.clip = to_clip(s);
     out.color = color;
     return out;
 }

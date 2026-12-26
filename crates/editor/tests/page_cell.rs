@@ -26,7 +26,7 @@ fn rig() -> Rig {
 impl Rig {
     fn table(&self) -> Table {
         match &self.doc.nodes(self.id)[1].kind {
-            Kind::Table(t) => t.clone(),
+            Kind::Table(t) => (**t).clone(),
             k => panic!("{k:?}"),
         }
     }
@@ -176,7 +176,7 @@ fn a_click_puts_the_caret_in_the_cell_and_a_drag_selects_inside_it() {
     let l = r.relayout();
     let tb = l.table_box(1).unwrap();
     let (_, y, h) = tb.rows[1];
-    let x = tb.x + tb.col_w() + 16.0;
+    let x = tb.x + tb.edges[1] + 16.0;
     r.ed.click(&mut r.doc, [x + 8.0 * 2.0, y + h / 2.0], 1, false);
     r.relayout();
     assert_eq!(r.cell(), Some((1, 1, 2, 2)));
@@ -198,11 +198,12 @@ fn a_click_puts_the_caret_in_the_cell_and_a_drag_selects_inside_it() {
 }
 
 #[test]
-fn paste_goes_into_the_cell_as_plain_text_on_one_line() {
+fn pasted_lines_become_blocks_of_the_cell() {
     let mut r = rig();
     r.ed.enter_cell(&mut r.doc, 1, 2, 0, CellAt::Start);
     r.ed.paste(&mut r.doc, "x\ny **z**");
-    assert_eq!(r.table().rows[1][0], "x y **z**");
+    assert_eq!(r.table().rows[1][0], "x\ny **z**");
+    assert_eq!(r.table().blocks(2, 0).len(), 2);
     r.undo();
     assert_eq!(r.table().rows[1][0], "");
 }

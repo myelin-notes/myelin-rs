@@ -1,10 +1,13 @@
 #[cfg(not(target_family = "wasm"))]
+pub mod flags;
+#[cfg(not(target_family = "wasm"))]
 pub mod models;
 pub mod prefs;
 #[cfg(not(target_family = "wasm"))]
 pub mod repository;
 pub mod settings;
 pub mod tab_bar;
+pub mod toolbar;
 #[cfg(not(target_family = "wasm"))]
 mod transcription;
 
@@ -45,7 +48,10 @@ pub fn run() -> gpui::ApplicationHandle {
             .expect("load bundled fonts");
         ui::Theme::install(cx);
         ui::i18n::init(cx);
-        let prefs = prefs::Prefs::load();
+        let mut prefs = prefs::Prefs::load();
+        cx.set_global(editor::PeerId(prefs.peer_id()));
+        #[cfg(not(target_family = "wasm"))]
+        cx.set_global(editor::ImageFetcher(sync::fetch_image));
         if let Some(language) = prefs
             .get::<String>(settings::LANGUAGE)
             .filter(|l| !l.is_empty())
@@ -53,7 +59,7 @@ pub fn run() -> gpui::ApplicationHandle {
             ui::i18n::set_locale(cx, &language);
         }
         #[cfg(not(target_family = "wasm"))]
-        sync::init(repository::load_config(&prefs), cx);
+        flags::follow(&sync::init(repository::load_config(&prefs), cx), cx);
         #[cfg(not(target_family = "wasm"))]
         models::apply(&prefs);
         cx.set_global(prefs);
@@ -94,6 +100,11 @@ pub fn run() -> gpui::ApplicationHandle {
                     .get::<bool>(settings::PEN_BARREL_IMMEDIATE)
                     .unwrap_or(false);
                 editor.update(cx, |e, cx| e.set_pen_barrel_immediate(pen_barrel, cx));
+                #[cfg(not(target_family = "wasm"))]
+                sync::bind_swatches(&editor, cx);
+                #[cfg(target_family = "wasm")]
+                toolbar::bind_web_swatches(&editor, cx);
+                toolbar::bind_text_style(&editor, cx);
                 editor.update(cx, |e, cx| e.focus(window, cx));
                 cx.new(|cx| tab_bar::Shell::new(editor, cx))
             },

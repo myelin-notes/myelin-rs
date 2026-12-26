@@ -1,0 +1,21 @@
+layer #a visible true locked false
+  page #20 at [0.0, 0.0, 600.0, 400.0] {future: "kept", layout: "continuous", lineSpacing: "relaxed", margin: 20, name: "Fixture", page_h: 400, page_numbers: true, preset: "a4"}
+    h #2 level 6 "nine"
+    quote #3 level 0 {callout: "note"} "note"
+    bullet #4 level 1 "dot"
+    ordered #5 level 0 {start: 4} "four"
+    ordered #6 level 0 {start: 9} "five"
+    task #7 level 2 {checked: true} "done"
+    p #1 level 0 {style.lineSpacing: "double"} "bold"{bold: true} "italic"{italic: true, underline: true} "strike"{strike: true} "code"{bold: true, code: true} "link"{link: "https://c.d"} "titled"{link: {href: "https://a.b", title: "A"}} "styled"{color: 9, fontFamily: "Lora", fontSize: 18} "wrong" {latex: "x^2"} {type: "hardBreak"} {id: "peer", label: "Mél", type: "mention"} {noteId: null, pageFrameId: "frame", title: "Note", type: "noteLink"} {later: 1}
+    code #8 level 0 {lang: "rust"} "a\nb"
+    math #9 level 0 "x"
+    mermaid #a level 0 "graph"
+    figure #b level 0 {alt: "A plot", aspect: 1.25, src: media 07070707.., width: 0.5} caption "caption"
+    figure #c level 0 {src: "https://a.b/c.png", width: 2}
+    rule #d level 0
+    break #e level 0
+    p #11 level 0 "without a marker"
+  page #21 at [0.0, 500.0, 600.0, 400.0] {layout: "later", margin: 500, name: " ", page_h: 400}
+layer #b visible true locked false
+style {}
+palette {}

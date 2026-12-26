@@ -1,0 +1,26 @@
+layer #a visible true locked false
+  page #20 at [0.0, 0.0, 600.0, 400.0] {page_h: 400}
+    table #1 level 0 {align.#c2: "right", col.#c1.shade: 0.5}
+        columns #c1 #c2 #c3 align ["", "right", ""] ratios [] style {shade: 0.5} {} {} widths {(0, 0): 120}
+        row #d1 head
+          span [1, 1] "Head" kind {kind: "h", level: 2}
+          span [1, 1] header false
+          span [1, 1]
+        row #d3
+          span [2, 2] "merged"
+          span [0, 0]
+          span [1, 1] "z"
+        row #d2
+          span [0, 0]
+          span [0, 0]
+          span [1, 1] "one" {block: {checked: true, kind: "task", level: 1}, n: 7} "two"{bold: true} {block: {id: "#e1", kind: "code", lang: "rust"}, n: 8} "x\ny" spacing double
+    table #2 level 0 {colRatios: {#c1: 1, #c2: 3}}
+        columns #c1 #c2 align ["", ""] ratios [1.0, 3.0] style {} {} widths {}
+        row #d5
+          span [1, 1] "typed"
+          span [1, 1]
+    table #3 level 0
+        columns  align [] ratios [] style  widths {}
+layer #b visible true locked false
+style {}
+palette {}

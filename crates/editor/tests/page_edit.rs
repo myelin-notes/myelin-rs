@@ -15,7 +15,9 @@ fn fig() -> Kind {
     Kind::Figure {
         src: "s".into(),
         alt: String::new(),
-        caption: String::new(),
+        width: None,
+        aspect: None,
+        caption: String::new().into(),
     }
 }
 
@@ -207,6 +209,7 @@ fn select_all_takes_the_page_or_only_the_code_the_caret_is_in() {
         (
             Kind::Code {
                 lang: String::new(),
+                id: None,
             },
             "x\ny",
         ),
@@ -309,10 +312,7 @@ fn typing_takes_the_marks_before_the_caret_but_a_link_or_code_does_not_continue_
         bold: true,
         ..Marks::default()
     };
-    let link = Marks {
-        link: Some("u".into()),
-        ..Marks::default()
-    };
+    let link = Marks { ..Marks::default() }.with(|e| e.link = Some("u".into()));
     let code = Marks {
         code: true,
         bold: true,
@@ -377,9 +377,9 @@ fn moving_the_caret_reseeds_the_stored_marks() {
 
 fn remote(doc: &mut Document, f: impl FnOnce(&mut Document)) {
     let mut other = Document::new();
-    other.apply_update(&doc.encode()).unwrap();
+    other.apply_snapshot(&doc.encode()).unwrap();
     f(&mut other);
-    doc.apply_update(&other.encode()).unwrap();
+    doc.apply_snapshot(&other.encode()).unwrap();
 }
 
 #[test]

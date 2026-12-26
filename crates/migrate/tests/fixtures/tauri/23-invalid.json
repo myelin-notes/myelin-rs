@@ -1,0 +1,846 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 3,
+   "uuid": "81451458-38bd-4073-a26c-53247e5088ba",
+   "keys": [
+    "contentFormat",
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 100,
+    "y": 100
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "displayName": "Notes",
+   "pageWidth": 680,
+   "pageHeight": 880,
+   "pageMargin": 48,
+   "pagePreset": null,
+   "pageLayout": "vertical",
+   "showPageNumbers": false,
+   "lineSpacing": "normal",
+   "contentFormat": 3
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 16,
+   "type": 5,
+   "uuid": "7b101d79-6b18-4cb8-a9d4-956862277a03",
+   "keys": [
+    "color",
+    "geom",
+    "offsetX",
+    "offsetY",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 100,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    5,
+    0,
+    5,
+    5,
+    0,
+    5
+   ],
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 5,
+   "uuid": "a8bfa520-57ef-41c6-adbe-fd2f47f8e6d9",
+   "keys": [
+    "color",
+    "geom",
+    "locked",
+    "offsetX",
+    "offsetY",
+    "rotation",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": "12",
+    "y": null
+   },
+   "scale": {
+    "x": true,
+    "y": 1
+   },
+   "rotation": "1",
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    5,
+    0,
+    5,
+    5,
+    0,
+    5
+   ],
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 5,
+   "uuid": "1545ab27-e6fd-481f-a3d1-8d6b8760b811",
+   "keys": [
+    "color",
+    "geom",
+    "offsetX",
+    "offsetY",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": {
+    "$num": "NaN"
+   },
+   "locked": false,
+   "offset": {
+    "x": {
+     "$num": "NaN"
+    },
+    "y": {
+     "$num": "Infinity"
+    }
+   },
+   "scale": {
+    "x": 0,
+    "y": 1
+   },
+   "rotation": 0,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    5,
+    0,
+    5,
+    5,
+    0,
+    5
+   ],
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 4,
+   "arrayIndex": 9,
+   "type": 5,
+   "uuid": "ELEMENT-1 not a uuid",
+   "keys": [
+    "color",
+    "geom",
+    "offsetX",
+    "offsetY",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 1,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    5,
+    0,
+    5,
+    5,
+    0,
+    5
+   ],
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 5,
+   "arrayIndex": 10,
+   "type": 5,
+   "uuid": "350B3070-792F-4AAB-A218-1BCBDBE5A2EE",
+   "keys": [
+    "color",
+    "geom",
+    "offsetX",
+    "offsetY",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 1,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    5,
+    0,
+    5,
+    5,
+    0,
+    5
+   ],
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 6,
+   "arrayIndex": 11,
+   "type": 5,
+   "uuid": "48bea76e-b278-427f-ac5c-e7885b74071b",
+   "keys": [
+    "color",
+    "geom",
+    "offsetX",
+    "offsetY",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 1,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "shapeType": "hexagon",
+   "geom": [
+    0,
+    0,
+    1
+   ],
+   "style": {
+    "color": "#000000",
+    "size": -4
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 7,
+   "arrayIndex": 12,
+   "type": 0,
+   "uuid": "38dffd60-0c2f-45aa-af02-a0b3e36e7e8c",
+   "keys": [
+    "color",
+    "hasPressure",
+    "offsetX",
+    "offsetY",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 1,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "style": {
+    "color": "not-a-colour",
+    "size": {
+     "$num": "NaN"
+    }
+   },
+   "hasPressure": false,
+   "points": [
+    0,
+    0,
+    0,
+    null,
+    null,
+    0,
+    5,
+    5
+   ]
+  },
+  {
+   "paintIndex": 8,
+   "arrayIndex": 17,
+   "type": 1,
+   "uuid": "eb2bafd6-3722-422a-ad1e-6132d50d7aef",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 12,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 200
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "text",
+    "frameId": "81451458-38bd-4073-a26c-53247e5088ba",
+    "spaceBefore": -5,
+    "x": 0,
+    "y": 0,
+    "frameFound": true,
+    "resolvedBy": "none",
+    "error": "Tauri throws while resolving this anchor"
+   },
+   "makesSpace": true,
+   "text": "bad anchor bytes",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "bad anchor bytes"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 9,
+   "arrayIndex": 13,
+   "type": 0,
+   "uuid": "6512ab56-8e25-4c54-a77e-6ea41a65c12b",
+   "keys": [
+    "color",
+    "hasPressure",
+    "offsetX",
+    "offsetY",
+    "points",
+    "scaleX",
+    "scaleY",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 1,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "style": {
+    "color": 7,
+    "size": 0
+   },
+   "hasPressure": "no",
+   "points": []
+  },
+  {
+   "paintIndex": 10,
+   "arrayIndex": 18,
+   "type": 1,
+   "uuid": "5c901ac6-6704-472a-a38e-d1ad9a0b2755",
+   "keys": [
+    "bold",
+    "boxHeight",
+    "boxWidth",
+    "color",
+    "fontFamily",
+    "fontSize",
+    "italic",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "richText",
+    "scaleX",
+    "scaleY",
+    "text",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": 13,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 300
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "text": "bad rich text",
+   "style": {
+    "color": "#1a1a1a",
+    "fontSize": 24,
+    "fontFamily": "sans-serif",
+    "bold": false,
+    "italic": false
+   },
+   "boxWidth": 200,
+   "boxHeight": 80,
+   "richText": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "text",
+      "text": "bad rich text"
+     }
+    ]
+   }
+  },
+  {
+   "paintIndex": 11,
+   "arrayIndex": 14,
+   "type": 5,
+   "uuid": "be302007-d79b-43cf-a826-98bae141ba6d",
+   "keys": [
+    "color",
+    "geom",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 1,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "malformed",
+    "value": "nowhere"
+   },
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    5,
+    0,
+    5,
+    5,
+    0,
+    5
+   ],
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 12,
+   "arrayIndex": 15,
+   "type": 5,
+   "uuid": "baf49110-993f-4e98-acc8-6c4ce38dbc89",
+   "keys": [
+    "color",
+    "geom",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 1,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": {
+    "kind": "text",
+    "frameId": "7b101d79-6b18-4cb8-a9d4-956862277a03",
+    "x": "a",
+    "y": null,
+    "frameFound": false
+   },
+   "makesSpace": true,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    5,
+    0,
+    5,
+    5,
+    0,
+    5
+   ],
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "filled": false
+  },
+  {
+   "paintIndex": 13,
+   "arrayIndex": 16,
+   "type": 5,
+   "uuid": "7b101d79-6b18-4cb8-a9d4-956862277a03",
+   "keys": [
+    "color",
+    "geom",
+    "offsetX",
+    "offsetY",
+    "scaleX",
+    "scaleY",
+    "shapeType",
+    "size",
+    "type",
+    "uuid"
+   ],
+   "locked": false,
+   "offset": {
+    "x": 100,
+    "y": 2
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "shapeType": "rect",
+   "geom": [
+    0,
+    0,
+    5,
+    0,
+    5,
+    5,
+    0,
+    5
+   ],
+   "style": {
+    "color": "#000000",
+    "size": 2
+   },
+   "filled": false
+  }
+ ],
+ "refused": [
+  {
+   "arrayIndex": 1,
+   "reason": "duplicate uuid: Tauri draws the later element twice instead",
+   "map": {
+    "type": 5,
+    "uuid": "7b101d79-6b18-4cb8-a9d4-956862277a03",
+    "offsetX": 0,
+    "offsetY": 0,
+    "scaleX": 1,
+    "scaleY": 1,
+    "zOrder": -1,
+    "shapeType": "rect",
+    "color": "#191c1e",
+    "size": 4,
+    "geom": [
+     0,
+     0,
+     10,
+     0,
+     10,
+     10,
+     0,
+     10
+    ],
+    "pageAnchor": null,
+    "makesSpace": true
+   }
+  },
+  {
+   "arrayIndex": 4,
+   "reason": "element not created",
+   "map": {
+    "offsetX": 1,
+    "offsetY": 2,
+    "scaleX": 1,
+    "scaleY": 1,
+    "type": 11,
+    "shapeType": "rect",
+    "geom": [
+     0,
+     0,
+     5,
+     0,
+     5,
+     5,
+     0,
+     5
+    ],
+    "color": "#000000",
+    "size": 2,
+    "uuid": "0050788c-d8ea-4f6c-aa7e-83003d1443b7"
+   }
+  },
+  {
+   "arrayIndex": 5,
+   "reason": "element not created",
+   "map": {
+    "offsetX": 1,
+    "offsetY": 2,
+    "scaleX": 1,
+    "scaleY": 1,
+    "type": "5",
+    "shapeType": "rect",
+    "geom": [
+     0,
+     0,
+     5,
+     0,
+     5,
+     5,
+     0,
+     5
+    ],
+    "color": "#000000",
+    "size": 2,
+    "uuid": "6d847106-15b0-41fd-a934-00ebb52cdcc2"
+   }
+  },
+  {
+   "arrayIndex": 6,
+   "reason": "element not created",
+   "map": {
+    "offsetX": 1,
+    "offsetY": 2,
+    "scaleX": 1,
+    "scaleY": 1,
+    "type": 3.5,
+    "shapeType": "rect",
+    "geom": [
+     0,
+     0,
+     5,
+     0,
+     5,
+     5,
+     0,
+     5
+    ],
+    "color": "#000000",
+    "size": 2,
+    "uuid": "ceb0bb2e-d919-41e2-a7ce-14a50e6fdbfe"
+   }
+  },
+  {
+   "arrayIndex": 7,
+   "reason": "element not created",
+   "map": {
+    "offsetX": 1,
+    "offsetY": 2,
+    "scaleX": 1,
+    "scaleY": 1,
+    "type": 5,
+    "shapeType": "rect",
+    "geom": [
+     0,
+     0,
+     5,
+     0,
+     5,
+     5,
+     0,
+     5
+    ],
+    "color": "#000000",
+    "size": 2
+   }
+  },
+  {
+   "arrayIndex": 8,
+   "reason": "element not created",
+   "map": {
+    "offsetX": 1,
+    "offsetY": 2,
+    "scaleX": 1,
+    "scaleY": 1,
+    "type": 5,
+    "shapeType": "rect",
+    "geom": [
+     0,
+     0,
+     5,
+     0,
+     5,
+     5,
+     0,
+     5
+    ],
+    "color": "#000000",
+    "size": 2,
+    "uuid": 42
+   }
+  }
+ ],
+ "pages": {
+  "81451458-38bd-4073-a26c-53247e5088ba": {
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "paragraph",
+      "attrs": {
+       "lineSpacing": null
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "frame"
+       }
+      ]
+     }
+    ]
+   },
+   "tables": []
+  }
+ },
+ "orphanFragments": []
+}

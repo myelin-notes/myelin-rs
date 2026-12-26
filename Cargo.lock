@@ -1691,7 +1691,10 @@ dependencies = [
  "etagere",
  "futures",
  "gpui-ce",
+ "gpui-ce-fonts",
  "gpui_ce_elements",
+ "gpui_ce_parley",
+ "gpui_ce_render",
  "gpui_ce_wgpu",
  "gtk",
  "hayro",
@@ -4143,6 +4146,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "migrate"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "hayro",
+ "image",
+ "myelin-core",
+ "ratex-layout",
+ "ratex-parser",
+ "ratex-types",
+ "serde",
+ "serde_json",
+ "sha2",
+ "svgtypes",
+ "yrs",
+]
+
+[[package]]
 name = "mimalloc"
 version = "0.1.52"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4233,6 +4254,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "tar",
+ "uuid",
  "web-time",
  "yrs",
 ]
@@ -5378,6 +5400,8 @@ dependencies = [
  "ndk-sys",
  "objc2 0.6.5",
  "objc2-app-kit 0.3.2",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
  "objc2-core-foundation",
  "objc2-foundation 0.3.2",
  "objc2-ui-kit",

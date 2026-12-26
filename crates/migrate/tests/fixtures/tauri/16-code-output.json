@@ -1,0 +1,357 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 3,
+   "uuid": "68e023bf-7ca4-4952-af22-db7d5a04c880",
+   "keys": [
+    "contentFormat",
+    "displayName",
+    "lineSpacing",
+    "offsetX",
+    "offsetY",
+    "pageHeight",
+    "pageLayout",
+    "pageMargin",
+    "pagePreset",
+    "pageWidth",
+    "scaleX",
+    "scaleY",
+    "showPageNumbers",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 0,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "displayName": "Notes",
+   "pageWidth": 680,
+   "pageHeight": 880,
+   "pageMargin": 48,
+   "pagePreset": null,
+   "pageLayout": "vertical",
+   "showPageNumbers": false,
+   "lineSpacing": "normal",
+   "contentFormat": 3
+  },
+  {
+   "paintIndex": 1,
+   "arrayIndex": 1,
+   "type": 8,
+   "uuid": "5519e2c0-931b-4ed3-affa-44d497604c41",
+   "keys": [
+    "autoSize",
+    "blockId",
+    "detached",
+    "frameUuid",
+    "height",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "savedOutput",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 720,
+    "y": 0
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "frameUuid": "68e023bf-7ca4-4952-af22-db7d5a04c880",
+   "blockId": "db301647-a0d0-4020-a09d-4196a3ad5ace",
+   "detached": false,
+   "savedOutput": null,
+   "autoSize": true,
+   "width": 360,
+   "height": 220
+  },
+  {
+   "paintIndex": 2,
+   "arrayIndex": 2,
+   "type": 8,
+   "uuid": "4789a947-3297-45c2-a349-aecdb1c17e89",
+   "keys": [
+    "autoSize",
+    "blockId",
+    "detached",
+    "frameUuid",
+    "height",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "savedOutput",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": 0,
+   "locked": false,
+   "offset": {
+    "x": 720,
+    "y": 260
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "frameUuid": "68e023bf-7ca4-4952-af22-db7d5a04c880",
+   "blockId": "ffcd7627-7a6f-4cd6-af2e-89624337d858",
+   "detached": false,
+   "savedOutput": null,
+   "autoSize": true,
+   "width": 360,
+   "height": 220
+  },
+  {
+   "paintIndex": 3,
+   "arrayIndex": 3,
+   "type": 8,
+   "uuid": "68f4e8a8-a7ae-405c-af5a-24966e7572cd",
+   "keys": [
+    "autoSize",
+    "blockId",
+    "detached",
+    "frameUuid",
+    "height",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "savedOutput",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": 1,
+   "locked": false,
+   "offset": {
+    "x": 900,
+    "y": 560
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "frameUuid": "68e023bf-7ca4-4952-af22-db7d5a04c880",
+   "blockId": "db301647-a0d0-4020-a09d-4196a3ad5ace",
+   "detached": true,
+   "savedOutput": null,
+   "autoSize": true,
+   "width": 360,
+   "height": 220
+  },
+  {
+   "paintIndex": 4,
+   "arrayIndex": 4,
+   "type": 8,
+   "uuid": "fe8b1b3d-b4cd-4378-acb0-0d1fdb29c6ca",
+   "keys": [
+    "autoSize",
+    "blockId",
+    "detached",
+    "frameUuid",
+    "height",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "savedOutput",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": 2,
+   "locked": false,
+   "offset": {
+    "x": 744,
+    "y": 804
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "frameUuid": "",
+   "blockId": "",
+   "detached": true,
+   "savedOutput": {
+    "language": "python",
+    "items": [
+     {
+      "kind": "line",
+      "stream": "stdout",
+      "text": "one"
+     },
+     {
+      "kind": "line",
+      "stream": "stderr",
+      "text": "warning ⚠"
+     },
+     {
+      "kind": "display",
+      "data": {
+       "image/png": "iVBORw0KGgoAAAANSUhEUgAAAAMAAAADCAIAAADZSiLoAAAAKUlEQVR4AQEeAOH/AEGWJ8T5ldmcvwAPCjEjr33E4tIA4uPpk1AoLHVC2WkOMh2zy7sAAAAASUVORK5CYII="
+      },
+      "metadata": {}
+     },
+     {
+      "kind": "display",
+      "data": {
+       "text/html": "<b>inert</b>"
+      },
+      "metadata": {}
+     },
+     {
+      "kind": "display",
+      "data": {
+       "application/vnd.dataresource+json": {
+        "schema": {
+         "fields": [
+          {
+           "name": "a",
+           "type": "integer"
+          }
+         ]
+        },
+        "data": [
+         {
+          "a": 1
+         }
+        ]
+       }
+      },
+      "metadata": {}
+     },
+     {
+      "kind": "display",
+      "data": {
+       "image/svg+xml": "<svg xmlns=\"http://www.w3.org/2000/svg\"/>"
+      },
+      "metadata": {}
+     }
+    ],
+    "dropped": 0,
+    "result": {
+     "exitCode": 0,
+     "durationMs": 12,
+     "error": null,
+     "cancelled": false
+    }
+   },
+   "autoSize": true,
+   "width": 360,
+   "height": 220
+  },
+  {
+   "paintIndex": 5,
+   "arrayIndex": 5,
+   "type": 8,
+   "uuid": "de1dca40-f07e-4ad2-a088-1b8ea4c8ea96",
+   "keys": [
+    "autoSize",
+    "blockId",
+    "detached",
+    "frameUuid",
+    "height",
+    "makesSpace",
+    "offsetX",
+    "offsetY",
+    "pageAnchor",
+    "savedOutput",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "width",
+    "zOrder"
+   ],
+   "zOrder": 3,
+   "locked": false,
+   "offset": {
+    "x": 720,
+    "y": 1040
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "anchor": null,
+   "makesSpace": true,
+   "frameUuid": "68e023bf-7ca4-4952-af22-db7d5a04c880",
+   "blockId": "db301647-a0d0-4020-a09d-4196a3ad5ace",
+   "detached": false,
+   "savedOutput": null,
+   "autoSize": false,
+   "width": 503.99999999999994,
+   "height": 176
+  }
+ ],
+ "refused": [],
+ "pages": {
+  "68e023bf-7ca4-4952-af22-db7d5a04c880": {
+   "doc": {
+    "type": "doc",
+    "content": [
+     {
+      "type": "codeBlock",
+      "attrs": {
+       "language": "python",
+       "blockId": "db301647-a0d0-4020-a09d-4196a3ad5ace"
+      },
+      "content": [
+       {
+        "type": "text",
+        "text": "print(1)"
+       }
+      ]
+     }
+    ]
+   },
+   "tables": []
+  }
+ },
+ "orphanFragments": []
+}

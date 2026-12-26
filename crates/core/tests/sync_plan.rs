@@ -387,3 +387,53 @@ fn apply_recovers_an_edit_queued_after_capture_on_a_remotely_deleted_file() {
             .any(|o| matches!(o.kind, OpKind::PushNote { .. }))
     );
 }
+
+#[test]
+fn canvas_admission_precedes_upload_shortcuts() {
+    let n = node("a", None, NodeKind::File);
+    let mut r = repo();
+    r.put_node(&n).unwrap();
+    r.save_document("a", &base_doc(), 1).unwrap();
+    let mut c = r.capture().unwrap();
+    let existing = |bytes| remote(vec![live(n.clone())], &[("a", bytes)]);
+    let reject = |c: &Captured, snapshot| {
+        assert!(
+            matches!(plan(c, snapshot, || "g".into()), Err(e) if e.kind() == std::io::ErrorKind::InvalidData)
+        );
+    };
+    reject(&c, existing(vec![]));
+    let valid = c.files["a"].clone();
+    c.files.insert("a".into(), vec![0, 0]);
+    reject(&c, existing(vec![0, 0]));
+    reject(&c, remote(vec![], &[]));
+    reject(&c, remote(vec![Entry::deleted("a", "d")], &[]));
+    c.files.insert("a".into(), valid);
+    for op in &mut c.outbox {
+        if let OpKind::PushNote { replace_file, .. } = &mut op.kind {
+            *replace_file = true;
+        }
+    }
+    reject(&c, existing(vec![0, 0]));
+}
+
+#[test]
+fn invalid_first_download_does_not_publish_manifest_or_sync_head() {
+    for bytes in [vec![], vec![0, 0], b"MYELIN\x01\x01\x00\x00extra".to_vec()] {
+        let mut r = repo();
+        let c = r.capture().unwrap();
+        let p = run(
+            &c,
+            remote(vec![live(node("a", None, NodeKind::File))], &[("a", bytes)]),
+        );
+        let sync = SyncState {
+            head_revision: Some("bad".into()),
+            ..SyncState::default()
+        };
+        assert_eq!(
+            r.apply_plan(&c, p, sync).unwrap_err().kind(),
+            std::io::ErrorKind::InvalidData
+        );
+        assert!(r.capture().unwrap().manifest.node("a").is_none());
+        assert!(r.sync_state().head_revision.is_none());
+    }
+}

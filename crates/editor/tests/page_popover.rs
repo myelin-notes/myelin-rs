@@ -15,7 +15,9 @@ fn fig(src: &str) -> Kind {
     Kind::Figure {
         src: src.into(),
         alt: String::new(),
-        caption: String::new(),
+        width: None,
+        aspect: None,
+        caption: String::new().into(),
     }
 }
 
@@ -79,9 +81,9 @@ fn the_popover_text_goes_into_the_page_and_follows_undo_and_remote_edits() {
     );
     let id = r.id;
     let mut other = Document::new();
-    other.apply_update(&r.doc.encode()).unwrap();
+    other.apply_snapshot(&r.doc.encode()).unwrap();
     other.set_node_text(id, 0, "remote").unwrap();
-    r.doc.apply_update(&other.encode()).unwrap();
+    r.doc.apply_snapshot(&other.encode()).unwrap();
     r.ed.sync(&r.doc);
     assert_eq!(
         r.ed.nested(&r.doc).map(|n| n.text),
@@ -174,6 +176,8 @@ fn a_figure_popover_is_one_markdown_line_that_sets_the_fields() {
         Kind::Figure {
             src: "blob:1".into(),
             alt: "cat".into(),
+            width: None,
+            aspect: None,
             caption: "A cat".into()
         }
     );
@@ -183,6 +187,8 @@ fn a_figure_popover_is_one_markdown_line_that_sets_the_fields() {
         Kind::Figure {
             src: "blob:1".into(),
             alt: "cat".into(),
+            width: None,
+            aspect: None,
             caption: "A cat".into()
         },
         "text that is no figure changes nothing"
@@ -299,6 +305,7 @@ fn a_code_block_language_is_picked_from_its_menu_as_its_own_undo_step() {
     let mut r = Rig::new(&[(
         Kind::Code {
             lang: String::new(),
+            id: None,
         },
         "fn main() {}",
     )]);
@@ -312,7 +319,8 @@ fn a_code_block_language_is_picked_from_its_menu_as_its_own_undo_step() {
     assert_eq!(
         r.kinds()[0],
         Kind::Code {
-            lang: "rust".into()
+            lang: "rust".into(),
+            id: None,
         }
     );
     assert!(r.ed.language_menu(&r.doc).is_none(), "the menu closes");
@@ -322,7 +330,8 @@ fn a_code_block_language_is_picked_from_its_menu_as_its_own_undo_step() {
     assert_eq!(
         r.kinds()[0],
         Kind::Code {
-            lang: "rust".into()
+            lang: "rust".into(),
+            id: None,
         },
         "typing after it is its own step"
     );
@@ -330,7 +339,8 @@ fn a_code_block_language_is_picked_from_its_menu_as_its_own_undo_step() {
     assert_eq!(
         r.kinds()[0],
         Kind::Code {
-            lang: String::new()
+            lang: String::new(),
+            id: None,
         }
     );
     r.ed.toggle_language(&r.doc, 0);

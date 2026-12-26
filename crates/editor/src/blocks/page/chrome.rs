@@ -14,12 +14,15 @@ use gpui_elements::editable_text::{
     text_input,
 };
 use myelin_core::{
-    block::{BlockId, BlockKind, Layout, Page, Preset},
+    block::{BlockId, BlockKind, Layout, LineSpacing, Page, Preset},
     doc::{Document, ElementHandle},
 };
 use ui::{Theme, button, icons};
 
-use super::search::{At, Find};
+use super::{
+    search::{At, Find},
+    ui::spacing::{SPACINGS, label as line_spacing_label},
+};
 use crate::{session::Session, view::CanvasView};
 
 const LABEL_H: f32 = 24.0;
@@ -46,6 +49,7 @@ struct Draft {
     id: BlockId,
     preset: Option<Preset>,
     numbers: bool,
+    spacing: LineSpacing,
     margin: Entity<EditableTextState>,
     _observe: Subscription,
 }
@@ -209,9 +213,8 @@ impl Chrome {
             jump(st, doc, session, window);
         }
 
-        let (o, z) = (session.camera.offset, session.camera.zoom);
         let vp = window.viewport_size();
-        let s = z.clamp(0.7, 1.5);
+        let s = session.camera.zoom.clamp(0.7, 1.5);
         let mut out = div().absolute().size_full();
         let mut any = false;
         let mut menu: Option<AnyElement> = None;
@@ -221,7 +224,7 @@ impl Chrome {
                 let BlockKind::Page(p) = &b.kind else {
                     continue;
                 };
-                let r = session.block_rect(b);
+                let (r, (o, z)) = (session.block_rect(b), session.block_view(b));
                 let (x, y, w) = ((r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z);
                 let (hw, hh) = (w.max(160.0), LABEL_H * s);
                 if x > vp.width.as_f32()
@@ -261,7 +264,7 @@ impl Chrome {
         if let Some(f) = current
             && let Some((_, b)) = doc.find_block(f.block)
         {
-            let r = session.block_rect(b);
+            let (r, (o, z)) = (session.block_rect(b), session.block_view(b));
             out = out.child(
                 div()
                     .absolute()
@@ -311,6 +314,7 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
         return (st.find.jump = false);
     };
     let r = session.block_rect(b);
+    let r = session.block_affine(b).map_or(r, |a| a.bounds(r));
     let vp = window.viewport_size();
     let vp = [vp.width.as_f32(), vp.height.as_f32()];
     let hit = session
@@ -351,7 +355,6 @@ fn header(
     cx: &App,
 ) -> AnyElement {
     let Head { id, at, size, s } = head;
-    let n = id.counter as usize;
     let muted = th.tokens.palette.muted;
     let title = match st.rename.as_ref().filter(|r| r.id == id) {
         Some(r) => {
@@ -370,7 +373,7 @@ fn header(
                     let _ = me2.update(cx, |_, vcx| window.blur(vcx));
                 })
                 .child(
-                    text_input(("rename", n))
+                    text_input(format!("rename-{id}"))
                         .state(r.state.downgrade())
                         .caret_color(th.tokens.palette.fg)
                         .w_full()
@@ -392,7 +395,7 @@ fn header(
         })
     };
     let (by_key, by_pointer, by_arrow) = (toggle(true), toggle(false), toggle(true));
-    let menu_id = ElementId::from(("page-menu", n));
+    let menu_id = ElementId::from(format!("page-menu-{id}"));
     let menu_btn = ui::focusable(
         ui::named(
             div(),
@@ -494,7 +497,7 @@ fn menu_panel(
     at: [f32; 2],
     cx: &App,
 ) -> AnyElement {
-    let trigger = ElementId::from(("page-menu", id.counter as usize));
+    let trigger = ElementId::from(format!("page-menu-{id}"));
     let mut entries: Vec<(ElementId, SharedString)> = Vec::new();
     let mut item = |n: usize,
                     label: SharedString,
@@ -546,14 +549,12 @@ fn menu_panel(
         p.layout == Layout::Continuous,
         |_, view, id, _, _| edit_page(&mut view.doc, id, |p| p.layout = Layout::Continuous),
     ));
-    if p.layout == Layout::Vertical {
-        m = m.child(item(
-            3,
-            ui::t!(cx, canvas.frame.pageSetupMenu),
-            false,
-            |st, view, id, _, cx| open_setup(st, &view.doc, id, cx),
-        ));
-    }
+    m = m.child(item(
+        3,
+        ui::t!(cx, canvas.frame.pageSetupMenu),
+        false,
+        |st, view, id, _, cx| open_setup(st, &view.doc, id, cx),
+    ));
     #[cfg(not(target_family = "wasm"))]
     {
         m = m.child(item(
@@ -586,6 +587,7 @@ fn open_setup(st: &mut State, doc: &Document, id: BlockId, cx: &mut Context<Canv
         id,
         preset: p.preset,
         numbers: p.page_numbers,
+        spacing: p.line_spacing,
         margin,
         _observe,
     });
@@ -667,7 +669,22 @@ fn setup_panel(
                 )
                 .child(ui::t!(cx, canvas.frame.inchesUnit)),
         )
-        .child(
+        .child(ui::t!(cx, canvas.textFormatting.lineSpacing))
+        .child(div().flex().gap_1().children(SPACINGS.map(|spacing| {
+            button(
+                format!("setup-spacing-{}", spacing.as_str()),
+                line_spacing_label(spacing, cx),
+                d.spacing == spacing,
+                th,
+            )
+            .aria_selected(d.spacing == spacing)
+            .on_click(on(st_rc, me, move |st: &mut State, _, _, _| {
+                if let Some(d) = st.setup.as_mut() {
+                    d.spacing = spacing;
+                }
+            }))
+        })))
+        .children((p.layout != Layout::Continuous).then(|| {
             button(
                 "setup-numbers",
                 if d.numbers {
@@ -682,8 +699,8 @@ fn setup_panel(
                 if let Some(d) = st.setup.as_mut() {
                     d.numbers = !d.numbers;
                 }
-            })),
-        )
+            }))
+        }))
         .child(
             div()
                 .flex()
@@ -707,9 +724,11 @@ fn setup_panel(
                             else {
                                 return;
                             };
-                            let Some((page, width)) = page.setup(preset, m, numbers) else {
+                            let spacing = d.spacing;
+                            let Some((mut page, width)) = page.setup(preset, m, numbers) else {
                                 return;
                             };
+                            page.line_spacing = spacing;
                             let mut rect = b.rect;
                             view.doc.set_kind(id, BlockKind::Page(page));
                             if let Some(w) = width {

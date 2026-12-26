@@ -1,0 +1,11 @@
+layer 6101bda5-3b5b-406a-a81d-67c8af73dfbd visible true locked false
+  stroke b8594f57-4f0d-4401-9c55-fd280518b583 [palette 7 radius 2] (36, 50) [palette 7 radius 3]-(156, 80) [palette 7 radius 1]-(76, 140)
+  stroke d05cef87-289b-4513-b75a-051fe3a6aa59 [palette 0 radius 0.4375] (359.9375, 215.25) [palette 0 radius 0.625]-(529.75, 257.6875) [palette 0 radius 0.1875]-(416.5625, 342.625) thickness 8.49
+  stroke 18e2b80d-f46e-446e-bfca-c22ac710fe38 [palette 3 radius 1.375] (97, 62) [palette 3 radius 2.0625]-(217, 92) [palette 3 radius 1.625]-(193, 110) dashed thickness 27.4
+  stroke b8e0ffe3-f95c-48ae-bd5a-3e7bb5aa345a [palette 4 radius 0.875] (148.625, 119.8125) [palette 4 radius 0.5]-(115, 145) dashed thickness 19.7
+layer 66655110-289c-41d8-acf1-001e6778b181 visible true locked false
+  stroke cfd4e53f-6509-4a9e-80f7-e0daac3e8392 [palette 0 radius 0.5625] (167, 87) [palette 0 radius 0.8125]-(287, 117) [palette 0 radius 0.25]-(207, 177) thickness 10.9 pen(pipeline 1 pressure true width 6 streamline 4 zoom 1.5 scale 1 map None samples Some([[167.0, 87.0, 0.50048876], [287.0, 117.0, 0.50048876], [207.0, 177.0, 0.50048876]]))
+  stroke 760707b7-717b-406f-a97e-e2189cc52841 [palette 3 radius 3.5625] (351.375, 134.375) [palette 3 radius 5.3125]-(564.375, 187.625) [palette 3 radius 1.75]-(422.375, 294.125)
+  stroke db344608-ad04-4043-b178-607a1e5f9b15 [palette 1 radius 2] (100, 59) [palette 1 radius 3]-(220, 89) [palette 1 radius 1]-(140, 149)
+style {}
+palette {}

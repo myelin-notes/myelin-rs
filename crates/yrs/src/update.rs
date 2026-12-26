@@ -185,6 +185,97 @@ impl Update {
         self.blocks.is_empty() && self.delete_set.is_empty()
     }
 
+    /// Check the parent and content of top-level items without integrating the update.
+    /// When a dependency is missing, recheck pending items with the next update.
+    pub fn validate_root_items(
+        &self,
+        store: Option<&Store>,
+        valid: impl Fn(&str, bool, &ItemContent) -> bool,
+    ) -> bool {
+        type Root = (Arc<str>, bool);
+        let pending = store.and_then(Store::pending_update).map(|p| &p.update);
+        let lookup = |id: &ID| {
+            let in_update = |update: &Update| {
+                let blocks = update.blocks.clients.get(&id.client)?;
+                let index = blocks.partition_point(|block| block.clock_start() <= id.clock);
+                let block = blocks.get(index.checked_sub(1)?)?;
+                if id.clock > block.clock_range().1 {
+                    return None;
+                }
+                match block {
+                    Block::Item(item) => Some((
+                        item.parent.clone(),
+                        item.parent_sub.is_some(),
+                        item.origin,
+                        item.right_origin,
+                    )),
+                    _ => None,
+                }
+            };
+            store
+                .and_then(|store| store.blocks.get_item(id))
+                .map(|item| {
+                    (
+                        item.parent.clone(),
+                        item.parent_sub.is_some(),
+                        item.origin,
+                        item.right_origin,
+                    )
+                })
+                .or_else(|| in_update(self))
+                .or_else(|| pending.and_then(in_update))
+        };
+        let mut roots: HashMap<ID, Option<Root>> = HashMap::new();
+        let mut path = Vec::new();
+        let updates = std::iter::once(self).chain(pending);
+        for block in updates.flat_map(|update| update.blocks.clients.values().flatten()) {
+            let Block::Item(item) = block else { continue };
+            let mut current = (
+                item.parent.clone(),
+                item.parent_sub.is_some(),
+                item.origin,
+                item.right_origin,
+            );
+            let root = loop {
+                let (parent, keyed, left, right) = current;
+                match parent {
+                    TypePtr::Named(name) => break Some((name, keyed)),
+                    TypePtr::Branch(branch) => {
+                        break if branch.item.is_none() {
+                            branch.name.clone().map(|name| (name, keyed))
+                        } else {
+                            None
+                        };
+                    }
+                    TypePtr::ID(_) => break None,
+                    TypePtr::Unknown => {}
+                }
+                let Some((id, parent)) = left
+                    .and_then(|id| lookup(&id).map(|parent| (id, parent)))
+                    .or_else(|| right.and_then(|id| lookup(&id).map(|parent| (id, parent))))
+                else {
+                    break None;
+                };
+                if let Some(root) = roots.get(&id) {
+                    break root.clone();
+                }
+                // Mark it before traversal so a corrupt cyclic dependency cannot loop.
+                roots.insert(id, None);
+                path.push(id);
+                current = parent;
+            };
+            for id in path.drain(..) {
+                roots.insert(id, root.clone());
+            }
+            if let Some((name, keyed)) = root {
+                if !valid(&name, keyed, &item.content) {
+                    return false;
+                }
+            }
+        }
+        true
+    }
+
     /// Check if current update has changes that add new information to a document with given state.
     pub fn extends(&self, state_vector: &StateVector) -> bool {
         for (client_id, blocks) in self.blocks.clients.iter() {
@@ -272,6 +363,29 @@ impl Update {
     }
 
     /// Merges another update into current one. Their blocks are deduplicated and reordered.
+    /// Visit binary values in decoded update items, including atomic composites.
+    pub fn visit_binary_values(&self, mut visit: impl FnMut(&[u8])) {
+        let mut values = Vec::new();
+        for block in self.blocks.clients.values().flatten() {
+            let Block::Item(item) = block else { continue };
+            match &item.content {
+                ItemContent::Binary(bytes) => visit(bytes),
+                ItemContent::Any(items) => values.extend(items),
+                ItemContent::Embed(value) => values.push(value),
+                ItemContent::Format(_, value) => values.push(value.as_ref()),
+                _ => {}
+            }
+            while let Some(value) = values.pop() {
+                match value {
+                    crate::Any::Buffer(bytes) => visit(bytes),
+                    crate::Any::Array(items) => values.extend(items.iter()),
+                    crate::Any::Map(items) => values.extend(items.values()),
+                    _ => {}
+                }
+            }
+        }
+    }
+
     pub fn merge(&mut self, other: Self) {
         for (client, other_blocks) in other.blocks.clients {
             match self.blocks.clients.entry(client) {
@@ -346,8 +460,8 @@ impl Update {
                     if let Some(missing) =
                         Self::missing_dependency(&mut stack_head, &mut txn.store)?
                     {
-                        next =
-                            picker.switch(stack_head, &missing, |c| txn.store.blocks.get_clock(c));
+                        next = picker
+                            .switch(stack_head, &missing, |c| txn.store.blocks.get_clock(c));
                         continue;
                     } else {
                         // block has no missing dependencies, therefore we can integrate it right away
@@ -733,7 +847,8 @@ impl Update {
                 while match curr_decoder.current() {
                     Some(block) => {
                         let last = block.id().clock + block.len();
-                        last <= curr_write_last && block.id().client >= curr_write_block.id().client
+                        last <= curr_write_last
+                            && block.id().client >= curr_write_block.id().client
                     }
                     None => false,
                 } {
@@ -860,7 +975,9 @@ impl Decode for Update {
                 if let Some(block) = Self::decode_block(id, decoder)? {
                     // due to bug in the past it was possible for empty bugs to be generated
                     // even though they had no effect on the document store
-                    clock += block.len();
+                    clock = clock
+                        .checked_add(block.len())
+                        .ok_or(Error::UnexpectedValue)?;
                     blocks.push_back(block);
                 }
             }
@@ -1226,26 +1343,27 @@ mod test {
     #[test]
     fn test_v2_encoding_of_fragmented_delete_set() {
         let before = vec![
-            0, 1, 0, 11, 129, 215, 239, 201, 16, 198, 237, 152, 220, 8, 4, 4, 0, 4, 1, 1, 0, 11,
-            40, 3, 39, 0, 4, 0, 7, 0, 40, 3, 8, 163, 1, 142, 1, 110, 111, 116, 101, 46, 103, 117,
-            105, 100, 110, 111, 116, 101, 71, 117, 105, 100, 110, 111, 116, 101, 46, 111, 119, 110,
-            101, 114, 111, 119, 110, 101, 114, 110, 111, 116, 101, 46, 116, 121, 112, 101, 110,
-            111, 116, 101, 84, 121, 112, 101, 110, 111, 116, 101, 46, 99, 114, 101, 97, 116, 101,
-            84, 105, 109, 101, 99, 114, 101, 97, 116, 101, 84, 105, 109, 101, 110, 111, 116, 101,
-            46, 116, 105, 116, 108, 101, 116, 105, 116, 108, 101, 49, 112, 114, 111, 115, 101, 109,
-            105, 114, 114, 111, 114, 108, 105, 110, 107, 110, 111, 116, 101, 103, 117, 105, 100,
-            115, 108, 111, 116, 71, 117, 105, 100, 116, 121, 112, 101, 108, 105, 110, 107, 84, 121,
-            112, 101, 99, 104, 105, 108, 100, 114, 101, 110, 98, 9, 8, 10, 5, 9, 8, 15, 74, 0, 5,
-            1, 11, 8, 4, 8, 4, 72, 0, 1, 9, 1, 4, 0, 0, 1, 0, 0, 3, 1, 2, 2, 3, 2, 65, 8, 2, 4, 0,
-            119, 22, 97, 99, 70, 120, 85, 89, 68, 76, 82, 104, 101, 114, 107, 74, 97, 66, 101, 99,
-            115, 99, 51, 103, 125, 136, 57, 125, 0, 119, 13, 49, 54, 56, 53, 53, 51, 48, 50, 56,
-            54, 54, 53, 54, 9, 0, 119, 22, 66, 67, 100, 81, 112, 112, 119, 69, 84, 48, 105, 82, 86,
-            66, 81, 45, 56, 69, 87, 50, 87, 103, 119, 22, 106, 114, 69, 109, 73, 77, 112, 86, 84,
-            101, 45, 99, 114, 78, 50, 86, 76, 51, 99, 97, 72, 81, 119, 8, 108, 105, 110, 107, 110,
-            111, 116, 101, 119, 1, 49, 118, 2, 4, 103, 117, 105, 100, 119, 22, 66, 67, 100, 81,
-            112, 112, 119, 69, 84, 48, 105, 82, 86, 66, 81, 45, 56, 69, 87, 50, 87, 103, 8, 115,
-            108, 111, 116, 71, 117, 105, 100, 119, 22, 106, 114, 69, 109, 73, 77, 112, 86, 84, 101,
-            45, 99, 114, 78, 50, 86, 76, 51, 99, 97, 72, 81, 119, 22, 66, 67, 100, 81, 112, 112,
+            0, 1, 0, 11, 129, 215, 239, 201, 16, 198, 237, 152, 220, 8, 4, 4, 0, 4, 1, 1, 0,
+            11, 40, 3, 39, 0, 4, 0, 7, 0, 40, 3, 8, 163, 1, 142, 1, 110, 111, 116, 101, 46,
+            103, 117, 105, 100, 110, 111, 116, 101, 71, 117, 105, 100, 110, 111, 116, 101, 46,
+            111, 119, 110, 101, 114, 111, 119, 110, 101, 114, 110, 111, 116, 101, 46, 116, 121,
+            112, 101, 110, 111, 116, 101, 84, 121, 112, 101, 110, 111, 116, 101, 46, 99, 114,
+            101, 97, 116, 101, 84, 105, 109, 101, 99, 114, 101, 97, 116, 101, 84, 105, 109,
+            101, 110, 111, 116, 101, 46, 116, 105, 116, 108, 101, 116, 105, 116, 108, 101, 49,
+            112, 114, 111, 115, 101, 109, 105, 114, 114, 111, 114, 108, 105, 110, 107, 110,
+            111, 116, 101, 103, 117, 105, 100, 115, 108, 111, 116, 71, 117, 105, 100, 116, 121,
+            112, 101, 108, 105, 110, 107, 84, 121, 112, 101, 99, 104, 105, 108, 100, 114, 101,
+            110, 98, 9, 8, 10, 5, 9, 8, 15, 74, 0, 5, 1, 11, 8, 4, 8, 4, 72, 0, 1, 9, 1, 4, 0,
+            0, 1, 0, 0, 3, 1, 2, 2, 3, 2, 65, 8, 2, 4, 0, 119, 22, 97, 99, 70, 120, 85, 89, 68,
+            76, 82, 104, 101, 114, 107, 74, 97, 66, 101, 99, 115, 99, 51, 103, 125, 136, 57,
+            125, 0, 119, 13, 49, 54, 56, 53, 53, 51, 48, 50, 56, 54, 54, 53, 54, 9, 0, 119, 22,
+            66, 67, 100, 81, 112, 112, 119, 69, 84, 48, 105, 82, 86, 66, 81, 45, 56, 69, 87,
+            50, 87, 103, 119, 22, 106, 114, 69, 109, 73, 77, 112, 86, 84, 101, 45, 99, 114, 78,
+            50, 86, 76, 51, 99, 97, 72, 81, 119, 8, 108, 105, 110, 107, 110, 111, 116, 101,
+            119, 1, 49, 118, 2, 4, 103, 117, 105, 100, 119, 22, 66, 67, 100, 81, 112, 112, 119,
+            69, 84, 48, 105, 82, 86, 66, 81, 45, 56, 69, 87, 50, 87, 103, 8, 115, 108, 111,
+            116, 71, 117, 105, 100, 119, 22, 106, 114, 69, 109, 73, 77, 112, 86, 84, 101, 45,
+            99, 114, 78, 50, 86, 76, 51, 99, 97, 72, 81, 119, 22, 66, 67, 100, 81, 112, 112,
             119, 69, 84, 48, 105, 82, 86, 66, 81, 45, 56, 69, 87, 50, 87, 103, 0,
         ];
         let update = vec![

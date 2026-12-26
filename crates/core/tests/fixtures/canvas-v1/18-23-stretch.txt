@@ -1,0 +1,15 @@
+layer #a visible true locked false
+  pdf #30 at [0.0, 0.0, 100.0, 100.0] moved [0.0, 0.0] scaled [0.5, 3.0] turned 0 {pdfSource: [media 07070707.., <000000000000400080000000000000310000c8420000c842>], transformScale: <0000003f00004040>}
+    page #31 source Some(0) size [100.0, 100.0]
+  flag #41 at [2.5, 18.0, 10.0, 60.0] {flagTypeId: "todo", label: "made on the plain PDF"}
+    hangs on #30 page #31 at [5.0, 6.0] reference 1 world [105.0, 106.0, 20.0, 20.0]
+  flag #42 at [2.5, 18.0, 5.0, 120.0] {flagTypeId: "todo", label: "made on this one"}
+    hangs on #30 page #31 at [5.0, 6.0] reference [2.0, 0.5] world [105.0, 106.0, 20.0, 20.0]
+  flag #43 at [2.5, 18.0, 2.5, 240.0] moved [0.0, 0.0] scaled [-3.0, 1.0] turned 0 {flagTypeId: "todo", label: "and mirrored itself", transformScale: <000040c00000803f>}
+    hangs on #30 page #31 at [5.0, 6.0] reference [4.0, 0.25] world [105.0, 106.0, 20.0, 20.0]
+  flag #44 at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "equal, so not in this form"}
+  flag #45 at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "negative"}
+  flag #46 at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "too long"}
+layer #b visible true locked false
+style {}
+palette {}

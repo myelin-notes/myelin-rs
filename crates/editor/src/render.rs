@@ -19,8 +19,42 @@ struct Uniforms {
     grid_step: f32,
     grid_minor_alpha: f32,
     grid_line_px: f32,
-    _pad: [f32; 3],
+    pattern: u32,
+    _pad: [f32; 2],
     grid_color: [f32; 4],
+    linear: [f32; 4],
+    shift: [f32; 2],
+    _pad2: [f32; 2],
+}
+
+/// A block drawn through its transform: its records stay in layout coordinates.
+#[derive(Clone, Copy)]
+pub(crate) struct Placed {
+    /// A layout point and where it shows, so far-off blocks keep their precision.
+    pub pivot: [f32; 2],
+    pub at: [f32; 2],
+    /// The transform's linear part over `stretch`.
+    pub linear: [f32; 4],
+    /// Pixels per layout unit relative to the camera's, which sizes tessellation and edges.
+    pub stretch: f32,
+}
+
+impl Placed {
+    /// `None` when nothing of the block can show.
+    pub fn new(affine: myelin_core::transform::Affine, pivot: [f32; 2]) -> Option<Self> {
+        let [sx, sy] = affine.stretch();
+        let stretch = sx.max(sy);
+        let at = affine.apply(pivot);
+        let linear = affine.linear().map(|v| v / stretch);
+        // Past this a block is nothing but one colour, and pixel maths overflows.
+        (stretch > 0.0 && stretch <= 1e6 && at.iter().chain(&linear).all(|v| v.is_finite()))
+            .then_some(Self {
+                pivot,
+                at,
+                linear,
+                stretch,
+            })
+    }
 }
 
 #[repr(C)]
@@ -65,6 +99,8 @@ pub enum QuadSrc {
     Texture(TextureKey),
     /// Alpha mask in `Frame::glyph_atlas`, coloured by the tint.
     Glyph,
+    /// Premultiplied colour in `Frame::color_atlas`.
+    ColorGlyph,
     /// Rounded rect, ring or Gaussian shadow; `Quad::uv` carries its shape.
     Round,
 }
@@ -153,19 +189,27 @@ pub struct Frame<'a> {
     pub background: [f32; 4],
     /// Premultiplied, target-space.
     pub grid_color: [f32; 4],
+    pub pattern: myelin_core::doc::CanvasPattern,
+    /// The first quad is a viewport-sized repeating tile when a tile texture is ready.
+    pub tile: Option<TextureKey>,
+    /// Ordered submission groups. A logical layer can have multiple groups.
     pub layers: &'a [LayerDraw<'a>],
     pub live: &'a [[u32; 2]],
     /// A remapped copy of the stroke being resized, drawn at the layer flagged `preview`.
     pub preview: &'a [[u32; 2]],
     /// World offset that each layer's `moved` ranges are drawn at.
     pub moved_by: [f32; 2],
-    /// Anchored strokes of every layer, drawn above that layer's blocks; each `LayerDraw::anchored` is a range of it.
+    /// Page ink and shape outlines, partitioned by drawing group.
     pub anchored: &'a [[u32; 2]],
+    /// Full-precision world ink and two trailing zero records.
+    pub full: &'a [[u32; 4]],
     pub quads: &'a [Quad],
-    /// Shape fills of every layer, drawn above that layer's quads and below its ink; each `LayerDraw::fills` is a range of it.
+    /// Shape fills, drawn immediately before the corresponding outlines.
     pub fills: &'a [FillVertex],
     pub textures: &'a TextureCache,
     pub glyph_atlas: &'a wgpu::BindGroup,
+    pub color_atlas: Option<&'a wgpu::BindGroup>,
+    pub(crate) placed: &'a [Placed],
 }
 
 pub struct LayerDraw<'a> {
@@ -173,6 +217,8 @@ pub struct LayerDraw<'a> {
     pub quads: Range<usize>,
     pub bind_group: &'a wgpu::BindGroup,
     pub ranges: &'a [Range<u32>],
+    /// Sample ranges into `Frame::full`.
+    pub full_ranges: &'a [Range<u32>],
     pub highlights: &'a Highlights,
     /// Strokes being moved, drawn from this layer's own buffer at `Frame::moved_by`.
     pub moved: &'a [Range<u32>],
@@ -180,6 +226,8 @@ pub struct LayerDraw<'a> {
     pub fills: Range<u32>,
     pub live: bool,
     pub preview: bool,
+    /// Index into `Frame::placed`.
+    pub transform: Option<usize>,
 }
 
 struct LiveStrokeBuffer {
@@ -187,21 +235,32 @@ struct LiveStrokeBuffer {
     bind_group: wgpu::BindGroup,
 }
 
-pub struct Renderer {
-    ink_pipeline: wgpu::RenderPipeline,
+struct InkPipelines {
+    ink: wgpu::RenderPipeline,
     // The cover and box passes of a highlighter batch; see `hl_cover_fs` in ink.wgsl.
-    highlight_pipelines: [wgpu::RenderPipeline; 2],
+    highlight: [wgpu::RenderPipeline; 2],
+}
+
+pub struct Renderer {
+    packed_ink: InkPipelines,
+    full_ink: InkPipelines,
     // Highlighter strokes in the per-frame live, preview and anchored records.
     highlight_runs: [Highlights; 3],
+    full_highlights: Highlights,
     grid_pipeline: wgpu::RenderPipeline,
     uniforms: wgpu::Buffer,
     palette: wgpu::Buffer,
     globals: wgpu::BindGroup,
     moved_uniforms: wgpu::Buffer,
     moved_globals: wgpu::BindGroup,
+    globals_layout: wgpu::BindGroupLayout,
+    // One uniform buffer per transformed block on screen, kept for reuse.
+    placed: Vec<(wgpu::Buffer, wgpu::BindGroup)>,
     points_layout: wgpu::BindGroupLayout,
     quad_layout: wgpu::BindGroupLayout,
     quad_pipeline: wgpu::RenderPipeline,
+    tile_sampler: wgpu::Sampler,
+    tile_binding: Option<(TextureKey, wgpu::BindGroup)>,
     glyph_pipeline: wgpu::RenderPipeline,
     round_pipeline: wgpu::RenderPipeline,
     fill_pipeline: wgpu::RenderPipeline,
@@ -212,8 +271,31 @@ pub struct Renderer {
     live: LiveStrokeBuffer,
     preview: LiveStrokeBuffer,
     anchored: LiveStrokeBuffer,
+    full: LiveStrokeBuffer,
     uploaded: Option<(Palette, [u8; 3])>,
     colors: [[f32; 4]; 256],
+}
+
+fn globals_group(
+    device: &wgpu::Device,
+    layout: &wgpu::BindGroupLayout,
+    uniforms: &wgpu::Buffer,
+    palette: &wgpu::Buffer,
+) -> wgpu::BindGroup {
+    device.create_bind_group(&wgpu::BindGroupDescriptor {
+        label: Some("ink-globals"),
+        layout,
+        entries: &[
+            wgpu::BindGroupEntry {
+                binding: 0,
+                resource: uniforms.as_entire_binding(),
+            },
+            wgpu::BindGroupEntry {
+                binding: 1,
+                resource: palette.as_entire_binding(),
+            },
+        ],
+    })
 }
 
 pub fn srgb_to_linear(c: f32) -> f32 {
@@ -240,12 +322,12 @@ fn live_buffer(
 }
 
 /// Uploads `records` and returns how many instances to draw (the two trailing zero records are not).
-fn fill(
+fn fill<T: bytemuck::Pod>(
     slot: &mut LiveStrokeBuffer,
     device: &wgpu::Device,
     queue: &wgpu::Queue,
     layout: &wgpu::BindGroupLayout,
-    records: &[[u32; 2]],
+    records: &[T],
 ) -> u32 {
     let n = records.len().saturating_sub(2) as u32;
     if n > 0 {
@@ -256,6 +338,34 @@ fn fill(
         queue.write_buffer(&slot.buf.buf, 0, bytes);
     }
     n
+}
+
+fn full_highlights(highlights: &mut Highlights, records: &[[u32; 4]]) {
+    highlights.rebuild(&[]);
+    let mut i = 0;
+    while i < records.len() {
+        let n = 1 + records[i + 1..]
+            .iter()
+            .take_while(|w| w[3] & 0x100 != 0)
+            .count();
+        if records[i][3] & u32::from(myelin_core::stroke::HIGHLIGHT) != 0 {
+            let mut bounds = [
+                f32::INFINITY,
+                f32::INFINITY,
+                f32::NEG_INFINITY,
+                f32::NEG_INFINITY,
+            ];
+            for &[x, y, r, _] in &records[i..i + n] {
+                let [x, y, r] = [x, y, r].map(f32::from_bits);
+                bounds[0] = bounds[0].min(x - r);
+                bounds[1] = bounds[1].min(y - r);
+                bounds[2] = bounds[2].max(x + r);
+                bounds[3] = bounds[3].max(y + r);
+            }
+            highlights.push(i as u32..(i + n) as u32, bounds);
+        }
+        i += n;
+    }
 }
 
 impl Renderer {
@@ -316,35 +426,9 @@ impl Renderer {
                     ),
                 ],
             });
-        let globals_for = |u: &wgpu::Buffer| {
-            device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("ink-globals"),
-                layout: &globals_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: u.as_entire_binding(),
-                    },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: palette.as_entire_binding(),
-                    },
-                ],
-            })
-        };
+        let globals_for = |u| globals_group(device, &globals_layout, u, &palette);
         let (globals, moved_globals) = (globals_for(&uniforms), globals_for(&moved_uniforms));
         let points_layout = gpu::points_layout(device);
-        let ink_pipeline = gpu::pipeline(
-            device,
-            format,
-            "ink",
-            &shader,
-            &[Some(&globals_layout), Some(&points_layout)],
-            &[],
-            "ink_vs",
-            "ink_fs",
-            wgpu::PrimitiveTopology::TriangleStrip,
-        );
         let blend = |(src_factor, dst_factor, operation)| wgpu::BlendComponent {
             src_factor,
             dst_factor,
@@ -363,37 +447,51 @@ impl Renderer {
                 },
             )
         };
-        let highlight_pipelines = [
-            (
-                "hl_cover",
-                "ink_vs",
-                "hl_cover_fs",
-                cover,
-                wgpu::ColorWrites::ALPHA,
-            ),
-            (
-                "hl_box",
-                "hl_box_vs",
-                "hl_box_fs",
-                paint,
-                wgpu::ColorWrites::ALL,
-            ),
-        ]
-        .map(|(label, vs, fs, blend, mask)| {
-            gpu::blend_pipeline(
-                device,
-                format,
-                label,
-                &shader,
-                &[Some(&globals_layout), Some(&points_layout)],
-                &[],
-                vs,
-                fs,
-                wgpu::PrimitiveTopology::TriangleStrip,
-                blend,
-                mask,
-            )
-        });
+        let ink_pipelines = |constants: &[(&str, f64)]| {
+            let triangle_strip = |label, vs, fs, blend, mask| {
+                gpu::blend_pipeline(
+                    device,
+                    format,
+                    label,
+                    &shader,
+                    &[Some(&globals_layout), Some(&points_layout)],
+                    &[],
+                    vs,
+                    fs,
+                    wgpu::PrimitiveTopology::TriangleStrip,
+                    blend,
+                    mask,
+                    constants,
+                )
+            };
+            InkPipelines {
+                ink: triangle_strip(
+                    "ink",
+                    "ink_vs",
+                    "ink_fs",
+                    wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
+                    wgpu::ColorWrites::ALL,
+                ),
+                highlight: [
+                    triangle_strip(
+                        "hl_cover",
+                        "ink_vs",
+                        "hl_cover_fs",
+                        cover,
+                        wgpu::ColorWrites::ALPHA,
+                    ),
+                    triangle_strip(
+                        "hl_box",
+                        "hl_box_vs",
+                        "hl_box_fs",
+                        paint,
+                        wgpu::ColorWrites::ALL,
+                    ),
+                ],
+            }
+        };
+        let packed_ink = ink_pipelines(&[]);
+        let full_ink = ink_pipelines(&[("full_precision", 1.0)]);
         let grid_pipeline = gpu::pipeline(
             device,
             format,
@@ -424,6 +522,13 @@ impl Renderer {
             "quad_fs",
             wgpu::PrimitiveTopology::TriangleStrip,
         );
+        let tile_sampler = device.create_sampler(&wgpu::SamplerDescriptor {
+            address_mode_u: wgpu::AddressMode::Repeat,
+            address_mode_v: wgpu::AddressMode::Repeat,
+            mag_filter: wgpu::FilterMode::Linear,
+            min_filter: wgpu::FilterMode::Linear,
+            ..Default::default()
+        });
         let glyph_pipeline = gpu::pipeline(
             device,
             format,
@@ -498,19 +603,25 @@ impl Renderer {
         let live = live_buffer(device, &points_layout, 1024);
         let preview = live_buffer(device, &points_layout, 1024);
         let anchored = live_buffer(device, &points_layout, 1024);
+        let full = live_buffer(device, &points_layout, 128);
         Self {
-            ink_pipeline,
-            highlight_pipelines,
+            packed_ink,
+            full_ink,
             highlight_runs: Default::default(),
+            full_highlights: Default::default(),
             grid_pipeline,
             uniforms,
             palette,
             globals,
             moved_uniforms,
             moved_globals,
+            globals_layout,
+            placed: Vec::new(),
             points_layout,
             quad_layout,
             quad_pipeline,
+            tile_sampler,
+            tile_binding: None,
             glyph_pipeline,
             round_pipeline,
             fill_pipeline,
@@ -521,6 +632,7 @@ impl Renderer {
             live,
             preview,
             anchored,
+            full,
             uploaded: None,
             colors: [[0.0; 4]; 256],
         }
@@ -579,8 +691,24 @@ impl Renderer {
         f: &Frame,
     ) -> u32 {
         let px_per_unit = f.zoom * f.scale;
-        let n_max = ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16);
+        let n_max = subdivisions(px_per_unit);
         let (grid_step, grid_minor_alpha) = grid_level(f.zoom);
+        let tile = f
+            .tile
+            .and_then(|(key, bucket)| f.textures.best(key, bucket));
+        if tile.map(|entry| entry.key) != self.tile_binding.as_ref().map(|(key, _)| *key) {
+            self.tile_binding = tile.map(|entry| {
+                (
+                    entry.key,
+                    textures::texture_bind_group(
+                        device,
+                        &self.quad_layout,
+                        &entry.view,
+                        &self.tile_sampler,
+                    ),
+                )
+            });
+        }
         let mut u = Uniforms {
             offset: f.offset,
             px_per_unit,
@@ -589,10 +717,40 @@ impl Renderer {
             grid_step,
             grid_minor_alpha,
             grid_line_px: 0.5 * f.zoom.max(1.0) * f.scale,
-            _pad: [0.0; 3],
+            pattern: match f.pattern {
+                myelin_core::doc::CanvasPattern::Dots => 1,
+                myelin_core::doc::CanvasPattern::Lines => 2,
+                _ => 0,
+            },
+            _pad: [0.0; 2],
             grid_color: f.grid_color,
+            linear: [1.0, 0.0, 0.0, 1.0],
+            shift: [0.0; 2],
+            _pad2: [0.0; 2],
         };
         queue.write_buffer(&self.uniforms, 0, bytemuck::bytes_of(&u));
+        while self.placed.len() < f.placed.len() {
+            let buffer = device.create_buffer(&wgpu::BufferDescriptor {
+                label: Some("ink-placed-uniforms"),
+                size: size_of::<Uniforms>() as u64,
+                usage: wgpu::BufferUsages::UNIFORM | wgpu::BufferUsages::COPY_DST,
+                mapped_at_creation: false,
+            });
+            let group = globals_group(device, &self.globals_layout, &buffer, &self.palette);
+            self.placed.push((buffer, group));
+        }
+        for (p, (buffer, _)) in f.placed.iter().zip(&self.placed) {
+            let px = px_per_unit * p.stretch;
+            let placed = Uniforms {
+                offset: p.pivot.map(|v| -v),
+                px_per_unit: px,
+                n_max: subdivisions(px),
+                linear: p.linear,
+                shift: [0, 1].map(|i| (p.at[i] + f.offset[i]) * px_per_unit),
+                ..u
+            };
+            queue.write_buffer(buffer, 0, bytemuck::bytes_of(&placed));
+        }
         if f.layers.iter().any(|l| !l.moved.is_empty()) {
             u.offset = [f.offset[0] + f.moved_by[0], f.offset[1] + f.moved_by[1]];
             queue.write_buffer(&self.moved_uniforms, 0, bytemuck::bytes_of(&u));
@@ -618,6 +776,9 @@ impl Renderer {
         {
             out.rebuild(records);
         }
+
+        fill(&mut self.full, device, queue, &self.points_layout, f.full);
+        full_highlights(&mut self.full_highlights, f.full);
 
         self.quad_scratch.clear();
         self.quad_scratch.extend(f.quads.iter().map(|q| QuadInst {
@@ -657,11 +818,32 @@ impl Renderer {
             });
             let [live_hl, preview_hl, anchored_hl] = &self.highlight_runs;
             pass.set_bind_group(0, &self.globals, &[]);
-            pass.set_pipeline(&self.grid_pipeline);
-            pass.draw(0..3, 0..1);
-            pass.set_pipeline(&self.ink_pipeline);
+            match f.pattern {
+                myelin_core::doc::CanvasPattern::Image => {
+                    if let Some((_, tile)) = &self.tile_binding {
+                        pass.set_pipeline(&self.quad_pipeline);
+                        pass.set_bind_group(1, tile, &[]);
+                        pass.set_vertex_buffer(0, self.quad_buf.buf.slice(..));
+                        pass.draw(0..4, 0..1);
+                    }
+                }
+                myelin_core::doc::CanvasPattern::Blank => {}
+                _ => {
+                    pass.set_pipeline(&self.grid_pipeline);
+                    pass.draw(0..3, 0..1);
+                }
+            }
+            pass.set_pipeline(&self.packed_ink.ink);
             let mut live_drawn = live_points == 0;
             for layer in f.layers {
+                let (globals, verts) = match layer.transform {
+                    Some(i) => (
+                        &self.placed[i].1,
+                        2 * (subdivisions(px_per_unit * f.placed[i].stretch) + 3),
+                    ),
+                    None => (&self.globals, verts),
+                };
+                pass.set_bind_group(0, globals, &[]);
                 if !layer.quads.is_empty() {
                     pass.set_vertex_buffer(0, self.quad_buf.buf.slice(..));
                     let mut bound = None;
@@ -676,6 +858,7 @@ impl Renderer {
                             QuadSrc::Solid | QuadSrc::Round => Some(&self.white),
                             QuadSrc::Texture(k) => f.textures.bind_group(k),
                             QuadSrc::Glyph => Some(f.glyph_atlas),
+                            QuadSrc::ColorGlyph => f.color_atlas,
                         };
                         if let Some(bg) = bg {
                             let pipeline = match src {
@@ -704,47 +887,85 @@ impl Renderer {
                     pass.set_vertex_buffer(0, self.fill_buf.buf.slice(..));
                     pass.draw(layer.fills.clone(), 0..1);
                 }
-                pass.set_pipeline(&self.ink_pipeline);
-                pass.set_bind_group(0, &self.globals, &[]);
+                pass.set_pipeline(&self.packed_ink.ink);
                 if !layer.ranges.is_empty() {
                     pass.set_bind_group(1, layer.bind_group, &[]);
                 }
                 for range in layer.ranges {
                     instances += range.len() as u32;
-                    self.draw_strokes(&mut pass, verts, range.clone(), layer.highlights);
+                    self.packed_ink.draw_strokes(
+                        &mut pass,
+                        verts,
+                        range.clone(),
+                        layer.highlights,
+                    );
                 }
                 if !layer.moved.is_empty() {
                     pass.set_bind_group(0, &self.moved_globals, &[]);
                     pass.set_bind_group(1, layer.bind_group, &[]);
                     for range in layer.moved {
                         instances += range.len() as u32;
-                        self.draw_strokes(&mut pass, verts, range.clone(), layer.highlights);
+                        self.packed_ink.draw_strokes(
+                            &mut pass,
+                            verts,
+                            range.clone(),
+                            layer.highlights,
+                        );
                     }
-                    pass.set_bind_group(0, &self.globals, &[]);
+                    pass.set_bind_group(0, globals, &[]);
                 }
                 if !layer.anchored.is_empty() {
                     pass.set_bind_group(1, &self.anchored.bind_group, &[]);
-                    self.draw_strokes(&mut pass, verts, layer.anchored.clone(), anchored_hl);
+                    self.packed_ink.draw_strokes(
+                        &mut pass,
+                        verts,
+                        layer.anchored.clone(),
+                        anchored_hl,
+                    );
+                }
+                if !layer.full_ranges.is_empty() {
+                    pass.set_pipeline(&self.full_ink.ink);
+                    pass.set_bind_group(1, &self.full.bind_group, &[]);
+                    for range in layer.full_ranges {
+                        instances += range.len() as u32;
+                        self.full_ink.draw_strokes(
+                            &mut pass,
+                            verts,
+                            range.clone(),
+                            &self.full_highlights,
+                        );
+                    }
+                    pass.set_pipeline(&self.packed_ink.ink);
                 }
                 if layer.preview && preview_points > 0 {
                     pass.set_bind_group(1, &self.preview.bind_group, &[]);
-                    self.draw_strokes(&mut pass, verts, 0..preview_points, preview_hl);
+                    self.packed_ink.draw_strokes(
+                        &mut pass,
+                        verts,
+                        0..preview_points,
+                        preview_hl,
+                    );
                 }
                 if layer.live && !live_drawn {
                     live_drawn = true;
                     pass.set_bind_group(1, &self.live.bind_group, &[]);
-                    self.draw_strokes(&mut pass, verts, 0..live_points, live_hl);
+                    self.packed_ink
+                        .draw_strokes(&mut pass, verts, 0..live_points, live_hl);
                 }
             }
             if !live_drawn {
+                pass.set_bind_group(0, &self.globals, &[]);
                 pass.set_bind_group(1, &self.live.bind_group, &[]);
-                self.draw_strokes(&mut pass, verts, 0..live_points, live_hl);
+                self.packed_ink
+                    .draw_strokes(&mut pass, verts, 0..live_points, live_hl);
             }
         }
         queue.submit([enc.finish()]);
         instances
     }
+}
 
+impl InkPipelines {
     /// Draws `range` with the ink pipeline bound, giving each highlighter batch in it the cover and box passes so it never blends over itself.
     fn draw_strokes(
         &self,
@@ -753,7 +974,7 @@ impl Renderer {
         range: Range<u32>,
         highlights: &Highlights,
     ) {
-        let [cover, paint] = &self.highlight_pipelines;
+        let [cover, paint] = &self.highlight;
         for (r, batch) in highlights.split(range) {
             if !batch {
                 pass.draw(0..verts, r);
@@ -763,9 +984,14 @@ impl Renderer {
             pass.draw(0..verts, r.clone());
             pass.set_pipeline(paint);
             pass.draw(0..4, r);
-            pass.set_pipeline(&self.ink_pipeline);
+            pass.set_pipeline(&self.ink);
         }
     }
+}
+
+/// Most subdivisions per ink segment at `px_per_unit`.
+fn subdivisions(px_per_unit: f32) -> u32 {
+    ((4.0 * px_per_unit.sqrt()).ceil() as u32).clamp(2, 16)
 }
 
 /// Port of myelin's `backgroundGridLevel`.
@@ -799,10 +1025,12 @@ mod tests {
             let adapter = instance
                 .request_adapter(&wgpu::RequestAdapterOptions::default())
                 .await
+                .inspect_err(|e| eprintln!("GPU test skipped: {e}"))
                 .ok()?;
             adapter
                 .request_device(&wgpu::DeviceDescriptor::default())
                 .await
+                .inspect_err(|e| eprintln!("GPU test skipped: {e}"))
                 .ok()
         })
     }
@@ -816,6 +1044,7 @@ mod tests {
         strokes: &[Vec<P3>],
         passes: bool,
         zoom: f32,
+        placed: &[Placed],
     ) -> Vec<u8> {
         let format = wgpu::TextureFormat::Rgba8Unorm;
         let mut r = Renderer::new(device, queue, format);
@@ -863,12 +1092,14 @@ mod tests {
             quads: 0..0,
             bind_group: &bind_group,
             ranges: std::slice::from_ref(&range),
+            full_ranges: &[],
             highlights: &Highlights::default(),
             moved: &[],
             anchored: 0..0,
             fills: 0..0,
             live: false,
             preview: false,
+            transform: (!placed.is_empty()).then_some(0),
         };
         let frame = Frame {
             offset: [0.0; 2],
@@ -877,6 +1108,8 @@ mod tests {
             viewport_px: [w as f32, h as f32],
             background: [1.0; 4],
             grid_color: [0.0; 4],
+            pattern: myelin_core::doc::CanvasPattern::Grid,
+            tile: None,
             layers: if passes {
                 &[]
             } else {
@@ -886,12 +1119,34 @@ mod tests {
             preview: &[],
             moved_by: [0.0; 2],
             anchored: &[],
+            full: &[],
             quads: &[],
             fills: &[],
             textures: &cache,
             glyph_atlas: &atlas,
+            color_atlas: None,
+            placed,
         };
         r.draw(device, queue, &view, &frame);
+        let px = read(device, queue, &target, [w, h]);
+        let at = |y: u32, x: u32, c: u32| px[((y * w + x) * 4 + c) as usize];
+        let clear = (0..h)
+            .flat_map(|y| (0..w).map(move |x| (y, x)))
+            .find(|&(y, x)| at(y, x, 3) != 255);
+        assert_eq!(clear, None, "pixel left translucent");
+        (0..h)
+            .flat_map(|y| (0..w).map(move |x| (y, x)))
+            .map(|(y, x)| at(y, x, 1))
+            .collect()
+    }
+
+    /// The target's RGBA8 rows, unpadded.
+    fn read(
+        device: &wgpu::Device,
+        queue: &wgpu::Queue,
+        target: &wgpu::Texture,
+        [w, h]: [u32; 2],
+    ) -> Vec<u8> {
         let row = (w * 4).next_multiple_of(256);
         let buf = device.create_buffer(&wgpu::BufferDescriptor {
             label: None,
@@ -919,16 +1174,200 @@ mod tests {
         queue.submit([enc.finish()]);
         buf.slice(..).map_async(wgpu::MapMode::Read, |_| {});
         device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
-        let px = buf.slice(..).get_mapped_range();
-        let at = |y: u32, x: u32, c: u32| px[(y * row + x * 4 + c) as usize];
-        let clear = (0..h)
-            .flat_map(|y| (0..w).map(move |x| (y, x)))
-            .find(|&(y, x)| at(y, x, 3) != 255);
-        assert_eq!(clear, None, "pixel left translucent");
-        (0..h)
-            .flat_map(|y| (0..w).map(move |x| (y, x)))
-            .map(|(y, x)| at(y, x, 1))
+        let data = buf.slice(..).get_mapped_range();
+        data.chunks(row as usize)
+            .flat_map(|r| &r[..(w * 4) as usize])
+            .copied()
             .collect()
+    }
+
+    #[test]
+    fn emoji_draw_their_own_colours_from_an_atlas_made_only_for_them() {
+        use crate::blocks::{
+            RendererInit,
+            text::{TextRenderer, atlas::bucket, box_lines, box_runs},
+        };
+        let system =
+            gpui_parley::ParleyTextSystem::new(gpui_render::SwashGlyphRasterizer::default())
+                .with_system_fallback_family(gpui_fonts::IBM_PLEX.family)
+                .with_fallback_families([gpui_fonts::NOTO_COLOR_EMOJI.family]);
+        let system = std::sync::Arc::new(system);
+        gpui::PlatformTextSystem::add_fonts(
+            &*system,
+            [gpui_fonts::IBM_PLEX, gpui_fonts::NOTO_COLOR_EMOJI]
+                .map(|f| Cow::Borrowed(f.data))
+                .into(),
+        )
+        .unwrap();
+        let system = std::sync::Arc::new(gpui::WindowTextSystem::new(std::sync::Arc::new(
+            gpui::TextSystem::new(system),
+        )));
+
+        // A ZWJ family, a skin tone in a ZWJ sequence, a flag and a keycap.
+        let parts = [
+            "a",
+            "👨\u{200d}👩\u{200d}👧",
+            "👩🏽\u{200d}💻",
+            "🇬🇧",
+            "1\u{fe0f}\u{20e3}",
+        ];
+        let text = parts.concat();
+        let runs = box_runs(&Default::default(), &[(text.clone(), Default::default())]);
+        let (lines, _) = box_lines(&system, &text, &runs, 32.0, 1000.0, 1.3);
+        let ends: Vec<usize> = parts
+            .iter()
+            .scan(0, |at, p| {
+                *at += p.len();
+                Some(*at)
+            })
+            .collect();
+        let stops = &lines[0].stops;
+        assert_eq!(stops.iter().map(|s| s.0).skip(1).collect::<Vec<_>>(), ends);
+        assert!(stops.windows(2).all(|s| s[1].1 > s[0].1), "{stops:?}");
+        // One style run in two fonts: each fragment has its own text, which export draws.
+        let texts: Vec<_> = lines[0]
+            .runs
+            .iter()
+            .map(|r| &text[r.text.clone()])
+            .collect();
+        assert_eq!(texts, [parts[0].to_owned(), parts[1..].concat()]);
+
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let [w, h] = [256u32, 64];
+        let format = wgpu::TextureFormat::Rgba8Unorm;
+        let mut r = Renderer::new(&device, &queue, format);
+        r.set_palette(&queue, &Palette::default(), [0; 3], false);
+        let mut text = TextRenderer::new(&RendererInit {
+            device: &device,
+            queue: &queue,
+            format,
+            quad_layout: r.quad_layout(),
+            text_system: system.clone(),
+        });
+        let mut quads = Vec::new();
+        for run in &lines[0].runs {
+            for g in &run.glyphs {
+                let pos = [g.pos[0], g.pos[1] + 8.0];
+                let black = [0.0, 0.0, 0.0, 1.0];
+                let (quad, partial) =
+                    text.glyphs
+                        .quad(&queue, run.font, g.id, 32.0, bucket(32.0), pos, black);
+                assert!(!partial);
+                quads.extend(quad);
+                // Text alone makes no colour atlas.
+                if quads.len() == 1 {
+                    assert!(text.color_bind_group().is_none());
+                }
+            }
+        }
+        let kinds: Vec<_> = quads.iter().map(|q| q.src == QuadSrc::ColorGlyph).collect();
+        assert_eq!(
+            kinds,
+            [false, true, true, true, true],
+            "one glyph a cluster"
+        );
+
+        let target = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: w,
+                height: h,
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT | wgpu::TextureUsages::COPY_SRC,
+            view_formats: &[],
+        });
+        let points = gpu::points_buffer(&device, 2, wgpu::BufferUsages::COPY_DST);
+        let bind_group = gpu::points_bind_group(&device, r.points_layout(), &points.buf);
+        let (wake, _rx) = futures::channel::mpsc::unbounded();
+        let executor =
+            gpui::BackgroundExecutor::new(std::sync::Arc::new(gpui::TestDispatcher::new(0)));
+        let cache = TextureCache::new(
+            &device,
+            textures::quad_layout(&device),
+            false,
+            executor,
+            wake,
+        );
+        let highlights = Highlights::default();
+        let layer = LayerDraw {
+            quads: 0..quads.len(),
+            bind_group: &bind_group,
+            ranges: &[],
+            full_ranges: &[],
+            highlights: &highlights,
+            moved: &[],
+            anchored: 0..0,
+            fills: 0..0,
+            live: false,
+            preview: false,
+            transform: None,
+        };
+        let frame = Frame {
+            offset: [0.0; 2],
+            zoom: 1.0,
+            scale: 1.0,
+            viewport_px: [w as f32, h as f32],
+            background: [1.0; 4],
+            grid_color: [0.0; 4],
+            pattern: myelin_core::doc::CanvasPattern::Grid,
+            tile: None,
+            layers: std::slice::from_ref(&layer),
+            live: &[],
+            preview: &[],
+            moved_by: [0.0; 2],
+            anchored: &[],
+            full: &[],
+            quads: &quads,
+            fills: &[],
+            textures: &cache,
+            glyph_atlas: text.atlas_bind_group(),
+            color_atlas: text.color_bind_group(),
+            placed: &[],
+        };
+        r.draw(
+            &device,
+            &queue,
+            &target.create_view(&Default::default()),
+            &frame,
+        );
+        let px = read(&device, &queue, &target, [w, h]);
+        for (i, q) in quads.iter().enumerate() {
+            let [x, y, qw, qh] = q.rect;
+            let chroma = (y.max(0.0) as u32..((y + qh) as u32).min(h))
+                .flat_map(|y| {
+                    (x.max(0.0) as u32..((x + qw) as u32).min(w)).map(move |x| (x, y))
+                })
+                .map(|(x, y)| {
+                    let p = &px[((y * w + x) * 4) as usize..][..3];
+                    p.iter().max().unwrap() - p.iter().min().unwrap()
+                })
+                .max()
+                .unwrap();
+            // Black text stays grey, as does Noto's silhouette family; the rest show their own colours.
+            assert_eq!(chroma > 60, i > 1, "glyph {i}: {chroma}");
+        }
+
+        // Past the largest bucket the bitmap is scaled, and the glyph keeps its size.
+        let run = &lines[0].runs[1];
+        let id = run.glyphs[0].id;
+        let (big, _) = text.glyphs.quad(
+            &queue,
+            run.font,
+            id,
+            400.0,
+            bucket(400.0),
+            [0.0; 2],
+            [1.0; 4],
+        );
+        let ratio = big.unwrap().rect[2] / quads[1].rect[2];
+        assert!((ratio - 400.0 / 32.0).abs() < 1.0, "{ratio}");
     }
 
     fn pts(xy: &[[f32; 2]], r: f32) -> Vec<P3> {
@@ -949,6 +1388,7 @@ mod tests {
             &[pts(&[[8.0, 8.0], [56.0, 8.0]], 4.0)],
             true,
             1.0,
+            &[],
         ));
         let back_and_forth = row(render(
             &device,
@@ -960,6 +1400,7 @@ mod tests {
             )],
             true,
             1.0,
+            &[],
         ));
         let twice = row(render(
             &device,
@@ -971,6 +1412,7 @@ mod tests {
             ],
             true,
             1.0,
+            &[],
         ));
         assert!(once[32] < 220, "stroke drawn: {once:?}");
         assert_eq!(
@@ -992,7 +1434,7 @@ mod tests {
                 ]
             })
             .collect();
-        render(&device, &queue, [160, 160], &[swell], true, 1.0);
+        render(&device, &queue, [160, 160], &[swell], true, 1.0, &[]);
     }
 
     // Guards `ink::self_overlaps` against the shader: it flags a stroke exactly when skipping the passes would show.
@@ -1061,12 +1503,52 @@ mod tests {
             );
             let shows = [1.0, 4.0].into_iter().any(|zoom| {
                 let size = [(240.0 * zoom) as u32; 2];
-                let with = render(&device, &queue, size, std::slice::from_ref(&s), true, zoom);
-                let without =
-                    render(&device, &queue, size, std::slice::from_ref(&s), false, zoom);
+                let with = render(
+                    &device,
+                    &queue,
+                    size,
+                    std::slice::from_ref(&s),
+                    true,
+                    zoom,
+                    &[],
+                );
+                let without = render(
+                    &device,
+                    &queue,
+                    size,
+                    std::slice::from_ref(&s),
+                    false,
+                    zoom,
+                    &[],
+                );
                 with.iter().zip(&without).any(|(a, b)| a.abs_diff(*b) > 2)
             });
             assert_eq!(shows, folds, "{name}");
         }
+    }
+
+    #[test]
+    fn a_placed_layer_is_turned_about_its_pivot_on_the_gpu() {
+        let Some((device, queue)) = device() else {
+            return;
+        };
+        let line: Vec<P3> = (0..=10).map(|i| [i as f32 * 4.0, 0.0, 3.0]).collect();
+        let turn = myelin_core::transform::Transform::new([80.0, 40.0], [1.0; 2], 1.5707964);
+        let placed = Placed::new(turn.unwrap().around([0.0; 2]).unwrap(), [0.0; 2]);
+        let px = render(
+            &device,
+            &queue,
+            [128, 128],
+            &[line],
+            false,
+            1.0,
+            &[placed.unwrap()],
+        );
+        let green = |x: usize, y: usize| px[y * 128 + x];
+        assert!(
+            green(80, 60) < 240,
+            "ink runs downward from the moved pivot"
+        );
+        assert!(green(20, 1) > 250, "nothing is left where it was laid out");
     }
 }

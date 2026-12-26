@@ -1,0 +1,15 @@
+layer #a visible true locked false
+  shape #48 at [10.0, 20.0, 100.0, 50.0] {color: 4.9, pts: <00000000000000000000803f000000000000803f0000803f000000006666663f>, shape: "quad", size: 3}
+  text #41 at [10.0, 20.0, 100.0, 50.0] locked {bold: true, color: 2, fontFamily: "serif", size: 24}
+    text "bold " "not"{bold: false}
+  latex #42 at [10.0, 20.0, 100.0, 50.0] {color: -1, src: "\\frac12"}
+  shape #44 at [10.0, 20.0, 100.0, 50.0] {color: 4.9, dashed: true, pts: <000000000000803f0000803f0000803e>, shape: "line", size: 3}
+  shape #45 at [10.0, 20.0, 100.0, 50.0] {color: 4.9, filled: true, shape: "rect", size: 3}
+  shape #46 at [10.0, 20.0, 100.0, 50.0] moved [5.0, 6.0] scaled [-1.0, 2.0] turned 0.5 {color: 4.9, shape: "ellipse", size: 3, transformRotation: 0.5, transformScale: <000080bf00000040>, transformTranslation: <0000a0400000c040>}
+  shape #47 at [10.0, 20.0, 100.0, 50.0] {color: 4.9, pts: <000000000000803f0000803f0000803f0000003f00000000>, shape: "triangle", size: 3, transformScale: <00000000000000>}
+  image #49 at [10.0, 20.0, 100.0, 50.0] {blob: media 07070707.., cropH: 50.25, cropW: 100, cropX: 4.5, cropY: 0, sourceHeight: 480, sourceUrl: "https://a.b/c.png", sourceWidth: 640}
+  image #4a at [10.0, 20.0, 100.0, 50.0] {blob: media 07070707.., cropH: 50.25, cropW: 100, cropX: 4.5, cropY: 0, sourceHeight: 480, sourceUrl: null, sourceWidth: 640}
+  flag #43 at [10.0, 20.0, 100.0, 50.0] moved [3.0, -2.0] scaled [1.0, 1.0] turned 0 {flagTypeId: "todo", label: "turned flags only move", order: 5, transformTranslation: <00004040000000c0>}
+layer #b visible true locked false
+style {}
+palette {}

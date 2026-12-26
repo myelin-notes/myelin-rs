@@ -270,6 +270,13 @@ impl Harness {
         self.frame();
     }
 
+    /// Answers the oldest open file dialog with `paths`.
+    pub fn choose_paths(&mut self, paths: Vec<std::path::PathBuf>) {
+        self.cx.simulate_path_prompt_response(|_| Some(paths));
+        self.frame();
+        self.frame();
+    }
+
     pub fn set_value(&mut self, id: &str, value: f64) {
         self.act(
             id,

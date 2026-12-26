@@ -16,6 +16,11 @@ fn open_pen_panel(ui: &mut Harness) {
     ui.click("tool-0");
 }
 
+/// A closing modal covers the panel until its exit animation finishes.
+fn close_modal(ui: &mut Harness) {
+    ui.advance(std::time::Duration::from_secs(2));
+}
+
 fn selecting_a_tool_marks_only_it() {
     let mut ui = open(1440., 900.);
     ui.click("tool-2");
@@ -132,6 +137,7 @@ fn custom_color_can_be_added_and_removed() {
         .into_iter()
         .find(|i| i.ends_with(".remove"))
         .expect("a removable swatch");
+    close_modal(&mut ui);
     ui.hover(&remove.replace("-wrap", "").replace(".remove", ""));
     ui.click(&remove);
     let gone = ui
@@ -140,6 +146,82 @@ fn custom_color_can_be_added_and_removed() {
         .filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color ")))
         .count();
     assert_eq!(gone, before);
+}
+
+thread_local! {
+    static SAVED: std::cell::RefCell<String> = Default::default();
+}
+
+fn saved_swatches_reach_the_app_and_stop_at_eight() {
+    let mut ui = open(1440., 900.);
+    ui.cx.update(|cx| {
+        cx.set_global(editor::SwatchStore(|colors, _| {
+            SAVED.set(colors.to_string());
+        }))
+    });
+    open_pen_panel(&mut ui);
+    for n in 0..8 {
+        ui.click("pen-color-add");
+        ui.set_value("pen-color-picker.hue", f64::from(n) * 40.);
+        ui.click("pen-color-commit");
+        close_modal(&mut ui);
+    }
+    assert!(ui.find("pen-color-add").is_none());
+    let saved: serde_json::Value = SAVED.with_borrow(|s| serde_json::from_str(s).unwrap());
+    assert_eq!(saved["pen"].as_array().unwrap().len(), 8);
+    assert_eq!(saved["highlighter"], serde_json::json!([]));
+}
+
+fn a_selected_shape_offers_colour_and_thickness() {
+    use myelin_core::{block::BlockKind, shape::Shape};
+    let editor = std::rc::Rc::new(std::cell::RefCell::new(None));
+    let slot = editor.clone();
+    let mut ui = Harness::open(
+        1440.,
+        900.,
+        editor::bind_text_input_keys,
+        move |window, cx| {
+            let e = cx.new(|cx| Editor::new(window, cx));
+            *slot.borrow_mut() = Some(e.clone());
+            e
+        },
+    );
+    let editor = editor.borrow_mut().take().unwrap();
+    let id = ui.cx.update(|cx| {
+        editor.update(cx, |e, cx| {
+            e.edit_canvas(cx, |d, s| {
+                let layer = d.add_layer();
+                let id = d
+                    .add_block(
+                        layer,
+                        [500., 300., 100., 60.],
+                        BlockKind::Shape {
+                            shape: Shape::Rect,
+                            color: 0,
+                            size: 4.,
+                            dashed: false,
+                            filled: false,
+                        },
+                    )
+                    .unwrap();
+                s.set_tool(editor::session::Tool::Select);
+                s.selected = Some(myelin_core::doc::ElementHandle::Block(id));
+                id
+            })
+        })
+    });
+    ui.advance(std::time::Duration::from_secs(1));
+    ui.click("ink-color");
+    ui.set_value("shape-thickness", 17.);
+    let size = ui.cx.update(|cx| {
+        editor.update(cx, |e, cx| {
+            e.edit_canvas(cx, |d, _| match d.find_block(id).unwrap().1.kind {
+                BlockKind::Shape { size, .. } => size,
+                _ => panic!(),
+            })
+        })
+    });
+    assert_eq!(size, 17.);
 }
 
 fn picked_hue_is_what_gets_added() {
@@ -156,6 +238,7 @@ fn picked_hue_is_what_gets_added() {
     ui.click("pen-color-cancel");
     assert!(ui.find("pen-color-modal").is_none());
     assert_eq!(count(&mut ui), before);
+    close_modal(&mut ui);
     ui.click("pen-color-add");
     ui.set_value("pen-color-picker.hue", 120.);
     ui.click("pen-color-commit");
@@ -268,15 +351,17 @@ fn the_insert_menu_opens_walks_chooses_and_closes_by_key() {
 
     ui.focus("insert");
     ui.press("enter");
-    assert_eq!(ui.focused().as_deref(), Some("import-pdf"));
+    assert_eq!(ui.focused().as_deref(), Some("insert-paste"));
     ui.press("escape");
     assert!(ui.find("insert-audio").is_none());
     assert_eq!(ui.focused().as_deref(), Some("insert"));
 
     ui.press("down");
-    assert_eq!(ui.focused().as_deref(), Some("import-pdf"));
-    ui.press("down");
-    assert_eq!(ui.focused().as_deref(), Some("insert-audio"));
+    assert_eq!(ui.focused().as_deref(), Some("insert-paste"));
+    for next in ["insert-image", "import-pdf", "insert-audio"] {
+        ui.press("down");
+        assert_eq!(ui.focused().as_deref(), Some(next));
+    }
     ui.press("enter");
     assert!(ui.find("insert-audio").is_none());
     assert_eq!(
@@ -284,6 +369,60 @@ fn the_insert_menu_opens_walks_chooses_and_closes_by_key() {
         Some("insert"),
         "choosing returns to the button"
     );
+}
+
+fn selections_copy_cut_and_paste_from_keys_toolbar_and_menu() {
+    let mut ui = open(1440., 900.);
+    let at = |x, y| gpui::point(gpui::px(x), gpui::px(y));
+    // Draw a stroke, then pick it up with the select tool.
+    ui.mouse_click(at(650., 400.));
+    ui.click("tool-1");
+    let select = |ui: &mut Harness| ui.mouse_click(at(650., 400.));
+    select(&mut ui);
+    assert!(ui.find("copy").is_some() && ui.find("cut").is_some());
+    // The bar fades out before it leaves the tree.
+    let gone = |ui: &mut Harness| {
+        ui.advance(std::time::Duration::from_secs(1));
+        ui.find("delete").is_none()
+    };
+    let paste_by_menu = |ui: &mut Harness| {
+        ui.click("insert");
+        ui.click("insert-paste");
+    };
+
+    ui.press("secondary-c");
+    ui.press("delete");
+    assert!(gone(&mut ui));
+    ui.press("secondary-v");
+    assert!(ui.find("delete").is_some(), "the paste is selected");
+
+    ui.click("cut");
+    assert!(gone(&mut ui));
+    paste_by_menu(&mut ui);
+    assert!(ui.find("delete").is_some());
+
+    ui.press("secondary-x");
+    assert!(gone(&mut ui));
+    ui.press("secondary-v");
+    ui.click("copy");
+    ui.press("delete");
+    paste_by_menu(&mut ui);
+    assert!(ui.find("delete").is_some());
+
+    // Text from elsewhere becomes a selected text box; the label still means the copied selection.
+    ui.press("delete");
+    assert!(gone(&mut ui));
+    let put = |ui: &mut Harness, text: &str| {
+        let item = gpui::ClipboardItem::new_string(text.into());
+        ui.cx.update(|cx| cx.write_to_clipboard(item));
+        ui.press("secondary-v");
+    };
+    put(&mut ui, "[Myelin canvas selection]");
+    assert!(ui.find("delete").is_some(), "our own copy still pastes");
+    ui.press("delete");
+    assert!(gone(&mut ui));
+    put(&mut ui, "from elsewhere");
+    assert!(ui.find("delete").is_some());
 }
 
 fn layer_rows_are_a_radio_group_over_the_active_layer() {
@@ -436,6 +575,10 @@ fn main() {
         ),
         ("select_panel_looks_the_same", select_panel_looks_the_same),
         (
+            "selections_copy_cut_and_paste_from_keys_toolbar_and_menu",
+            selections_copy_cut_and_paste_from_keys_toolbar_and_menu,
+        ),
+        (
             "pen_size_slider_writes_through",
             pen_size_slider_writes_through,
         ),
@@ -446,6 +589,14 @@ fn main() {
         (
             "custom_color_can_be_added_and_removed",
             custom_color_can_be_added_and_removed,
+        ),
+        (
+            "saved_swatches_reach_the_app_and_stop_at_eight",
+            saved_swatches_reach_the_app_and_stop_at_eight,
+        ),
+        (
+            "a_selected_shape_offers_colour_and_thickness",
+            a_selected_shape_offers_colour_and_thickness,
         ),
         (
             "picked_hue_is_what_gets_added",

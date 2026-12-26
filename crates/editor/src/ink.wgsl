@@ -1,9 +1,16 @@
 @group(0) @binding(1) var<storage, read> palette: array<vec4<f32>>;
 @group(1) @binding(0) var<storage, read> points: array<vec2<u32>>;
+override full_precision: bool = false;
 
 struct Pt { pos: vec2<f32>, r: f32, color: u32, cont: bool };
 
 fn load(i: u32) -> Pt {
+    if (full_precision) {
+        let xy = bitcast<vec2<f32>>(points[2u * i]);
+        let zw = points[2u * i + 1u];
+        return Pt((xy + g.offset) * g.px_per_unit, bitcast<f32>(zw.x) * g.px_per_unit,
+                  zw.y & 0xffu, (zw.y & 0x100u) != 0u);
+    }
     let w = points[i];
     let world = vec2<f32>(f32(bitcast<i32>(w.x << 10u) >> 10u), f32(bitcast<i32>(w.y << 10u) >> 10u)) * 0.0625;
     return Pt((world + g.offset) * g.px_per_unit, f32(w.x >> 22u) * 0.0625 * g.px_per_unit,
@@ -101,7 +108,7 @@ fn ink_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -> V
     let ext = half + AA;
     let nrm = vec2<f32>(-tan.y, tan.x);
     let s = pos + tan * (cap * ext) + nrm * (side * ext);
-    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.clip = to_clip(s);
     out.color = palette[a.color];
     out.across = side * ext;
     out.along = abs(cap) * ext;
@@ -175,7 +182,7 @@ fn hl_box_vs(@builtin(vertex_index) vi: u32, @builtin(instance_index) ii: u32) -
     if (size.z * size.w < size.x * size.y) { u = axis; w = nrm; bmin = lo.zw; bmax = hi.zw; }
     let t = select(bmin - pad, bmax + pad, vec2<bool>((vi & 1u) == 1u, (vi & 2u) == 2u));
     let s = u * t.x + w * t.y;
-    out.clip = vec4<f32>(s.x / g.viewport.x * 2.0 - 1.0, 1.0 - s.y / g.viewport.y * 2.0, 0.0, 1.0);
+    out.clip = to_clip(s);
     out.color = palette[a.color];
     return out;
 }
@@ -193,11 +200,20 @@ fn grid_vs(@builtin(vertex_index) vi: u32) -> @builtin(position) vec4<f32> {
 
 @fragment
 fn grid_fs(@builtin(position) frag: vec4<f32>) -> @location(0) vec4<f32> {
-    let cell = (frag.xy / g.px_per_unit - g.offset) / g.grid_step;
+    let dot_phase = select(0.0, 12.0, g.pattern == 1u);
+    let cell = (frag.xy / g.px_per_unit - g.offset - dot_phase) / g.grid_step;
     let line = round(cell);
     let dist = abs(cell - line) * g.grid_step * g.px_per_unit;
     let cov = clamp(vec2<f32>(g.grid_line_px * 0.5 + 0.5) - dist, vec2<f32>(0.0), vec2<f32>(1.0));
     let odd = abs(line - 2.0 * floor(line * 0.5));
     let a = cov * mix(vec2<f32>(1.0), vec2<f32>(g.grid_minor_alpha), odd);
+    if g.pattern == 1u {
+        let circle = clamp(1.5 * g.grid_line_px + 0.5 - length(dist), 0.0, 1.0);
+        let alpha = select(1.0, g.grid_minor_alpha, any(odd > vec2<f32>(0.0)));
+        return g.grid_color * (circle * alpha);
+    }
+    if g.pattern == 2u {
+        return g.grid_color * a.y;
+    }
     return g.grid_color * max(a.x, a.y);
 }

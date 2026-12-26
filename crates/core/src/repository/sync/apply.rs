@@ -2,7 +2,7 @@ use std::{collections::HashSet, io};
 
 use super::{CONFLICT, Kind, Plan, RECOVERED, bad, file_key, kind, merge, revision, set_live};
 use crate::repository::{
-    Captured, DOC_EXT, OUTBOX, Repository, SYNC, Storage, SyncState,
+    Captured, DOC_EXT, OUTBOX, Repository, SYNC, Storage, SyncState, err,
     manifest::{DIR, Entry, NodeKind, SETTINGS_KEY, meta_key},
     outbox::{self, Op, OpKind},
     refs,
@@ -81,10 +81,9 @@ impl<S: Storage> Repository<S> {
                 .files
                 .get(&rid)
                 .map(|f| f.read().map(|b| b.into_owned()))
-                .transpose()?
-                .unwrap_or_default();
+                .transpose()?;
             let bytes = if kind(&node) == Kind::Doc {
-                merge(&base, &bytes)?
+                merge(base.as_deref(), &bytes, false)?
             } else {
                 bytes
             };
@@ -102,7 +101,7 @@ impl<S: Storage> Repository<S> {
                 .files
                 .insert(rid.clone(), super::SnapFile::Bytes(bytes));
             outbox.retain(|o| o.node_id.as_ref() != Some(id));
-            recovered.push((rid, revision(&base)));
+            recovered.push((rid, base.as_deref().and_then(revision)));
         }
         super::replay(&mut plan.snapshot.manifest, &self.manifest, &outbox)?;
         for op in &mut outbox {
@@ -139,8 +138,8 @@ impl<S: Storage> Repository<S> {
                 continue;
             }
             let current = match self.manifest.node(id) {
-                Some(old) => self.s.read(&file_key(old))?.unwrap_or_default(),
-                None => Vec::new(),
+                Some(old) => self.s.read(&file_key(old))?,
+                None => None,
             };
             let Some(downloaded) = plan.snapshot.files.get(id) else {
                 continue;
@@ -148,18 +147,20 @@ impl<S: Storage> Repository<S> {
             let downloaded = downloaded.read()?;
             let bytes = if kind(n) == Kind::Doc {
                 if replaces(&outbox, id) {
-                    current.clone()
-                } else if replaces(&captured.outbox, id) && !remaining.contains(id) {
-                    downloaded.into_owned()
+                    let local = current
+                        .as_deref()
+                        .ok_or_else(|| bad("Queued repository file is missing"))?;
+                    merge(Some(&downloaded), local, true)?
                 } else {
-                    merge(&current, &downloaded)?
+                    let replace = replaces(&captured.outbox, id) && !remaining.contains(id);
+                    merge(current.as_deref(), &downloaded, replace)?
                 }
             } else if remaining.contains(id) {
-                current.clone()
+                current.clone().unwrap_or_default()
             } else {
                 downloaded.into_owned()
             };
-            if bytes != current {
+            if bytes != current.as_deref().unwrap_or_default() {
                 writes.push(Write::Put(file_key(n), bytes));
                 changes.changed.push(id.into());
             }
@@ -181,12 +182,18 @@ impl<S: Storage> Repository<S> {
                     None => {
                         let mut u = HashSet::new();
                         for k in self.s.list(DIR)?.iter().filter(|k| k.ends_with(DOC_EXT)) {
-                            u.extend(refs(&self.s.read(k)?.unwrap_or_default()));
+                            let bytes = self.s.read(k)?.ok_or_else(|| {
+                                err(
+                                    io::ErrorKind::NotFound,
+                                    "document disappeared during media scan",
+                                )
+                            })?;
+                            u.extend(refs(&bytes)?);
                         }
                         for w in &writes {
                             if let Write::Put(k, b) = w {
                                 if k.ends_with(DOC_EXT) {
-                                    u.extend(refs(b));
+                                    u.extend(refs(b)?);
                                 }
                             }
                         }

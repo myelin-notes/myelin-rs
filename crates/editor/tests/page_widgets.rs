@@ -77,6 +77,8 @@ fn nodes_that_are_pictures_become_widgets() {
     let fig = Kind::Figure {
         src: "blob:1-0".into(),
         alt: "cat".into(),
+        width: None,
+        aspect: None,
         caption: "A cat".into(),
     };
     let ps = paras(&nodes(&[
@@ -90,13 +92,19 @@ fn nodes_that_are_pictures_become_widgets() {
         [Role::Widget, Role::Widget, Role::Widget, Role::Body]
     );
     assert_eq!(ps[0].widget, Some(Widget::Math("x^2".into())));
+    let Some(Widget::Figure {
+        src,
+        alt,
+        width,
+        caption,
+        ..
+    }) = &ps[1].widget
+    else {
+        panic!()
+    };
     assert_eq!(
-        ps[1].widget,
-        Some(Widget::Figure {
-            src: "blob:1-0".into(),
-            alt: "cat".into(),
-            caption: "A cat".into()
-        })
+        (&**src, &**alt, *width, &*caption.text),
+        ("blob:1-0", "cat", 1.0, "A cat")
     );
     assert_eq!(ps[2].widget, Some(Widget::Mermaid("graph TD".into())));
     assert!(ps[..3].iter().all(|p| p.text.is_empty()));
@@ -187,6 +195,7 @@ fn highlight_is_cached_per_language_and_source() {
         0,
         Kind::Code {
             lang: "rust".into(),
+            id: None,
         },
         "fn a() {}",
     )])[0];
@@ -244,6 +253,8 @@ fn widgets_are_unbreakable_blocks_scaled_to_a_page() {
             Kind::Figure {
                 src: src.into(),
                 alt: "a".into(),
+                width: None,
+                aspect: None,
                 caption: "cap".into(),
             },
             "",

@@ -1,5 +1,6 @@
 //! gpui-ce platform backend that runs this app on iOS and Android. Design: docs/platform-adapter.md.
 
+pub mod audio;
 pub mod back;
 mod bridge;
 pub mod folders;

@@ -158,6 +158,18 @@ impl Default for Settings {
 }
 
 impl Settings {
+    pub fn resolve_flag_type(&self, id: &str) -> Option<&Value> {
+        let definitions = self.flag_types.as_array()?;
+        definitions
+            .iter()
+            .find(|value| value.get("id").and_then(Value::as_str) == Some(id))
+            .or_else(|| {
+                definitions
+                    .iter()
+                    .find(|value| value.get("id").and_then(Value::as_str).is_some())
+            })
+    }
+
     pub fn get(&self, kind: SettingKind) -> Value {
         match kind {
             SettingKind::Colors => self.colors.clone(),

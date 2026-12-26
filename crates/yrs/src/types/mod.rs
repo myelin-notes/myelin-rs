@@ -173,13 +173,13 @@ impl TypeRef {
                 IndexScope::Root(name.into())
             } else {
                 IndexScope::Nested(ID::new(
-                    ClientID::new(decoder.read_var::<u64>()?),
+                    ClientID::decoded(decoder.read_var::<u64>()?)?,
                     decoder.read_var()?,
                 ))
             }
         } else {
             IndexScope::Relative(ID::new(
-                ClientID::new(decoder.read_var::<u64>()?),
+                ClientID::decoded(decoder.read_var::<u64>()?)?,
                 decoder.read_var()?,
             ))
         };
@@ -190,7 +190,7 @@ impl TypeRef {
                 IndexScope::Root(name.into())
             } else {
                 IndexScope::Nested(ID::new(
-                    ClientID::new(decoder.read_var::<u64>()?),
+                    ClientID::decoded(decoder.read_var::<u64>()?)?,
                     decoder.read_var()?,
                 ))
             }
@@ -198,7 +198,7 @@ impl TypeRef {
             start_scope.clone()
         } else {
             IndexScope::Relative(ID::new(
-                ClientID::new(decoder.read_var::<u64>()?),
+                ClientID::decoded(decoder.read_var::<u64>()?)?,
                 decoder.read_var()?,
             ))
         };
@@ -803,7 +803,10 @@ pub(crate) fn event_keys(
                             }
                         }
                     } else {
-                        let new_value = item.content.get_last().unwrap();
+                        // Damaged updates can leave a live map entry without a value.
+                        let Some(new_value) = item.content.get_last() else {
+                            continue;
+                        };
                         if let Some(prev) = prev.as_deref() {
                             if txn.has_deleted(&prev.id) {
                                 let old_value = prev.content.get_last().unwrap_or_default();

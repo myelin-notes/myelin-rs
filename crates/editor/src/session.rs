@@ -1,9 +1,10 @@
-use std::collections::HashMap;
+use std::{borrow::Cow, collections::HashMap};
 
 use myelin_core::{
+    anchor::Hang,
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
     camera::{Camera, MIN_ZOOM},
-    doc::{Document, ElementHandle, LayerId},
+    doc::{Document, ElementHandle, LayerId, TextFace},
     recognize::recognize,
     shape::{self, Shape},
     stroke::{self, P3},
@@ -11,23 +12,32 @@ use myelin_core::{
 };
 use web_time::Instant;
 
+mod clipboard;
+mod crop;
 mod eraser;
+mod flag;
+mod reorder;
 mod selection;
+mod transform;
 
 use crate::{
     blocks::{
         caps, latex,
-        page::flow::Flow,
+        page::flow::{Flow, reservations},
         shape::{self as shape_block, PointDrag},
+        text::controls::TextDefaults,
     },
-    palette::Palette,
+    palette::{self, SwatchTool, Swatches},
     pen::{Pen, StrokeBuilder},
     ruler::{Ruler, Side},
 };
 
+pub use clipboard::Clipboard;
 pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
-pub use selection::{AnchorUi, Handle, SELECT_PAD_PX};
-use selection::{Gesture, Selection};
+pub use reorder::can_reorder;
+use selection::{AnchorSite, Gesture, Selection, anchor_site};
+pub use selection::{AnchorUi, Handle, SELECT_PAD_PX, THICKNESS};
+pub use transform::{LATEX_SIZE, LATEX_STEP, Outline};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Phase {
@@ -47,6 +57,7 @@ pub enum Tool {
     Page,
     Highlighter,
     Eraser,
+    Flag,
 }
 
 impl Tool {
@@ -66,6 +77,18 @@ pub enum SelectMode {
     Lasso,
 }
 
+/// A finished stroke in the layout space of the page or PDF it lands on.
+fn in_frame<'a>(
+    doc: &Document,
+    frame: BlockId,
+    ink: &'a stroke::Encoded,
+) -> Option<Cow<'a, stroke::Encoded>> {
+    Some(match doc.frame_affine(frame) {
+        Some(affine) => Cow::Owned(stroke::Encoded(affine.inverse()?.record(&ink.0)?)),
+        None => Cow::Borrowed(ink),
+    })
+}
+
 fn own_id(e: &ElementHandle) -> Option<Id> {
     match e {
         ElementHandle::Block(id) | ElementHandle::Ink { id, .. } => Some(*id),
@@ -73,24 +96,12 @@ fn own_id(e: &ElementHandle) -> Option<Id> {
     }
 }
 
-/// The topmost page, other than `skip`, whose sheets `bounds` (x, y, w, h) touch, and the centre of the touch.
-fn page_overlap(
-    doc: &Document,
-    bounds: [f32; 4],
-    skip: Option<BlockId>,
-) -> Option<(BlockId, [f32; 2])> {
-    doc.layers()
-        .iter()
-        .rev()
-        .filter(|l| l.visible)
-        .find_map(|l| {
-            doc.blocks(l.id).iter().rev().find_map(|b| match &b.kind {
-                BlockKind::Page(p) if Some(b.id) != skip => {
-                    p.overlap(b.rect, bounds).map(|at| (b.id, at))
-                }
-                _ => None,
-            })
-        })
+pub(crate) fn world_ink_geometry(ink: myelin_core::doc::FallbackInk) -> stroke::Geometry {
+    if ink.wide.is_empty() {
+        stroke::Geometry::Packed(ink.points)
+    } else {
+        stroke::Geometry::Wide(ink.wide)
+    }
 }
 
 const FIT_MARGIN_PX: f32 = 48.0;
@@ -106,6 +117,8 @@ struct Pinch {
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub struct PenSettings {
     pub color: u8,
+    /// A custom colour, taking precedence over `color`.
+    pub custom: Option<[u8; 3]>,
     pub size: f32,
     pub dashed: bool,
     pub pressure: bool,
@@ -140,6 +153,7 @@ static PEN: InkProfile = InkProfile {
     style_options: true,
     defaults: PenSettings {
         color: 0,
+        custom: None,
         size: stroke::STROKE_WIDTH,
         dashed: false,
         pressure: true,
@@ -155,6 +169,7 @@ static HIGHLIGHTER: InkProfile = InkProfile {
     style_options: false,
     defaults: PenSettings {
         color: 3,
+        custom: None,
         size: 36.0,
         dashed: false,
         pressure: false,
@@ -178,17 +193,30 @@ pub struct Session {
     pub eraser: EraserSettings,
     /// Apply a hardware eraser switch the moment it happens, even mid-stroke, instead of when the pen lifts.
     pub pen_barrel_immediate: bool,
-    pub palette: Palette,
+    pub swatches: Swatches,
+    pub text_style: TextDefaults,
     pub camera: Camera,
     pub flow: Flow,
     /// Resolved output geometry before drag previews. Never synced to the document.
     pub(crate) output_rects: HashMap<BlockId, [f32; 4]>,
     pub tool: Tool,
     pub selected: Option<ElementHandle>,
+    crop: Option<crop::Crop>,
+    /// The repository's flag types as last published, never empty once a view has run.
+    pub flag_types: Vec<crate::blocks::flag::FlagType>,
+    /// The type the flag tool places; empty or unknown means the first one.
+    pub flag_type: String,
+    /// The localized "file, page" label of a flag placed on a PDF, with `{file}` and `{page}`.
+    pub flag_pdf_label: String,
+    last_flag: Option<BlockId>,
     pub select_mode: SelectMode,
     /// Touch-first layout: a tap passes through strokes and shapes, which only a marquee or lasso picks up, so a stray tap
     /// among handwriting doesn't grab it.
     pub tap_through_ink: bool,
+    /// Held while a pointer gesture runs: frees a corner's aspect, and snaps a rotation to 15°.
+    pub shift: bool,
+    /// The finger dragging the selection or a handle instead of panning.
+    finger_drag: Option<u64>,
     pub zoom_locked: bool,
     pub ruler: Ruler,
     /// The pointer dragging the ruler, keyed like the view's HUD pointers: (is touch, id).
@@ -201,6 +229,7 @@ pub struct Session {
     active: Option<LayerId>,
     sel: Selection,
     live: Option<(u64, StrokeBuilder)>,
+    live_custom: Option<[u8; 3]>,
     // The stroke that held still and became a shape, steered by this pointer until it lifts.
     snapped: Option<u64>,
     hold: Option<([f32; 2], Option<Instant>)>,
@@ -214,6 +243,8 @@ pub struct Session {
     erasing: eraser::Erasing,
     hardware: eraser::Hardware,
     previous: Option<Tool>,
+    /// The last copy pasted and how many times, so repeats cascade.
+    pasted: Option<(std::rc::Rc<Clipboard>, u32)>,
 }
 
 impl Session {
@@ -252,26 +283,44 @@ impl Session {
     }
 
     pub fn select_color(&mut self, index: u8) {
-        self.ink_mut().color = index;
+        let ink = self.ink_mut();
+        (ink.color, ink.custom) = (index, None);
     }
 
-    /// Adds `rgb` to the palette and selects it; None when every slot is taken.
-    pub fn add_color(&mut self, rgb: [u8; 3]) -> Option<u8> {
-        let i = self.palette.add(rgb)?;
-        self.ink_mut().color = i;
-        Some(i)
+    pub fn select_custom(&mut self, rgb: [u8; 3]) {
+        self.ink_mut().custom = Some(rgb);
     }
 
-    pub fn remove_color(&mut self, index: u8) {
-        self.palette.remove(index);
-        for (s, profile) in [
-            (&mut self.pen, &PEN),
-            (&mut self.highlighter.0, &HIGHLIGHTER),
-        ] {
-            if s.color == index {
-                s.color = profile.defaults.color;
-            }
+    fn swatch_tool(&self) -> SwatchTool {
+        if self.tool == Tool::Highlighter {
+            SwatchTool::Highlighter
+        } else {
+            SwatchTool::Pen
         }
+    }
+
+    /// Saves a swatch for the ink tool in hand and selects it.
+    pub fn add_color(&mut self, rgb: [u8; 3]) {
+        self.swatches.add(self.swatch_tool(), rgb);
+        self.select_custom(rgb);
+    }
+
+    /// Forgets a swatch; a tool using it returns to its default. Nothing already drawn changes.
+    pub fn remove_color(&mut self, tool: SwatchTool, rgb: [u8; 3]) {
+        self.swatches.remove(tool, rgb);
+        let (settings, profile) = match tool {
+            SwatchTool::Pen => (&mut self.pen, &PEN),
+            SwatchTool::Highlighter => (&mut self.highlighter.0, &HIGHLIGHTER),
+            SwatchTool::Text => return,
+        };
+        if settings.custom == Some(rgb) {
+            (settings.color, settings.custom) = (profile.defaults.color, None);
+        }
+    }
+
+    /// The live stroke's index and custom colour, which the document may not hold yet.
+    pub fn live_color(&self) -> Option<(u8, [u8; 3])> {
+        Some((self.live.as_ref()?.1.pen().color, self.live_custom?))
     }
 
     pub fn set_pen_size(&mut self, size: f32) {
@@ -305,7 +354,22 @@ impl Session {
     }
 
     pub fn tick(&mut self, doc: &mut Document, now: Instant) {
+        self.sync_crop(doc);
         self.camera.tick(now);
+        self.sync_selection_locks(doc);
+        if self
+            .editing
+            .is_some_and(|id| doc.is_locked(&ElementHandle::Block(id)))
+        {
+            self.set_editing(doc, None);
+        }
+        if self
+            .active_layer(doc)
+            .is_some_and(|layer| doc.layer_locked(layer))
+            && let Some((id, _)) = &self.live
+        {
+            self.stroke_end(doc, *id, false);
+        }
         self.flush_erase(doc);
         if let Some((_, since)) = &mut self.hold {
             let since = *since.get_or_insert(now);
@@ -325,9 +389,12 @@ impl Session {
         let pen = xy[xy.len() - 1];
         let (id, live) = (*id, b.pen());
         let layer = self.target_layer(doc);
+        let color = self.live_custom.map_or(live.color, |rgb| {
+            palette::declare(doc, rgb) | (live.color & stroke::HIGHLIGHT)
+        });
         let kind = BlockKind::Shape {
             shape,
-            color: live.color.into(),
+            color: color.into(),
             size: live.width,
             dashed: live.dashed,
             filled: false,
@@ -348,7 +415,7 @@ impl Session {
         self.live.iter().flat_map(|(_, b)| b.points())
     }
 
-    fn stroke_begin(&mut self, id: u64, pos: [f32; 2], pressure: f32) {
+    fn stroke_begin(&mut self, doc: &Document, id: u64, pos: [f32; 2], pressure: f32) {
         if self.live.is_some() {
             return;
         }
@@ -363,8 +430,9 @@ impl Session {
             pressure: s.pressure,
             streamline_px: s.stabilization as f32 * 0.6,
             dashed: s.dashed,
-            color: s.color | flag,
+            color: s.custom.map_or(s.color, |rgb| palette::peek(doc, rgb)) | flag,
         };
+        self.live_custom = s.custom;
         self.live = Some((id, StrokeBuilder::new(pen, pressure)));
         self.stroke_point(id, pos, pressure, false);
     }
@@ -401,21 +469,37 @@ impl Session {
             return;
         }
         self.hold = None;
-        let Some((_, b)) = self.live.take() else {
+        let Some((_, mut b)) = self.live.take() else {
             return;
         };
-        if commit {
-            if let Some((packed, ends)) = b.finish() {
-                // A stroke that starts or ends on a page hangs from its text.
+        if commit
+            && !self
+                .active_layer(doc)
+                .is_some_and(|layer| doc.layer_locked(layer))
+        {
+            if let Some(rgb) = self.live_custom {
+                let flag = b.pen().color & stroke::HIGHLIGHT;
+                b.set_color(palette::declare(doc, rgb) | flag);
+            }
+            if let Some((geometry, ends)) = b.finish_record() {
                 let anchored = ends.iter().find_map(|p| {
                     let at = [p[0], p[1]];
-                    let (page, _) = page_overlap(doc, [at[0], at[1], 0.0, 0.0], None)?;
-                    let (node, origin) = self.spot(doc, page, at, false, None)?;
-                    doc.add_anchored_stroke(page, &packed, node, origin, false, 0.0)
+                    match anchor_site(doc, None, [at[0], at[1], 0., 0.])? {
+                        AnchorSite::Text(page, _) => {
+                            let (node, origin) = self.spot(doc, page, at, false, None)?;
+                            let local = in_frame(doc, page, &geometry)?;
+                            doc.add_anchored_stroke_geometry(page, &*local, node, origin)
+                        }
+                        AnchorSite::Pdf(frame, page) => {
+                            let layer = self.target_layer(doc);
+                            let local = in_frame(doc, frame, &geometry)?;
+                            doc.add_pdf_ink(frame, page, layer, &*local)
+                        }
+                    }
                 });
                 if anchored.is_none() {
                     let layer = self.target_layer(doc);
-                    doc.add_stroke(layer, &packed);
+                    doc.add_stroke_geometry(layer, &geometry);
                 }
             }
         }
@@ -458,7 +542,14 @@ impl Session {
             return;
         }
         match phase {
-            Phase::Started if !predicted => self.stroke_begin(id, pos, pressure),
+            Phase::Started if !predicted => {
+                if !self
+                    .active_layer(doc)
+                    .is_some_and(|layer| doc.layer_locked(layer))
+                {
+                    self.stroke_begin(doc, id, pos, pressure);
+                }
+            }
             Phase::Started | Phase::Moved => self.stroke_point(id, pos, pressure, predicted),
             Phase::Ended => {
                 if !predicted {
@@ -486,6 +577,38 @@ impl Session {
         self.camera.begin_pan(now);
     }
 
+    /// A first finger on the selection or its handles drags it; a second one ends that and pinches.
+    fn finger_selection(
+        &mut self,
+        doc: &mut Document,
+        id: u64,
+        phase: Phase,
+        pos: [f32; 2],
+        first: bool,
+    ) -> bool {
+        match self.finger_drag {
+            Some(held) if held == id => {
+                self.select_pointer(doc, phase, pos);
+                if matches!(phase, Phase::Ended | Phase::Cancelled) {
+                    self.finger_drag = None;
+                }
+                true
+            }
+            Some(_) => {
+                self.select_pointer(doc, Phase::Cancelled, pos);
+                self.finger_drag = None;
+                false
+            }
+            None if first && phase == Phase::Started && self.on_selection(doc, pos) => {
+                self.camera.cancel_inertia();
+                self.finger_drag = Some(id);
+                self.select_pointer(doc, phase, pos);
+                true
+            }
+            None => false,
+        }
+    }
+
     pub fn touch(
         &mut self,
         doc: &mut Document,
@@ -499,6 +622,9 @@ impl Session {
             return;
         }
         let ended = matches!(phase, Phase::Ended | Phase::Cancelled);
+        if self.finger_selection(doc, id, phase, pos, first) {
+            return;
+        }
         let known = self.fingers.iter().position(|f| f.0 == id);
         self.finger_tap = match (phase, self.finger_tap) {
             (Phase::Started, _) => {
@@ -614,9 +740,10 @@ impl Session {
             l.stroke_bounds()
                 .iter()
                 .for_each(|s| add([s[0], s[1], s[2] - s[0], s[3] - s[1]]));
-            doc.blocks(l.id)
-                .iter()
-                .for_each(|k| add(self.block_rect(k)));
+            doc.blocks(l.id).iter().for_each(|k| {
+                let rect = self.block_rect(k);
+                add(self.block_affine(k).map_or(rect, |a| a.bounds(rect)))
+            });
         }
         self.camera.cancel_inertia();
         if b[0] > b[2] {
@@ -648,15 +775,22 @@ impl Session {
 
     pub fn clear(&mut self, doc: &mut Document) {
         self.reset();
+        let peer = doc.peer_id().to_owned();
         *doc = Document::new();
+        doc.set_peer_id(&peer);
+        doc.enable_canvas_history();
     }
 
     pub fn reset(&mut self) {
         let camera = std::mem::take(&mut self.camera);
-        let palette = std::mem::take(&mut self.palette);
+        let swatches = std::mem::take(&mut self.swatches);
         *self = Self {
             camera,
-            palette,
+            swatches,
+            text_style: Default::default(),
+            flag_types: std::mem::take(&mut self.flag_types),
+            flag_type: std::mem::take(&mut self.flag_type),
+            flag_pdf_label: std::mem::take(&mut self.flag_pdf_label),
             tool: self.tool,
             pen: self.pen,
             highlighter: self.highlighter,
@@ -703,6 +837,7 @@ impl Session {
 
     /// Ending or switching an edit removes the previous block if it was left empty.
     pub fn set_editing(&mut self, doc: &mut Document, id: Option<BlockId>) {
+        let id = id.filter(|id| !doc.is_locked(&ElementHandle::Block(*id)));
         let prev = std::mem::replace(&mut self.editing, id);
         if prev != id {
             self.edit_size = match id.and_then(|id| doc.find_block(id)).map(|(_, e)| &e.kind) {
@@ -727,7 +862,10 @@ impl Session {
             | BlockKind::Audio { .. }
             | BlockKind::Page(_)
             | BlockKind::Shape { .. }
-            | BlockKind::CodeOutput { .. } => None,
+            | BlockKind::CodeOutput { .. }
+            | BlockKind::Widget { .. }
+            | BlockKind::Image(_)
+            | BlockKind::Flag { .. } => None,
         }
     }
 
@@ -736,7 +874,9 @@ impl Session {
         let Some((_, el)) = self.editing.and_then(|id| doc.find_block(id)) else {
             return;
         };
-        if Self::edit_text(&el.kind).is_none_or(|t| t == typed) {
+        if doc.is_locked(&ElementHandle::Block(el.id))
+            || Self::edit_text(&el.kind).is_none_or(|t| t == typed)
+        {
             return;
         }
         let (id, rect, kind) = (el.id, el.rect, el.kind.clone());
@@ -766,13 +906,8 @@ impl Session {
         let Some((_, el)) = doc.find_block(id) else {
             return false;
         };
-        let mut rect = el.rect;
-        if (rect[3] - h).abs() <= 0.01 {
-            return false;
-        }
-        rect[3] = h;
-        doc.set_rect(&ElementHandle::Block(id), rect);
-        true
+        // As the pin, a box grows to fit and keeps the height it has.
+        h - el.rect[3] > 0.01 && doc.set_block_layout_height(id, h)
     }
 
     /// Re-flows pages and writes their origins and heights into `doc`; true when it changed.
@@ -780,7 +915,7 @@ impl Session {
         self.flow.sync(doc, |b| self.block_rect(b))
     }
 
-    /// The node index and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
+    /// The place in the text and frame-local origin of an element dropped at world `at` on `page`. A space-making element hangs before the
     /// node under `at` (after the last one when `at` is below the text). `own` is the element's id: its current gap is not part of
     /// the layout it is being placed in, so a point inside the gap means the text after it, and positions below it move up by its height.
     fn spot(
@@ -790,7 +925,7 @@ impl Session {
         at: [f32; 2],
         space: bool,
         own: Option<Id>,
-    ) -> Option<(usize, [f32; 2])> {
+    ) -> Option<(Hang, [f32; 2])> {
         let (
             _,
             Block {
@@ -805,30 +940,33 @@ impl Session {
         let slots = doc.page_slots(page);
         let laid = self.flow.laid(page, p, rect[2], &slots)?;
         let n = laid.paras.len();
+        // As the pin, a shared gap stays while one of its members is dragged.
         let own = own.and_then(|id| {
             let k = slots
                 .iter()
-                .filter(|s| s.gap.is_some())
-                .position(|s| s.id == id)?;
-            let s = slots.iter().find(|s| s.id == id)?;
-            Some((s.node.min(n), s.gap?, *laid.gaps.get(k)?))
+                .position(|s| s.id == id && s.shared.is_none())?;
+            let (s, gap) = (&slots[k], reservations(&slots).1[k]?);
+            Some((s.node.min(n), s.gap?, *laid.gaps.get(gap)?))
         });
+        let at = doc.frame_point(page, at)?;
         let mut local = [at[0] - rect[0], at[1] - rect[1]];
         if let Some((_, h, top)) = own.filter(|o| local[1] >= o.2 && local[1] < o.2 + o.1) {
             local[1] = top + h;
         }
         let shift = |idx: usize| own.filter(|o| o.0 < n && o.0 <= idx).map_or(0.0, |o| o.1);
-        let idx = laid.hit(local).pos.node;
         if !space {
-            return Some((idx, [0.0, laid.node_top(idx) - shift(idx)]));
+            let hang = laid.hang_at(local);
+            let top = laid.node_top(hang.node) - shift(hang.node);
+            return Some((hang, [0.0, top]));
         }
+        let idx = laid.hit(local).pos.node;
         if let Some((bottom, gap)) = laid.end().filter(|e| local[1] > e.0) {
-            return Some((n, [0.0, bottom + gap - shift(n)]));
+            return Some((n.into(), [0.0, bottom + gap - shift(n)]));
         }
-        Some((idx, [0.0, laid.node_top(idx) - shift(idx)]))
+        Some((idx.into(), [0.0, laid.node_top(idx) - shift(idx)]))
     }
 
-    fn attach(
+    pub(crate) fn attach(
         &self,
         doc: &mut Document,
         e: &ElementHandle,
@@ -846,7 +984,25 @@ impl Session {
         let Some((page, space)) = doc.anchored(&e) else {
             return e;
         };
-        let touch = doc.bounds(&e).and_then(|b| match doc.find_block(page)? {
+        if matches!(&e, ElementHandle::Ink { page, id } if doc.pdf_ink_target(*page, *id).is_some())
+            || matches!(
+                doc.find_block(page),
+                Some((
+                    _,
+                    Block {
+                        kind: BlockKind::Pdf { .. },
+                        ..
+                    }
+                ))
+            )
+        {
+            return e;
+        }
+        let shown = doc.bounds(&e).and_then(|b| match doc.frame_affine(page) {
+            Some(affine) => Some(affine.inverse()?.bounds(b)),
+            None => Some(b),
+        });
+        let touch = shown.and_then(|b| match doc.find_block(page)? {
             (
                 _,
                 Block {
@@ -854,7 +1010,9 @@ impl Session {
                     rect,
                     ..
                 },
-            ) => p.overlap(*rect, b),
+            ) => p
+                .overlap(*rect, b)
+                .map(|at| doc.frame_affine(page).map_or(at, |a| a.apply(at))),
             _ => None,
         });
         let moved = match touch {
@@ -967,11 +1125,14 @@ impl Session {
             }
             Phase::Cancelled => self.tap = None,
             Phase::Ended => {
-                if self.tap.take().is_none_or(|(i, _)| i != id) {
+                let Some((_, from)) = self.tap.take().filter(|(i, _)| *i == id) else {
                     return;
-                }
+                };
                 let world = self.camera.screen_to_world(pos);
                 let tool = self.tool;
+                if tool == Tool::Flag {
+                    return self.place_flag(doc, from, pos);
+                }
                 let hit = doc.hit(world, 0.0, false, |k| caps(k).tool == Some(tool));
                 let id = match hit {
                     Some(ElementHandle::Block(id)) => Some(id),
@@ -989,16 +1150,29 @@ impl Session {
                                 let page = Page::custom();
                                 ([680.0, page.page_h], BlockKind::Page(page))
                             }
-                            _ => (
-                                [240.0, 32.0],
-                                BlockKind::Text {
+                            _ => {
+                                let style = &self.text_style;
+                                let rgb = style.color;
+                                let color =
+                                    rgb.map_or(0, |rgb| crate::palette::declare(doc, rgb));
+                                let kind = BlockKind::Text {
                                     text: String::new(),
-                                    size: 24.0,
-                                    color: 0,
-                                },
-                            ),
+                                    size: f32::from(style.size),
+                                    color: color.into(),
+                                };
+                                ([200.0, 80.0], kind)
+                            }
                         };
-                        doc.add_block(layer, [world[0], world[1], size[0], size[1]], kind)
+                        let rect = [world[0], world[1], size[0], size[1]];
+                        if tool == Tool::Text {
+                            let face = TextFace {
+                                family: Some(self.text_style.family.as_str().into()),
+                                ..Default::default()
+                            };
+                            doc.add_text_block(layer, rect, kind, &face)
+                        } else {
+                            doc.add_block(layer, rect, kind)
+                        }
                     }
                 };
                 self.selected = id.map(ElementHandle::Block);

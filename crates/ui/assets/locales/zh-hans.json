@@ -1171,6 +1171,7 @@
       "canvasTools": "画布工具"
     },
     "selectionToolbar": {
+      "resizeImage": "调整图片大小",
       "anchor": "锚定到页面",
       "unanchor": "取消页面锚定",
       "makeSpace": "在页面中留出空间",
@@ -1190,7 +1191,8 @@
       "finishEditingPoints": "完成节点编辑",
       "fillShape": "填充形状",
       "bold": "粗体",
-      "italic": "斜体"
+      "italic": "斜体",
+      "rotate": "旋转"
     },
     "pdfNavigator": {
       "previousPage": "上一页",
@@ -1229,7 +1231,8 @@
         "label": "音频",
         "description": "录制或导入语音备忘"
       },
-      "importPdf": "导入 PDF"
+      "importPdf": "导入 PDF",
+      "importImage": "导入图片"
     },
     "camera": {
       "requesting": "正在打开相机…",
@@ -1390,7 +1393,8 @@
       "colRight": "右移列",
       "alignLeft": "左对齐",
       "alignCenter": "居中",
-      "alignRight": "右对齐"
+      "alignRight": "右对齐",
+      "resizeColumn": "调整列宽"
     },
     "textToolbar": {
       "code": "代码"

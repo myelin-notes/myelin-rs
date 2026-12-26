@@ -1193,6 +1193,7 @@
       "canvasTools": "Outils du canevas"
     },
     "selectionToolbar": {
+      "resizeImage": "Redimensionner l’image",
       "anchor": "Ancrer à la page",
       "unanchor": "Détacher de la page",
       "makeSpace": "Réserver de l’espace dans la page",
@@ -1212,7 +1213,8 @@
       "finishEditingPoints": "Terminer la modification des points",
       "fillShape": "Remplir la forme",
       "bold": "Gras",
-      "italic": "Italique"
+      "italic": "Italique",
+      "rotate": "Faire pivoter"
     },
     "pdfNavigator": {
       "previousPage": "Page précédente",
@@ -1251,7 +1253,8 @@
         "label": "Audio",
         "description": "Enregistrer ou importer un mémo vocal"
       },
-      "importPdf": "Importer un PDF"
+      "importPdf": "Importer un PDF",
+      "importImage": "Importer une image"
     },
     "camera": {
       "requesting": "Ouverture de la caméra...",
@@ -1413,7 +1416,8 @@
       "colRight": "Colonne à droite",
       "alignLeft": "Gauche",
       "alignCenter": "Centre",
-      "alignRight": "Droite"
+      "alignRight": "Droite",
+      "resizeColumn": "Redimensionner la colonne"
     },
     "textToolbar": {
       "code": "Code"

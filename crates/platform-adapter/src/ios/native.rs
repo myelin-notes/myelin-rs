@@ -11,6 +11,7 @@ use gpui::{ForegroundExecutor, Task};
 
 unsafe extern "C" {
     fn mobl_clipboard_text() -> *mut c_char;
+    fn mobl_clipboard_html() -> *mut c_char;
     fn mobl_clipboard_image(length: *mut usize) -> *mut u8;
     fn mobl_clipboard_set_text(text: *const c_char);
     fn mobl_clipboard_set_image(bytes: *const u8, length: usize);
@@ -38,6 +39,10 @@ fn take_string(pointer: *mut c_char) -> Option<String> {
 
 pub(super) fn clipboard_text() -> Option<String> {
     take_string(unsafe { mobl_clipboard_text() })
+}
+
+pub(super) fn clipboard_html() -> Option<String> {
+    take_string(unsafe { mobl_clipboard_html() })
 }
 
 /// PNG bytes.

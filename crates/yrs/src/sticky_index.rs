@@ -153,6 +153,15 @@ impl StickyIndex {
     /// assert_ne!(off2.index, off.index); // offset index changed due to new insert above
     /// ```
     pub fn get_offset<T: ReadTxn>(&self, txn: &T) -> Option<Offset> {
+        self.offset(txn, true)
+    }
+
+    /// Like [Self::get_offset], but ignores links to redone items, which only the undoing replica has.
+    pub fn get_offset_unredone<T: ReadTxn>(&self, txn: &T) -> Option<Offset> {
+        self.offset(txn, false)
+    }
+
+    fn offset<T: ReadTxn>(&self, txn: &T, redone: bool) -> Option<Offset> {
         let mut branch = None;
         let mut index = 0;
 
@@ -163,7 +172,11 @@ impl StickyIndex {
                     // type does not exist yet
                     return None;
                 }
-                let right = store.follow_redone(right_id);
+                let right = if redone {
+                    store.follow_redone(right_id)
+                } else {
+                    store.blocks.get_item_clean_start(right_id)
+                };
                 if let Some(right) = right {
                     if let Some(b) = right.ptr.parent.as_branch() {
                         branch = Some(b.clone());
@@ -237,6 +250,26 @@ impl StickyIndex {
         }
     }
 
+    /// Current ID behind a relative position, following redone copies.
+    pub fn item_id<T: ReadTxn>(&self, txn: &T) -> Option<ID> {
+        let item = txn.store().follow_redone(self.id()?)?;
+        Some(ID::new(item.ptr.id.client, item.ptr.id.clock + item.start))
+    }
+
+    /// The same position in the redone copy of what it names, `None` when there is no copy.
+    pub fn redone<T: ReadTxn>(&self, txn: &T) -> Option<Self> {
+        let (IndexScope::Relative(id) | IndexScope::Nested(id)) = &self.scope else {
+            return None;
+        };
+        let item = txn.store().follow_redone(id)?;
+        let copy = ID::new(item.ptr.id.client, item.ptr.id.clock + item.start);
+        let scope = match &self.scope {
+            IndexScope::Relative(_) => IndexScope::Relative(copy),
+            _ => IndexScope::Nested(copy),
+        };
+        (copy != *id).then(|| Self::new(scope, self.assoc))
+    }
+
     pub fn at<T: ReadTxn>(
         txn: &T,
         branch: BranchPtr,
@@ -288,6 +321,35 @@ impl StickyIndex {
                 IndexScope::from_branch(branch)
             };
             Some(Self::new(context, assoc))
+        }
+    }
+
+    /// Reads the live binary item at a right-associated relative position
+    /// without computing its numeric index in the parent sequence.
+    pub fn with_binary_item<T: ReadTxn, B: AsRef<Branch>, R>(
+        &self,
+        txn: &T,
+        expected_parent: &B,
+        read: impl FnOnce(&[u8]) -> R,
+    ) -> Option<R> {
+        let (IndexScope::Relative(id), Assoc::After) = (&self.scope, self.assoc) else {
+            return None;
+        };
+        let item = txn.store().follow_redone(id)?;
+        let parent = item.ptr.parent.as_branch()?;
+        if item.is_deleted()
+            || parent.item.is_some_and(|parent| parent.is_deleted())
+            || !std::ptr::eq(parent.as_ref(), expected_parent.as_ref())
+        {
+            return None;
+        }
+        match &item.ptr.content {
+            ItemContent::Binary(bytes) => Some(read(bytes)),
+            ItemContent::Any(values) => match values.get(item.start as usize)? {
+                crate::Any::Buffer(bytes) => Some(read(bytes)),
+                _ => None,
+            },
+            _ => None,
         }
     }
 
@@ -516,7 +578,7 @@ impl Decode for IndexScope {
         let tag: u8 = decoder.read_var()?;
         match tag {
             0 => {
-                let client = ClientID::new(decoder.read_var::<u64>()?);
+                let client = ClientID::decoded(decoder.read_var::<u64>()?)?;
                 let clock = decoder.read_var()?;
                 Ok(IndexScope::Relative(ID::new(client, clock)))
             }
@@ -525,7 +587,7 @@ impl Decode for IndexScope {
                 Ok(IndexScope::Root(type_name.into()))
             }
             2 => {
-                let client = ClientID::new(decoder.read_var::<u64>()?);
+                let client = ClientID::decoded(decoder.read_var::<u64>()?)?;
                 let clock = decoder.read_var()?;
                 Ok(IndexScope::Nested(ID::new(client, clock)))
             }
@@ -630,8 +692,45 @@ impl Decode for Assoc {
 pub trait IndexedSequence: AsRef<Branch> {
     /// Returns a [StickyIndex] equivalent to a human-readable `index`.
     /// Returns `None` if `index` is beyond the length of current sequence.
-    fn sticky_index<T: ReadTxn>(&self, txn: &T, index: u32, assoc: Assoc) -> Option<StickyIndex> {
+    fn sticky_index<T: ReadTxn>(
+        &self,
+        txn: &T,
+        index: u32,
+        assoc: Assoc,
+    ) -> Option<StickyIndex> {
         StickyIndex::at(txn, BranchPtr::from(self.as_ref()), index, assoc)
+    }
+
+    /// Visits live binary values in one pass as `(index, ID, bytes)` until `visit` returns false.
+    fn for_each_binary<T: ReadTxn>(&self, txn: &T, mut visit: impl FnMut(u32, ID, &[u8]) -> bool) {
+        let encoding = txn.store().offset_kind;
+        let mut index = 0;
+        let mut next = self.as_ref().start;
+        while let Some(item) = next.as_deref() {
+            if !item.is_deleted() && item.is_countable() {
+                let id = *item.id();
+                match &item.content {
+                    ItemContent::Binary(bytes) => {
+                        if !visit(index, id, bytes) {
+                            return;
+                        }
+                    }
+                    ItemContent::Any(values) => {
+                        for (k, value) in (0..).zip(values.iter()) {
+                            if let crate::Any::Buffer(bytes) = value {
+                                let id = ID::new(id.client, id.clock + k);
+                                if !visit(index + k, id, bytes) {
+                                    return;
+                                }
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+                index += item.content_len(encoding);
+            }
+            next = item.right;
+        }
     }
 }
 

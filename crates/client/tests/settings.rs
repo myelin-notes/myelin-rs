@@ -1,7 +1,7 @@
 use std::{cell::RefCell, rc::Rc};
 
 use client::{prefs::Prefs, repository, settings, sync, tab_bar::Shell};
-use editor::Editor;
+use editor::{CanvasPattern, Editor};
 use gpui::{AppContext as _, Entity};
 use myelin_core::repository::RepositoryConfig;
 use ui::{
@@ -60,6 +60,7 @@ fn choices_apply_and_persist() {
     ui.click("settings-language-fr");
     assert_eq!(ui.cx.update(|cx| ui::i18n::locale(cx)), "fr");
 
+    ui.click("settings-rail-input");
     ui.click("settings-pen-barrel");
     let editor = editor.borrow().clone().unwrap();
     assert!(ui.cx.update(|cx| editor.read(cx).pen_barrel_immediate(cx)));
@@ -126,6 +127,7 @@ fn clicking_the_pen_row_or_its_switch_toggles_it() {
                 .pen_barrel_immediate(cx)
         })
     };
+    ui.click("settings-rail-input");
     let knob = ui
         .get("settings-pen-barrel")
         .bounds
@@ -388,6 +390,59 @@ fn transcription_arrows_select_the_next_ready_model() {
     );
 }
 
+const PIXEL: &[u8] = b"\x89\x50\x4e\x47\x0d\x0a\x1a\x0a\x00\x00\x00\x0d\x49\x48\x44\x52\x00\x00\x00\x01\x00\x00\x00\x01\x08\x06\x00\x00\x00\x1f\x15\xc4\x89\x00\x00\x00\x0d\x49\x44\x41\x54\x78\x9c\x63\xe0\xe4\x60\xff\x0f\x00\x01\x4e\x01\x18\x29\x9f\x35\xc7\x00\x00\x00\x00\x49\x45\x4e\x44\xae\x42\x60\x82";
+
+fn canvas_style_defaults_are_device_prefs_that_the_canvas_inherits() {
+    let path = tmp("canvas-style");
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    // A value from another version that this one cannot read is left alone.
+    std::fs::write(&path, r#"{"canvas-pattern-color-mode":"gradient"}"#).unwrap();
+    let appearance = |ui: &mut Harness, editor: &Entity<Editor>| {
+        ui.cx.update(|cx| editor.read(cx).canvas_appearance(cx))
+    };
+    let (mut ui, slot) = open(path.clone());
+    let editor = slot.borrow_mut().take().unwrap();
+    assert_eq!(appearance(&mut ui, &editor).pattern, CanvasPattern::Dots);
+
+    ui.click("tab-bar-settings");
+    ui.click("settings-canvas-style-pattern-lines");
+    ui.click("settings-canvas-style-background-custom");
+    ui.click("settings-canvas-style-picker-apply");
+    ui.click("settings-canvas-style-pattern-image");
+    let file = path.with_file_name("tile.png");
+    std::fs::write(&file, PIXEL).unwrap();
+    ui.choose_paths(vec![file]);
+
+    let saved = Prefs::open(path.clone());
+    for (key, value) in [
+        ("canvas-background", "image"),
+        ("canvas-background-color-mode", "custom"),
+        ("canvas-background-color", "#f7f9fb"),
+        ("canvas-pattern-color-mode", "gradient"),
+    ] {
+        assert_eq!(saved.get::<String>(key).as_deref(), Some(value), "{key}");
+    }
+    let image: serde_json::Value = saved.get("canvas-background-image").unwrap();
+    assert_eq!(
+        (image["width"].as_f64(), image["height"].as_f64()),
+        (Some(0.5), Some(0.5))
+    );
+    let drawn = appearance(&mut ui, &editor);
+    assert_eq!(drawn.pattern, CanvasPattern::Image);
+    assert_eq!(drawn.background, Some([0xf7, 0xf9, 0xfb]));
+    assert!(drawn.tile.is_some());
+
+    // A fresh start reads them back, and the canvas's own field wins over them.
+    drop(editor);
+    drop(ui);
+    let (mut ui, slot) = open(path);
+    let editor = slot.borrow_mut().take().unwrap();
+    assert_eq!(appearance(&mut ui, &editor), drawn);
+    ui.click("canvas-style");
+    ui.click("canvas-style-pattern-grid");
+    assert_eq!(appearance(&mut ui, &editor).pattern, CanvasPattern::Grid);
+}
+
 fn main() {
     // The sync worker opens its repository under the app data dir, which follows HOME.
     // SAFETY: nothing else is running yet.
@@ -450,6 +505,10 @@ fn main() {
         (
             "scroll_without_a_wheel_event_moves_the_highlight",
             scroll_without_a_wheel_event_moves_the_highlight,
+        ),
+        (
+            "canvas_style_defaults_are_device_prefs_that_the_canvas_inherits",
+            canvas_style_defaults_are_device_prefs_that_the_canvas_inherits,
         ),
     ]);
 }

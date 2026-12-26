@@ -58,10 +58,7 @@ fn empty_and_oversized_bitmaps_get_no_rect() {
 #[test]
 fn layout_recomputes_only_when_inputs_change() {
     let mut c = Cache::default();
-    let id = BlockId {
-        counter: 0,
-        client: 1,
-    };
+    let id = BlockId::from_u128(1);
     let mut runs = 0;
     let mut get = |c: &mut Cache<u32>, text: &str, size, w| {
         c.get(id, text, size, w, || {
@@ -81,9 +78,7 @@ fn layout_recomputes_only_when_inputs_change() {
 #[test]
 fn eviction_keeps_recently_used() {
     let mut c = Cache::default();
-    let ids: Vec<BlockId> = (0..10)
-        .map(|counter| BlockId { counter, client: 1 })
-        .collect();
+    let ids: Vec<BlockId> = (1..=10).map(BlockId::from_u128).collect();
     for id in ids.iter().copied() {
         c.get(id, "t", 1.0, 1.0, || ());
     }

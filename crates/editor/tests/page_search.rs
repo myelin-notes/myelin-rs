@@ -54,6 +54,7 @@ fn matches_the_text_of_nodes_and_never_a_kind_or_marker() {
         (
             Kind::Code {
                 lang: "bold".into(),
+                id: None,
             },
             "`co`de",
         ),
@@ -99,13 +100,17 @@ fn finds_in_table_cells_in_reading_order() {
             vec!["Bob".into(), "pear tart".into()],
         ],
         col_style: vec![Vec::new(); 2],
+        ratios: Vec::new(),
+        widths: Vec::new(),
+        head: vec![0],
+        cells: Vec::new(),
     };
     let mut p = page(&[
         (Kind::Para, "pear first"),
         (Kind::Para, "x"),
         (Kind::Para, "pear last"),
     ]);
-    p.nodes[1] = node(1, Kind::Table(t), "");
+    p.nodes[1] = node(1, Kind::Table(t.into()), "");
     let hits = find_in(&p, "pear");
     let cell = |row, col, range| At::Cell {
         cell: CellRef { node: 1, row, col },

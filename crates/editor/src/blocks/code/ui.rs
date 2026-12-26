@@ -13,8 +13,9 @@ use gpui::{
 };
 use myelin_core::{
     block::{BlockId, BlockKind, OutputSource},
-    code::{RunItem, RunOutput, Stream, canonicalize},
+    code::{CodeAt, RunItem, RunOutput, Stream, canonicalize},
     doc::{Document, ElementHandle},
+    node::{Kind as NodeKind, Node},
 };
 use ui::Theme;
 
@@ -22,11 +23,11 @@ use super::{
     card::{self, FONT, HEADER_H, LINE_H, PAD, item_text},
     html::Frames,
     media::{self, CELL_PAD, Kind, Media, TABLE_HEAD_H, TABLE_NOTE_H, TABLE_ROW_H, TableView},
-    runs::{Card, Gate, code_box},
+    runs::{Card, Gate, cell_box, code_box},
     store::{OutputId, Store},
 };
 use crate::{
-    blocks::FRAME_RADIUS,
+    blocks::{FRAME_RADIUS, page::layout::Laid},
     session::{Session, Tool},
     view::CanvasView,
 };
@@ -46,7 +47,11 @@ struct Spline {
 
 struct RunButton {
     frame: BlockId,
+    /// The code node, or the table holding the cell block.
     node: BlockId,
+    cell: Option<(usize, usize, usize)>,
+    /// The id its runs are kept under; a cell block that never ran has none.
+    run: Option<BlockId>,
     bounds: [f32; 4],
 }
 
@@ -445,7 +450,12 @@ fn prepare<'a>(
     let (mut cards, mut splines, mut buttons) = (Vec::new(), Vec::new(), Vec::new());
     for l in doc.layers().iter().filter(|l| l.visible) {
         for b in doc.blocks(l.id) {
-            let r = session.block_rect(b);
+            let (r, (offset, zoom)) = (session.block_rect(b), session.block_view(b));
+            let view = &Viewport {
+                offset,
+                zoom,
+                ..*view
+            };
             match &b.kind {
                 BlockKind::CodeOutput { source, .. } => {
                     let Some((out, running, output_id)) = output(source, store) else {
@@ -464,7 +474,9 @@ fn prepare<'a>(
                     } = source
                         && let Some((_, bx)) = code_box(doc, session, *f, *n)
                     {
-                        let q = spline(bx, r).map(|q| [(q[0] + o[0]) * z, (q[1] + o[1]) * z]);
+                        let card = session.block_affine(b).map_or(r, |a| a.bounds(r));
+                        let q =
+                            spline(bx, card).map(|q| [(q[0] + o[0]) * z, (q[1] + o[1]) * z]);
                         splines.push(Spline {
                             points: q,
                             highlighted: running || selected,
@@ -491,7 +503,7 @@ fn prepare<'a>(
                     };
                     cards.push(layout_card(input, c, view, |key| frames.height(key)));
                 }
-                BlockKind::Page(_) if gate => {
+                BlockKind::Page(page) if gate => {
                     let Some(laid) = session.flow.laid_of(doc, b.id) else {
                         continue;
                     };
@@ -512,10 +524,13 @@ fn prepare<'a>(
                             buttons.push(RunButton {
                                 frame: b.id,
                                 node: para.id,
+                                cell: None,
+                                run: Some(para.id),
                                 bounds: view.screen(at),
                             });
                         }
                     }
+                    cell_buttons(&page.nodes, &laid, b.id, r, view, &mut buttons);
                 }
                 _ => {}
             }
@@ -528,6 +543,42 @@ fn prepare<'a>(
         splines,
         buttons,
         freed,
+    }
+}
+
+/// Run buttons at the top right of runnable code blocks in cells.
+fn cell_buttons(
+    nodes: &[Node],
+    laid: &Laid,
+    frame: BlockId,
+    r: [f32; 4],
+    view: &Viewport,
+    out: &mut Vec<RunButton>,
+) {
+    for (i, n) in nodes.iter().enumerate() {
+        let NodeKind::Table(t) = &n.kind else {
+            continue;
+        };
+        for c in t.code_blocks().filter(|c| canonicalize(c.lang).is_some()) {
+            let cell = (c.row, c.column, c.at);
+            let at = CodeAt {
+                node: i,
+                cell: Some(cell),
+            };
+            let Some(bx) = cell_box(laid, nodes, at) else {
+                continue;
+            };
+            let at = [r[0] + bx[0] + bx[2] - BUTTON, r[1] + bx[1], BUTTON, BUTTON];
+            if view.visible(at) {
+                out.push(RunButton {
+                    frame,
+                    node: n.id,
+                    cell: Some(cell),
+                    run: c.id,
+                    bounds: view.screen(at),
+                });
+            }
+        }
     }
 }
 
@@ -908,7 +959,7 @@ pub fn overlay(
         card: p.card,
         hover: p.hover,
     };
-    let style = Style {
+    let mut style = Style {
         theme: th,
         zoom: z,
         select,
@@ -936,6 +987,7 @@ pub fn overlay(
         );
     }
     for plan in &cards {
+        style.zoom = plan.zoom;
         out = out.child(render_card(plan, &v.runs.cards[&plan.input.id], &style, cx));
     }
     if cards.iter().any(|plan| !plan.frames.is_empty()) {
@@ -959,9 +1011,15 @@ pub fn overlay(
     while let Some(plan) = plans.next() {
         for frame in &plan.frames {
             let above = plans.as_slice().iter().map(|p| p.bounds);
-            v.runs
-                .frames
-                .show(window, frame.key, frame.html, frame.placement, z, above, cx);
+            v.runs.frames.show(
+                window,
+                frame.key,
+                frame.html,
+                frame.placement,
+                plan.zoom,
+                above,
+                cx,
+            );
         }
     }
     v.runs.frames.sweep(|(id, output, seq)| {
@@ -976,11 +1034,13 @@ pub fn overlay(
     for RunButton {
         frame,
         node,
+        cell,
+        run,
         bounds: [x, y, width, _],
     } in buttons
     {
-        let running = v.runs.running(node);
-        let s = z;
+        let running = run.is_some_and(|id| v.runs.running(id));
+        let s = width / BUTTON;
         let label = if running {
             ui::t!(cx, canvas.codeOutput.stop)
         } else {
@@ -991,7 +1051,10 @@ pub fn overlay(
             ui::named(
                 div(),
                 Role::Button,
-                SharedString::from(format!("code-run-{node}")),
+                SharedString::from(match cell {
+                    None => format!("code-run-{node}"),
+                    Some((row, col, at)) => format!("code-run-{node}-{row}-{col}-{at}"),
+                }),
                 label,
             )
             .absolute()
@@ -1009,7 +1072,9 @@ pub fn overlay(
             .occlude()
             .cursor_pointer()
             .child(if running { "■" } else { "▶" })
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_run(frame, node, cx))),
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.toggle_run(frame, node, cell, cx)),
+            ),
         );
     }
     any.then(|| out.into_any_element())
@@ -1019,14 +1084,8 @@ pub fn overlay(
 fn rerun_and_saved_snapshot_do_not_reuse_the_first_html_frame() {
     use myelin_core::code::Lang;
 
-    let node = BlockId {
-        client: 1,
-        counter: 1,
-    };
-    let card = BlockId {
-        client: 1,
-        counter: 2,
-    };
+    let node = BlockId::from_u128(1);
+    let card = BlockId::from_u128(2);
     let live = OutputSource::Live {
         frame: card,
         node,
@@ -1059,10 +1118,7 @@ fn rerun_and_saved_snapshot_do_not_reuse_the_first_html_frame() {
 
 #[test]
 fn offscreen_eviction_and_card_removal_release_cached_media() {
-    let id = BlockId {
-        client: 1,
-        counter: 1,
-    };
+    let id = BlockId::from_u128(1);
     let output = OutputId::Live(1);
     let mut card = Card {
         output_id: Some(output),

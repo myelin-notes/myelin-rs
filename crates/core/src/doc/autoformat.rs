@@ -4,7 +4,7 @@ use super::{
     nodes::{Sync, bound},
     *,
 };
-use crate::node::{Kind, MarkEdit, OBJECT, Pos, embed, set_kind_fields};
+use crate::node::{Kind, MarkEdit, Numbering, OBJECT, Pos, embed, set_kind_fields};
 use yrs::{Text, types::Attrs};
 
 /// What an input rule changed: the new kind when the node was converted, and where the caret goes.
@@ -37,12 +37,12 @@ fn valid(content: &str) -> bool {
         && !content.ends_with(char::is_whitespace)
 }
 
-fn block_rule(n: &Node, p: usize) -> Option<(Kind, usize)> {
-    let pre = &n.text[..p];
+fn block_rule(of: &Kind, text: &str, p: usize) -> Option<(Kind, usize)> {
+    let pre = &text[..p];
     let bare = pre.trim_start_matches(' ');
     let indent = pre.len() - bare.len();
     let level = ((indent / 2) as u8).min(crate::node::MAX_LEVEL);
-    let kind = match (&n.kind, bare) {
+    let kind = match (of, bare) {
         (Kind::Para, b)
             if indent == 0 && (1..=6).contains(&b.len()) && b.bytes().all(|c| c == b'#') =>
         {
@@ -55,7 +55,10 @@ fn block_rule(n: &Node, p: usize) -> Option<(Kind, usize)> {
                 && (b.ends_with('.') || b.ends_with(')'))
                 && b[..b.len() - 1].bytes().all(|c| c.is_ascii_digit()) =>
         {
-            Kind::Ordered { level }
+            Kind::Ordered {
+                level,
+                start: b[..b.len() - 1].parse().unwrap_or(1),
+            }
         }
         (Kind::Bullet { level }, "[ ]") if indent == 0 => Kind::Task {
             level: *level,
@@ -70,8 +73,8 @@ fn block_rule(n: &Node, p: usize) -> Option<(Kind, usize)> {
     Some((kind, p + 1))
 }
 
-fn inline_rule(n: &Node, p: usize, typed: char) -> Option<Plan> {
-    let t = &n.text[..p];
+fn inline_rule(text: &str, p: usize, typed: char) -> Option<Plan> {
+    let t = &text[..p];
     let at = |i: usize| t.as_bytes().get(i).copied();
     let single = |c: u8, intraword_ok: bool| {
         let o = (0..t.len()).rev().find(|&o| {
@@ -133,10 +136,28 @@ impl Document {
             return None;
         }
         let plan = match typed {
-            ' ' => block_rule(n, at.at).map(|(kind, strip)| Plan::Block { kind, strip }),
-            _ if n.kind.is_rich() => inline_rule(n, at.at, typed),
+            ' ' => block_rule(&n.kind, &n.text, at.at)
+                .map(|(kind, strip)| Plan::Block { kind, strip }),
+            _ if n.kind.is_rich() => inline_rule(&n.text, at.at, typed),
             _ => None,
         }?;
+        let mut plan = plan;
+        if let Plan::Block {
+            kind: kind @ Kind::Ordered { .. },
+            ..
+        } = &mut plan
+        {
+            let mut numbers = Numbering::default();
+            for n in &self.nodes(page)[..at.node] {
+                numbers.step(&n.kind);
+            }
+            // Only the first item of a run keeps a typed number.
+            if !numbers.starts_run(kind)
+                && let Kind::Ordered { start, .. } = kind
+            {
+                *start = 1;
+            }
+        }
         self.page_undo_boundary(page);
         let node = at.node;
         let out = self.edit(page, |txn, v| {
@@ -150,17 +171,13 @@ impl Document {
                             kind: Some(kind),
                             caret: Pos { node, at: 0 },
                         },
-                        Sync::one(node),
+                        Sync::one(node, v.nodes[node].id),
                     )
                 }
                 Plan::Mark { open, close, edit } => {
                     t.remove_range(txn, close.start as u32, close.len() as u32);
-                    t.format(
-                        txn,
-                        open.end as u32,
-                        (close.start - open.end) as u32,
-                        edit.attrs(),
-                    );
+                    let range = open.end as u32..close.start as u32;
+                    crate::node::format_marks(txn, &t, range, &edit, edit.attrs());
                     t.remove_range(txn, open.start as u32, open.len() as u32);
                     (
                         Autoformat {
@@ -170,7 +187,7 @@ impl Document {
                                 at: close.start - open.len(),
                             },
                         },
-                        Sync::one(node),
+                        Sync::one(node, v.nodes[node].id),
                     )
                 }
                 Plan::Math { open, close, latex } => {
@@ -186,12 +203,84 @@ impl Document {
                             kind: None,
                             caret: Pos { node, at: open + 1 },
                         },
-                        Sync::one(node),
+                        Sync::one(node, v.nodes[node].id),
                     )
                 }
             })
         });
         self.page_undo_boundary(page);
         out
+    }
+
+    /// The input rules in the cell block holding byte `at`, where `typed` was just inserted; returns the caret.
+    pub fn autoformat_cell(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        col: &str,
+        at: usize,
+        typed: char,
+    ) -> Option<usize> {
+        let Kind::Table(t) = &self.nodes(page).get(node)?.kind else {
+            return None;
+        };
+        let ci = t.columns.iter().position(|c| c == col)?;
+        if !t.cell(row, ci)?.get(at..)?.starts_with(typed) {
+            return None;
+        }
+        let (mut start, mut numbers) = (0, Numbering::default());
+        let mut blocks = t.blocks(row, ci).into_iter();
+        let block = loop {
+            let b = blocks.next()?;
+            if at <= start + b.text.len() {
+                break b;
+            }
+            start += b.text.len() + 1;
+            numbers.step(&b.kind);
+        };
+        let p = at - start;
+        let mut plan = match typed {
+            ' ' => block_rule(&block.kind, &block.text, p)
+                .map(|(kind, strip)| Plan::Block { kind, strip }),
+            _ if block.kind.is_rich() => inline_rule(&block.text, p, typed),
+            _ => None,
+        }?;
+        if let Plan::Block {
+            kind: kind @ Kind::Ordered { .. },
+            ..
+        } = &mut plan
+            && !numbers.starts_run(kind)
+            && let Kind::Ordered { start, .. } = kind
+        {
+            *start = 1;
+        }
+        self.page_undo_boundary(page);
+        let caret = match plan {
+            Plan::Block { kind, strip } => self
+                .edit_table_cell(page, node, row, col, start..start + strip, "")
+                .and_then(|()| self.set_table_cell_kind(page, node, row, col, start, &kind))
+                .map(|()| start),
+            Plan::Mark { open, close, edit } => {
+                self.edit_cell_text(page, node, row, ci, |txn, text| {
+                    let shift = |i: usize| (start + i) as u32;
+                    text.remove_range(txn, shift(close.start), close.len() as u32);
+                    let range = shift(open.end)..shift(close.start);
+                    crate::node::format_marks(txn, text, range, &edit, edit.attrs());
+                    text.remove_range(txn, shift(open.start), open.len() as u32);
+                    start + close.start - open.len()
+                })
+            }
+            Plan::Math { open, close, latex } => {
+                self.edit_cell_text(page, node, row, ci, |txn, text| {
+                    let from = (start + open) as u32;
+                    text.remove_range(txn, from, (close + 1 - open) as u32);
+                    text.insert_embed_with_attributes(txn, from, embed(&latex), Attrs::new());
+                    start + open + 1
+                })
+            }
+        };
+        self.page_undo_boundary(page);
+        caret
     }
 }

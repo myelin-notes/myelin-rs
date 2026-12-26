@@ -22,6 +22,11 @@ pub fn nearest(want: i32, has: impl Fn(i32) -> bool) -> Option<i32> {
         .find(|k| has(*k))
 }
 
+/// Set in a glyph id when the glyph carries its own colours.
+pub const COLOR: u32 = 1 << 31;
+/// The largest colour bucket, about 152 px: Apple's emoji bitmaps stop at 160 and Noto's at 136.
+pub const COLOR_MAX_K: i32 = 29;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct GlyphKey {
     pub font: usize,

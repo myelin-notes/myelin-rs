@@ -3473,6 +3473,7 @@ impl ClipboardItem {
             entries: vec![ClipboardEntry::String(ClipboardString {
                 text,
                 metadata: Some(metadata),
+                html: None,
             })],
         }
     }
@@ -3499,7 +3500,7 @@ impl ClipboardItem {
         let mut answer = String::new();
 
         for entry in self.entries.iter() {
-            if let ClipboardEntry::String(ClipboardString { text, metadata: _ }) = entry {
+            if let ClipboardEntry::String(ClipboardString { text, .. }) = entry {
                 answer.push_str(text);
             }
         }
@@ -3520,6 +3521,14 @@ impl ClipboardItem {
         } else {
             None
         }
+    }
+
+    /// The HTML that came with the text, where the platform reads it.
+    pub fn html(&self) -> Option<&str> {
+        self.entries.iter().find_map(|entry| match entry {
+            ClipboardEntry::String(s) => s.html.as_deref(),
+            _ => None,
+        })
     }
 
     /// If this item is one ClipboardEntry::String, returns its metadata.
@@ -3820,6 +3829,8 @@ pub struct ClipboardString {
     pub text: String,
     /// Optional metadata associated with this clipboard string.
     pub metadata: Option<String>,
+    /// HTML offered beside the text; read from other apps, never written.
+    pub html: Option<String>,
 }
 
 impl ClipboardString {
@@ -3828,6 +3839,7 @@ impl ClipboardString {
         Self {
             text,
             metadata: None,
+            html: None,
         }
     }
 
@@ -3872,6 +3884,7 @@ impl From<String> for ClipboardString {
         Self {
             text: value,
             metadata: None,
+            html: None,
         }
     }
 }

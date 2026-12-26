@@ -126,3 +126,48 @@ impl gpui::http_client::HttpClient for Images {
         Box::pin(async move { rx.await? })
     }
 }
+
+/// Downloads a picture for the canvas. The address is the user's and is never logged or reported.
+pub fn fetch_image(
+    url: String,
+) -> futures::future::BoxFuture<'static, Option<editor::Fetched>> {
+    install_provider();
+    let (tx, rx) = futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        let fetch = || -> Option<editor::Fetched> {
+            let agent: ureq::Agent = ureq::Agent::config_builder()
+                .timeout_global(Some(Duration::from_secs(60)))
+                .build()
+                .into();
+            let mut response = agent.get(escape(&url)).call().ok()?;
+            let mime = response.body().mime_type()?.to_owned();
+            // Anything else is refused by its type, so its body is never read.
+            let body = if mime.to_ascii_lowercase().starts_with("image/") {
+                response
+                    .body_mut()
+                    .with_config()
+                    .limit(editor::MAX_URL_BYTES)
+                    .read_to_vec()
+                    .ok()?
+            } else {
+                Vec::new()
+            };
+            Some(editor::Fetched { mime, body })
+        };
+        drop(tx.send(fetch()));
+    });
+    Box::pin(async move { rx.await.ok()? })
+}
+
+/// Percent-encodes what a browser would and `ureq` refuses: spaces and non-ASCII text.
+fn escape(url: &str) -> String {
+    let mut out = String::with_capacity(url.len());
+    for b in url.bytes() {
+        if b.is_ascii_graphic() {
+            out.push(char::from(b));
+        } else {
+            out += &format!("%{b:02X}");
+        }
+    }
+    out
+}

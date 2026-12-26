@@ -22,7 +22,7 @@ use futures::{
 use gpui::{App, AppContext, Context, Entity, Global, Task};
 pub use myelin_core::repository::remote::{Account, Branch, Repo};
 use myelin_core::repository::{
-    FsStorage, Repository, RepositoryConfig,
+    FsStorage, Repository, RepositoryConfig, SettingKind,
     remote::{
         Error, GitHub, HttpClient, Remote, SyncOutcome, begin, branches, exchange, finish,
         oauth::{self, ClientConfig, CredentialStore, OAuthTokens, now_ms},
@@ -32,8 +32,8 @@ use myelin_core::repository::{
 
 use auth::Browser;
 use http::Http;
-pub use http::images;
 pub(crate) use http::install_provider;
+pub use http::{fetch_image, images};
 use tokens::TokenStore;
 
 const SIGN_IN_REQUIRED: &str =
@@ -363,10 +363,54 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
     }
 }
 
+/// `saved` plus what `toolbar` gained over `shown`; a repository's own list is never carried to another.
+fn add_colors(
+    mut saved: serde_json::Value,
+    toolbar: &serde_json::Value,
+    shown: &serde_json::Value,
+) -> serde_json::Value {
+    let Some(lists) = saved.as_object_mut() else {
+        return saved;
+    };
+    for (tool, list) in toolbar.as_object().into_iter().flatten() {
+        let old = shown[tool].as_array();
+        for color in list.as_array().into_iter().flatten() {
+            if old.is_some_and(|old| old.contains(color)) {
+                continue;
+            }
+            let have = lists.entry(tool).or_insert_with(|| serde_json::json!([]));
+            if let Some(have) = have.as_array_mut()
+                && !have.contains(color)
+            {
+                have.push(color.clone());
+            }
+        }
+    }
+    saved
+}
+
+/// Keeps the editor's saved swatches and the repository's `colors` setting in step.
+pub fn bind_swatches(editor: &Entity<editor::Editor>, cx: &mut App) {
+    cx.set_global(editor::SwatchStore(|colors, cx| {
+        global(cx).update(cx, |sync, cx| sync.save_colors(colors.clone(), cx));
+    }));
+    let editor = editor.clone();
+    let load = move |sync: Entity<RepositorySync>, cx: &mut App| {
+        if let Some(colors) = sync.update(cx, |sync, cx| sync.load_colors(cx)) {
+            editor.update(cx, |editor, cx| editor.set_swatches(colors, cx));
+        }
+    };
+    load(global(cx), cx);
+    cx.observe(&global(cx), load).detach();
+}
+
 pub struct RepositorySync {
     status: RepositoryStatus,
     root: Option<PathBuf>,
     repository: Option<SharedRepository>,
+    /// The swatches the toolbar was last given, and what it held when there was nowhere to save it.
+    shown_colors: serde_json::Value,
+    unsaved_colors: Option<serde_json::Value>,
     main: Main,
     http: Http,
     epoch: u64,
@@ -410,6 +454,8 @@ impl RepositorySync {
             status: RepositoryStatus::new(config),
             root: platform_adapter::app_data_dir(),
             repository: None,
+            shown_colors: Default::default(),
+            unsaved_colors: None,
             main: Main(tx),
             http: Http::new(cx.background_executor().clone()),
             epoch: 0,
@@ -477,6 +523,39 @@ impl RepositorySync {
         }
         self.status.config = config;
         self.start(cx);
+    }
+
+    /// The repository's swatches, with any added before it opened saved into them.
+    fn load_colors(&mut self, cx: &mut Context<Self>) -> Option<serde_json::Value> {
+        let repo = self.repository.as_ref()?;
+        let mut colors = repo.lock().unwrap().settings().colors.clone();
+        if let Some(unsaved) = self.unsaved_colors.take() {
+            let merged = add_colors(colors.clone(), &unsaved, &self.shown_colors);
+            if merged != colors {
+                colors = merged.clone();
+                self.save_colors(merged, cx);
+            }
+        }
+        self.shown_colors = colors.clone();
+        Some(colors)
+    }
+
+    fn save_colors(&mut self, colors: serde_json::Value, cx: &mut Context<Self>) {
+        let Some(repo) = &self.repository else {
+            self.unsaved_colors = Some(colors);
+            return;
+        };
+        let saved = repo
+            .lock()
+            .unwrap()
+            .set_setting(SettingKind::Colors, colors);
+        match saved {
+            Ok(()) => self.local_changed(cx),
+            Err(e) => {
+                self.status.last_error = Some(format!("Could not save colors: {e}"));
+                cx.notify();
+            }
+        }
     }
 
     /// Call after editing the repository so the change is pushed shortly.

@@ -1,3 +1,5 @@
+use crate::blocks::{image::ImageFetcher, text::controls::TextDefaults};
+use gpui_elements::editable_text::EditableTextState;
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
@@ -9,19 +11,34 @@ use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
 use gpui::Hsla;
 
+mod embed;
 mod eraser;
+mod flag;
 mod insert;
 mod layers;
 mod pen;
+mod style;
+mod transform;
+
+pub(super) use style::appearance;
+pub use style::{
+    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
+};
 
 use super::CanvasView;
-use crate::palette;
+use crate::blocks::page::PageRenderer;
 use crate::ruler::{self, Part, Ruler};
-use crate::session::{AnchorUi, Handle, SELECT_PAD_PX, SelectMode, Tool};
+use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
+use crate::{
+    palette::{self, Palette, Swatches},
+    session::THICKNESS,
+};
+use myelin_core::doc::FIRST_CUSTOM;
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
 const OUTLINE_PX: f32 = 1.5;
+const KNOB_CLEAR_PX: f32 = 28.0;
 pub(super) const PANEL_WIDTH: f32 = 208.0;
 const RAIL_EDGE_PX: f32 = 16.0;
 const STATUS_EDGE_PX: f32 = 14.0;
@@ -38,6 +55,10 @@ pub(super) enum Popover {
     Highlighter,
     Eraser,
     Select,
+    Flag,
+    Flags,
+    /// The web address composer, which like Tauri's stays open while the canvas is used.
+    Embed,
 }
 
 const PANEL: &str = "popover-panel";
@@ -46,12 +67,14 @@ const INK_PANEL: &str = "ink-menu-panel";
 impl Popover {
     fn trigger(self) -> ElementId {
         match self {
-            Popover::Insert => "insert".into(),
+            Popover::Insert | Popover::Embed => "insert".into(),
             Popover::Layers => "layers-toggle".into(),
             Popover::Pen => ("tool", Tool::Pen as usize).into(),
             Popover::Highlighter => ("tool", Tool::Highlighter as usize).into(),
             Popover::Eraser => ("tool", Tool::Eraser as usize).into(),
             Popover::Select => ("tool", Tool::Select as usize).into(),
+            Popover::Flag => ("tool", Tool::Flag as usize).into(),
+            Popover::Flags => "flags-chip".into(),
         }
     }
 }
@@ -81,15 +104,6 @@ pub(super) fn ruler_cursor(r: &Ruler, part: Part) -> CursorStyle {
     }
 }
 
-fn cursor(h: Handle) -> CursorStyle {
-    match h {
-        Handle::TopLeft | Handle::BottomRight => CursorStyle::ResizeUpLeftDownRight,
-        Handle::TopRight | Handle::BottomLeft => CursorStyle::ResizeUpRightDownLeft,
-        Handle::Left | Handle::Right => CursorStyle::ResizeLeftRight,
-        Handle::Top | Handle::Bottom => CursorStyle::ResizeUpDown,
-    }
-}
-
 /// Root view: the canvas is cached so chrome animations repaint without re-running its render.
 pub struct Editor {
     canvas: Entity<CanvasView>,
@@ -99,13 +113,18 @@ pub struct Editor {
 impl Editor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let canvas = cx.new(|cx| CanvasView::new(window, cx));
+        let style = cx.new(|cx| CanvasStyleEditor::canvas(canvas.clone(), cx));
         let chrome = cx.new(|_| Chrome {
+            style,
             canvas: canvas.clone(),
             popover: None,
             picker: None,
             picker_open: false,
-            picker_recolors: false,
+            picker_target: None,
             presses: 0,
+            flag: Default::default(),
+            embed: None,
+            embed_requests: 0,
             ink_menu: Cell::new(false),
             last_bar: Cell::new(None),
             bar_size: Rc::default(),
@@ -141,8 +160,51 @@ impl Editor {
         })
     }
 
+    /// The canvas style as resolved over the device and theme defaults.
+    pub fn canvas_appearance(&self, cx: &App) -> CanvasAppearance {
+        let c = self.canvas.read(cx);
+        let device = cx
+            .try_global::<DeviceCanvasStyle>()
+            .cloned()
+            .unwrap_or_default();
+        style::appearance(&c.doc.canvas_style(), &c.doc.blobs, &device)
+    }
+
     pub fn canvas_renders(&self, cx: &App) -> u64 {
         self.canvas.read(cx).renders
+    }
+
+    /// Shows page frame and page text controls in a window without a GPU, for tests.
+    pub fn use_headless_page_ui(&self, window: &Window, cx: &mut App) {
+        let page = PageRenderer::with_text(window.text_system().clone(), true);
+        self.canvas.update(cx, |c, cx| {
+            c.headless_page = Some(page);
+            cx.notify();
+        });
+    }
+
+    /// The input open over a text box or formula, for tests that drive composition.
+    pub fn text_input(&self, cx: &App) -> Option<Entity<EditableTextState>> {
+        self.canvas.read(cx).edit.input()
+    }
+
+    /// Replaces the saved swatches with the repository's `colors` setting.
+    pub fn set_swatches(&self, colors: serde_json::Value, cx: &mut App) {
+        let swatches = Swatches(colors);
+        self.canvas.update(cx, |c, cx| {
+            if c.session.swatches != swatches {
+                c.session.swatches = swatches;
+                cx.notify();
+            }
+        });
+    }
+
+    /// Replaces the text tool's options with the stored preference.
+    pub fn set_text_style(&self, stored: &serde_json::Value, cx: &mut App) {
+        self.canvas.update(cx, |c, cx| {
+            c.session.text_style = TextDefaults::from_json(stored);
+            cx.notify();
+        });
     }
 
     /// Runs `f` on the canvas's document and session, for tests to set a scene up.
@@ -174,16 +236,26 @@ impl Render for Editor {
 }
 
 /// The selection rect, then the anchor, fill and ink colour controls it shows.
-type BarState = ([f32; 4], Option<AnchorUi>, Option<bool>, Option<u8>);
+type BarState = (
+    [f32; 4],
+    Option<AnchorUi>,
+    Option<bool>,
+    Option<u8>,
+    [bool; 2],
+);
 
 /// Screen-fixed HUD; it reads the canvas, so it re-renders when the canvas notifies and not the other way round.
 struct Chrome {
     canvas: Entity<CanvasView>,
+    style: Entity<CanvasStyleEditor>,
     popover: Option<Popover>,
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
-    picker_recolors: bool,
+    picker_target: Option<pen::ColorTarget>,
     presses: u64,
+    flag: flag::State,
+    embed: Option<embed::State>,
+    embed_requests: u64,
     ink_menu: Cell<bool>,
     last_bar: Cell<Option<BarState>>,
     bar_size: Rc<Cell<[f32; 2]>>,
@@ -192,108 +264,57 @@ struct Chrome {
 impl Render for Chrome {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
-        let c = self.canvas.read(cx);
+        self.settle_rename(window, cx);
         // A press on the canvas closes the open popover.
-        if std::mem::replace(&mut self.presses, c.presses) != c.presses {
+        let presses = self.canvas.read(cx).presses;
+        if std::mem::replace(&mut self.presses, presses) != presses
+            && self.popover != Some(Popover::Embed)
+        {
             self.popover = None;
         }
+        let requests = self.canvas.read(cx).embed_requests;
+        if std::mem::replace(&mut self.embed_requests, requests) != requests
+            && cx.has_global::<ImageFetcher>()
+        {
+            self.popover = Some(Popover::Embed);
+        }
+        self.settle_embed(cx);
+        self.settle_types(cx);
+        let c = self.canvas.read(cx);
         // On phones the press that closes a popover is swallowed rather than drawing.
-        let scrim = (layout.phone() && self.popover.is_some()).then(|| {
-            div().absolute().size_full().occlude().on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _: &MouseDownEvent, window, cx| {
-                    this.close_popover(window, cx)
-                }),
-            )
-        });
+        let scrim =
+            (layout.phone() && self.popover.is_some_and(|p| p != Popover::Embed)).then(|| {
+                div().absolute().size_full().occlude().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _: &MouseDownEvent, window, cx| {
+                        this.close_popover(window, cx)
+                    }),
+                )
+            });
         div()
             .size_full()
             .children(scrim)
             .children(self.selection_bar(c, &th, layout, window, cx))
             .child(self.rail(c, &th, layout, window, cx))
             .child(self.status(c, &th, layout, window, cx))
+            .children(self.flags_chip(c, &th, layout, cx))
             .children(self.color_modal(&th, layout, window, cx))
+            .children(self.flag_removal_modal(&th, layout, window, cx))
     }
 }
 
 impl CanvasView {
-    pub(super) fn selection(&self, th: &Theme) -> Option<Div> {
+    pub(super) fn selection(&self, th: &Theme, cx: &App) -> Option<Div> {
         let sweep = self.sweep_overlay(th);
-        let Some(r) = self
-            .session
-            .selected_rect(&self.doc)
-            .map(|(_, r)| r)
-            .or_else(|| self.session.group_rect(&self.doc))
-        else {
+        let Some(outline) = self.session.outline(&self.doc) else {
             return sweep.map(|s| div().absolute().size_full().child(s));
         };
-        let (o, z) = (self.session.camera.offset, self.session.camera.zoom);
-        let rect = [(r[0] + o[0]) * z, (r[1] + o[1]) * z, r[2] * z, r[3] * z];
-        let p = &th.tokens.palette;
-        let pad = SELECT_PAD_PX;
-        let outline = div()
-            .absolute()
-            .left(px(rect[0] - pad))
-            .top(px(rect[1] - pad))
-            .w(px(rect[2] + 2.0 * pad))
-            .h(px(rect[3] + 2.0 * pad))
-            .rounded(px(6.))
-            .border(px(OUTLINE_PX))
-            .border_dashed()
-            .border_color(p.selection);
-        let handles = self.session.handles(&self.doc).iter().map(|&h| {
-            let [x, y] = h.position(rect, pad);
-            let grab = HANDLE_GRAB_PX;
-            div()
-                .absolute()
-                .left(px(x - grab / 2.0))
-                .top(px(y - grab / 2.0))
-                .size(px(grab))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor(cursor(h))
-                .child(
-                    div()
-                        .size(px(HANDLE_PX))
-                        .rounded(px(2.))
-                        .bg(p.card)
-                        .border(px(OUTLINE_PX))
-                        .border_color(p.selection),
-                )
-        });
-        let points = self
-            .session
-            .point_handles(&self.doc)
-            .into_iter()
-            .map(|[x, y]| {
-                let (x, y, grab) = ((x + o[0]) * z, (y + o[1]) * z, HANDLE_GRAB_PX);
-                div()
-                    .absolute()
-                    .left(px(x - grab / 2.0))
-                    .top(px(y - grab / 2.0))
-                    .size(px(grab))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .cursor(CursorStyle::PointingHand)
-                    .child(
-                        div()
-                            .size(px(HANDLE_PX))
-                            .rounded_full()
-                            .bg(p.card)
-                            .border(px(OUTLINE_PX))
-                            .border_color(p.selection),
-                    )
-            });
         Some(
             div()
                 .absolute()
                 .size_full()
                 .children(sweep)
-                .child(outline)
-                .children(handles)
-                .children(points),
+                .children(transform::selection(self, outline, th, cx)),
         )
     }
 
@@ -599,20 +620,23 @@ impl Chrome {
                 c.session.camera.zoom,
                 SELECT_PAD_PX,
             );
+            // The bar clears the rotate knob standing above the box.
+            let knob = c.session.rotate_knob(&c.doc).map_or(0.0, |_| KNOB_CLEAR_PX);
             let rect = [
                 (r[0] + o[0]) * z - pad,
-                (r[1] + o[1]) * z - pad,
+                (r[1] + o[1]) * z - pad - knob,
                 r[2] * z + 2.0 * pad,
-                r[3] * z + 2.0 * pad,
+                r[3] * z + 2.0 * pad + knob,
             ];
             // The buttons can't change mid-drag, and checking them walks the whole group.
             match self.last_bar.get().filter(|_| c.session.group_moving()) {
-                Some((_, anchor, fill, ink)) => (rect, anchor, fill, ink),
+                Some((_, anchor, fill, ink, order)) => (rect, anchor, fill, ink, order),
                 None => (
                     rect,
                     c.session.anchor_ui(&c.doc),
                     c.session.fill_ui(&c.doc),
                     c.session.ink_color(&c.doc),
+                    c.session.can_reorder(&c.doc),
                 ),
             }
         });
@@ -623,7 +647,9 @@ impl Chrome {
             self.ink_menu.set(false);
         }
         // The last shown bar is kept so it has something to draw while it fades out.
-        let (target, anchor, fill, ink) = self.last_bar.get()?;
+        let (target, anchor, fill, ink, [can_lower, can_raise]) = self.last_bar.get()?;
+        let lock = c.session.selected_lock(&c.doc);
+        let can_delete = c.session.can_delete_selected(&c.doc);
         let (v, insets) = (window.viewport_size(), c.insets.effective());
         let area = [
             insets.left.as_f32(),
@@ -639,18 +665,7 @@ impl Chrome {
                 } else {
                     (ui::t!(cx, canvas.selectionToolbar.anchor), icons::ANCHOR)
                 };
-                [
-                    self.bar_button(
-                        th,
-                        layout,
-                        "anchor",
-                        label,
-                        glyph,
-                        ui.anchored,
-                        !live || (!ui.anchored && !ui.can_anchor),
-                        None,
-                        |t| t.session.toggle_anchor(&mut t.doc),
-                    ),
+                let space = ui.spaceable.then(|| {
                     self.bar_button(
                         th,
                         layout,
@@ -661,7 +676,21 @@ impl Chrome {
                         !live || !ui.anchored,
                         None,
                         |t| t.session.toggle_space(&mut t.doc),
-                    ),
+                    )
+                });
+                [
+                    Some(self.bar_button(
+                        th,
+                        layout,
+                        "anchor",
+                        label,
+                        glyph,
+                        ui.anchored,
+                        !live || (!ui.anchored && !ui.can_anchor),
+                        None,
+                        |t| t.session.toggle_anchor(&mut t.doc),
+                    )),
+                    space,
                 ]
             });
             let fill = fill.map(|on| {
@@ -677,7 +706,8 @@ impl Chrome {
                     |t| t.session.toggle_fill(&mut t.doc),
                 )
             });
-            let ink_color = ink.map(|i| pen::srgb(c.session.palette.rgb(i, palette::ink(th))));
+            let ink_color =
+                ink.map(|i| pen::srgb(Palette::of(&c.doc).rgb(i, palette::ink(th))));
             let ink_button = ink_color.map(|color| {
                 let open = self.ink_menu.get();
                 let label = ui::t!(cx, canvas.toolOptions.color);
@@ -711,6 +741,8 @@ impl Chrome {
                         cx.notify();
                     }))
             });
+            let kind = self.kind_controls(c, th, layout, live, cx);
+            let latex = self.latex_controls(c, th, layout, live, cx);
             let detach = c.detach_ui().map(|running| {
                 self.bar_button(
                     th,
@@ -724,6 +756,76 @@ impl Chrome {
                     |t| t.detach_card(),
                 )
             });
+            let lock = lock.as_ref().map(|(_, locked)| {
+                let locked = *locked;
+                let (label, glyph) = if locked {
+                    (ui::t!(cx, canvas.selectionToolbar.unlock), icons::LOCK)
+                } else {
+                    (ui::t!(cx, canvas.selectionToolbar.lock), icons::UNLOCK)
+                };
+                self.bar_button(
+                    th,
+                    layout,
+                    "element-lock",
+                    label,
+                    glyph,
+                    locked,
+                    !live,
+                    None,
+                    |t| {
+                        if let Some((element, locked)) = t.session.selected_lock(&t.doc) {
+                            t.doc.set_locked(&element, !locked);
+                        }
+                    },
+                )
+            });
+            let raise = self.bar_button(
+                th,
+                layout,
+                "move-higher",
+                ui::t!(cx, canvas.selectionToolbar.moveHigher),
+                icons::ARROW_UP,
+                false,
+                !live || !can_raise,
+                None,
+                |t| t.session.reorder(&mut t.doc, true),
+            );
+            let lower = self.bar_button(
+                th,
+                layout,
+                "move-lower",
+                ui::t!(cx, canvas.selectionToolbar.moveLower),
+                icons::ARROW_DOWN,
+                false,
+                !live || !can_lower,
+                None,
+                |t| t.session.reorder(&mut t.doc, false),
+            );
+            let clipboard = [
+                (
+                    "copy",
+                    ui::t!(cx, canvas.selectionToolbar.copy),
+                    icons::COPY,
+                ),
+                ("cut", ui::t!(cx, canvas.selectionToolbar.cut), icons::CUT),
+            ]
+            .map(|(id, label, glyph)| {
+                let b = ui::bar_button(
+                    id,
+                    label.clone(),
+                    Some(glyph),
+                    false,
+                    !live,
+                    None,
+                    th,
+                    layout,
+                )
+                .tooltip(ui::tip(label, None));
+                if !live {
+                    return b;
+                }
+                b.on_click(self.act(move |this, _, cx| this.copy(id == "cut", cx)))
+            });
             let delete = self.bar_button(
                 th,
                 layout,
@@ -731,7 +833,7 @@ impl Chrome {
                 ui::t!(cx, canvas.selectionToolbar.delete),
                 icons::TRASH,
                 false,
-                !live,
+                !live || !can_delete,
                 Some(th.tokens.palette.destructive_text),
                 |t| t.session.delete_selected(&mut t.doc),
             );
@@ -746,10 +848,14 @@ impl Chrome {
                 },
                 |_, _, _, _| {},
             );
+            // Wraps on narrow windows, as Tauri's toolbar does.
             let bar = ui::bar(th, false)
                 .relative()
+                .flex_wrap()
+                .max_w(px(area[2] - 2.0 * BAR_MARGIN_PX))
                 .when_some(anchor, |b, a| {
-                    b.children(a).child(ui::divider(th, false).mx(px(3.)))
+                    b.children(a.into_iter().flatten())
+                        .child(ui::divider(th, false).mx(px(3.)))
                 })
                 .when_some(fill, |b, f| {
                     b.child(f).child(ui::divider(th, false).mx(px(3.)))
@@ -757,19 +863,71 @@ impl Chrome {
                 .when_some(ink_button, |b, i| {
                     b.child(i).child(ui::divider(th, false).mx(px(3.)))
                 })
+                .when(!kind.is_empty(), |b| {
+                    b.children(kind).child(ui::divider(th, false).mx(px(3.)))
+                })
+                .when_some(latex, |b, l| {
+                    b.children(l).child(ui::divider(th, false).mx(px(3.)))
+                })
                 .when_some(detach, |b, d| {
                     b.child(d).child(ui::divider(th, false).mx(px(3.)))
                 })
+                .when_some(lock, |b, lock| {
+                    b.child(lock).child(ui::divider(th, false).mx(px(3.)))
+                })
+                .child(raise)
+                .child(ui::divider(th, false).mx(px(3.)))
+                .child(lower)
+                .child(ui::divider(th, false).mx(px(3.)))
+                .children(clipboard)
                 .child(delete)
                 .child(measure.absolute().size_full());
             let size = self.bar_size.get();
             let [x, y] = ui::place_beside(target, area, size, BAR_MARGIN_PX, BAR_GAP_PX);
             // Opens away from the selection when it fits, so the ink being recoloured stays in view.
             let menu = ink.filter(|_| live && self.ink_menu.get()).map(|i| {
-                let row =
-                    self.color_row(c, th, layout, cx, "ink-color", i, true, true, |t, i| {
-                        t.session.set_ink_color(&mut t.doc, i)
-                    });
+                let rgb = Palette::of(&c.doc).rgb(i, palette::ink(th));
+                let row = self.color_row(
+                    c,
+                    th,
+                    layout,
+                    cx,
+                    "ink-color",
+                    (i, (i >= FIRST_CUSTOM).then_some(rgb)),
+                    pen::ColorTarget {
+                        swatches: c.session.selection_swatches(&c.doc),
+                        selection: true,
+                    },
+                    true,
+                );
+                let thickness = c.session.thickness_ui(&c.doc).map(|width| {
+                    let me = self.canvas.clone();
+                    let slider = ui::controls::slider(
+                        "shape-thickness",
+                        ui::t!(cx, canvas.toolOptions.stroke),
+                        width,
+                        *THICKNESS.start(),
+                        *THICKNESS.end(),
+                        1.,
+                        th,
+                        layout,
+                        move |v, _, cx| {
+                            me.update(cx, |c, cx| {
+                                c.session.set_thickness(&mut c.doc, v);
+                                cx.notify();
+                            })
+                        },
+                    );
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(th.tokens.space.md)
+                        .min_w(px(220.))
+                        .child(div().flex_1().child(slider))
+                        .child(ui::controls::value_readout(th, format!("{width:.0}")))
+                });
+                // The thickness slider adds a line to the menu.
+                let room = INK_MENU_ROOM_PX + thickness.as_ref().map_or(0.0, |_| 44.0);
                 let handle = ui::focus_handle(&INK_PANEL.into(), cx).tab_stop(false);
                 let escape = cx.listener(|this, e: &KeyDownEvent, window, cx| {
                     if is_plain(e, "escape") {
@@ -782,9 +940,10 @@ impl Chrome {
                 let panel = ui::controls::panel(th)
                     .track_focus(&handle)
                     .on_key_down(escape)
-                    .child(row);
+                    .child(row)
+                    .children(thickness);
                 let at = div().absolute().left_0();
-                if y < target[1] && y - area[1] >= INK_MENU_ROOM_PX {
+                if y < target[1] && y - area[1] >= room {
                     at.bottom_full().mb(px(6.))
                 } else {
                     at.top_full().mt(px(6.))
@@ -813,10 +972,10 @@ impl Chrome {
         let selected = c.session.selected_tool() == tool;
         let p = &th.tokens.palette;
         let dot = tool.ink_profile().is_some().then(|| {
+            let ink = c.session.ink(tool);
             let color = pen::srgb(
-                c.session
-                    .palette
-                    .rgb(c.session.ink(tool).color, palette::ink(th)),
+                ink.custom
+                    .unwrap_or_else(|| Palette::of(&c.doc).rgb(ink.color, palette::ink(th))),
             );
             div()
                 .absolute()
@@ -832,6 +991,7 @@ impl Chrome {
             Tool::Highlighter => Some(Popover::Highlighter),
             Tool::Eraser => Some(Popover::Eraser),
             Tool::Select => Some(Popover::Select),
+            Tool::Flag => Some(Popover::Flag),
             _ => None,
         };
         let more = options.map(|_| {
@@ -930,7 +1090,7 @@ impl Chrome {
 
     fn focus_popover(&self, p: Popover, window: &mut Window, cx: &mut App) {
         let first: Option<ElementId> = match p {
-            Popover::Insert => Some("import-pdf".into()),
+            Popover::Insert => Some("insert-paste".into()),
             Popover::Layers => {
                 let c = self.canvas.read(cx);
                 let active = c.session.active_layer(&c.doc);
@@ -1087,10 +1247,19 @@ impl Chrome {
                 ui::t!(cx, canvas.tools.page),
                 cx,
             ))
+            .child(self.tool_button(
+                c,
+                th,
+                layout,
+                Tool::Flag,
+                icons::FLAG,
+                ui::t!(cx, canvas.tools.flag),
+                cx,
+            ))
             .child(ui::divider(th, vertical))
             .child(ruler)
             .child(layers);
-        let panel = self.popover.map(|p| {
+        let panel = self.popover.filter(|p| *p != Popover::Flags).map(|p| {
             let panel = match p {
                 Popover::Insert => div().child(self.insert_menu(th, cx)),
                 Popover::Layers => self.layers_panel(c, th, layout, cx),
@@ -1102,6 +1271,9 @@ impl Chrome {
                 }
                 Popover::Eraser => div().child(self.eraser_panel(c, th, layout, cx)),
                 Popover::Select => self.select_panel(c, th, cx),
+                Popover::Flag => self.flag_tool_panel(c, th, layout, cx),
+                Popover::Flags => unreachable!("the flags panel hangs from its chip"),
+                Popover::Embed => self.embed_panel(th, layout, cx),
             };
             let (key, kind) = match p {
                 Popover::Insert => ("popover-insert", ui::EnterAnimation::Pop),
@@ -1110,6 +1282,8 @@ impl Chrome {
                 Popover::Highlighter => ("popover-highlighter", ui::EnterAnimation::Slide(-8.)),
                 Popover::Eraser => ("popover-eraser", ui::EnterAnimation::Slide(-8.)),
                 Popover::Select => ("popover-select", ui::EnterAnimation::Pop),
+                Popover::Flag | Popover::Flags => ("popover-flag", ui::EnterAnimation::Pop),
+                Popover::Embed => ("popover-embed", ui::EnterAnimation::Pop),
             };
             let anchor = ui::enter(div().absolute(), key, kind, th, window, cx)
                 .track_focus(&ui::focus_handle(&PANEL.into(), cx).tab_stop(false))
@@ -1221,7 +1395,8 @@ impl Chrome {
                 ))
                 .on_click(self.act(|this, _, _| this.session.toggle_zoom_lock())),
             )
-            .child(zoom.when(locked, |d| d.opacity(0.6)));
+            .child(zoom.when(locked, |d| d.opacity(0.6)))
+            .child(self.style.clone());
         let dev = cfg!(debug_assertions).then(|| {
             let mono = th
                 .text(div(), &th.recipes.text.mono)

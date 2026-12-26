@@ -9,6 +9,7 @@ name = "myelin_core"
 [dependencies]
 bytemuck = { workspace = true, features = ["extern_crate_alloc"] }
 web-time.workspace = true
+uuid = { workspace = true, features = ["v4"] }
 pulldown-cmark.workspace = true
 yrs.workspace = true
 serde = { workspace = true, features = ["rc"] }

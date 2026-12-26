@@ -27,7 +27,8 @@ impl Decode for Range<u32> {
     fn decode<D: Decoder>(decoder: &mut D) -> Result<Self, Error> {
         let clock = decoder.read_ds_clock()?;
         let len = decoder.read_ds_len()?;
-        Ok(clock..(clock + len))
+        let end = clock.checked_add(len).ok_or(Error::UnexpectedValue)?;
+        Ok(clock..end)
     }
 }
 
@@ -361,7 +362,7 @@ impl Decode for IdSet {
             decoder.reset_ds_cur_val();
             let client: u64 = decoder.read_var()?;
             let range = IdRange::decode(decoder)?;
-            set.0.clients_mut().insert(ClientID::new(client), range);
+            set.0.clients_mut().insert(ClientID::decoded(client)?, range);
             i += 1;
         }
         Ok(set)
@@ -651,6 +652,13 @@ pub(crate) mod test {
             result.is_err(),
             "an oversized id range length must be rejected, not eagerly allocated"
         );
+    }
+
+    #[test]
+    fn decode_rejects_range_past_the_last_clock() {
+        // client_len = 1, client = 1, range_count = 1, clock = u32::MAX, len = 1
+        let v1 = [0x01u8, 0x01, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x01];
+        assert!(IdSet::decode_v1(&v1).is_err());
     }
 
     #[test]

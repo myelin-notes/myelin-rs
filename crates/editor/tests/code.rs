@@ -17,10 +17,7 @@ use myelin_core::{
 };
 
 fn id(n: u32) -> Id {
-    Id {
-        counter: n,
-        client: 1,
-    }
+    Id::from_u128(u128::from(n) + 1)
 }
 
 fn line(text: &str) -> RunItem {
@@ -272,6 +269,7 @@ fn attached_card() -> (Document, Session, BlockId, BlockId, Id) {
         NodeData::plain(
             Kind::Code {
                 lang: "bash".into(),
+                id: None,
             },
             "echo",
         ),
@@ -338,8 +336,8 @@ fn sweeping_and_moving_a_group_uses_the_fitted_output_bounds() {
     drag(
         &mut s,
         &mut d,
-        [shown[0] + shown[2] + 50.0, at[1] - 5.0],
-        [580.0, at[1] + 5.0],
+        [shown[0] + shown[2] + 50.0, -10.0],
+        [-10.0, 810.0],
     );
     assert!(s.group().contains(&ElementHandle::Block(page)));
     assert!(s.group().contains(&ElementHandle::Block(card)));
@@ -402,6 +400,8 @@ fn resizing_an_attached_card_keeps_it_attached_but_stops_auto_fit() {
     let shown = s.block_rect(d.find_block(card).unwrap().1);
     s.selected = Some(ElementHandle::Block(card));
     let corner = [shown[0] + shown[2] + 4.0, shown[1] + shown[3] + 4.0];
+    // Shift frees the corner from the card's aspect.
+    s.shift = true;
     drag(&mut s, &mut d, corner, [corner[0] + 30.0, corner[1] + 20.0]);
     assert_eq!(
         card_state(&d, card),

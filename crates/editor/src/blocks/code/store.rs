@@ -308,10 +308,7 @@ impl Store {
 #[test]
 fn byte_eviction_includes_nested_metadata_and_survives_detach() {
     let mut store = Store::default();
-    let id = Id {
-        client: 1,
-        counter: 1,
-    };
+    let id = Id::from_u128(1);
     store.start(id, Lang::Python);
     let session = store.sessions.get_mut(&id).unwrap();
     let rich = parse_display(
@@ -338,10 +335,7 @@ mod tests {
     use super::*;
     use std::{sync::atomic::Ordering::Relaxed, thread, time::Duration};
 
-    const NODE: Id = Id {
-        client: 1,
-        counter: 1,
-    };
+    const NODE: Id = Id::from_u128(1);
 
     #[test]
     fn replacing_removing_and_ending_sessions_drop_their_process() {

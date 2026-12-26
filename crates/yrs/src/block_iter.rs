@@ -88,6 +88,16 @@ impl BlockIter {
             return false;
         }
 
+        if self.index == 0 && self.rel == 0 && len == self.branch.content_len() {
+            if let Some(tail) = self.tail(txn) {
+                // Where the walk would stop: on the last item, including trailing deleted ones.
+                self.next_item = Some(tail);
+                self.index = len;
+                self.reached_end = true;
+                return true;
+            }
+        }
+
         let mut item = self.next_item;
         self.index += len;
         if self.rel != 0 {
@@ -125,6 +135,19 @@ impl BlockIter {
         self.index -= len;
         self.next_item = item;
         true
+    }
+
+    /// The last item of this sequence, if the store remembers one of its items.
+    fn tail<T: ReadTxn>(&self, txn: &T) -> Option<ItemPtr> {
+        let store = txn.store();
+        let mut item = store.blocks.get_item(&store.tail?)?;
+        if item.parent != TypePtr::Branch(self.branch) || item.parent_sub.is_some() {
+            return None;
+        }
+        while let Some(right) = item.right {
+            item = right;
+        }
+        Some(item)
     }
 
     pub fn backward<T: ReadTxn>(&mut self, txn: &mut T, mut len: u32) {
@@ -259,7 +282,9 @@ impl BlockIter {
                                 as u32;
                             read += r;
                             len -= r;
-                            if self.rel + r == item.content_len(encoding) {
+                            // Text content in an array yields fewer values than its length,
+                            // so a read of nothing must still move on.
+                            if r == 0 || self.rel + r == item.content_len(encoding) {
                                 self.rel = 0;
                             } else {
                                 self.rel += r;
@@ -361,6 +386,10 @@ impl BlockIter {
         } else {
             self.next_item = left;
             self.reached_end = true;
+            // Short sequences are cheap to walk and must not evict a long one.
+            if self.branch.content_len() > 32 {
+                txn.store_mut().tail = Some(id);
+            }
         }
 
         block_ptr
@@ -398,6 +427,140 @@ impl<'a, 'txn> Iterator for Values<'a, 'txn> {
             } else {
                 None
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod test {
+    use crate::updates::decoder::Decode;
+    use crate::{
+        Array, ArrayPrelim, ArrayRef, Doc, Map, ReadTxn, StateVector, Transact, Update, WriteTxn,
+    };
+    use crate::undo::{Options, UndoManager};
+
+    fn arrays(txn: &impl ReadTxn) -> Vec<ArrayRef> {
+        let map = txn.get_map("m").unwrap();
+        ["a", "b"]
+            .iter()
+            .map(|k| map.get(txn, k).unwrap().cast::<ArrayRef>().unwrap())
+            .collect()
+    }
+
+    /// An end insert that jumps to the remembered tail gets the same origins as one that walks.
+    #[test]
+    fn the_tail_hint_changes_no_update() {
+        let mut rng = fastrand::Rng::with_seed(7);
+        for round in 0..200 {
+            // Half the rounds undo, which needs GC off; the other half collect.
+            let with_undo = round % 2 == 0;
+            let docs = [(); 2].map(|_| {
+                let mut options = crate::Options::with_client_id(crate::block::ClientID::new(1));
+                options.skip_gc = with_undo;
+                Doc::with_options(options)
+            });
+            let peer = Doc::with_client_id(2);
+            let diff = |from: &Doc, to: &Doc| {
+                let sv = to.transact().state_vector();
+                Update::decode_v1(&from.transact().encode_state_as_update_v1(&sv)).unwrap()
+            };
+            {
+                let mut txn = peer.transact_mut();
+                let map = txn.get_or_insert_map("m");
+                for key in ["a", "b"] {
+                    map.insert(&mut txn, key, ArrayPrelim::from(vec![0; 40]));
+                }
+            }
+            let remote = |doc: &Doc| {
+                let update = diff(&peer, doc);
+                doc.transact_mut_with("peer").apply_update(update).unwrap();
+            };
+            docs.each_ref().map(remote);
+            let mut undo = docs.each_ref().map(|doc| {
+                let mut undo = UndoManager::<()>::with_options(Options {
+                    capture_timeout_millis: 0,
+                    ..Options::default()
+                });
+                if with_undo {
+                    let scope = doc.get_or_insert_map("m");
+                    undo.expand_scope(doc, &scope);
+                }
+                undo
+            });
+            let mut hinted = false;
+            for step in 0..300 {
+                // Undoing several items at once picks their ids in hash order, so undo rounds
+                // only make single-item changes.
+                let op = match rng.u8(0..14) {
+                    7 | 8 if with_undo => 0,
+                    op => op,
+                };
+                let (which, at, seed) = (rng.usize(0..2), rng.u32(..), rng.u64(..));
+                for (d, doc) in docs.iter().enumerate() {
+                    if d == 1 {
+                        doc.transact_mut().store_mut().tail = None;
+                    }
+                    if op >= 12 {
+                        if op == 12 {
+                            undo[d].undo_blocking();
+                        } else {
+                            undo[d].redo_blocking();
+                        }
+                        continue;
+                    }
+                    let mut txn = doc.transact_mut();
+                    let array = arrays(&txn)[which].clone();
+                    let len = array.len(&txn);
+                    match op {
+                        0..=4 => {
+                            array.push_back(&mut txn, step);
+                        }
+                        5 => {
+                            array.insert(&mut txn, at % (len + 1), step);
+                        }
+                        // Trailing and inner deletions, then GC on commit.
+                        6 if len > 0 => array.remove(&mut txn, len - 1),
+                        7 if len > 3 => {
+                            let from = at % (len - 3);
+                            array.remove_range(&mut txn, from, 3);
+                        }
+                        // The array the hint points into goes away.
+                        8 if seed % 16 == 0 => {
+                            let map = txn.get_map("m").unwrap();
+                            let key = ["a", "b"][which];
+                            map.insert(&mut txn, key, ArrayPrelim::from(vec![step; 40]));
+                        }
+                        _ => {}
+                    }
+                }
+                hinted |= docs[0].transact().store().tail.is_some();
+                if (9..12).contains(&op) {
+                    let update = diff(&docs[0], &peer);
+                    peer.transact_mut().apply_update(update).unwrap();
+                    {
+                        let mut txn = peer.transact_mut();
+                        let array = arrays(&txn)[which].clone();
+                        let len = array.len(&txn);
+                        match op {
+                            9 => {
+                                array.push_back(&mut txn, step);
+                            }
+                            10 => {
+                                array.insert(&mut txn, at % (len + 1), step);
+                            }
+                            _ if len > 0 => array.remove(&mut txn, at % len),
+                            _ => {}
+                        }
+                    }
+                    docs.each_ref().map(remote);
+                }
+                let [a, b] = docs.each_ref().map(|doc| {
+                    doc.transact()
+                        .encode_state_as_update_v1(&StateVector::default())
+                });
+                assert_eq!(a, b, "round {round} step {step} op {op}");
+            }
+            assert!(hinted);
         }
     }
 }

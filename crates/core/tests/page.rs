@@ -6,9 +6,7 @@ use myelin_core::{
     doc::{Autoformat, Document},
     node::{Kind, MarkEdit, Marks, NodeData, Pos},
 };
-use yrs::{
-    Any, ArrayPrelim, Doc, In, Map, MapPrelim, ReadTxn, StateVector, TextPrelim, Transact,
-};
+use yrs::{Any, Doc, In, Map, MapPrelim, ReadTxn, StateVector, TextPrelim, Transact};
 
 fn p(node: usize, at: usize) -> Pos {
     Pos { node, at }
@@ -179,8 +177,14 @@ fn input_rules_trigger_only_where_they_should() {
         ("> ", Kind::Quote { callout: None }),
         ("- ", Kind::Bullet { level: 0 }),
         ("  * ", Kind::Bullet { level: 1 }),
-        ("12. ", Kind::Ordered { level: 0 }),
-        ("3) ", Kind::Ordered { level: 0 }),
+        (
+            "12. ",
+            Kind::Ordered {
+                level: 0,
+                start: 12,
+            },
+        ),
+        ("3) ", Kind::Ordered { level: 0, start: 3 }),
     ] {
         let (d, id, r) = typed(src, Kind::Para, ' ');
         assert_eq!(r.unwrap().kind, Some(want.clone()), "{src}");
@@ -257,13 +261,13 @@ fn rev_changes_only_for_touched_nodes_locally_remotely_and_through_undo() {
 
     let rb = revs(&b);
     let blocks = b.blocks_rev();
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     let nb = revs(&b);
     assert_eq!((nb[0], nb[2]), (rb[0], rb[2]));
     assert_ne!(nb[1], rb[1]);
     assert!(b.blocks_rev() > blocks);
     let blocks = b.blocks_rev();
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     assert_eq!((revs(&b), b.blocks_rev()), (nb, blocks));
 
     a.page_undo_boundary(id);
@@ -281,16 +285,16 @@ fn undo_reverts_only_local_steps() {
     a.insert(id, p(0, 11), "!", &Marks::default()).unwrap();
     a.page_undo_boundary(id);
     a.split(id, p(0, 5)).unwrap();
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     b.insert(id, p(0, 5), "?", &Marks::default()).unwrap();
-    a.apply_update(&b.encode()).unwrap();
+    a.apply_snapshot(&b.encode()).unwrap();
     assert_eq!(texts(&a, id), ["hello?", " world!"]);
     assert!(a.page_undo(id, false));
     assert_eq!(texts(&a, id), ["hello world!?"]);
     assert!(a.page_undo(id, false));
     assert_eq!(texts(&a, id), ["hello world?"]);
     assert!(a.page_undo(id, true) && a.page_undo(id, true));
-    b.apply_update(&a.encode()).unwrap();
+    b.apply_snapshot(&a.encode()).unwrap();
     assert_eq!(shape(&a, id), shape(&b, id));
     assert_eq!(texts(&b, id).concat(), "hello? world!");
     assert_eq!(texts(&b, id).len(), 2);
@@ -329,8 +333,15 @@ fn nodes_insert_move_remove_convert_and_round_trip() {
     assert_eq!((at, d.nodes(id)[0].text.as_str()), (p(0, 2), "a\u{1}"));
     d.set_object(id, 0, 1, "y").unwrap();
     assert_eq!(d.nodes(id)[0].objects, [(1, "y".to_string())]);
-    d.set_node_kind(id, 0, Kind::Code { lang: "rs".into() })
-        .unwrap();
+    d.set_node_kind(
+        id,
+        0,
+        Kind::Code {
+            lang: "rs".into(),
+            id: None,
+        },
+    )
+    .unwrap();
     let n = &d.nodes(id)[0];
     assert_eq!(
         (n.text.as_str(), n.objects.len(), n.marks.len()),
@@ -343,18 +354,21 @@ fn nodes_insert_move_remove_convert_and_round_trip() {
         Kind::Figure {
             src: "s".into(),
             alt: "a".into(),
+            width: None,
+            aspect: None,
             caption: "c".into(),
         },
     )
     .unwrap();
     d.set_figure(id, 0, "s2", "a2", "c2").unwrap();
     d.set_node_kind(id, 0, Kind::Para).unwrap();
-    assert_eq!(d.nodes(id)[0].text, "");
+    // The words kept behind the figure are back, newlines read as spaces.
+    assert_eq!(d.nodes(id)[0].text, "fn main() {} let a$y$;");
     assert_eq!(
         d.insert(id, p(0, 0), "x\ny", &Marks::default()),
         Some(p(0, 3))
     );
-    assert_eq!(d.nodes(id)[0].text, "x y");
+    assert_eq!(d.nodes(id)[0].text, "x yfn main() {} let a$y$;");
     let loaded = Document::load(&d.encode()).unwrap();
     assert_eq!(shape(&loaded, id), shape(&d, id));
     assert_eq!(
@@ -376,6 +390,7 @@ fn code_text_keeps_newlines_and_set_node_text_edits_only_the_difference() {
         NodeData::plain(
             Kind::Code {
                 lang: String::new(),
+                id: None,
             },
             "let a = 1;\nlet b = 2;",
         ),
@@ -393,11 +408,13 @@ fn code_text_keeps_newlines_and_set_node_text_edits_only_the_difference() {
 #[test]
 fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
     let yd = Doc::new();
-    let root = yd.get_or_insert_map("layers");
+    let layers = yd.get_or_insert_map("layers");
+    let buckets = yd.get_or_insert_map("buckets");
     {
         let mut txn = yd.transact_mut();
-        let layer = root.insert(&mut txn, "a-1", MapPrelim::default());
-        let blocks = layer.insert(&mut txn, "blocks", MapPrelim::default());
+        layers.insert(&mut txn, KEYS[9], MapPrelim::default());
+        let bucket = buckets.insert(&mut txn, KEYS[9], MapPrelim::default());
+        let blocks = bucket.insert(&mut txn, "blocks", MapPrelim::default());
         let fields = [
             ("kind", "page".into()),
             ("x", 0.0.into()),
@@ -408,41 +425,39 @@ fn malformed_remote_nodes_are_skipped_without_shifting_edits() {
         ];
         let block = blocks.insert(
             &mut txn,
-            "a-0",
+            KEYS[0],
             MapPrelim::from_iter(
                 fields.map(|(k, v): (&str, Any)| (k.to_string(), In::from(v))),
             ),
         );
-        let node = |id: &str, kind: &str, text: Option<&str>| {
-            let mut f = vec![
-                ("id".to_string(), In::from(Any::from(id))),
-                ("kind".to_string(), In::from(Any::from(kind))),
-            ];
+        let node = |id, kind: &str, text: Option<&str>| {
+            let mut f = vec![("kind".to_string(), In::from(Any::from(kind)))];
             if let Some(t) = text {
                 f.push(("text".to_string(), In::from(TextPrelim::new(t))));
             }
-            In::from(MapPrelim::from_iter(f))
+            (id, f)
         };
-        let nodes = block.insert(
-            &mut txn,
-            "nodes",
-            ArrayPrelim::from([
-                In::from(Any::from(3.0)),
-                node("a-5", "p", Some("first")),
-                node("bad id", "p", Some("x")),
-                node("a-6", "video", None),
-                node("a-7", "p", None),
-                node("a-8", "h", Some("second")),
-            ]),
-        );
-        let _ = nodes;
+        let (records, order) = node_containers(vec![
+            node(KEYS[5], "p", Some("first")),
+            node("bad id", "p", Some("x")),
+            node(KEYS[6], "video", None),
+            node(KEYS[7], "p", None),
+            node(KEYS[8], "h", Some("second")),
+        ]);
+        let records = block.insert(&mut txn, "nodes", records);
+        records.insert(&mut txn, KEYS[9], 3.0);
+        block.insert(&mut txn, "nodeOrder", order);
     }
     let mut d = Document::load(
-        &yd.transact()
-            .encode_state_as_update_v1(&StateVector::default()),
+        &[
+            b"MYELIN\x01\x01".as_slice(),
+            &yd.transact()
+                .encode_state_as_update_v1(&StateVector::default()),
+        ]
+        .concat(),
     )
     .unwrap();
-    let id = "a-0".parse().unwrap();
+    let id = KEYS[0].parse().unwrap();
     assert_eq!(texts(&d, id), ["first", "second"]);
     let a = d.page_anchor(id, 1, true).unwrap();
     d.insert(id, p(1, 6), "!", &Marks::default()).unwrap();
@@ -506,4 +521,116 @@ fn setup_applies_paper_and_validates_margin() {
     assert_eq!(p.margin_for(Some(Preset::Letter)), 48.0);
     assert_eq!(Page::clean_name("  \t "), "Page Frame");
     assert_eq!(Page::clean_name(" Notes "), "Notes");
+}
+
+#[test]
+fn inline_atoms_survive_concurrent_unicode_text_and_node_copy() {
+    use myelin_core::node::{InlineObject, OBJECT};
+    let (mut a, mut b, page) = pair(&["é🖋z"]);
+    let mention = InlineObject::Mention {
+        id: "peer-id".into(),
+        label: "Mél 🖋".into(),
+    };
+    assert_eq!(
+        a.insert_inline_object(page, p(0, 2), mention.clone()),
+        Some(p(0, 3))
+    );
+    let end = a.nodes(page)[0].text.len();
+    a.insert_inline_object(page, p(0, end), InlineObject::HardBreak)
+        .unwrap();
+    let note = InlineObject::NoteLink {
+        title: "Notes/Épreuve".into(),
+        note_id: None,
+        page_frame_id: Some("another-frame".into()),
+    };
+    a.insert_inline_object(page, p(0, end + 1), note.clone())
+        .unwrap();
+    let mut bytes = Vec::new();
+    Any::Map(std::sync::Arc::new(std::collections::HashMap::from([(
+        "future".into(),
+        Any::from(vec![0i32, 128, 255]),
+    )])))
+    .encode(&mut bytes);
+    let opaque = InlineObject::Opaque(bytes);
+    a.insert_inline_object(page, p(0, end + 2), opaque.clone())
+        .unwrap();
+    b.insert(page, p(0, 0), "λ", &Marks::default()).unwrap();
+    sync(&mut a, &mut b);
+
+    let objects = [
+        (4, mention),
+        (10, InlineObject::HardBreak),
+        (11, note),
+        (12, opaque),
+    ];
+    for doc in [&a, &b, &Document::load(&a.encode()).unwrap()] {
+        let node = &doc.nodes(page)[0];
+        assert_eq!(node.text, format!("λé{OBJECT}🖋z{OBJECT}{OBJECT}{OBJECT}"));
+        assert_eq!(node.inline, objects);
+        assert!(
+            node.inline
+                .iter()
+                .all(|(offset, _)| node.text.is_char_boundary(*offset))
+        );
+    }
+    let part = a.nodes(page)[0].data().slice(4, 13);
+    a.insert_node(page, 1, part).unwrap();
+    let copy = &a.nodes(page)[1];
+    assert_eq!(
+        copy.inline,
+        objects.map(|(offset, object)| (offset - 4, object))
+    );
+}
+
+#[test]
+fn bulk_converted_ink_finds_and_deletes_only_its_own_shifted_records() {
+    use myelin_core::{doc::ElementHandle, stroke};
+    let (mut d, page_id) = new_page(&["text"]);
+    let layer = d.layers()[0].id;
+    let line =
+        |i: usize| [0, 1].map(|j| stroke::pack([(i * 20 + j * 8) as f32, 50., 1.], 1, j != 0));
+    for i in 0..10 {
+        d.add_stroke(layer, &line(i));
+    }
+    let ids: Vec<_> = (0..10).map(|i| d.stroke_id(layer, i).unwrap()).collect();
+    for &id in ids.iter().skip(1).step_by(2) {
+        let index = d.layers()[0].stroke_index(id).unwrap();
+        d.anchor(
+            &ElementHandle::Stroke { layer, index },
+            page_id,
+            0,
+            [0.; 2],
+            false,
+        )
+        .unwrap();
+    }
+    d.remove_stroke(layer, d.layers()[0].stroke_index(ids[0]).unwrap());
+
+    let free = |d: &Document| {
+        (0..d.layers()[0].strokes())
+            .map(|i| {
+                (
+                    d.stroke_id(layer, i).unwrap(),
+                    d.strokes(layer, i as usize)[0].clone(),
+                )
+            })
+            .collect::<Vec<_>>()
+    };
+    let ink = |d: &Document| {
+        page(d, page_id)
+            .ink
+            .iter()
+            .map(|ink| (ink.id, ink.geometry()))
+            .collect::<Vec<_>>()
+    };
+    let mut reloaded = Document::load(&d.encode()).unwrap();
+    assert_eq!(ink(&reloaded).len(), 5);
+    assert!(ink(&reloaded) == ink(&d));
+    let survivors = free(&reloaded);
+    assert_eq!(survivors.len(), 4);
+    reloaded.remove_block(page_id);
+    assert_eq!(free(&reloaded), survivors);
+    sync(&mut d, &mut reloaded);
+    assert_eq!(free(&d), survivors);
+    assert_eq!(free(&Document::load(&d.encode()).unwrap()), survivors);
 }

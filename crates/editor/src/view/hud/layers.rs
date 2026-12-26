@@ -34,6 +34,7 @@ impl Chrome {
         });
         let rows = layers.iter().enumerate().rev().map(|(i, l)| {
             let (id, visible) = (l.id, l.visible);
+            let locked = c.doc.layer_locked(id);
             let act = |f: fn(&mut Document, &mut Session, LayerId)| {
                 self.act(move |this, _, _| f(&mut this.doc, &mut this.session, id))
             };
@@ -89,6 +90,24 @@ impl Chrome {
                         if visible { icons::EYE } else { icons::EYE_OFF },
                     )
                     .on_click(act(|d, _, id| d.toggle_visible(id))),
+                )
+                .child(
+                    ui::mini_button(
+                        ("layer-lock", i),
+                        if locked {
+                            ui::t!(cx, canvas.selectionToolbar.unlock)
+                        } else {
+                            ui::t!(cx, canvas.selectionToolbar.lock)
+                        },
+                        if locked { icons::LOCK } else { icons::UNLOCK },
+                        locked,
+                        th,
+                        layout,
+                    )
+                    .on_click(self.act(move |this, _, _| {
+                        let locked = this.doc.layer_locked(id);
+                        this.doc.set_layer_locked(id, !locked);
+                    })),
                 )
                 .child(
                     mini("up", ui::t!(cx, canvas.layers.moveUp), icons::UP)

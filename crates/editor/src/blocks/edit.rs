@@ -16,6 +16,16 @@ struct Live {
 pub struct Edit(Option<Live>);
 
 impl Edit {
+    pub fn input(&self) -> Option<Entity<EditableTextState>> {
+        self.0.as_ref().map(|l| l.state.clone())
+    }
+
+    /// The bytes selected in the open input, if it edits `id`.
+    pub fn selection(&self, id: BlockId, cx: &gpui::App) -> Option<std::ops::Range<usize>> {
+        let live = self.0.as_ref().filter(|l| l.id == id)?;
+        Some(live.state.read(cx).selected_byte_range()).filter(|r| !r.is_empty())
+    }
+
     pub fn frame(
         &mut self,
         doc: &mut Document,

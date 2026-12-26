@@ -61,6 +61,10 @@ pub struct Store {
 
     /// Dependencies between items and weak links pointing to these items.
     pub(crate) linked_by: HashMap<ItemPtr, HashSet<BranchPtr>>,
+
+    /// An item of the last long sequence appended to, so the next append can skip walking it.
+    /// An id, not a pointer: squashing and garbage collection free items.
+    pub(crate) tail: Option<ID>,
 }
 
 impl Store {
@@ -79,6 +83,7 @@ impl Store {
             pending: None,
             pending_ds: None,
             parent: None,
+            tail: None,
         }
     }
 
@@ -86,6 +91,16 @@ impl Store {
     /// updates waiting for their predecessors to arrive in order to be integrated.
     pub fn pending_update(&self) -> Option<&PendingUpdate> {
         self.pending.as_ref()
+    }
+
+    /// Whether blocks were integrated past others that never arrived.
+    pub fn has_gaps(&self) -> bool {
+        !self.blocks.skips.is_empty()
+    }
+
+    /// Replaces the pending update, so a caller can discard or restore it.
+    pub fn swap_pending_update(&mut self, next: Option<PendingUpdate>) -> Option<PendingUpdate> {
+        std::mem::replace(&mut self.pending, next)
     }
 
     /// Returns a mutable reference to the pending update if it exists.

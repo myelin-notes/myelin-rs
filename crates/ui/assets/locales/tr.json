@@ -1193,6 +1193,7 @@
       "canvasTools": "Tuval araçları"
     },
     "selectionToolbar": {
+      "resizeImage": "Görseli yeniden boyutlandır",
       "anchor": "Sayfaya sabitle",
       "unanchor": "Sayfadan ayır",
       "makeSpace": "Sayfada yer aç",
@@ -1212,7 +1213,8 @@
       "finishEditingPoints": "Nokta düzenlemeyi bitir",
       "fillShape": "Şekli doldur",
       "bold": "Kalın",
-      "italic": "İtalik"
+      "italic": "İtalik",
+      "rotate": "Döndür"
     },
     "pdfNavigator": {
       "previousPage": "Önceki sayfa",
@@ -1251,7 +1253,8 @@
         "label": "Ses",
         "description": "Sesli not kaydedin veya içe aktarın"
       },
-      "importPdf": "PDF içe aktar"
+      "importPdf": "PDF içe aktar",
+      "importImage": "Görsel içe aktar"
     },
     "camera": {
       "requesting": "Kamera açılıyor...",
@@ -1413,7 +1416,8 @@
       "colRight": "Sütunu sağa",
       "alignLeft": "Sol",
       "alignCenter": "Orta",
-      "alignRight": "Sağ"
+      "alignRight": "Sağ",
+      "resizeColumn": "Sütunu yeniden boyutlandır"
     },
     "textToolbar": {
       "code": "Kod"

@@ -76,6 +76,7 @@ impl Shaper for Mono {
             lines.push(ShapedLine {
                 text: start..end,
                 width: x,
+                h: line_h,
                 runs: vec![ShapedRun {
                     font: 0,
                     style: Style::default(),
@@ -109,14 +110,12 @@ pub fn node(i: u32, kind: Kind, text: &str) -> Node {
         vec![(text.len(), Marks::default())]
     };
     Node {
-        id: Id {
-            counter: i,
-            client: 1,
-        },
+        id: Id::from_u128(u128::from(i) + 1),
         kind,
         text: text.into(),
         marks,
         objects: Vec::new(),
+        inline: Vec::new(),
         rev: 1,
         style: Vec::new(),
     }
@@ -185,6 +184,7 @@ impl Rig {
 
     pub fn relayout(&mut self) -> Arc<Laid> {
         self.ed.sync(&self.doc);
+        self.flow.set_resizing(self.ed.resizing());
         let l = self.flow.laid_of(&self.doc, self.id).unwrap();
         self.ed.laid = Some(l.clone());
         l

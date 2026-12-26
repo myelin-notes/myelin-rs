@@ -1,0 +1,116 @@
+{
+ "canvasStyle": {},
+ "elements": [
+  {
+   "paintIndex": 0,
+   "arrayIndex": 0,
+   "type": 4,
+   "uuid": "26a394c0-6ecc-47eb-a6fc-5fae67fb7579",
+   "keys": [
+    "fileName",
+    "offsetX",
+    "offsetY",
+    "pageLayout",
+    "pageOrder",
+    "pageSizes",
+    "pdfData",
+    "pdfText",
+    "scaleX",
+    "scaleY",
+    "type",
+    "uuid",
+    "zOrder"
+   ],
+   "zOrder": -1,
+   "locked": false,
+   "offset": {
+    "x": 50,
+    "y": 60
+   },
+   "scale": {
+    "x": 1,
+    "y": 1
+   },
+   "rotation": 0,
+   "fileName": "three.pdf",
+   "pageLayout": "vertical",
+   "pageOrderCustom": false,
+   "pageSizes": [
+    {
+     "w": 612,
+     "h": 792
+    },
+    {
+     "w": 792,
+     "h": 612
+    },
+    {
+     "w": 595,
+     "h": 842
+    }
+   ],
+   "pages": [
+    {
+     "kind": "pdf",
+     "originalIndex": 0,
+     "local": [
+      90,
+      0,
+      612,
+      792
+     ],
+     "world": [
+      140,
+      60,
+      612,
+      792
+     ]
+    },
+    {
+     "kind": "pdf",
+     "originalIndex": 1,
+     "local": [
+      0,
+      832,
+      792,
+      612
+     ],
+     "world": [
+      50,
+      892,
+      792,
+      612
+     ]
+    },
+    {
+     "kind": "pdf",
+     "originalIndex": 2,
+     "local": [
+      98.5,
+      1484,
+      595,
+      842
+     ],
+     "world": [
+      148.5,
+      1544,
+      595,
+      842
+     ]
+    }
+   ],
+   "pageText": [
+    "Page 1",
+    "Page 2",
+    "Page 3"
+   ],
+   "pdf": {
+    "$bytes": 1156,
+    "sha256": "0a2d1f6d4c0e6d21a0fcc6273c6675b1fc1aa2706c6b04205fc6da50d497feb9"
+   }
+  }
+ ],
+ "refused": [],
+ "pages": {},
+ "orphanFragments": []
+}

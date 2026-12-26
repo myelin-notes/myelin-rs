@@ -1,0 +1,36 @@
+layer #a visible true locked false
+  page #20 at [100.0, 100.0, 600.0, 400.0] {page_h: 400}
+    p #1 level 0 "zwölf 数 words"
+    p #2 level 0
+    ink #11 [palette 1 radius 2] (5, 6)-(105, 6) | before node 0 gap None before 0 order 0 shared None
+      at byte 11 of cell None, line 26 below
+    ink #12 [palette 1 radius 4] (5, 6)-(205, 6) | before node 0 gap None before 0 order 0 shared None
+      at byte 11 of cell None, line 26 below
+  attached #11
+  attached #12
+  stroke #13 [palette 1 radius 2] (0, 0)-(100, 0)
+  stroke #14 [palette 1 radius 2] (0, 0)-(100, 0)
+  flag #41 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "at a word"}
+    hangs in #20 before node Some(0) gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+      at byte 11 of cell None, line 26 below
+  flag #42 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "at the end"}
+    hangs in #20 before node Some(0) gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+      at byte 16 of cell None, line 0 below
+  flag #43 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "in an empty text"}
+    hangs in #20 before node Some(1) gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+      at byte 0 of cell None, line 0 below
+  flag #44 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "with a shared gap"}
+    hangs in #20 before node Some(0) gap Some(Some(40.0)) before 4 shared Some("#51") at [5.0, 6.0] world [105.0, 106.0]
+      at byte 11 of cell None, line 26 below
+  flag #45 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "in another node's text"}
+    hangs in #20 before node Some(1) gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+  flag #46 at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "behind the node"}
+  flag #47 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "unknown node"}
+    hangs in #20 before node None gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+  flag #48 at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "held from the left"}
+  flag #49 at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "not finite"}
+  flag #4a at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "no position"}
+  flag #4b at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "no flag"}
+layer #b visible true locked false
+style {}
+palette {}

@@ -171,10 +171,7 @@ fn nodes_become_paras_with_runs_markers_and_numbers() {
         code: true,
         ..Marks::default()
     };
-    let link = Marks {
-        link: Some("u".into()),
-        ..Marks::default()
-    };
+    let link = Marks { ..Marks::default() }.with(|e| e.link = Some("u".into()));
     let ns = vec![
         node(0, Kind::Heading(1), "Title"),
         marked(
@@ -191,13 +188,13 @@ fn nodes_become_paras_with_runs_markers_and_numbers() {
         ),
         node(2, Kind::Bullet { level: 0 }, "one"),
         node(3, Kind::Bullet { level: 1 }, "two"),
-        node(4, Kind::Ordered { level: 0 }, "a"),
-        node(5, Kind::Ordered { level: 0 }, "b"),
-        node(6, Kind::Ordered { level: 1 }, "x"),
-        node(7, Kind::Ordered { level: 1 }, "y"),
-        node(8, Kind::Ordered { level: 0 }, "c"),
+        node(4, Kind::Ordered { level: 0, start: 1 }, "a"),
+        node(5, Kind::Ordered { level: 0, start: 1 }, "b"),
+        node(6, Kind::Ordered { level: 1, start: 1 }, "x"),
+        node(7, Kind::Ordered { level: 1, start: 1 }, "y"),
+        node(8, Kind::Ordered { level: 0, start: 1 }, "c"),
         node(9, Kind::Para, "p"),
-        node(10, Kind::Ordered { level: 0 }, "d"),
+        node(10, Kind::Ordered { level: 0, start: 1 }, "d"),
         node(
             11,
             Kind::Task {
@@ -221,7 +218,7 @@ fn nodes_become_paras_with_runs_markers_and_numbers() {
         (
             ps[0].role,
             ps[0].text.as_str(),
-            ps[0].runs.iter().all(|r| r.1.bold)
+            ps[0].runs.iter().all(|r| r.1.display && !r.1.bold)
         ),
         (Role::Heading(1), "Title", true)
     );
@@ -374,7 +371,16 @@ fn an_empty_node_still_lays_out_a_line_for_the_caret() {
 
 #[test]
 fn a_code_block_has_a_language_chip_in_its_header_that_is_found_by_a_point() {
-    let code = |i, lang: &str, t| node(i, Kind::Code { lang: lang.into() }, t);
+    let code = |i, lang: &str, t| {
+        node(
+            i,
+            Kind::Code {
+                lang: lang.into(),
+                id: None,
+            },
+            t,
+        )
+    };
     let ns = vec![
         code(0, "javascript", "let a;\nlet b;"),
         code(1, "py", "x"),
@@ -449,6 +455,7 @@ fn a_code_block_is_one_box_per_page_with_its_header_kept_at_the_top_of_a_page() 
             0,
             Kind::Code {
                 lang: "rust".into(),
+                id: None,
             },
             &src,
         )],
@@ -494,7 +501,13 @@ fn caret_and_hit_round_trip_on_every_offset_across_pages() {
         (Kind::Bullet { level: 0 }, "second"),
         (Kind::Break, ""),
         (Kind::Quote { callout: None }, "quoted code"),
-        (Kind::Code { lang: "rs".into() }, "let x;\n  y"),
+        (
+            Kind::Code {
+                lang: "rs".into(),
+                id: None,
+            },
+            "let x;\n  y",
+        ),
         (Kind::Para, ""),
     ]);
     let l = lay(&ns, false);
@@ -538,7 +551,9 @@ fn a_selection_covers_a_picture_or_table_once_it_starts_on_it_or_passes_it() {
             Kind::Figure {
                 src: "s".into(),
                 alt: String::new(),
-                caption: String::new(),
+                width: None,
+                aspect: None,
+                caption: String::new().into(),
             },
             "",
         ),
@@ -564,7 +579,9 @@ fn vertical_steps_cross_nodes_and_stop_at_pictures_but_skip_page_breaks() {
     let fig = Kind::Figure {
         src: "s".into(),
         alt: String::new(),
-        caption: String::new(),
+        width: None,
+        aspect: None,
+        caption: String::new().into(),
     };
     let ns = nodes(&[
         (Kind::Para, &"a".repeat(30)),

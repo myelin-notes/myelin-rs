@@ -32,6 +32,10 @@ icons! {
     UNLOCK = "lock-open",
     LAYERS = "layers",
     IMPORT = "file-up",
+    FLAG = "flag",
+    CROP = "crop",
+    IMAGE = "image-plus",
+    PASTE = "clipboard-paste",
     EYE = "eye",
     EYE_OFF = "eye-off",
     UP = "chevron-up",
@@ -75,6 +79,11 @@ icons! {
     GIT_BRANCH = "git-branch",
     USER = "user",
     BUILDING = "building-2",
+    COPY = "copy",
+    CUT = "scissors",
+    ARROW_UP = "arrow-up",
+    ARROW_DOWN = "arrow-down",
+    LINK = "link",
 }
 
 pub fn assets() -> AssetRegistry {

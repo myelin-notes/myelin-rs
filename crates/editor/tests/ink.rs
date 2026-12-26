@@ -1,6 +1,6 @@
 use editor::ink::*;
 use myelin_core::doc::{Document, LayerId};
-use myelin_core::stroke::{P3, simplify, unpack};
+use myelin_core::stroke::{P3, pack, simplify, unpack};
 
 #[test]
 fn adjacent_chunk_ranges_merge() {
@@ -155,6 +155,12 @@ fn sync_tracks_local_and_remote_edits() {
             .map_or(0, |l| l.strokes());
         match next(8) {
             0 if n > 0 => me.remove_stroke(id, next(n as u64) as u32),
+            2 if n > 0 => {
+                me.translate_strokes(id, &[next(n as u64) as u32], [5., 9.]);
+            }
+            3 if n > 0 => {
+                me.recolor_strokes(id, &[next(n as u64) as u32], 4);
+            }
             // Bursts past the parallel threshold.
             1 => (0..70).for_each(|_| {
                 x += 7.0;
@@ -166,8 +172,8 @@ fn sync_tracks_local_and_remote_edits() {
             }
         }
         if next(2) == 0 {
-            other.apply_update(&me.encode()).unwrap();
-            me.apply_update(&other.encode()).unwrap();
+            other.apply_snapshot(&me.encode()).unwrap();
+            me.apply_snapshot(&other.encode()).unwrap();
         }
         if next(3) == 0 {
             ink.sync(&a, a.layers().iter().find(|l| l.id == id).unwrap());
@@ -228,24 +234,27 @@ fn removing_a_run_of_uploaded_strokes_clears_it_once_per_level() {
 
 type Levels = [Vec<[u32; 2]>; LEVELS];
 
-// What GpuInk::sync does to the level buffers, in its order: upload staged, run moves, then clears.
-fn flush(ink: &mut Ink, gpu: &mut Levels) -> Vec<LevelMove> {
-    for (k, lv) in gpu.iter_mut().enumerate() {
+// Simulate GpuInk's upload, patch and clear order.
+fn flush(ink: &mut Ink, gpu: &mut Levels) -> [usize; LEVELS] {
+    let mut counts = [0; LEVELS];
+    for (k, patches) in ink.take_patches().into_iter().enumerate() {
         let (base, staged) = ink.staged(k);
+        let lv = &mut gpu[k];
+        if base == 0 {
+            lv.clear();
+        }
         assert_eq!(base as usize, lv.len());
         lv.extend_from_slice(staged);
-    }
-    let moves = ink.take_moves();
-    for m in &moves {
-        for i in 0..m.len as usize {
-            gpu[m.k][m.dst as usize + i] = shift(gpu[m.k][m.src as usize + i], m.by);
+        counts[k] = patches.len();
+        for (start, words) in patches {
+            lv[start as usize..start as usize + words.len()].copy_from_slice(&words);
         }
     }
     for (k, r) in ink.take_clears() {
         gpu[k][r.start as usize..r.end as usize].fill([0; 2]);
     }
     ink.clear_staged();
-    moves
+    counts
 }
 
 fn records(ink: &Ink, gpu: &Levels, doc_index: usize) -> Levels {
@@ -265,7 +274,7 @@ fn records(ink: &Ink, gpu: &Levels, doc_index: usize) -> Levels {
 }
 
 #[test]
-fn a_moved_selection_keeps_its_levels_shifted_instead_of_rebuilding_them() {
+fn moved_selection_patches_levels_in_place() {
     for uploaded in [true, false] {
         let mut doc = Document::new();
         let l = doc.add_layer();
@@ -277,51 +286,45 @@ fn a_moved_selection_keeps_its_levels_shifted_instead_of_rebuilding_them() {
         if uploaded {
             flush(&mut ink, &mut gpu);
         }
-        let old = [records(&ink, &gpu, 1), records(&ink, &gpu, 2)];
-        let was: Vec<_> = (0..LEVELS)
-            .map(|k| ink.stroke_range(1, k).unwrap().start..ink.stroke_range(2, k).unwrap().end)
-            .collect();
-
+        let before = records(&ink, &gpu, 3);
         assert_eq!(doc.translate_strokes(l, &[1, 2], [10.0, -5.0]), 2);
         ink.sync(&doc, &doc.layers()[0]);
-        let moves = flush(&mut ink, &mut gpu);
-        assert_eq!(
-            moves.len(),
-            if uploaded { LEVELS - 1 } else { 0 },
-            "neighbours share one move per level"
-        );
-
-        let by = [160, -80];
-        for (j, old) in [(2, &old[0]), (3, &old[1])] {
-            let now = records(&ink, &gpu, j);
-            assert_eq!(now[0], doc.stroke(l, j as u32).unwrap());
-            for k in 1..LEVELS {
-                assert_eq!(
-                    now[k],
-                    old[k].iter().map(|w| shift(*w, by)).collect::<Vec<_>>(),
-                    "level {k}"
-                );
-            }
-        }
-        for (k, r) in was.into_iter().enumerate() {
-            assert!(
-                gpu[k]
-                    .get(r.start as usize..r.end as usize)
-                    .is_none_or(|s| s.iter().all(|w| *w == [0; 2]))
+        assert_eq!(flush(&mut ink, &mut gpu), [usize::from(uploaded); LEVELS]);
+        assert_eq!(records(&ink, &gpu, 3), before);
+        let mut fresh = Ink::default();
+        fresh.sync(&doc, &doc.layers()[0]);
+        for i in 0..4 {
+            assert_eq!(
+                records(&ink, &gpu, i),
+                records(&fresh, &Levels::default(), i)
             );
         }
     }
 }
 
 #[test]
-fn shift_matches_packing_the_moved_point() {
-    for (x, y) in [(0.0, 0.0), (-3.5, 12.25), (1000.0625, -2000.5)] {
-        let w = myelin_core::stroke::pack([x, y, 1.5], 7, true);
-        assert_eq!(
-            shift(w, [37, -91]),
-            myelin_core::stroke::pack([x + 37.0 / 16.0, y - 91.0 / 16.0, 1.5], 7, true)
-        );
+fn edits_follow_surviving_uuid_across_removal_and_update_chunk_visibility() {
+    let mut doc = Document::new();
+    let l = doc.add_layer();
+    for x in [0., 100., 200.] {
+        doc.add_stroke(l, &stroke(x));
     }
+    let (mut ink, mut gpu) = (Ink::default(), Levels::default());
+    ink.sync(&doc, &doc.layers()[0]);
+    flush(&mut ink, &mut gpu);
+    doc.translate_strokes(l, &[0, 1], [10000., 0.]);
+    doc.remove_stroke(l, 0);
+    doc.recolor_strokes(l, &[0], 3);
+    ink.sync(&doc, &doc.layers()[0]);
+    assert_eq!(flush(&mut ink, &mut gpu), [1; LEVELS]);
+    let mut ranges = Vec::new();
+    visible_ranges(&ink.chunks, 0, [10000., -100.], [11000., 100.], &mut ranges);
+    assert!(!ranges.is_empty());
+    for i in 0..2 {
+        assert_eq!(records(&ink, &gpu, i)[0], doc.stroke(l, i as u32).unwrap());
+    }
+    ink.sync(&doc, &doc.layers()[0]);
+    assert_eq!(flush(&mut ink, &mut gpu), [0; LEVELS]);
 }
 
 #[test]
@@ -347,6 +350,7 @@ fn drag_plan_hides_every_dragged_stroke_and_merges_translated_runs() {
                 base[2] + to[2],
                 base[3] + to[3],
             ],
+            turn: None,
         }
     };
     let total = ink.stroke_range(4, 0).unwrap().end;
@@ -522,5 +526,398 @@ fn a_moved_highlight_keeps_needing_the_passes_at_every_level() {
                 "level {k}"
             );
         }
+    }
+}
+
+#[test]
+fn moving_one_highlight_into_a_neighbor_splits_their_batch() {
+    use myelin_core::stroke::{HIGHLIGHT, pack_stroke};
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    for x in [0., 500., 1000.] {
+        let pts: Vec<P3> = (0..30)
+            .map(|j| {
+                [
+                    x + if j % 2 == 0 { 0.0 } else { 300.0 },
+                    j as f32 * 4.0,
+                    18.0,
+                ]
+            })
+            .collect();
+        doc.add_stroke(layer, &pack_stroke(&pts, HIGHLIGHT));
+    }
+    let mut ink = Ink::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    assert_eq!(batches(ink.highlights(0), 0..u32::MAX).len(), 1);
+    doc.translate_strokes(layer, &[1], [-500., 0.]);
+    ink.sync(&doc, &doc.layers()[0]);
+    assert_eq!(
+        batches(ink.highlights(0), 0..u32::MAX),
+        (0..3)
+            .map(|i| ink.stroke_range(i, 0).unwrap())
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
+fn trimmed_slots_clear_the_unused_suffix_and_can_grow_back_without_reordering() {
+    use myelin_core::stroke::pack_stroke;
+    for uploaded in [false, true] {
+        let mut doc = Document::new();
+        let layer = doc.add_layer();
+        let line = pack_stroke(&(0..16).map(|x| [x as f32, 0., 1.]).collect::<Vec<_>>(), 2);
+        doc.add_stroke(layer, &line);
+        doc.add_stroke(layer, &stroke(100.));
+        let (mut ink, mut gpu) = (Ink::default(), Levels::default());
+        ink.sync(&doc, &doc.layers()[0]);
+        let other = records(&ink, &gpu, 1);
+        if uploaded {
+            flush(&mut ink, &mut gpu);
+        }
+        for len in [4, 8, 16] {
+            assert!(doc.set_stroke_geometry(layer, 0, &line[..len]));
+            ink.sync(&doc, &doc.layers()[0]);
+            let patches = flush(&mut ink, &mut gpu);
+            if uploaded || len > 4 {
+                assert_eq!(patches, [1; LEVELS]);
+            }
+            assert_eq!(records(&ink, &gpu, 0)[0], line[..len]);
+            assert_eq!(records(&ink, &gpu, 1), other);
+            assert!(gpu[0][len..16].iter().all(|w| *w == [0; 2]));
+        }
+    }
+}
+
+#[test]
+fn stale_view_rebuilds_when_the_bounded_edit_log_rolls_over() {
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    doc.add_stroke(layer, &stroke(0.));
+    let (mut ink, mut gpu) = (Ink::default(), Levels::default());
+    ink.sync(&doc, &doc.layers()[0]);
+    flush(&mut ink, &mut gpu);
+    for _ in 0..2100 {
+        doc.translate_strokes(layer, &[0], [0.25, 0.]);
+    }
+    assert!(doc.layers()[0].edits_since(0).is_none());
+    ink.sync(&doc, &doc.layers()[0]);
+    flush(&mut ink, &mut gpu);
+    assert_eq!(records(&ink, &gpu, 0)[0], doc.stroke(layer, 0).unwrap());
+}
+
+#[test]
+fn cut_chunks_retain_stacking_across_uploads_peers_and_later_edits() {
+    use myelin_core::stroke::pack_stroke;
+    let mut source = Document::new();
+    let layer = source.add_layer();
+    for i in 0..60 {
+        let x = i as f32 * 300.;
+        source.add_stroke(
+            layer,
+            &pack_stroke(&[[x, 0., 1.], [x + 240., 0., 1.]], (i % 6) as u8),
+        );
+    }
+    let mut peer = Document::load(&source.encode()).unwrap();
+    let mut ink = Ink::default();
+    let mut gpu = Levels::default();
+    ink.sync(&peer, &peer.layers()[0]);
+    flush(&mut ink, &mut gpu);
+    let last = ink.stroke_range(59, 0).unwrap();
+    let epoch = peer.layers()[0].epoch();
+    for (step, circles) in [
+        vec![([120., 0.], 5.), ([420., 0.], 5.), ([9120., 0.], 5.)],
+        vec![([50., 0.], 5.)],
+        vec![([510., 0.], 5.)],
+        vec![([3600., 0.], 300.)],
+        vec![],
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if circles.is_empty() {
+            source.translate_strokes(layer, &[0, 8, 20], [1., 3.]);
+            source.recolor_strokes(layer, &[2, 11, 21], 5);
+            source.add_stroke(layer, &stroke(19500.));
+        } else {
+            source.cut_strokes(layer, &circles);
+        }
+        peer.apply_snapshot(&source.encode()).unwrap();
+        let l = &peer.layers()[0];
+        assert_eq!(l.epoch(), epoch);
+        ink.sync(&peer, l);
+        assert_ne!(ink.staged(0).0, 0, "whole layer upload at step {step}");
+        flush(&mut ink, &mut gpu);
+        let mut fresh = Ink::default();
+        fresh.sync(&peer, l);
+        assert_eq!(peer.strokes(layer, 0), source.strokes(layer, 0));
+        for i in 0..l.strokes() as usize {
+            assert_eq!(
+                records(&ink, &gpu, i),
+                records(&fresh, &Levels::default(), i)
+            );
+        }
+        for k in 0..LEVELS {
+            let mut ranges = Vec::new();
+            visible_ranges(&ink.chunks, k, [-1e6; 2], [1e6; 2], &mut ranges);
+            let visible: Vec<_> = ranges
+                .iter()
+                .flat_map(|r| gpu[k][r.start as usize..r.end as usize].iter().copied())
+                .collect();
+            assert_eq!(visible, fresh.staged(k).1, "step {step}, LOD {k}");
+        }
+        if step == 0 {
+            assert_eq!(ink.stroke_range(62, 0).unwrap(), last);
+        }
+    }
+}
+
+#[test]
+fn drag_exclusion_handles_replacement_chunks_in_drawing_order() {
+    let mut ranges = vec![90..110, 10..40, 50..80];
+    exclude(&mut ranges, &mut [60..65, 12..14, 90..101, 20..21]);
+    assert_eq!(ranges, [101..110, 10..12, 14..20, 21..40, 50..60, 65..80]);
+}
+
+#[test]
+fn repeated_cuts_compact_and_a_view_can_skip_splices() {
+    use myelin_core::stroke::pack_stroke;
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    for i in 0..30 {
+        let points: Vec<_> = (0..240).map(|x| [x as f32, i as f32 * 20., 1.]).collect();
+        doc.add_stroke(layer, &pack_stroke(&points, 1));
+    }
+    let mut ink = Ink::default();
+    let mut gpu = Levels::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    flush(&mut ink, &mut gpu);
+    let mut compacted = false;
+    for i in 1..=12 {
+        doc.cut_strokes(layer, &[([i as f32 * 16., 0.], 2.)]);
+        if i == 11 {
+            continue;
+        }
+        let l = &doc.layers()[0];
+        ink.sync(&doc, l);
+        if i == 12 {
+            assert_eq!(ink.staged(0).0, 0);
+        } else {
+            compacted |= ink.staged(0).0 == 0;
+        }
+        flush(&mut ink, &mut gpu);
+        let mut fresh = Ink::default();
+        fresh.sync(&doc, l);
+        for slot in 0..l.strokes() as usize {
+            assert_eq!(
+                records(&ink, &gpu, slot),
+                records(&fresh, &Levels::default(), slot)
+            );
+        }
+    }
+    assert!(compacted);
+}
+
+#[test]
+fn cut_beside_a_malformed_slot_preserves_the_entire_chunk() {
+    use myelin_core::stroke::pack_stroke;
+    for x in [60., 460.] {
+        let mut doc = Document::new();
+        let layer = doc.add_layer();
+        for start in [0., 200., 400.] {
+            doc.add_stroke(
+                layer,
+                &pack_stroke(&[[start, 0., 1.], [start + 120., 0., 1.]], 1),
+            );
+        }
+        let id = doc.stroke_id(layer, 1).unwrap();
+        let mut snapshot = doc.encode();
+        let at = snapshot
+            .windows(16)
+            .position(|b| b == id.as_bytes())
+            .unwrap();
+        snapshot[at..at + 16].fill(0);
+        let mut doc = Document::load(&snapshot).unwrap();
+        let mut ink = Ink::default();
+        ink.sync(&doc, &doc.layers()[0]);
+        assert!(ink.stroke_range(1, 0).is_none());
+        doc.cut_strokes(layer, &[([x, 0.], 5.)]);
+        ink.sync(&doc, &doc.layers()[0]);
+        let mut fresh = Ink::default();
+        fresh.sync(&doc, &doc.layers()[0]);
+        for k in 0..LEVELS {
+            let count = |projection: &Ink| {
+                projection
+                    .chunks
+                    .iter()
+                    .map(|c| c.ranges[k].len())
+                    .sum::<usize>()
+            };
+            assert_eq!(count(&ink), count(&fresh));
+        }
+    }
+}
+
+#[test]
+fn ordered_runs_clip_nonmonotonic_chunks_without_repacking() {
+    use myelin_core::stroke::pack_stroke;
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    for i in 0..60 {
+        let x = i as f32 * 300.;
+        doc.add_stroke(layer, &pack_stroke(&[[x, 0., 1.], [x + 240., 0., 1.]], 1));
+    }
+    let mut ink = Ink::default();
+    let mut gpu = Levels::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    flush(&mut ink, &mut gpu);
+    doc.cut_strokes(layer, &[([120., 0.], 5.), ([9120., 0.], 5.)]);
+    ink.sync(&doc, &doc.layers()[0]);
+    flush(&mut ink, &mut gpu);
+    assert!(
+        ink.chunks
+            .windows(2)
+            .any(|pair| pair[0].ranges[0].start > pair[1].ranges[0].start)
+    );
+    for k in 0..LEVELS {
+        let mut ranges = Vec::new();
+        let mut expected = Vec::new();
+        for run in [31..32, 0..9, 32..62, 9..31] {
+            ink.visible_run(run.clone(), k, [-1e6; 2], [1e6; 2], &mut ranges);
+            for i in run {
+                let r = ink.stroke_range(i as usize, k).unwrap();
+                expected.extend_from_slice(&gpu[k][r.start as usize..r.end as usize]);
+            }
+        }
+        let actual: Vec<_> = ranges
+            .iter()
+            .flat_map(|r| gpu[k][r.start as usize..r.end as usize].iter().copied())
+            .collect();
+        assert_eq!(expected, actual);
+        assert!(ink.staged(k).1.is_empty());
+        ranges.clear();
+        ink.visible_run(20..50, k, [-10.; 2], [10.; 2], &mut ranges);
+        assert!(ranges.is_empty());
+    }
+}
+
+#[test]
+fn reordered_strokes_keep_their_relative_order_during_group_drag() {
+    use myelin_core::doc::ElementHandle;
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    for x in [0., 100.] {
+        doc.add_stroke(layer, &stroke(x));
+    }
+    let mut ink = Ink::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    ink.clear_staged();
+    assert!(doc.reorder(layer, &[ElementHandle::Stroke { layer, index: 0 }], true));
+    ink.sync(&doc, &doc.layers()[0]);
+    for k in 0..LEVELS {
+        assert!(ink.staged(k).1.is_empty());
+    }
+    let drags = [0, 1].map(|index| StrokeDrag {
+        layer,
+        index,
+        base: [0., 0., 10., 10.],
+        rect: [5., 5., 10., 10.],
+        turn: None,
+    });
+    let mut plan = DragPlan::default();
+    let mut moved = Vec::new();
+    plan.start(&drags, 0);
+    plan.layer(&doc, layer, &ink, &drags, &mut Vec::new(), &mut moved);
+    assert_eq!(
+        moved,
+        [
+            ink.stroke_range(1, 0).unwrap(),
+            ink.stroke_range(0, 0).unwrap()
+        ]
+    );
+}
+
+#[test]
+fn a_dashed_line_keeps_its_gaps_at_every_level() {
+    let line: Vec<P3> = (0..=100).map(|i| [i as f32 * 10.0, 0.0, 2.0]).collect();
+    let dashed = myelin_core::stroke::from_pen_points(&line, 1, Some(4.0)).unwrap();
+    let myelin_core::stroke::Geometry::Packed(words) = &dashed else {
+        panic!("packed")
+    };
+    let starts = |w: &[[u32; 2]]| -> Vec<P3> {
+        w.iter()
+            .map(|w| unpack(*w))
+            .filter(|u| !u.2)
+            .map(|u| u.0)
+            .collect()
+    };
+    assert!(starts(words).len() > 10);
+    let mut ink = Ink::default();
+    ink.add(words);
+    for k in 0..LEVELS {
+        assert_eq!(starts(ink.staged(k).1), starts(words), "level {k}");
+    }
+}
+
+#[test]
+fn a_thicker_stroke_patches_its_coarse_slots_instead_of_rebuilding_the_layer() {
+    use editor::pen::{Pen, StrokeBuilder};
+    use myelin_core::doc::ElementHandle;
+
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    let mut builder = StrokeBuilder::new(Pen::default(), 0.5);
+    for i in 0..300 {
+        let t = i as f32 * 0.2;
+        builder.point(
+            [t * 6.0, (t * 0.4).sin() * 3.0],
+            0.5 + 0.4 * (t * 2.0).sin(),
+            4.0,
+            false,
+        );
+    }
+    let (record, _) = builder.finish_record().unwrap();
+    doc.add_stroke_geometry(layer, &record).unwrap();
+    let mut ink = Ink::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    ink.clear_staged();
+
+    doc.set_ink_thickness(&[ElementHandle::Stroke { layer, index: 0 }], 40.0);
+    let mut rebuilt = Ink::default();
+    rebuilt.sync(&doc, &doc.layers()[0]);
+    assert!(
+        (1..LEVELS).any(|k| rebuilt.total(k) > ink.total(k)),
+        "the case needs a coarse level that outgrows its slot"
+    );
+    let before: [u32; LEVELS] = std::array::from_fn(|k| ink.total(k));
+    ink.sync(&doc, &doc.layers()[0]);
+    assert_eq!(std::array::from_fn(|k| ink.total(k)), before);
+    assert!(ink.staged(0).1.is_empty(), "nothing was rebuilt");
+    assert!(ink.take_patches().iter().all(|level| !level.is_empty()));
+}
+
+#[test]
+fn a_broken_stroke_that_outgrows_a_coarse_slot_is_rebuilt_with_its_gaps() {
+    let dashes = |height: f32| -> Vec<[u32; 2]> {
+        (0..3)
+            .flat_map(|d| {
+                (0..20).map(move |i| {
+                    let x = (d * 100 + i * 3) as f32;
+                    pack([x, (i % 2) as f32 * height, 2.0], 1, i > 0)
+                })
+            })
+            .collect()
+    };
+    let mut doc = Document::new();
+    let layer = doc.add_layer();
+    doc.add_stroke(layer, &dashes(0.0));
+    let mut ink = Ink::default();
+    ink.sync(&doc, &doc.layers()[0]);
+    ink.clear_staged();
+
+    assert!(doc.set_stroke_geometry(layer, 0, &dashes(60.0)));
+    ink.sync(&doc, &doc.layers()[0]);
+    let starts = |w: &[[u32; 2]]| w.iter().filter(|w| !unpack(**w).2).count();
+    for k in 0..LEVELS {
+        assert_eq!(starts(ink.staged(k).1), 3, "level {k}");
     }
 }

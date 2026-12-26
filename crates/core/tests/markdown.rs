@@ -32,13 +32,14 @@ fn parse_covers_the_block_syntax() {
                 level: 1,
                 checked: true
             },
-            Kind::Ordered { level: 0 }
+            Kind::Ordered { level: 0, start: 1 }
         ]
     );
     assert_eq!(
         k[5],
         Kind::Code {
-            lang: "rust".into()
+            lang: "rust".into(),
+            id: None,
         }
     );
     assert_eq!(
@@ -51,6 +52,8 @@ fn parse_covers_the_block_syntax() {
         Kind::Figure {
             src: "a.png".into(),
             alt: "alt".into(),
+            width: None,
+            aspect: None,
             caption: "cap".into()
         }
     );
@@ -83,7 +86,7 @@ fn parse_inline_marks_math_and_stray_markers() {
                 m.italic,
                 m.strike,
                 m.code,
-                m.link.is_some(),
+                m.link().is_some(),
                 m.underline,
             )
         })
@@ -105,6 +108,7 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
         text: text.into(),
         marks: spans.to_vec(),
         objects: vec![],
+        inline: vec![],
     };
     let b = bold();
     let bi = Marks {
@@ -112,10 +116,7 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
         italic: true,
         ..Marks::default()
     };
-    let link = Marks {
-        link: Some("http://x.y/a b".into()),
-        ..Marks::default()
-    };
+    let link = Marks { ..Marks::default() }.with(|e| e.link = Some("http://x.y/a b".into()));
     let mut formula = rich(
         "area \u{1} here",
         &[(5, Marks::default()), (1, italic()), (6, Marks::default())],
@@ -152,12 +153,18 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
                 (
                     2,
                     Marks {
-                        strike: true,
                         code: true,
                         ..Marks::default()
                     },
                 ),
-                (7, Marks::default()),
+                (1, Marks::default()),
+                (
+                    6,
+                    Marks {
+                        strike: true,
+                        ..Marks::default()
+                    },
+                ),
             ],
         ),
         formula,
@@ -179,10 +186,13 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
             },
             "c",
         ),
-        NodeData::plain(Kind::Ordered { level: 0 }, "one"),
-        NodeData::plain(Kind::Ordered { level: 0 }, "two"),
+        NodeData::plain(Kind::Ordered { level: 0, start: 1 }, "one"),
+        NodeData::plain(Kind::Ordered { level: 0, start: 1 }, "two"),
         NodeData::plain(
-            Kind::Code { lang: "rs".into() },
+            Kind::Code {
+                lang: "rs".into(),
+                id: None,
+            },
             "let a = \"```\";\n\nfn b() {}",
         ),
         NodeData::plain(Kind::Math, "a\nb"),
@@ -190,6 +200,8 @@ fn write_then_parse_round_trips_overlapping_marks_and_every_kind() {
         NodeData::new(Kind::Figure {
             src: "p.png".into(),
             alt: "x [y]".into(),
+            width: None,
+            aspect: None,
             caption: "say \"hi\"".into(),
         }),
         NodeData::new(Kind::Rule),
@@ -288,4 +300,16 @@ fn page_markdown_trims_the_range_to_the_selection() {
     assert_eq!(pg.markdown(p(0, 3), p(2, 0)), "st **one**\n\n- second");
     assert_eq!(pg.markdown(p(2, 3), p(0, 0)), "");
     assert_eq!(pg.markdown(p(1, 1), p(1, 4)), "- eco");
+}
+
+#[test]
+fn inline_code_keeps_the_marks_around_it() {
+    let md = "**`a`** [`b`](https://c.d)";
+    let nodes = parse(md);
+    let marks: Vec<&Marks> = (nodes[0].marks.iter())
+        .map(|(_, m)| m)
+        .filter(|m| m.code)
+        .collect();
+    assert!(marks[0].bold && marks[1].link() == Some("https://c.d"));
+    assert_eq!(write(&nodes).trim_end(), md);
 }

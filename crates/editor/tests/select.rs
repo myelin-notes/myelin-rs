@@ -2,7 +2,8 @@ use editor::session::{Phase, SelectMode, Session, Tool};
 use myelin_core::{
     block::{BlockKind, Page},
     doc::{Document, ElementHandle, LayerId},
-    stroke::simplify,
+    node::{Kind, NodeData},
+    stroke::{Geometry, simplify},
 };
 
 fn line(x: f32, y: f32) -> Vec<[u32; 2]> {
@@ -225,4 +226,73 @@ fn in_touch_layout_taps_pass_through_strokes_and_shapes_but_a_swept_one_still_dr
         s.selected,
         Some(ElementHandle::Stroke { layer: l, index: 0 })
     );
+}
+
+#[test]
+fn moving_and_recoloring_a_group_preserves_selection_beneath_overlapping_ink() {
+    let (mut d, mut s, l) = setup();
+    for y in [0., 100., 30.] {
+        d.add_stroke(l, &line(0., y));
+    }
+    let ids = [0, 1, 2].map(|i| d.stroke_id(l, i).unwrap());
+    let handle = |index| ElementHandle::Stroke { layer: l, index };
+    gesture(&mut s, &mut d, &[[-10., -10.], [110., 40.]]);
+    let selected = vec![handle(0), handle(2)];
+    assert_eq!(sorted(s.group().to_vec()), selected);
+    gesture(&mut s, &mut d, &[[50., 0.], [50., 100.]]);
+    assert_eq!(sorted(s.group().to_vec()), selected);
+    s.set_ink_color(&mut d, 3);
+    assert_eq!(sorted(s.group().to_vec()), selected);
+    assert_eq!([0, 1, 2].map(|i| d.stroke_id(l, i).unwrap()), ids);
+    assert_eq!(
+        [0, 1, 2].map(|i| myelin_core::stroke::unpack(d.stroke(l, i).unwrap()[0]).1),
+        [3, 1, 3]
+    );
+    assert_eq!(d.stroke(l, 1).unwrap(), line(0., 100.));
+    assert_eq!(d.hit([50., 100.], 0., true, |_| false), Some(handle(1)));
+}
+
+#[test]
+fn locked_elements_remain_inspectable_but_do_not_enter_sweep_selections() {
+    let (mut doc, mut session, layer) = setup();
+    let locked =
+        ElementHandle::Block(doc.add_block(layer, [40., 40., 50., 40.], text()).unwrap());
+    let free =
+        ElementHandle::Block(doc.add_block(layer, [125., 40., 50., 40.], text()).unwrap());
+    assert!(doc.set_locked(&locked, true));
+
+    gesture(&mut session, &mut doc, &[[60., 60.]]);
+    assert_eq!(session.selected.as_ref(), Some(&locked));
+    let before = doc.bounds(&locked);
+    gesture(&mut session, &mut doc, &[[60., 60.], [85., 110.]]);
+    assert_eq!(doc.bounds(&locked), before);
+
+    gesture(&mut session, &mut doc, &[[20., 20.], [190., 100.]]);
+    assert!(session.group().is_empty());
+    assert_eq!(session.selected, Some(free));
+}
+
+#[test]
+fn marquee_catches_ink_on_pages_and_pdfs() {
+    let (mut d, mut s, l) = setup();
+    let page = BlockKind::Page(Page::preset(myelin_core::block::Preset::A4));
+    let page = d.add_block(l, [0.0, 0.0, 300.0, 400.0], page).unwrap();
+    d.insert_node(page, 0, NodeData::plain(Kind::Para, "a"));
+    let blob = d.blobs.insert(b"pdf".as_slice().into());
+    let pdf = BlockKind::Pdf {
+        blob,
+        pages: vec![[300.0, 400.0]],
+    };
+    let pdf = d.add_block(l, [400.0, 0.0, 300.0, 400.0], pdf).unwrap();
+    let on_page = d
+        .add_anchored_stroke(page, &line(40.0, 50.0), 0, [0.0; 2], false, 0.0)
+        .unwrap();
+    let sheet = d.pdf_pages(pdf).unwrap()[0].id;
+    let points = Geometry::Packed(line(440.0, 50.0));
+    let on_pdf = d.add_pdf_ink(pdf, sheet, l, &points).unwrap();
+    // The boxes start outside the frames, so neither press lands on one.
+    gesture(&mut s, &mut d, &[[-20.0, -20.0], [200.0, 60.0]]);
+    assert_eq!(s.selected, Some(on_page), "{:?}", s.group());
+    gesture(&mut s, &mut d, &[[720.0, 60.0], [420.0, -20.0]]);
+    assert_eq!(s.selected, Some(on_pdf), "{:?}", s.group());
 }

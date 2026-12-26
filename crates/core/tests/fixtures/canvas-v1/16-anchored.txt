@@ -1,0 +1,29 @@
+layer #a visible true locked false
+  page #20 at [100.0, 100.0, 600.0, 400.0] {page_h: 400}
+    p #1 level 0 "one"
+    p #2 level 0 "two"
+  pdf #30 at [900.0, 100.0, 100.0, 100.0] {pdfSource: [media 07070707.., <000000000000400080000000000000310000c8420000c842>]}
+    page #31 source Some(0) size [100.0, 100.0]
+  pdf #34 at [105.0, 106.0, 100.0, 100.0] {pdfSource: [media 07070707.., <000000000000400080000000000000350000c8420000c842>]}
+    page #35 source Some(0) size [100.0, 100.0]
+    hangs in #20 before node Some(1) gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+  flag #41 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "in text"}
+    hangs in #20 before node Some(1) gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+  flag #42 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "with space"}
+    hangs in #20 before node Some(1) gap Some(None) before 4 shared None at [5.0, 6.0] world [105.0, 106.0]
+  flag #43 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "behind"}
+    hangs in #20 before node Some(1) gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+  flag #44 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "shared gap"}
+    hangs in #20 before node Some(0) gap Some(Some(40.0)) before 4 shared Some("#51") at [5.0, 6.0] world [105.0, 106.0]
+  flag #45 at [905.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "on a PDF"}
+    hangs on #30 page #31 at [5.0, 6.0] reference 1 world [105.0, 106.0, 20.0, 20.0]
+  flag #46 at [110.0, 112.0, 20.0, 20.0] {flagTypeId: "todo", label: "on a PDF in the page"}
+    hangs on #34 page #35 at [5.0, 6.0] reference 1 world [105.0, 106.0, 20.0, 20.0]
+  flag #47 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "frame gone"}
+    hangs in #99 before node None gap None before 0 shared None at [5.0, 6.0] world [105.0, 106.0]
+  flag #48 at [105.0, 106.0, 20.0, 20.0] {flagTypeId: "todo", label: "PDF page gone"}
+    hangs on #30 page #99 at [5.0, 6.0] reference 1 world [105.0, 106.0, 20.0, 20.0]
+  flag #49 at [10.0, 10.0, 20.0, 20.0] {flagTypeId: "todo", label: "unreadable"}
+layer #b visible true locked false
+style {}
+palette {}

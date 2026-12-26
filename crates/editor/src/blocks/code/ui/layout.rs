@@ -53,6 +53,8 @@ pub(super) struct FramePlan<'a> {
 pub(super) struct CardPlan<'a> {
     pub input: CardInput<'a>,
     pub bounds: [f32; 4],
+    /// Screen pixels per card unit: a card can be scaled on its own.
+    pub zoom: f32,
     pub empty: bool,
     pub rows: Vec<card::Row>,
     pub visible: Vec<VisibleUnit>,
@@ -153,6 +155,7 @@ pub(super) fn layout_card<'a>(
     CardPlan {
         input,
         bounds,
+        zoom: view.zoom,
         empty,
         rows,
         visible,
@@ -196,10 +199,7 @@ fn layout_follows_the_tail_until_scrolled_and_keeps_original_row_indices() {
         result: None,
     };
     let input = || CardInput {
-        id: BlockId {
-            client: 1,
-            counter: 3,
-        },
+        id: BlockId::from_u128(3),
         node: None,
         rect: [15., 5., 200., 73.],
         output: &output,

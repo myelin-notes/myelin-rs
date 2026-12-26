@@ -1,0 +1,5 @@
+layer #a visible true locked false
+  stroke #11 [palette 9 radius 2] (0, 0)-(100, 0)
+layer #b visible true locked false
+style {background: "#102030", backgroundMode: "custom", pattern: "image", patternColor: "#405060", patternMode: "theme", tile: [media 07070707.., 256, 12.5]}
+palette {9: [1, 2, 3, 200], 127: [4, 5, 6, 255]}

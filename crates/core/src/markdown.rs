@@ -1,11 +1,11 @@
 use std::sync::Arc;
 
-use pulldown_cmark::{Alignment, CodeBlockKind, Event, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, LinkType, Options, Parser, Tag, TagEnd};
 
 use crate::{
     block::Page,
-    node::{Kind, Marks, NodeData, Numbering, OBJECT, Pos, push_run},
-    table::{Align, Table},
+    node::{InlineObject, Kind, Marks, NodeData, Numbering, OBJECT, Pos, push_run},
+    table::{Align, CellData, Table},
 };
 
 pub const PAGE_BREAK: &str = "<!-- pagebreak -->";
@@ -48,9 +48,9 @@ struct Img {
 #[derive(Default)]
 struct Tb {
     aligns: Vec<Alignment>,
-    header: Vec<String>,
-    rows: Vec<Vec<String>>,
-    row: Vec<String>,
+    header: Vec<NodeData>,
+    rows: Vec<Vec<NodeData>>,
+    row: Vec<NodeData>,
 }
 
 #[derive(Default)]
@@ -61,15 +61,18 @@ struct Builder {
     italic: u32,
     strike: u32,
     underline: u32,
-    links: Vec<Arc<str>>,
-    lists: Vec<bool>,
+    links: Vec<(Arc<str>, Option<Arc<str>>)>,
+    /// An open `[[`: the target, whether an alias follows, and its text.
+    wiki: Option<(String, bool, String)>,
+    /// One per open list: `Some` when ordered, holding the start its first item takes.
+    lists: Vec<Option<Option<u32>>>,
     item: Option<Kind>,
     quote: u32,
     quote_first: bool,
     code: Option<(Kind, String)>,
     html: Option<String>,
     table: Option<Tb>,
-    cell: Option<String>,
+    cell: bool,
     img: Option<Img>,
 }
 
@@ -92,9 +95,24 @@ impl Builder {
             italic: self.italic > 0,
             strike: self.strike > 0,
             underline: self.underline > 0,
-            code: false,
-            link: self.links.last().cloned(),
+            ..Marks::default()
         }
+        .with(|e| {
+            (e.link, e.title) = self
+                .links
+                .last()
+                .map_or((None, None), |(u, t)| (Some(u.clone()), t.clone()));
+        })
+    }
+
+    fn push_inline(&mut self, object: InlineObject) {
+        self.unsolo();
+        self.ensure();
+        let m = self.marks();
+        let c = self.cur.as_mut().unwrap();
+        c.d.inline.push((c.d.text.len(), object));
+        c.d.text.push(OBJECT);
+        push_run(&mut c.d.marks, 1, m);
     }
 
     fn open(&mut self, kind: Kind) {
@@ -122,9 +140,15 @@ impl Builder {
         };
         match solo {
             Some(Solo::Math(l)) => self.out.push(NodeData::plain(Kind::Math, &l)),
-            Some(Solo::Image { src, alt, caption }) => self
-                .out
-                .push(NodeData::new(Kind::Figure { src, alt, caption })),
+            Some(Solo::Image { src, alt, caption }) => {
+                self.out.push(NodeData::new(Kind::Figure {
+                    src,
+                    alt,
+                    width: None,
+                    aspect: None,
+                    caption: parse_caption(&caption),
+                }))
+            }
             None if d.text.is_empty() && !keep => {}
             None => {
                 if matches!(d.kind, Kind::Quote { .. })
@@ -169,7 +193,7 @@ impl Builder {
     }
 
     fn alt_text(&mut self, src: &str, alt: &str) {
-        self.links.push(src.into());
+        self.links.push((src.into(), None));
         self.text(alt, false);
         self.links.pop();
     }
@@ -177,10 +201,10 @@ impl Builder {
     fn text(&mut self, s: &str, code: bool) {
         if let Some((_, buf)) = &mut self.code {
             buf.push_str(s);
+        } else if let Some(w) = &mut self.wiki {
+            w.2.push_str(s);
         } else if let Some(i) = &mut self.img {
             i.alt.push_str(s);
-        } else if let Some(c) = &mut self.cell {
-            c.push_str(s);
         } else {
             self.unsolo();
             self.ensure();
@@ -196,7 +220,7 @@ impl Builder {
     }
 
     fn solo_ok(&self) -> bool {
-        self.cell.is_none()
+        !self.cell
             && self.cur.as_ref().is_some_and(|c| {
                 c.d.kind == Kind::Para && c.d.text.is_empty() && c.solo.is_none()
             })
@@ -206,9 +230,23 @@ impl Builder {
         let Some(t) = self.table.take() else { return };
         self.flush(false);
         let n = t.header.len().max(1);
-        let fix = |mut r: Vec<String>| {
-            r.resize(n, String::new());
-            r
+        let mut cells = Vec::new();
+        let mut fix = |row: usize, mut r: Vec<NodeData>| {
+            r.resize_with(n, || NodeData::new(Kind::Para));
+            r.into_iter()
+                .enumerate()
+                .map(|(column, d)| {
+                    let marked = d.marks.iter().any(|(_, m)| *m != Marks::default());
+                    if marked || !d.objects.is_empty() {
+                        cells.push(CellData {
+                            runs: if marked { d.marks } else { Vec::new() },
+                            objects: d.objects,
+                            ..CellData::new(row, column)
+                        });
+                    }
+                    d.text
+                })
+                .collect::<Vec<_>>()
         };
         let align = (0..n)
             .map(|i| match t.aligns.get(i) {
@@ -218,14 +256,21 @@ impl Builder {
                 _ => Align::None,
             })
             .collect();
+        let header = fix(0, t.header);
+        let rows = t
+            .rows
+            .into_iter()
+            .enumerate()
+            .map(|(i, r)| fix(i + 1, r))
+            .collect();
         let table = Table {
-            columns: vec![String::new(); n],
             align,
-            header: fix(t.header),
-            rows: t.rows.into_iter().map(fix).collect(),
-            col_style: vec![Vec::new(); n],
+            header,
+            rows,
+            cells,
+            ..Table::blank(0, n)
         };
-        self.out.push(NodeData::new(Kind::Table(table)));
+        self.out.push(NodeData::new(Kind::Table(Box::new(table))));
     }
 
     fn event(&mut self, ev: Event) {
@@ -246,11 +291,13 @@ impl Builder {
                                 "mermaid" => Kind::Mermaid,
                                 lang => Kind::Code {
                                     lang: lang.to_owned(),
+                                    id: None,
                                 },
                             }
                         }
                         CodeBlockKind::Indented => Kind::Code {
                             lang: String::new(),
+                            id: None,
                         },
                     };
                     self.code = Some((kind, String::new()));
@@ -258,16 +305,18 @@ impl Builder {
                 Tag::List(start) => {
                     self.flush_item();
                     self.flush(false);
-                    self.lists.push(start.is_some());
+                    self.lists.push(start.map(|n| u32::try_from(n).ok()));
                 }
                 Tag::Item => {
                     self.flush(false);
                     let level =
                         (self.lists.len().saturating_sub(1) as u8).min(crate::node::MAX_LEVEL);
-                    self.item = Some(if self.lists.last() == Some(&true) {
-                        Kind::Ordered { level }
-                    } else {
-                        Kind::Bullet { level }
+                    self.item = Some(match self.lists.last_mut() {
+                        Some(Some(start)) => Kind::Ordered {
+                            level,
+                            start: start.take().unwrap_or(1),
+                        },
+                        _ => Kind::Bullet { level },
                     });
                 }
                 Tag::HtmlBlock => {
@@ -286,7 +335,17 @@ impl Builder {
                 Tag::Emphasis => self.italic += 1,
                 Tag::Strong => self.bold += 1,
                 Tag::Strikethrough => self.strike += 1,
-                Tag::Link { dest_url, .. } => self.links.push(dest_url.as_ref().into()),
+                Tag::Link {
+                    link_type: LinkType::WikiLink { has_pothole },
+                    dest_url,
+                    ..
+                } => self.wiki = Some((dest_url.to_string(), has_pothole, String::new())),
+                Tag::Link {
+                    dest_url, title, ..
+                } => {
+                    let title = (!title.is_empty()).then(|| title.as_ref().into());
+                    self.links.push((dest_url.as_ref().into(), title));
+                }
                 Tag::Table(aligns) => {
                     self.flush(false);
                     self.table = Some(Tb {
@@ -294,7 +353,10 @@ impl Builder {
                         ..Tb::default()
                     });
                 }
-                Tag::TableCell => self.cell = Some(String::new()),
+                Tag::TableCell => {
+                    self.cell = true;
+                    self.open(Kind::Para);
+                }
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -331,8 +393,8 @@ impl Builder {
                     let Some(Img { src, alt, caption }) = self.img.take() else {
                         return;
                     };
-                    if let Some(c) = &mut self.cell {
-                        c.push_str(&alt);
+                    if self.cell {
+                        self.text(&alt, false);
                     } else if self.solo_ok() {
                         self.cur.as_mut().unwrap().solo =
                             Some(Solo::Image { src, alt, caption });
@@ -343,11 +405,30 @@ impl Builder {
                 TagEnd::Emphasis => self.italic = self.italic.saturating_sub(1),
                 TagEnd::Strong => self.bold = self.bold.saturating_sub(1),
                 TagEnd::Strikethrough => self.strike = self.strike.saturating_sub(1),
-                TagEnd::Link => drop(self.links.pop()),
+                TagEnd::Link => match self.wiki.take() {
+                    None => drop(self.links.pop()),
+                    Some((mut title, alias, text)) => {
+                        if alias {
+                            title = format!("{title}|{text}");
+                        }
+                        if self.code.is_some() || self.img.is_some() {
+                            self.text(&format!("[[{title}]]"), false);
+                        } else {
+                            self.push_inline(InlineObject::NoteLink {
+                                title: sanitize(&title),
+                                note_id: None,
+                                page_frame_id: None,
+                            });
+                        }
+                    }
+                },
                 TagEnd::TableCell => {
-                    let c = self.cell.take().unwrap_or_default();
+                    self.cell = false;
+                    let d = self.cur.take().map(|c| c.d);
                     if let Some(t) = &mut self.table {
-                        t.row.push(c.trim().to_owned());
+                        let d = d.unwrap_or_else(|| NodeData::new(Kind::Para));
+                        let start = d.text.len() - d.text.trim_start().len();
+                        t.row.push(d.slice(start, d.text.trim_end().len()));
                     }
                 }
                 TagEnd::TableHead => {
@@ -367,7 +448,7 @@ impl Builder {
             Event::Text(t) => self.text(&t, false),
             Event::Code(t) => self.text(&t, true),
             Event::InlineMath(t) => {
-                if self.img.is_some() || self.cell.is_some() || self.code.is_some() {
+                if self.img.is_some() || self.code.is_some() {
                     self.text(&format!("${t}$"), false);
                 } else {
                     self.unsolo();
@@ -375,7 +456,7 @@ impl Builder {
                 }
             }
             Event::DisplayMath(t) => {
-                if self.img.is_some() || self.cell.is_some() || self.code.is_some() {
+                if self.img.is_some() || self.code.is_some() {
                     self.text(&format!("$${t}$$"), false);
                 } else if self.solo_ok() {
                     self.cur.as_mut().unwrap().solo = Some(Solo::Math(t.trim().to_owned()));
@@ -393,6 +474,14 @@ impl Builder {
                 "</u>" => self.underline = self.underline.saturating_sub(1),
                 _ => self.text(&t, false),
             },
+            Event::HardBreak
+                if !self.cell
+                    && self.img.is_none()
+                    && self.wiki.is_none()
+                    && self.cur.as_ref().is_none_or(|c| c.d.kind.is_rich()) =>
+            {
+                self.push_inline(InlineObject::HardBreak)
+            }
             Event::SoftBreak | Event::HardBreak => self.text(" ", false),
             Event::Rule => {
                 self.flush(false);
@@ -408,11 +497,109 @@ impl Builder {
     }
 }
 
+/// A figure caption is one run of inline markdown; anything else stays as typed.
+pub(crate) fn parse_caption(md: &str) -> Box<NodeData> {
+    let mut nodes = parse(md);
+    match &nodes[..] {
+        [d] if d.kind == Kind::Para => Box::new(nodes.remove(0)),
+        _ => sanitize(md).into(),
+    }
+}
+
+/// The caption as the inline markdown `parse_caption` reads back.
+pub fn caption_source(caption: &NodeData) -> String {
+    let mut s = inline(caption, false).replace("\\\n", " ");
+    escape_start(&mut s);
+    s
+}
+
+/// Whether pasted text reads as markdown to the pin (`markdown/paste.ts`): its parser finds a
+/// block other than a paragraph.
+pub fn is_markdown(text: &str) -> bool {
+    let mut previous = None;
+    text.split('\n').any(|line| {
+        let line = line.trim_end_matches('\r');
+        let header = previous.replace(line);
+        is_block_line(line)
+            || header.is_some_and(|h| is_table_start(h, line))
+            || has_image(line)
+    })
+}
+
+fn is_block_line(line: &str) -> bool {
+    let t = line.trim();
+    let after = |s: &str| s.starts_with(char::is_whitespace);
+    let run = |c: char| t.len() >= 3 && t.chars().all(|x| x == c);
+    let indented = line.trim_start();
+    let digits = indented.len()
+        - indented
+            .trim_start_matches(|c: char| c.is_ascii_digit())
+            .len();
+    let hashes = line.len() - line.trim_start_matches('#').len();
+    t == PAGE_BREAK
+        || t.starts_with("```")
+        || t == "$$"
+        || (t.len() > 4 && t.starts_with("$$") && t.ends_with("$$"))
+        || run('-')
+        || run('*')
+        || ((1..=6).contains(&hashes) && after(&line[hashes..]))
+        || indented.strip_prefix(['-', '*', '+']).is_some_and(after)
+        || (digits > 0 && indented[digits..].strip_prefix('.').is_some_and(after))
+        || line.starts_with('>')
+}
+
+/// A row with a pipe over a `|---|` divider.
+fn is_table_start(row: &str, divider: &str) -> bool {
+    let cells = |s: &str| {
+        let s = s.trim();
+        let s = s.strip_prefix('|').unwrap_or(s);
+        let s = s.strip_suffix('|').unwrap_or(s);
+        s.replace("\\\\", "").replace("\\|", "").split('|').count()
+    };
+    let inner = divider.trim();
+    let inner = inner.strip_prefix('|').unwrap_or(inner);
+    let inner = inner.strip_suffix('|').unwrap_or(inner);
+    row.contains('|')
+        && cells(row) >= 2
+        && inner.contains('|')
+        && inner.split('|').all(|c| {
+            let c = c.trim();
+            let c = c.strip_prefix(':').unwrap_or(c);
+            let c = c.strip_suffix(':').unwrap_or(c);
+            c.len() >= 3 && c.bytes().all(|b| b == b'-')
+        })
+}
+
+/// An `![alt](src)` anywhere in the line; one pass, however many brackets it has.
+fn has_image(line: &str) -> bool {
+    let (mut from, mut paren) = (0, 0);
+    while let Some(start) = line[from..].find("![").map(|i| from + i) {
+        let Some(close) = line[start + 2..].find(']').map(|i| start + 2 + i) else {
+            return false;
+        };
+        from = close + 1;
+        if !line[from..].starts_with('(') {
+            continue;
+        }
+        if paren < close + 2 {
+            let Some(end) = line[close + 2..].find(')').map(|i| close + 2 + i) else {
+                return false;
+            };
+            paren = end;
+        }
+        if paren > close + 2 {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn parse(md: &str) -> Vec<NodeData> {
     let opts = Options::ENABLE_STRIKETHROUGH
         | Options::ENABLE_TABLES
         | Options::ENABLE_MATH
-        | Options::ENABLE_TASKLISTS;
+        | Options::ENABLE_TASKLISTS
+        | Options::ENABLE_WIKILINKS;
     let mut b = Builder::default();
     for ev in Parser::new_ext(md, opts) {
         b.event(ev);
@@ -461,7 +648,7 @@ fn dest(u: &str) -> String {
 
 #[derive(Clone, PartialEq)]
 enum Key {
-    Link(Arc<str>),
+    Link(Arc<str>, Option<Arc<str>>),
     Bold,
     Italic,
     Strike,
@@ -471,8 +658,9 @@ enum Key {
 
 fn keys(m: &Marks) -> Vec<Key> {
     let mut k = Vec::new();
-    if let Some(l) = &m.link {
-        k.push(Key::Link(l.clone()));
+    let e = m.extra();
+    if let Some(l) = &e.link {
+        k.push(Key::Link(l.clone(), e.title.clone()));
     }
     for (on, key) in [
         (m.bold, Key::Bold),
@@ -524,7 +712,12 @@ fn inline(d: &NodeData, table: bool) -> String {
                 Key::Italic => ("*".to_owned(), "*".to_owned()),
                 Key::Strike => ("~~".to_owned(), "~~".to_owned()),
                 Key::Underline => ("<u>".to_owned(), "</u>".to_owned()),
-                Key::Link(u) => ("[".to_owned(), format!("]({})", dest(u))),
+                Key::Link(u, title) => {
+                    let title = title.as_deref().map_or_else(String::new, |t| {
+                        format!(" \"{}\"", t.replace('\\', "\\\\").replace('"', "\\\""))
+                    });
+                    ("[".to_owned(), format!("]({}{title})", dest(u)))
+                }
                 Key::Code => {
                     let ticks = body.split(|c| c != '`').map(str::len).max().unwrap_or(0) + 1;
                     let fence = "`".repeat(ticks);
@@ -548,7 +741,17 @@ fn inline(d: &NodeData, table: bool) -> String {
                 out.push_str(&esc(&body[cur..i], table));
                 match d.objects.iter().find(|(o, _)| *o == base + i) {
                     Some((_, l)) => out.push_str(&format!("${l}$")),
-                    None => out.push(' '),
+                    None => match d.inline.iter().find(|(o, _)| *o == base + i) {
+                        Some((_, InlineObject::HardBreak)) if !table => out.push_str("\\\n"),
+                        Some((_, InlineObject::Mention { label, .. })) => {
+                            out.push('@');
+                            out.push_str(&esc(label, table));
+                        }
+                        Some((_, InlineObject::NoteLink { title, .. })) => {
+                            out.push_str(&format!("[[{title}]]"))
+                        }
+                        _ => out.push(' '),
+                    },
                 }
                 cur = i + 1;
             }
@@ -575,12 +778,33 @@ fn fence(text: &str, info: &str) -> String {
     format!("{f}{info}\n{text}\n{f}")
 }
 
+/// A cell's blocks, joined by `<br>` as the TS editor writes them.
+fn gfm_cell(t: &Table, row: usize, col: usize) -> String {
+    let blocks = t.blocks(row, col).into_iter().map(|d| {
+        let s = match d.kind {
+            Kind::Code { .. } | Kind::Math | Kind::Mermaid => d.text.replace('\n', "<br>"),
+            _ => inline(&d, false).replace("\\\n", " ").replace('\n', "<br>"),
+        };
+        s.replace('\r', " ").replace('|', "\\|")
+    });
+    blocks.collect::<Vec<_>>().join("<br>")
+}
+
 fn gfm(t: &Table) -> String {
     if t.columns.is_empty() {
         return String::new();
     }
-    let cell = |s: &String| esc(&s.replace(['\n', '\r'], " "), true);
+    let n = t.columns.len();
     let line = |cells: Vec<String>| format!("| {} |", cells.join(" | "));
+    // Covered positions are left out and the row padded at its end, which the TS parser does on import.
+    let row = |r: usize| {
+        let mut cells: Vec<String> = (0..n)
+            .filter(|&c| t.anchor(r, c) == (r, c))
+            .map(|c| gfm_cell(t, r, c))
+            .collect();
+        cells.resize(n, String::new());
+        line(cells)
+    };
     let delim = t.align.iter().map(|a| {
         match a {
             Align::None => "---",
@@ -590,11 +814,8 @@ fn gfm(t: &Table) -> String {
         }
         .to_owned()
     });
-    let mut out = vec![
-        line(t.header.iter().map(cell).collect()),
-        line(delim.collect()),
-    ];
-    out.extend(t.rows.iter().map(|r| line(r.iter().map(cell).collect())));
+    let mut out = vec![row(0), line(delim.collect())];
+    out.extend((1..t.row_count()).map(row));
     out.join("\n")
 }
 
@@ -619,6 +840,10 @@ pub fn write(nodes: &[NodeData]) -> String {
     let (mut out, mut nums, mut prev) =
         (String::new(), Numbering::default(), None::<&NodeData>);
     for d in nodes {
+        // A nested list that does not begin at 1 cannot interrupt the item above it.
+        let detached = matches!(&d.kind, Kind::Ordered { start, level } if *start != 1
+            && nums.starts_run(&d.kind)
+            && matches!(prev.map(|p| &p.kind), Some(Kind::Ordered { level: above, .. }) if above < level));
         let number = nums.step(&d.kind);
         let s = match &d.kind {
             Kind::Para if d.text.is_empty() => continue,
@@ -628,6 +853,7 @@ pub fn write(nodes: &[NodeData]) -> String {
                 s
             }
             Kind::Heading(l) => format!("{} {}", "#".repeat(*l as usize), inline(d, false))
+                .replace("\\\n", " ")
                 .trim_end()
                 .to_owned(),
             Kind::Quote { callout } => {
@@ -636,7 +862,7 @@ pub fn write(nodes: &[NodeData]) -> String {
                     .map_or(String::new(), |c| format!("[!{c}] "));
                 format!("> {tag}{}", inline(d, false)).trim_end().to_owned()
             }
-            Kind::Bullet { level } | Kind::Ordered { level } | Kind::Task { level, .. } => {
+            Kind::Bullet { level } | Kind::Ordered { level, .. } | Kind::Task { level, .. } => {
                 let l = *level as usize;
                 let marker = match &d.kind {
                     Kind::Ordered { .. } => format!("{number}. "),
@@ -649,12 +875,15 @@ pub fn write(nodes: &[NodeData]) -> String {
                     .trim_end()
                     .to_owned()
             }
-            Kind::Code { lang } => fence(&d.text, lang),
+            Kind::Code { lang, .. } => fence(&d.text, lang),
             // `$$` inside the source would end the block early, so it is written as a code block instead.
             Kind::Math if d.text.contains("$$") => fence(&d.text, "latex"),
             Kind::Math => format!("$$\n{}\n$$", d.text),
             Kind::Mermaid => fence(&d.text, "mermaid"),
-            Kind::Figure { src, alt, caption } => {
+            Kind::Figure {
+                src, alt, caption, ..
+            } => {
+                let caption = caption_source(caption);
                 let title = if caption.is_empty() {
                     String::new()
                 } else {
@@ -670,7 +899,7 @@ pub fn write(nodes: &[NodeData]) -> String {
             Kind::Table(t) => gfm(t),
         };
         if let Some(p) = prev {
-            out.push_str(separator(p, d));
+            out.push_str(if detached { "\n\n" } else { separator(p, d) });
         }
         out.push_str(&s);
         prev = Some(d);
@@ -688,6 +917,10 @@ impl Page {
         if from.node > to.node || to.node >= self.nodes.len() {
             return Vec::new();
         }
+        let mut numbers = Numbering::default();
+        for n in &self.nodes[..from.node] {
+            numbers.step(&n.kind);
+        }
         let mut data = Vec::new();
         for (i, n) in self
             .nodes
@@ -700,6 +933,7 @@ impl Page {
                 if i == from.node { from.at } else { 0 },
                 if i == to.node { to.at } else { n.text.len() },
             );
+            let kept = data.len();
             if !n.kind.is_text() {
                 if i == from.node || i < to.node {
                     data.push(n.data());
@@ -710,6 +944,16 @@ impl Page {
                 }
             } else {
                 return Vec::new();
+            }
+            // A copy that begins inside a run keeps the number it showed there.
+            let number = numbers.step(&n.kind);
+            if let Some(NodeData {
+                kind: Kind::Ordered { start, .. },
+                ..
+            }) = data.get_mut(kept)
+                && i == from.node
+            {
+                *start = number;
             }
         }
         data

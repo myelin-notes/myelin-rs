@@ -349,6 +349,41 @@ pub trait Text: AsRef<Branch> + Sized {
         }
     }
 
+    /// Inserts strings and embeds one after another from `index`, each with its own attributes.
+    /// Equivalent to an indexed insert for each, without walking the text again every time.
+    fn insert_runs<I>(&self, txn: &mut TransactionMut, index: u32, runs: I)
+    where
+        I: IntoIterator<Item = (Any, Attrs)>,
+    {
+        let mut runs = runs
+            .into_iter()
+            .filter(|(value, _)| !matches!(value, Any::String(s) if s.is_empty()))
+            .peekable();
+        if runs.peek().is_none() {
+            return;
+        }
+        let this = BranchPtr::from(self.as_ref());
+        let Some(mut pos) = find_position(this, txn, index) else {
+            panic!("The type or the position doesn't exist!");
+        };
+        for (value, attributes) in runs {
+            let chunk = DeltaChunk(In::Any(value));
+            let (item, negated_attrs) = insert_open(this, txn, &mut pos, chunk, attributes);
+            let mut after = ItemPosition {
+                parent: pos.parent.clone(),
+                left: pos.left,
+                right: pos.right,
+                index: pos.index,
+                current_attrs: pos.current_attrs.clone(),
+            };
+            insert_negated_attributes(this, txn, &mut after, negated_attrs);
+            // The next run goes before the attributes just closed, as an indexed insert would.
+            if let Some(item) = item {
+                pos.right = item.right;
+            }
+        }
+    }
+
     /// Appends a given `chunk` of text at the end of a current text structure.
     fn push(&self, txn: &mut TransactionMut, chunk: &str) {
         let idx = self.len(txn);
@@ -705,8 +740,21 @@ fn insert<P: Prelim>(
     txn: &mut TransactionMut,
     pos: &mut ItemPosition,
     value: P,
-    mut attributes: Attrs,
+    attributes: Attrs,
 ) -> Option<ItemPtr> {
+    let (item, negated_attrs) = insert_open(branch, txn, pos, value, attributes);
+    insert_negated_attributes(branch, txn, pos, negated_attrs);
+    item
+}
+
+/// Inserts `value` without closing its attributes, which are returned.
+fn insert_open<P: Prelim>(
+    branch: BranchPtr,
+    txn: &mut TransactionMut,
+    pos: &mut ItemPosition,
+    value: P,
+    mut attributes: Attrs,
+) -> (Option<ItemPtr>, Attrs) {
     pos.unset_missing(&mut attributes);
     minimize_attr_changes(pos, &attributes);
     let negated_attrs = insert_attributes(branch, txn, pos, attributes);
@@ -719,8 +767,7 @@ fn insert<P: Prelim>(
         None
     };
 
-    insert_negated_attributes(branch, txn, pos, negated_attrs);
-    item
+    (item, negated_attrs)
 }
 
 pub(crate) fn update_current_attributes(attrs: &mut Attrs, key: &str, value: &Any) {
