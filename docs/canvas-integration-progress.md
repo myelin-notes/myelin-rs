@@ -14,57 +14,35 @@ Phase 4: the Tauri app on [canvas version 1](canvas-schema.md). Decisions: [canv
 | `cargo test --offline --locked` in `src-tauri` | 139 passed |
 | Golden fixtures | reproduced and read by both readers |
 
-## Checklist
+## State, 2026-12-26
 
-- [x] Baseline tests
-- [x] Investigations: dependencies, canvas, rich text, persistence, consumers
-- [x] Prototype: core in wasm and behind IPC, measured in WKWebView
-- [x] 4.2 Inventory, first version
-- [ ] Baseline of the running Tauri editor: pen latency, frame time, open time, memory
-- [x] 4.1 P1 (wasm in the webview, core natively for the repository) and P2 (git dependency by commit) decided
-- [x] P6 (Tauri keeps its repository engine, core handles the documents in it) and P7 (core's pen from the first point) decided
-- [x] P3 (iOS 16.4, macOS 13.3), P4 (`'wasm-unsafe-eval'` only) and P5 (follow paragraphs through each edit) decided
-- [x] P1 conditions measured: memory against Yjs, both processes together, retention, iPad limit. Without rendering
-- [x] P1 condition: a note survives a web view crash. The app now reloads the web view (`src-tauri/src/lib.rs`)
-- [x] P1 condition: one revision. `src-tauri` is a Cargo workspace that holds the app and `canvas-wasm`, so one line in `src-tauri/Cargo.toml` and one lockfile set core for both. The app does not use core natively yet
-- [ ] P1 condition left: memory in the real editor with rendering
-- [x] Core: media references, note links and search text of a document (`crates/core/src/extract.rs`)
-- [x] Tauri engine: refuse version 1 bytes on every legacy path. 148 Rust tests pass, nine of them new
-- [x] Core: `watch_updates`, one update per local change. The binding merges the updates of one command, so core needs no multi-edit call
-- [x] Web view: `packages/editor/src/canvas-core` loads core and opens, edits, merges and undoes a canvas. Nothing in the editor uses it yet
-- [x] Pen in the web view: `LiveStroke` draws with core's pen, and `Canvas.commitStroke` stores the same line. The outline follows the native renderer's curve (`src-tauri/canvas-wasm/src/outline.rs`, `crates/editor/src/ink.wgsl`)
-- [ ] Pen tool uses it, with shape recognition, ruler and anchoring
-- [x] The editor can read a whole note and every later change to it (`Canvas.takeChange`, `packages/editor/src/canvas-core/change.ts`): layers, order, strokes, attached ink, blocks, palette. A random test on two devices checks that the changes always add up to the whole canvas
-- [x] Edits by id in `canvas-wasm/src/edits.rs`: delete (P8), move, scale, turn and recolour ink, reorder, lock, undo. Each returns the ids it could not change
-- [ ] Eraser, adding and editing blocks, anchoring, copy and paste
-- [ ] Page text in the editor (P5)
-- [ ] Element classes on top of `takeChange`
-- [ ] Core: caret positions, if following paragraphs needs them
-- [ ] 4.3 Lifecycle and bindings
-- [ ] 4.4 Rendering and interaction
-- [ ] 4.5 Strokes and shapes
-- [ ] 4.6 ProseMirror
-- [ ] 4.7 Anchoring and layout
-- [ ] 4.8 Elements
-- [ ] 4.9 Undo
-- [ ] 4.10 Persistence and recovery
-- [ ] 4.11 Media
-- [ ] 4.12 Collaboration and sync
-- [ ] 4.13 Migration
-- [ ] 4.14 Version history
-- [ ] 4.15 Search, links, MCP, clipboard, import, export
-- [ ] 4.16 Platforms
-- [ ] 4.17 Performance
-- [ ] 4.18 End to end, both directions
-- [ ] 4.19 Independent audit
+The app has one editor, which works on version 1 only. All of it is on `rs-storage-migration` (Tauri, 40 commits after `fc20274a`) and `tauri-canvas-integration` (here), not pushed.
 
-## Decisions still to put to the owner
-
-Roughly in the order they block work.
-
-| Topic | Why |
+| Part | State |
 |---|---|
-| Page height | Tauri does not store it, Rust does |
+| 4.1 Architecture | done: P1 to P7 |
+| 4.2 Inventory | done, with what became of each row in [canvas-integration-consumers.md](canvas-integration-consumers.md) |
+| 4.3 Lifecycle and bindings | done |
+| 4.4 Rendering and interaction | done |
+| 4.5 Strokes and shapes | done, core's pen |
+| 4.6 Rich text | done. Yjs and y-prosemirror are gone from the editor |
+| 4.7 Anchoring and layout | done |
+| 4.8 All element types | done |
+| 4.9 Undo | done, one history for each note |
+| 4.10 Persistence and recovery | done, killed app and killed web view tried |
+| 4.11 Media | done |
+| 4.12 Sync and live peers | done against local servers, not real accounts |
+| 4.13 Conversion | done, not run on a real library |
+| 4.14 Version history | done |
+| 4.15 Search, links, MCP, clipboard, import, export, templates, website | done. The website cannot be deployed yet, see the handoff |
+| 4.16 Platforms | macOS run. iOS compiles. Core compiles for Windows and Android. **Windows, Linux, Android and the finished iPad app were not run** |
+| 4.17 Performance | measured on macOS: opening and zooming faster, memory about half, pen and typing level |
+| 4.18 End to end | done both ways |
+| 4.19 Independent review | done, findings fixed |
+
+What was tested and what was not: [canvas-integration-testing.md](canvas-integration-testing.md). What has to happen before a release: [canvas-rollout-handoff.md](canvas-rollout-handoff.md).
+
+Page heights need no decision. Tauri does not store the laid out height, and the Rust app writes it from its own layout.
 
 ## Known facts
 
@@ -76,7 +54,7 @@ Roughly in the order they block work.
 - `declare_color` holds one pending colour. A write with several new colours keeps only the last.
 - `migrate` catches panics, so it has to run natively.
 - A version 1 file with a `.native-updates/<id>` folder beside it, even an empty one, stops released Tauri apps from opening the repository (`store.rs:394`). The published order in [canvas-migration-integration.md](canvas-migration-integration.md) can leave that after a crash.
-- That document also says Tauri's media cleanup would delete files used only by version 1. The current source stops the whole cleanup at the first version 1 file instead (`media_cleanup.rs:59`). Older releases were not checked.
+- That document also says Tauri's media cleanup would delete files used only by version 1. Released apps stop the whole cleanup at the first version 1 file instead (`media_cleanup.rs:59` at `fc20274a`). Older releases were not checked. The app of this phase reads the references of both formats.
 - Before this phase, restoring a legacy version over a version 1 file replaced it. The engine now refuses.
 - Until this phase, a web view killed by macOS or iOS was never reloaded, because the app's crash handler replaced Tauri's own reload. Tested on macOS in a debug build with its own data, by killing the web process right after a stroke: without the fix the window stays dead; with it the app returns to the library and both strokes are in the note. iOS, Windows and Linux were not tested, and Windows and Linux have no reload.
 - After any reload the native side keeps the old page's open notes and their documents until the app quits, because only the page itself unsubscribes (`repository_engine/mod.rs:641`).

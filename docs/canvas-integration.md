@@ -61,7 +61,7 @@ A library on one device only is converted note by note, so an interrupted run le
 
 A synced library is converted as one sync, so that every device ends up with the same documents. All notes are converted from the state of the remote head and published together. If the head moved, nothing is published and the run starts again from the new head, three times at most. So the first device to publish wins, and another device downloads its result. Edits that device made to old notes become notes of their own, marked "(Recovered edits)".
 
-GitHub publishes everything in one commit. Google Drive cannot: files are written one by one, each after a check that it did not change. Two devices converting at the same second could therefore both write a note. The later file wins and the other device takes it over, because documents without common history are never merged.
+GitHub publishes everything in one commit. Google Drive cannot: files are written one by one, each after a check that it did not change. Media and its records go before the notes that use them, so a run that is cut off at any point can be finished by any device. Two devices converting at the same second could therefore both write a note. The later file wins and the other device takes it over, because documents without common history are never merged.
 
 Cancelling keeps what is done in a local library, and publishes nothing for a synced one. Notes that the converter refuses stay as they are and are named with the reason.
 

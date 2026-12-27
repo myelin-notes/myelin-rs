@@ -1,6 +1,23 @@
 # Legacy document consumers in the Tauri app
 
-Every place that reads, writes or transports a legacy canvas document, at myelin `fc20274a`. Made by reading the source; lines marked UNVERIFIED were not checked. Nothing here is ported yet: a row gets its new implementation, evidence and status when it is.
+Every place that reads, writes or transports a legacy canvas document, at myelin `fc20274a`. Made by reading the source; lines marked UNVERIFIED were not checked. The rows describe the code before this phase.
+
+## What became of them
+
+| Section | Now |
+|---|---|
+| Search, links, flags, previews | read through `myelin-core` (`crates/core/src/extract.rs`), with the old reader kept for notes that are not converted |
+| Sync, versions, media | the native engine handles both formats and never mixes them. Media is loaded when shown |
+| MCP | on `CanvasDocument`. Edits respect locks. Stroke pressure is worked out from the stored width |
+| Import, export, templates | version 2 of the JSON formats. Old files and templates go through the converter |
+| Thumbnails, PDF, image, Markdown | drawn from the same elements as before |
+| Clipboard | core's own format |
+| Canvas style, fonts, background writers | on core's writers, outside undo |
+| Canvas editor, page editor | replaced by `packages/editor/src/canvas-core` |
+| `fileType` | `myelin` is written, `mcanvas` still read |
+| Tests and fixtures | ported or replaced |
+
+A reviewer went through every section on 2026-12-26. What was missing is fixed and listed in [canvas-integration-testing.md](canvas-integration-testing.md).
 
 Classes: **R** replaced by shared Rust, **A** adapted through a projection or binding, **L** kept as an isolated legacy reader for migration, **U** unrelated, **D** needs a decision, **O** can go once its replacement is verified.
 

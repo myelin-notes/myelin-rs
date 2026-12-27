@@ -154,3 +154,6 @@ Each follows from an approved decision, or has one reasonable answer. Listed so 
 | Undoing a recognised shape brings back the stroke as it was drawn | Tauri's behaviour before. The Rust app removes the shape |
 | A note that fails to import from an old export leaves nothing behind | A blank note under its name would look like the import had worked |
 | Quitting waits until open notes are saved | An edit is saved only after the media it refers to, which can take a while for a large file |
+| Transcription is not offered for a locked recording | Core refuses the transcript (D18, D93). It was shown and then lost |
+| An export leaves out notes it cannot open and names them | One damaged note stopped the whole export |
+| Every device keeps the old file it replaces in `.before-version-1`, not only the one that converts | An interrupted conversion is finished without that device knowing it was the one |
