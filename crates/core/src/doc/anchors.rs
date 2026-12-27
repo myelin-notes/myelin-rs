@@ -755,18 +755,29 @@ impl Document {
         makes_space: bool,
         space_before: f32,
     ) -> Option<ElementHandle> {
-        if self.is_locked(&ElementHandle::Block(page)) {
-            return None;
-        }
-        let frame = self.frame_rect(page)?;
-        let layer = self.find_block(page)?.0;
-        let owner = self.owner(layer, page);
         let place = Placement {
             pos: self.hang_anchor(page, at.into())?,
             space_before,
             makes_space,
             shared: None,
         };
+        self.insert_placed_ink(id, page, world, place, origin)
+    }
+
+    pub(super) fn insert_placed_ink(
+        &mut self,
+        id: Id,
+        page: BlockId,
+        world: &impl stroke::Record,
+        place: Placement,
+        origin: [f32; 2],
+    ) -> Option<ElementHandle> {
+        if self.is_locked(&ElementHandle::Block(page)) {
+            return None;
+        }
+        let frame = self.frame_rect(page)?;
+        let layer = self.find_block(page)?.0;
+        let owner = self.owner(layer, page);
         let displacement = [-frame[0] - origin[0], -frame[1] - origin[1]];
         let body = world.record();
         stroke::Body::parse(&body)?.display(None)?.mapped(

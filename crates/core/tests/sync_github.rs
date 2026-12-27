@@ -730,3 +730,192 @@ fn a_truncated_tree_falls_back_to_an_unauthenticated_tarball() {
             && !h.log.iter().any(|l| l.contains("git/blobs/"))
     );
 }
+
+/// Puts a document with no common history where note `n` was, as a separate conversion does.
+fn replace_remotely(hub: &Fake) {
+    let mut d = myelin_core::doc::Document::new();
+    let l = d.add_layer();
+    for x in 0..5 {
+        d.add_stroke(l, &[[x * 10, 500], [x * 10 + 1, 501]]);
+    }
+    hub.0.borrow_mut().put("files/n.myelin", &d.encode());
+}
+
+/// Strokes in every layer, so a doubled note shows.
+fn total(d: &Device, id: &str) -> usize {
+    let d = d.repo.load_document(id).unwrap();
+    d.layers().iter().map(|l| l.strokes() as usize).sum()
+}
+
+/// The strokes of each "(Recovered edits)" note.
+fn recovered(d: &Device) -> Vec<usize> {
+    let notes = d.repo.nodes().into_iter();
+    notes
+        .filter(|n| n.name == "n (Recovered edits)")
+        .map(|n| total(d, &n.id))
+        .collect()
+}
+
+fn two_devices_with_a_note() -> (Fake, Device, Device) {
+    let hub = Fake::default();
+    let (mut a, mut b) = (device("a"), device("b"));
+    a.note("n", 1);
+    a.sync(&hub).unwrap();
+    b.sync(&hub).unwrap();
+    (hub, a, b)
+}
+
+#[test]
+fn a_note_replaced_elsewhere_is_followed_and_not_merged() {
+    let (hub, _, mut b) = two_devices_with_a_note();
+    replace_remotely(&hub);
+    b.sync(&hub).unwrap();
+    assert_eq!((total(&b, "n"), recovered(&b)), (5, vec![]));
+    assert!(b.repo.outbox().is_empty());
+}
+
+#[test]
+fn unsent_edits_to_a_replaced_note_become_a_note_of_their_own() {
+    let (hub, mut a, mut b) = two_devices_with_a_note();
+    replace_remotely(&hub);
+    let theirs = hub.0.borrow().files()["files/n.myelin"].clone();
+    b.note("n", 1);
+    b.sync(&hub).unwrap();
+    a.sync(&hub).unwrap();
+    assert_eq!(hub.0.borrow().files()["files/n.myelin"], theirs);
+    for d in [&a, &b] {
+        assert_eq!((total(d, "n"), recovered(d)), (5, vec![2]));
+    }
+    assert!(b.repo.outbox().is_empty());
+}
+
+#[test]
+fn edits_made_while_the_replacement_was_downloading_are_recovered_next_sync() {
+    let (hub, mut a, _) = two_devices_with_a_note();
+    replace_remotely(&hub);
+    let gh = GitHub::new(hub.clone(), &a.tokens, "o", "r", "main").unwrap();
+    let x = block_on(exchange(&gh, begin(&mut a.repo).unwrap())).unwrap();
+    a.note("n", 1);
+    finish(&mut a.repo, x).unwrap();
+    assert_eq!(total(&a, "n"), 2, "kept until it has a note of its own");
+    a.sync(&hub).unwrap();
+    assert_eq!((total(&a, "n"), recovered(&a)), (5, vec![2]));
+    assert!(a.repo.outbox().is_empty());
+}
+
+/// Two devices with a note of two strokes, and a version of it with one.
+fn two_devices_with_a_version() -> (Fake, Device, Device, String) {
+    let (hub, mut a, mut b) = two_devices_with_a_note();
+    let version = a.repo.capture_version("n", 10).unwrap().unwrap().id;
+    a.note("n", 1);
+    a.sync(&hub).unwrap();
+    b.sync(&hub).unwrap();
+    assert_eq!((total(&a, "n"), total(&b, "n")), (2, 2));
+    (hub, a, b, version)
+}
+
+#[test]
+fn a_restored_version_stays_restored_on_every_device() {
+    let (hub, mut a, mut b, version) = two_devices_with_a_version();
+    a.repo.restore_version("n", &version, 20).unwrap();
+    a.sync(&hub).unwrap();
+    b.sync(&hub).unwrap();
+    assert_eq!((total(&a, "n"), total(&b, "n")), (1, 1));
+
+    // Editing on goes both ways, as before.
+    b.note("n", 1);
+    b.sync(&hub).unwrap();
+    a.sync(&hub).unwrap();
+    assert_eq!((total(&a, "n"), total(&b, "n")), (2, 2));
+    assert_eq!((recovered(&a), recovered(&b)), (vec![], vec![]));
+}
+
+#[test]
+fn unsent_edits_are_kept_apart_from_a_restored_version() {
+    let (hub, mut a, mut b, version) = two_devices_with_a_version();
+    a.repo.restore_version("n", &version, 20).unwrap();
+    a.sync(&hub).unwrap();
+    b.note("n", 3);
+    b.sync(&hub).unwrap();
+    a.sync(&hub).unwrap();
+    for d in [&a, &b] {
+        assert_eq!((total(d, "n"), recovered(d)), (1, vec![5]));
+        assert!(d.repo.outbox().is_empty());
+    }
+}
+
+#[test]
+fn a_restore_keeps_edits_it_had_not_downloaded_as_a_version() {
+    let (hub, mut a, mut b, version) = two_devices_with_a_version();
+    b.note("n", 3);
+    b.sync(&hub).unwrap();
+    a.repo.restore_version("n", &version, 20).unwrap();
+    a.sync(&hub).unwrap();
+    b.sync(&hub).unwrap();
+    for d in [&a, &b] {
+        assert_eq!(total(d, "n"), 1);
+        let kept = d.repo.versions("n");
+        let mut kept: Vec<_> = kept.iter().map(|v| total(d, &v.id)).collect();
+        kept.sort();
+        assert_eq!(kept, [1, 2, 5]);
+    }
+}
+
+#[test]
+fn two_restores_at_once_settle_on_one_and_lose_neither() {
+    let (hub, mut a, mut b, version) = two_devices_with_a_version();
+    a.repo.restore_version("n", &version, 20).unwrap();
+    b.repo.restore_version("n", &version, 21).unwrap();
+    b.note("n", 3);
+    for _ in 0..2 {
+        a.sync(&hub).unwrap();
+        b.sync(&hub).unwrap();
+    }
+    assert_eq!(total(&a, "n"), total(&b, "n"));
+    // Either the four strokes won and one was saved, or the other way round.
+    let versions = |d: &Device| -> Vec<usize> {
+        d.repo
+            .versions("n")
+            .iter()
+            .map(|v| total(d, &v.id))
+            .collect()
+    };
+    let kept = total(&a, "n") == 4 || recovered(&a) == [4];
+    assert!(
+        kept,
+        "{} {:?} {:?}",
+        total(&a, "n"),
+        recovered(&a),
+        versions(&a)
+    );
+    assert_eq!(recovered(&a), recovered(&b));
+}
+
+#[test]
+fn a_restore_whose_answer_was_lost_is_not_repeated_over_later_edits() {
+    let (hub, mut a, mut b, version) = two_devices_with_a_version();
+    a.repo.restore_version("n", &version, 20).unwrap();
+    let gh = GitHub::new(hub.clone(), &a.tokens, "o", "r", "main").unwrap();
+    // Uploaded, but this device never records it.
+    drop(block_on(exchange(&gh, begin(&mut a.repo).unwrap())).unwrap());
+    b.sync(&hub).unwrap();
+    b.note("n", 3);
+    b.sync(&hub).unwrap();
+    a.sync(&hub).unwrap();
+    assert_eq!((total(&a, "n"), recovered(&a)), (4, vec![]));
+}
+
+#[test]
+fn a_restore_during_a_sync_still_keeps_the_edits_that_sync_downloaded() {
+    let (hub, mut a, mut b, version) = two_devices_with_a_version();
+    b.note("n", 3);
+    b.sync(&hub).unwrap();
+    let gh = GitHub::new(hub.clone(), &a.tokens, "o", "r", "main").unwrap();
+    let job = block_on(exchange(&gh, begin(&mut a.repo).unwrap())).unwrap();
+    a.repo.restore_version("n", &version, 20).unwrap();
+    finish(&mut a.repo, job).unwrap();
+    a.sync(&hub).unwrap();
+    assert_eq!(total(&a, "n"), 1);
+    let kept = a.repo.versions("n");
+    assert!(kept.iter().any(|v| total(&a, &v.id) == 5));
+}

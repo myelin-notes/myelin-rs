@@ -497,7 +497,7 @@ impl Document {
                         recolor_runs(&mut txn, Out::YMap(record.clone()), &paste_color);
                     }
                     if kind.as_ref() == "page" {
-                        crate::table::settle_blocks(&mut txn, Out::YMap(record.clone()));
+                        crate::table::settle_embeds(&mut txn, Out::YMap(record.clone()));
                     }
                     let (marker, value) = placement::Marker::new(at + values.len() as u32, id);
                     active.insert(&mut txn, id.to_string(), marker.token_bytes());

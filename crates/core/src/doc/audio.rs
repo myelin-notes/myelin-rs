@@ -106,13 +106,13 @@ impl Document {
         }
     }
 
+    /// A lock stops neither this nor the transcript: the recording may have begun before it was set.
     pub fn claim_audio_transcription(&mut self, id: BlockId) -> bool {
         let Some((layer, block)) = self.find_block(id) else {
             return false;
         };
         if !matches!(&block.kind, BlockKind::Audio { transcript, .. } if transcript.is_empty())
             || self.peer.is_empty()
-            || self.is_locked(&ElementHandle::Block(id))
         {
             return false;
         }
@@ -134,9 +134,7 @@ impl Document {
 
     /// Removes this device's claim after a job that left no transcript.
     pub fn release_audio_transcription(&mut self, id: BlockId) -> bool {
-        if self.audio_claim(id).as_deref() != Some(&*self.peer)
-            || self.is_locked(&ElementHandle::Block(id))
-        {
+        if self.audio_claim(id).as_deref() != Some(&*self.peer) {
             return false;
         }
         let Some(block) = self.find_block(id).and_then(|(l, _)| self.block_map(l, id)) else {
@@ -174,7 +172,6 @@ impl Document {
         };
         if !matches!(&block.kind, BlockKind::Audio { blob: Some(blob), transcript }
             if blob.as_ref() == digest && transcript.is_empty())
-            || self.is_locked(&ElementHandle::Block(id))
             || block::media_reference(digest).is_none()
             || segments.is_empty()
             || segments.iter().any(|segment| !valid_segment(segment))

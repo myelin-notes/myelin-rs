@@ -886,20 +886,14 @@ fn a_transcription_claim_persists_until_a_transcript_and_stays_outside_undo() {
 }
 
 #[test]
-fn a_locked_or_malformed_claim_is_refused_and_a_paste_drops_it() {
+fn a_malformed_claim_is_no_claim_and_a_paste_drops_it() {
     use yrs::{Any, Map, Out, ReadTxn, Transact};
 
     let mut a = Document::new();
     a.set_peer_id("laptop");
     let id = audio_block(&mut a);
     let block = ElementHandle::Block(id);
-    assert!(a.set_locked(&block, true));
-    assert!(!a.claim_audio_transcription(id));
-    assert!(a.set_locked(&block, false));
     assert!(a.claim_audio_transcription(id));
-    assert!(a.set_locked(&block, true));
-    assert!(!a.release_audio_transcription(id));
-    assert!(a.set_locked(&block, false));
 
     let copied = a.copy_elements(std::slice::from_ref(&block), &Default::default());
     let layer = a.layers()[0].id;
@@ -1046,4 +1040,61 @@ fn what_hangs_at_a_removed_node_stays_at_its_place() {
         },
         |d| assert_eq!(slots(d), [2, 2]),
     );
+}
+
+#[test]
+fn a_locked_block_takes_one_recording_and_its_transcript() {
+    let mut a = Document::new();
+    a.set_peer_id("laptop");
+    let id = audio_block(&mut a);
+    let record = |a: &mut Document, bytes: &[u8]| {
+        let blob = a.blobs.insert(std::sync::Arc::from(bytes));
+        let source = AudioSource {
+            blob: blob.clone(),
+            codec: "encoded".into(),
+            mime_type: "audio/webm".into(),
+            file_name: "a.webm".into(),
+            duration: 1.,
+        };
+        (a.set_audio_source(id, source), blob)
+    };
+    assert!(a.claim_audio_transcription(id));
+    // Its layer, which locks everything in it.
+    let layer = a.layers()[0].id;
+    assert!(a.set_layer_locked(layer, true));
+    let (kept, first) = record(&mut a, b"first");
+    assert!(kept);
+    let said = Segment {
+        start: 0.,
+        end: 1.,
+        text: "hello".into(),
+    };
+    assert!(a.publish_audio_transcript(id, &first, std::slice::from_ref(&said)));
+    assert!(!record(&mut a, b"second").0);
+
+    let stored = Document::load(&a.encode()).unwrap();
+    assert_eq!(stored.audio_source(id).unwrap().blob, first);
+    assert_eq!(stored.audio_transcript(id)[0].segment, said);
+    assert!(stored.audio_claim(id).is_none());
+}
+
+#[test]
+fn a_recording_kept_in_a_locked_block_does_not_stop_undo() {
+    let mut a = Document::new();
+    let (id, other) = (audio_block(&mut a), audio_block(&mut a));
+    a.enable_canvas_history();
+    a.set_rect(&ElementHandle::Block(other), [90., 0., 280., 64.]);
+    a.canvas_undo_boundary();
+    assert!(a.set_locked(&ElementHandle::Block(id), true));
+    let source = AudioSource {
+        blob: a.blobs.insert(std::sync::Arc::from(&b"talk"[..])),
+        codec: "encoded".into(),
+        mime_type: "audio/webm".into(),
+        file_name: "a.webm".into(),
+        duration: 1.,
+    };
+    assert!(a.set_audio_source(id, source));
+    while a.canvas_undo(false) {}
+    assert_eq!(a.find_block(other).unwrap().1.rect[0], 0.);
+    assert!(a.audio_source(id).is_some());
 }

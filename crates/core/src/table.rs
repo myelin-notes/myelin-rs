@@ -481,27 +481,35 @@ pub(crate) fn kind_value(kind: &Kind) -> Any {
     Any::from(fields)
 }
 
-/// The embed that starts a block inside a cell's text. It is never rewritten: `n` names the attribute
-/// that changes its kind.
-pub(crate) fn break_value(kind: &Kind) -> Any {
+pub(crate) fn random_n() -> Any {
     let random = Id::new();
     let n = random
         .as_bytes()
         .first_chunk()
         .map(|b| u32::from_le_bytes(*b));
+    Any::from(n.unwrap_or(1).max(1))
+}
+
+/// The embed that starts a block inside a cell's text. It is never rewritten: `n` names the attribute
+/// that changes its kind.
+pub(crate) fn break_value(kind: &Kind) -> Any {
     Any::from(HashMap::from([
         ("block".to_string(), kind_value(kind)),
-        ("n".to_string(), Any::from(n.unwrap_or(1).max(1))),
+        ("n".to_string(), random_n()),
     ]))
 }
 
-/// The attribute holding a block embed's later kind. Each embed has its own: formatting can spill
-/// onto a neighbour or cancel an adjacent format, which one shared name could not tell apart.
+/// The attribute holding a block embed's later kind or a formula's later source; `None` for a formula
+/// without a number. Each embed has its own: formatting can spill onto a neighbour or cancel an
+/// adjacent format, which one shared name could not tell apart.
 pub(crate) fn change_key(embed: &Any) -> Option<String> {
     let Any::Map(fields) = embed else { return None };
-    fields.get("block")?;
-    let n = fields.get("n").and_then(read_width).unwrap_or(0);
-    Some(format!("block:{n}"))
+    let n = fields.get("n").and_then(read_width);
+    if fields.contains_key("block") {
+        return Some(format!("block:{}", n.unwrap_or(0)));
+    }
+    fields.get("latex")?;
+    Some(format!("latex:{}", n?))
 }
 
 /// The kind map a block embed has now; `None` when `embed` does not start a block.
@@ -530,13 +538,13 @@ pub(crate) fn embed_at(txn: &impl ReadTxn, text: &TextRef, at: usize) -> Option<
     None
 }
 
-/// Writes each changed block embed of a freshly pasted text anew with its current kind, and drops every
-/// change attribute, also from text that was typed inside one.
-pub(crate) fn settle_blocks(txn: &mut TransactionMut, value: Out) {
+/// Writes each changed embed of a freshly pasted text anew with its current value, and drops every change
+/// attribute, also from text that was typed inside one.
+pub(crate) fn settle_embeds(txn: &mut TransactionMut, value: Out) {
     match value {
         Out::YMap(map) => {
             let values: Vec<_> = map.iter(txn).map(|(_, v)| v).collect();
-            values.into_iter().for_each(|v| settle_blocks(txn, v));
+            values.into_iter().for_each(|v| settle_embeds(txn, v));
         }
         Out::YText(text) => {
             let mut at = 0;
@@ -550,14 +558,22 @@ pub(crate) fn settle_blocks(txn: &mut TransactionMut, value: Out) {
                 let cleared: Attrs = attrs
                     .into_iter()
                     .flat_map(|a| a.keys())
-                    .filter(|k| k.starts_with("block:"))
+                    .filter(|k| k.starts_with("block:") || k.starts_with("latex:"))
                     .map(|k| (k.clone(), Any::Null))
                     .collect();
                 if let Out::Any(embed) = &run.insert
                     && change_key(embed).is_some_and(|k| cleared.contains_key(k.as_str()))
-                    && let Some(kind) = break_kind(embed, attrs)
                 {
-                    changed.push((at, parse_kind(kind)));
+                    if let Some(kind) = break_kind(embed, attrs) {
+                        changed.push((at, break_value(&parse_kind(kind)), Attrs::new()));
+                    } else if let Some(latex) = InlineObject::latex(embed, attrs) {
+                        let marks = attrs.map_or_else(Marks::default, read_marks);
+                        changed.push((
+                            at,
+                            crate::node::embed(&latex),
+                            crate::node::mark_attrs(&marks),
+                        ));
+                    }
                 }
                 if !cleared.is_empty() {
                     spilled.push((at, len, cleared));
@@ -568,9 +584,9 @@ pub(crate) fn settle_blocks(txn: &mut TransactionMut, value: Out) {
             for (at, len, cleared) in spilled {
                 text.format(txn, at, len, cleared);
             }
-            for (at, kind) in changed {
+            for (at, value, attrs) in changed {
                 text.remove_range(txn, at, 1);
-                text.insert_embed_with_attributes(txn, at, break_value(&kind), Attrs::new());
+                text.insert_embed_with_attributes(txn, at, value, attrs);
             }
         }
         _ => {}
@@ -600,7 +616,7 @@ fn read_content(txn: &impl ReadTxn, text: &TextRef, data: &mut CellData) -> Stri
                     data.breaks.push((at, parse_kind(kind)));
                     value.push('\n');
                 } else {
-                    match InlineObject::latex(&embed) {
+                    match InlineObject::latex(&embed, run.attributes.as_deref()) {
                         Some(latex) => data.objects.push((at, latex)),
                         None => data.inline.push((at, InlineObject::read(&embed))),
                     }

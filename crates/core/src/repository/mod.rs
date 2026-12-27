@@ -41,6 +41,8 @@ const DOC_EXT: &str = ".myelin";
 const MEDIA_EXT: &str = ".media";
 const TYPE_DOC: &str = "myelin";
 const TYPE_MEDIA: &str = "media";
+/// Names the note that keeps edits made to a document which has since been replaced.
+const RECOVERED_EDITS: &str = " (Recovered edits)";
 const KIND: &str = "kind";
 const KIND_MEDIA: &str = "media";
 const KIND_VERSION: &str = "file-version";
@@ -102,6 +104,8 @@ pub struct Captured {
     pub manifest: Manifest,
     pub outbox: Vec<Op>,
     pub files: HashMap<String, Vec<u8>>,
+    /// The remote revision of each file that this device last took in.
+    pub synced: HashMap<String, Option<String>>,
 }
 
 #[derive(Default)]
@@ -272,6 +276,7 @@ impl<S: Storage> Repository<S> {
             manifest: self.manifest.clone(),
             outbox: self.outbox.clone(),
             files,
+            synced: self.sync.file_revisions.clone(),
         })
     }
 
@@ -504,19 +509,14 @@ impl<S: Storage> Repository<S> {
             return Ok(None);
         }
         if self.get(VERSION_ROOT).is_none() {
-            let mut root = Node::new(VERSION_ROOT, VERSION_ROOT_NAME, NodeKind::Folder, now);
-            root.system = Some(json!({ KIND: KIND_ROOT }));
-            c.entries
-                .push((VERSION_ROOT.into(), self.entry_for(&root, None)?));
+            c.entries.push((
+                VERSION_ROOT.into(),
+                self.entry_for(&version_root(now), None)?,
+            ));
             self.queue(c, OpKind::UpsertNode, Some(VERSION_ROOT));
         }
-        let vid = sha256_hex(format!("{id}:{rev}:{now}").as_bytes());
-        let mut v = Node::new(&vid, &src.name, NodeKind::File, now);
-        v.file_type = Some(TYPE_DOC.into());
-        v.parent_id = Some(VERSION_ROOT.into());
-        v.system = Some(
-            json!({ KIND: KIND_VERSION, SRC_ID: id, SRC_REV: rev, CAPTURED: now, BYTE_LEN: bytes.len() }),
-        );
+        let v = version_node(&src, &bytes, now);
+        let vid = v.id.clone();
         c.writes.push(Write::Put(content(&vid), bytes));
         c.entries.push((vid.clone(), self.entry_for(&v, None)?));
         self.queue(c, push(), Some(&vid));
@@ -541,10 +541,17 @@ impl<S: Storage> Repository<S> {
         if v.system(SRC_REV) != Some(&json!(sha256_hex(&bytes))) {
             return Err(err(io::ErrorKind::InvalidData, "version hash mismatch"));
         }
-        Document::load(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
+        let invalid = |e| io::Error::new(io::ErrorKind::InvalidData, e);
+        let mut restored = Document::load(&bytes).map_err(invalid)?;
+        let current = self
+            .s
+            .read(&content(id))?
+            .ok_or_else(|| err(io::ErrorKind::NotFound, "no content"))?;
+        let current = Document::load(&current).map_err(invalid)?;
+        restored.restore_over(&current.lineage()).map_err(invalid)?;
         let mut c = Change::default();
         self.capture_into(&mut c, id, now)?;
-        c.writes.push(Write::Put(content(id), bytes));
+        c.writes.push(Write::Put(content(id), restored.encode()));
         node.modified_at = now;
         c.entries.push((id.into(), self.entry_for(&node, None)?));
         self.queue(
@@ -558,4 +565,23 @@ impl<S: Storage> Repository<S> {
         self.queue(&mut c, OpKind::UpsertNode, Some(id));
         self.commit(c)
     }
+}
+
+fn version_root(now: u64) -> Node {
+    let mut root = Node::new(VERSION_ROOT, VERSION_ROOT_NAME, NodeKind::Folder, now);
+    root.system = Some(json!({ KIND: KIND_ROOT }));
+    root
+}
+
+/// The record of a version of `src` holding `bytes`.
+fn version_node(src: &Node, bytes: &[u8], now: u64) -> Node {
+    let (id, rev) = (&src.id, sha256_hex(bytes));
+    let vid = sha256_hex(format!("{id}:{rev}:{now}").as_bytes());
+    let mut v = Node::new(&vid, &src.name, NodeKind::File, now);
+    v.file_type = Some(TYPE_DOC.into());
+    v.parent_id = Some(VERSION_ROOT.into());
+    v.system = Some(
+        json!({ KIND: KIND_VERSION, SRC_ID: id, SRC_REV: rev, CAPTURED: now, BYTE_LEN: bytes.len() }),
+    );
+    v
 }

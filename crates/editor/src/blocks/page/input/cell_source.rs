@@ -5,7 +5,7 @@ use std::ops::Range;
 use myelin_core::{
     block::Id,
     doc::Document,
-    node::{Kind, MarkEdit, NodeData, OBJECT},
+    node::{Kind, MarkEdit},
 };
 
 use super::{CellAt, NestKind, Nested, PageEdit, cell::block_at, nest::Nest};
@@ -107,16 +107,7 @@ impl PageEdit {
                     return self.cell_nested_delete(doc);
                 }
                 if latex != n.text {
-                    let mut end = 0;
-                    let marks = t.content(c.row, c.col).runs().into_iter().find(|run| {
-                        end += run.0;
-                        end > at
-                    });
-                    let mut atom = NodeData::new(Kind::Para);
-                    atom.text = OBJECT.into();
-                    atom.objects = vec![(0, latex)];
-                    atom.marks = marks.map(|run| vec![(1, run.1)]).unwrap_or_default();
-                    doc.replace_table_cell(self.id, c.node, c.row, &col, at..at + 1, &[atom]);
+                    doc.set_table_cell_object(self.id, c.node, c.row, &col, at, &latex);
                     // The field has the caret; the cell's stays on the formula.
                     self.set_cell(at, at, false);
                 }

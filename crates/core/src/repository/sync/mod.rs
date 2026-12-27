@@ -12,11 +12,15 @@ use std::{
 use serde_json::json;
 
 use super::{
-    Captured, MANIFEST, MARKER, SyncState,
+    Captured, MANIFEST, MARKER, RECOVERED_EDITS, SyncState, VERSION_ROOT,
     manifest::{DIR, Entry, Manifest, Node, NodeKind, SETTINGS_KEY, meta_key},
     outbox::{Op, OpKind},
+    version_node, version_root,
 };
-use crate::{block::sha256_hex, doc::Document};
+use crate::{
+    block::sha256_hex,
+    doc::{Document, Relation},
+};
 
 const CONFLICT: &str = "conflict-";
 const RECOVERED: &str = " (Recovered deleted file)";
@@ -89,6 +93,15 @@ fn bad(msg: impl ToString) -> io::Error {
 
 fn revision(bytes: &[u8]) -> Option<String> {
     (!bytes.is_empty()).then(|| sha256_hex(bytes))
+}
+
+/// What the document in `ours` is to the one in `theirs`.
+fn relation(ours: &[u8], theirs: &[u8]) -> io::Result<Relation> {
+    if ours == theirs {
+        return Ok(Relation::Same);
+    }
+    let lineage = |bytes| Document::load(bytes).map(|d| d.lineage()).map_err(bad);
+    Ok(lineage(ours)?.relation(&lineage(theirs)?))
 }
 
 fn merge(existing: Option<&[u8]>, incoming: &[u8], replace: bool) -> io::Result<Vec<u8>> {
@@ -248,12 +261,20 @@ pub fn plan(
         if k == Kind::Media && remote.manifest.node(&id).is_none() {
             restore(&mut remote.manifest, &id, node.clone());
         }
-        let recovered =
+        let deleted =
             remote.manifest.node(&id).is_none() && remote.manifest.deletion_id(&id).is_some();
+        let relation = match (remote.files.get(&id), captured.files.get(src)) {
+            (Some(old), Some(local)) if k == Kind::Doc => relation(local, &old.read()?)?,
+            _ => Relation::Same,
+        };
+        let replaced = matches!(relation, Relation::Older | Relation::Unrelated);
+        // Either way the edits have no document to go into, and become a note of their own.
+        let recovered = deleted || replaced;
         if recovered {
             id = format!("{CONFLICT}{}", op.queue_revision);
             node.id = id.clone();
-            node.name.push_str(RECOVERED);
+            node.name
+                .push_str(if deleted { RECOVERED } else { RECOVERED_EDITS });
             if node
                 .parent_id
                 .as_deref()
@@ -269,11 +290,26 @@ pub fn plan(
             .files
             .get(src)
             .ok_or_else(|| bad("Queued repository file is missing"))?;
+        let mut overwritten = None;
         let old = remote.files.get(&id).map(SnapFile::read).transpose()?;
         let old = old.as_deref();
         let replacement = recovered || *replace_file || k == Kind::Media;
         let bytes = if k == Kind::Doc {
-            merge(old, local, replacement)?
+            let restored = relation == Relation::Newer;
+            // Edits that the restoring device never had would be gone.
+            if let (true, Some(old)) = (restored, old)
+                && captured.synced.get(&id) != remote.sync.file_revisions.get(&id)
+            {
+                let version = version_node(&node, old, node.modified_at);
+                let manifest = &mut remote.manifest;
+                if manifest.node(VERSION_ROOT).is_none() {
+                    set_live(manifest, VERSION_ROOT, version_root(node.modified_at), None);
+                }
+                set_live(manifest, &version.id, version.clone(), None);
+                additions.insert(file_key(&version), old.to_vec());
+                overwritten = Some((version.id, SnapFile::Bytes(old.to_vec())));
+            }
+            merge(old, local, recovered || restored)?
         } else {
             let old = old.unwrap_or_default();
             if !replacement && *base_file_revision != revision(old) && *old != **local {
@@ -299,6 +335,7 @@ pub fn plan(
             additions.insert(file_key(&node), bytes.clone());
         }
         remote.files.insert(id, SnapFile::Bytes(bytes));
+        remote.files.extend(overwritten);
     }
     let mut deletions = Vec::new();
     for n in previous.live() {

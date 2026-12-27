@@ -118,12 +118,20 @@ fn edits_made_while_a_save_runs_are_saved_next() {
     draw(&mut n.doc);
     assert!(n.state.capture(&n.doc, Why::Timer).is_none());
     let (outcome, _) = save(&mut n.repo, &n.id, &first, 2).unwrap();
-    assert_eq!(n.state.finished(first.state, Some(outcome)), Next::Done);
+    assert_eq!(
+        n.state
+            .finished(first.lineage.state_vector(), Some(outcome)),
+        Next::Done
+    );
     assert!(n.state.dirty());
     assert_eq!(n.stored(), 1);
     let second = n.state.capture(&n.doc, Why::Timer).unwrap();
     let (outcome, _) = save(&mut n.repo, &n.id, &second, 3).unwrap();
-    assert_eq!(n.state.finished(second.state, Some(outcome)), Next::Done);
+    assert_eq!(
+        n.state
+            .finished(second.lineage.state_vector(), Some(outcome)),
+        Next::Done
+    );
     assert!(!n.state.unstored());
     assert_eq!(n.stored(), 2);
 }
@@ -135,7 +143,10 @@ fn a_failed_save_keeps_the_edits_and_later_writes_get_past_its_journal() {
     n.broken.store(true, Ordering::SeqCst);
     let lost = n.state.capture(&n.doc, Why::Timer).unwrap();
     assert!(save(&mut n.repo, &n.id, &lost, 2).is_err());
-    assert_eq!(n.state.finished(lost.state, None), Next::RetryLater);
+    assert_eq!(
+        n.state.finished(lost.lineage.state_vector(), None),
+        Next::RetryLater
+    );
     assert!(n.state.dirty());
     n.broken.store(false, Ordering::SeqCst);
     assert!(n.repo.rename(&n.id, "blocked", 3).is_err(), "journal left");
@@ -158,7 +169,7 @@ fn a_failed_save_keeps_the_edits_and_later_writes_get_past_its_journal() {
     draw(&mut n.doc);
     let next = n.state.capture(&n.doc, Why::Timer).unwrap();
     let (outcome, _) = save(&mut n.repo, &n.id, &next, 5).unwrap();
-    n.state.finished(next.state, Some(outcome));
+    n.state.finished(next.lineage.state_vector(), Some(outcome));
     assert_eq!(n.stored(), 2);
 }
 
@@ -168,7 +179,8 @@ fn a_stored_note_missing_history_gets_the_whole_document_once() {
     draw(&mut n.doc);
     let first = n.state.capture(&n.doc, Why::Timer).unwrap();
     let (outcome, _) = save(&mut n.repo, &n.id, &first, 2).unwrap();
-    n.state.finished(first.state, Some(outcome));
+    n.state
+        .finished(first.lineage.state_vector(), Some(outcome));
     // Something replaces the file with one that lacks what was saved.
     n.repo.save_document(&n.id, &Document::new(), 3).unwrap();
 
@@ -176,19 +188,26 @@ fn a_stored_note_missing_history_gets_the_whole_document_once() {
     let partial = n.state.capture(&n.doc, Why::Timer).unwrap();
     let (outcome, _) = save(&mut n.repo, &n.id, &partial, 4).unwrap();
     assert_eq!(
-        n.state.finished(partial.state, Some(outcome)),
+        n.state
+            .finished(partial.lineage.state_vector(), Some(outcome)),
         Next::SaveNow
     );
     let whole = n.state.capture(&n.doc, Why::Timer).unwrap();
     let (outcome, _) = save(&mut n.repo, &n.id, &whole, 5).unwrap();
-    assert_eq!(n.state.finished(whole.state, Some(outcome)), Next::Done);
+    assert_eq!(
+        n.state
+            .finished(whole.lineage.state_vector(), Some(outcome)),
+        Next::Done
+    );
     assert_eq!(n.stored(), 2);
 
     // A second refusal in a row is reported rather than retried for ever.
     for expected in [Next::SaveNow, Next::Stuck] {
         n.state.flag().store(true, Ordering::SeqCst);
         let c = n.state.capture(&n.doc, Why::Timer).unwrap();
-        let next = n.state.finished(c.state, Some(Outcome::Incomplete));
+        let next = n
+            .state
+            .finished(c.lineage.state_vector(), Some(Outcome::Incomplete));
         assert_eq!(next, expected);
     }
 }
@@ -201,7 +220,11 @@ fn a_note_deleted_with_its_save_queued_stays_deleted() {
     n.repo.delete(&n.id).unwrap();
     let (outcome, touched) = save(&mut n.repo, &n.id, &capture, 3).unwrap();
     assert!(touched.ids.is_empty());
-    assert_eq!(n.state.finished(capture.state, Some(outcome)), Next::Gone);
+    assert_eq!(
+        n.state
+            .finished(capture.lineage.state_vector(), Some(outcome)),
+        Next::Gone
+    );
     assert!(n.repo.get(&n.id).is_none());
 }
 

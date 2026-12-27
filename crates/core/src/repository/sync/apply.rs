@@ -1,6 +1,9 @@
 use std::{collections::HashSet, io};
 
-use super::{CONFLICT, Kind, Plan, RECOVERED, bad, file_key, kind, merge, revision, set_live};
+use super::{
+    CONFLICT, Kind, Plan, RECOVERED, bad, file_key, kind, merge, relation, revision, set_live,
+};
+use crate::doc::Relation;
 use crate::repository::{
     Captured, DOC_EXT, OUTBOX, Repository, SYNC, Storage, SyncState, err,
     manifest::{DIR, Entry, NodeKind, SETTINGS_KEY, meta_key},
@@ -18,19 +21,6 @@ pub struct Changes {
 fn pushes(ops: &[Op], id: &str) -> bool {
     ops.iter()
         .any(|o| o.node_id.as_deref() == Some(id) && matches!(o.kind, OpKind::PushNote { .. }))
-}
-
-fn replaces(ops: &[Op], id: &str) -> bool {
-    ops.iter().any(|o| {
-        o.node_id.as_deref() == Some(id)
-            && matches!(
-                o.kind,
-                OpKind::PushNote {
-                    replace_file: true,
-                    ..
-                }
-            )
-    })
 }
 
 impl<S: Storage> Repository<S> {
@@ -127,6 +117,8 @@ impl<S: Storage> Repository<S> {
         let next = &plan.snapshot.manifest;
         let mut changes = Changes::default();
         let mut writes = Vec::new();
+        // Restored here since, so what the remote has of them is still unseen.
+        let mut ahead = Vec::new();
         for n in next.live().filter(|n| n.kind == NodeKind::File) {
             let id = n.id.as_str();
             if self.manifest.node(id).is_some()
@@ -146,14 +138,20 @@ impl<S: Storage> Repository<S> {
             };
             let downloaded = downloaded.read()?;
             let bytes = if kind(n) == Kind::Doc {
-                if replaces(&outbox, id) {
-                    let local = current
-                        .as_deref()
-                        .ok_or_else(|| bad("Queued repository file is missing"))?;
-                    merge(Some(&downloaded), local, true)?
-                } else {
-                    let replace = replaces(&captured.outbox, id) && !remaining.contains(id);
-                    merge(current.as_deref(), &downloaded, replace)?
+                match current.as_deref() {
+                    None => merge(None, &downloaded, true)?,
+                    Some(local) => match relation(local, &downloaded)? {
+                        Relation::Same => merge(Some(local), &downloaded, false)?,
+                        // A copy with unsent edits stays for the next sync to keep apart.
+                        Relation::Older | Relation::Unrelated if !remaining.contains(id) => {
+                            downloaded.into_owned()
+                        }
+                        Relation::Newer => {
+                            ahead.push(id.to_owned());
+                            local.to_vec()
+                        }
+                        _ => local.to_vec(),
+                    },
                 }
             } else if remaining.contains(id) {
                 current.clone().unwrap_or_default()
@@ -231,6 +229,12 @@ impl<S: Storage> Repository<S> {
                 outbox::queue(&mut outbox, push(), Some(id.clone()), (self.ids)());
             }
             outbox::queue(&mut outbox, OpKind::UpsertNode, Some(id), (self.ids)());
+        }
+        for id in ahead {
+            if let Some(seen) = self.sync.file_revisions.get(&id) {
+                sync.file_revisions.insert(id.clone(), seen.clone());
+            }
+            outbox::queue(&mut outbox, push(), Some(id), (self.ids)());
         }
         for (rid, base) in recovered {
             outbox::queue(

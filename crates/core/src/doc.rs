@@ -8,6 +8,7 @@ mod history;
 mod identity;
 mod import;
 mod ink_style;
+mod lineage;
 mod links;
 mod locks;
 mod nodes;
@@ -62,6 +63,7 @@ pub use copy::Clip;
 pub use flags::FlagEdit;
 pub use history::HistoryResult;
 pub use import::{Import, ImportBlock, ImportBody, ImportError, ImportPlace};
+pub use lineage::{Lineage, Relation};
 pub use links::LinkTarget;
 pub use page_ink::FallbackInk;
 pub use pdf::{PDF_PAGE_GAP, PdfFrame, PdfPage, PdfPageSource, pdf_page_rects, pdf_page_scale};
@@ -1462,10 +1464,21 @@ impl Document {
         origin: &'static str,
         f: impl FnOnce(&mut Block, &mut dyn FnMut(&'static str, Any)),
     ) {
-        let color = self.block_color.take();
         if self.is_locked(&ElementHandle::Block(id)) {
+            self.block_color.take();
             return;
         }
+        self.write_block(id, origin, f);
+    }
+
+    /// `edit_block` whether or not the block is locked.
+    fn write_block(
+        &mut self,
+        id: BlockId,
+        origin: &'static str,
+        f: impl FnOnce(&mut Block, &mut dyn FnMut(&'static str, Any)),
+    ) {
+        let color = self.block_color.take();
         let Some((layer, _)) = self.find_block(id) else {
             return;
         };
@@ -1734,11 +1747,22 @@ impl Document {
             .and_then(block::AudioSource::read)
     }
 
-    /// Saves the original encoded source and shows the captions stored for it.
+    /// Saves the original encoded source and shows the captions stored for it. A locked block takes one only
+    /// while it is empty, so that a recording that began before the lock is kept.
     pub fn set_audio_source(&mut self, id: BlockId, source: block::AudioSource) -> bool {
         let Some(value) = source.wire() else {
             return false;
         };
+        let empty = matches!(
+            self.find_block(id).map(|(_, b)| &b.kind),
+            Some(BlockKind::Audio { blob: None, .. })
+        );
+        let locked = self.is_locked(&ElementHandle::Block(id));
+        if !empty && locked {
+            return false;
+        }
+        // Undo refuses a step on a locked block, and with it every earlier one.
+        let origin = if locked { UNTRACKED } else { LOCAL };
         let mut written = false;
         // Captions stay with their recording, so an earlier one comes back with its own.
         let captions = self
@@ -1746,7 +1770,7 @@ impl Document {
             .and_then(|(layer, _)| self.block_map(layer, id))
             .map(|map| audio::read_audio_transcript(&self.doc.transact(), &map, &source.blob))
             .unwrap_or_default();
-        self.edit_block(id, LOCAL, |block, write| {
+        self.write_block(id, origin, |block, write| {
             let BlockKind::Audio { blob, transcript } = &mut block.kind else {
                 return;
             };

@@ -19,7 +19,7 @@ use gpui::{
 };
 use myelin_core::{
     block::{BlockId, BlockKind},
-    doc::Document,
+    doc::{Document, Relation},
     repository::{FsStorage, Node, NodeKind, Repository, RepositoryConfig},
     synth,
 };
@@ -208,6 +208,87 @@ impl Desk {
         });
         self.settle();
     }
+
+    /// Stores an unrelated document with `n` strokes under the note's id, as sync does.
+    fn replace_behind(&mut self, id: &str, n: u32) {
+        let id = id.to_owned();
+        self.ui.cx.update(|cx| {
+            let sync = sync::global(cx);
+            let sync = sync.read(cx);
+            let repo = sync.repository().unwrap().clone();
+            drop(sync.write(cx, repo, move |r| {
+                let mut doc = Document::new();
+                draw(&mut doc, n);
+                r.save_document(&id, &doc, 1234)?;
+                let touched = Touched {
+                    ids: vec![id.clone()],
+                    content: vec![id],
+                };
+                Ok(((), touched))
+            }));
+        });
+    }
+
+    /// The strokes of each "(Recovered edits)" note.
+    fn recovered(&self) -> Vec<u32> {
+        let repo = self.repo();
+        let notes = repo.nodes().into_iter();
+        notes
+            .filter(|n| n.name.ends_with("(Recovered edits)"))
+            .map(|n| strokes(&repo.load_document(&n.id).unwrap()))
+            .collect()
+    }
+}
+
+fn a_replaced_note_is_reopened_and_not_merged() {
+    let (mut app, a, _) = open("replaced");
+    app.open_note(&a);
+    app.canvas(|doc, _| draw(doc, 1));
+    app.pass(Duration::from_secs(2));
+    app.replace_behind(&a, 5);
+    app.settle();
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 5);
+    app.pass(Duration::from_secs(30));
+    assert_eq!((app.stored(&a), app.recovered()), (5, vec![]));
+}
+
+fn unsaved_edits_to_a_replaced_note_become_a_note_of_their_own() {
+    let (mut app, a, _) = open("replaced-unsaved");
+    app.open_note(&a);
+    app.canvas(|doc, _| draw(doc, 1));
+    app.pass(Duration::from_secs(2));
+    app.canvas(|doc, _| draw(doc, 1));
+    app.replace_behind(&a, 5);
+    app.pass(Duration::from_secs(2));
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 5);
+    assert_eq!((app.stored(&a), app.recovered()), (5, vec![2]));
+}
+
+fn edits_made_while_a_replaced_note_is_kept_apart_join_the_same_note() {
+    let (mut app, a, _) = open("replaced-typing");
+    app.open_note(&a);
+    app.canvas(|doc, _| draw(doc, 1));
+    app.pass(Duration::from_secs(2));
+    app.canvas(|doc, _| draw(doc, 1));
+    app.replace_behind(&a, 5);
+    while app.recovered().is_empty() {
+        assert!(app.ui.cx.background_executor.tick());
+    }
+    app.canvas(|doc, _| draw(doc, 1));
+    app.pass(Duration::from_secs(2));
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), 5);
+    assert_eq!((app.stored(&a), app.recovered()), (5, vec![3]));
+}
+
+fn quitting_keeps_unsaved_edits_to_a_replaced_note() {
+    let (mut app, a, _) = open("replaced-quit");
+    app.open_note(&a);
+    app.canvas(|doc, _| draw(doc, 1));
+    app.pass(Duration::from_secs(2));
+    app.canvas(|doc, _| draw(doc, 1));
+    app.replace_behind(&a, 5);
+    app.update(|w, _, cx| w.flush(true, cx));
+    assert_eq!((app.stored(&a), app.recovered()), (5, vec![2]));
 }
 
 fn edits_are_saved_after_a_second_and_before_switching() {
@@ -400,6 +481,28 @@ fn a_synced_change_waits_while_a_text_box_is_open() {
     assert_eq!(app.canvas(|doc, _| strokes(doc)), 0);
     app.canvas(|doc, session| session.set_editing(doc, None));
     assert_eq!(app.canvas(|doc, _| strokes(doc)), 1);
+}
+
+/// Two devices start from the same empty note, so their first edits to it must still merge.
+fn a_new_note_keeps_its_history_across_devices() {
+    let (mut app, _, _) = open("new-note");
+    let store = app.update(|w, _, _| w.library_store().clone());
+    app.ui.cx.update(|cx: &mut App| {
+        store.update(cx, |s, cx| s.create_note("new", None, cx).detach())
+    });
+    app.settle();
+    let repo = app.repo();
+    let id = repo
+        .nodes()
+        .into_iter()
+        .find(|n| n.name == "new")
+        .unwrap()
+        .id
+        .clone();
+    let [mut ours, mut theirs] = [(); 2].map(|()| repo.load_document(&id).unwrap());
+    draw(&mut ours, 1);
+    draw(&mut theirs, 1);
+    assert_eq!(ours.lineage().relation(&theirs.lineage()), Relation::Same);
 }
 
 fn the_camera_is_remembered_per_note() {
@@ -639,6 +742,11 @@ fn main() {
         switching_repository_commits_its_pending_deletes_there,
         a_synced_change_merges_without_becoming_a_local_edit,
         a_synced_change_waits_while_a_text_box_is_open,
+        a_replaced_note_is_reopened_and_not_merged,
+        unsaved_edits_to_a_replaced_note_become_a_note_of_their_own,
+        edits_made_while_a_replaced_note_is_kept_apart_join_the_same_note,
+        quitting_keeps_unsaved_edits_to_a_replaced_note,
+        a_new_note_keeps_its_history_across_devices,
         the_camera_is_remembered_per_note,
         thumbnails_follow_edits_and_leaving_and_go_with_a_committed_delete,
         a_decode_overtaken_by_a_delete_or_a_new_render_is_dropped,

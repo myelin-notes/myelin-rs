@@ -204,10 +204,7 @@ impl<D: Device> AudioIo<D> {
             let id = block.id;
             if let Some(peer) = self.remote_claim(doc, id) {
                 self.remote.insert(id, peer);
-            } else if D::TRANSCRIBES
-                && doc.audio_claim(id).as_deref() == Some(doc.peer_id())
-                && !doc.is_locked(&ElementHandle::Block(id))
-            {
+            } else if D::TRANSCRIBES && doc.audio_claim(id).as_deref() == Some(doc.peer_id()) {
                 resume.push(id);
             }
         }
@@ -507,7 +504,10 @@ impl<D: Device> AudioIo<D> {
     pub fn toggle_captions(&mut self, doc: &mut Document, id: BlockId) {
         let has = doc.find_block(id).is_some_and(|(_, e)| matches!(&e.kind, BlockKind::Audio { transcript, .. } if !transcript.is_empty()));
         if !has {
-            self.transcribe(doc, id);
+            // A lock lets what was begun finish, but starts nothing new.
+            if !doc.is_locked(&ElementHandle::Block(id)) {
+                self.transcribe(doc, id);
+            }
         } else if self.panels.remove(&id).is_none() {
             self.panels.insert(id, Panel::open());
         }

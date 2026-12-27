@@ -1,8 +1,10 @@
 use myelin_core::{
     anchor::{PageInkPlacement, Slot},
-    block::{BlockKind, Page},
-    doc::{Document, ElementHandle},
+    block::{BlockId, BlockKind, Page},
+    doc::{Document, ElementHandle, PaintRun},
+    eraser::{EraserMode, erase},
     node::{Kind, NodeData},
+    shape::Shape,
     stroke,
 };
 
@@ -242,4 +244,184 @@ fn free_born_ink_reserves_one_gap_and_replicates_incrementally() {
         assert_eq!(doc.page_slots(page), slots);
         assert_eq!(inks(doc, page), inks(&d, page));
     }
+}
+
+/// A rectangle, or `kind`, at [50, 60, 100, 80], reserving space in a page between two other blocks.
+fn shape_setup() -> (Document, BlockId, BlockId, [BlockId; 2]) {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    let page = d
+        .add_block(layer, [0., 0., 400., 600.], BlockKind::Page(Page::custom()))
+        .unwrap();
+    d.insert_node(page, 0, NodeData::plain(Kind::Para, "text"))
+        .unwrap();
+    d.enable_canvas_history();
+    let rect = |d: &mut Document, rect, color| {
+        let kind = BlockKind::Shape {
+            shape: Shape::Rect,
+            color,
+            size: 4.,
+            dashed: false,
+            filled: false,
+        };
+        d.add_block(layer, rect, kind).unwrap()
+    };
+    let below = rect(&mut d, [300., 300., 10., 10.], 1);
+    let shape = rect(&mut d, [50., 60., 100., 80.], 3);
+    let above = rect(&mut d, [300., 400., 10., 10.], 1);
+    d.anchor(&ElementHandle::Block(shape), page, 0, [0., 40.], true)
+        .unwrap();
+    d.canvas_undo_boundary();
+    (d, page, shape, [below, above])
+}
+
+fn precise(d: &mut Document, at: [f32; 2]) {
+    erase(d, &[(at, 10.)], EraserMode::Precise);
+}
+
+#[test]
+fn precise_erasing_an_anchored_shape_leaves_attached_ink_sharing_its_gap() {
+    let (mut d, page, shape, [below, above]) = shape_setup();
+    let slots_before = d.page_slots(page);
+    let order_before = d.layers()[0].paint_order();
+    let mut other = peer(&mut d);
+    precise(&mut d, [100., 60.]);
+
+    assert!(d.find_block(shape).is_none());
+    assert_eq!(d.layers()[0].strokes(), 0);
+    let pieces = inks(&d, page);
+    // The cut top edge and the three whole edges.
+    assert_eq!(pieces.len(), 5);
+    let slots = d.page_slots(page);
+    assert_eq!(reserved(&slots), [100.]);
+    assert!(slots.iter().all(|s| s.shared.is_some() && s.node == 0));
+    let mut union = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
+    for ink in &pieces {
+        assert!((ink.place.space_before, d.origin(ink.id)) == (20., [0., 40.]));
+        assert!(!d.solid_ink(page, ink.id).unwrap().hits([100., 60.], 1.));
+        assert_eq!(stroke::unpack(ink.points[0]).1, 3);
+        let [x, y, w, h] = d.bounds(&ElementHandle::Ink { page, id: ink.id }).unwrap();
+        union = [
+            union[0].min(x),
+            union[1].min(y),
+            union[2].max(x + w),
+            union[3].max(y + h),
+        ];
+    }
+    assert_eq!(union, [48., 58., 152., 142.]);
+    let ids: Vec<_> = pieces.iter().map(|i| i.id).collect();
+    let order = d.layers()[0].paint_order();
+    assert!(
+        matches!(&order[..], [PaintRun::Block(p), PaintRun::Block(b), PaintRun::Ink(_, run), PaintRun::Block(a)]
+            if (*p, *b, *a) == (page, below, above)
+                && run.len() == ids.len() && ids.iter().all(|id| run.contains(id))),
+        "{order:?}"
+    );
+    let loaded = peer(&mut d);
+    assert_eq!(loaded.page_slots(page), slots);
+    assert_eq!(loaded.layers()[0].paint_order(), order);
+
+    // The pieces are ink from here on, and keep the one gap.
+    d.canvas_undo_boundary();
+    precise(&mut d, [150., 100.]);
+    assert_eq!(inks(&d, page).len(), 6);
+    assert_eq!(reserved(&d.page_slots(page)), [100.]);
+    assert!(d.canvas_undo(false));
+
+    assert!(d.canvas_undo(false));
+    assert!(d.find_block(shape).is_some() && inks(&d, page).is_empty());
+    assert_eq!(d.page_slots(page), slots_before);
+    assert_eq!(d.layers()[0].paint_order(), order_before);
+
+    // Concurrent erasers agree on the reservation.
+    let mut left = peer(&mut other);
+    for d in [&mut left, &mut other] {
+        d.set_origins(&[(shape, [0., 40.])]);
+    }
+    precise(&mut left, [50., 100.]);
+    precise(&mut other, [100., 60.]);
+    sync(&mut left, &mut other);
+    assert_eq!(reserved(&left.page_slots(page)), [100.]);
+}
+
+#[test]
+fn shape_pieces_stay_put_in_a_turned_frame() {
+    let (mut d, page, shape, _) = shape_setup();
+    assert!(d.edit_block_transform(page, Some([20., 30.]), Some([2., 2.]), Some(0.5)));
+    assert!(d.edit_block_transform(shape, Some([5., 7.]), Some([1.5, 1.5]), Some(0.4)));
+    let gap = reserved(&d.page_slots(page));
+    let block = d.find_block(shape).unwrap().1.clone();
+    let [x, y, w, h] = block.rect;
+    let shown = |p: [f32; 2]| block.affine().unwrap().apply(p);
+    // Quarter points of every edge, bar the one the eraser takes.
+    let mut kept = Vec::new();
+    for t in [0.25, 0.75] {
+        kept.extend([
+            shown([x + w * t, y]),
+            shown([x + w * t, y + h]),
+            shown([x, y + h * t]),
+            shown([x + w, y + h * t]),
+        ]);
+    }
+    let cut = shown([x + w / 2., y]);
+    precise(&mut d, cut);
+    let into = d.frame_affine(page).unwrap().inverse().unwrap();
+    let pieces = inks(&d, page);
+    let hit = |p: [f32; 2]| {
+        let at = into.apply(p);
+        let solid = |i: &myelin_core::anchor::Ink| d.solid_ink(page, i.id).unwrap();
+        pieces.iter().any(|i| solid(i).hits(at, 0.5))
+    };
+    assert!(kept.into_iter().all(hit));
+    assert!(!hit(cut));
+    assert_eq!(reserved(&d.page_slots(page)), gap);
+}
+
+#[test]
+fn precise_erasing_respects_the_locks_of_an_anchored_shape_and_its_page() {
+    for lock_page in [false, true] {
+        let (mut d, page, shape, _) = shape_setup();
+        let locked = if lock_page { page } else { shape };
+        assert!(d.set_locked(&ElementHandle::Block(locked), true));
+        let before = d.page_slots(page);
+        precise(&mut d, [100., 60.]);
+        assert!(d.find_block(shape).is_some() && inks(&d, page).is_empty());
+        assert_eq!(d.page_slots(page), before);
+    }
+}
+
+#[test]
+fn precise_erasing_a_shape_on_a_pdf_page_leaves_ink_on_that_page() {
+    let mut d = Document::new();
+    let layer = d.add_layer();
+    let blob = d.blobs.insert(b"source".as_slice().into());
+    let pdf = d
+        .add_block(
+            layer,
+            [0., 0., 200., 440.],
+            BlockKind::Pdf {
+                blob,
+                pages: vec![[200., 200.]; 2],
+            },
+        )
+        .unwrap();
+    let on = d.pdf_pages(pdf).unwrap()[1].id;
+    let kind = BlockKind::Shape {
+        shape: Shape::Rect,
+        color: 3,
+        size: 4.,
+        dashed: false,
+        filled: false,
+    };
+    let shape = d.add_block(layer, [50., 260., 100., 80.], kind).unwrap();
+    assert!(d.anchor_block_to_pdf(shape, pdf, on));
+    precise(&mut d, [100., 260.]);
+    assert!(d.find_block(shape).is_none() && d.layers()[0].strokes() == 0);
+    let loaded = peer(&mut d);
+    let ink = loaded.pdf_ink();
+    assert_eq!(ink.len(), 5);
+    assert!(
+        ink.iter()
+            .all(|i| loaded.pdf_ink_target(pdf, i.id) == Some(on))
+    );
 }

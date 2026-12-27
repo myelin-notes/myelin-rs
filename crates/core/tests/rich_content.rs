@@ -3,7 +3,7 @@ mod common;
 use common::{bold, italic, new_page, pair, sync};
 use myelin_core::{
     block::{BlockId, BlockKind},
-    doc::Document,
+    doc::{Document, ElementHandle},
     node::{InlineObject, Kind, MarkEdit, Marks, NodeData, OBJECT, Pos},
     table::Table,
 };
@@ -355,4 +355,101 @@ fn two_peers_moving_one_node_keep_one_copy() {
     b.move_node(page, 0, 2).unwrap();
     sync(&mut a, &mut b);
     assert_eq!(a.nodes(page).len(), 3);
+}
+
+fn formulas(d: &Document, page: BlockId) -> Vec<String> {
+    let node = &d.nodes(page)[0];
+    let objects = match &node.kind {
+        Kind::Table(t) => t.content(0, 0).objects,
+        _ => node.objects.clone(),
+    };
+    objects.into_iter().map(|o| o.1).collect()
+}
+
+#[test]
+fn a_formula_changed_on_two_devices_stays_one_formula() {
+    // Side by side, where the change of one meets the other's.
+    let mut row = NodeData::plain(Kind::Para, &format!("{OBJECT}{OBJECT}"));
+    row.objects = vec![(0, "a".into()), (1, "b".into())];
+    for in_cell in [false, true] {
+        for round in 0..16 {
+            let (mut a, page) = new_page(&[]);
+            if in_cell {
+                a.insert_table(page, 0, 0, 1).unwrap();
+            } else {
+                a.insert_node(page, 0, row.clone()).unwrap();
+            }
+            let column = match &a.nodes(page)[0].kind {
+                Kind::Table(t) => t.columns[0].clone(),
+                _ => String::new(),
+            };
+            if in_cell {
+                a.replace_table_cell(page, 0, 0, &column, 0..0, &[row.clone()])
+                    .unwrap();
+            }
+            let set = |d: &mut Document, at, latex: &str| {
+                if in_cell {
+                    d.set_table_cell_object(page, 0, 0, &column, at, latex)
+                } else {
+                    d.set_object(page, 0, at, latex)
+                }
+                .unwrap()
+            };
+            let mut b = Document::load(&a.encode()).unwrap();
+            set(&mut a, 0, "a+1");
+            set(&mut a, 0, "a+12");
+            set(&mut b, 0, "a+2");
+            set(&mut b, 1, "b+1");
+            sync(&mut a, &mut b);
+            let now = formulas(&a, page);
+            assert_eq!(now, formulas(&b, page), "{in_cell} {round}");
+            assert!(["a+12", "a+2"].contains(&&*now[0]), "{now:?}");
+            assert_eq!(now[1..], ["b+1"]);
+            set(&mut b, 0, "a");
+            sync(&mut a, &mut b);
+            assert_eq!(formulas(&a, page), ["a", "b+1"]);
+            assert_eq!(
+                formulas(&Document::load(&a.encode()).unwrap(), page),
+                ["a", "b+1"]
+            );
+        }
+    }
+}
+
+#[test]
+fn a_changed_formula_keeps_its_value_through_undo_marks_and_a_copy() {
+    let (mut a, page) = new_page(&[]);
+    let mut text = NodeData::plain(Kind::Para, &format!("x{OBJECT}y"));
+    text.objects = vec![(1, "old".into())];
+    text.marks = vec![(3, bold())];
+    a.insert_node(page, 0, text).unwrap();
+    let mut b = Document::load(&a.encode()).unwrap();
+    a.set_object(page, 0, 1, "new").unwrap();
+    b.set_marks(page, p(0, 0), p(0, 3), &MarkEdit::Italic(true))
+        .unwrap();
+    sync(&mut a, &mut b);
+    let both = Marks {
+        italic: true,
+        ..bold()
+    };
+    assert_eq!(formulas(&a, page), ["new"]);
+    assert_eq!(a.nodes(page)[0].marks, [(3, both.clone())]);
+
+    a.canvas_undo_boundary();
+    a.delete(page, p(0, 0), p(0, 3)).unwrap();
+    assert!(a.canvas_undo(false));
+    assert_eq!(formulas(&a, page), ["new"]);
+
+    let layer = a.layers()[0].id;
+    let copied = a.copy_elements(&[ElementHandle::Block(page)], &Default::default());
+    let [ElementHandle::Block(copy)] = a.paste_elements(&copied, layer, [9., 9.])[..] else {
+        panic!()
+    };
+    assert_eq!(formulas(&a, copy), ["new"]);
+    assert_eq!(a.nodes(copy)[0].marks, [(3, both)]);
+    a.set_object(copy, 0, 1, "other").unwrap();
+    assert_eq!(
+        (formulas(&a, page), formulas(&a, copy)),
+        (vec!["new".into()], vec!["other".into()])
+    );
 }

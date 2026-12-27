@@ -85,6 +85,8 @@ fn shown(records: Vec<[u32; 2]>, affine: Option<Affine>) -> Vec<[u32; 2]> {
 
 /// Erases inside `circles` (world centre, world radius) in every layer that is shown and not locked.
 pub fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) {
+    // Attached shapes and their frames, replaced last so these circles don't cut the pieces again.
+    let mut held: Vec<(BlockId, BlockId, Runs)> = Vec::new();
     let layers: Vec<LayerId> = doc
         .layers()
         .iter()
@@ -93,7 +95,7 @@ pub fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) 
         .collect();
     for layer in layers {
         let mut removed = BTreeSet::new();
-        let mut added: Vec<Vec<[u32; 2]>> = Vec::new();
+        let mut added: Runs = Vec::new();
         let mut gone: Vec<BlockId> = Vec::new();
         if mode == EraserMode::Precise {
             doc.cut_strokes(layer, circles);
@@ -115,18 +117,10 @@ pub fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) 
                 }
             }
             // Shape outlines cut earlier in this batch have yet to enter the document.
-            added = std::mem::take(&mut added)
-                .into_iter()
-                .flat_map(|f| {
-                    match near(&stroke::bounds(&f), c, r)
-                        .then(|| stroke::erase_runs(&f, c, r))
-                        .flatten()
-                    {
-                        Some(runs) => runs,
-                        None => vec![f],
-                    }
-                })
-                .collect();
+            recut(&mut added, c, r);
+            for (_, _, runs) in &mut held {
+                recut(runs, c, r);
+            }
             for b in doc.blocks(layer) {
                 let BlockKind::Shape {
                     shape,
@@ -139,9 +133,17 @@ pub fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) 
                     continue;
                 };
                 if gone.contains(&b.id)
+                    || held.iter().any(|(shape, ..)| *shape == b.id)
                     || !b.contains(c, r)
                     || doc.is_locked(&ElementHandle::Block(b.id))
                 {
+                    continue;
+                }
+                let frame = (mode == EraserMode::Precise)
+                    .then(|| doc.pieces_frame(layer, b))
+                    .flatten();
+                // The pieces would be that frame's ink, so its lock holds them.
+                if frame.is_some_and(|f| doc.is_locked(&ElementHandle::Block(f))) {
                     continue;
                 }
                 gone.push(b.id);
@@ -155,9 +157,10 @@ pub fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) 
                         &mut records,
                     );
                     let records = shown(records, b.affine());
-                    match stroke::erase_runs(&records, c, r) {
-                        Some(runs) => added.extend(runs),
-                        None => added.push(records),
+                    let runs = stroke::erase_runs(&records, c, r).unwrap_or(vec![records]);
+                    match frame {
+                        Some(frame) => held.push((b.id, frame, runs)),
+                        None => added.extend(runs),
                     }
                 }
             }
@@ -166,6 +169,7 @@ pub fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) 
             let removed: Vec<u32> = removed.into_iter().collect();
             doc.replace_strokes(layer, &removed, &added);
         }
+        gone.retain(|id| !held.iter().any(|(shape, ..)| shape == id));
         doc.remove_blocks(&gone);
         erase_ink(doc, layer, circles, mode);
     }
@@ -217,6 +221,29 @@ pub fn erase(doc: &mut Document, circles: &[([f32; 2], f32)], mode: EraserMode) 
     }
     cut_inks(doc, &frames, &cut, circles);
     doc.remove_inks(&gone);
+    for (shape, frame, mut runs) in held {
+        if let Some(into) = doc.frame_affine(frame).and_then(Affine::inverse) {
+            runs = runs.into_iter().map(|r| shown(r, Some(into))).collect();
+        }
+        doc.replace_block_with_ink(shape, &runs);
+    }
+}
+
+type Runs = Vec<Vec<[u32; 2]>>;
+
+fn recut(runs: &mut Runs, c: [f32; 2], r: f32) {
+    *runs = std::mem::take(runs)
+        .into_iter()
+        .flat_map(|f| {
+            match near(&stroke::bounds(&f), c, r)
+                .then(|| stroke::erase_runs(&f, c, r))
+                .flatten()
+            {
+                Some(cut) => cut,
+                None => vec![f],
+            }
+        })
+        .collect();
 }
 
 /// Ink hung in the layer's pages: bounds are relative to the page and the ink's origin, so circles are moved into that space.

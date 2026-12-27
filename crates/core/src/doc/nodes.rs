@@ -947,7 +947,7 @@ impl Document {
         })
     }
 
-    /// Replaces the formula whose object char is at byte `offset`, keeping its marks.
+    /// Changes the formula whose object char is at byte `offset`, keeping its marks.
     pub fn set_object(
         &mut self,
         page: BlockId,
@@ -964,13 +964,7 @@ impl Document {
                 at > offset
             })?;
             let t = v.text(txn, node)?;
-            t.remove_range(txn, offset as u32, 1);
-            t.insert_embed_with_attributes(
-                txn,
-                offset as u32,
-                embed(latex),
-                mark_attrs(&marks.1),
-            );
+            crate::node::set_formula(txn, &t, offset, latex, &marks.1);
             Some(((), Sync::one(node, v.nodes[node].id)))
         })
     }

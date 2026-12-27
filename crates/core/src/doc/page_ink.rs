@@ -1638,18 +1638,23 @@ impl Document {
         // insert leaves the earlier indices alone.
         ordered.sort_unstable_by_key(|o| std::cmp::Reverse(o.1));
         for (layer, at, children) in ordered {
-            if let Some(Out::YMap(map)) = self.buckets.get(&txn, &layer.to_string())
-                && let (Some(array), Some(Out::YMap(active))) =
-                    (stroke_array(&txn, &map), map.get(&txn, placement::ACTIVE))
-            {
-                for &child in children.iter().rev() {
-                    placement::Marker::write(&mut txn, &array, &active, at + 1, child);
-                }
-            }
+            Self::mark_after(&self.buckets, &mut txn, layer, at, &children);
         }
         drop(txn);
         if changed {
             self.project_pending();
+        }
+    }
+
+    /// Orders `ids` in layer `layer` directly after array index `at`.
+    fn mark_after(buckets: &MapRef, txn: &mut TransactionMut, layer: Id, at: u32, ids: &[Id]) {
+        if let Some(Out::YMap(map)) = buckets.get(txn, &layer.to_string())
+            && let (Some(array), Some(Out::YMap(active))) =
+                (stroke_array(txn, &map), map.get(txn, placement::ACTIVE))
+        {
+            for &id in ids.iter().rev() {
+                Marker::write(txn, &array, &active, at + 1, id);
+            }
         }
     }
 

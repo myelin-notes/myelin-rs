@@ -277,14 +277,22 @@ pub enum InlineObject {
 }
 
 impl InlineObject {
-    pub(crate) fn latex(value: &Any) -> Option<String> {
-        match value {
-            Any::Map(fields) if fields.len() == 1 => match fields.get("latex") {
-                Some(Any::String(source)) => Some(source.to_string()),
-                _ => None,
+    /// The source a formula embed has now; `None` for any other value.
+    pub(crate) fn latex(value: &Any, attrs: Option<&Attrs>) -> Option<String> {
+        let Any::Map(fields) = value else { return None };
+        let Some(Any::String(first)) = fields.get("latex") else {
+            return None;
+        };
+        let source = match fields.len() {
+            1 => first,
+            2 => match attrs.and_then(|a| a.get(table::change_key(value)?.as_str())) {
+                Some(Any::String(later)) => later,
+                _ if table::change_key(value).is_some() => first,
+                _ => return None,
             },
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(source.to_string())
     }
 
     pub(crate) fn read(value: &Any) -> Self {
@@ -809,7 +817,7 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
                 push_run(&mut marks, c.len(), m);
             }
             Out::Any(value) => {
-                if let Some(latex) = InlineObject::latex(&value) {
+                if let Some(latex) = InlineObject::latex(&value, d.attributes.as_deref()) {
                     objects.push((s.len(), latex));
                 } else {
                     inline.push((s.len(), InlineObject::read(&value)));
@@ -1102,11 +1110,30 @@ pub(crate) fn set_kind_fields(txn: &mut TransactionMut, m: &MapRef, kind: &Kind)
     set_caption(txn, m, caption);
 }
 
+/// A formula. It is never rewritten: `n` names the attribute that holds a later source.
 pub(crate) fn embed(latex: &str) -> Any {
-    Any::Map(Arc::new(HashMap::from([(
-        "latex".to_string(),
-        Any::from(latex),
-    )])))
+    Any::from(HashMap::from([
+        ("latex".to_string(), Any::from(latex)),
+        ("n".to_string(), table::random_n()),
+    ]))
+}
+
+/// Changes the formula at byte `at` in place, so that two changes at once leave one formula. `marks`
+/// are its own, for one without a number, which has to be replaced.
+pub(crate) fn set_formula(
+    txn: &mut TransactionMut,
+    text: &TextRef,
+    at: usize,
+    latex: &str,
+    marks: &Marks,
+) {
+    let old = table::embed_at(txn, text, at);
+    if let Some(key) = old.and_then(|e| table::change_key(&e)) {
+        text.format(txn, at as u32, 1, Attrs::from([(key.into(), latex.into())]));
+        return;
+    }
+    text.remove_range(txn, at as u32, 1);
+    text.insert_embed_with_attributes(txn, at as u32, embed(latex), mark_attrs(marks));
 }
 
 /// Inserts `d` into `t` at byte `at`, each run with exactly its own marks.
