@@ -7,7 +7,8 @@ For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` 
 1. Push `tauri-canvas-integration`, merge it, and take the commit.
 2. Put that commit in both `myelin-core` and `migrate` in `src-tauri/Cargo.toml`. The pin there, `e592265`, is older than the code the app needs. It builds here only through the ignored file `src-tauri/.cargo/config.toml`, which points at the checkout next to it.
 3. Remove that file and regenerate `Cargo.lock`. Run both test suites again.
-4. Create a read-only deploy key on `myelin-rs` and store it as `MYELIN_RS_DEPLOY_KEY` in the Tauri repository. The workflows are prepared (`.github/actions/canvas-core`) and have never run.
+
+This repository has been public since 2026-12-27, so the build servers fetch it without a key. If it becomes private again, they need a read-only deploy key. The workflows have not run since the change.
 
 The website needs none of this. It uses the built module that is committed in the Tauri repository.
 

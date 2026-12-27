@@ -67,5 +67,5 @@ Random edits by the reviewer (130 runs, and more with two devices) found no diff
 - iOS: the app compiles, and memory limits were measured on an iPad earlier with a test page. The finished editor has not run there.
 - A real pen, touch, IME composition by a person, a 120 Hz screen.
 - Real GitHub and Google Drive accounts. The tests use local servers that behave like them.
-- The changed build workflows, which need a push and the deploy key.
+- The changed build workflows, which need a push.
 - The settings list of skipped notes with a synced library, by hand.
