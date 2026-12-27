@@ -230,6 +230,43 @@ fn page_buttons_insert_and_delete_pages_in_single_undo_steps() {
     assert_eq!(pages(&mut ui, id), 3);
 }
 
+fn deleting_a_pdf_page_takes_what_is_attached_unless_it_is_locked() {
+    let (mut ui, id) = imported();
+    let [first, second] = edit(&mut ui, |doc, _| {
+        let layer = doc.layers()[0].id;
+        let sheets = doc.pdf_pages(id).unwrap();
+        [0, 1].map(|i| {
+            let kind = myelin_core::block::BlockKind::Text {
+                text: "t".into(),
+                size: 16.,
+                color: 0,
+            };
+            // Clear of the delete button at the top right.
+            let rect = [320., 200. + 240. * i as f32, 20., 20.];
+            let block = doc.add_block(layer, rect, kind).unwrap();
+            assert!(doc.anchor_block_to_pdf(block, id, sheets[i].id));
+            ElementHandle::Block(block)
+        })
+    });
+    let delete = format!("pdf-delete-{id}-0");
+    let lock = |ui: &mut Harness, on| {
+        assert!(edit(ui, |doc, _| doc.set_locked(&first, on)));
+    };
+    let there = |ui: &mut Harness| {
+        edit(ui, |doc, _| {
+            [&first, &second].map(|e| doc.bounds(e).is_some())
+        })
+    };
+    lock(&mut ui, true);
+    click(&mut ui, &delete);
+    assert_eq!((pages(&mut ui, id), there(&mut ui)), (2, [true, true]));
+    lock(&mut ui, false);
+    click(&mut ui, &delete);
+    assert_eq!((pages(&mut ui, id), there(&mut ui)), (1, [false, true]));
+    undo(&mut ui, false);
+    assert_eq!((pages(&mut ui, id), there(&mut ui)), (2, [true, true]));
+}
+
 fn a_pointer_press_on_a_page_button_stays_off_the_canvas() {
     let (mut ui, id) = imported();
     edit(&mut ui, |_, session| session.selected = None);
@@ -287,6 +324,10 @@ fn main() {
         (
             "page_buttons_insert_and_delete_pages_in_single_undo_steps",
             page_buttons_insert_and_delete_pages_in_single_undo_steps,
+        ),
+        (
+            "deleting_a_pdf_page_takes_what_is_attached_unless_it_is_locked",
+            deleting_a_pdf_page_takes_what_is_attached_unless_it_is_locked,
         ),
         (
             "a_pointer_press_on_a_page_button_stays_off_the_canvas",

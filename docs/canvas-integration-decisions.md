@@ -96,6 +96,8 @@ Tauri deletes every element attached to a deleted page. The Rust app deletes the
 
 Selected A by the owner on 2026-12-26, as recommended. The question said that only the locked element would stay behind. That was wrong and was corrected afterwards.
 
+The Rust app now follows A too.
+
 ## P9 — Notes with several layers
 
 - A draws layers in order, hides hidden ones and refuses edits in locked ones. New elements go to the top visible, unlocked layer. No layer controls.

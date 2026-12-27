@@ -761,9 +761,7 @@ impl CanvasView {
                 }
             }
             "delete" | "backspace" if free => {
-                self.doc.canvas_undo_boundary();
                 self.session.delete_selected(&mut self.doc);
-                self.doc.canvas_undo_boundary();
             }
             _ if page.is_some_and(|p| p.chrome.key(e)) => {}
             key @ ("b" | "i")

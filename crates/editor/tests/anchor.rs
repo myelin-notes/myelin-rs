@@ -331,6 +331,63 @@ fn deleting_a_page_drops_its_layout() {
 }
 
 #[test]
+fn deleting_a_page_takes_what_is_attached_unless_some_of_it_is_locked() {
+    let (mut d, mut s, page) = setup(3);
+    let layer = d.layers()[0].id;
+    let sheets = BlockKind::Pdf {
+        blob: d.blobs.insert(b"pdf".as_slice().into()),
+        pages: vec![[40.0, 40.0]],
+    };
+    let pdf = d
+        .add_block(layer, [30.0, 70.0, 40.0, 40.0], sheets)
+        .unwrap();
+    let card = text_block(&mut d, [30.0, 60.0, 20.0, 20.0]);
+    let on_pdf = text_block(&mut d, [35.0, 75.0, 10.0, 10.0]);
+    let free = text_block(&mut d, [500.0, 0.0, 20.0, 20.0]);
+    for e in [&card, &ElementHandle::Block(pdf)] {
+        d.anchor(e, page, 1, [0.0, 62.0], false).unwrap();
+    }
+    let ElementHandle::Block(child) = on_pdf else {
+        panic!()
+    };
+    let sheet = d.pdf_pages(pdf).unwrap()[0].id;
+    assert!(d.anchor_block_to_pdf(child, pdf, sheet));
+    pen(&mut s, &mut d, [100.0, 70.0], [160.0, 75.0]);
+    frame(&mut d, &mut s, page);
+    let whole = ElementHandle::Block(page);
+    let gone = [
+        whole.clone(),
+        card,
+        ElementHandle::Block(pdf),
+        on_pdf,
+        d_ink(&d, page),
+    ];
+    let shown = |d: &Document| gone.each_ref().map(|e| d.bounds(e));
+    let before = shown(&d);
+    assert!(before.iter().all(Option::is_some));
+    d.enable_canvas_history();
+
+    for locked in [&whole, &gone[3]] {
+        assert!(d.set_locked(locked, true));
+        s.selected = Some(whole.clone());
+        s.delete_selected(&mut d);
+        assert_eq!(shown(&d), before);
+        assert!(d.set_locked(locked, false));
+    }
+
+    s.selected = Some(whole.clone());
+    s.delete_selected(&mut d);
+    assert_eq!(shown(&d), [None; 5]);
+    assert!(d.bounds(&free).is_some());
+
+    assert!(d.canvas_undo(false));
+    frame(&mut d, &mut s, page);
+    assert_eq!(shown(&d), before);
+    assert_eq!(d.anchored(&gone[1]), Some((page, false)));
+    assert_eq!(d.anchored(&gone[3]), Some((pdf, false)));
+}
+
+#[test]
 fn a_sweep_in_touch_layout_picks_up_ink_hung_in_a_page() {
     let (mut d, mut s, id) = setup(3);
     pen(&mut s, &mut d, [30.0, 70.0], [90.0, 75.0]);

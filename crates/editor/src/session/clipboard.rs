@@ -42,9 +42,7 @@ impl Session {
     /// Copies the selection and deletes what is not locked.
     pub fn cut(&mut self, doc: &mut Document) -> Option<Rc<Clipboard>> {
         let copied = self.copy(doc)?;
-        doc.canvas_undo_boundary();
         self.delete_selected(doc);
-        doc.canvas_undo_boundary();
         Some(copied)
     }
 
@@ -128,8 +126,9 @@ impl Session {
     }
 }
 
+/// A page or PDF takes what is attached to it along, or stays whole when any of that is locked.
 /// Strokes go first while their indices still hold, one edit per layer.
-pub(super) fn remove_all(doc: &mut Document, elements: impl Iterator<Item = ElementHandle>) {
+pub(crate) fn remove_all(doc: &mut Document, elements: impl Iterator<Item = ElementHandle>) {
     let mut strokes = HashMap::<_, Vec<u32>>::new();
     let (mut inks, mut blocks) = (Vec::new(), Vec::new());
     for e in elements {
@@ -138,7 +137,17 @@ pub(super) fn remove_all(doc: &mut Document, elements: impl Iterator<Item = Elem
                 strokes.entry(layer).or_default().push(index)
             }
             ElementHandle::Ink { page, id } => inks.push((page, id)),
-            ElementHandle::Block(id) => blocks.push(id),
+            ElementHandle::Block(id) => {
+                let attached = doc.attached(id, None);
+                if doc.is_locked(&e) || attached.iter().any(|e| doc.is_locked(e)) {
+                    continue;
+                }
+                blocks.push(id);
+                blocks.extend(attached.iter().filter_map(|e| match e {
+                    ElementHandle::Block(id) => Some(*id),
+                    _ => None,
+                }));
+            }
         }
     }
     for (layer, mut indices) in strokes {

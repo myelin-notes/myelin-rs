@@ -292,6 +292,41 @@ impl Document {
             .collect()
     }
 
+    /// What hangs from a page or PDF, or from one page of a PDF, including what hangs from an attached PDF.
+    pub fn attached(&self, frame: BlockId, pdf_page: Option<Id>) -> Vec<ElementHandle> {
+        let Some((_, on)) = self.find_block(frame) else {
+            return Vec::new();
+        };
+        let ink: Vec<Id> = match &on.kind {
+            BlockKind::Page(page) => page.ink.iter().map(|ink| ink.id).collect(),
+            BlockKind::Pdf { .. } => self.resolved_pdf_ink_ids(&self.doc.transact(), frame),
+            _ => return Vec::new(),
+        };
+        let mut out: Vec<_> = ink
+            .into_iter()
+            .filter(|&id| pdf_page.is_none() || self.pdf_ink_target(frame, id) == pdf_page)
+            .map(|id| ElementHandle::Ink { page: frame, id })
+            .collect();
+        for block in self.layers.iter().flat_map(|l| &l.blocks) {
+            let Some(anchor) = block.anchor.as_ref().filter(|a| a.frame == frame) else {
+                continue;
+            };
+            // A PDF hangs only from a page and a page from nothing, so the recursion ends, whatever a peer wrote.
+            let hangs = match (&on.kind, &anchor.target) {
+                (BlockKind::Page(_), BlockAnchorTarget::Text(_)) => pdf_page.is_none(),
+                (BlockKind::Pdf { .. }, BlockAnchorTarget::Pdf(at)) => {
+                    pdf_page.is_none_or(|page| at.page == page)
+                }
+                _ => false,
+            };
+            if hangs {
+                out.push(ElementHandle::Block(block.id));
+                out.extend(self.attached(block.id, None));
+            }
+        }
+        out
+    }
+
     /// Recomputes the world rect of every anchored block from its frame and origin.
     pub(super) fn relocate(&mut self) {
         if !self

@@ -11,7 +11,10 @@ use myelin_core::{
 use ui::{Theme, button, icons};
 
 use super::text;
-use crate::{session::Session, view::CanvasView};
+use crate::{
+    session::{Session, remove_all},
+    view::CanvasView,
+};
 
 const LABEL_H: f32 = 24.0;
 const LABEL_UP: f32 = 26.0;
@@ -50,13 +53,18 @@ fn insert_blank(doc: &mut Document, id: BlockId, position: usize) {
     });
 }
 
-/// Annotations on the page stay, at their authored position.
+/// Takes what is attached to the page along, or does nothing when any of that is locked.
 fn delete_page(doc: &mut Document, id: BlockId, page: Id) {
-    if doc.pdf_pages(id).is_some_and(|pages| pages.len() > 1) {
-        step(doc, |doc| {
-            doc.remove_pdf_page(id, page);
-        });
+    let last = doc.pdf_pages(id).is_none_or(|pages| pages.len() < 2);
+    let attached = doc.attached(id, Some(page));
+    let locked = |e: &ElementHandle| doc.is_locked(e);
+    if last || locked(&ElementHandle::Block(id)) || attached.iter().any(locked) {
+        return;
     }
+    step(doc, |doc| {
+        remove_all(doc, attached.into_iter());
+        doc.remove_pdf_page(id, page);
+    });
 }
 
 fn on<E>(
