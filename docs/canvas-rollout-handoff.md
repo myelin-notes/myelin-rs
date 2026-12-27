@@ -8,9 +8,10 @@ For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` 
 2. Put that commit in both `myelin-core` and `migrate` in `src-tauri/Cargo.toml`. The pin there, `e592265`, is older than the code the app needs. It builds here only through the ignored file `src-tauri/.cargo/config.toml`, which points at the checkout next to it.
 3. Remove that file and regenerate `Cargo.lock`. Run both test suites again.
 4. Create a read-only deploy key on `myelin-rs` and store it as `MYELIN_RS_DEPLOY_KEY` in the Tauri repository. The workflows are prepared (`.github/actions/canvas-core`) and have never run.
-5. Decide how the website is built. Its canvas needs the module, which needs Rust and the private repository. Cloudflare Pages probably builds the site today and has neither; its settings are not in the repository. Either a workflow builds and uploads the site, or the built module is published for it. Until then a website deploy fails, including its API functions.
 
-Every tag builds from the pinned commit, so the module and the native side cannot differ.
+The website needs none of this. It uses the built module that is committed in the Tauri repository.
+
+The release workflow checks that the committed module was built from the pinned commit, so the module and the native side cannot differ. The website does not check it.
 
 ## Product decisions still open
 

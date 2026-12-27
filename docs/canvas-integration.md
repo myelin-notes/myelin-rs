@@ -67,6 +67,6 @@ Cancelling keeps what is done in a local library, and publishes nothing for a sy
 
 ## Building
 
-Both builds of core come from one pinned commit in `src-tauri/Cargo.toml`. `yarn dev` and `yarn build` build the module first with `scripts/build-canvas-wasm.mjs`, which needs the `wasm32-unknown-unknown` target. The result is generated into `packages/editor/src/canvas-core/generated` and is not committed.
+Both builds of core come from one pinned commit in `src-tauri/Cargo.toml`. The module is built into `packages/editor/src/canvas-core/generated` and committed, so the website builds without Rust and without this repository. `source.sha256` beside it covers the source it was built from. `yarn dev` and `yarn build` of the app compare it and build the module again when core changed, which needs the `wasm32-unknown-unknown` target. Commit the result. The release workflow fails if that was forgotten.
 
 To work on core and Tauri together, point Cargo at a local checkout in `src-tauri/.cargo/config.toml`, which git ignores.

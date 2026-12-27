@@ -34,7 +34,7 @@ The app has one editor, which works on version 1 only. All of it is on `rs-stora
 | 4.12 Sync and live peers | done against local servers, not real accounts |
 | 4.13 Conversion | done, not run on a real library |
 | 4.14 Version history | done |
-| 4.15 Search, links, MCP, clipboard, import, export, templates, website | done. The website cannot be deployed yet, see the handoff |
+| 4.15 Search, links, MCP, clipboard, import, export, templates, website | done. The website builds from a clean copy without Rust |
 | 4.16 Platforms | macOS run. iOS compiles. Core compiles for Windows and Android. **Windows, Linux, Android and the finished iPad app were not run** |
 | 4.17 Performance | measured on macOS: opening and zooming faster, memory about half, pen and typing level |
 | 4.18 End to end | done both ways |
