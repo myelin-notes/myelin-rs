@@ -135,6 +135,53 @@ The owner chose neither on 2026-12-26 and answered: "why would there be old note
 
 Selected B by the owner on 2026-12-26, against the recommendation of A.
 
+## P14 — How live edits stay out of an unrelated copy
+
+Two devices can hold copies of one note with nothing in common, when each converted it on its own or one restored a version.
+
+- A every edit names the history it belongs to. A device refuses edits from another history and asks for edits it missed.
+- B each history gets a live session of its own, so such copies never meet.
+
+Selected A on 2026-12-27, as recommended.
+
+## P15 — What restoring a version does on other devices
+
+- A the restored version replaces the note everywhere. A small marker under `layers._metadata` tells which copy is the newer one. Edits that were not synced become a "(Recovered edits)" note, and remote content that a restore overwrites is saved as a version first.
+- B restoring is an ordinary edit that merges with what others do.
+
+Selected A on 2026-12-27, as recommended. The marker is an addition that version 1 allows and older readers ignore.
+
+## P16 — Files that undo can still bring back
+
+- A a file that an open note has used is not removed before the note closes.
+- B cleanup stays as it is, and undo stores the file again when it is missing.
+
+Selected A on 2026-12-27, as recommended.
+
+## P17 — Two people editing one inline formula at once
+
+Every change to an inline formula replaced it, so two changes at once left two formulas.
+
+- A the formula stays and its latest value is stored on it, as D108 does for the kind of a block. One of the two changes wins. This adds a reading rule to version 1, which has not shipped.
+- B duplicates are found and removed after merging. The format stays, but a formula that someone meant to add can be deleted.
+
+Selected A on 2026-12-27, as recommended.
+
+## P18 — A recording that is locked before it ends
+
+- A the recording and its transcript are stored despite the lock. Only an empty recording slot can be filled this way, once. This is an exception to D18.
+- B locks stay absolute. The recording goes into a new element beside the locked one, and the transcript waits until it is unlocked.
+
+Selected A on 2026-12-27, as recommended.
+
+## P19 — Macs older than macOS 13.3
+
+The updater does not check the system version, so these Macs can install a version they cannot use. The owner accepted this on 2026-12-27. No bridge release, and the update file keeps its Mac entries.
+
+## P20 — No way back from version 1
+
+The converter refuses a note it would lose content from, and the originals stay in `.before-version-1`. The app offers no rollback. If a conversion turns out wrong, the converter is fixed and the note is converted again from its original. The owner approved this on 2026-12-27.
+
 ## Choices made without a question
 
 Each follows from an approved decision, or has one reasonable answer. Listed so that they can be challenged.
@@ -156,7 +203,8 @@ Each follows from an approved decision, or has one reasonable answer. Listed so 
 | Undoing a recognised shape brings back the stroke as it was drawn | Tauri's behaviour before. The Rust app removes the shape |
 | A note that fails to import from an old export leaves nothing behind | A blank note under its name would look like the import had worked |
 | Quitting waits until open notes are saved | An edit is saved only after the media it refers to, which can take a while for a large file |
-| Transcription is not offered for a locked recording | Core refuses the transcript (D18, D93). It was shown and then lost |
+| A new transcription is not offered for a locked recording. One that this device had begun finishes | P18 |
+| A note that ended the app while it was converted is left alone until the person asks again | Trying it at every start would keep the app from opening |
 | An export leaves out notes it cannot open and names them | One damaged note stopped the whole export |
 | Every device keeps the old file it replaces in `.before-version-1`, not only the one that converts | An interrupted conversion is finished without that device knowing it was the one |
 | The built module is committed to the Tauri repository | Asked for by the owner on 2026-12-26, so that the website builds without Rust and a key. The app still needs this repository for its native side (P2) |

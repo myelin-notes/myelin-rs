@@ -9,9 +9,9 @@ Run from the Tauri repository. The module has to be built first.
 | Command | Result |
 |---|---|
 | `yarn build:canvas` | builds the module |
-| `yarn test` | 1,339 passed, 2 skipped |
+| `yarn test` | 1,379 passed, 2 skipped (2026-12-27) |
 | `yarn typecheck`, `yarn lint` | pass |
-| `cargo test --workspace` in `src-tauri` | 177 passed. `recovers_actual_native_crashes_and_webview_reports_after_restart`, which this work did not touch, failed once while both suites ran together and passes otherwise |
+| `cargo test --workspace` in `src-tauri` | 212 passed (2026-12-27). `recovers_actual_native_crashes_and_webview_reports_after_restart`, which this work did not touch, failed once while both suites ran together and passes otherwise |
 | `cargo clippy --workspace --all-targets` | no errors, 22 warnings about style |
 
 The main checks, and where they are:
@@ -43,6 +43,17 @@ A development build on a scratch profile (`dev.scratch.*`), never a real library
 | The Rust core reads every note the app wrote, with its media | yes |
 | Website canvas in Chrome: ink, page text, reload, two tabs live, undo per tab | yes |
 
+A second round on 2026-12-27, on two new scratch profiles, with input events sent by a script:
+
+| Checked | Result |
+|---|---|
+| Pen, text box, page text, list, inline formula, code run with its output card | work and are saved |
+| The formula edited in place, undone and redone | one formula each time |
+| An audio element locked while empty, then given its audio and a transcript | both kept and playable after a reload. The bytes were written by the script, not recorded |
+| The page reloaded and the note opened again | the same content |
+| A version restored, then drawn on, then `kill -9` | the restored note, the new stroke, and the replaced state as a version |
+| An old library with a mark that the app had ended while converting one note | the other notes convert, that one is named with the reason, and "Try again" converts it |
+
 The text box, flag, code and picture checks ran with the screen locked, so they show behaviour and not looks.
 
 ## Independent review
@@ -56,7 +67,7 @@ Three reviewers read the finished work without its history: data safety, the edi
 - A note made from a template that was not converted could not be opened.
 - One unreadable note stopped a whole export. Exports now leave it out and name it.
 - Markdown exports had dead links in place of pictures.
-- The transcript of a locked recording was shown and then lost. Transcription is no longer offered while locked, because core refuses it (D18, D93).
+- The transcript of a locked recording was shown and then lost. A transcription begun before the lock is now stored, and no new one is offered while locked (P18).
 
 Random edits by the reviewer (130 runs, and more with two devices) found no difference between page and document.
 
@@ -69,3 +80,4 @@ Random edits by the reviewer (130 runs, and more with two devices) found no diff
 - Real GitHub and Google Drive accounts. The tests use local servers that behave like them.
 - The changed build workflows, which need a push.
 - The settings list of skipped notes with a synced library, by hand.
+- Two running apps editing one note live. The tests connect two engines without the network.

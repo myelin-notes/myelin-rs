@@ -1,6 +1,6 @@
 # Canvas rollout handoff
 
-For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` of the Tauri repository and `tauri-canvas-integration` here. Neither is pushed. No real library was converted.
+For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` of the Tauri repository and `tauri-canvas-integration` here. Both are pushed up to `d11e087f` and `260d04d`. The hardening of 2026-12-27 is not committed yet. No real library was converted.
 
 ## Before anything can be built elsewhere
 
@@ -19,8 +19,6 @@ The release workflow checks that the committed module was built from the pinned 
 - When the app asks for the conversion, and what it says. Today it asks on opening an old library, and "Not now" leaves the library closed.
 - How long `.before-version-1` stays, and whether people can get at it in the app. Nothing deletes it now.
 - What to tell people with several devices. An app without version 1 stops syncing a converted library and shows its notes as unreadable. All devices should update first.
-- Website text says the format is "Yjs" and open (`packages/website/src/content/site/*.ts`, two places in each language).
-- Whether Macs below 13.3 are offered the update. The updater does not seem to check. The app would not start its editor there.
 
 ## Order for a beta
 
@@ -32,24 +30,20 @@ The release workflow checks that the committed module was built from the pinned 
 ## If something goes wrong
 
 - A note that cannot be converted keeps its old file and is named in the settings.
-- The old files are in `.before-version-1` of the library's folder on every device that replaced one. To go back: close the app, copy a file to `files/`, and set `fileType` to `mcanvas` in the note's `.meta.json`. This was not automated or tried on a synced library, where the remote also holds the converted file.
-- A released app cannot open a converted note. Going back to it means going back to the old files.
+- The old files are in `.before-version-1` of the library's folder on every device that replaced one. There is no rollback (P20). If a conversion turns out wrong, fix the converter and convert the note again from that file.
+- A released app cannot open a converted note.
 
 ## Known gaps
+
+Macs below 13.3 can install the update and then cannot use it. The owner accepted this (P19).
+
+Everything found and its state is in [canvas-integration-hardening.md](canvas-integration-hardening.md).
 
 | Gap | Consequence |
 |---|---|
 | Drive has no way to publish many files at once | During a conversion other devices can meet a half-converted library. They wait or finish it |
-| Live updates from a peer whose document has another history are applied, only whole documents are checked | Needs two devices with separately made documents of one note, open at once, before they sync. Harmless extra data was the worst found |
-| Media unused for 30 days is removed even if an open note could undo back to it | That picture is missing after the undo |
-| Cutting and pasting a code block unlinks its output card | The card stays as it was, a new run makes a new one. Dragging the block keeps the link |
-| Two people adding a mark to the same text as code | The page shows code with the other mark. Both see the same |
-| Two people editing one formula at once | It can be doubled |
-| A recording locked while it is being transcribed | The transcript is lost and can be made again after unlocking |
-| Someone else edits the text box you are typing in | Your caret jumps to its end |
-| One damaged note stops renaming a link target or flag type across notes | As before this phase |
-| Restoring an old version on one device is merged away if another device still edits the note | As before this phase |
-| Command-Q may skip the wait for open notes | Edits are saved as they are made, so at most a picture still being written is affected. Not verified |
+| A crash or reload of the page | Edits it had not handed over yet are lost |
+| A damaged note that also has unsaved edits on disk | It cannot be restored to a version, because that would delete the edits |
 
 ## Legacy code that stays, and until when
 
