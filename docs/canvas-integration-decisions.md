@@ -132,3 +132,25 @@ The owner chose neither on 2026-12-26 and answered: "why would there be old note
 - B starts blank. The old drawing stays unread in the browser's storage.
 
 Selected B by the owner on 2026-12-26, against the recommendation of A.
+
+## Choices made without a question
+
+Each follows from an approved decision, or has one reasonable answer. Listed so that they can be challenged.
+
+| Choice | Reason |
+|---|---|
+| Version 1 updates between live peers have message types of their own (4 update, 7 whole document) | Released apps drop types they do not know, so an update can never reach a legacy document |
+| Two version 1 documents without common history are never merged, on disk, in sync or between peers | Converting one note twice gives two histories. Merging them would double the content |
+| Late edits from a device that missed the conversion become a separate note, "… (Recovered edits)" | M3 |
+| The files from before a conversion stay in `.before-version-1` | Nothing is deleted in this phase |
+| The convert dialog offers "Not now". The library then stays closed to editing | P12, and nothing converts by itself |
+| The sweep that raised pages to content format 3 is gone | The converter reads formats 1 to 3 itself |
+| The rewrite that moved inline media into files is gone | Conversion does it |
+| The JSON export and the template format are version 2. Version 1 files still import, through the converter | The export lists version 1 fields |
+| The clipboard accepts only the new format. A copy made in an older app is refused | Copies are short-lived |
+| OneNote pages are built as a legacy document in memory and then converted | One path builds canvases from foreign ink |
+| A new note has one layer | P9: Tauri has no layer controls |
+| Tauri accepts note records without `links` and derives the links itself | The Rust app does not write them |
+| Undoing a recognised shape brings back the stroke as it was drawn | Tauri's behaviour before. The Rust app removes the shape |
+| A note that fails to import from an old export leaves nothing behind | A blank note under its name would look like the import had worked |
+| Quitting waits until open notes are saved | An edit is saved only after the media it refers to, which can take a while for a large file |
