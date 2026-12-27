@@ -14,17 +14,19 @@ Baseline on the untouched trees, all passing: `yarn typecheck`, `yarn lint`, `ya
 
 ### H1 — The app builds only with a local file that git ignores
 
-- Severity: critical. Status: Implemented in an isolated clone, waiting for the final commit of core.
+- Severity: critical. Status: Implemented. Verified on macOS in a clean clone, not on the build servers.
 - Source: `src-tauri/Cargo.toml`, `src-tauri/Cargo.lock`, `src-tauri/.cargo/config.toml`.
 - Reproduction: clone the branch and run `cargo metadata --locked` in `src-tauri`. Cargo refuses. `yarn build:canvas --check`, which the release workflow runs, exits with 1.
 - Cause: the pin `e592265` predates `watch_updates` and other calls. The lockfile was written with the override in place, so four packages (`myelin-core`, `migrate`, `yrs` 0.28.2, `hayro`) have no source in it.
 - Fix: pin a pushed commit and write the lockfile without the override. With `260d04d` the lockfile resolves with `--locked`, and the committed module matches.
 - Evidence, 2026-12-27, in a clean clone with only the pin, the lockfile and the script of H2 changed: 182 native tests pass, typecheck and the production front end build pass, 1,338 of 1,339 frontend tests pass and one timed out (H6). A release build and the workflows were not run.
+- The release build of that clone was run on macOS too, see [canvas-integration-testing.md](canvas-integration-testing.md).
+- Evidence with the pushed pin `93ab0ea`, 2026-12-27, in a clone without the override: core is fetched without a key, the module builds and its check passes, 212 native and 1,379 frontend tests pass, 2 are skipped, typecheck and lint are clean. The Tauri commit is `0589f1ef`.
 - Rejected: Cargo's `paths` override, which leaves the lockfile alone. It drops `yrs` 0.26, and Cargo announces that it will become an error.
 
 ### H2 — The check for a stale canvas module misses most changes
 
-- Severity: high. Status: Implemented. The stamp in the repository is written again together with H1. The new workflow `check.yml` has not run.
+- Severity: high. Status: Implemented. The stamp in the repository is written from the pinned commit. The new workflow `check.yml` has not run.
 - Source: `scripts/build-canvas-wasm.mjs`.
 - Reproduction, each in an isolated copy with the old script. Not noticed: other features of a dependency in core's workspace manifest, another build profile, an edited `canvas_wasm.js`, a replaced `.wasm`, a new file under `src` that is not `.rs`. Noticed: source edits in core and in the vendored `yrs`.
 - Cause: the fingerprint covered `.rs` files, manifests and versions only, and nothing about the result. It also resolved without `--locked`, so it repaired a broken lockfile instead of failing. The website had no check.
@@ -53,7 +55,8 @@ Baseline on the untouched trees, all passing: `yarn typecheck`, `yarn lint`, `ya
 - Fix: `src-tauri/src/quit_gate.rs` answers `applicationShouldTerminate:` by closing every window, which saves, and quits after the last one. A failed save keeps the window open with a choice. An update saves and closes every window before it installs. A note that could not be saved on close stays open in the background and is tried again.
 - Tests: `session.test.ts` and `updater.test.ts`. Tried in a development build on a scratch profile: Quit from the menu and the Dock, a slow save, a failing save, two windows, a dead web page, a reload while quitting, and an update with a stand-in.
 - Corrected in review, after those runs: the refusal reached AppKit from a worker thread. It now goes through the main thread, which compiles and has not been tried in the app.
-- Not tried: a real Command-Q key press, "Quit anyway" during a save that hangs, logging out, a recording in progress, a real update, Windows, a release build.
+- Tried in a release build on macOS: Command-Q right after a stroke, sent by a tool, and Quit in the menu.
+- Not tried: "Quit anyway" during a save that hangs, logging out, a recording in progress, a real update, Windows.
 - Open: the updater waits without end when another window neither closes nor fails. A crash or reload of the page still loses the edits it had not handed over.
 
 ### H5 — Unsaved edits are dropped when a note is replaced

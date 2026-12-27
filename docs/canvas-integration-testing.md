@@ -54,6 +54,17 @@ A second round on 2026-12-27, on two new scratch profiles, with input events sen
 | A version restored, then drawn on, then `kill -9` | the restored note, the new stroke, and the replaced state as a version |
 | An old library with a mark that the app had ended while converting one note | the other notes convert, that one is named with the reason, and "Try again" converts it |
 
+The release build of the clean clone, wrapped as an app with its own identifier, on macOS on 2026-12-27:
+
+| Checked | Result |
+|---|---|
+| A converted library, a LaTeX note and a PDF note | open and render |
+| Command-Q right after a stroke, sent by a tool | the app quits, the stroke is there on the next start, nothing is left pending |
+| Quit from the menu with a dialog open | quits |
+| The PDF note exported | three pages with both strokes |
+
+The bundle was not signed or notarized, and the updater was not run.
+
 The text box, flag, code and picture checks ran with the screen locked, so they show behaviour and not looks.
 
 ## Independent review
@@ -80,4 +91,5 @@ Random edits by the reviewer (130 runs, and more with two devices) found no diff
 - Real GitHub and Google Drive accounts. The tests use local servers that behave like them.
 - The changed build workflows, which need a push.
 - The settings list of skipped notes with a synced library, by hand.
+- The new workflow `check.yml`. It runs on a pull request.
 - Two running apps editing one note live. The tests connect two engines without the network.

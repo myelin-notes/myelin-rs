@@ -1,12 +1,13 @@
 # Canvas rollout handoff
 
-For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` of the Tauri repository and `tauri-canvas-integration` here. Both are pushed up to `d11e087f` and `260d04d`. The hardening of 2026-12-27 is not committed yet. No real library was converted.
+For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` of the Tauri repository and `tauri-canvas-integration` here. Both are pushed, the Tauri app at `0589f1ef` with core pinned to `93ab0ea`. No real library was converted.
 
 ## Before anything can be built elsewhere
 
-1. Push `tauri-canvas-integration`, merge it, and take the commit.
-2. Put that commit in both `myelin-core` and `migrate` in `src-tauri/Cargo.toml`. The pin there, `e592265`, is older than the code the app needs. It builds here only through the ignored file `src-tauri/.cargo/config.toml`, which points at the checkout next to it.
-3. Remove that file and regenerate `Cargo.lock`. Run both test suites again.
+Nothing is missing: a clean clone builds on macOS. After a further change to core:
+
+1. Push it and put the commit in both `myelin-core` and `migrate` in `src-tauri/Cargo.toml`. If the branch is squashed or rebased when it is merged, pin the merged commit, because the old one can disappear.
+2. Move the ignored file `src-tauri/.cargo/config.toml` away, regenerate `Cargo.lock` and the canvas module, and run both test suites.
 
 This repository has been public since 2026-12-27, so the build servers fetch it without a key. If it becomes private again, they need a read-only deploy key. The workflows have not run since the change.
 

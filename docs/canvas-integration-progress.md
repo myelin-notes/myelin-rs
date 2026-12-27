@@ -64,9 +64,9 @@ Page heights need no decision. Tauri does not store the laid out height, and the
 - One version 1 note can stop all sync in the current engine: `cycle` fails every time, other notes' edits stay queued, and the message does not name the note. Seen with a legacy edit queued over a note that another device converted. Nothing was lost in two cycles. To be settled with the decision on the repository engine.
 - The app can be run with separate data: `MYELIN_TAURI_DEV_PORT=1535 yarn tauri dev --config '{"identifier":"dev.scratch.myelintest"}'`. The identifier sets the data folder, the port separates the web view's storage.
 - Undo needs no new decision. D35 approved one history per document, so Cmd-Z in a page can undo a stroke made after the last page edit. Tauri keeps separate histories today, so testers will see this change.
-- Core is pinned to `e592265`, which lacks this phase's changes to core. Until they are pushed and the pin is moved, `src-tauri/.cargo/config.toml` (ignored by git) points at the checkout next to the repository. `src-tauri/Cargo.lock` was written with that override and must be regenerated without it before a commit.
+- Core is pinned to `93ab0ea`, and the committed `src-tauri/Cargo.lock` is written for it. `src-tauri/.cargo/config.toml` (ignored by git) can point at the checkout next to the repository instead. Cargo then rewrites `Cargo.lock`, and that version must not be committed.
 - `yarn dev` and `yarn build` now build the wasm module first. Build servers need the `wasm32-unknown-unknown` target and a read-only key for `myelin-rs`; none of the workflows were changed yet. The website will need the same once its canvas uses core.
-- For the rollout: Tauri's updater does not appear to check the system version, so a Mac older than 13.3 could install a version it cannot start. To be checked before a release.
+- Tauri's updater does not check the system version, so a Mac older than 13.3 can install a version it cannot use. The owner accepted this (P19).
 
 ## Core defects found and fixed here
 
