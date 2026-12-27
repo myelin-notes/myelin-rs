@@ -132,12 +132,12 @@ Both apps built the same way: production front end, optimised Rust, the same Web
 | Pan, per frame, 10,000 strokes | 3.3 ms | 2.8–3.0 ms |
 | Zoom, per frame, 2,000 strokes | 5.8 ms | 5.0 ms |
 | Zoom, per frame, 10,000 strokes | 7.8 ms | 6.2–6.4 ms |
-| Typing in the page of 1,000 paragraphs, per key | 2.0 ms | 1.9 ms (earlier runs of the same code) |
+| Typing in the page of 1,000 paragraphs, per key | 1.9–2.1 ms | 1.8–2.1 ms |
 | Memory with 10,000 strokes open, web and native | 1,114–1,188 MB | 462–616 MB |
 
 No run dropped frames. The size of the 10,000-stroke file fell from 16.9 to 6.4 MB in the first data set.
 
-Memory after closing the note varies with garbage collection: 229–269 MB in the original, and 197 to 517 MB over ten rounds in the new app, without growing from round to round (277 MB after the first, 236 MB after the last).
+Memory after closing the note varies with garbage collection: 229–259 MB in the original, and 209 to 517 MB over ten rounds in the new app, without growing from round to round (277 MB after the first, 236 MB after the last).
 
 The first measurement showed zooming at nearly twice the original's cost. WebKit's cost follows the number of outline segments, about 35 ns each per frame, and not the number of polygons. The outline started a new polygon with two round caps wherever a stroke bends tighter than its width, which gave 232 segments per stroke against 155 in the original. It now keeps going round such bends and has 90. The coverage test got stricter with it, from 0.6 to 0.3 units.
 
