@@ -116,3 +116,29 @@ Node on the Mac above, one run. "Load" builds the document in wasm. "First chang
 | 1,000 tables | 15 ms | under 1 ms | under 1 ms | none | 0.01 ms | 0.01 ms |
 
 The first row includes warm-up. The description is 6.6 MB for 50,000 strokes.
+
+## The whole app against the original, 2026-12-26
+
+Both apps built the same way: production front end, optimised Rust, the same WebKit on an Apple silicon Mac, window 720 × 898 at 60 Hz. The original is `fc20274a`. Both opened the same library, which the new app converted first: 12,000 strokes and a page of 1,000 paragraphs in 0.6 s. Strokes have 60 samples and the shape of small handwriting. Two runs each, in turns, and the ranges are over both. Main-thread time is the work in the frame callback, without the GPU process.
+
+| | Original | New |
+|---|---|---|
+| Open 2,000 strokes, click to ink on screen | 207–211 ms | 100–102 ms |
+| Open 10,000 strokes | 552–566 ms | 192–200 ms |
+| Longest block while opening 10,000 | 225–227 ms | 96–97 ms |
+| Open a page of 1,000 paragraphs | 136–138 ms | 114–119 ms |
+| Pen, per frame, empty note | 1.0 ms | 1.1–1.2 ms |
+| Pen, per frame, among 10,000 strokes | 3.3 ms | 3.1–3.4 ms |
+| Pan, per frame, 10,000 strokes | 3.3 ms | 2.8–3.0 ms |
+| Zoom, per frame, 2,000 strokes | 5.8 ms | 5.0 ms |
+| Zoom, per frame, 10,000 strokes | 7.8 ms | 6.2–6.4 ms |
+| Typing in the page of 1,000 paragraphs, per key | 2.0 ms | 1.9 ms (earlier runs of the same code) |
+| Memory with 10,000 strokes open, web and native | 1,114–1,188 MB | 462–616 MB |
+
+No run dropped frames. The size of the 10,000-stroke file fell from 16.9 to 6.4 MB in the first data set.
+
+Memory after closing the note varies with garbage collection: 229–269 MB in the original, and 197 to 517 MB over ten rounds in the new app, without growing from round to round (277 MB after the first, 236 MB after the last).
+
+The first measurement showed zooming at nearly twice the original's cost. WebKit's cost follows the number of outline segments, about 35 ns each per frame, and not the number of polygons. The outline started a new polygon with two round caps wherever a stroke bends tighter than its width, which gave 232 segments per stroke against 155 in the original. It now keeps going round such bends and has 90. The coverage test got stricter with it, from 0.6 to 0.3 units.
+
+Not measured: other platforms, a real pen, a 120 Hz screen, and the GPU process.
