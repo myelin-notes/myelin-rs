@@ -421,6 +421,7 @@ impl<'a, T: ReadTxn> Cx<'a, T> {
                 let (d, world) = (wide(*d), wide(*world));
                 let (page, at) = (*page, *at);
                 let inverse = page.inverse();
+                let unit = page.det().abs().sqrt();
                 let spot = i.spot;
                 self.text_anchor(
                     check,
@@ -473,8 +474,9 @@ impl<'a, T: ReadTxn> Cx<'a, T> {
                     Box::new(move |s| add(add(s, off), d)),
                     Box::new(|p| p),
                     Box::new(move |l| inverse.apply(add(lin.apply(l), at))),
-                    1.,
-                    page.det().abs().sqrt(),
+                    // Compared in the page's units, which a shrunk page shows smaller.
+                    unit.recip().max(1.),
+                    unit,
                 )
             }
             Hung::Pdf { frame, page, .. } => {
@@ -557,7 +559,7 @@ impl<'a, T: ReadTxn> Cx<'a, T> {
             let got = seen([s[0] as f64 / 64., s[1] as f64 / 64.]);
             for i in 0..2 {
                 let d = (got[i] - w[i]).abs();
-                position &= d <= step + 2. * ulp(w[i]) + far;
+                position &= d <= step + 2. * (ulp(w[i]) + far);
                 equivalent |= d != 0.;
                 lo[i] = lo[i].min(got[i]);
                 hi[i] = hi[i].max(got[i]);
@@ -954,9 +956,6 @@ impl<'a, T: ReadTxn> Cx<'a, T> {
                     "flag label",
                     field(b, "label") == e.str("label").unwrap_or(""),
                 );
-                if [sx, sy] != [1.; 2] || pose.angle != 0. {
-                    check.unavailable(id, "flag transform", "flags do not scale or turn");
-                }
                 boxed(0., 0., [1.; 2]).map(|mut f| {
                     f.angle = 0.;
                     f

@@ -563,3 +563,13 @@ In a release build, a page with 10,000 such strokes in 550-letter paragraphs tak
 ## D118 — `makesSpace` without a page anchor
 
 Tauri remembers the choice on an element that hangs in no page or on a PDF, and uses it when it is next anchored to a page. A stores it when it differs from the default. B lets it return to the default, on for blocks and off for ink. The owner approved B. A would need another register for ink that cuts, copies and deletions maintain. Nothing looks different until the element is anchored again.
+
+## D119 — Changing an inline formula
+
+A formula is an embed, and an embed cannot change, so a change deleted it and inserted another. Two peers changing one formula left two. A keeps the embed and stores later sources as an attribute on it, as D108 does for the blocks of a cell, and the yrs winner applies. B finds and removes duplicates after merging, which can delete a formula that someone meant to add. The owner approved A on 2026-12-27.
+
+As in D108, each formula carries a random number that names its own attribute. The embed's item ID could name it without storing anything, but undoing a deletion makes a new item with another ID, and the formula would fall back to its first source.
+
+## D120 — Recordings and locks
+
+D18 refused the source and the transcript of a recording whose block was locked before it ended, and both were lost. A lets a locked block that is still empty take one source, and lets locks stop neither the transcription claim nor the transcript. B keeps locks absolute and puts the recording into a new block. The owner approved A on 2026-12-27. The editors start no new transcription of a locked recording. A source written into a locked block is no undo step, because undo refuses steps on locked blocks and would then reach nothing older.

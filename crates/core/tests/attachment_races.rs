@@ -831,3 +831,36 @@ fn reloaded_history_still_respects_the_display_layer_lock() {
         HistoryResult::Locked(_)
     ));
 }
+
+#[test]
+fn a_layer_deleted_and_restored_elsewhere_keeps_its_attached_ink() {
+    let Fix {
+        mut doc,
+        frames,
+        text,
+        ..
+    } = fix();
+    doc.add_stroke(frames, &line(20.));
+    let ink = doc
+        .anchor(
+            &ElementHandle::Stroke {
+                layer: frames,
+                index: 0,
+            },
+            text[0],
+            0,
+            [0., 0.],
+            false,
+        )
+        .unwrap();
+    let mut peer = Document::load(&doc.encode()).unwrap();
+    peer.enable_canvas_history();
+    peer.remove_layer(frames);
+    assert_eq!(peer.bounds(&ink), None);
+    peer.canvas_undo(false);
+    assert!(peer.bounds(&ink).is_some());
+    // In one update, so the layer's stroke list is freed and replaced in a single step.
+    doc.apply_remote(&peer.update_since(&doc.state_vector()))
+        .unwrap();
+    assert_eq!(doc.bounds(&ink), peer.bounds(&ink));
+}

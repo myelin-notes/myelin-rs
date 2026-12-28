@@ -272,6 +272,7 @@ pub fn overlay(
             state::seconds(doc, b.id),
         );
         let id = b.id;
+        let locked = doc.is_locked(&ElementHandle::Block(id));
         if let Some(button) = face.button.filter(|_| !covered(BUTTON_AT, BUTTON)) {
             let (icon, label) = match button {
                 Button::Record => (icons::MIC, ui::t!(cx, canvas.audioPlayer.startRecording)),
@@ -311,6 +312,7 @@ pub fn overlay(
         }
         if let Some(c) = face
             .captions
+            .filter(|c| !(locked && matches!(c, Captions::Transcribe)))
             .filter(|_| !covered(CAPTIONS_AT, CAPTIONS_SIZE))
         {
             out = out.child(captions_button(

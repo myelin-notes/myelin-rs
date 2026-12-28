@@ -269,8 +269,10 @@ impl LibraryStore {
     ) -> Task<Option<String>> {
         let (name, parent) = (name.to_owned(), parent.map(str::to_owned));
         self.edit(cx, move |r| {
-            let node =
-                r.create_document(&name, parent.as_deref(), &Document::new(), now_ms())?;
+            // Its layer tells sync that every copy began here, so their edits merge.
+            let mut doc = Document::new();
+            doc.add_layer();
+            let node = r.create_document(&name, parent.as_deref(), &doc, now_ms())?;
             Ok((node.id.clone(), vec![node.id]))
         })
     }

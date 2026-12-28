@@ -313,7 +313,7 @@ impl Document {
             .collect()
     }
 
-    fn show_deferred(&mut self) {
+    pub(super) fn show_deferred(&mut self) {
         if self.deferred.take().is_some() {
             self.project_pending();
         }

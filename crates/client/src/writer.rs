@@ -12,7 +12,7 @@ use std::{
 
 use myelin_core::{
     block::BlobId,
-    doc::Document,
+    doc::{Document, Lineage},
     repository::{Node, Repository, Settings, Storage},
 };
 use serde::{Deserialize, Serialize};
@@ -126,14 +126,16 @@ pub fn transact<S: Storage, T>(
 pub struct Capture {
     pub update: Vec<u8>,
     pub media: Vec<Arc<[u8]>>,
-    /// The document's state vector once this update is stored.
-    pub state: Vec<u8>,
+    /// The document's once this update is stored.
+    pub lineage: Lineage,
 }
 
 pub enum Outcome {
     /// With the media now known to be stored.
     Stored(Vec<BlobId>),
     Incomplete,
+    /// The note holds an unrelated document by now; the open copy was stored as the note with this id.
+    Replaced(String),
     /// The note was deleted, so there is nothing left to store into.
     Gone,
 }
@@ -145,7 +147,8 @@ pub fn save<S: Storage>(
     capture: &Capture,
     now: u64,
 ) -> io::Result<(Outcome, Touched)> {
-    let saved = match repo.save_update(id, &capture.update, &capture.media, now) {
+    let saved = repo.save_update(id, &capture.update, &capture.lineage, &capture.media, now);
+    let saved = match saved {
         Ok(saved) => saved,
         Err(_) if repo.get(id).is_none() => return Ok((Outcome::Gone, Touched::default())),
         Err(e) => return Err(e),
@@ -154,6 +157,10 @@ pub fn save<S: Storage>(
         return Ok((Outcome::Incomplete, Touched::default()));
     }
     let mut touched = Touched::default();
+    if let Some(kept) = saved.kept {
+        touched.ids.push(kept.clone());
+        return Ok((Outcome::Replaced(kept), touched));
+    }
     if saved.changed {
         // The edits are stored; a missed version is not a failed save.
         if let Err(e) = repo.capture_version_if_due(id, now) {
@@ -177,6 +184,8 @@ pub enum Why {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Next {
     Done,
+    /// The open copy is stale and has to be read again.
+    Replaced,
     /// The whole document has to be sent, at once.
     SaveNow,
     RetryLater,
@@ -192,6 +201,7 @@ pub struct SaveState {
     dirty: Arc<AtomicBool>,
     in_flight: usize,
     sent_everything: bool,
+    kept: Option<String>,
 }
 
 impl SaveState {
@@ -203,7 +213,13 @@ impl SaveState {
             dirty: Arc::default(),
             in_flight: 0,
             sent_everything: false,
+            kept: None,
         }
+    }
+
+    /// The note that already took the edits of a replaced one, and gets those made since too.
+    pub fn kept(&self) -> Option<&str> {
+        self.kept.as_deref()
     }
 
     /// Set by the document's local-change watch.
@@ -245,7 +261,7 @@ impl SaveState {
                 .filter(|(id, _)| why == Why::Quit || !self.media.contains(*id))
                 .map(|(_, bytes)| bytes.clone())
                 .collect(),
-            state: doc.state_vector(),
+            lineage: doc.lineage(),
         })
     }
 
@@ -257,7 +273,16 @@ impl SaveState {
                 self.saved = state;
                 self.media.extend(media);
                 self.sent_everything = false;
-                Next::Done
+                match self.kept {
+                    Some(_) => Next::Replaced,
+                    None => Next::Done,
+                }
+            }
+            Some(Outcome::Replaced(kept)) => {
+                self.kept = Some(kept);
+                self.saved = state;
+                self.sent_everything = false;
+                Next::Replaced
             }
             Some(Outcome::Gone) => Next::Gone,
             Some(Outcome::Incomplete) => {

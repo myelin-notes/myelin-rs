@@ -33,6 +33,7 @@ use crate::{
 };
 
 pub use clipboard::Clipboard;
+pub(crate) use clipboard::remove_all;
 pub use eraser::{ERASER_RADIUS, EraserMode, EraserSettings, scrub};
 pub use reorder::can_reorder;
 use selection::{AnchorSite, Gesture, Selection, anchor_site};

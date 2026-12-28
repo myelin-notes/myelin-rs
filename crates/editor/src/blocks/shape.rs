@@ -2,7 +2,6 @@ use myelin_core::{
     block::{Block, BlockId, BlockKind},
     doc::{Document, ElementHandle},
     shape::Shape,
-    stroke::{self, P3},
     transform::Affine,
 };
 
@@ -172,44 +171,7 @@ pub(crate) fn draw(
         let c = colors[idx as usize];
         fills.extend(scratch.iter().map(|&pos| FillVertex { pos, color: c }));
     }
-    outline(&shape, rect, *size, *dashed, idx, anchored);
-}
-
-/// Ink records for the outline of `shape` at `rect`: the stroke engine draws it, round-capped and dashed like a pen stroke.
-pub fn outline(
-    shape: &Shape,
-    rect: [f32; 4],
-    size: f32,
-    dashed: bool,
-    color: u8,
-    out: &mut Vec<[u32; 2]>,
-) {
-    let mut pts: Vec<P3> = shape
-        .path(rect)
-        .into_iter()
-        .map(|[x, y]| [x, y, size / 2.0])
-        .collect();
-    if shape.closed() {
-        pts.push(pts[0]);
-    }
-    let runs = if dashed {
-        let (on, off) = stroke::dash_pattern(size);
-        stroke::dash(&pts, on, off)
-    } else {
-        pts.iter().enumerate().map(|(i, &p)| (p, i > 0)).collect()
-    };
-    if matches!(shape, Shape::Ellipse) {
-        return out.extend(stroke::pack_dashed(&runs, color));
-    }
-    // The ink shader splines through every point, which bows polygon edges; restart the stroke at each corner so edges stay straight.
-    let mut split = Vec::with_capacity(runs.len() * 2);
-    for (i, &(p, cont)) in runs.iter().enumerate() {
-        split.push((p, cont));
-        if cont && runs.get(i + 1).is_some_and(|n| n.1) {
-            split.push((p, false));
-        }
-    }
-    out.extend(stroke::pack_dashed(&split, color));
+    shape.outline(rect, *size, *dashed, idx, anchored);
 }
 
 /// Triangle-list vertices covering the inside of a closed `shape` at `rect`.

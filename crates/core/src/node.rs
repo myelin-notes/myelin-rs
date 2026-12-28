@@ -277,14 +277,22 @@ pub enum InlineObject {
 }
 
 impl InlineObject {
-    pub(crate) fn latex(value: &Any) -> Option<String> {
-        match value {
-            Any::Map(fields) if fields.len() == 1 => match fields.get("latex") {
-                Some(Any::String(source)) => Some(source.to_string()),
-                _ => None,
+    /// The source a formula embed has now; `None` for any other value.
+    pub(crate) fn latex(value: &Any, attrs: Option<&Attrs>) -> Option<String> {
+        let Any::Map(fields) = value else { return None };
+        let Some(Any::String(first)) = fields.get("latex") else {
+            return None;
+        };
+        let source = match fields.len() {
+            1 => first,
+            2 => match attrs.and_then(|a| a.get(table::change_key(value)?.as_str())) {
+                Some(Any::String(later)) => later,
+                _ if table::change_key(value).is_some() => first,
+                _ => return None,
             },
-            _ => None,
-        }
+            _ => return None,
+        };
+        Some(source.to_string())
     }
 
     pub(crate) fn read(value: &Any) -> Self {
@@ -809,7 +817,7 @@ fn read_text(txn: &impl ReadTxn, t: &TextRef, rich: bool) -> Content {
                 push_run(&mut marks, c.len(), m);
             }
             Out::Any(value) => {
-                if let Some(latex) = InlineObject::latex(&value) {
+                if let Some(latex) = InlineObject::latex(&value, d.attributes.as_deref()) {
                     objects.push((s.len(), latex));
                 } else {
                     inline.push((s.len(), InlineObject::read(&value)));
@@ -956,7 +964,7 @@ fn read_caption(txn: &impl ReadTxn, m: &MapRef) -> NodeData {
     d
 }
 
-// ponytail: a changed caption is rewritten whole; diff it when captions are edited in place.
+/// Writes only the part of the caption that differs.
 fn set_caption(txn: &mut TransactionMut, m: &MapRef, caption: Option<&NodeData>) {
     let Some(caption) = caption.filter(|c| !c.text.is_empty()) else {
         if m.get(txn, "caption").is_some() {
@@ -965,21 +973,63 @@ fn set_caption(txn: &mut TransactionMut, m: &MapRef, caption: Option<&NodeData>)
         return;
     };
     let old = read_caption(txn, m);
-    if old.text == caption.text
-        && old.runs() == caption.runs()
-        && old.inline == caption.inline
-        && old.objects == caption.objects
-    {
+    let (was, now) = (units(&old), units(caption));
+    let shared = |a: &Unit, b: &Unit| a.1 == b.1;
+    let start = was
+        .iter()
+        .zip(&now)
+        .take_while(|(a, b)| shared(a, b))
+        .count();
+    let (was, now) = (&was[start..], &now[start..]);
+    let end = was
+        .iter()
+        .rev()
+        .zip(now.iter().rev())
+        .take_while(|(a, b)| shared(a, b))
+        .count();
+    if was.len() == end && now.len() == end {
         return;
     }
+    let bytes = |units: &[Unit], len: usize| {
+        let at = |i: usize| units.get(i).map_or(len, |u| u.0);
+        at(0)..at(units.len() - end)
+    };
+    let (was, now) = (bytes(was, old.text.len()), bytes(now, caption.text.len()));
     let text = match m.get(txn, "caption") {
-        Some(Out::YText(t)) => {
-            t.remove_range(txn, 0, old.text.len() as u32);
-            t
-        }
+        Some(Out::YText(t)) => t,
         _ => m.insert(txn, "caption", TextPrelim::new("")),
     };
-    write_frag(txn, &text, 0, caption);
+    if !was.is_empty() {
+        text.remove_range(txn, was.start as u32, was.len() as u32);
+    }
+    let new = caption.slice(now.start, now.end);
+    write_frag(txn, &text, was.start, &new);
+}
+
+/// A character's offset, then everything that makes it equal to another.
+type Unit<'a> = (
+    usize,
+    (char, Marks, Option<&'a String>, Option<&'a InlineObject>),
+);
+
+fn units(d: &NodeData) -> Vec<Unit<'_>> {
+    let mut runs = d.runs().into_iter();
+    let mut run = runs.next();
+    let mut end = run.as_ref().map_or(0, |r| r.0);
+    let mut out = Vec::new();
+    for (at, c) in d.text.char_indices() {
+        while at >= end
+            && let Some(next) = runs.next()
+        {
+            end += next.0;
+            run = Some(next);
+        }
+        let marks = run.as_ref().map(|r| r.1.clone()).unwrap_or_default();
+        let latex = d.objects.iter().find(|o| o.0 == at).map(|o| &o.1);
+        let inline = d.inline.iter().find(|o| o.0 == at).map(|o| &o.1);
+        out.push((at, (c, marks, latex, inline)));
+    }
+    out
 }
 
 /// A page's nodes in order; unreadable records are left out.
@@ -1060,11 +1110,30 @@ pub(crate) fn set_kind_fields(txn: &mut TransactionMut, m: &MapRef, kind: &Kind)
     set_caption(txn, m, caption);
 }
 
+/// A formula. It is never rewritten: `n` names the attribute that holds a later source.
 pub(crate) fn embed(latex: &str) -> Any {
-    Any::Map(Arc::new(HashMap::from([(
-        "latex".to_string(),
-        Any::from(latex),
-    )])))
+    Any::from(HashMap::from([
+        ("latex".to_string(), Any::from(latex)),
+        ("n".to_string(), table::random_n()),
+    ]))
+}
+
+/// Changes the formula at byte `at` in place, so that two changes at once leave one formula. `marks`
+/// are its own, for one without a number, which has to be replaced.
+pub(crate) fn set_formula(
+    txn: &mut TransactionMut,
+    text: &TextRef,
+    at: usize,
+    latex: &str,
+    marks: &Marks,
+) {
+    let old = table::embed_at(txn, text, at);
+    if let Some(key) = old.and_then(|e| table::change_key(&e)) {
+        text.format(txn, at as u32, 1, Attrs::from([(key.into(), latex.into())]));
+        return;
+    }
+    text.remove_range(txn, at as u32, 1);
+    text.insert_embed_with_attributes(txn, at as u32, embed(latex), mark_attrs(marks));
 }
 
 /// Inserts `d` into `t` at byte `at`, each run with exactly its own marks.

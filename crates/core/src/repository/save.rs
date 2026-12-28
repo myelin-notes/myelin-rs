@@ -4,10 +4,13 @@ use std::{collections::HashSet, io, sync::Arc};
 use serde_json::{Value, json};
 
 use super::{
-    CAPTURED, Change, Node, Repository, SRC_REV, Storage, content, err, manifest::Manifest,
-    outbox::Op, read_json, refs, storage::JOURNAL,
+    CAPTURED, Change, Node, RECOVERED_EDITS, Repository, SRC_REV, Storage, content, err,
+    manifest::Manifest, outbox::Op, read_json, refs, storage::JOURNAL,
 };
-use crate::{block::BlobId, block::sha256_hex, doc::Document};
+use crate::{
+    block::{BlobId, sha256_hex},
+    doc::{Document, Lineage, Relation},
+};
 
 const VERSION_INTERVAL_MS: u64 = 10 * 60 * 1000;
 const MAX_VERSIONS: usize = 32;
@@ -28,6 +31,8 @@ pub struct Saved {
     /// Nothing was written: storage no longer holds what the update builds on, so the caller
     /// has to send everything instead.
     pub incomplete: bool,
+    /// The note now holds an unrelated document, so the open copy was stored as this new note.
+    pub kept: Option<String>,
 }
 
 impl<S: Storage> Repository<S> {
@@ -54,11 +59,13 @@ impl<S: Storage> Repository<S> {
     }
 
     /// Merges `update` into the stored document, keeping whatever sync wrote meanwhile, and stores
-    /// any new media it cites in the same commit.
+    /// any new media it cites in the same commit. `open` is of the document the update comes
+    /// from.
     pub fn save_update(
         &mut self,
         id: &str,
         update: &[u8],
+        open: &Lineage,
         media: &[Arc<[u8]>],
         now: u64,
     ) -> io::Result<Saved> {
@@ -69,6 +76,9 @@ impl<S: Storage> Repository<S> {
             Some(bytes) => Document::load(bytes).map_err(invalid)?,
             None => Document::new(),
         };
+        if doc.lineage().relation(open) != Relation::Same {
+            return self.keep_apart(node, update, open, media, now);
+        }
         doc.apply_remote(update).map_err(invalid)?;
         if doc.has_pending() {
             return Ok(Saved {
@@ -89,7 +99,36 @@ impl<S: Storage> Repository<S> {
         Ok(Saved {
             changed,
             media,
-            incomplete: false,
+            ..Saved::default()
+        })
+    }
+
+    /// Stores an open copy of `node`, which holds another document by now, as a note of its own.
+    fn keep_apart(
+        &mut self,
+        node: Node,
+        update: &[u8],
+        open: &Lineage,
+        media: &[Arc<[u8]>],
+        now: u64,
+    ) -> io::Result<Saved> {
+        let mut copy = Document::new();
+        copy.apply_remote(update).map_err(invalid)?;
+        if copy.has_pending() || !copy.lineage().covers(open) {
+            return Ok(Saved {
+                incomplete: true,
+                ..Saved::default()
+            });
+        }
+        for bytes in media {
+            copy.blobs.insert(bytes.clone());
+        }
+        let name = format!("{}{RECOVERED_EDITS}", node.name);
+        let kept = self.create_document(&name, node.parent_id.as_deref(), &copy, now)?;
+        Ok(Saved {
+            changed: true,
+            kept: Some(kept.id),
+            ..Saved::default()
         })
     }
 

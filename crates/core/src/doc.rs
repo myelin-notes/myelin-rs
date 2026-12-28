@@ -8,6 +8,8 @@ mod history;
 mod identity;
 mod import;
 mod ink_style;
+mod lineage;
+mod links;
 mod locks;
 mod nodes;
 mod page_ink;
@@ -61,6 +63,8 @@ pub use copy::Clip;
 pub use flags::FlagEdit;
 pub use history::HistoryResult;
 pub use import::{Import, ImportBlock, ImportBody, ImportError, ImportPlace};
+pub use lineage::{Lineage, Relation};
+pub use links::LinkTarget;
 pub use page_ink::FallbackInk;
 pub use pdf::{PDF_PAGE_GAP, PdfFrame, PdfPage, PdfPageSource, pdf_page_rects, pdf_page_scale};
 pub(crate) use placement::{Marker, TOKEN, ordered};
@@ -174,6 +178,15 @@ impl Layer {
 }
 
 const REMOTE: &str = "remote";
+// Local writes outside undo. Saving and sync skip `REMOTE`, so those must not use it.
+const UNTRACKED: &str = "untracked";
+
+fn projected(origin: &Origin) -> bool {
+    [REMOTE, UNTRACKED]
+        .iter()
+        .any(|s| origin.as_ref() == s.as_bytes())
+}
+
 const CUT: &str = "cut";
 const LOCAL: &str = "canvas-edit";
 const LAYOUT: &str = "layout";
@@ -388,7 +401,7 @@ impl CanvasSession<'_> {
     }
 
     pub fn apply_update(&mut self, bytes: &[u8]) -> Result<(), Error> {
-        self.0.apply_update(bytes)
+        self.0.apply_update(bytes).map(|_| ())
     }
 }
 
@@ -411,9 +424,10 @@ impl Document {
         let metadata_sink = pending.clone();
         let metadata_undo = undo_origin.clone();
         layer_records.observe_deep("metadata", move |txn, events| {
-            if txn.origin().is_some_and(|o| {
-                o.as_ref() == REMOTE.as_bytes() || metadata_undo.get() == Some(o)
-            }) {
+            if txn
+                .origin()
+                .is_some_and(|o| projected(o) || metadata_undo.get() == Some(o))
+            {
                 metadata_sink.lock().unwrap().record(txn, events);
             }
         });
@@ -422,7 +436,7 @@ impl Document {
         layer_order.observe_deep("order", move |txn, _| {
             if txn
                 .origin()
-                .is_some_and(|o| o.as_ref() == REMOTE.as_bytes() || order_undo.get() == Some(o))
+                .is_some_and(|o| projected(o) || order_undo.get() == Some(o))
             {
                 order_sink.lock().unwrap().layer_order = true;
             }
@@ -431,9 +445,7 @@ impl Document {
         let bucket_undo = undo_origin.clone();
         buckets.observe_deep("cache", move |txn, events| {
             if txn.origin().is_some_and(|o| {
-                o.as_ref() == REMOTE.as_bytes()
-                    || o.as_ref() == CUT.as_bytes()
-                    || bucket_undo.get() == Some(o)
+                projected(o) || o.as_ref() == CUT.as_bytes() || bucket_undo.get() == Some(o)
             }) {
                 sink.lock().unwrap().record(txn, events);
             }
@@ -528,7 +540,8 @@ impl Document {
         encoder.to_vec()
     }
 
-    pub fn apply_snapshot(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    /// Whether it held anything new.
+    pub fn apply_snapshot(&mut self, bytes: &[u8]) -> Result<bool, Error> {
         self.apply_update(Self::snapshot_payload(bytes)?)
     }
 
@@ -585,8 +598,9 @@ impl Document {
         Ok(update)
     }
 
-    fn apply_update(&mut self, bytes: &[u8]) -> Result<(), Error> {
+    fn apply_update(&mut self, bytes: &[u8]) -> Result<bool, Error> {
         let update = Self::decode_update(bytes)?;
+        let held = self.held();
         let mut txn = self.doc.transact_mut_with(REMOTE);
         if let Err(error) = Self::validate_update_roots(&update, Some(ReadTxn::store(&txn))) {
             // D75: a held item must not veto the honest update it waits for. Discarded items
@@ -599,9 +613,20 @@ impl Document {
             }
         }
         txn.apply_update(update)?;
+        let changed = !txn.delete_set().is_empty() || txn.before_state() != txn.after_state();
         drop(txn);
         self.project_pending();
-        Ok(())
+        Ok(changed || held != self.held())
+    }
+
+    /// What is still waiting for updates it builds on.
+    fn held(&self) -> (Option<Vec<u8>>, Option<yrs::IdSet>) {
+        use yrs::updates::encoder::Encode;
+
+        let txn = self.doc.transact();
+        let store = txn.store();
+        let update = store.pending_update().map(|held| held.update.encode_v1());
+        (update, store.pending_ds().cloned())
     }
 
     /// Takes each `(owner, id)` stroke that is attached elsewhere out of its layer.
@@ -1439,10 +1464,21 @@ impl Document {
         origin: &'static str,
         f: impl FnOnce(&mut Block, &mut dyn FnMut(&'static str, Any)),
     ) {
-        let color = self.block_color.take();
         if self.is_locked(&ElementHandle::Block(id)) {
+            self.block_color.take();
             return;
         }
+        self.write_block(id, origin, f);
+    }
+
+    /// `edit_block` whether or not the block is locked.
+    fn write_block(
+        &mut self,
+        id: BlockId,
+        origin: &'static str,
+        f: impl FnOnce(&mut Block, &mut dyn FnMut(&'static str, Any)),
+    ) {
+        let color = self.block_color.take();
         let Some((layer, _)) = self.find_block(id) else {
             return;
         };
@@ -1668,7 +1704,7 @@ impl Document {
             return false;
         };
         let value = state.map_or(Any::Null, Any::from);
-        map.insert(&mut self.doc.transact_mut_with(REMOTE), "state", value);
+        map.insert(&mut self.doc.transact_mut_with(UNTRACKED), "state", value);
         self.project_pending();
         true
     }
@@ -1711,11 +1747,22 @@ impl Document {
             .and_then(block::AudioSource::read)
     }
 
-    /// Saves the original encoded source and shows the captions stored for it.
+    /// Saves the original encoded source and shows the captions stored for it. A locked block takes one only
+    /// while it is empty, so that a recording that began before the lock is kept.
     pub fn set_audio_source(&mut self, id: BlockId, source: block::AudioSource) -> bool {
         let Some(value) = source.wire() else {
             return false;
         };
+        let empty = matches!(
+            self.find_block(id).map(|(_, b)| &b.kind),
+            Some(BlockKind::Audio { blob: None, .. })
+        );
+        let locked = self.is_locked(&ElementHandle::Block(id));
+        if !empty && locked {
+            return false;
+        }
+        // Undo refuses a step on a locked block, and with it every earlier one.
+        let origin = if locked { UNTRACKED } else { LOCAL };
         let mut written = false;
         // Captions stay with their recording, so an earlier one comes back with its own.
         let captions = self
@@ -1723,7 +1770,7 @@ impl Document {
             .and_then(|(layer, _)| self.block_map(layer, id))
             .map(|map| audio::read_audio_transcript(&self.doc.transact(), &map, &source.blob))
             .unwrap_or_default();
-        self.edit_block(id, LOCAL, |block, write| {
+        self.write_block(id, origin, |block, write| {
             let BlockKind::Audio { blob, transcript } = &mut block.kind else {
                 return;
             };

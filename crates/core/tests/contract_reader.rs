@@ -963,20 +963,30 @@ fn runs<T: ReadTxn>(text: &TextRef, t: &T) -> Runs {
             }
             match d.insert {
                 Out::Any(Any::String(s)) => (Ok(s.to_string()), marks),
-                Out::Any(v) => (Err(current_block(v, d.attributes.as_deref())), marks),
+                Out::Any(v) => (Err(current_embed(v, d.attributes.as_deref())), marks),
                 _ => (Err(Any::Undefined), marks),
             }
         })
         .collect()
 }
 
-/// A block embed's kind is the well-formed attribute `block:<n>` if it has one, `n` being its own.
-fn current_block(embed: Any, attrs: Option<&yrs::types::Attrs>) -> Any {
+/// A block embed's kind is the well-formed attribute `block:<n>` if it has one, `n` being its own. A
+/// formula with a valid `n` has its source in the string `latex:<n>`.
+fn current_embed(embed: Any, attrs: Option<&yrs::types::Attrs>) -> Any {
     let Any::Map(fields) = &embed else {
         return embed;
     };
     let n = fields.get("n").and_then(num);
     let n = n.filter(|n| n.fract() == 0. && (1. ..=u32::MAX.into()).contains(n));
+    if let (Some(Any::String(_)), 2, Some(n)) = (fields.get("latex"), fields.len(), n) {
+        let later = attrs.and_then(|a| a.get(format!("latex:{n}").as_str()));
+        let later = later.filter(|v| matches!(v, Any::String(_)));
+        let latex = later.unwrap_or(&fields["latex"]).clone();
+        return Any::from(std::collections::HashMap::from([(
+            "latex".to_owned(),
+            latex,
+        )]));
+    }
     let later = attrs
         .filter(|_| fields.contains_key("block"))
         .and_then(|a| a.get(format!("block:{}", n.unwrap_or(0.)).as_str()))

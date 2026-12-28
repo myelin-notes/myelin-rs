@@ -189,6 +189,7 @@ fn opaque_capture(local: &[u8], base: Option<&str>) -> Captured {
         manifest,
         outbox: vec![push("p", "q1", base)],
         files: HashMap::from([("p".into(), local.to_vec())]),
+        synced: HashMap::new(),
     }
 }
 
@@ -270,6 +271,7 @@ fn folder_ancestry_cycle_is_an_error() {
             queue_revision: "q".into(),
         }],
         files: HashMap::new(),
+        synced: HashMap::new(),
     };
     assert!(plan(&c, remote(vec![], &[]), || "g".into()).is_err());
 }
@@ -285,6 +287,7 @@ fn generation_changes_only_when_something_does() {
         manifest: Manifest::default(),
         outbox: vec![],
         files: HashMap::new(),
+        synced: HashMap::new(),
     };
     let again = plan(&empty, first.snapshot.clone(), || "new".into()).unwrap();
     assert!(again.additions.is_empty() && again.deletions.is_empty());

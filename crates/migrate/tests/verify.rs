@@ -1074,6 +1074,60 @@ fn far_stale_coordinates_widen_the_tolerance_by_their_rounding_only() {
     assert!(check(&nudged, &done).contains(&"sample position"));
 }
 
+#[test]
+fn handwriting_attached_to_a_page_converts_wherever_the_page_lies() {
+    // The second pair is a page at a third of its size, with ink enlarged on it.
+    for [page_scale, ink_scale] in [[1., 1.], [0.31, 3.9]] {
+        for i in 0..60 {
+            let at = f64::from(i) * 97.313 - 2911.77;
+            let points: Vec<f64> = (0..400)
+                .flat_map(|k| {
+                    let k = f64::from(k);
+                    [(k * 0.071).sin() * 41.3, k * 0.1937, 0.5]
+                })
+                .collect();
+            let anchor = map(&[
+                ("frameId", Any::from(uuid(PAGE))),
+                ("x", num(5.3 + f64::from(i) * 1.7)),
+                ("y", num(6.7)),
+            ]);
+            let page = [
+                ("contentFormat", num(3.)),
+                ("offsetX", num(at)),
+                ("offsetY", num(-at)),
+                ("scaleX", num(page_scale)),
+                ("scaleY", num(page_scale)),
+            ];
+            let stroke = [
+                ("points", numbers(&points)),
+                ("offsetX", num(at + 101.37)),
+                ("offsetY", num(102.91 - at)),
+                ("scaleX", num(ink_scale)),
+                ("scaleY", num(ink_scale)),
+                ("pageAnchor", anchor),
+            ];
+            let (source, done) = converted(vec![element(3, PAGE, page), element(0, 2, stroke)]);
+            assert_eq!(check(&source, &done), [""; 0], "{page_scale} {i}");
+        }
+    }
+}
+
+#[test]
+fn what_the_app_never_showed_does_not_refuse_a_note() {
+    // Resizing a selection scaled its flags, which are drawn at one size.
+    let flag = [
+        ("label", text("a")),
+        ("scaleX", num(2.)),
+        ("scaleY", num(2.)),
+    ];
+    // An image was added before its file was decoded, and stayed when that failed.
+    let image = [("naturalWidth", num(0.)), ("naturalHeight", num(0.))];
+    let (source, done) = converted(vec![element(9, 1, flag), element(2, 2, image)]);
+    assert_eq!(check(&source, &done), [""; 0]);
+    let validation = output::validate(&source, &done, &Files::default());
+    assert!(output::publishable(validation, &done.report));
+}
+
 type Body = fn(&yrs::XmlFragmentRef, &mut yrs::TransactionMut) -> Option<yrs::StickyIndex>;
 
 /// A page written by `body`, with a stroke anchored at the position it returns.

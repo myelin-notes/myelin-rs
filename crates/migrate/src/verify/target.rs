@@ -182,9 +182,13 @@ pub(super) fn identify(
         if shown {
             paired.extend(e.id);
         } else {
-            // Leaving out a stroke with no points loses nothing, but still needs its note.
-            let empty =
-                e.kind == 0 && matches!(e.any("points"), Some(Any::Array(p)) if p.is_empty());
+            // Leaving out a stroke with no points, or an image whose file never decoded, loses
+            // nothing, but still needs its note.
+            let empty = match e.kind {
+                0 => matches!(e.any("points"), Some(Any::Array(p)) if p.is_empty()),
+                2 => e.any("imageData").is_none() && e.num("naturalWidth") == Some(0.),
+                _ => false,
+            };
             let class = match skips.get(&e.id) {
                 Some(_) if empty => Class::Approved,
                 Some(note) => why(*note),

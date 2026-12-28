@@ -197,7 +197,7 @@ impl Document {
             Some(map) => map,
             None => {
                 self.doc
-                    .transact_mut_with(REMOTE)
+                    .transact_mut_with(UNTRACKED)
                     .apply_update(Self::metadata_seed())
                     .ok()?;
                 self.color_map(&self.doc.transact())?

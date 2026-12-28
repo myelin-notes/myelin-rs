@@ -9,10 +9,11 @@ use std::{
 use editor::{Editor, NoteView, PeerId};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    App, AppContext, AppLifecyclePhase, Context, Entity, Global, Subscription, Task, Window,
+    App, AppContext, AppLifecyclePhase, Context, Entity, EventEmitter, Global, Subscription,
+    Task, Window,
 };
 use myelin_core::{
-    doc::Document,
+    doc::{Document, Relation},
     repository::{NodeKind, Snapshot, remote::oauth::now_ms, storage::write_atomic},
 };
 
@@ -100,6 +101,11 @@ pub struct Workspace {
     pump: Option<Task<()>>,
 }
 
+/// A note's storage now holds an unrelated document, which the open copy is never merged into.
+struct Replaced(u64);
+
+impl EventEmitter<Replaced> for Workspace {}
+
 struct GlobalWorkspace(Entity<Workspace>);
 
 impl Global for GlobalWorkspace {}
@@ -134,6 +140,8 @@ impl Workspace {
         let thumbnails = thumbnails::init(data.as_ref().map(|d| d.join(THUMBNAIL_DIR)), cx);
         let store = cx.new(|cx| LibraryStore::new(sync.clone(), thumbnails.clone(), cx));
         cx.subscribe_in(&sync, window, Self::on_repository).detach();
+        cx.subscribe_in(&cx.entity(), window, Self::on_replaced)
+            .detach();
         cx.observe_in(&store, window, |this, _, window, cx| {
             this.check_visible(window, cx)
         })
@@ -580,8 +588,9 @@ impl Workspace {
             return;
         };
         note.edited = None;
-        let (id, repository) = (note.id.clone(), note.repository.clone());
-        let state = capture.state.clone();
+        let id = note.save.kept().unwrap_or(&note.id).to_owned();
+        let repository = note.repository.clone();
+        let state = capture.lineage.state_vector();
         let done = self.sync.read(cx).write(cx, repository, move |r| {
             writer::save(r, &id, &capture, now_ms())
         });
@@ -617,6 +626,7 @@ impl Workspace {
                 }
             }
             Next::SaveNow => self.capture(key, Why::Timer, cx),
+            Next::Replaced => cx.emit(Replaced(key)),
             Next::RetryLater | Next::Stuck => {
                 if !std::mem::replace(&mut self.save_failing, true) {
                     let reason = error.unwrap_or_else(|| "incomplete history".into());
@@ -748,7 +758,7 @@ impl Workspace {
         let note = &self.notes[i];
         let (id, repository) = (note.id.clone(), note.repository.clone());
         let have = note.save.media().clone();
-        let state = note.view.document(cx).state_vector();
+        let lineage = note.view.document(cx).lineage();
         let read = self.sync.read(cx).run(cx, move || {
             repository.lock().unwrap().read_document(&id, &have)
         });
@@ -756,12 +766,20 @@ impl Workspace {
             let Ok(Ok((bytes, media))) = read.await else {
                 return;
             };
-            // Only what is missing, so the UI thread has little to apply.
+            // Only what is missing, so the UI thread has little to apply. `None` when replaced.
             let diff = cx
-                .background_spawn(async move { Document::diff_snapshot(&bytes, &state) })
+                .background_spawn(async move {
+                    let stored = Document::load(&bytes)?.lineage();
+                    (stored.relation(&lineage) == Relation::Same)
+                        .then(|| Document::diff_snapshot(&bytes, &lineage.state_vector()))
+                        .transpose()
+                })
                 .await;
             match diff {
-                Ok(diff) => {
+                Ok(None) => {
+                    this.update(cx, |_, cx| cx.emit(Replaced(key))).ok();
+                }
+                Ok(Some(diff)) => {
                     this.update(cx, |this, cx| {
                         if let Some(i) = this.index(key) {
                             this.notes[i].held.push((diff, media));
@@ -777,6 +795,36 @@ impl Workspace {
             }
         })
         .detach();
+    }
+
+    fn on_replaced(
+        &mut self,
+        _: &Entity<Self>,
+        &Replaced(key): &Replaced,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(i) = self.index(key) else { return };
+        let view = self.notes[i].view.clone();
+        if view.recording(cx) {
+            view.stop_recording(cx);
+        }
+        view.end_editing(cx);
+        // Unsaved edits are stored first, as a note of their own; `saved` then asks again.
+        if self.notes[i].save.unstored() {
+            return self.capture(key, Why::Timer, cx);
+        }
+        if Some(key) == self.current {
+            let id = self.notes[i].id.clone();
+            let opening_another = matches!(self.state, OpenState::Loading(_));
+            self.close(window, cx);
+            if !opening_another {
+                self.open_note(&id, window, cx);
+            }
+        } else {
+            let note = self.notes.remove(i);
+            self.discard(note.view, cx);
+        }
     }
 
     fn apply_held(&mut self, key: u64, cx: &mut Context<Self>) {

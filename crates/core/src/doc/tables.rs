@@ -159,7 +159,7 @@ impl Document {
         {
             return;
         }
-        self.edit_as(page, REMOTE, |txn, v| {
+        self.edit_as(page, UNTRACKED, |txn, v| {
             let Kind::Table(t) = &v.nodes.get(node)?.kind else {
                 return None;
             };
@@ -321,6 +321,32 @@ impl Document {
                 set_kind_at(txn, &record, &key, &text, before, &first.kind);
             }
             Some(table::write_blocks(txn, &text, range.start, &blocks))
+        })
+    }
+
+    /// Changes the formula whose object char is at byte `at` of a cell, keeping its marks.
+    pub fn set_table_cell_object(
+        &mut self,
+        page: BlockId,
+        node: usize,
+        row: usize,
+        col: &str,
+        at: usize,
+        latex: &str,
+    ) -> Option<()> {
+        self.edit_table_node(page, node, |txn, m, t| {
+            let ci = t.columns.iter().position(|c| c == col)?;
+            let content = t.content(row, ci);
+            content.objects.iter().find(|(o, _)| *o == at)?;
+            let mut end = 0;
+            let (_, marks) = content.runs().into_iter().find(|(len, _)| {
+                end += len;
+                end > at
+            })?;
+            let (record, key) = home(txn, m, t, row, ci)?;
+            let text = text_of(txn, &record, &key);
+            crate::node::set_formula(txn, &text, at, latex, &marks);
+            Some(())
         })
     }
 

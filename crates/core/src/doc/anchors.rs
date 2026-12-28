@@ -204,7 +204,7 @@ impl Document {
         if writes.is_empty() {
             return false;
         }
-        let mut txn = self.doc.transact_mut_with(REMOTE);
+        let mut txn = self.doc.transact_mut_with(UNTRACKED);
         for (map, key, value) in writes {
             if let Some(value) = value {
                 map.supersede(&mut txn, key, value);
@@ -290,6 +290,41 @@ impl Document {
             .filter(|b| b.anchor.as_ref().is_some_and(|a| a.frame == frame))
             .map(|b| b.id)
             .collect()
+    }
+
+    /// What hangs from a page or PDF, or from one page of a PDF, including what hangs from an attached PDF.
+    pub fn attached(&self, frame: BlockId, pdf_page: Option<Id>) -> Vec<ElementHandle> {
+        let Some((_, on)) = self.find_block(frame) else {
+            return Vec::new();
+        };
+        let ink: Vec<Id> = match &on.kind {
+            BlockKind::Page(page) => page.ink.iter().map(|ink| ink.id).collect(),
+            BlockKind::Pdf { .. } => self.resolved_pdf_ink_ids(&self.doc.transact(), frame),
+            _ => return Vec::new(),
+        };
+        let mut out: Vec<_> = ink
+            .into_iter()
+            .filter(|&id| pdf_page.is_none() || self.pdf_ink_target(frame, id) == pdf_page)
+            .map(|id| ElementHandle::Ink { page: frame, id })
+            .collect();
+        for block in self.layers.iter().flat_map(|l| &l.blocks) {
+            let Some(anchor) = block.anchor.as_ref().filter(|a| a.frame == frame) else {
+                continue;
+            };
+            // A PDF hangs only from a page and a page from nothing, so the recursion ends, whatever a peer wrote.
+            let hangs = match (&on.kind, &anchor.target) {
+                (BlockKind::Page(_), BlockAnchorTarget::Text(_)) => pdf_page.is_none(),
+                (BlockKind::Pdf { .. }, BlockAnchorTarget::Pdf(at)) => {
+                    pdf_page.is_none_or(|page| at.page == page)
+                }
+                _ => false,
+            };
+            if hangs {
+                out.push(ElementHandle::Block(block.id));
+                out.extend(self.attached(block.id, None));
+            }
+        }
+        out
     }
 
     /// Recomputes the world rect of every anchored block from its frame and origin.
@@ -720,18 +755,29 @@ impl Document {
         makes_space: bool,
         space_before: f32,
     ) -> Option<ElementHandle> {
-        if self.is_locked(&ElementHandle::Block(page)) {
-            return None;
-        }
-        let frame = self.frame_rect(page)?;
-        let layer = self.find_block(page)?.0;
-        let owner = self.owner(layer, page);
         let place = Placement {
             pos: self.hang_anchor(page, at.into())?,
             space_before,
             makes_space,
             shared: None,
         };
+        self.insert_placed_ink(id, page, world, place, origin)
+    }
+
+    pub(super) fn insert_placed_ink(
+        &mut self,
+        id: Id,
+        page: BlockId,
+        world: &impl stroke::Record,
+        place: Placement,
+        origin: [f32; 2],
+    ) -> Option<ElementHandle> {
+        if self.is_locked(&ElementHandle::Block(page)) {
+            return None;
+        }
+        let frame = self.frame_rect(page)?;
+        let layer = self.find_block(page)?.0;
+        let owner = self.owner(layer, page);
         let displacement = [-frame[0] - origin[0], -frame[1] - origin[1]];
         let body = world.record();
         stroke::Body::parse(&body)?.display(None)?.mapped(

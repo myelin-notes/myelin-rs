@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use yrs::{Map, Transact};
 
-use super::{Document, REMOTE};
+use super::{Document, UNTRACKED};
 use crate::block::{BlockId, BlockKind};
 
 /// The three edits the flag list and type deletion make across canvases.
@@ -35,7 +35,7 @@ impl Document {
         for &id in &targets {
             let (key, value) = match edit {
                 FlagEdit::Remove => {
-                    self.delete_blocks(&[id], REMOTE);
+                    self.delete_blocks(&[id], UNTRACKED);
                     continue;
                 }
                 FlagEdit::SetType(v) => ("flagTypeId", v),
@@ -47,7 +47,11 @@ impl Document {
             else {
                 continue;
             };
-            map.insert(&mut self.doc.transact_mut_with(REMOTE), key, value.as_str());
+            map.insert(
+                &mut self.doc.transact_mut_with(UNTRACKED),
+                key,
+                value.as_str(),
+            );
         }
         self.project_pending();
         targets.len()

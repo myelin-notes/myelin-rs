@@ -698,10 +698,12 @@ impl Session {
         if !self.can_delete_selected(doc) {
             return;
         }
+        doc.canvas_undo_boundary();
         super::clipboard::remove_all(doc, self.targets(doc).into_iter().map(|(e, _)| e));
         self.sel.group.clear();
         self.selected = None;
         self.set_editing(doc, None);
+        doc.canvas_undo_boundary();
         if matches!(self.sel.gesture, Gesture::Drag(_) | Gesture::Group { .. }) {
             self.sel.gesture = Gesture::Idle;
         }

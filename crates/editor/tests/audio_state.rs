@@ -372,6 +372,23 @@ fn a_recording_is_claimed_until_its_transcription_ends() {
 }
 
 #[test]
+fn a_recording_locked_before_it_ends_is_kept_with_its_transcript() {
+    let (fake, mut io, mut doc, id) = setup();
+    assert!(doc.set_locked(&ElementHandle::Block(id), true));
+    record_a_second(&fake, &mut io, &mut doc, id);
+    let said = vec![Segment {
+        start: 0.0,
+        end: 1.0,
+        text: "kept".into(),
+    }];
+    *fake.0.borrow().outcome.borrow_mut() = Some(Ok(said.clone()));
+    io.sync(&mut doc);
+    let (blob, transcript) = kind(&Document::load(&doc.encode()).unwrap(), id);
+    assert!(blob.is_some());
+    assert_eq!(transcript, said);
+}
+
+#[test]
 fn an_interrupted_transcription_resumes_on_its_device_and_shows_on_live_peers() {
     let (fake, mut io, mut doc, id) = setup();
     let me = doc.peer_id().to_owned();
@@ -407,13 +424,10 @@ fn an_interrupted_transcription_resumes_on_its_device_and_shows_on_live_peers() 
     assert_eq!(captions(&phone, &theirs), Some(Captions::Transcribe));
     assert_eq!(heard(), 16_000, "never picked up unasked");
 
-    // The claiming device waits out a lock, then resumes.
+    // The claiming device resumes even when the recording was locked meanwhile.
     let (mut again, mut mine) = open(&me);
     let block = ElementHandle::Block(id);
     assert!(mine.set_locked(&block, true));
-    again.sync(&mut mine);
-    assert_eq!(heard(), 16_000);
-    assert!(mine.set_locked(&block, false));
     again.sync(&mut mine);
     again.sync(&mut mine);
     assert_eq!(heard(), 32_000);

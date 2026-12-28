@@ -368,6 +368,27 @@ fn figure_size_and_caption_are_stored_merged_and_undone() {
 }
 
 #[test]
+fn peers_editing_one_caption_keep_each_others_words() {
+    let (mut a, page) = new_page(&[""]);
+    let figure = |caption: &str| Kind::Figure {
+        src: "p.png".into(),
+        alt: String::new(),
+        width: None,
+        aspect: None,
+        caption: caption.into(),
+    };
+    a.set_node_kind(page, 0, figure("the résumé cat")).unwrap();
+    let mut b = replica(&a);
+    a.set_node_kind(page, 0, figure("See the résumé cat"))
+        .unwrap();
+    b.set_node_kind(page, 0, figure("the résumè cat")).unwrap();
+    sync(&mut a, &mut b);
+    for d in [&a, &b] {
+        assert_eq!(d.nodes(page)[0].kind, figure("See the résumè cat"));
+    }
+}
+
+#[test]
 fn markdown_keeps_titles_links_to_notes_and_hard_breaks() {
     let md = "[t](https://x.y \"Title\") [[Folder/Note|alias]]\\\nnext";
     let nodes = markdown::parse(md);
