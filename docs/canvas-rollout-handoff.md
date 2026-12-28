@@ -1,10 +1,10 @@
 # Canvas rollout handoff
 
-For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` of the Tauri repository and `tauri-canvas-integration` here. Both are pushed, the Tauri app at `0589f1ef` with core pinned to `93ab0ea`. No real library was converted.
+For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` of the Tauri repository, with core pinned to `59e4d9e` on `main` here. No real library was converted.
 
 ## Before anything can be built elsewhere
 
-The converter fix of H17 has to be pushed and pinned first, because `93ab0ea` refuses ordinary notes with handwriting on a page. After every change to core:
+Nothing is missing: a clean clone builds on macOS. Do not build from the older pin `93ab0ea`: it refuses ordinary notes with handwriting on a page (H17). After a further change to core:
 
 1. Push it and put the commit in both `myelin-core` and `migrate` in `src-tauri/Cargo.toml`. If the branch is squashed or rebased when it is merged, pin the merged commit, because the old one can disappear.
 2. Move the ignored file `src-tauri/.cargo/config.toml` away, regenerate `Cargo.lock` and the canvas module, and run both test suites.
@@ -14,8 +14,6 @@ This repository has been public since 2026-12-27, so the build servers fetch it 
 The website needs none of this. It uses the built module that is committed in the Tauri repository.
 
 The release workflow checks that the committed module was built from the pinned commit, so the module and the native side cannot differ. The website does not check it.
-
-Core and the converter are fetched from `93ab0ea`, which exists only on the branch `tauri-canvas-integration`. Merge it with a merge commit or tag it, because deleting the branch after a squash would break every build.
 
 ## To settle during the rollout
 

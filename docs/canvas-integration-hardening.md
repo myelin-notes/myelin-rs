@@ -18,8 +18,8 @@ Every point that was still open, with its final state. "App" means tried in the 
 
 | Point | From | Class | Disposition |
 |---|---|---|---|
-| Notes with handwriting attached to a page were refused as "would lose content": 26 of 40 made notes with 200 strokes on a page 3,000 units from the origin | H17 | P0 | Fixed and verified in `crates/migrate`: tests, 210,000 made notes. Needs a new pin |
-| A note with a resized flag, or an image whose file never decoded, was refused | H17 | P1 | Fixed and verified: test. Needs the same pin |
+| Notes with handwriting attached to a page were refused as "would lose content": 26 of 40 made notes with 200 strokes on a page 3,000 units from the origin | H17 | P0 | Fixed and verified in `crates/migrate`: tests, 210,000 made notes. Pinned |
+| A note with a resized flag, or an image whose file never decoded, was refused | H17 | P1 | Fixed and verified: test. Pinned |
 | Leaving a note while it records lost the recording. Also in the released 0.4.7 | new | P0 | Fixed and verified: tests, app |
 | Android media as JSON numbers: 5, 20, 50 and 100 MB took 196 MB, 771 MB, 1.9 GB and 4.9 GB on the native side | H12 | P0 on Android | Fixed: sent in pieces of 256 KiB. Tests only, no device |
 | A failed save blocked the library until the app was quit, so freeing the disk did not save the waiting edits | new | P1 | Fixed and verified: test, app |
@@ -64,6 +64,7 @@ Small limits seen on the way, all P3: the width in the selection toolbar is stal
 - Evidence, 2026-12-27, in a clean clone with only the pin, the lockfile and the script of H2 changed: 182 native tests pass, typecheck and the production front end build pass, 1,338 of 1,339 frontend tests pass and one timed out (H6). A release build and the workflows were not run.
 - The release build of that clone was run on macOS too, see [canvas-integration-testing.md](canvas-integration-testing.md).
 - Evidence with the pushed pin `93ab0ea`, 2026-12-27, in a clone without the override: core is fetched without a key, the module builds and its check passes, 212 native and 1,379 frontend tests pass, 2 are skipped, typecheck and lint are clean. The Tauri commit is `0589f1ef`.
+- Evidence with the final pin `59e4d9e` on `main`, 2026-12-27, in a clone without the override and with the closing changes: the module check passes and the module is unchanged, 226 native and 1,402 frontend tests pass, 2 are skipped, typecheck, lint and formatting are clean.
 - Rejected: Cargo's `paths` override, which leaves the lockfile alone. It drops `yrs` 0.26, and Cargo announces that it will become an error.
 
 ### H2 — The check for a stale canvas module misses most changes
@@ -236,7 +237,7 @@ Fixes, each reproduced by a failing test first. `yarn test` afterwards: 1,364 pa
 
 ### H17 — The converter refused ordinary notes
 
-- Severity: critical. Status: Verified in this repository, not yet pinned in the Tauri app.
+- Severity: critical. Status: Verified, and pinned in the Tauri app with `59e4d9e`.
 - Found by an audit of every reason to refuse, after the owner set the rule that 99.99% of notes must convert.
 - Cause: the check after conversion compares every pen sample with the old note. A sample attached to a page is rounded to `f32` twice, where the old app left it and where it is placed now, and the check allowed for one. The excess was at most 0.0005 units, which nobody can see, and the more samples a note has the likelier it was refused. The fixtures were too small to show it.
 - Fix: allow for both roundings (`verify/geometry.rs`). A page shown smaller than its content is compared by what is on screen, as PDFs already were. A point moved by 0.05 units is still found.

@@ -16,7 +16,7 @@ Phase 4: the Tauri app on [canvas version 1](canvas-schema.md). Decisions: [canv
 
 ## State, 2026-12-26
 
-The app has one editor, which works on version 1 only. All of it is on `rs-storage-migration` (Tauri, 40 commits after `fc20274a`) and `tauri-canvas-integration` (here), not pushed.
+The app has one editor, which works on version 1 only. All of it is on `rs-storage-migration` (Tauri, 40 commits after `fc20274a`) and was on `tauri-canvas-integration` here, which is merged into `main` as `59e4d9e`. Phase 4 was closed on 2026-12-27, see [canvas-integration-hardening.md](canvas-integration-hardening.md).
 
 | Part | State |
 |---|---|
@@ -64,7 +64,7 @@ Page heights need no decision. Tauri does not store the laid out height, and the
 - One version 1 note can stop all sync in the current engine: `cycle` fails every time, other notes' edits stay queued, and the message does not name the note. Seen with a legacy edit queued over a note that another device converted. Nothing was lost in two cycles. To be settled with the decision on the repository engine.
 - The app can be run with separate data: `MYELIN_TAURI_DEV_PORT=1535 yarn tauri dev --config '{"identifier":"dev.scratch.myelintest"}'`. The identifier sets the data folder, the port separates the web view's storage.
 - Undo needs no new decision. D35 approved one history per document, so Cmd-Z in a page can undo a stroke made after the last page edit. Tauri keeps separate histories today, so testers will see this change.
-- Core is pinned to `93ab0ea`, and the committed `src-tauri/Cargo.lock` is written for it. `src-tauri/.cargo/config.toml` (ignored by git) can point at the checkout next to the repository instead. Cargo then rewrites `Cargo.lock`, and that version must not be committed.
+- Core is pinned to `59e4d9e` on `main`, and the committed `src-tauri/Cargo.lock` is written for it. `src-tauri/.cargo/config.toml` (ignored by git) can point at the checkout next to the repository instead. Cargo then rewrites `Cargo.lock`, and that version must not be committed.
 - `yarn dev` and `yarn build` now build the wasm module first. The workflows fetch `myelin-rs` without a key and check the committed module. They have not run yet.
 - Tauri's updater does not check the system version, so a Mac older than 13.3 can install a version it cannot use. The owner accepted this (P19).
 

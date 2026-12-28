@@ -12,10 +12,10 @@ Run from the Tauri repository. The module has to be built first.
 | `yarn test` | 1,402 passed, 2 skipped (2026-12-27) |
 | `yarn typecheck`, `yarn lint` | pass |
 | `cargo test --workspace` in `src-tauri` | 226 passed (2026-12-27). `recovers_actual_native_crashes_and_webview_reports_after_restart`, which this work did not touch, failed once while both suites ran together and passes otherwise |
-| `cargo test -p myelin-core -p editor -p migrate -p client` in this repository | 1,213 passed (2026-12-27) |
+| `cargo test -p myelin-core -p editor -p migrate -p client` in this repository | 1,215 passed (2026-12-27) |
 | `cargo clippy --workspace --all-targets` | no errors, 22 warnings about style |
 
-The closing changes were checked in a clean clone too, without the local override: the module check, typecheck, lint and both suites pass with the published core `93ab0ea`.
+The closing changes were checked in a clean clone too, without the local override: the module check, typecheck, lint and both suites pass with the published core `59e4d9e`.
 
 The main checks, and where they are:
 
