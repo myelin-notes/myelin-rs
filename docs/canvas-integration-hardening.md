@@ -10,6 +10,48 @@ Started 2026-12-27 from Tauri `d11e087f` (`rs-storage-migration`) and Rust `260d
 
 Baseline on the untouched trees, all passing: `yarn typecheck`, `yarn lint`, `yarn test` 1,339 and 2 skipped, Tauri workspace 182, Rust packages 1,192.
 
+## Closing Phase 4
+
+Started 2026-12-27 from Tauri `0589f1ef` and Rust `2b48657`, under a beta standard set by the owner: P0 (realistic loss, corruption, no build) and P1 (regressions in ordinary use, hangs) are fixed, P2 is fixed when small, P3 is closed as a beta limit with a reason. Exhaustive tests of hardware and rare combinations are not required.
+
+Every point that was still open, with its final state. "App" means tried in the running app on a scratch profile on 2026-12-27.
+
+| Point | From | Class | Disposition |
+|---|---|---|---|
+| Notes with handwriting attached to a page were refused as "would lose content": 26 of 40 made notes with 200 strokes on a page 3,000 units from the origin | H17 | P0 | Fixed and verified in `crates/migrate`: tests, 210,000 made notes. Needs a new pin |
+| A note with a resized flag, or an image whose file never decoded, was refused | H17 | P1 | Fixed and verified: test. Needs the same pin |
+| Leaving a note while it records lost the recording. Also in the released 0.4.7 | new | P0 | Fixed and verified: tests, app |
+| Android media as JSON numbers: 5, 20, 50 and 100 MB took 196 MB, 771 MB, 1.9 GB and 4.9 GB on the native side | H12 | P0 on Android | Fixed: sent in pieces of 256 KiB. Tests only, no device |
+| A failed save blocked the library until the app was quit, so freeing the disk did not save the waiting edits | new | P1 | Fixed and verified: test, app |
+| Google Drive lets one upload replace another, and the lost edit was never sent again | H10 | P1 | Fixed and verified: test, for additions and deletions |
+| Repaired media is not uploaded, the cached copy shares its bytes, and one file missing on the remote stopped all sync | H10 | P1 | Fixed and verified: `tests/media_repair.rs` |
+| Updater waits without end for another window | H4 | P1 | Fixed and verified: tests. No real update was run |
+| Refusal to quit through the main thread | H4 | P1 | Already resolved and confirmed: app, refused twice in a row, then quit |
+| Unevenly stretched ink looks different after reopening | H14 | P1 | Fixed and verified: tests, app (the pictures before and after are the same file) |
+| A copied code block with a `#` line was pasted as a heading. Older than the port | H11 | P1 | Fixed and verified: tests, app |
+| Refused notes had no way to be tried again | H10 | P1 | Fixed and verified (P21): test, app |
+| No place to type after another app removes the last paragraph | H14 | P2 | Fixed: a click below adds a line. Tests |
+| A recording was lost when the library was switched | new | P2 | Fixed, from reading. No test |
+| Live sessions of a page that was reloaded | H12 | P2 | Fixed: test with a local endpoint, not two devices |
+| Damaged local note with edits, deleted remotely | H10 | P3 | Not a defect: tested, the note is named and the rest syncs |
+| Ink on a figure | H14 | P2 | Already resolved and confirmed: app, it follows text added above and a reopen |
+| Several outlines of one path in the PDF export | H14 | P2 | Already resolved and confirmed: `overlapping_outlines` |
+| Shape on another layer than its page, erased | H13 | P3 | Acceptable beta limitation: Tauri cannot make such a note |
+| Renames and flags with an unreadable note | H11 | product | Accepted by explicit owner decision (P23), implemented |
+| Old synced library without a connection | H10 | product | Accepted by explicit owner decision (P22), implemented |
+| What the backup holds | H10 | P3 | Acceptable beta limitation: the whole old note with its unsynced edits, on each device that had one. A device set up later has none |
+| Cut, quit, reopen, paste does not link the output card | H11 | P3 | Acceptable beta limitation: run the code again |
+| Input methods in text | H11 | P2 | Acceptable beta limitation: tests with a stand-in. Not tried by a person |
+| Files kept until quit after a reload, an unregistered open note, the 30 days between two scans | H3 | P3 | Acceptable beta limitation: files stay longer, none go early |
+| `check.yml` and the changed workflows have not run | H1, H2 | P2 | Acceptable beta limitation: every step passes in a clean clone on macOS. They run with the first pull request |
+| Importing an old JSON export or template on Android sends numbers too | H12 | P2 | Acceptable beta limitation: only large old exports |
+| Old page formats (before 0.4) with something attached and unusual Markdown, a transcript whose recording was undone, media missing together with a repair | H17 | P3 | Acceptable beta limitation: refused, the note stays as it was |
+| Nesting in the legacy reader | H16 | P3 | Acceptable beta limitation: needs a file made to do it |
+| Onboarding template in the old format, `mcanvas` in analytics | H15 | P3 | Acceptable beta limitation: it is converted on use |
+| Windows, Linux, Android, iPad not run | H12 | | Not tested. For Phase 5 |
+
+Small limits seen on the way, all P3: the width in the selection toolbar is stale after a stretch until the note is reopened; a click below a figure does nothing while the page is being edited; an edit over MCP is not held back while an input method composes; an edit queued in the moment of a library switch, and widget state in the last 300 ms before quitting, can be lost; a page that hangs needs a force quit; settings and records on Google Drive are last writer wins, as before.
+
 ## Findings
 
 ### H1 — The app builds only with a local file that git ignores
@@ -47,17 +89,20 @@ Baseline on the untouched trees, all passing: `yarn typecheck`, `yarn lint`, `ya
 
 ### H4 — Quitting can skip saving
 
-- Severity: high. Status: Implemented, reviewed. Partly tried in the app.
+- Severity: high. Status: Verified on macOS.
 - Source: `src/lib/sync/shutdown-gate.tsx`, `src/lib/updater.ts`, `tao` 0.35.3 `app_delegate.rs`.
 - Cause: Command-Q, Quit in the menu and in the Dock, and logging out send `terminate:`. `tao` answers only `applicationWillTerminate:`, so the web view is never asked to save. Installing an update skips it too. The gate also closes the window when saving failed.
 - At risk: a recording in progress, edits waiting for their media, and a failed save. An edit the native side has acknowledged is on disk.
 - No decision needed: quitting waits until open notes are saved, which is already on the list of choices.
 - Fix: `src-tauri/src/quit_gate.rs` answers `applicationShouldTerminate:` by closing every window, which saves, and quits after the last one. A failed save keeps the window open with a choice. An update saves and closes every window before it installs. A note that could not be saved on close stays open in the background and is tried again.
 - Tests: `session.test.ts` and `updater.test.ts`. Tried in a development build on a scratch profile: Quit from the menu and the Dock, a slow save, a failing save, two windows, a dead web page, a reload while quitting, and an update with a stand-in.
-- Corrected in review, after those runs: the refusal reached AppKit from a worker thread. It now goes through the main thread, which compiles and has not been tried in the app.
+- Corrected in review, after those runs: the refusal reached AppKit from a worker thread. It now goes through the main thread. Tried in the app: the refusal shows, and shows again on the next Quit.
 - Tried in a release build on macOS: Command-Q right after a stroke, sent by a tool, and Quit in the menu.
 - Not tried: "Quit anyway" during a save that hangs, logging out, a recording in progress, a real update, Windows.
-- Open: the updater waits without end when another window neither closes nor fails. A crash or reload of the page still loses the edits it had not handed over.
+- The updater gives another window 60 seconds and then says so. Trying again uses the update it already has.
+- Found while trying it: after a save failed and reading the library back failed too, every later save was refused until the app was started again. The only way out was to lose the waiting edits. Each operation now tries to read the library back first (`repository_engine/mod.rs`, `reopen`). Test: `failed_durability_blocks_more_writes_then_replays_the_delta_on_reopen`, which fails without it.
+- Leaving a note no longer ends its recording. It is stored in its own note and library on return, on a library switch and on quitting (`audio-recording-lifecycle.ts`).
+- Limit: a crash or reload of the page still loses the edits it had not handed over.
 
 ### H5 — Unsaved edits are dropped when a note is replaced
 
@@ -122,10 +167,11 @@ Baseline on the untouched trees, all passing: `yarn typecheck`, `yarn lint`, `ya
 - Adding the same file again now repairs damaged media.
 - Interruption is tested at the backup, staged file and record of each local file, between upload and local publish on GitHub and Drive, at five Drive requests, and at GitHub's first request.
 - The report (M4) also stays in the repository settings, for local libraries too, and the dialog shows it when a run failed and a sync then finished the work. A media entry goes when the media is back, added here or synced: `a_conversion_that_leaves_media_missing_or_damaged_says_so`. Not tried in the running app: the dialog and the settings list.
-- Open: repairing media on one device does not upload it again. The cached remote copy is a hard link to the library file, so damage written in place hits both and that device cannot download the good one.
-- Open, from reading only: deleting a note remotely while its local old file is damaged and has pending edits may still fail the sync.
+- Media is checked against its name when it is loaded or uploaded. The copy that matches wins on both sides, and the cache is bypassed for it, because a hard link can be damaged with the library file. Media the remote has lost no longer stops sync. Tests: `tests/media_repair.rs`, 7 of 8 fail without the change. Nothing scans the library for damage, and a library that does not sync is repaired by adding the file again.
+- An edit that another upload to Google Drive replaced is sent again: `an_edit_google_drive_lost_to_a_concurrent_upload_is_sent_again`.
+- Deleting a note remotely while its local file is damaged and has pending edits does not fail the sync: `a_damaged_note_with_unsent_edits_that_was_deleted_elsewhere_holds_up_nothing`.
 - The way back from version 1: the owner decided on 2026-12-27 that there is none (P20). The instructions for doing it by hand failed on a synced library and are removed.
-- Awaiting owner decisions, not asked yet: what a person can do with a refused note, old notes without a connection, how much the backup holds, and Drive's overwrite window.
+- Decided by the owner on 2026-12-27: P21, P22 and P23. No further product question is left here.
 
 ### H11 — Editor
 
@@ -141,9 +187,9 @@ Baseline on the untouched trees, all passing: `yarn typecheck`, `yarn lint`, `ya
 Fixes, each reproduced by a failing test first. `yarn test` afterwards: 1,364 passed, 2 skipped.
 
 - a: `relinkOutput` in `canvas-wasm/src/pages.rs`, called from `canvas-core/page/binding.ts`. The card follows only when no other block holds the old id, in the same undo step. Pasted blocks keep fresh ids (D107). 8 tests in `binding.test.ts`. On a page of 1,000 paragraphs its two parts take 0.02 and 0.23 ms of the 0.8 ms each key costs in a test. Not separated: how much of the second is refreshing the page's text, which happens anyway.
-- a, open: the real clipboard (HTML and Markdown paste) has to be tried in the app. The app forgets which ids were cut when it quits, so cut, quit and paste does not link.
+- a: copying and pasting a block was tried in the app with the editor's own clipboard events. A block with a `#` line became a heading, because the plain text was read as Markdown first. HTML from the editor itself is now left to the editor. The app forgets which ids were cut when it quits, so cut, quit and paste does not link.
 - e: `elements/text/remote-change.ts` maps the selection, and changes wait while an input method composes. 9 tests in `elements/text/element.test.ts` with a stand-in view. Open: a real input method in WebKit and on iOS.
-- f: the unreadable note is skipped, the rest is saved in one commit and the note is named. A flag type stays while any note could not be read. Tests in `repository_engine/tests/bulk_edits.rs`. This replaces the old rule that one failure undoes the whole rename, and the assertion that checked it. It follows P11 and the exports, but the owner has not been asked about renames.
+- f: changed by P23. A rename or flag edit that would touch an unreadable note changes nothing and names the note. Tests in `repository_engine/tests/bulk_edits.rs`, `flag-type-options.test.tsx` and `mcp/tools.test.ts`.
 - c: the embed stays and later sources are an attribute on it (D119), on pages and in cells. Tests: two in `crates/core/tests/rich_content.rs`, one in `binding.test.ts`, and the independent reader in `contract_reader.rs`. The golden files are unchanged. The review ran about 4,000 random edits per variant on three devices without a difference. It found that undoing your change to a formula that somebody else has changed since does nothing to the formula and undoes the step before it instead. `yrs` skips steps without an effect, for every value that another person has overwritten, and redo brings the step back.
 - d: an empty recording slot that is locked takes one recording and its transcript (D120), in both apps. A transcription this device had begun finishes, and none starts anew. Found in review: undo refused every step after such a recording. Fixed, `a_recording_kept_in_a_locked_block_does_not_stop_undo`. Tests in `fields.rs`, `audio_state.rs` and `document.test.ts`. Tried in the app with audio written by a script, not with a real recording.
 - f, open: flags are listed from saved files, so a note whose unsaved edits cannot be read is not reported. Other rename errors are only logged.
@@ -153,8 +199,8 @@ Fixes, each reproduced by a failing test first. `yarn test` afterwards: 1,364 pa
 - Macs on 10.15 to 13.2 would install an update they cannot use: the released updater compares versions only, and the manifest names no system version. Status: Accepted by owner on 2026-12-27 (P19).
 - A conversion that ended the app was tried again at every start. The note being converted is now named in `.converting`, and one that ended the app is left alone, named, and tried again when the person asks. Quitting and cancelling blame no note. Status: Implemented, and tried in the app with a mark placed by hand. Running out of memory while uploading or applying leaves no such mark.
 - A synced conversion held the whole library. It now writes each converted note to disk and uploads one file at a time. With 200 notes and 209 MB of media, planning went from 421 to 4 MB, and 0 instead of 418 MB stay held until the upload. New media is then moved into place from disk; the 285 MB that step took is not measured again. Status: Implemented.
-- Android may turn media into JSON number arrays when it is stored, many times its size. From reading, to be measured. Status: Open.
-- After a page reload the native side kept the old page's notes open. It now releases them, and a running conversion goes on. Status: Implemented, `tests/page_reload.rs`. Not tried in the app. The old page's live sessions with other devices do not end.
+- Android turned media into JSON number arrays when it was stored, about 39 to 49 times its size on the native side. Measured with the same JSON on a Mac, not on a device. The original sent pieces, so this was a regression. Media over 256 KiB is now sent in pieces again on Android. Status: Implemented.
+- After a page reload the native side kept the old page's notes open. It now releases them, and a running conversion goes on. Status: Implemented, `tests/page_reload.rs`. Not tried in the app. The old page's live sessions now end too, `a_reload_leaves_what_the_old_page_joined_and_nothing_else`.
 - Not run anywhere yet: Windows, Linux, Android, the finished iPad app, macOS 13.3.
 
 ### H13 — Precise erasing detaches a shape from its page
@@ -163,7 +209,7 @@ Fixes, each reproduced by a failing test first. `yarn test` afterwards: 1,364 pa
 - Source: `crates/core/src/eraser.rs`, `erase`. The outline becomes free strokes, so the pieces lose the page and the space held for them. The original kept both.
 - No decision needed: D68 gives the rule for ink, and the original applied it to shapes too.
 - Fix: the pieces become ink attached where the shape was, share its space, and one undo brings the shape back. The stored format is unchanged; `canvas-schema.md` describes what the writer does. Four tests in `crates/core/tests/shared_gap.rs`.
-- Awaiting owner: a shape on another layer than its page still becomes free strokes, because attached ink always shows in the layer of its page. Tauri has no layer controls (P9), so this needs a note with layers made in the Rust app.
+- Beta limit: a shape on another layer than its page still becomes free strokes, because attached ink always shows in the layer of its page. Tauri has no layer controls (P9), so this needs a note with layers made in the Rust app.
 - Changed: precise erasing leaves a shape alone when its page is locked, as it does with ink.
 
 ### H14 — Test coverage lost in the port
@@ -173,7 +219,7 @@ Fixes, each reproduced by a failing test first. `yarn test` afterwards: 1,364 pa
 - Defects found and fixed, each with a test: no place to type after removing the last paragraph below something attached (`page-frame/pm/anchoring.ts`); one element that failed to close kept the others from closing (`canvas-core/store.ts`); a PDF page restored on another device could not be searched (`elements/pdf/index.ts`).
 - Tests added, no defect found: exported ink after moving, resizing and turning; PDF pages after a deleted page and a reopen; undo of a deleted page; background results outside undo; a live stroke in view; a pasted image that loads slowly; a background that is not a PNG.
 - Not a defect: the blank band above a dropped element. The original and the current code give the same distances for the same drops. The removed test only dropped on line boundaries. No question for the owner is left here.
-- Open: ink on a figure while the page pans needs real layout, so it has to be tried in the app. A last line removed by another app or over MCP is not replaced. The several outlines of one path in `pdf_export/render.rs` have no test. Ink stretched unevenly measures 12 units high before saving and 9.75 after reopening; whether the open canvas shows it differently is not checked.
+- Closed on 2026-12-27: ink on a figure follows it in the app. A click below a figure that ends a page adds a line. `overlapping_outlines` covers several outlines of one path. Ink stretched in one direction did look different after reopening (12 against 9.75 units); it now takes its final shape on release, while the preview during the drag still shows a stretched nib.
 
 ### H15 — Text that calls the format Yjs
 
@@ -187,3 +233,14 @@ Fixes, each reproduced by a failing test first. `yarn test` afterwards: 1,364 pa
 - Reproduction: the test aborts with a stack overflow when built with `CARGO_INCREMENTAL=0` in debug mode, twice out of twice, and passes in the default build. Conversion in Tauri runs on a large stack of its own.
 - Measured in release mode: the deepest value the reader accepts needs between 256 and 512 KB of stack. Threads have 2 MB and the web module 1 MB.
 - Open: the legacy reader in Tauri (`yrs` 0.26 from crates.io) has no limit on nesting, as before this project. Not measured.
+
+### H17 — The converter refused ordinary notes
+
+- Severity: critical. Status: Verified in this repository, not yet pinned in the Tauri app.
+- Found by an audit of every reason to refuse, after the owner set the rule that 99.99% of notes must convert.
+- Cause: the check after conversion compares every pen sample with the old note. A sample attached to a page is rounded to `f32` twice, where the old app left it and where it is placed now, and the check allowed for one. The excess was at most 0.0005 units, which nobody can see, and the more samples a note has the likelier it was refused. The fixtures were too small to show it.
+- Fix: allow for both roundings (`verify/geometry.rs`). A page shown smaller than its content is compared by what is on screen, as PDFs already were. A point moved by 0.05 units is still found.
+- A flag kept the scale of a resized selection, although the app draws flags at one size. An image is added before its file is decoded, and an empty one stays when that fails. Neither refuses a note any more.
+- Tests: `handwriting_attached_to_a_page_converts_wherever_the_page_lies` and `what_the_app_never_showed_does_not_refuse_a_note`. Both fail without the change.
+- Measured with made notes: 44 kinds of handwriting on pages and PDFs, 40 notes each, none refused. Random notes with every element: 2 of 150,000 refused, and 0 of 60,000 far from the origin. The two are ink stretched unevenly on a shrunk page.
+- Limit: random mixtures of Markdown in the page formats from before 0.4 are refused in 0.8 to 2.6%. Nine ordinary texts, among them pictures, callouts, code and formulas, convert with something attached at every position. A page keeps its old format only if no 0.4 app has opened it.

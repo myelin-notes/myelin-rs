@@ -57,7 +57,7 @@ Page heights need no decision. Tauri does not store the laid out height, and the
 - That document also says Tauri's media cleanup would delete files used only by version 1. Released apps stop the whole cleanup at the first version 1 file instead (`media_cleanup.rs:59` at `fc20274a`). Older releases were not checked. The app of this phase reads the references of both formats.
 - Before this phase, restoring a legacy version over a version 1 file replaced it. The engine now refuses.
 - Until this phase, a web view killed by macOS or iOS was never reloaded, because the app's crash handler replaced Tauri's own reload. Tested on macOS in a debug build with its own data, by killing the web process right after a stroke: without the fix the window stays dead; with it the app returns to the library and both strokes are in the note. iOS, Windows and Linux were not tested, and Windows and Linux have no reload.
-- After any reload the native side keeps the old page's open notes and their documents until the app quits, because only the page itself unsubscribes (`repository_engine/mod.rs:641`).
+- After a reload the native side releases what the old page kept open, its live sessions too.
 - An edit goes to the native side as soon as it is made (`session.ts`, `drainNative`), so a crash of the web view can lose only updates still in that queue.
 - `migrate`'s test `values_nested_too_deeply_are_damage_not_a_crash` overflows its stack when built with `CARGO_INCREMENTAL=0`, and passes with incremental builds. Values 1,000 levels deep need more than a 2 MB stack in that debug build. A release build of core in wasm loads 990 levels and refuses 1,100 with an error, so the web view is not at risk. A build server that turns incremental builds off would fail this test.
 - `search_text` includes deleted PDF pages, as Tauri's index does today.
@@ -65,7 +65,7 @@ Page heights need no decision. Tauri does not store the laid out height, and the
 - The app can be run with separate data: `MYELIN_TAURI_DEV_PORT=1535 yarn tauri dev --config '{"identifier":"dev.scratch.myelintest"}'`. The identifier sets the data folder, the port separates the web view's storage.
 - Undo needs no new decision. D35 approved one history per document, so Cmd-Z in a page can undo a stroke made after the last page edit. Tauri keeps separate histories today, so testers will see this change.
 - Core is pinned to `93ab0ea`, and the committed `src-tauri/Cargo.lock` is written for it. `src-tauri/.cargo/config.toml` (ignored by git) can point at the checkout next to the repository instead. Cargo then rewrites `Cargo.lock`, and that version must not be committed.
-- `yarn dev` and `yarn build` now build the wasm module first. Build servers need the `wasm32-unknown-unknown` target and a read-only key for `myelin-rs`; none of the workflows were changed yet. The website will need the same once its canvas uses core.
+- `yarn dev` and `yarn build` now build the wasm module first. The workflows fetch `myelin-rs` without a key and check the committed module. They have not run yet.
 - Tauri's updater does not check the system version, so a Mac older than 13.3 can install a version it cannot use. The owner accepted this (P19).
 
 ## Core defects found and fixed here

@@ -182,6 +182,31 @@ The updater does not check the system version, so these Macs can install a versi
 
 The converter refuses a note it would lose content from, and the originals stay in `.before-version-1`. The app offers no rollback. If a conversion turns out wrong, the converter is fixed and the note is converted again from its original. The owner approved this on 2026-12-27.
 
+## P21 — Notes the converter refuses
+
+- A they can be tried again, and nothing else. The old file stays where it is, so a later converter can take it.
+- B also a button that saves the old file for the person.
+
+Selected A by the owner on 2026-12-27, against the recommendation of B. The owner added a rule: 99.99% of notes must convert, only really strange ones may be refused, and nothing more is built for those.
+
+"Try again" now converts again for every refused note, in the settings and on the note itself. Before, it did so only for a note that had ended the app.
+
+## P22 — An old synced library without a connection
+
+- A converting needs a connection, and the app says so plainly.
+- B old notes are shown for reading only until there is one.
+
+Selected A by the owner on 2026-12-27, as recommended.
+
+## P23 — Renames and flag edits while a note cannot be read
+
+- A the unreadable note is left out and named, the others change.
+- B nothing changes, and the app names the notes that stop it.
+
+Selected B by the owner on 2026-12-27, against the recommendation of A. The links are now changed before the note's own name, so a stopped rename leaves the name as it was too, also over MCP. "No" in the question about links still renames only the note. A page's title is already saved when its links are looked at, so there the title stays and no link changes.
+
+From here on the owner left product decisions to the implementer (2026-12-27).
+
 ## Choices made without a question
 
 Each follows from an approved decision, or has one reasonable answer. Listed so that they can be challenged.

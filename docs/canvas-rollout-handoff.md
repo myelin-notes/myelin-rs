@@ -4,7 +4,7 @@ For Phase 5. The Tauri app works on version 1, on branch `rs-storage-migration` 
 
 ## Before anything can be built elsewhere
 
-Nothing is missing: a clean clone builds on macOS. After a further change to core:
+The converter fix of H17 has to be pushed and pinned first, because `93ab0ea` refuses ordinary notes with handwriting on a page. After every change to core:
 
 1. Push it and put the commit in both `myelin-core` and `migrate` in `src-tauri/Cargo.toml`. If the branch is squashed or rebased when it is merged, pin the merged commit, because the old one can disappear.
 2. Move the ignored file `src-tauri/.cargo/config.toml` away, regenerate `Cargo.lock` and the canvas module, and run both test suites.
@@ -15,10 +15,13 @@ The website needs none of this. It uses the built module that is committed in th
 
 The release workflow checks that the committed module was built from the pinned commit, so the module and the native side cannot differ. The website does not check it.
 
-## Product decisions still open
+Core and the converter are fetched from `93ab0ea`, which exists only on the branch `tauri-canvas-integration`. Merge it with a merge commit or tag it, because deleting the branch after a squash would break every build.
 
-- When the app asks for the conversion, and what it says. Today it asks on opening an old library, and "Not now" leaves the library closed.
-- How long `.before-version-1` stays, and whether people can get at it in the app. Nothing deletes it now.
+## To settle during the rollout
+
+The app has working defaults for these, so none of them blocks a beta.
+
+- How long `.before-version-1` stays. Nothing deletes it now.
 - What to tell people with several devices. An app without version 1 stops syncing a converted library and shows its notes as unreadable. All devices should update first.
 
 ## Order for a beta
@@ -30,7 +33,7 @@ The release workflow checks that the committed module was built from the pinned 
 
 ## If something goes wrong
 
-- A note that cannot be converted keeps its old file and is named in the settings.
+- A note that cannot be converted keeps its old file and is named in the settings. "Try again" converts it once its file or the converter is fixed (P21).
 - The old files are in `.before-version-1` of the library's folder on every device that replaced one. There is no rollback (P20). If a conversion turns out wrong, fix the converter and convert the note again from that file.
 - A released app cannot open a converted note.
 
@@ -45,6 +48,8 @@ Everything found and its state is in [canvas-integration-hardening.md](canvas-in
 | Drive has no way to publish many files at once | During a conversion other devices can meet a half-converted library. They wait or finish it |
 | A crash or reload of the page | Edits it had not handed over yet are lost |
 | A damaged note that also has unsaved edits on disk | It cannot be restored to a version, because that would delete the edits |
+| The workflows have never run on this branch | Open a pull request first: `check.yml` runs there |
+| Windows, Linux, Android and the finished iPad app were never run | Step 4 above. On Android, try a video or PDF over 20 MB |
 
 ## Legacy code that stays, and until when
 

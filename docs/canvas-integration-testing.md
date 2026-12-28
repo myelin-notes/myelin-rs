@@ -9,10 +9,13 @@ Run from the Tauri repository. The module has to be built first.
 | Command | Result |
 |---|---|
 | `yarn build:canvas` | builds the module |
-| `yarn test` | 1,379 passed, 2 skipped (2026-12-27) |
+| `yarn test` | 1,402 passed, 2 skipped (2026-12-27) |
 | `yarn typecheck`, `yarn lint` | pass |
-| `cargo test --workspace` in `src-tauri` | 212 passed (2026-12-27). `recovers_actual_native_crashes_and_webview_reports_after_restart`, which this work did not touch, failed once while both suites ran together and passes otherwise |
+| `cargo test --workspace` in `src-tauri` | 226 passed (2026-12-27). `recovers_actual_native_crashes_and_webview_reports_after_restart`, which this work did not touch, failed once while both suites ran together and passes otherwise |
+| `cargo test -p myelin-core -p editor -p migrate -p client` in this repository | 1,213 passed (2026-12-27) |
 | `cargo clippy --workspace --all-targets` | no errors, 22 warnings about style |
+
+The closing changes were checked in a clean clone too, without the local override: the module check, typecheck, lint and both suites pass with the published core `93ab0ea`.
 
 The main checks, and where they are:
 
@@ -65,6 +68,24 @@ The release build of the clean clone, wrapped as an app with its own identifier,
 
 The bundle was not signed or notarized, and the updater was not run.
 
+A third round on 2026-12-27, a development build on two new scratch profiles, with input events sent by a script and Quit sent by macOS:
+
+| Checked | Result |
+|---|---|
+| A stroke stretched to four times its height, the note closed and reopened | the two pictures are the same file |
+| A recording left running while the graph is open, then stopped | 14 seconds, stored and still there after reopening. The sound came from a generator, not a microphone |
+| Page text, a pasted picture, a figure, ink on both, lines added above | the ink moves with each, also after undo, redo and reopening |
+| The figure made smaller | the ink keeps its distance from the figure's top and does not shrink |
+| A code block with a `#` line copied and pasted, then run | two code blocks, one output card |
+| A PDF pasted, drawn on, made larger | the strokes scale with it |
+| Eraser | removes the stroke |
+| An old version restored, then the newer state again | both complete, the replaced state is kept as a version |
+| The folder made read-only, a stroke drawn, Quit twice | refused with the message both times |
+| The folder made writable again, Quit | quits, and the stroke is there after the next start. Before the fix of H4 this needed a restart that lost the stroke |
+| An old library of 27 notes, 3 of them damaged on purpose | 24 converted, 3 named and left as they were. The 24 originals hold the same documents |
+| A converted note drawn on, typed in, closed, reopened | both edits are there |
+| A damaged note put right on disk, then "Try again" | converted and opened |
+
 The text box, flag, code and picture checks ran with the screen locked, so they show behaviour and not looks.
 
 ## Independent review
@@ -82,14 +103,17 @@ Three reviewers read the finished work without its history: data safety, the edi
 
 Random edits by the reviewer (130 runs, and more with two devices) found no difference between page and document.
 
+Two more read the closing changes of 2026-12-27, one for storage and sync, one for the editor and lifecycle. Neither found a P0 or P1. Fixed from it: an erased stroke that a concurrent upload to Google Drive brought back is erased there again. Left as beta limits: a recording whose note is replaced while another tab is open goes on until the tab is opened or closed, and then lands in the recovered note; the message after renaming a page says that no links were changed, although those in the open note were; a rename that fails for another reason goes back without a message.
+
 ## Not tested
 
 - Windows and Linux: core and the converter compile for Windows. The app itself was not built or run.
-- Android: core and the converter compile. The app was not built.
+- Android and iOS: the app's library compiles for both at `0589f1ef`. The app was not built or run on Android.
+- A recording from a real microphone.
 - iOS: the app compiles, and memory limits were measured on an iPad earlier with a test page. The finished editor has not run there.
 - A real pen, touch, IME composition by a person, a 120 Hz screen.
 - Real GitHub and Google Drive accounts. The tests use local servers that behave like them.
 - The changed build workflows, which need a push.
-- The settings list of skipped notes with a synced library, by hand.
+- The settings list of skipped notes and the message that conversion needs a connection, with a synced library, by hand.
 - The new workflow `check.yml`. It runs on a pull request.
 - Two running apps editing one note live. The tests connect two engines without the network.
