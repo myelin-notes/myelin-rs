@@ -95,7 +95,9 @@
   "tabBar": {
     "library": "Kütüphane",
     "home": "Ana sayfa",
-    "settings": "Ayarlar"
+    "settings": "Ayarlar",
+    "openFiles": "Açık dosyalar",
+    "closeTab": "{title} sekmesini kapat"
   },
   "updater": {
     "action": "Güncelle",

@@ -533,7 +533,7 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let p = &th.tokens.palette;
-        let covered = cx.try_global::<editor::Covered>().map_or(0., |c| c.0);
+        let covered = editor::Covered::get(window, cx);
         let wide = f32::from(window.viewport_size().width) - covered >= RAIL_MIN_WIDTH;
         self.follow(&th, window);
         let active = self.active();

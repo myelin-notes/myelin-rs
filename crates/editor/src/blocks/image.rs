@@ -367,7 +367,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         let vp = window.viewport_size();
-        let vp = [vp.width.as_f32() - covered(cx), vp.height.as_f32()];
+        let vp = [vp.width.as_f32() - covered(window, cx), vp.height.as_f32()];
         cx.spawn(async move |this, cx| {
             let loaded = match load.await {
                 Ok(bytes) => cx
@@ -406,7 +406,7 @@ impl CanvasView {
         cx: &mut Context<Self>,
     ) {
         let mut vp = window.viewport_size();
-        vp.width -= gpui::px(covered(cx));
+        vp.width -= gpui::px(covered(window, cx));
         let placed = place(
             &mut self.session,
             &mut self.doc,

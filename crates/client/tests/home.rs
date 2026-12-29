@@ -379,7 +379,8 @@ fn home_shows_until_a_note_opens_and_after_it_goes() {
     app.click(&card(&older));
     assert_eq!(app.current(), Some(older.clone()));
     app.delete(&older);
-    assert!(app.has("home"), "deleted here");
+    assert_eq!(app.current(), Some(newer.clone()), "the other tab");
+    app.click("tab-bar-home");
     assert_eq!(app.cards(), ["Newer"]);
     app.pass(UNDO_WINDOW);
 
@@ -826,7 +827,7 @@ fn measure() {
         app.ui
             .cx
             .update_window(app.ui.window, |_, window, cx| {
-                workspace.update(cx, |w, cx| w.close_note(window, cx))
+                workspace.update(cx, |w, cx| w.show_home(window, cx))
             })
             .unwrap();
         let close = t.elapsed();
@@ -843,7 +844,7 @@ fn measure() {
         }
     }
     entering.sort_by(f64::total_cmp);
-    println!("return home, (close_note, first frame) ms: {returning:.2?}");
+    println!("return home, (show_home, first frame) ms: {returning:.2?}");
     println!(
         "frames while cards animate in, ms: median {:.2}, max {:.2}",
         entering[entering.len() / 2],

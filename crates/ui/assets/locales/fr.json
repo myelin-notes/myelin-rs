@@ -96,7 +96,9 @@
   "tabBar": {
     "library": "Bibliothèque",
     "home": "Accueil",
-    "settings": "Réglages"
+    "settings": "Réglages",
+    "openFiles": "Fichiers ouverts",
+    "closeTab": "Fermer {title}"
   },
   "updater": {
     "action": "Mettre à jour",

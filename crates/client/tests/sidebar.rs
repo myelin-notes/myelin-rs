@@ -32,6 +32,8 @@ use ui::testing::{Harness, run};
 
 #[path = "sidebar/narrow.rs"]
 mod narrow;
+#[path = "sidebar/tabs.rs"]
+mod tabs;
 
 /// A fresh home, so the app's data directory is this test's own.
 fn home(name: &str) -> PathBuf {
@@ -169,6 +171,7 @@ fn start_as(
                 cx.set_global(ui::ForceLayout(layout));
             }
             editor::bind_text_input_keys(cx);
+            client::tab_bar::bind_keys(cx);
             cx.set_global(Prefs::open(prefs));
             cx.set_reduce_motion(true);
             sync::init(config, cx);
@@ -844,7 +847,7 @@ fn the_canvas_gets_no_input_meant_for_the_sidebar() {
         .into_iter()
         .filter(|n| {
             let id = n.id.as_deref().unwrap_or_default();
-            !id.starts_with("sidebar") && !id.starts_with("tab-bar")
+            !id.starts_with("sidebar") && !id.starts_with("tab-")
         })
         .filter(|n| n.role == ui::testing::Role::Button)
         .filter_map(|n| Some((n.id, n.bounds?)))
@@ -1866,6 +1869,7 @@ fn main() {
         return run(&[("measure", measure), ("measure_narrow", narrow::measure)]);
     }
     run(narrow::CASES);
+    run(tabs::CASES);
     run(&[
         (
             "matches_are_found_ignoring_case_and_merged",

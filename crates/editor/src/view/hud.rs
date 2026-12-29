@@ -198,6 +198,10 @@ impl Editor {
             .update(cx, |c, _| c.session.pen_barrel_immediate = on);
     }
 
+    pub fn take_input(&self, cx: &mut App) {
+        self.canvas.update(cx, |c, cx| c.take_input(cx));
+    }
+
     pub fn focus(&self, window: &mut Window, cx: &mut App) {
         let focus = self.canvas.read(cx).focus.clone();
         window.focus(&focus, cx);
@@ -746,7 +750,7 @@ impl Chrome {
         let lock = c.session.selected_lock(&c.doc);
         let can_delete = c.session.can_delete_selected(&c.doc);
         let (v, insets) = (window.viewport_size(), c.insets.effective());
-        let left = insets.left.as_f32().max(covered(cx));
+        let left = insets.left.as_f32().max(covered(window, cx));
         let area = [
             left,
             insets.top.as_f32(),
@@ -1438,14 +1442,14 @@ impl Chrome {
                 .absolute()
                 .top(insets.top)
                 .bottom(insets.bottom)
-                .left(px(covered(cx) + RAIL_EDGE_PX))
+                .left(px(covered(window, cx) + RAIL_EDGE_PX))
                 .flex()
                 .items_center()
                 .child(rail)
         } else {
             div()
                 .absolute()
-                .left(px(covered(cx)))
+                .left(px(covered(window, cx)))
                 .right_0()
                 .bottom(insets.bottom + px(12.))
                 .flex()
@@ -1490,7 +1494,7 @@ impl Chrome {
                 .tooltip(ui::tip(ui::t!(cx, canvas.statusBar.fitContent), None))
                 .on_click(self.act(|this, window, cx| {
                     let v = window.viewport_size();
-                    let left = covered(cx);
+                    let left = covered(window, cx);
                     this.session
                         .fit_content(&this.doc, [v.width.as_f32() - left, v.height.as_f32()]);
                     this.session.camera.offset[0] += left / this.session.camera.zoom;

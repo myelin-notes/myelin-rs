@@ -485,10 +485,12 @@ pub fn bind_swatches(editor: &Entity<editor::Editor>, cx: &mut App) {
     cx.set_global(editor::SwatchStore(|colors, cx| {
         global(cx).update(cx, |sync, cx| sync.save_colors(colors.clone(), cx));
     }));
-    let editor = editor.clone();
+    let editor = editor.downgrade();
     let load = move |sync: Entity<RepositorySync>, cx: &mut App| {
         if let Some(colors) = sync.update(cx, |sync, cx| sync.load_colors(cx)) {
-            editor.update(cx, |editor, cx| editor.set_swatches(colors, cx));
+            editor
+                .update(cx, |editor, cx| editor.set_swatches(colors, cx))
+                .ok();
         }
     };
     load(global(cx), cx);

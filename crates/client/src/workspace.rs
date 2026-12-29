@@ -1,7 +1,9 @@
-//! The note on screen: opening, saving, merging what sync brings in, and closing.
+//! One pane's tabs and the note it shows: opening, saving, merging what sync brings in, and closing. Each window has one.
 
 use std::{
+    cell::RefCell,
     path::PathBuf,
+    rc::Rc,
     sync::{Arc, atomic::Ordering},
     time::{Duration, Instant},
 };
@@ -10,16 +12,18 @@ use editor::{Editor, NoteView, PeerId};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
     App, AppContext, AppLifecyclePhase, Context, Entity, EventEmitter, Global, Subscription,
-    Task, Window,
+    Task, Window, WindowId,
 };
 use myelin_core::{
     doc::{Document, Relation},
     repository::{NodeKind, Snapshot, remote::oauth::now_ms, storage::write_atomic},
 };
+use ui::Layout;
 
 use crate::{
     store::LibraryStore,
     sync::{self, RepoEvent, RepositorySync, SharedRepository},
+    tabs::{Listing, Tab, TabId, Tabs},
     thumbnails::{self, Thumbnails},
     writer::{
         self, Next, Offset, SaveState, ThumbnailDue, Viewport, Viewports, Why, load_document,
@@ -73,8 +77,6 @@ struct Note {
     /// Stored changes waiting for the open text box to close.
     held: Vec<Snapshot>,
     camera: (f32, [f32; 2]),
-    /// Whether the library has shown it, so that its absence means it was removed.
-    listed: bool,
     _observe: Subscription,
 }
 
@@ -83,17 +85,22 @@ pub struct Workspace {
     sync: Entity<RepositorySync>,
     store: Entity<LibraryStore>,
     thumbnails: Entity<Thumbnails>,
+    window: WindowId,
+    tabs: Tabs,
+    /// A torn-off window goes with its last tab.
+    closes_when_empty: bool,
+    /// Its window is gone, so it only waits for its notes to be stored.
+    retired: bool,
+    /// Of the active tab.
     state: OpenState,
     /// The key of the note on screen.
     current: Option<u64>,
     notes: Vec<Note>,
     next_key: u64,
     opening: Option<Task<()>>,
-    /// Closed by a delete that can still be undone.
-    reopen: Option<String>,
-    /// The library showed the note that failed to open, so its absence means it was removed.
-    failed_listed: bool,
-    viewports: Viewports,
+    /// Another window stored the note being read, so what was read may be stale.
+    reread: bool,
+    viewports: Rc<RefCell<Viewports>>,
     viewport_path: Option<PathBuf>,
     viewport_timer: Option<Task<()>>,
     changes: mpsc::UnboundedSender<u64>,
@@ -106,39 +113,63 @@ struct Replaced(u64);
 
 impl EventEmitter<Replaced> for Workspace {}
 
-struct GlobalWorkspace(Entity<Workspace>);
+/// The user asked for a file, so it should be on screen rather than whatever page is over it.
+pub struct Opened;
 
-impl Global for GlobalWorkspace {}
+impl EventEmitter<Opened> for Workspace {}
 
-/// Needs `sync::init` first. The global keeps the open note alive past its window, for the quit hook.
+/// Every window's. They are kept past their windows until their notes are stored.
+#[derive(Default)]
+struct Workspaces(Vec<Entity<Workspace>>);
+
+impl Global for Workspaces {}
+
+/// Needs `sync::init` first.
 pub fn init(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> Entity<Workspace> {
     let editor = editor.clone();
-    let workspace = cx.new(|cx| Workspace::new(editor, window, cx));
-    cx.set_global(GlobalWorkspace(workspace.clone()));
+    let first = cx.default_global::<Workspaces>().0.first().cloned();
+    let workspace = cx.new(|cx| Workspace::new(editor, first, window, cx));
+    cx.global_mut::<Workspaces>().0.push(workspace.clone());
     let quitting = workspace.downgrade();
     cx.on_app_quit(move |cx| {
         quitting.update(cx, |w, cx| w.flush(true, cx)).ok();
         async {}
     })
     .detach();
+    let closing = workspace.downgrade();
+    window.on_window_should_close(cx, move |window, cx| {
+        closing.update(cx, |w, cx| w.retire(window, cx)).ok();
+        true
+    });
     workspace
 }
 
 /// `None` in a window without a library, such as a settings test.
-pub fn try_global(cx: &App) -> Option<Entity<Workspace>> {
-    cx.try_global::<GlobalWorkspace>().map(|w| w.0.clone())
-}
-
-pub fn global(cx: &App) -> Entity<Workspace> {
-    cx.global::<GlobalWorkspace>().0.clone()
+pub fn of(window: WindowId, cx: &App) -> Option<Entity<Workspace>> {
+    let all = &cx.try_global::<Workspaces>()?.0;
+    all.iter().find(|w| w.read(cx).window == window).cloned()
 }
 
 impl Workspace {
-    fn new(editor: Entity<Editor>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    /// Shares the library, the thumbnails and the viewports with `first`, an open window's.
+    fn new(
+        editor: Entity<Editor>,
+        first: Option<Entity<Self>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let sync = sync::global(cx);
         let data = platform_adapter::app_data_dir();
-        let thumbnails = thumbnails::init(data.as_ref().map(|d| d.join(THUMBNAIL_DIR)), cx);
-        let store = cx.new(|cx| LibraryStore::new(sync.clone(), thumbnails.clone(), cx));
+        let shared = first.map(|w| {
+            let w = w.read(cx);
+            (w.thumbnails.clone(), w.store.clone(), w.viewports.clone())
+        });
+        let load_viewports = shared.is_none();
+        let (thumbnails, store, viewports) = shared.unwrap_or_else(|| {
+            let thumbnails = thumbnails::init(data.as_ref().map(|d| d.join(THUMBNAIL_DIR)), cx);
+            let store = cx.new(|cx| LibraryStore::new(sync.clone(), thumbnails.clone(), cx));
+            (thumbnails, store, Rc::default())
+        });
         cx.subscribe_in(&sync, window, Self::on_repository).detach();
         cx.subscribe_in(&cx.entity(), window, Self::on_replaced)
             .detach();
@@ -171,7 +202,7 @@ impl Workspace {
         .detach();
 
         let viewport_path = data.map(|d| d.join(VIEWPORT_FILE));
-        if let Some(path) = viewport_path.clone() {
+        if let Some(path) = viewport_path.clone().filter(|_| load_viewports) {
             let read = sync.read(cx).run(cx, move || {
                 std::fs::read(path)
                     .map(|bytes| parse_viewports(&bytes))
@@ -180,8 +211,9 @@ impl Workspace {
             cx.spawn(async move |this, cx| {
                 let Ok(stored) = read.await else { return };
                 this.update(cx, |this, _| {
+                    let mut viewports = this.viewports.borrow_mut();
                     for (id, viewport) in stored {
-                        this.viewports.entry(id).or_insert(viewport);
+                        viewports.entry(id).or_insert(viewport);
                     }
                 })
                 .ok();
@@ -194,14 +226,17 @@ impl Workspace {
             sync,
             store,
             thumbnails,
+            window: window.window_handle().window_id(),
+            tabs: Tabs::default(),
+            closes_when_empty: false,
+            retired: false,
             state: OpenState::Closed,
             current: None,
             notes: Vec::new(),
             next_key: 0,
             opening: None,
-            reopen: None,
-            failed_listed: false,
-            viewports: Viewports::new(),
+            reread: false,
+            viewports,
             viewport_path,
             viewport_timer: None,
             changes,
@@ -210,12 +245,24 @@ impl Workspace {
         }
     }
 
+    pub fn editor(&self) -> &Entity<Editor> {
+        &self.editor
+    }
+
     pub fn library_store(&self) -> &Entity<LibraryStore> {
         &self.store
     }
 
     pub fn state(&self) -> &OpenState {
         &self.state
+    }
+
+    pub fn tabs(&self) -> &Tabs {
+        &self.tabs
+    }
+
+    pub fn close_when_empty(&mut self) {
+        self.closes_when_empty = true;
     }
 
     /// The id of the note on screen.
@@ -231,10 +278,98 @@ impl Workspace {
         self.notes.iter().position(|n| n.key == key)
     }
 
-    /// Opens a note of the current repository. A later call cancels one still loading.
+    /// Shows a file of the current repository in its tab, or in a new one. A later call cancels one still loading.
     pub fn open_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.reopen = None;
+        let title = match self.listing(id, cx) {
+            Listing::Shown(title) => Some(title),
+            _ => None,
+        };
+        // A phone has no strip to switch with.
+        for tab in self.tabs.open(id, title, Layout::get(cx).phone()) {
+            self.release(&tab.id, cx);
+        }
+        self.load(id, window, cx);
+        cx.emit(Opened);
+    }
+
+    pub fn activate_tab(&mut self, key: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tabs.activate(key) {
+            self.show_active(window, cx);
+            cx.emit(Opened);
+        }
+    }
+
+    pub fn close_tab(&mut self, key: TabId, window: &mut Window, cx: &mut Context<Self>) {
+        let active = self.tabs.active().map(|t| t.key);
+        let Some(tab) = self.tabs.close(key) else {
+            return;
+        };
+        self.release(&tab.id, cx);
+        if active == Some(key) {
+            self.show_active(window, cx);
+        }
+        self.close_if_empty(window, cx);
+        cx.notify();
+    }
+
+    /// Moves a tab to the gap before the one now at `slot`.
+    pub fn move_tab(&mut self, key: TabId, slot: usize, cx: &mut Context<Self>) {
+        if self.tabs.reorder(key, slot) {
+            cx.notify();
+        }
+    }
+
+    /// Shows the home page, leaving the tabs open.
+    pub fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tabs.show_home();
+        self.show_active(window, cx);
+    }
+
+    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(id) = self.tabs.active().map(|t| t.id.clone()) {
+            return self.load(&id, window, cx);
+        }
         self.opening = None;
+        self.close(window, cx);
+        self.state = OpenState::Closed;
+        cx.notify();
+    }
+
+    fn close_if_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.closes_when_empty && self.tabs.list().is_empty() {
+            self.retire(window, cx);
+            window.remove_window();
+        }
+    }
+
+    /// What only an open tab keeps going: a recording.
+    fn release(&mut self, id: &str, cx: &mut Context<Self>) {
+        let notes = self.notes.iter().filter(|n| n.id == id);
+        let recording: Vec<_> = notes
+            .filter(|n| n.view.recording(cx))
+            .map(|n| (n.key, n.view.clone()))
+            .collect();
+        for (key, view) in recording {
+            view.stop_recording(cx);
+            self.capture(key, Why::Leave, cx);
+        }
+        self.prune(cx);
+    }
+
+    fn listing(&self, id: &str, cx: &App) -> Listing {
+        let Some(library) = self.store.read(cx).library() else {
+            return Listing::Absent;
+        };
+        match library.slot(id).and_then(|slot| library.handles(slot)) {
+            Some((_, name)) => Listing::Shown(name.to_string()),
+            None if library.contains(id) => Listing::Hidden,
+            None => Listing::Absent,
+        }
+    }
+
+    fn load(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.opening = None;
+        self.reread = false;
         if self.current() == Some(id) {
             self.state = OpenState::Open(id.to_owned());
             return cx.notify();
@@ -300,14 +435,6 @@ impl Workspace {
         }));
     }
 
-    pub fn close_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.opening = None;
-        self.reopen = None;
-        self.close(window, cx);
-        self.state = OpenState::Closed;
-        cx.notify();
-    }
-
     /// Whether a pending delete covers the node.
     fn hidden(&self, id: &str, cx: &App) -> bool {
         self.store
@@ -345,16 +472,12 @@ impl Workspace {
                 let _ = changes.unbounded_send(key);
             })
         });
-        if let Some(v) = self.viewports.get(&id) {
+        let viewport = self.viewports.borrow().get(&id).copied();
+        if let Some(v) = viewport {
             view.set_camera(v.zoom, [v.offset.x, v.offset.y], cx);
         }
         self.show(view.clone(), window, cx);
         let observe = view.observe(cx, move |this, cx| this.viewed(key, cx));
-        let listed = self
-            .store
-            .read(cx)
-            .library()
-            .is_some_and(|l| l.slot(&id).is_some());
         self.notes.push(Note {
             key,
             id: id.clone(),
@@ -367,7 +490,6 @@ impl Workspace {
             thumbnail: ThumbnailDue::default(),
             thumbnail_timer: None,
             held: Vec::new(),
-            listed,
             _observe: observe,
         });
         self.current = Some(key);
@@ -376,6 +498,9 @@ impl Workspace {
         }
         self.state = OpenState::Open(id);
         self.prune(cx);
+        if std::mem::take(&mut self.reread) {
+            self.merge(key, cx);
+        }
         cx.notify();
     }
 
@@ -426,8 +551,6 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close(window, cx);
-        let library = self.store.read(cx).library();
-        self.failed_listed = library.is_some_and(|l| l.slot(id).is_some());
         self.state = OpenState::Failed(id.to_owned(), error);
         cx.notify();
     }
@@ -444,6 +567,44 @@ impl Workspace {
             }
             let note = self.notes.remove(i);
             self.discard(note.view, cx);
+        }
+        if self.retired && self.notes.is_empty() {
+            let me = cx.entity_id();
+            cx.defer(move |cx| {
+                let all = &mut cx.global_mut::<Workspaces>().0;
+                // The last one stays for the quit hook, which also commits deletes.
+                if all.len() > 1 {
+                    all.retain(|w| w.entity_id() != me);
+                }
+            });
+        }
+    }
+
+    /// Lets go of everything the window showed, which is about to close.
+    fn retire(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for tab in self.tabs.list().to_vec() {
+            self.release(&tab.id, cx);
+        }
+        self.tabs.clear();
+        self.show_active(window, cx);
+        self.viewport_timer = None;
+        self.write_viewports(cx);
+        self.retired = true;
+        self.prune(cx);
+    }
+
+    /// Tells the other windows that a note they may show too has changed: they share its file, not its document.
+    fn stored(&self, id: &str, cx: &mut Context<Self>) {
+        let all = cx.global::<Workspaces>().0.iter();
+        let others: Vec<_> = all.filter(|w| **w != cx.entity()).cloned().collect();
+        for other in others {
+            other.update(cx, |w, cx| {
+                w.reread |= w.state == OpenState::Loading(id.to_owned());
+                let notes = w.notes.iter().filter(|n| n.id == id);
+                for key in notes.map(|n| n.key).collect::<Vec<_>>() {
+                    w.merge(key, cx);
+                }
+            });
         }
     }
 
@@ -618,6 +779,7 @@ impl Workspace {
         match next {
             Next::Done => {
                 self.save_failing = false;
+                self.stored(&self.notes[i].id, cx);
                 // Edits made while it ran.
                 if self.notes[i].save.dirty() && self.notes[i].timer.is_none() {
                     let now = cx.background_executor().now();
@@ -679,7 +841,9 @@ impl Workspace {
             zoom,
             offset: Offset { x, y },
         };
-        self.viewports.insert(self.notes[i].id.clone(), viewport);
+        self.viewports
+            .borrow_mut()
+            .insert(self.notes[i].id.clone(), viewport);
         self.viewport_timer = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(VIEWPORT_DELAY).await;
             this.update(cx, |this, cx| this.write_viewports(cx)).ok();
@@ -690,7 +854,7 @@ impl Workspace {
         let Some(path) = self.viewport_path.clone() else {
             return;
         };
-        let viewports = self.viewports.clone();
+        let viewports = self.viewports.borrow().clone();
         drop(self.sync.read(cx).run(cx, move || {
             let written = serde_json::to_vec(&viewports)
                 .map_err(std::io::Error::other)
@@ -732,7 +896,7 @@ impl Workspace {
                     && delta.content.contains(id)
                 {
                     let id = id.clone();
-                    self.open_note(&id, window, cx);
+                    self.load(&id, window, cx);
                 }
             }
             RepoEvent::Switched => {
@@ -741,12 +905,14 @@ impl Workspace {
                         note.view.stop_recording(cx);
                     }
                 }
-                self.close_note(window, cx);
+                self.tabs.clear();
+                self.show_active(window, cx);
                 let keys: Vec<u64> = self.notes.iter().map(|n| n.key).collect();
                 for key in keys {
                     self.capture(key, Why::Leave, cx);
                 }
                 self.prune(cx);
+                self.close_if_empty(window, cx);
             }
             RepoEvent::Opened { .. } => {}
         }
@@ -819,7 +985,7 @@ impl Workspace {
             let opening_another = matches!(self.state, OpenState::Loading(_));
             self.close(window, cx);
             if !opening_another {
-                self.open_note(&id, window, cx);
+                self.load(&id, window, cx);
             }
         } else {
             let note = self.notes.remove(i);
@@ -840,59 +1006,24 @@ impl Workspace {
 
     /// Closes what a delete took away, and reopens it if the delete is undone.
     fn check_visible(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let store = self.store.read(cx);
-        let (Some(library), Some(repository)) = (store.library(), store.repository()) else {
+        if self.store.read(cx).library().is_none() {
             return;
-        };
-        let mut gone = Vec::new();
-        for n in &mut self.notes {
-            if !Arc::ptr_eq(&n.repository, repository) {
-                continue;
-            }
-            if library.slot(&n.id).is_some() {
-                n.listed = true;
-            } else if n.listed {
-                gone.push((n.key, n.view.clone(), library.contains(&n.id), n.id.clone()));
-            }
         }
-        // `Some` once the file the failure is about has been deleted.
-        let mut failed_gone = None;
-        if let OpenState::Failed(id, _) = &self.state {
-            if library.slot(id).is_some() {
-                self.failed_listed = true;
-            } else if self.failed_listed {
-                failed_gone = Some(library.contains(id).then(|| id.clone()));
-            }
+        let mut tabs = std::mem::take(&mut self.tabs);
+        let was = tabs.active().map(|t| t.key);
+        let (gone, changed) = tabs.follow(|id| self.listing(id, cx));
+        self.tabs = tabs;
+        for Tab { id, .. } in &gone {
+            self.release(id, cx);
         }
-        let back = self
-            .reopen
-            .as_ref()
-            .filter(|id| library.slot(id).is_some())
-            .cloned();
-        if let Some(reopen) = failed_gone {
-            self.reopen = reopen;
-            self.state = OpenState::Closed;
+        if self.tabs.active().map(|t| t.key) != was {
+            self.show_active(window, cx);
+        }
+        if !gone.is_empty() {
+            self.close_if_empty(window, cx);
+        }
+        if changed {
             cx.notify();
-        }
-        for (key, view, hidden, id) in gone {
-            if view.recording(cx) {
-                view.stop_recording(cx);
-            }
-            if Some(key) == self.current {
-                self.close(window, cx);
-                self.opening = None;
-                self.state = OpenState::Closed;
-                self.reopen = hidden.then_some(id);
-                cx.notify();
-            } else {
-                self.capture(key, Why::Leave, cx);
-            }
-        }
-        self.prune(cx);
-        if let Some(id) = back
-            && self.current.is_none()
-        {
-            self.open_note(&id, window, cx);
         }
     }
 

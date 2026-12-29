@@ -155,8 +155,8 @@ pub struct CanvasView {
     pen_buf: Vec<(PenSample, Instant)>,
     touch_buf: Vec<(TouchEvent, Instant)>,
     gpu: Option<Gpu>,
-    /// The window size the last frame drew for, in logical pixels.
-    viewport: Option<[f32; 2]>,
+    /// The window size the last frame drew for, in logical pixels, and how much of its left was covered.
+    viewport: Option<([f32; 2], f32)>,
     /// Stands in for the GPU's page renderer so headless tests reach page controls.
     pub(crate) headless_page: Option<PageRenderer>,
     edit: Edit,
@@ -239,12 +239,25 @@ type Feeds = (
     Rc<Feed<PencilGesture>>,
 );
 
-/// Width of the window's left edge that another panel covers. The canvas still draws under it, so only what must
+/// Width of each window's left edge that another panel covers. The canvas still draws under it, so only what must
 /// stay reachable moves clear.
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct Covered(pub f32);
+#[derive(Default)]
+pub struct Covered(HashMap<gpui::WindowId, f32>);
 
 impl gpui::Global for Covered {}
+
+impl Covered {
+    pub fn get(window: &Window, cx: &App) -> f32 {
+        let id = window.window_handle().window_id();
+        let all = cx.try_global::<Self>();
+        all.and_then(|c| c.0.get(&id).copied()).unwrap_or_default()
+    }
+
+    pub fn set(width: f32, window: &Window, cx: &mut App) {
+        let id = window.window_handle().window_id();
+        cx.default_global::<Self>().0.insert(id, width);
+    }
+}
 
 /// The system's safe area and keyboard, republished because the platform's stream has one subscriber, the canvas.
 #[derive(Clone, Default)]
@@ -252,15 +265,15 @@ pub struct Insets(pub WindowInsets);
 
 impl gpui::Global for Insets {}
 
-pub(crate) fn covered(cx: &App) -> f32 {
-    cx.try_global::<Covered>().map_or(0.0, |c| c.0)
+pub(crate) fn covered(window: &Window, cx: &App) -> f32 {
+    Covered::get(window, cx)
 }
 
 /// The middle of the uncovered part of the window.
 pub(crate) fn visible_center(window: &Window, cx: &App) -> [f32; 2] {
     let v = window.viewport_size();
     [
-        (v.width.as_f32() + covered(cx)) / 2.0,
+        (v.width.as_f32() + covered(window, cx)) / 2.0,
         v.height.as_f32() / 2.0,
     ]
 }
@@ -268,7 +281,7 @@ pub(crate) fn visible_center(window: &Window, cx: &App) -> [f32; 2] {
 /// A size whose middle is `visible_center`, for camera and placement calls that centre in the viewport.
 pub(crate) fn centring_size(window: &Window, cx: &App) -> [f32; 2] {
     let v = window.viewport_size();
-    [v.width.as_f32() + covered(cx), v.height.as_f32()]
+    [v.width.as_f32() + covered(window, cx), v.height.as_f32()]
 }
 
 /// Subscribes to the platform's input and insets, which have one subscriber: the canvas on screen.
@@ -455,6 +468,11 @@ impl NoteView {
 }
 
 impl CanvasView {
+    /// The pen goes to whichever canvas asked last, so the active window's has to ask again.
+    pub(crate) fn take_input(&mut self, cx: &mut Context<Self>) {
+        (self.pen, self.touch, self.pencil) = subscribe_input(cx);
+    }
+
     /// Takes over from the canvas that was on screen.
     pub(crate) fn adopt(
         &mut self,
@@ -462,7 +480,7 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        (self.pen, self.touch, self.pencil) = subscribe_input(cx);
+        self.take_input(cx);
         window.focus(&self.focus, cx);
         self.session.take_choices(&from.session);
         self.insets = from.insets.clone();
@@ -816,7 +834,7 @@ impl CanvasView {
         let vp = window.viewport_size();
         let vp = [vp.width.as_f32(), vp.height.as_f32()];
         gpu.target.resize(&gpu.ctx, target_size(window));
-        self.viewport = Some(vp);
+        self.viewport = Some((vp, covered(window, cx)));
         let started = Instant::now();
         gpu.textures.begin_frame(gpu.ctx.device(), gpu.ctx.queue());
         let scene = Scene::window(&self.doc, &self.session, vp, window.scale_factor(), cx);
@@ -884,8 +902,10 @@ impl Render for CanvasView {
         self.ensure_gpu(window);
         self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
         let vp = window.viewport_size();
-        self.session.visible =
-            Some([[covered(cx), 0.0], [vp.width.as_f32(), vp.height.as_f32()]]);
+        self.session.visible = Some([
+            [covered(window, cx), 0.0],
+            [vp.width.as_f32(), vp.height.as_f32()],
+        ]);
         self.session.flag_types = crate::blocks::flag::types(cx);
         self.session.flag_pdf_label = ui::t!(
             cx,
@@ -982,7 +1002,7 @@ impl Render for CanvasView {
             }),
         };
 
-        let text_bar = self.text_bar(&th, cx);
+        let text_bar = self.text_bar(&th, window, cx);
         let code_ui = code::ui::overlay(self, window, &th, cx);
         let pdf_ui = self.pdf_ui.view(&self.doc, &self.session, window, cx);
 

@@ -111,7 +111,12 @@ impl CanvasView {
     }
 
     /// Above the styled box, or at the top of the view for the text tool's defaults.
-    pub(super) fn text_bar(&self, th: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn text_bar(
+        &self,
+        th: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let target = self.styled_box();
         if target.is_none() && self.session.tool != Tool::Text {
             return None;
@@ -218,13 +223,13 @@ impl CanvasView {
         Some(match at {
             Some([x, y]) => div()
                 .absolute()
-                .left(px(x.max(covered(cx) + 4.0)))
+                .left(px(x.max(covered(window, cx) + 4.0)))
                 .top(px((y - 40.0).max(4.0)))
                 .child(bar),
             None => div()
                 .absolute()
                 .top(px(8.0))
-                .left(px(covered(cx)))
+                .left(px(covered(window, cx)))
                 .right_0()
                 .flex()
                 .justify_center()

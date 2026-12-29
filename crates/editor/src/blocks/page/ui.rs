@@ -1000,11 +1000,11 @@ impl PageEditor {
         if let Some(menu) = self.language_menu(entity, doc, window, cx) {
             out = out.child(menu);
         }
-        match self.toolbar(entity, doc, ink, paper, cx) {
+        match self.toolbar(entity, doc, ink, paper, window, cx) {
             Some(bar) => out = out.child(bar),
             None => self.spacing_open.set(false),
         }
-        if let Some(bar) = self.table_bar(entity, doc, ink, paper, cx) {
+        if let Some(bar) = self.table_bar(entity, doc, ink, paper, window, cx) {
             out = out.child(bar);
         }
         out.into_any_element()
@@ -1065,7 +1065,7 @@ impl PageEditor {
                     .w(px(240.0))
                     .text_size(th.tokens.text.small),
                 window,
-                below.x.max(px(covered(cx) + 8.0)),
+                below.x.max(px(covered(window, cx) + 8.0)),
                 [above.y, below.y],
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -1102,7 +1102,7 @@ impl PageEditor {
         Some((
             at.x.as_f32()
                 .min(vp.width.as_f32() - w - 8.0)
-                .max(covered(cx) + 8.0),
+                .max(covered(window, cx) + 8.0),
             (at.y.as_f32() + 6.0)
                 .min(vp.height.as_f32() - POPOVER_H - 8.0)
                 .max(8.0),
@@ -1314,7 +1314,7 @@ impl PageEditor {
                     .w(px(200.0))
                     .text_size(th.tokens.text.small),
                 window,
-                below.x.max(px(covered(cx) + 8.0)),
+                below.x.max(px(covered(window, cx) + 8.0)),
                 [above.y, below.y],
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -1414,6 +1414,7 @@ impl PageEditor {
         doc: &Document,
         ink: Hsla,
         paper: Hsla,
+        window: &Window,
         cx: &App,
     ) -> Option<gpui::Div> {
         let cr = self.ed.cell_ref()?;
@@ -1434,7 +1435,7 @@ impl PageEditor {
             }
         };
         let bar = panel(ink, paper, 8.0)
-            .left(at.x.max(px(covered(cx) + 8.0)))
+            .left(at.x.max(px(covered(window, cx) + 8.0)))
             .top((at.y - px(40.0)).max(px(4.0)))
             .p(px(4.0))
             .gap(px(2.0))
@@ -1594,6 +1595,7 @@ impl PageEditor {
         doc: &Document,
         ink: Hsla,
         paper: Hsla,
+        window: &Window,
         cx: &App,
     ) -> Option<gpui::Div> {
         let (lo, hi) = self.ed.sel();
@@ -1644,7 +1646,7 @@ impl PageEditor {
             }
         };
         let bar = panel(ink, paper, 8.0)
-            .left(at.x.max(px(covered(cx) + 8.0)))
+            .left(at.x.max(px(covered(window, cx) + 8.0)))
             .top(at.y)
             .p(px(4.0))
             .gap(px(2.0))

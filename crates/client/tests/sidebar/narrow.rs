@@ -56,7 +56,7 @@ fn narrow(name: &str) -> (Desk, Ids) {
     (start(&data, 600., 720.), ids)
 }
 
-fn mobile(name: &str, width: f32, height: f32) -> (Desk, Ids) {
+pub fn mobile(name: &str, width: f32, height: f32) -> (Desk, Ids) {
     let data = home(name);
     let ids = fill(&data);
     let mut repo = Repository::open(FsStorage(root(&data))).unwrap();
@@ -78,7 +78,7 @@ fn item(id: &str) -> String {
 }
 
 impl Desk {
-    fn resize(&mut self, width: f32, height: f32) {
+    pub fn resize(&mut self, width: f32, height: f32) {
         self.ui
             .cx
             .update_window(self.ui.window, |_, window, cx| {
@@ -89,7 +89,7 @@ impl Desk {
         self.settle();
     }
 
-    fn touch(&mut self, phase: TouchPhase, position: Point<Pixels>) {
+    pub fn touch(&mut self, phase: TouchPhase, position: Point<Pixels>) {
         self.dispatch(vec![PlatformInput::Touch(TouchEvent {
             id: TouchId(1),
             phase,
@@ -99,7 +99,7 @@ impl Desk {
         })]);
     }
 
-    fn tap(&mut self, id: &str) {
+    pub fn tap(&mut self, id: &str) {
         let at = self.center(id);
         self.touch(TouchPhase::Started, at);
         self.touch(TouchPhase::Ended, at);

@@ -354,11 +354,16 @@ impl Harness {
     }
 }
 
-/// Runs each case in order and exits non-zero on the first panic, for `harness = false` binaries.
+/// Runs each case in order and exits non-zero on the first panic, for `harness = false` binaries. Arguments pick cases by part of their name.
 pub fn run(cases: &[(&str, fn())]) {
+    let picked: Vec<_> = std::env::args().skip(1).collect();
+    let mut passed = 0;
     for (name, case) in cases {
-        println!("test {name} ...");
-        case();
+        if picked.is_empty() || picked.iter().any(|p| name.contains(p.as_str())) {
+            println!("test {name} ...");
+            case();
+            passed += 1;
+        }
     }
-    println!("{} passed", cases.len());
+    println!("{passed} passed");
 }

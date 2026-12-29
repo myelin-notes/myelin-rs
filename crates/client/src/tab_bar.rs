@@ -12,7 +12,8 @@ use crate::settings::Settings;
 use crate::{
     home::{Home, HomeEvent},
     sidebar::{self, Sidebar, SidebarEvent, SyncLine},
-    workspace::{self, OpenState, Workspace},
+    tab_strip::{self, TabStrip},
+    workspace::{self, OpenState, Opened, Workspace},
 };
 #[cfg(not(target_family = "wasm"))]
 use futures::StreamExt;
@@ -26,6 +27,7 @@ struct LibraryViews {
     sidebar: Entity<Sidebar>,
     sync_line: Entity<SyncLine>,
     home: Entity<Home>,
+    tabs: Entity<TabStrip>,
     workspace: Entity<Workspace>,
     /// No note is open, so the home page stands where the canvas would.
     at_home: bool,
@@ -34,6 +36,25 @@ struct LibraryViews {
     drawer_focus: FocusHandle,
     /// What had the keys before the drawer took them.
     drawer_opener: Option<FocusHandle>,
+}
+
+#[cfg(not(target_family = "wasm"))]
+gpui::actions!(tabs, [CloseTab]);
+
+#[cfg(not(target_family = "wasm"))]
+pub fn bind_keys(cx: &mut gpui::App) {
+    cx.bind_keys([gpui::KeyBinding::new("secondary-w", CloseTab, None)]);
+    // For the whole app, since a window only hears actions while what has its focus is drawn.
+    cx.on_action(|_: &CloseTab, cx| {
+        cx.defer(|cx| {
+            let shell = cx.active_window().and_then(|w| w.downcast::<Shell>());
+            if let Some(shell) = shell {
+                shell
+                    .update(cx, |shell, window, cx| shell.close_tab(window, cx))
+                    .ok();
+            }
+        })
+    });
 }
 
 /// The window's top bar, overlaid on the editor, or on the home or settings page that replaces it, so the canvas keeps its window-space coordinates.
@@ -60,7 +81,7 @@ impl Shell {
         Layout::update(window, cx);
         let settings = cx.new(|cx| Settings::new(editor.clone(), cx));
         #[cfg(not(target_family = "wasm"))]
-        let library = workspace::try_global(cx).map(|workspace| {
+        let library = workspace::of(window.window_handle().window_id(), cx).map(|workspace| {
             let sidebar =
                 cx.new(|cx| Sidebar::new(editor.clone(), workspace.clone(), window, cx));
             cx.subscribe_in(&sidebar, window, Self::on_sidebar).detach();
@@ -72,6 +93,12 @@ impl Shell {
             .detach();
             cx.observe_in(&workspace, window, Self::on_workspace)
                 .detach();
+            cx.subscribe_in(&workspace, window, |this, _, _: &Opened, window, cx| {
+                this.show_settings(false, window, cx)
+            })
+            .detach();
+            let tabs =
+                cx.new(|cx| TabStrip::new(editor.clone(), workspace.clone(), window, cx));
             let at_home = workspace.read(cx).current().is_none();
             cx.observe_global::<editor::Insets>(|_, cx| cx.notify())
                 .detach();
@@ -94,6 +121,7 @@ impl Shell {
                 sidebar,
                 sync_line: cx.new(SyncLine::new),
                 home,
+                tabs,
                 workspace,
                 at_home,
                 drawer_open: false,
@@ -194,7 +222,7 @@ impl Shell {
             sidebar.update(cx, |s, cx| s.back(window, cx));
         } else {
             let workspace = library.workspace.clone();
-            workspace.update(cx, |w, cx| w.close_note(window, cx));
+            workspace.update(cx, |w, cx| w.show_home(window, cx));
             self.focus_page(window, cx);
         }
     }
@@ -259,6 +287,20 @@ impl Shell {
         cx.notify();
     }
 
+    /// The page over the tab goes first, as in Tauri.
+    #[cfg(not(target_family = "wasm"))]
+    fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.settings_open {
+            return self.show_settings(false, window, cx);
+        }
+        let Some(library) = &self.library else { return };
+        library.workspace.clone().update(cx, |w, cx| {
+            if let Some(key) = w.tabs().active().map(|t| t.key) {
+                w.close_tab(key, window, cx);
+            }
+        });
+    }
+
     #[cfg(not(target_family = "wasm"))]
     fn on_sidebar(
         &mut self,
@@ -269,12 +311,6 @@ impl Shell {
     ) {
         match event {
             SidebarEvent::Opened => {
-                // The editor keeps the focus it was just given.
-                if self.settings_open {
-                    self.settings_open = false;
-                    self.settings.update(cx, |s, cx| s.closed(cx));
-                    cx.notify();
-                }
                 if self.library.as_ref().is_some_and(|l| l.drawer_open) {
                     self.close_drawer(false, window, cx);
                     self.focus_page(window, cx);
@@ -342,7 +378,7 @@ impl Render for Shell {
                 "tab-bar-home",
                 ui::t!(cx, tabBar.library),
                 icons::HOUSE,
-                library.at_home && !self.settings_open,
+                library.workspace.read(cx).tabs().active().is_none() && !self.settings_open,
                 &th,
                 Layout::get(cx),
             )
@@ -351,7 +387,7 @@ impl Render for Shell {
                 this.show_settings(false, window, cx);
                 if let Some(library) = &this.library {
                     let workspace = library.workspace.clone();
-                    workspace.update(cx, |w, cx| w.close_note(window, cx));
+                    workspace.update(cx, |w, cx| w.show_home(window, cx));
                 }
             }))
         });
@@ -402,9 +438,38 @@ impl Render for Shell {
         #[cfg(target_family = "wasm")]
         let covered = 0.;
         // The canvas keeps the whole window; its controls only need to know what is over it.
-        if cx.try_global::<Covered>().is_none_or(|c| c.0 != covered) {
-            window.defer(cx, move |_, cx| cx.set_global(Covered(covered)));
+        if Covered::get(window, cx) != covered {
+            window.defer(cx, move |window, cx| Covered::set(covered, window, cx));
         }
+        #[cfg(not(target_family = "wasm"))]
+        let tabs = self.library.as_ref().map(|l| {
+            if layout.phone() {
+                let active = l.workspace.read(cx).tabs().active();
+                let title = match active.map(|t| t.title.clone()) {
+                    Some(title) => title.into(),
+                    None => ui::t!(cx, tabBar.library),
+                };
+                return ui::named(div(), Role::Heading, "tab-bar-title", title.clone())
+                    .px_2()
+                    .text_center()
+                    .truncate()
+                    .font_family(th.tokens.fonts.ui.clone())
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::MEDIUM)
+                    .text_color(p.fg)
+                    .child(title)
+                    .into_any_element();
+            }
+            l.tabs.update(cx, |t, _| t.covered = self.settings_open);
+            // Down over the bar's bottom line, which the active tab breaks.
+            div()
+                .h(px(tab_strip::TAB_HEIGHT))
+                .mb(px(-1.))
+                .child(l.tabs.clone())
+                .into_any_element()
+        });
+        #[cfg(target_family = "wasm")]
+        let tabs = None::<gpui::Empty>;
         let bar = div()
             .id("tab-bar")
             .occlude()
@@ -419,9 +484,26 @@ impl Render for Shell {
             .flex()
             .items_center()
             .bg(p.surface)
-            .border_b_1()
-            .border_color(p.border)
+            .pb(px(1.))
             .window_control_area(WindowControlArea::Drag)
+            // Windows does this itself for the drag area.
+            .when(cfg!(target_os = "macos"), |d| {
+                d.on_mouse_down(gpui::MouseButton::Left, |e, window, _| {
+                    match e.click_count {
+                        2 => window.titlebar_double_click(),
+                        _ => window.start_window_move(),
+                    }
+                })
+            })
+            .child(
+                div()
+                    .absolute()
+                    .left_0()
+                    .right_0()
+                    .bottom_0()
+                    .h(px(1.))
+                    .bg(p.border),
+            )
             .child(
                 div()
                     .flex()
@@ -431,7 +513,22 @@ impl Render for Shell {
                     .children(toggle)
                     .children(home),
             )
-            .child(div().flex_1())
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .flex_col()
+                    .map(|d| {
+                        if layout.phone() {
+                            d.justify_center()
+                        } else {
+                            d.justify_end()
+                        }
+                    })
+                    .children(tabs),
+            )
             .children(
                 // A phone's settings button is on the library page, as in Tauri.
                 (!phone_library).then(|| div().flex().items_center().px_2().child(settings)),

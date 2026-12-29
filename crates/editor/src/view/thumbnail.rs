@@ -6,7 +6,7 @@ use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget, wgpu};
 use myelin_core::camera::Camera;
 use ui::Theme;
 
-use super::{CanvasView, Editor, NoteView, covered, gpu_state, paint::Scene};
+use super::{CanvasView, Editor, NoteView, gpu_state, paint::Scene};
 use crate::{render::Renderer, textures::Raster};
 
 pub const MAX_SIDE: f32 = 600.0;
@@ -204,7 +204,8 @@ impl NoteView {
 impl CanvasView {
     fn thumbnail(&mut self, leaving: bool, cx: &App) -> Option<Shot> {
         let camera = &self.session.camera;
-        let framing = visible_framing(camera.offset, camera.zoom, self.viewport?, covered(cx))?;
+        let (viewport, covered) = self.viewport?;
+        let framing = visible_framing(camera.offset, camera.zoom, viewport, covered)?;
         let gpu = self.gpu.as_mut()?;
         if gpu.ctx.window.as_ref().is_some_and(|w| w.device_lost()) {
             return None;

@@ -805,7 +805,7 @@ impl Home {
                         cx,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.workspace.update(cx, |w, cx| w.close_note(window, cx));
+                        this.workspace.update(cx, |w, cx| w.show_home(window, cx));
                         // Once the page is gone, onto what replaced it.
                         cx.defer_in(window, |this, window, cx| this.focus(window, cx));
                     })),
