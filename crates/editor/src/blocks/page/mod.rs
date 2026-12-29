@@ -1075,6 +1075,7 @@ impl PageRenderer {
             s.ed.laid = laid;
             s.ed.page_h = page_h;
             (s.origin, s.zoom) = (origin, z);
+            s.shown = session.visible.unwrap_or_default();
             s.saved_colors = session.swatches.list(SwatchTool::Text);
         });
         if state.update(cx, |s, pcx| s.sync_popover(doc, window, pcx)) {

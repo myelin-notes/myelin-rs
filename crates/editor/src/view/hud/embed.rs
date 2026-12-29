@@ -11,7 +11,7 @@ use gpui_elements::editable_text::{
 };
 use ui::{Layout, Theme, icons};
 
-use super::{super::visible_center, Chrome, Popover};
+use super::{Chrome, Popover};
 use crate::blocks::image::{
     Downloaded, ImageFetcher, UrlError, check_download, url_host, web_url,
 };
@@ -133,7 +133,7 @@ impl Chrome {
         };
         let at = match self.popover {
             Some(Popover::Embed(Some(at))) => at,
-            _ => visible_center(window, cx),
+            _ => self.canvas.read(cx).area(window).center(),
         };
         self.canvas
             .update(cx, |c, cx| c.embed_download(&got, at, window, cx));

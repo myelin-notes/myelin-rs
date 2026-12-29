@@ -1,4 +1,4 @@
-//! One pane's tabs and the note it shows: opening, saving, merging what sync brings in, and closing. Each window has one.
+//! A window's panes, their tabs and the notes they show: opening, saving, merging what sync brings in, and closing.
 
 use std::{
     cell::RefCell,
@@ -21,6 +21,7 @@ use myelin_core::{
 use ui::Layout;
 
 use crate::{
+    panes::{Axis, PaneId, Panes, SplitId},
     store::LibraryStore,
     sync::{self, RepoEvent, RepositorySync, SharedRepository},
     tabs::{Listing, Tab, TabId, Tabs},
@@ -62,7 +63,7 @@ pub enum OpenState {
     Failed(String, OpenError),
 }
 
-/// A note whose document is in memory: the one on screen, or one still recording or saving.
+/// A note whose document is in memory: one on screen, or one still recording or saving.
 struct Note {
     key: u64,
     id: String,
@@ -80,26 +81,47 @@ struct Note {
     _observe: Subscription,
 }
 
-pub struct Workspace {
+struct Pane {
+    id: PaneId,
     editor: Entity<Editor>,
-    sync: Entity<RepositorySync>,
-    store: Entity<LibraryStore>,
-    thumbnails: Entity<Thumbnails>,
-    window: WindowId,
     tabs: Tabs,
-    /// A torn-off window goes with its last tab.
-    closes_when_empty: bool,
-    /// Its window is gone, so it only waits for its notes to be stored.
-    retired: bool,
     /// Of the active tab.
     state: OpenState,
     /// The key of the note on screen.
     current: Option<u64>,
-    notes: Vec<Note>,
-    next_key: u64,
     opening: Option<Task<()>>,
     /// Another window stored the note being read, so what was read may be stale.
     reread: bool,
+}
+
+impl Pane {
+    fn new(id: PaneId, editor: Entity<Editor>) -> Self {
+        Self {
+            id,
+            editor,
+            tabs: Tabs::default(),
+            state: OpenState::Closed,
+            current: None,
+            opening: None,
+            reread: false,
+        }
+    }
+}
+
+pub struct Workspace {
+    sync: Entity<RepositorySync>,
+    store: Entity<LibraryStore>,
+    thumbnails: Entity<Thumbnails>,
+    window: WindowId,
+    panes: Vec<Pane>,
+    layout: Panes,
+    focused: PaneId,
+    /// A torn-off window goes with its last tab.
+    closes_when_empty: bool,
+    /// Its window is gone, so it only waits for its notes to be stored.
+    retired: bool,
+    notes: Vec<Note>,
+    next_key: u64,
     viewports: Rc<RefCell<Viewports>>,
     viewport_path: Option<PathBuf>,
     viewport_timer: Option<Task<()>>,
@@ -113,8 +135,8 @@ struct Replaced(u64);
 
 impl EventEmitter<Replaced> for Workspace {}
 
-/// The user asked for a file, so it should be on screen rather than whatever page is over it.
-pub struct Opened;
+/// What this pane shows was asked for, so it should be on screen rather than whatever page is over it.
+pub struct Opened(pub PaneId);
 
 impl EventEmitter<Opened> for Workspace {}
 
@@ -142,6 +164,13 @@ pub fn init(editor: &Entity<Editor>, window: &mut Window, cx: &mut App) -> Entit
         true
     });
     workspace
+}
+
+/// Every pane's, in every window.
+pub fn editors(cx: &App) -> Vec<Entity<Editor>> {
+    let all = cx.try_global::<Workspaces>().into_iter().flat_map(|w| &w.0);
+    all.flat_map(|w| w.read(cx).panes.iter().map(|p| p.editor.clone()))
+        .collect()
 }
 
 /// `None` in a window without a library, such as a settings test.
@@ -221,21 +250,20 @@ impl Workspace {
             .detach();
         }
 
+        let layout = Panes::default();
+        let focused = layout.top_left();
         Self {
-            editor,
+            panes: vec![Pane::new(focused, editor)],
+            layout,
+            focused,
             sync,
             store,
             thumbnails,
             window: window.window_handle().window_id(),
-            tabs: Tabs::default(),
             closes_when_empty: false,
             retired: false,
-            state: OpenState::Closed,
-            current: None,
             notes: Vec::new(),
             next_key: 0,
-            opening: None,
-            reread: false,
             viewports,
             viewport_path,
             viewport_timer: None,
@@ -245,8 +273,31 @@ impl Workspace {
         }
     }
 
+    pub fn panes(&self) -> &Panes {
+        &self.layout
+    }
+
+    pub fn focused(&self) -> PaneId {
+        self.focused
+    }
+
+    fn pane(&self, id: PaneId) -> Option<&Pane> {
+        self.panes.iter().find(|p| p.id == id)
+    }
+
+    /// For a pane known to be there.
+    fn at(&self, id: PaneId) -> usize {
+        let found = self.panes.iter().position(|p| p.id == id);
+        found.expect("a pane of this window")
+    }
+
+    /// The focused pane's, as are `state`, `tabs` and `current`.
     pub fn editor(&self) -> &Entity<Editor> {
-        &self.editor
+        &self.panes[self.at(self.focused)].editor
+    }
+
+    pub fn editor_of(&self, pane: PaneId) -> Option<&Entity<Editor>> {
+        self.pane(pane).map(|p| &p.editor)
     }
 
     pub fn library_store(&self) -> &Entity<LibraryStore> {
@@ -254,11 +305,19 @@ impl Workspace {
     }
 
     pub fn state(&self) -> &OpenState {
-        &self.state
+        &self.panes[self.at(self.focused)].state
+    }
+
+    pub fn state_of(&self, pane: PaneId) -> Option<&OpenState> {
+        self.pane(pane).map(|p| &p.state)
     }
 
     pub fn tabs(&self) -> &Tabs {
-        &self.tabs
+        &self.panes[self.at(self.focused)].tabs
+    }
+
+    pub fn tabs_of(&self, pane: PaneId) -> Option<&Tabs> {
+        self.pane(pane).map(|p| &p.tabs)
     }
 
     pub fn close_when_empty(&mut self) {
@@ -267,76 +326,226 @@ impl Workspace {
 
     /// The id of the note on screen.
     pub fn current(&self) -> Option<&str> {
-        let key = self.current?;
+        self.current_of(self.focused)
+    }
+
+    pub fn current_of(&self, pane: PaneId) -> Option<&str> {
+        let key = self.pane(pane)?.current?;
         self.notes
             .iter()
             .find(|n| n.key == key)
             .map(|n| n.id.as_str())
     }
 
+    /// The pane the note is on screen in.
+    fn showing(&self, key: u64) -> Option<PaneId> {
+        let pane = self.panes.iter().find(|p| p.current == Some(key));
+        pane.map(|p| p.id)
+    }
+
+    fn holding(&self, key: TabId) -> Option<PaneId> {
+        let pane = self.panes.iter().find(|p| p.tabs.index(key).is_some());
+        pane.map(|p| p.id)
+    }
+
     fn index(&self, key: u64) -> Option<usize> {
         self.notes.iter().position(|n| n.key == key)
     }
 
-    /// Shows a file of the current repository in its tab, or in a new one. A later call cancels one still loading.
+    pub fn focus_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if self.focused != pane && self.pane(pane).is_some() {
+            self.focused = pane;
+            cx.notify();
+        }
+    }
+
+    pub fn resize_split(&mut self, split: SplitId, at: f32, cx: &mut Context<Self>) {
+        if self.layout.resize(split, at) {
+            cx.notify();
+        }
+    }
+
+    /// Shows a file of the current repository in its tab, or in a new one in the focused pane. A later call cancels one still loading.
     pub fn open_note(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         let title = match self.listing(id, cx) {
             Listing::Shown(title) => Some(title),
             _ => None,
         };
+        let has = |p: &&Pane| p.tabs.list().iter().any(|t| t.id == id);
+        let pane = self.panes.iter().find(has).map_or(self.focused, |p| p.id);
+        self.focused = pane;
+        let at = self.at(pane);
         // A phone has no strip to switch with.
-        for tab in self.tabs.open(id, title, Layout::get(cx).phone()) {
+        for tab in self.panes[at].tabs.open(id, title, Layout::get(cx).phone()) {
             self.release(&tab.id, cx);
         }
-        self.load(id, window, cx);
-        cx.emit(Opened);
+        self.load(pane, id, window, cx);
+        cx.emit(Opened(pane));
     }
 
     pub fn activate_tab(&mut self, key: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        if self.tabs.activate(key) {
-            self.show_active(window, cx);
-            cx.emit(Opened);
-        }
+        let Some(pane) = self.holding(key) else {
+            return;
+        };
+        self.focused = pane;
+        let at = self.at(pane);
+        self.panes[at].tabs.activate(key);
+        self.show_active(pane, window, cx);
+        cx.emit(Opened(pane));
     }
 
     pub fn close_tab(&mut self, key: TabId, window: &mut Window, cx: &mut Context<Self>) {
-        let active = self.tabs.active().map(|t| t.key);
-        let Some(tab) = self.tabs.close(key) else {
+        let Some(pane) = self.holding(key) else {
             return;
         };
+        let at = self.at(pane);
+        let tabs = &mut self.panes[at].tabs;
+        let active = tabs.active().map(|t| t.key);
+        let Some(tab) = tabs.close(key) else { return };
+        let emptied = tabs.list().is_empty();
         self.release(&tab.id, cx);
-        if active == Some(key) {
-            self.show_active(window, cx);
+        if emptied && self.panes.len() > 1 {
+            self.remove_pane(pane, cx);
+            self.prune(cx);
+        } else {
+            if active == Some(key) {
+                self.show_active(pane, window, cx);
+            }
+            if emptied {
+                cx.emit(Opened(pane));
+                self.close_if_empty(window, cx);
+            }
         }
-        self.close_if_empty(window, cx);
         cx.notify();
     }
 
-    /// Moves a tab to the gap before the one now at `slot`.
-    pub fn move_tab(&mut self, key: TabId, slot: usize, cx: &mut Context<Self>) {
-        if self.tabs.reorder(key, slot) {
+    /// Moves a tab to the gap before the one now at `slot` in `to`, which may be its own pane.
+    pub fn move_tab(
+        &mut self,
+        key: TabId,
+        to: PaneId,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.holding(key) else {
+            return;
+        };
+        if self.pane(to).is_none() {
+            return;
+        }
+        if from != to {
+            return self.transfer(key, (from, false), to, slot, window, cx);
+        }
+        let at = self.at(from);
+        if self.panes[at].tabs.reorder(key, slot) {
             cx.notify();
         }
     }
 
-    /// Shows the home page, leaving the tabs open.
-    pub fn show_home(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.tabs.show_home();
-        self.show_active(window, cx);
+    /// Puts a tab in a new pane beside `target`. Splitting off a pane's only tab from itself leaves it empty.
+    pub fn split_with_tab(
+        &mut self,
+        target: PaneId,
+        axis: Axis,
+        key: TabId,
+        before: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(from) = self.holding(key) else {
+            return;
+        };
+        let Some(new) = self.layout.split(target, axis, before) else {
+            return;
+        };
+        let source = self.panes[self.at(from)].editor.clone();
+        let editor = cx.new(|cx| Editor::new(window, cx));
+        source.update(cx, |source, cx| {
+            editor.update(cx, |e, cx| e.take_choices(source, cx))
+        });
+        sync::bind_swatches(&editor, cx);
+        self.panes.push(Pane::new(new, editor));
+        self.transfer(key, (from, from == target), new, 0, window, cx);
     }
 
-    fn show_active(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.tabs.active().map(|t| t.id.clone()) {
-            return self.load(&id, window, cx);
+    /// The source lets go of the note before the target shows it, so only one pane ever has it on screen.
+    fn transfer(
+        &mut self,
+        key: TabId,
+        // Whether the source stays even if this empties it.
+        (from, keep): (PaneId, bool),
+        to: PaneId,
+        slot: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let at = self.at(from);
+        let was_active = self.panes[at].tabs.active().map(|t| t.key) == Some(key);
+        let Some(tab) = self.panes[at].tabs.close(key) else {
+            return;
+        };
+        self.focused = to;
+        let removed = !keep && self.panes[at].tabs.list().is_empty();
+        if removed {
+            self.remove_pane(from, cx);
+        } else if was_active {
+            self.blank(from, window, cx);
         }
-        self.opening = None;
-        self.close(window, cx);
-        self.state = OpenState::Closed;
+        let at = self.at(to);
+        self.panes[at].tabs.insert(tab, slot);
+        self.show_active(to, window, cx);
+        if !removed && was_active {
+            self.show_active(from, window, cx);
+        }
+        self.prune(cx);
+        cx.emit(Opened(to));
+        cx.notify();
+    }
+
+    /// Takes a pane away from the tree. The caller prunes, once any note that is moving is on screen again.
+    fn remove_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        if !self.layout.remove(pane) {
+            return;
+        }
+        self.leave(pane, cx);
+        let gone = self.panes.remove(self.at(pane));
+        gone.editor.update(cx, |e, cx| e.hide(cx));
+        if self.focused == pane {
+            self.focused = self.layout.ids()[0];
+        }
+        let at = self.at(self.focused);
+        self.panes[at].tabs.inherit(gone.tabs);
+        cx.notify();
+    }
+
+    /// Shows the home page, leaving the tabs open.
+    pub fn show_home(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.pane(pane).is_none() {
+            return;
+        }
+        self.focused = pane;
+        let at = self.at(pane);
+        self.panes[at].tabs.show_home();
+        self.show_active(pane, window, cx);
+        cx.emit(Opened(pane));
+    }
+
+    fn show_active(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.at(pane);
+        if let Some(id) = self.panes[at].tabs.active().map(|t| t.id.clone()) {
+            return self.load(pane, &id, window, cx);
+        }
+        self.panes[at].opening = None;
+        self.close(pane, window, cx);
+        let at = self.at(pane);
+        self.panes[at].state = OpenState::Closed;
         cx.notify();
     }
 
     fn close_if_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.closes_when_empty && self.tabs.list().is_empty() {
+        let empty = matches!(&self.panes[..], [only] if only.tabs.list().is_empty());
+        if self.closes_when_empty && empty {
             self.retire(window, cx);
             window.remove_window();
         }
@@ -367,15 +576,16 @@ impl Workspace {
         }
     }
 
-    fn load(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.opening = None;
-        self.reread = false;
-        if self.current() == Some(id) {
-            self.state = OpenState::Open(id.to_owned());
+    fn load(&mut self, pane: PaneId, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let at = self.at(pane);
+        self.panes[at].opening = None;
+        self.panes[at].reread = false;
+        if self.current_of(pane) == Some(id) {
+            self.panes[at].state = OpenState::Open(id.to_owned());
             return cx.notify();
         }
         let Some(repository) = self.sync.read(cx).repository().cloned() else {
-            return self.fail(id, OpenError::NotReady, window, cx);
+            return self.fail(pane, id, OpenError::NotReady, window, cx);
         };
         // Still recording or saving: that copy is the note.
         if let Some(note) = self
@@ -384,17 +594,17 @@ impl Workspace {
             .find(|n| n.id == id && Arc::ptr_eq(&n.repository, &repository))
         {
             let (key, view) = (note.key, note.view.clone());
-            self.leave(cx);
-            self.show(view, window, cx);
-            self.current = Some(key);
-            self.state = OpenState::Open(id.to_owned());
+            self.leave(pane, cx);
+            self.show(pane, view, window, cx);
+            self.panes[at].current = Some(key);
+            self.panes[at].state = OpenState::Open(id.to_owned());
             self.prune(cx);
             return cx.notify();
         }
         if self.hidden(id, cx) {
-            return self.fail(id, OpenError::Missing, window, cx);
+            return self.fail(pane, id, OpenError::Missing, window, cx);
         }
-        self.state = OpenState::Loading(id.to_owned());
+        self.panes[at].state = OpenState::Loading(id.to_owned());
         cx.notify();
         let (node, reading) = (id.to_owned(), repository.clone());
         let read = self.sync.read(cx).run(cx, move || {
@@ -416,7 +626,7 @@ impl Workspace {
         });
         let peer = cx.try_global::<PeerId>().map(|p| p.0.clone());
         let id = id.to_owned();
-        self.opening = Some(cx.spawn_in(window, async move |this, cx| {
+        self.panes[at].opening = Some(cx.spawn_in(window, async move |this, cx| {
             let Ok(read) = read.await else { return };
             let loaded = match read {
                 Ok((bytes, media)) => cx
@@ -428,8 +638,8 @@ impl Workspace {
                 Err(e) => Err(e),
             };
             this.update_in(cx, |this, window, cx| match loaded {
-                Ok(doc) => this.show_loaded(id, repository, doc, window, cx),
-                Err(e) => this.fail(&id, e, window, cx),
+                Ok(doc) => this.show_loaded(pane, id, repository, doc, window, cx),
+                Err(e) => this.fail(pane, &id, e, window, cx),
             })
             .ok();
         }));
@@ -445,6 +655,7 @@ impl Workspace {
 
     fn show_loaded(
         &mut self,
+        pane: PaneId,
         id: String,
         repository: SharedRepository,
         doc: Document,
@@ -452,9 +663,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         if self.hidden(&id, cx) {
-            return self.fail(&id, OpenError::Missing, window, cx);
+            return self.fail(pane, &id, OpenError::Missing, window, cx);
         }
-        self.leave(cx);
+        self.leave(pane, cx);
         let key = self.next_key;
         self.next_key += 1;
         let save = SaveState::new(&doc);
@@ -463,7 +674,8 @@ impl Workspace {
             .iter()
             .all(|l| l.strokes() == 0 && doc.blocks(l.id).is_empty());
         let (flag, changes) = (save.flag(), self.changes.clone());
-        let view = self
+        let at = self.at(pane);
+        let view = self.panes[at]
             .editor
             .update(cx, |e, cx| e.new_view(Some(doc), window, cx));
         view.edit_document(cx, |doc| {
@@ -476,7 +688,7 @@ impl Workspace {
         if let Some(v) = viewport {
             view.set_camera(v.zoom, [v.offset.x, v.offset.y], cx);
         }
-        self.show(view.clone(), window, cx);
+        self.show(pane, view.clone(), window, cx);
         let observe = view.observe(cx, move |this, cx| this.viewed(key, cx));
         self.notes.push(Note {
             key,
@@ -492,27 +704,41 @@ impl Workspace {
             held: Vec::new(),
             _observe: observe,
         });
-        self.current = Some(key);
+        self.panes[at].current = Some(key);
         if !empty {
             self.check_thumbnail(key, &id, cx);
         }
-        self.state = OpenState::Open(id);
+        self.panes[at].state = OpenState::Open(id);
         self.prune(cx);
-        if std::mem::take(&mut self.reread) {
+        if std::mem::take(&mut self.panes[at].reread) {
             self.merge(key, cx);
         }
         cx.notify();
     }
 
-    fn show(&mut self, view: NoteView, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.update(cx, |e, cx| {
+    fn show(
+        &mut self,
+        pane: PaneId,
+        view: NoteView,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // Only the focused pane's canvas may take the keys.
+        let keys = (pane != self.focused).then(|| window.focused(cx));
+        self.panes[self.at(pane)].editor.update(cx, |e, cx| {
             e.show(view, window, cx);
         });
+        match keys {
+            Some(Some(keys)) => window.focus(&keys, cx),
+            Some(None) => window.blur(cx),
+            None => {}
+        }
     }
 
-    /// Takes the note on screen off it, saving; the caller shows something else.
-    fn leave(&mut self, cx: &mut Context<Self>) {
-        let Some(key) = self.current.take() else {
+    /// Takes the pane's note off the screen, saving; the caller shows something else.
+    fn leave(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let at = self.at(pane);
+        let Some(key) = self.panes[at].current.take() else {
             return;
         };
         let Some(i) = self.index(key) else { return };
@@ -533,35 +759,44 @@ impl Workspace {
     }
 
     /// Leaves the note on screen for a blank canvas, which nothing shows or saves.
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.current.is_none() {
-            return;
+    fn blank(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let at = self.at(pane);
+        if self.panes[at].current.is_none() {
+            return false;
         }
-        self.leave(cx);
-        let scratch = self.editor.update(cx, |e, cx| e.new_view(None, window, cx));
-        self.show(scratch, window, cx);
-        self.prune(cx);
+        self.leave(pane, cx);
+        let editor = &self.panes[at].editor;
+        let scratch = editor.update(cx, |e, cx| e.new_view(None, window, cx));
+        self.show(pane, scratch, window, cx);
+        true
+    }
+
+    fn close(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        if self.blank(pane, window, cx) {
+            self.prune(cx);
+        }
     }
 
     fn fail(
         &mut self,
+        pane: PaneId,
         id: &str,
         error: OpenError,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close(window, cx);
-        self.state = OpenState::Failed(id.to_owned(), error);
+        self.close(pane, window, cx);
+        let at = self.at(pane);
+        self.panes[at].state = OpenState::Failed(id.to_owned(), error);
         cx.notify();
     }
 
     /// Drops the documents nothing needs: off screen, stored and not recording.
     fn prune(&mut self, cx: &mut Context<Self>) {
-        let current = self.current;
         let mut i = 0;
         while i < self.notes.len() {
             let n = &self.notes[i];
-            if Some(n.key) == current || n.save.unstored() || n.view.recording(cx) {
+            if self.showing(n.key).is_some() || n.save.unstored() || n.view.recording(cx) {
                 i += 1;
                 continue;
             }
@@ -582,11 +817,14 @@ impl Workspace {
 
     /// Lets go of everything the window showed, which is about to close.
     fn retire(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        for tab in self.tabs.list().to_vec() {
-            self.release(&tab.id, cx);
+        for pane in self.layout.ids() {
+            let at = self.at(pane);
+            for tab in self.panes[at].tabs.list().to_vec() {
+                self.release(&tab.id, cx);
+            }
+            self.panes[at].tabs.clear();
+            self.show_active(pane, window, cx);
         }
-        self.tabs.clear();
-        self.show_active(window, cx);
         self.viewport_timer = None;
         self.write_viewports(cx);
         self.retired = true;
@@ -599,7 +837,9 @@ impl Workspace {
         let others: Vec<_> = all.filter(|w| **w != cx.entity()).cloned().collect();
         for other in others {
             other.update(cx, |w, cx| {
-                w.reread |= w.state == OpenState::Loading(id.to_owned());
+                for pane in &mut w.panes {
+                    pane.reread |= pane.state == OpenState::Loading(id.to_owned());
+                }
                 let notes = w.notes.iter().filter(|n| n.id == id);
                 for key in notes.map(|n| n.key).collect::<Vec<_>>() {
                     w.merge(key, cx);
@@ -622,7 +862,7 @@ impl Workspace {
                 let more = this.update(cx, |this, cx| {
                     let mut recording = false;
                     for n in &this.notes {
-                        if Some(n.key) != this.current && n.view.recording(cx) {
+                        if this.showing(n.key).is_none() && n.view.recording(cx) {
                             n.view.pump_audio(cx);
                             recording = true;
                         }
@@ -645,7 +885,7 @@ impl Workspace {
         if note.timer.is_none() {
             note.timer = Some(Self::autosave(key, cx));
         }
-        if Some(key) == self.current {
+        if self.panes.iter().any(|p| p.current == Some(key)) {
             note.thumbnail.edited(now);
             if note.thumbnail_timer.is_none() {
                 note.thumbnail_timer = Some(Self::thumbnail_timer(key, cx));
@@ -664,7 +904,7 @@ impl Workspace {
                 return;
             }
             this.update(cx, |this, cx| {
-                let Some(i) = this.index(key).filter(|_| this.current == Some(key)) else {
+                let Some(i) = this.index(key).filter(|_| this.showing(key).is_some()) else {
                     return;
                 };
                 let now = cx.background_executor().now();
@@ -809,7 +1049,7 @@ impl Workspace {
             }
             // Deleted: nothing to keep. Closing it, if it is on screen, is `check_visible`'s.
             Next::Gone => {
-                if Some(key) != self.current {
+                if self.showing(key).is_none() {
                     let note = self.notes.remove(i);
                     self.discard(note.view, cx);
                 }
@@ -820,7 +1060,7 @@ impl Workspace {
 
     fn viewed(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(i) = self.index(key) else { return };
-        if Some(key) != self.current {
+        if self.showing(key).is_none() {
             return;
         }
         self.record_camera(key, cx);
@@ -892,11 +1132,18 @@ impl Workspace {
                     self.merge(key, cx);
                 }
                 // What is being read may already be stale.
-                if let OpenState::Loading(id) = &self.state
-                    && delta.content.contains(id)
-                {
-                    let id = id.clone();
-                    self.load(&id, window, cx);
+                let stale: Vec<_> = self
+                    .panes
+                    .iter()
+                    .filter_map(|p| match &p.state {
+                        OpenState::Loading(id) if delta.content.contains(id) => {
+                            Some((p.id, id.clone()))
+                        }
+                        _ => None,
+                    })
+                    .collect();
+                for (pane, id) in stale {
+                    self.load(pane, &id, window, cx);
                 }
             }
             RepoEvent::Switched => {
@@ -905,8 +1152,14 @@ impl Workspace {
                         note.view.stop_recording(cx);
                     }
                 }
-                self.tabs.clear();
-                self.show_active(window, cx);
+                for pane in self.layout.ids() {
+                    if pane != self.focused {
+                        self.remove_pane(pane, cx);
+                    }
+                }
+                let at = self.at(self.focused);
+                self.panes[at].tabs.clear();
+                self.show_active(self.focused, window, cx);
                 let keys: Vec<u64> = self.notes.iter().map(|n| n.key).collect();
                 for key in keys {
                     self.capture(key, Why::Leave, cx);
@@ -950,7 +1203,7 @@ impl Workspace {
                         if let Some(i) = this.index(key) {
                             this.notes[i].held.push((diff, media));
                             let view = &this.notes[i].view;
-                            if Some(key) != this.current || !view.typing_in_box(cx) {
+                            if this.showing(key).is_none() || !view.typing_in_box(cx) {
                                 this.apply_held(key, cx);
                             }
                         }
@@ -980,12 +1233,12 @@ impl Workspace {
         if self.notes[i].save.unstored() {
             return self.capture(key, Why::Timer, cx);
         }
-        if Some(key) == self.current {
+        if let Some(pane) = self.showing(key) {
             let id = self.notes[i].id.clone();
-            let opening_another = matches!(self.state, OpenState::Loading(_));
-            self.close(window, cx);
+            let opening_another = matches!(self.state_of(pane), Some(OpenState::Loading(_)));
+            self.close(pane, window, cx);
             if !opening_another {
-                self.load(&id, window, cx);
+                self.load(pane, &id, window, cx);
             }
         } else {
             let note = self.notes.remove(i);
@@ -1009,16 +1262,30 @@ impl Workspace {
         if self.store.read(cx).library().is_none() {
             return;
         }
-        let mut tabs = std::mem::take(&mut self.tabs);
-        let was = tabs.active().map(|t| t.key);
-        let (gone, changed) = tabs.follow(|id| self.listing(id, cx));
-        self.tabs = tabs;
+        let (mut gone, mut changed, mut moved) = (Vec::new(), false, Vec::new());
+        for i in 0..self.panes.len() {
+            let mut tabs = std::mem::take(&mut self.panes[i].tabs);
+            let was = tabs.active().map(|t| t.key);
+            let (taken, renamed) = tabs.follow(|id| self.listing(id, cx));
+            let emptied = !taken.is_empty() && tabs.list().is_empty();
+            if tabs.active().map(|t| t.key) != was || emptied {
+                moved.push((self.panes[i].id, emptied));
+            }
+            self.panes[i].tabs = tabs;
+            gone.extend(taken);
+            changed |= renamed;
+        }
         for Tab { id, .. } in &gone {
             self.release(id, cx);
         }
-        if self.tabs.active().map(|t| t.key) != was {
-            self.show_active(window, cx);
+        for (pane, emptied) in moved {
+            if emptied && self.panes.len() > 1 {
+                self.remove_pane(pane, cx);
+            } else {
+                self.show_active(pane, window, cx);
+            }
         }
+        self.prune(cx);
         if !gone.is_empty() {
             self.close_if_empty(window, cx);
         }

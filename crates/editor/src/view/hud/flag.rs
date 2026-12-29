@@ -17,11 +17,7 @@ use myelin_core::{
 use ui::{Layout, Theme, icons};
 
 use super::{BlockField, Chrome, PANEL, Popover, STATUS_EDGE_PX, is_plain};
-use crate::{
-    Gate,
-    blocks::flag,
-    view::{CanvasView, centring_size},
-};
+use crate::{Gate, blocks::flag, view::CanvasView};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -595,6 +591,7 @@ impl Chrome {
         c: &CanvasView,
         th: &Theme,
         layout: Layout,
+        window: &Window,
         cx: &Context<Self>,
     ) -> Option<Div> {
         let flags = c.session.flags(&c.doc);
@@ -627,7 +624,7 @@ impl Chrome {
             this.toggle_popover(Popover::Flags, e.is_keyboard(), window, cx)
         }));
         let panel = open.then(|| self.flags_panel(c, &flags, th, layout, cx));
-        let insets = c.insets.effective();
+        let insets = c.insets(window, cx);
         let at = div()
             .absolute()
             .top(insets.top + px(14.0))
@@ -656,8 +653,8 @@ impl Chrome {
                 .tooltip(ui::tip(label, None))
         };
         let step = |forward: bool| {
-            self.act(move |this, window, cx| {
-                let size = centring_size(window, cx);
+            self.act(move |this, window, _| {
+                let size = this.area(window).centring_size();
                 this.session.step_flag(&this.doc, forward, size)
             })
         };
@@ -795,8 +792,8 @@ impl Chrome {
                 div().flex_1().min_w_0().child(
                     ui::label_button(("flag-row", i), shown, false, th, layout)
                         .truncate()
-                        .on_click(self.act(move |this, window, cx| {
-                            let size = centring_size(window, cx);
+                        .on_click(self.act(move |this, window, _| {
+                            let size = this.area(window).centring_size();
                             this.session.focus_flag(&this.doc, id, size)
                         })),
                 ),

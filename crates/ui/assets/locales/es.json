@@ -97,7 +97,10 @@
     "home": "Inicio",
     "settings": "Ajustes",
     "openFiles": "Archivos abiertos",
-    "closeTab": "Cerrar {title}"
+    "closeTab": "Cerrar {title}",
+    "splitRight": "Dividir a la derecha",
+    "splitDown": "Dividir abajo",
+    "resizeSplit": "Cambiar el tamaño de los paneles"
   },
   "updater": {
     "action": "Actualizar",

@@ -807,3 +807,22 @@ fn only_a_still_double_press_on_empty_canvas_asks_for_the_insert_menu() {
     p(&mut s, &mut d, 1, Phase::Ended, at);
     assert_eq!(s.take_insert_at(), None, "ink lies there");
 }
+
+#[test]
+fn a_canvas_takes_only_the_contacts_that_start_in_its_area() {
+    let mut s = Session::default();
+    s.visible = Some([[100.0, 0.0], [200.0, 100.0]]);
+    let pen = (false, 7);
+    assert!(!s.admits(pen, Phase::Started, [50.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Moved, [150.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Ended, [150.0, 50.0]));
+
+    assert!(s.admits(pen, Phase::Started, [150.0, 50.0]));
+    // A finger with the same number is another contact.
+    assert!(!s.admits((true, 7), Phase::Moved, [150.0, 50.0]));
+    assert!(s.admits(pen, Phase::Moved, [20.0, 50.0]));
+    assert!(s.admits(pen, Phase::Ended, [20.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Moved, [150.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Started, [250.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Moved, [150.0, 50.0]));
+}

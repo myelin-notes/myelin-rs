@@ -827,7 +827,7 @@ fn measure() {
         app.ui
             .cx
             .update_window(app.ui.window, |_, window, cx| {
-                workspace.update(cx, |w, cx| w.show_home(window, cx))
+                workspace.update(cx, |w, cx| w.show_home(w.focused(), window, cx))
             })
             .unwrap();
         let close = t.elapsed();

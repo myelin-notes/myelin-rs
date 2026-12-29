@@ -98,7 +98,10 @@
     "home": "Home",
     "settings": "Settings",
     "openFiles": "Open files",
-    "closeTab": "Close {title}"
+    "closeTab": "Close {title}",
+    "splitRight": "Split Right",
+    "splitDown": "Split Down",
+    "resizeSplit": "Resize panes"
   },
   "updater": {
     "action": "Update",

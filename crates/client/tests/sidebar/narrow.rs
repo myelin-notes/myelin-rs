@@ -158,7 +158,7 @@ impl Desk {
         self.settle();
     }
 
-    fn theme(&mut self, dark: bool) {
+    pub fn theme(&mut self, dark: bool) {
         let mode = if dark {
             ui::theme::ColorMode::Dark
         } else {

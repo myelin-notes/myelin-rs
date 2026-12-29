@@ -126,6 +126,8 @@ pub struct Settings {
     // A clicked section stays highlighted at its offset, even when the page ends before it reaches the spy line.
     pinned: Option<(Section, Pixels)>,
     canvas_style: Entity<editor::CanvasStyleEditor>,
+    /// How much of the window's width isn't this page's, set by the shell.
+    pub(crate) covered: f32,
     // Kept while no section crosses the band, like Tauri's spy.
     spied: Section,
     #[cfg(not(target_family = "wasm"))]
@@ -146,6 +148,7 @@ impl Settings {
         Self {
             canvas_style: cx.new(editor::CanvasStyleEditor::device),
             editor,
+            covered: 0.,
             scroll: ScrollHandle::new(),
             fly: None,
             pinned: None,
@@ -484,6 +487,10 @@ impl Settings {
         let toggle = std::rc::Rc::new(move |cx: &mut App| {
             cx.global_mut::<Prefs>().set(PEN_BARREL_IMMEDIATE, !on);
             editor.update(cx, |e, cx| e.set_pen_barrel_immediate(!on, cx));
+            #[cfg(not(target_family = "wasm"))]
+            for editor in crate::workspace::editors(cx) {
+                editor.update(cx, |e, cx| e.set_pen_barrel_immediate(!on, cx));
+            }
             cx.refresh_windows();
         });
         let t = toggle.clone();
@@ -533,8 +540,7 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let p = &th.tokens.palette;
-        let covered = editor::Covered::get(window, cx);
-        let wide = f32::from(window.viewport_size().width) - covered >= RAIL_MIN_WIDTH;
+        let wide = f32::from(window.viewport_size().width) - self.covered >= RAIL_MIN_WIDTH;
         self.follow(&th, window);
         let active = self.active();
         let gutter = if layout.phone() { px(16.) } else { px(32.) };

@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{Context, PathPromptOptions, Window};
+use gpui::{Context, PathPromptOptions};
 use hayro::{
     RenderCache, RenderSettings,
     hayro_interpret::{InterpreterSettings, util::TransformExt},
@@ -174,20 +174,13 @@ impl PdfRenderer {
     }
 
     /// Prompts for a PDF and adds it to the active layer; may complete asynchronously through `cx`.
-    pub fn import(
-        &mut self,
-        at: Option<[f32; 2]>,
-        window: &mut Window,
-        cx: &mut Context<CanvasView>,
-    ) {
+    pub fn import(&mut self, at: Option<[f32; 2]>, cx: &mut Context<CanvasView>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: None,
         });
-        let vp = window.viewport_size();
-        let vp = [vp.width.as_f32(), vp.height.as_f32()];
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
@@ -212,6 +205,7 @@ impl PdfRenderer {
                 Err(e) => return log::error!("PDF import failed: {e}"),
             };
             let _ = this.update(cx, |view, cx| {
+                let vp = view.session.visible.map_or([0.0; 2], |v| v[1]);
                 add(&mut view.doc, &mut view.session, at, vp, bytes, pages, name);
                 cx.notify();
             });
@@ -221,7 +215,7 @@ impl PdfRenderer {
 }
 
 /// Places a parsed PDF on the active layer and selects it, as one undo step: its top centre at `at` (screen px), or else in
-/// the middle of the view.
+/// the middle of the view. `vp` is the view's size for a session without a visible area.
 pub fn add(
     doc: &mut Document,
     s: &mut Session,
@@ -232,7 +226,10 @@ pub fn add(
     name: Option<String>,
 ) -> Option<BlockId> {
     let [w, h] = layout::natural_size(&pages);
-    let (min, max) = s.camera.visible(vp);
+    let [min, max] = s
+        .visible
+        .unwrap_or([[0.0; 2], vp])
+        .map(|p| s.camera.screen_to_world(p));
     let x = (min[0] + max[0] - w) / 2.0;
     // A tall document starts at the top of the view rather than its middle.
     let y = if h > max[1] - min[1] {

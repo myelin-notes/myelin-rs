@@ -142,17 +142,17 @@ pub fn framing(offset: [f32; 2], zoom: f32, viewport: [f32; 2]) -> Option<Framin
     })
 }
 
-/// `framing` of what shows to the right of a panel covering `left` px.
+/// `framing` of what shows between the screen corners `min` and `max`.
 pub fn visible_framing(
     offset: [f32; 2],
     zoom: f32,
-    viewport: [f32; 2],
-    left: f32,
+    min: [f32; 2],
+    max: [f32; 2],
 ) -> Option<Framing> {
     framing(
-        [offset[0] - left / zoom, offset[1]],
+        [offset[0] - min[0] / zoom, offset[1] - min[1] / zoom],
         zoom,
-        [viewport[0] - left, viewport[1]],
+        [max[0] - min[0], max[1] - min[1]],
     )
 }
 
@@ -204,8 +204,9 @@ impl NoteView {
 impl CanvasView {
     fn thumbnail(&mut self, leaving: bool, cx: &App) -> Option<Shot> {
         let camera = &self.session.camera;
-        let (viewport, covered) = self.viewport?;
-        let framing = visible_framing(camera.offset, camera.zoom, viewport, covered)?;
+        let drawn = self.drawn?;
+        let area = self.area.unwrap_or(drawn);
+        let framing = visible_framing(camera.offset, camera.zoom, area.min, area.max)?;
         let gpu = self.gpu.as_mut()?;
         if gpu.ctx.window.as_ref().is_some_and(|w| w.device_lost()) {
             return None;
@@ -310,7 +311,7 @@ impl Editor {
             format: wgpu::TextureFormat::Bgra8Unorm,
             window: None,
         };
-        let to = super::target_size(window);
+        let (_, to) = super::surface(super::Area::window(window), window.scale_factor());
         let target = Target::Offscreen(Offscreen::new(
             &ctx,
             [to.width.0 as u32, to.height.0 as u32],

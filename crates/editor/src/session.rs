@@ -250,6 +250,8 @@ pub struct Session {
     finger_drag: Option<u64>,
     pub zoom_locked: bool,
     pub ruler: Ruler,
+    /// Contacts `admits` took and hasn't seen end.
+    contacts: std::collections::HashSet<(bool, u64)>,
     /// The pointer dragging the ruler, keyed like the view's HUD pointers: (is touch, id).
     ruler_owner: Option<(bool, u64)>,
     /// The ruler edge the live stroke follows, chosen at its first point.
@@ -284,21 +286,46 @@ pub struct Session {
 impl Session {
     /// Carries over what the user chose in the toolbar; everything else belongs to one note.
     pub fn take_choices(&mut self, from: &Session) {
+        self.take_preferences(from);
+        self.tool = from.tool;
+        self.previous = from.previous;
+        self.hardware = from.hardware;
+        self.tap_through_ink = from.tap_through_ink;
+        self.zoom_locked = from.zoom_locked;
+        self.ruler = from.ruler;
+        self.flag_type = from.flag_type.clone();
+    }
+
+    /// The part of `take_choices` that isn't the state of the tool in hand, which each pane has its own of.
+    pub fn take_preferences(&mut self, from: &Session) {
         self.pen = from.pen;
         self.highlighter = from.highlighter;
         self.eraser = from.eraser;
         self.pen_barrel_immediate = from.pen_barrel_immediate;
         self.swatches = from.swatches.clone();
         self.text_style = from.text_style.clone();
-        self.tool = from.tool;
-        self.previous = from.previous;
-        self.hardware = from.hardware;
         self.select_mode = from.select_mode;
-        self.tap_through_ink = from.tap_through_ink;
-        self.zoom_locked = from.zoom_locked;
-        self.ruler = from.ruler;
         self.flag_types = from.flag_types.clone();
-        self.flag_type = from.flag_type.clone();
+    }
+
+    /// Whether a pen (`touch` false) or finger sample is this canvas's: every canvas hears every contact, and takes the
+    /// ones that start in its `visible` area.
+    pub fn admits(&mut self, key: (bool, u64), phase: Phase, pos: [f32; 2]) -> bool {
+        match phase {
+            Phase::Started => {
+                let inside = self.visible.is_none_or(|[min, max]| {
+                    (0..2).all(|i| pos[i] >= min[i] && pos[i] < max[i])
+                });
+                if inside {
+                    self.contacts.insert(key);
+                } else {
+                    self.contacts.remove(&key);
+                }
+                inside
+            }
+            Phase::Moved => self.contacts.contains(&key),
+            Phase::Ended | Phase::Cancelled => self.contacts.remove(&key),
+        }
     }
 
     pub fn active_layer(&self, doc: &Document) -> Option<LayerId> {
@@ -1230,7 +1257,10 @@ impl Session {
             self.ruler.hide();
             self.ruler_owner = None;
         } else {
-            let (min, max) = self.camera.visible(size);
+            let [min, max] = self
+                .visible
+                .unwrap_or([[0.0; 2], size])
+                .map(|p| self.camera.screen_to_world(p));
             self.ruler.show(min, max);
         }
     }

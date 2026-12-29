@@ -2,16 +2,16 @@
 
 use std::rc::Rc;
 
-use editor::Editor;
 use gpui::{
     AnyWindowHandle, App, ClickEvent, Context, DispatchPhase, Div, ElementId, Entity,
-    FontWeight, IntoElement, LongPressEvent, MouseButton, MouseUpEvent, Pixels, Point, Render,
-    Role, ScrollHandle, SharedString, Stateful, Subscription, TouchPhase, Window, canvas, div,
-    point, prelude::*, px,
+    EventEmitter, FontWeight, IntoElement, LongPressEvent, MouseButton, Pixels, Point, Render,
+    Role, ScrollHandle, SharedString, Stateful, TouchPhase, Window, canvas, div, point,
+    prelude::*, px,
 };
 use ui::{Layout, Theme, icon, icons};
 
 use crate::{
+    panes::{Axis, PaneId},
     sidebar::{focus_menu, popup},
     tabs::{Tab, TabId, drop_slot},
     workspace::{self, OpenState, Workspace},
@@ -20,18 +20,21 @@ use crate::{
 pub const TAB_HEIGHT: f32 = if cfg!(target_os = "macos") { 28. } else { 32. };
 const MENU: &str = "tab-menu";
 const MENU_CLOSE: &str = "tab-menu-close";
-/// A drag this near a window edge has left the window.
-const WINDOW_EDGE: f32 = 8.;
+const MENU_SPLIT_RIGHT: &str = "tab-menu-split-right";
+const MENU_SPLIT_DOWN: &str = "tab-menu-split-down";
 const SCROLL_EDGE: f32 = 44.;
 const SCROLL_STEP: f32 = 12.;
 
-struct TabDrag;
-
-struct Drag {
-    key: TabId,
-    /// The gap a release would move it to.
-    slot: Option<usize>,
+#[derive(Clone, Copy)]
+pub(crate) struct TabDrag {
+    pub key: TabId,
+    pub from: PaneId,
 }
+
+/// A tab began to be dragged, which the shell follows across panes.
+pub(crate) struct Dragged(pub TabDrag);
+
+impl EventEmitter<Dragged> for TabStrip {}
 
 struct Menu {
     key: TabId,
@@ -39,10 +42,13 @@ struct Menu {
 }
 
 pub struct TabStrip {
-    editor: Entity<Editor>,
     workspace: Entity<Workspace>,
+    pane: PaneId,
     scroll: ScrollHandle,
-    drag: Option<Drag>,
+    /// The gap a dragged tab would be dropped into here.
+    pub(crate) marker: Option<usize>,
+    /// The tab of this strip being dragged.
+    pub(crate) dragged: Option<TabId>,
     /// The tab under a finger, which moves as the finger does.
     held: Option<TabId>,
     menu: Option<Menu>,
@@ -52,7 +58,6 @@ pub struct TabStrip {
     revealed: Option<TabId>,
     /// A page such as settings is over the tabs' content, so none of them shows.
     pub(crate) covered: bool,
-    _escape: Subscription,
 }
 
 fn tab_id(id: &str) -> ElementId {
@@ -105,40 +110,25 @@ fn window_under(
 }
 
 impl TabStrip {
-    pub fn new(
-        editor: Entity<Editor>,
+    pub(crate) fn new(
         workspace: Entity<Workspace>,
+        pane: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
         cx.observe_in(&workspace, window, Self::on_workspace)
             .detach();
-        let me = cx.weak_entity();
-        // A drag holds no focus, so its Escape is caught before anything else sees it.
-        let escape = cx.intercept_keystrokes(move |e, window, cx| {
-            if e.keystroke.key != "escape" {
-                return;
-            }
-            me.update(cx, |this, cx| {
-                if this.drag.take().is_some() {
-                    cx.stop_active_drag(window);
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            })
-            .ok();
-        });
         Self {
-            editor,
             workspace,
+            pane,
             scroll: ScrollHandle::new(),
-            drag: None,
+            marker: None,
+            dragged: None,
             held: None,
             menu: None,
             keep_focus: None,
             revealed: None,
             covered: false,
-            _escape: escape,
         }
     }
 
@@ -148,13 +138,22 @@ impl TabStrip {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if let OpenState::Open(id) | OpenState::Failed(id, _) = workspace.read(cx).state()
+        let workspace = workspace.read(cx);
+        if let Some(OpenState::Open(id) | OpenState::Failed(id, _)) =
+            workspace.state_of(self.pane)
             && let Some(kept) = self.keep_focus.take_if(|kept| kept == id)
-            && self.editor.read(cx).is_focused(window, cx)
+            && workspace
+                .editor_of(self.pane)
+                .is_some_and(|e| e.read(cx).is_focused(window, cx))
         {
             ui::focus(&tab_id(&kept), window, cx);
         }
         cx.notify();
+    }
+
+    fn list<'a>(&self, cx: &'a App) -> &'a [Tab] {
+        let tabs = self.workspace.read(cx).tabs_of(self.pane);
+        tabs.map_or(&[], |t| t.list())
     }
 
     fn select(
@@ -182,18 +181,26 @@ impl TabStrip {
     }
 
     fn keep_focus_if(&mut self, keep: bool, cx: &App) {
-        let active = self.workspace.read(cx).tabs().active();
+        let tabs = self.workspace.read(cx).tabs_of(self.pane);
+        let active = tabs.and_then(|t| t.active());
         self.keep_focus = active.filter(|_| keep).map(|t| t.id.clone());
     }
 
     /// The gap at `x`, by where the tabs were last drawn.
-    fn slot_at(&self, x: Pixels, cx: &App) -> usize {
-        let count = self.workspace.read(cx).tabs().list().len();
+    pub(crate) fn slot_at(&self, x: Pixels, cx: &App) -> usize {
+        let count = self.list(cx).len();
         let edges: Vec<_> = (0..count)
             .filter_map(|i| self.scroll.bounds_for_item(i))
             .map(|b| (b.left().as_f32(), b.right().as_f32()))
             .collect();
         drop_slot((x - self.scroll.offset().x).as_f32(), &edges)
+    }
+
+    /// Scrolls a strip that a drag is held near the end of.
+    pub(crate) fn drag_scroll(&self, at: Point<Pixels>) {
+        if self.scroll.bounds().contains(&at) {
+            self.scroll_at_edge(at.x);
+        }
     }
 
     fn scroll_at_edge(&self, x: Pixels) {
@@ -212,53 +219,18 @@ impl TabStrip {
         self.scroll.set_offset(point(to, offset.y));
     }
 
-    fn drag_moved(&mut self, at: Point<Pixels>, cx: &mut Context<Self>) {
-        if self.drag.is_none() {
-            return;
-        }
-        let inside = self.scroll.bounds().contains(&at);
-        if inside {
-            self.scroll_at_edge(at.x);
-        }
-        let slot = inside.then(|| self.slot_at(at.x, cx));
-        if let Some(drag) = &mut self.drag {
-            drag.slot = slot;
-        }
-        cx.notify();
-    }
-
-    fn drag_ended(&mut self, at: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(Drag { key, .. }) = self.drag.take() else {
-            return;
-        };
-        cx.notify();
-        // Something else ended it.
-        if !cx.stop_active_drag(window) {
-            return;
-        }
-        if self.scroll.bounds().contains(&at) {
-            let slot = self.slot_at(at.x, cx);
-            return self.workspace.update(cx, |w, cx| w.move_tab(key, slot, cx));
-        }
-        let edge = px(WINDOW_EDGE);
-        let v = window.viewport_size();
-        if at.x <= edge || at.y <= edge || at.x >= v.width - edge || at.y >= v.height - edge {
-            self.tear_off(key, window.bounds().origin + at, window, cx);
-        }
-    }
-
     /// Moves the tab to the window under the pointer, or to a new one. It stays if that fails.
-    fn tear_off(
+    pub(crate) fn tear_off(
         &mut self,
         key: TabId,
         at: Point<Pixels>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let tabs = self.workspace.read(cx).tabs();
-        let Some(id) = tabs.index(key).map(|i| tabs.list()[i].id.clone()) else {
+        let Some(id) = self.list(cx).iter().find(|t| t.key == key) else {
             return;
         };
+        let id = id.id.clone();
         let (source, workspace) = (window.window_handle(), self.workspace.clone());
         // Other windows can't be reached while this one handles its event.
         cx.defer(move |cx| {
@@ -294,7 +266,7 @@ impl TabStrip {
                     e.start_position.x - self.scroll.offset().x,
                     e.start_position.y,
                 );
-                let list = self.workspace.read(cx).tabs().list();
+                let list = self.list(cx);
                 let on = |i: usize| self.scroll.bounds_for_item(i);
                 self.held = (0..list.len())
                     .find(|&i| on(i).is_some_and(|b| b.contains(&start)))
@@ -309,7 +281,9 @@ impl TabStrip {
                 let Some(key) = self.held else { return };
                 self.scroll_at_edge(e.position.x);
                 let slot = self.slot_at(e.position.x, cx);
-                self.workspace.update(cx, |w, cx| w.move_tab(key, slot, cx));
+                let pane = self.pane;
+                self.workspace
+                    .update(cx, |w, cx| w.move_tab(key, pane, slot, window, cx));
             }
             TouchPhase::Ended | TouchPhase::Cancelled => {
                 if self.held.take().is_none() {
@@ -336,34 +310,64 @@ impl TabStrip {
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(menu) = self.menu.take() else { return };
-        let tabs = self.workspace.read(cx).tabs();
-        if let Some(i) = tabs.index(menu.key) {
-            ui::focus(&tab_id(&tabs.list()[i].id), window, cx);
+        if let Some(tab) = self.list(cx).iter().find(|t| t.key == menu.key) {
+            let id = tab_id(&tab.id);
+            ui::focus(&id, window, cx);
         }
         cx.notify();
     }
 
-    // Tauri's menu also splits the pane; those entries come with split panes.
+    fn split(&mut self, key: TabId, axis: Axis, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let pane = self.pane;
+        self.workspace.update(cx, |w, cx| {
+            w.split_with_tab(pane, axis, key, false, window, cx)
+        });
+    }
+
     fn menu_layer(&self, th: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let menu = self.menu.as_ref()?;
         let key = menu.key;
-        let tabs = self.workspace.read(cx).tabs();
-        let title = tabs.list()[tabs.index(key)?].title.clone();
-        let label = ui::t!(cx, common.close);
+        let title = self.list(cx).iter().find(|t| t.key == key)?.title.clone();
+        let [close_label, right_label, down_label] = [
+            ui::t!(cx, common.close),
+            ui::t!(cx, tabBar.splitRight),
+            ui::t!(cx, tabBar.splitDown),
+        ];
         let me = cx.entity();
         let close = move |window: &mut Window, cx: &mut App| {
             me.update(cx, |this, cx| this.close_menu(window, cx))
         };
-        let item = ui::menu_item(MENU_CLOSE, icons::CLOSE, label.clone(), th, cx).on_click(
-            cx.listener(move |this, _, window, cx| {
+        let item = ui::menu_item(MENU_CLOSE, icons::CLOSE, close_label.clone(), th, cx)
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.menu = None;
                 this.close(key, false, window, cx);
-            }),
+            }));
+        let right = ui::menu_item(
+            MENU_SPLIT_RIGHT,
+            icons::COLUMNS_2,
+            right_label.clone(),
+            th,
+            cx,
+        )
+        .on_click(
+            cx.listener(move |this, _, window, cx| this.split(key, Axis::Row, window, cx)),
         );
+        let down = ui::menu_item(MENU_SPLIT_DOWN, icons::ROWS_2, down_label.clone(), th, cx)
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.split(key, Axis::Column, window, cx)
+            }));
         let body = ui::menu_nav(
-            ui::named(ui::menu(th), Role::Menu, MENU, title).child(item),
+            ui::named(ui::menu(th), Role::Menu, MENU, title)
+                .child(item)
+                .child(right)
+                .child(down),
             MENU.into(),
-            vec![(MENU_CLOSE.into(), label)],
+            vec![
+                (MENU_CLOSE.into(), close_label),
+                (MENU_SPLIT_RIGHT.into(), right_label),
+                (MENU_SPLIT_DOWN.into(), down_label),
+            ],
             cx,
             close.clone(),
         );
@@ -383,26 +387,17 @@ impl TabStrip {
         let (key, on) = (tab.key, selected == Some(at));
         let title: SharedString = tab.title.clone().into();
         let touch = Layout::get(cx).comfortable();
-        let dragged =
-            self.held == Some(key) || self.drag.as_ref().is_some_and(|d| d.key == key);
+        let dragged = self.held == Some(key) || self.dragged == Some(key);
         let group = SharedString::from(format!("tab-group-{}", key.0));
         let (hover, fg, muted) = (p.hover, p.fg, p.muted);
         let me = cx.entity();
-        let all = self.workspace.read(cx).tabs().list().iter();
+        let all = self.list(cx).iter();
         let keys: Vec<TabId> = all.map(|t| t.key).collect();
         let step = Rc::new(move |i: usize, window: &mut Window, cx: &mut App| {
             me.update(cx, |this, cx| this.select(keys[i], true, window, cx))
         });
-        let slot = self.drag.as_ref().and_then(|d| d.slot);
-        let marker = || {
-            div()
-                .absolute()
-                .top(px((TAB_HEIGHT - 20.) / 2.))
-                .w(px(2.))
-                .h(px(20.))
-                .rounded_full()
-                .bg(p.signal_ink)
-        };
+        let slot = self.marker;
+        let marker = || drop_marker(th);
         let close = ui::named(
             div(),
             Role::Button,
@@ -496,10 +491,15 @@ impl TabStrip {
             // Touch layouts move tabs by a long press, and have one window.
             .when(!touch, |d| {
                 let (me, title) = (cx.entity(), title.clone());
-                d.on_drag(TabDrag, move |_, _, _, cx| {
+                let drag = TabDrag {
+                    key,
+                    from: self.pane,
+                };
+                d.on_drag(drag, move |_, _, _, cx| {
                     let width = me.update(cx, |this, cx| {
-                        this.drag = Some(Drag { key, slot: None });
+                        this.dragged = Some(key);
                         this.menu = None;
+                        cx.emit(Dragged(drag));
                         cx.notify();
                         let bounds = this.scroll.bounds_for_item(at);
                         bounds.map_or(px(100.), |b| b.size.width)
@@ -518,22 +518,32 @@ impl TabStrip {
     }
 }
 
+fn drop_marker(th: &Theme) -> Div {
+    div()
+        .absolute()
+        .top(px((TAB_HEIGHT - 20.) / 2.))
+        .w(px(2.))
+        .h(px(20.))
+        .rounded_full()
+        .bg(th.tokens.palette.signal_ink)
+}
+
 impl Render for TabStrip {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let th = Theme::get(cx);
-        let tabs = self.workspace.read(cx).tabs();
-        let active = tabs.active().map(|t| t.key);
-        let list = tabs.list().to_vec();
-        let shown = active.and_then(|key| tabs.index(key));
+        let tabs = self.workspace.read(cx).tabs_of(self.pane);
+        let active = tabs.and_then(|t| t.active()).map(|t| t.key);
+        let list = self.list(cx).to_vec();
+        let shown = active.and_then(|key| list.iter().position(|t| t.key == key));
         if self
             .menu
             .as_ref()
-            .is_some_and(|m| tabs.index(m.key).is_none())
+            .is_some_and(|m| list.iter().all(|t| t.key != m.key))
         {
             self.menu = None;
         }
         if !cx.has_active_drag() {
-            self.drag = None;
+            (self.dragged, self.marker) = (None, None);
         }
         if self.revealed != active {
             self.revealed = active;
@@ -565,30 +575,16 @@ impl Render for TabStrip {
                 .gap(px(2.))
                 .overflow_x_scroll()
                 .track_scroll(&self.scroll)
-                .on_drag_move::<TabDrag>(cx.listener(
-                    |this, e: &gpui::DragMoveEvent<TabDrag>, _, cx| {
-                        this.drag_moved(e.event.position, cx)
-                    },
-                ))
+                // An empty strip has no tab to hang the marker on.
+                .when(list.is_empty() && self.marker.is_some(), |d| {
+                    d.relative().child(drop_marker(&th).left_0())
+                })
                 .children(items),
             )
             .child(
                 canvas(
                     |_, _, _| {},
                     move |_, _, window, _| {
-                        // Anywhere, since a tab let go of outside the window is torn off.
-                        window.on_mouse_event({
-                            let me = me.clone();
-                            move |e: &MouseUpEvent, phase, window, cx| {
-                                if phase == DispatchPhase::Capture
-                                    && e.button == MouseButton::Left
-                                {
-                                    me.update(cx, |this, cx| {
-                                        this.drag_ended(e.position, window, cx)
-                                    });
-                                }
-                            }
-                        });
                         window.on_mouse_event(move |e: &LongPressEvent, phase, window, cx| {
                             if phase == DispatchPhase::Bubble {
                                 me.update(cx, |this, cx| this.long_pressed(e, window, cx));

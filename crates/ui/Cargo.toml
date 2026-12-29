@@ -32,3 +32,8 @@ required-features = ["test-support"]
 name = "toast"
 harness = false
 required-features = ["test-support"]
+
+[[test]]
+name = "focus"
+harness = false
+required-features = ["test-support"]

@@ -293,7 +293,11 @@ impl Chrome {
             );
         }
         out = out.children(menu).children(setup);
-        if let Some(bar) = find_bar(st, &st_rc, &me, &th, cx) {
+        let shown = session
+            .visible
+            .unwrap_or([[0.0; 2], [vp.width.as_f32(), vp.height.as_f32()]]);
+        let under = vp.height.as_f32() - shown[1][1];
+        if let Some(bar) = find_bar(st, &st_rc, &me, &th, (shown, under), cx) {
             out = out.child(bar);
             any = true;
         }
@@ -316,7 +320,12 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
     let r = session.block_rect(b);
     let r = session.block_affine(b).map_or(r, |a| a.bounds(r));
     let vp = window.viewport_size();
-    let vp = [vp.width.as_f32(), vp.height.as_f32()];
+    // Its middle is the middle of what shows.
+    let vp = session
+        .visible
+        .map_or([vp.width.as_f32(), vp.height.as_f32()], |[min, max]| {
+            [min[0] + max[0], min[1] + max[1]]
+        });
     let hit = session
         .flow
         .laid_of(doc, found.block)
@@ -747,6 +756,7 @@ fn find_bar(
     st_rc: &Rc<RefCell<State>>,
     me: &WeakEntity<CanvasView>,
     th: &Theme,
+    ([min, max], under): ([[f32; 2]; 2], f32),
     cx: &App,
 ) -> Option<AnyElement> {
     let input = st.input.as_ref()?;
@@ -806,8 +816,9 @@ fn find_bar(
     Some(
         div()
             .absolute()
-            .bottom(px(16.0))
-            .w_full()
+            .bottom(px(under + 16.0))
+            .left(px(min[0]))
+            .w(px(max[0] - min[0]))
             .flex()
             .justify_center()
             .child(bar)

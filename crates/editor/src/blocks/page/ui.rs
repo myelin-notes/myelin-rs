@@ -30,7 +30,7 @@ use super::{
     },
     keys::{self, Mark},
 };
-use crate::view::{CanvasView, covered};
+use crate::view::CanvasView;
 
 pub const CONTEXT: &str = "PageEdit";
 
@@ -78,10 +78,17 @@ fn menu_list(id: &'static str, scroll: &ScrollHandle, th: &Theme) -> gpui::State
 }
 
 /// Puts a menu at `x` under `below`, or over `above` when it fits only there; it hangs from its bottom then, so a short menu still meets its anchor.
-fn place<E: Styled>(el: E, window: &Window, x: Pixels, [above, below]: [Pixels; 2]) -> E {
+fn place<E: Styled>(
+    el: E,
+    window: &Window,
+    [min, max]: [[f32; 2]; 2],
+    x: Pixels,
+    [above, below]: [Pixels; 2],
+) -> E {
     let vh = window.viewport_size().height;
     let el = el.absolute().left(x);
-    if vh - below < px(MENU_MAX_H + 12.0) && above > vh - below {
+    let room = px(max[1]) - below;
+    if room < px(MENU_MAX_H + 12.0) && above - px(min[1]) > room {
         el.bottom(vh - above + px(4.0))
     } else {
         el.top(below + px(4.0))
@@ -174,6 +181,8 @@ pub struct PageEditor {
     /// Window position of the frame's top-left, and window pixels per frame unit.
     pub origin: [f32; 2],
     pub zoom: f32,
+    /// The corners of the part of the window the canvas shows, which menus stay inside.
+    pub(super) shown: [[f32; 2]; 2],
     dragging: bool,
     /// The text of the caret's node (or cell) and the selection in it, copied so input-method queries never reach into the canvas view.
     mirror: (String, Range<usize>),
@@ -200,6 +209,7 @@ impl PageEditor {
             focus,
             origin: [0.0; 2],
             zoom: 1.0,
+            shown: [[0.0; 2]; 2],
             dragging: false,
             mirror: Default::default(),
             pop: None,
@@ -779,12 +789,14 @@ impl PageEditor {
                         );
                     }
                 }
+                // Window listeners ignore the clip, which is the pane's.
+                let pressable = bounds.intersect(&window.content_mask().bounds);
                 window.on_mouse_event({
                     let (e, focus) = (paint_entity.clone(), focus.clone());
                     move |ev: &MouseDownEvent, phase, window, cx| {
                         if phase == DispatchPhase::Bubble
                             && ev.button == MouseButton::Left
-                            && bounds.contains(&ev.position)
+                            && pressable.contains(&ev.position)
                         {
                             cx.stop_propagation();
                             window.focus(&focus, cx);
@@ -1000,11 +1012,11 @@ impl PageEditor {
         if let Some(menu) = self.language_menu(entity, doc, window, cx) {
             out = out.child(menu);
         }
-        match self.toolbar(entity, doc, ink, paper, window, cx) {
+        match self.toolbar(entity, doc, ink, paper, cx) {
             Some(bar) => out = out.child(bar),
             None => self.spacing_open.set(false),
         }
-        if let Some(bar) = self.table_bar(entity, doc, ink, paper, window, cx) {
+        if let Some(bar) = self.table_bar(entity, doc, ink, paper, cx) {
             out = out.child(bar);
         }
         out.into_any_element()
@@ -1065,7 +1077,8 @@ impl PageEditor {
                     .w(px(240.0))
                     .text_size(th.tokens.text.small),
                 window,
-                below.x.max(px(covered(window, cx) + 8.0)),
+                self.shown,
+                below.x.max(px(self.shown[0][0] + 8.0)),
                 [above.y, below.y],
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -1074,7 +1087,7 @@ impl PageEditor {
     }
 
     /// Where the popover of the source the selection is on goes, in window pixels: left, top and width. A block's is under its picture and as wide, an inline formula's starts at the formula, a link's under its text.
-    fn popover_frame(&self, n: &Nested, window: &Window, cx: &App) -> Option<(f32, f32, f32)> {
+    fn popover_frame(&self, n: &Nested) -> Option<(f32, f32, f32)> {
         const MIN_W: f32 = 240.0;
         let laid = self.ed.laid.as_ref()?;
         let rect = match n.kind {
@@ -1098,14 +1111,12 @@ impl PageEditor {
             self.to_window([rect[0], rect[1] + rect[3]]),
             (rect[2] * self.zoom).max(MIN_W),
         );
-        let vp = window.viewport_size();
+        let [min, max] = self.shown;
         Some((
-            at.x.as_f32()
-                .min(vp.width.as_f32() - w - 8.0)
-                .max(covered(window, cx) + 8.0),
+            at.x.as_f32().min(max[0] - w - 8.0).max(min[0] + 8.0),
             (at.y.as_f32() + 6.0)
-                .min(vp.height.as_f32() - POPOVER_H - 8.0)
-                .max(8.0),
+                .min(max[1] - POPOVER_H - 8.0)
+                .max(min[1] + 8.0),
             w,
         ))
     }
@@ -1122,7 +1133,7 @@ impl PageEditor {
     ) -> Option<gpui::Div> {
         let p = self.pop.as_ref()?;
         let n = self.ed.nested(doc)?;
-        let (x, y, w) = self.popover_frame(&n, window, cx)?;
+        let (x, y, w) = self.popover_frame(&n)?;
         let me = entity.clone();
         let w_ = &*window;
         let pop = panel(ink, paper, 10.0)
@@ -1314,7 +1325,8 @@ impl PageEditor {
                     .w(px(200.0))
                     .text_size(th.tokens.text.small),
                 window,
-                below.x.max(px(covered(window, cx) + 8.0)),
+                self.shown,
+                below.x.max(px(self.shown[0][0] + 8.0)),
                 [above.y, below.y],
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -1414,7 +1426,6 @@ impl PageEditor {
         doc: &Document,
         ink: Hsla,
         paper: Hsla,
-        window: &Window,
         cx: &App,
     ) -> Option<gpui::Div> {
         let cr = self.ed.cell_ref()?;
@@ -1435,8 +1446,8 @@ impl PageEditor {
             }
         };
         let bar = panel(ink, paper, 8.0)
-            .left(at.x.max(px(covered(window, cx) + 8.0)))
-            .top((at.y - px(40.0)).max(px(4.0)))
+            .left(at.x.max(px(self.shown[0][0] + 8.0)))
+            .top((at.y - px(40.0)).max(px(self.shown[0][1] + 4.0)))
             .p(px(4.0))
             .gap(px(2.0))
             .flex()
@@ -1595,7 +1606,6 @@ impl PageEditor {
         doc: &Document,
         ink: Hsla,
         paper: Hsla,
-        window: &Window,
         cx: &App,
     ) -> Option<gpui::Div> {
         let (lo, hi) = self.ed.sel();
@@ -1625,7 +1635,7 @@ impl PageEditor {
             }
             let c = self.ed.laid.as_ref()?.caret(lo, false)?;
             let at = self.to_window([c.x, c.y]);
-            point(at.x, (at.y - px(40.0)).max(px(4.0)))
+            point(at.x, (at.y - px(40.0)).max(px(self.shown[0][1] + 4.0)))
         };
         let on = |m: Mark| match cell {
             Some(_) => self.ed.all_cells_marked(doc, |x| m.get(x)),
@@ -1646,7 +1656,7 @@ impl PageEditor {
             }
         };
         let bar = panel(ink, paper, 8.0)
-            .left(at.x.max(px(covered(window, cx) + 8.0)))
+            .left(at.x.max(px(self.shown[0][0] + 8.0)))
             .top(at.y)
             .p(px(4.0))
             .gap(px(2.0))

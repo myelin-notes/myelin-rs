@@ -43,7 +43,7 @@ pub const CASES: &[(&str, fn())] = &[
     ("the_strip_looks_right_dark", the_strip_looks_right_dark),
 ];
 /// `count` notes open, the last on screen.
-fn with(name: &str, count: usize) -> (Desk, Vec<String>) {
+pub fn with(name: &str, count: usize) -> (Desk, Vec<String>) {
     let (mut app, ids) = open(name);
     let ids: Vec<_> = [ids.cells, ids.dna, ids.maths, ids.ideas, ids.todo]
         .into_iter()
@@ -55,12 +55,12 @@ fn with(name: &str, count: usize) -> (Desk, Vec<String>) {
     (app, ids)
 }
 
-fn tab(id: &str) -> String {
+pub fn tab(id: &str) -> String {
     format!("tab-{id}")
 }
 
 impl Desk {
-    fn open_note(&mut self, id: &str) {
+    pub fn open_note(&mut self, id: &str) {
         let (workspace, id) = (self.workspace.clone(), id.to_owned());
         self.ui
             .cx
@@ -72,7 +72,7 @@ impl Desk {
     }
 
     /// The strip as it is drawn, left to right, and the tab marked as showing.
-    fn strip(&mut self) -> (Vec<String>, Option<String>) {
+    pub fn strip(&mut self) -> (Vec<String>, Option<String>) {
         let mut tabs: Vec<_> = self.ui.tree();
         tabs.retain(|n| n.role == Role::Tab);
         tabs.sort_by(|a, b| {
@@ -87,7 +87,7 @@ impl Desk {
         (tabs.iter().map(id).collect(), on)
     }
 
-    fn shown(&mut self) -> Option<String> {
+    pub fn shown(&mut self) -> Option<String> {
         self.ui
             .cx
             .update(|cx| self.workspace.read(cx).current().map(str::to_owned))
@@ -105,7 +105,7 @@ impl Desk {
         self.settle();
     }
 
-    fn windows(&mut self) -> Vec<AnyWindowHandle> {
+    pub fn windows(&mut self) -> Vec<AnyWindowHandle> {
         self.ui.cx.update(|cx| cx.windows())
     }
 
@@ -205,7 +205,7 @@ fn a_drag_reorders_unless_escaped_or_dropped_elsewhere() {
     app.release(end);
     assert_eq!(app.strip().0, [&a, &b, &c].map(Clone::clone));
     app.hold(first, end);
-    app.release(point(px(600.), px(400.)));
+    app.release(point(px(100.), px(400.)));
     assert_eq!(app.strip().0, [&a, &b, &c].map(Clone::clone));
     assert_eq!(app.windows().len(), 1);
 

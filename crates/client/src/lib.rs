@@ -4,6 +4,8 @@ pub mod flags;
 pub mod home;
 #[cfg(not(target_family = "wasm"))]
 pub mod models;
+#[cfg(not(target_family = "wasm"))]
+pub mod panes;
 pub mod prefs;
 #[cfg(not(target_family = "wasm"))]
 pub mod repository;
@@ -120,26 +122,7 @@ pub fn open_window(from: Option<(AnyWindowHandle, &str)>, cx: &mut App) -> gpui:
             ..Default::default()
         },
         |window, cx| {
-            let editor = cx.new(|cx| {
-                // Fires now and on every activation; a live observer is not worth it.
-                cx.observe_window_activation(
-                    window,
-                    |editor: &mut editor::Editor, window, cx| {
-                        if window.is_window_active() {
-                            editor.take_input(cx);
-                        }
-                        cx.set_reduce_motion(platform_adapter::reduce_motion());
-                        // Only one window follows the system's appearance, and it may have closed.
-                        ui::theme::Theme::set_color_mode(
-                            settings::color_mode(cx.global::<prefs::Prefs>()),
-                            window,
-                            cx,
-                        );
-                    },
-                )
-                .detach();
-                editor::Editor::new(window, cx)
-            });
+            let editor = cx.new(|cx| editor::Editor::new(window, cx));
             let pen_barrel = cx
                 .global::<prefs::Prefs>()
                 .get::<bool>(settings::PEN_BARREL_IMMEDIATE)
@@ -153,7 +136,20 @@ pub fn open_window(from: Option<(AnyWindowHandle, &str)>, cx: &mut App) -> gpui:
             #[cfg(not(target_family = "wasm"))]
             let workspace = workspace::init(&editor, window, cx);
             editor.update(cx, |e, cx| e.focus(window, cx));
-            let shell = cx.new(|cx| tab_bar::Shell::new(editor, window, cx));
+            let shell = cx.new(|cx| {
+                // Fires now and on every activation; a live observer is not worth it.
+                cx.observe_window_activation(window, |_, window, cx| {
+                    cx.set_reduce_motion(platform_adapter::reduce_motion());
+                    // Only one window follows the system's appearance, and it may have closed.
+                    ui::theme::Theme::set_color_mode(
+                        settings::color_mode(cx.global::<prefs::Prefs>()),
+                        window,
+                        cx,
+                    );
+                })
+                .detach();
+                tab_bar::Shell::new(editor, window, cx)
+            });
             #[cfg(not(target_family = "wasm"))]
             if let Some((_, id)) = from {
                 workspace.update(cx, |w, cx| {

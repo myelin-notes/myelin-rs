@@ -1,7 +1,12 @@
 //! The gpui-free half of the tab strip: one pane's tabs and which of them shows.
 
+use std::sync::atomic::{AtomicU64, Ordering};
+
+/// Unique across panes, since a tab moves between them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct TabId(pub u64);
+
+static NEXT: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Clone, Debug)]
 pub struct Tab {
@@ -27,7 +32,6 @@ pub struct Tabs {
     /// `None` shows the home page, whatever tabs there are.
     active: Option<TabId>,
     removed: Vec<Removed>,
-    next: u64,
 }
 
 /// What the library knows of a file.
@@ -61,8 +65,7 @@ impl Tabs {
             self.active = Some(tab.key);
             return Vec::new();
         }
-        let key = TabId(self.next);
-        self.next += 1;
+        let key = TabId(NEXT.fetch_add(1, Ordering::Relaxed));
         let active = self.active.and_then(|k| self.index(k));
         let replaced = match single {
             true => std::mem::take(&mut self.list),
@@ -80,6 +83,17 @@ impl Tabs {
         );
         self.active = Some(key);
         replaced
+    }
+
+    /// Takes in a tab from another pane, and shows it.
+    pub fn insert(&mut self, tab: Tab, at: usize) {
+        self.active = Some(tab.key);
+        self.list.insert(at.min(self.list.len()), tab);
+    }
+
+    /// Keeps a closed pane's deleted tabs, so an undo still has somewhere to put them.
+    pub fn inherit(&mut self, from: Tabs) {
+        self.removed.extend(from.removed);
     }
 
     pub fn activate(&mut self, key: TabId) -> bool {

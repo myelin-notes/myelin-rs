@@ -13,7 +13,7 @@ use crate::{
     render::Quad,
     session::{Handle, Session},
     textures::TextureKey,
-    view::{CanvasView, covered},
+    view::CanvasView,
 };
 
 /// Share of the viewport a new image may fill.
@@ -366,8 +366,7 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vp = window.viewport_size();
-        let vp = [vp.width.as_f32() - covered(window, cx), vp.height.as_f32()];
+        let vp = self.area(window).size();
         cx.spawn(async move |this, cx| {
             let loaded = match load.await {
                 Ok(bytes) => cx
@@ -405,8 +404,7 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let mut vp = window.viewport_size();
-        vp.width -= gpui::px(covered(window, cx));
+        let vp = self.area(window).size();
         let placed = place(
             &mut self.session,
             &mut self.doc,
@@ -414,7 +412,7 @@ impl CanvasView {
             got.size,
             Some(got.url.clone()),
             at,
-            [vp.width.as_f32(), vp.height.as_f32()],
+            vp,
         );
         if placed.is_none() {
             ui::toast_error(ui::t!(cx, canvas.embedComposer.errors.embedFailed), cx);

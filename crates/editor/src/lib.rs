@@ -20,8 +20,8 @@ pub use myelin_core::repository::new_uuid;
 #[cfg(not(target_family = "wasm"))]
 pub use view::thumbnail::Shot;
 pub use view::{
-    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, Covered,
-    DeviceCanvasStyle, Editor, Insets, NoteView, SwatchStore, TextStore, thumbnail,
+    Area, CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource,
+    DeviceCanvasStyle, Editor, Insets, NoteView, Pressed, SwatchStore, TextStore, thumbnail,
 };
 
 pub fn bind_text_input_keys(cx: &mut gpui::App) {

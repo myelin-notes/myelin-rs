@@ -11,6 +11,7 @@ use myelin_core::repository::{library::Library, remote::oauth::now_ms};
 use ui::{Theme, icon, icons, theme::Shadow};
 
 use crate::{
+    panes::PaneId,
     repository::{refresh_interval, time_ago_short},
     sidebar::{
         Act, Dialogs, Entry, NOTE_TYPE, Renaming, Then, focus_menu, glyph, item_entries, popup,
@@ -71,6 +72,7 @@ struct Menu {
 
 pub struct Home {
     workspace: Entity<Workspace>,
+    pane: PaneId,
     store: Entity<LibraryStore>,
     thumbnails: Entity<Thumbnails>,
     dialogs: Entity<Dialogs>,
@@ -89,7 +91,7 @@ pub struct Home {
     /// Refreshes the cards' times.
     clock: Option<Task<()>>,
     repository: SharedRepositoryId,
-    /// Width of the window's left edge the sidebar covers.
+    /// How much of the window's width isn't this page's.
     pub(crate) covered: f32,
 }
 
@@ -131,6 +133,7 @@ pub(crate) fn read_cards(library: &Library, limit: usize, cx: &App) -> Vec<Card>
 impl Home {
     pub fn new(
         workspace: Entity<Workspace>,
+        pane: PaneId,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -151,8 +154,9 @@ impl Home {
         // For the unavailable state's reason.
         cx.observe(&sync::global(cx), |_, _, cx| cx.notify())
             .detach();
-        Self {
+        let mut this = Self {
             workspace,
+            pane,
             store,
             thumbnails,
             dialogs,
@@ -169,19 +173,26 @@ impl Home {
             clock: None,
             repository: SharedRepositoryId::default(),
             covered: 0.,
-        }
+        };
+        // A new pane's file may already have failed to open.
+        this.on_workspace(window, cx);
+        this
     }
 
     fn on_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let workspace = self.workspace.read(cx);
-        if workspace.current().is_some() {
+        let focused = workspace.focused() == self.pane;
+        let Some(state) = workspace.state_of(self.pane).cloned() else {
+            return;
+        };
+        if workspace.current_of(self.pane).is_some() {
             self.end_rename(true, cx);
             self.menu = None;
             self.problem = None;
             self.dialogs.update(cx, |d, cx| d.clear(cx));
             return;
         }
-        match workspace.state().clone() {
+        match state {
             OpenState::Failed(id, error) => {
                 let name = self
                     .problem
@@ -196,7 +207,9 @@ impl Home {
                 });
                 self.stale = true;
                 // The page's button takes the keys a note or a card had.
-                if window.focused(cx).is_none() || self.focus.contains_focused(window, cx) {
+                if focused
+                    && (window.focused(cx).is_none() || self.focus.contains_focused(window, cx))
+                {
                     ui::focus(&BACK.into(), window, cx);
                 }
             }
@@ -330,7 +343,7 @@ impl Home {
                 this.creating = false;
                 // Unless something else was opened meanwhile.
                 if let Some(id) = id
-                    && *this.workspace.read(cx).state() == OpenState::Closed
+                    && this.workspace.read(cx).state_of(this.pane) == Some(&OpenState::Closed)
                 {
                     this.open(&id, window, cx);
                 }
@@ -805,7 +818,9 @@ impl Home {
                         cx,
                     )
                     .on_click(cx.listener(|this, _, window, cx| {
-                        this.workspace.update(cx, |w, cx| w.show_home(window, cx));
+                        let pane = this.pane;
+                        this.workspace
+                            .update(cx, |w, cx| w.show_home(pane, window, cx));
                         // Once the page is gone, onto what replaced it.
                         cx.defer_in(window, |this, window, cx| this.focus(window, cx));
                     })),

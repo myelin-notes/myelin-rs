@@ -97,7 +97,10 @@
     "home": "Ana sayfa",
     "settings": "Ayarlar",
     "openFiles": "Açık dosyalar",
-    "closeTab": "{title} sekmesini kapat"
+    "closeTab": "{title} sekmesini kapat",
+    "splitRight": "Sağa böl",
+    "splitDown": "Aşağı böl",
+    "resizeSplit": "Bölmeleri yeniden boyutlandır"
   },
   "updater": {
     "action": "Güncelle",

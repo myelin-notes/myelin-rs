@@ -32,6 +32,8 @@ use ui::testing::{Harness, run};
 
 #[path = "sidebar/narrow.rs"]
 mod narrow;
+#[path = "sidebar/panes.rs"]
+mod panes;
 #[path = "sidebar/tabs.rs"]
 mod tabs;
 
@@ -1870,6 +1872,7 @@ fn main() {
     }
     run(narrow::CASES);
     run(tabs::CASES);
+    run(panes::CASES);
     run(&[
         (
             "matches_are_found_ignoring_case_and_merged",
