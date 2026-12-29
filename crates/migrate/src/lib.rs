@@ -2,6 +2,7 @@
 mod canvas;
 mod element;
 mod ink;
+mod json;
 mod media;
 mod objects;
 pub mod output;
@@ -13,6 +14,7 @@ mod source;
 mod text;
 mod verify;
 
+pub use json::from_json;
 pub use media::{Media, MediaState, MediaUse};
 pub use report::{Category, Note, Report, What};
 pub use source::{Legacy, Refused, Revision};

@@ -2,16 +2,20 @@
 
 use std::{collections::HashSet, io, sync::Arc, time::Duration};
 
-use gpui::{App, Context, Entity, Task};
+use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, Task};
 use myelin_core::{
     doc::Document,
     repository::{
-        FsStorage, Node, Repository, RepositoryConfig, library::Library, remote::oauth::now_ms,
+        FsStorage, Node, Repository, RepositoryConfig,
+        library::{Library, free_name, is_templates_root},
+        note_json,
+        remote::oauth::now_ms,
     },
 };
 
 use crate::{
     sync::{RepoEvent, RepositorySync, SharedRepository},
+    templates,
     thumbnails::Thumbnails,
     writer::Touched,
 };
@@ -220,14 +224,23 @@ impl LibraryStore {
         + Send
         + 'static,
     ) -> Task<Option<T>> {
+        self.edit_content(cx, |r| {
+            edit(r).map(|(value, ids)| (value, Touched::from(ids)))
+        })
+    }
+
+    /// `edit` for one that may change the content of an open note.
+    fn edit_content<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Repository<FsStorage>) -> io::Result<(T, Touched)> + Send + 'static,
+    ) -> Task<Option<T>> {
         let sync = self.sync.read(cx);
         let Some(repository) = sync.repository().cloned() else {
             Self::not_ready(cx);
             return Task::ready(None);
         };
-        let done = sync.write(cx, repository, |r| {
-            edit(r).map(|(value, ids)| (value, Touched::from(ids)))
-        });
+        let done = sync.write(cx, repository, edit);
         cx.spawn(async move |_, cx| match done.await.ok()? {
             Ok(value) => Some(value),
             Err(e) => {
@@ -260,20 +273,101 @@ impl LibraryStore {
         })
     }
 
-    /// Resolves to the new note's id.
+    /// A new note from the folder's default template, or blank without one. Resolves to its id.
     pub fn create_note(
         &mut self,
         name: &str,
         parent: Option<&str>,
         cx: &mut Context<Self>,
     ) -> Task<Option<String>> {
+        let folder = parent.map(str::to_owned);
+        let default = move |r: &Repository<FsStorage>| {
+            let id = r.get(folder.as_deref()?)?.extra.get("defaultTemplateId")?;
+            id.as_str().map(str::to_owned)
+        };
+        self.create_canvas(name, parent, default, cx)
+    }
+
+    pub fn create_blank(
+        &mut self,
+        name: &str,
+        parent: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<String>> {
+        self.create_canvas(name, parent, |_| None, cx)
+    }
+
+    /// A new note with the template's content, media and tags. Resolves to its id. Its fields stay
+    /// as typed until `fill_fields`, when its name is final.
+    pub fn create_from_template(
+        &mut self,
+        template: &str,
+        name: &str,
+        parent: Option<&str>,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<String>> {
+        let template = template.to_owned();
+        self.create_canvas(name, parent, |_| Some(template), cx)
+    }
+
+    /// Blank if the template is gone, as in Tauri.
+    fn create_canvas(
+        &mut self,
+        name: &str,
+        parent: Option<&str>,
+        template: impl FnOnce(&Repository<FsStorage>) -> Option<String> + Send + 'static,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<String>> {
         let (name, parent) = (name.to_owned(), parent.map(str::to_owned));
         self.edit(cx, move |r| {
-            // Its layer tells sync that every copy began here, so their edits merge.
-            let mut doc = Document::new();
-            doc.add_layer();
+            let source = match template(r) {
+                Some(id) => match r.load_document(&id) {
+                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+                    doc => Some((doc?, r.get(&id).map(|n| n.tags.clone()).unwrap_or_default())),
+                },
+                None => None,
+            };
+            let (doc, tags) = source.unwrap_or_else(|| {
+                // Its layer tells sync that every copy began here, so their edits merge.
+                let mut doc = Document::new();
+                doc.add_layer();
+                (doc, Vec::new())
+            });
             let node = r.create_document(&name, parent.as_deref(), &doc, now_ms())?;
+            if !tags.is_empty() {
+                r.set_tags(&node.id, tags, now_ms())?;
+            }
             Ok((node.id.clone(), vec![node.id]))
+        })
+    }
+
+    /// Replaces `{title}`, `{folder}`, `{date}` and the like with the note's own. Does nothing to a
+    /// template, which has to keep them.
+    pub fn fill_fields(&mut self, id: &str, cx: &mut Context<Self>) -> Task<Option<()>> {
+        let id = id.to_owned();
+        let (at, locale) = (chrono::Local::now().naive_local(), ui::i18n::locale(cx));
+        self.edit_content(cx, move |r| {
+            let unchanged = Ok(((), Touched::default()));
+            let Some(node) = r.get(&id) else {
+                return unchanged;
+            };
+            let parent = node.parent_id.as_deref().and_then(|p| r.get(p));
+            if parent.is_some_and(is_templates_root) {
+                return unchanged;
+            }
+            let title = node.name.clone();
+            let folder = parent.map(|p| p.name.clone()).unwrap_or_default();
+            let mut doc = r.load_document(&id)?;
+            if doc.fill_fields(|name| templates::field(name, &title, &folder, at, locale)) == 0
+            {
+                return unchanged;
+            }
+            r.save_document(&id, &doc, now_ms())?;
+            let touched = Touched {
+                ids: vec![id.clone()],
+                content: vec![id],
+            };
+            Ok(((), touched))
         })
     }
 
@@ -334,31 +428,6 @@ impl LibraryStore {
         cx.notify();
     }
 
-    /// A new note with the template's content, media and tags. Resolves to its id.
-    // ponytail: `{title}` and `{date}` fields stay as typed; filling them needs a text rewrite in core.
-    pub fn create_from_template(
-        &mut self,
-        template: &str,
-        name: &str,
-        parent: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Task<Option<String>> {
-        let (template, name, parent) = (
-            template.to_owned(),
-            name.to_owned(),
-            parent.map(str::to_owned),
-        );
-        self.edit(cx, move |r| {
-            let doc = r.load_document(&template)?;
-            let tags = r.get(&template).map(|n| n.tags.clone()).unwrap_or_default();
-            let node = r.create_document(&name, parent.as_deref(), &doc, now_ms())?;
-            if !tags.is_empty() {
-                r.set_tags(&node.id, tags, now_ms())?;
-            }
-            Ok((node.id.clone(), vec![node.id]))
-        })
-    }
-
     /// Copies a note into the templates folder, creating that if need be.
     pub fn save_as_template(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(library) = &self.library else {
@@ -388,6 +457,82 @@ impl LibraryStore {
             }
         })
         .detach();
+    }
+
+    /// Asks where to put a template's file.
+    pub fn export_template(&mut self, id: &str, cx: &mut Context<Self>) {
+        let library = self.library.as_deref();
+        let name = library.and_then(|l| Some(l.get(l.slot(id)?)?.name.to_owned()));
+        let (Some(repository), Some(name)) = (self.repository.clone(), name) else {
+            return Self::not_ready(cx);
+        };
+        let stem = editor::blocks::page::export::file_stem(&name);
+        let id = id.to_owned();
+        let read = move || {
+            let repository = repository.lock().unwrap();
+            let node = repository.get(&id).ok_or(io::ErrorKind::NotFound)?;
+            note_json::write(node, &repository.load_document(&id)?)
+        };
+        let saved = save_file(stem, read, cx);
+        cx.spawn(async move |_, cx| {
+            if let Err(e) = saved.await {
+                log::warn!("a template was not exported: {e}");
+                cx.update(|cx| ui::toast_error(ui::t!(cx, library.templates.exportFailed), cx));
+            }
+        })
+        .detach();
+    }
+
+    /// Asks for template files and adds them all, or none if one can't be read. Resolves to the
+    /// templates folder's id once they are in it.
+    pub fn import_templates(&mut self, cx: &mut Context<Self>) -> Task<Option<String>> {
+        let picked = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: None,
+        });
+        cx.spawn(async move |this, cx| {
+            let paths = picked.await.ok()?.unwrap_or_else(|e| {
+                log::warn!("no template could be picked: {e}");
+                None
+            })?;
+            if paths.is_empty() {
+                return None;
+            }
+            let added = this.update(cx, |this, cx| {
+                this.edit(cx, move |r| {
+                    let files: io::Result<Vec<_>> =
+                        paths.iter().map(|path| templates::read(path, r)).collect();
+                    let files = match files {
+                        Ok(files) => files,
+                        Err(e) => {
+                            log::warn!("a template was not imported: {e}");
+                            return Ok((None, Vec::new()));
+                        }
+                    };
+                    let root = r.ensure_templates_root(now_ms())?.id;
+                    let mut taken: HashSet<String> = r
+                        .nodes()
+                        .into_iter()
+                        .filter(|n| n.parent_id.as_ref() == Some(&root))
+                        .map(|n| n.name.clone())
+                        .collect();
+                    let mut ids = vec![root.clone()];
+                    for (name, doc) in files {
+                        let name = free_name(&name, |n| taken.contains(n));
+                        ids.push(r.create_document(&name, Some(&root), &doc, now_ms())?.id);
+                        taken.insert(name);
+                    }
+                    Ok((Some(root), ids))
+                })
+            });
+            let added = added.ok()?.await?;
+            if added.is_none() {
+                cx.update(|cx| ui::toast_error(ui::t!(cx, library.templates.importFailed), cx));
+            }
+            added
+        })
     }
 
     pub fn set_tags(&mut self, id: &str, tags: Vec<String>, cx: &mut Context<Self>) {
@@ -534,4 +679,50 @@ impl LibraryStore {
             self.commit_delete(token, cx);
         }
     }
+}
+
+/// Writes what `read` gives to a file the user picks, and nothing if they cancel.
+#[cfg(not(any(target_os = "ios", target_os = "android")))]
+fn save_file(
+    stem: String,
+    read: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
+    cx: &App,
+) -> Task<Result<(), String>> {
+    let home = std::env::home_dir().unwrap_or_default();
+    let name = format!("{stem}{}", templates::EXTENSION);
+    let picked = cx.prompt_for_new_path(&home, Some(&name));
+    cx.background_spawn(async move {
+        let picked = picked.await.map_err(|e| e.to_string())?;
+        let Some(path) = picked.map_err(|e| e.to_string())? else {
+            return Ok(());
+        };
+        let bytes = read().map_err(|e| e.to_string())?;
+        std::fs::write(path, bytes).map_err(|e| e.to_string())
+    })
+}
+
+/// Phones and tablets have no save dialog here, so the user picks the folder and the name stays free.
+#[cfg(any(target_os = "ios", target_os = "android"))]
+fn save_file(
+    stem: String,
+    read: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
+    cx: &App,
+) -> Task<Result<(), String>> {
+    use platform_adapter::folders;
+    cx.spawn(async move |cx| {
+        let picked = folders::pick_folder().await.map_err(|e| e.to_string())?;
+        let Some(folder) = picked else { return Ok(()) };
+        let bytes = cx.background_spawn(async move { read() });
+        let bytes = bytes.await.map_err(|e| e.to_string())?;
+        let (mut name, mut n) = (format!("{stem}{}", templates::EXTENSION), 0);
+        while folders::exists(&folder.id, &name)
+            .await
+            .map_err(|e| e.to_string())?
+        {
+            n += 1;
+            name = format!("{stem} {n}{}", templates::EXTENSION);
+        }
+        let written = folders::write_file(&folder.id, &name, &bytes, false).await;
+        written.map_err(|e| e.to_string())
+    })
 }

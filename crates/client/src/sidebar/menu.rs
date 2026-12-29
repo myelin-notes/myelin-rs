@@ -37,14 +37,18 @@ pub(crate) enum Level {
 
 #[derive(Clone)]
 pub(crate) enum Act {
+    /// From the folder's default template, if it has one.
     NewNote,
+    NewBlank,
     FromTemplate(Arc<str>),
     NewFolder,
     NewTemplate,
+    ImportTemplates,
     Rename,
     Move,
     Tags,
     SaveTemplate,
+    ExportTemplate,
     Remove,
     Color(Option<&'static str>, Option<Arc<str>>),
 }
@@ -135,7 +139,7 @@ pub(crate) fn template_entries(
         "sidebar-new-blank",
         icons::CANVAS,
         ui::t!(cx, library.templates.blankCanvas),
-        Then::Do(Act::NewNote),
+        Then::Do(Act::NewBlank),
     )];
     for (i, (id, name)) in templates.into_iter().enumerate() {
         out.push(Entry {
@@ -151,8 +155,33 @@ pub(crate) fn template_entries(
     out
 }
 
-/// The menu of a folder or file, wherever it is listed; `note` offers saving it as a template.
-pub(crate) fn item_entries(folder: bool, note: bool, cx: &App) -> Vec<Entry> {
+/// What the templates folder offers in place of a folder's menu.
+fn templates_folder_entries(cx: &App) -> Vec<Entry> {
+    vec![
+        entry(
+            "sidebar-menu-new-template",
+            icons::PLUS,
+            ui::t!(cx, library.templates.newTemplate),
+            Then::Do(Act::NewTemplate),
+        ),
+        entry(
+            "sidebar-menu-import-template",
+            icons::IMPORT,
+            ui::t!(cx, library.templates.importTemplate),
+            Then::Do(Act::ImportTemplates),
+        ),
+    ]
+}
+
+/// A canvas's file, which can be saved as a template or, if it is one, exported.
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum Canvas {
+    Note,
+    Template,
+}
+
+/// The menu of a folder or file, wherever it is listed; `canvas` is what kind the file is, if any.
+pub(crate) fn item_entries(folder: bool, canvas: Option<Canvas>, cx: &App) -> Vec<Entry> {
     let mut out = Vec::new();
     if folder {
         out.push(entry(
@@ -189,14 +218,21 @@ pub(crate) fn item_entries(folder: bool, note: bool, cx: &App) -> Vec<Entry> {
             ui::t!(cx, library.itemMenu.color),
             Then::Open(Level::Color),
         ));
-    } else if note {
-        out.push(entry(
+    }
+    out.extend(canvas.map(|canvas| match canvas {
+        Canvas::Note => entry(
             "sidebar-menu-save-template",
             icons::TEMPLATE,
             ui::t!(cx, library.templates.saveAsTemplate),
             Then::Do(Act::SaveTemplate),
-        ));
-    }
+        ),
+        Canvas::Template => entry(
+            "sidebar-menu-export-template",
+            icons::DOWNLOAD,
+            ui::t!(cx, library.templates.exportTemplate),
+            Then::Do(Act::ExportTemplate),
+        ),
+    }));
     out.push(Entry {
         danger: true,
         separated: true,
@@ -287,18 +323,16 @@ impl Sidebar {
     fn row_entries(&self, id: &str, cx: &App) -> Vec<Entry> {
         let item = self.item(id, cx);
         if id == TEMPLATES_PLACEHOLDER || item.as_ref().is_some_and(|i| i.is_templates_root) {
-            return vec![entry(
-                "sidebar-menu-new-template",
-                icons::PLUS,
-                ui::t!(cx, library.templates.newTemplate),
-                Then::Do(Act::NewTemplate),
-            )];
+            return templates_folder_entries(cx);
         }
         let Some(item) = item else {
             return Vec::new();
         };
-        let note = item.file_type == Some(NOTE_TYPE) && !item.is_template;
-        item_entries(item.kind == NodeKind::Folder, note, cx)
+        let canvas = (item.file_type == Some(NOTE_TYPE)).then_some(match item.is_template {
+            true => Canvas::Template,
+            false => Canvas::Note,
+        });
+        item_entries(item.kind == NodeKind::Folder, canvas, cx)
     }
 
     fn entries(&self, level: Option<Level>, cx: &App) -> Vec<Entry> {
@@ -307,6 +341,9 @@ impl Sidebar {
         };
         match level {
             None => match &menu.target {
+                Target::Empty | Target::Header if self.in_templates(cx) => {
+                    templates_folder_entries(cx)
+                }
                 Target::Empty | Target::Header => self.create_entries(cx),
                 Target::Row(id) | Target::Recent(id) => self.row_entries(id, cx),
             },
@@ -446,10 +483,12 @@ impl Sidebar {
             None => self.page.folder(),
         };
         match (act, id) {
-            (Act::NewNote, _) => self.create(New::Note(None), parent, window, cx),
-            (Act::FromTemplate(t), _) => self.create(New::Note(Some(t)), parent, window, cx),
+            (Act::NewNote, _) => self.create(New::Note, parent, window, cx),
+            (Act::NewBlank, _) => self.create(New::Blank, parent, window, cx),
+            (Act::FromTemplate(t), _) => self.create(New::Copy(t), parent, window, cx),
             (Act::NewFolder, _) => self.create(New::Folder, parent, window, cx),
             (Act::NewTemplate, _) => self.new_template(window, cx),
+            (Act::ImportTemplates, _) => self.import_templates(cx),
             (Act::Rename, Some(id)) if recent => {
                 if let Some(card) = self.page.recents.iter().find(|c| c.id == id) {
                     let name = card.name.clone();

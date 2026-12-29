@@ -154,6 +154,14 @@ impl HeadlessAppContext {
         self.platform.simulate_path_prompt_response(select_paths);
     }
 
+    /// Answers the oldest pending `prompt_for_new_path`.
+    pub fn simulate_new_path_selection(
+        &self,
+        select_path: impl FnOnce(&std::path::Path) -> Option<std::path::PathBuf>,
+    ) {
+        self.platform.simulate_new_path_selection(select_path);
+    }
+
     /// Runs pending tasks until none can make progress. This doesn't move the simulated clock.
     pub fn run_until_parked(&self) {
         self.dispatcher.run_until_parked();

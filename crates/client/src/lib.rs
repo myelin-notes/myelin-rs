@@ -1,4 +1,6 @@
 #[cfg(not(target_family = "wasm"))]
+pub mod dates;
+#[cfg(not(target_family = "wasm"))]
 pub mod flags;
 #[cfg(not(target_family = "wasm"))]
 pub mod home;
@@ -13,6 +15,8 @@ pub mod sidebar;
 #[cfg(not(target_family = "wasm"))]
 pub mod store;
 pub mod tab_bar;
+#[cfg(not(target_family = "wasm"))]
+pub mod templates;
 #[cfg(not(target_family = "wasm"))]
 pub mod thumbnails;
 pub mod toolbar;

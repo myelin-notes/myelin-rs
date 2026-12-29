@@ -3,6 +3,7 @@ mod edit;
 mod flags;
 pub mod library;
 pub mod manifest;
+pub mod note_json;
 pub mod outbox;
 pub mod remote;
 mod save;

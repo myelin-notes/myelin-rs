@@ -13,8 +13,8 @@ use ui::{Theme, icon, icons, theme::Shadow};
 use crate::{
     repository::{refresh_interval, time_ago_short},
     sidebar::{
-        Act, Dialogs, Entry, NOTE_TYPE, Renaming, Then, focus_menu, glyph, item_entries, popup,
-        template_entries, templates,
+        Act, Canvas, Dialogs, Entry, NOTE_TYPE, Renaming, Then, focus_menu, glyph,
+        item_entries, popup, template_entries, templates,
     },
     store::{LibraryState, LibraryStore, SharedRepositoryId},
     sync,
@@ -319,13 +319,19 @@ impl Home {
             return ui::toast_error(ui::t!(cx, library.notReady), cx);
         };
         let name = library.unique_name(&base, None);
-        let created = self.store.update(cx, |s, cx| match &template {
+        let store = self.store.clone();
+        let created = store.update(cx, |s, cx| match &template {
             None => s.create_note(&name, None, cx),
             Some(template) => s.create_from_template(template, &name, None, cx),
         });
         self.creating = true;
         cx.spawn_in(window, async move |this, cx| {
             let id = created.await;
+            if let Some(id) = &id
+                && template.is_some()
+            {
+                store.update(cx, |s, cx| s.fill_fields(id, cx)).await;
+            }
             this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 // Unless something else was opened meanwhile.
@@ -368,7 +374,7 @@ impl Home {
         match self.menu.as_ref().map(|m| &m.target) {
             Some(Target::Card(id)) => {
                 let note = self.cards.iter().any(|c| c.id == *id && c.note);
-                item_entries(false, note, cx)
+                item_entries(false, note.then_some(Canvas::Note), cx)
             }
             Some(Target::Templates) => template_entries(self.templates.clone(), cx),
             None => Vec::new(),
@@ -382,7 +388,7 @@ impl Home {
         };
         self.close_menu(window, cx);
         match (act, id) {
-            (Act::NewNote, _) => self.create(None, window, cx),
+            (Act::NewBlank, _) => self.create(None, window, cx),
             (Act::FromTemplate(template), _) => self.create(Some(template), window, cx),
             (Act::Rename, Some(id)) => self.start_rename(&id, window, cx),
             (Act::Remove, Some(id)) => self.delete(&id, window, cx),

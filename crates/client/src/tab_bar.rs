@@ -12,6 +12,7 @@ use crate::settings::Settings;
 use crate::{
     home::{Home, HomeEvent},
     sidebar::{self, Sidebar, SidebarEvent, SyncLine},
+    templates,
     workspace::{self, OpenState, Workspace},
 };
 #[cfg(not(target_family = "wasm"))]
@@ -449,6 +450,31 @@ impl Render for Shell {
         });
         #[cfg(target_family = "wasm")]
         let page = None::<gpui::Empty>;
+        #[cfg(not(target_family = "wasm"))]
+        let fields = self
+            .library
+            .as_ref()
+            .filter(|l| !l.at_home && !self.settings_open)
+            .and_then(|l| {
+                let id = l.workspace.read(cx).current()?;
+                let library = l.sidebar.read(cx).library(cx)?;
+                let note = library.get(library.slot(id)?)?;
+                note.is_template.then(|| note.name.to_owned().into())
+            })
+            .map(|name| {
+                div()
+                    .absolute()
+                    // A phone has the zoom controls in Tauri's place for it.
+                    .top(bar_height + px(if layout.phone() { 66. } else { 24. }))
+                    .left(px(covered))
+                    .right_0()
+                    .px(px(16.))
+                    .flex()
+                    .justify_center()
+                    .child(templates::fields_bar(name, &th, cx))
+            });
+        #[cfg(target_family = "wasm")]
+        let fields = None::<gpui::Div>;
         let beside = || div().absolute().bottom_0().right_0().left(px(covered));
         let content = if self.settings_open {
             beside()
@@ -493,6 +519,7 @@ impl Render for Shell {
             .size_full()
             .relative()
             .child(content)
+            .children(fields)
             .children(panel.into_iter().flatten())
             .child(bar)
             .children(drawer)

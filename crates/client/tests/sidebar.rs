@@ -32,6 +32,8 @@ use ui::testing::{Harness, run};
 
 #[path = "sidebar/narrow.rs"]
 mod narrow;
+#[path = "sidebar/templates.rs"]
+mod templates;
 
 /// A fresh home, so the app's data directory is this test's own.
 fn home(name: &str) -> PathBuf {
@@ -1866,6 +1868,7 @@ fn main() {
         return run(&[("measure", measure), ("measure_narrow", narrow::measure)]);
     }
     run(narrow::CASES);
+    run(templates::CASES);
     run(&[
         (
             "matches_are_found_ignoring_case_and_merged",

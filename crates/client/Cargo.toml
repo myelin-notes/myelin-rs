@@ -23,6 +23,8 @@ gpui_fonts = { path = "../gpui-ce/crates/gpui_ce_fonts", package = "gpui-ce-font
 [target.'cfg(not(target_family = "wasm"))'.dependencies]
 mimalloc = "0.1"
 myelin-core.workspace = true
+migrate.workspace = true
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
 futures.workspace = true
 anyhow.workspace = true
 serde_json.workspace = true

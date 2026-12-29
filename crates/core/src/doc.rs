@@ -3,6 +3,7 @@ mod audio;
 mod autoformat;
 mod copy;
 mod destinations;
+mod fields;
 mod flags;
 mod history;
 mod identity;
