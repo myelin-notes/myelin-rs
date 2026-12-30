@@ -12,6 +12,7 @@ use gpui::{
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, actions::*, text_area};
 use myelin_core::{
+    camera::Rect,
     doc::Document,
     node::{Kind, MarkEdit, Pos},
     table::Align,
@@ -81,7 +82,7 @@ fn menu_list(id: &'static str, scroll: &ScrollHandle, th: &Theme) -> gpui::State
 fn place<E: Styled>(
     el: E,
     window: &Window,
-    [min, max]: [[f32; 2]; 2],
+    Rect { min, max }: Rect,
     x: Pixels,
     [above, below]: [Pixels; 2],
 ) -> E {
@@ -181,8 +182,8 @@ pub struct PageEditor {
     /// Window position of the frame's top-left, and window pixels per frame unit.
     pub origin: [f32; 2],
     pub zoom: f32,
-    /// The corners of the part of the window the canvas shows, which menus stay inside.
-    pub(super) shown: [[f32; 2]; 2],
+    /// The part of the window the canvas shows, which menus stay inside.
+    pub(super) shown: Rect,
     dragging: bool,
     /// The text of the caret's node (or cell) and the selection in it, copied so input-method queries never reach into the canvas view.
     mirror: (String, Range<usize>),
@@ -209,7 +210,7 @@ impl PageEditor {
             focus,
             origin: [0.0; 2],
             zoom: 1.0,
-            shown: [[0.0; 2]; 2],
+            shown: Rect::default(),
             dragging: false,
             mirror: Default::default(),
             pop: None,
@@ -1078,7 +1079,7 @@ impl PageEditor {
                     .text_size(th.tokens.text.small),
                 window,
                 self.shown,
-                below.x.max(px(self.shown[0][0] + 8.0)),
+                below.x.max(px(self.shown.min[0] + 8.0)),
                 [above.y, below.y],
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -1111,7 +1112,7 @@ impl PageEditor {
             self.to_window([rect[0], rect[1] + rect[3]]),
             (rect[2] * self.zoom).max(MIN_W),
         );
-        let [min, max] = self.shown;
+        let Rect { min, max } = self.shown;
         Some((
             at.x.as_f32().min(max[0] - w - 8.0).max(min[0] + 8.0),
             (at.y.as_f32() + 6.0)
@@ -1326,7 +1327,7 @@ impl PageEditor {
                     .text_size(th.tokens.text.small),
                 window,
                 self.shown,
-                below.x.max(px(self.shown[0][0] + 8.0)),
+                below.x.max(px(self.shown.min[0] + 8.0)),
                 [above.y, below.y],
             )
             .on_scroll_wheel(|_, _, cx| cx.stop_propagation())
@@ -1446,8 +1447,8 @@ impl PageEditor {
             }
         };
         let bar = panel(ink, paper, 8.0)
-            .left(at.x.max(px(self.shown[0][0] + 8.0)))
-            .top((at.y - px(40.0)).max(px(self.shown[0][1] + 4.0)))
+            .left(at.x.max(px(self.shown.min[0] + 8.0)))
+            .top((at.y - px(40.0)).max(px(self.shown.min[1] + 4.0)))
             .p(px(4.0))
             .gap(px(2.0))
             .flex()
@@ -1635,7 +1636,7 @@ impl PageEditor {
             }
             let c = self.ed.laid.as_ref()?.caret(lo, false)?;
             let at = self.to_window([c.x, c.y]);
-            point(at.x, (at.y - px(40.0)).max(px(self.shown[0][1] + 4.0)))
+            point(at.x, (at.y - px(40.0)).max(px(self.shown.min[1] + 4.0)))
         };
         let on = |m: Mark| match cell {
             Some(_) => self.ed.all_cells_marked(doc, |x| m.get(x)),
@@ -1656,7 +1657,7 @@ impl PageEditor {
             }
         };
         let bar = panel(ink, paper, 8.0)
-            .left(at.x.max(px(self.shown[0][0] + 8.0)))
+            .left(at.x.max(px(self.shown.min[0] + 8.0)))
             .top(at.y)
             .p(px(4.0))
             .gap(px(2.0))

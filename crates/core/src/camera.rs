@@ -9,6 +9,41 @@ const STOP_SPEED: f32 = 0.01;
 const MAX_SPEED: f32 = 3.0;
 const DECAY_PER_MS: f32 = 0.0045;
 
+/// A box by its corners.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub min: [f32; 2],
+    pub max: [f32; 2],
+}
+
+impl Default for Rect {
+    /// Holds every point.
+    fn default() -> Self {
+        Self {
+            min: [f32::MIN; 2],
+            max: [f32::MAX; 2],
+        }
+    }
+}
+
+impl Rect {
+    pub fn sized(max: [f32; 2]) -> Self {
+        Self { min: [0.0; 2], max }
+    }
+
+    pub fn size(self) -> [f32; 2] {
+        [self.max[0] - self.min[0], self.max[1] - self.min[1]]
+    }
+
+    pub fn center(self) -> [f32; 2] {
+        [0, 1].map(|i| (self.min[i] + self.max[i]) / 2.0)
+    }
+
+    pub fn contains(self, p: [f32; 2]) -> bool {
+        (0..2).all(|i| p[i] >= self.min[i] && p[i] < self.max[i])
+    }
+}
+
 pub struct Camera {
     pub offset: [f32; 2],
     pub zoom: f32,
@@ -115,17 +150,18 @@ impl Camera {
         self.velocity = (v[0].hypot(v[1]) >= STOP_SPEED).then_some(v);
     }
 
-    /// Puts `world` at the centre of a viewport of `size`, keeping the zoom.
-    pub fn center_on(&mut self, world: [f32; 2], size: [f32; 2]) {
+    /// Puts `world` at the centre of `view`, keeping the zoom.
+    pub fn center_on(&mut self, world: [f32; 2], view: Rect) {
         self.velocity = None;
-        self.offset = [
-            size[0] / 2.0 / self.zoom - world[0],
-            size[1] / 2.0 / self.zoom - world[1],
-        ];
+        let at = view.center();
+        self.offset = [0, 1].map(|i| at[i] / self.zoom - world[i]);
     }
 
-    pub fn visible(&self, size: [f32; 2]) -> ([f32; 2], [f32; 2]) {
-        let min = self.screen_to_world([0.0; 2]);
-        (min, self.screen_to_world(size))
+    /// The world that shows in `view`.
+    pub fn visible(&self, view: Rect) -> Rect {
+        Rect {
+            min: self.screen_to_world(view.min),
+            max: self.screen_to_world(view.max),
+        }
     }
 }

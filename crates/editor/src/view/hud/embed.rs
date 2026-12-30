@@ -133,7 +133,7 @@ impl Chrome {
         };
         let at = match self.popover {
             Some(Popover::Embed(Some(at))) => at,
-            _ => self.canvas.read(cx).area(window).center(),
+            _ => self.canvas.read(cx).session.view.center(),
         };
         self.canvas
             .update(cx, |c, cx| c.embed_download(&got, at, window, cx));

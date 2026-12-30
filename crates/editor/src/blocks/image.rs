@@ -366,7 +366,7 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vp = self.area(window).size();
+        let vp = self.area(window).shown.size();
         cx.spawn(async move |this, cx| {
             let loaded = match load.await {
                 Ok(bytes) => cx
@@ -404,7 +404,7 @@ impl CanvasView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let vp = self.area(window).size();
+        let vp = self.area(window).shown.size();
         let placed = place(
             &mut self.session,
             &mut self.doc,

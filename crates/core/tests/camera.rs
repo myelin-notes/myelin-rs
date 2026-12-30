@@ -48,6 +48,10 @@ fn slow_or_stale_pan_has_no_inertia() {
 fn center_on_puts_the_point_mid_viewport() {
     let mut cam = Camera::default();
     cam.zoom = 2.0;
-    cam.center_on([100.0, -50.0], [800.0, 600.0]);
-    assert_eq!(cam.screen_to_world([400.0, 300.0]), [100.0, -50.0]);
+    let view = Rect {
+        min: [200.0, 0.0],
+        max: [800.0, 600.0],
+    };
+    cam.center_on([100.0, -50.0], view);
+    assert_eq!(cam.screen_to_world([500.0, 300.0]), [100.0, -50.0]);
 }

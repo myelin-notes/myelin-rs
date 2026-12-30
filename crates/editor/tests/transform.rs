@@ -4,6 +4,7 @@ use std::f32::consts::{FRAC_PI_2, PI};
 use editor::session::{Handle, Phase, SELECT_PAD_PX, Session, Tool, set_latex_size};
 use myelin_core::{
     block::{BlockId, BlockKind, Sizing},
+    camera::Rect,
     doc::{Document, ElementHandle, LayerId},
     shape::Shape,
     stroke,
@@ -237,7 +238,8 @@ fn collapsed_and_huge_transforms_leave_neighbours_usable() {
     assert_eq!(s.selected, Some(ElementHandle::Block(fine)));
     click(&mut s, &mut d, [225.0, 225.0]);
     assert_eq!(s.selected, Some(ElementHandle::Block(fine)));
-    s.fit_content(&d, [800.0, 600.0]);
+    s.view = Rect::sized([800.0, 600.0]);
+    s.fit_content(&d);
     assert!(s.camera.zoom.is_finite() && s.camera.offset.iter().all(|v| v.is_finite()));
 }
 
@@ -463,7 +465,7 @@ fn a_side_longer_than_the_view_is_grabbed_midway_along_its_visible_part() {
     let at = |s: &Session, h| s.handle_at(&s.outline(&d).unwrap(), h);
     let rest = s.outline(&d).unwrap();
     let pad = 100.0 - at(&s, Handle::Left)[0];
-    s.visible = Some([[0.0, 0.0], [220.0, 300.0]]);
+    s.view = Rect::sized([220.0, 300.0]);
     near(at(&s, Handle::Left), [100.0 - pad, 200.0]);
     near(at(&s, Handle::Top), rest.handle(Handle::Top, pad));
     near(at(&s, Handle::TopLeft), rest.handle(Handle::TopLeft, pad));
@@ -485,7 +487,7 @@ fn a_turned_side_keeps_its_handle_on_the_edge_and_in_view() {
     click(&mut s, &mut d, inside);
     s.camera.zoom = 2.0;
     s.camera.offset = [200.0 - inside[0], 200.0 - inside[1]];
-    s.visible = Some([[0.0, 0.0], [800.0, 800.0]]);
+    s.view = Rect::sized([800.0, 800.0]);
     let o = s.outline(&d).unwrap();
     let at = s.handle_at(&o, Handle::Left);
     let [a, b] =

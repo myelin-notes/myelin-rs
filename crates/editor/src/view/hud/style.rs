@@ -767,7 +767,7 @@ impl Render for CanvasStyleEditor {
         }));
         let panel = self.open.then(|| {
             let area = self.canvas.as_ref().map(|c| c.read(cx).area(window));
-            let shown = area.map(|a| px(a.size()[1]));
+            let shown = area.map(|a| px(a.shown.size()[1]));
             let room = shown.unwrap_or_else(|| window.viewport_size().height) - px(120.);
             let panel = ui::controls::panel(&th)
                 .id("canvas-style-panel")

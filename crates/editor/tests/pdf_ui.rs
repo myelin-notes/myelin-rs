@@ -80,7 +80,6 @@ fn imported() -> (Harness, BlockId) {
             doc,
             session,
             None,
-            VIEW,
             bytes,
             vec![PAGE; 2],
             Some("Paper.pdf".into()),

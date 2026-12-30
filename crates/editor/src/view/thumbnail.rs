@@ -3,7 +3,7 @@ use std::{sync::mpsc, time::Duration};
 
 use gpui::{App, DevicePixels, Task, Window};
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget, wgpu};
-use myelin_core::camera::Camera;
+use myelin_core::camera::{Camera, Rect};
 use ui::Theme;
 
 use super::{CanvasView, Editor, NoteView, gpu_state, paint::Scene};
@@ -142,17 +142,12 @@ pub fn framing(offset: [f32; 2], zoom: f32, viewport: [f32; 2]) -> Option<Framin
     })
 }
 
-/// `framing` of what shows between the screen corners `min` and `max`.
-pub fn visible_framing(
-    offset: [f32; 2],
-    zoom: f32,
-    min: [f32; 2],
-    max: [f32; 2],
-) -> Option<Framing> {
+/// `framing` of the part of the screen in `view`.
+pub fn visible_framing(offset: [f32; 2], zoom: f32, view: Rect) -> Option<Framing> {
     framing(
-        [offset[0] - min[0] / zoom, offset[1] - min[1] / zoom],
+        [0, 1].map(|i| offset[i] - view.min[i] / zoom),
         zoom,
-        [max[0] - min[0], max[1] - min[1]],
+        view.size(),
     )
 }
 
@@ -206,7 +201,7 @@ impl CanvasView {
         let camera = &self.session.camera;
         let drawn = self.drawn?;
         let area = self.area.unwrap_or(drawn);
-        let framing = visible_framing(camera.offset, camera.zoom, area.min, area.max)?;
+        let framing = visible_framing(camera.offset, camera.zoom, area.shown)?;
         let gpu = self.gpu.as_mut()?;
         if gpu.ctx.window.as_ref().is_some_and(|w| w.device_lost()) {
             return None;

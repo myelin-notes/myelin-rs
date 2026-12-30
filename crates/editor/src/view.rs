@@ -12,7 +12,7 @@ use futures::{
     future::poll_fn,
 };
 use gpui::{
-    App, BackgroundExecutor, Context, CursorStyle, DevicePixels, DispatchPhase, Div, Edges,
+    App, BackgroundExecutor, Context, CursorStyle, DevicePixels, DispatchPhase, Edges,
     ExternalPaths, FocusHandle, HitboxBehavior, HitboxId, KeyDownEvent, KeyUpEvent,
     MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels,
     Point, Render, ScrollDelta, ScrollWheelEvent, Task, TouchEvent, TouchPhase, Window,
@@ -28,6 +28,7 @@ use ui::Theme;
 
 use myelin_core::{
     block::BlockId,
+    camera::Rect,
     doc::{Document, LayerId},
 };
 
@@ -241,9 +242,8 @@ fn phase(p: TouchPhase) -> Phase {
 pub struct Area {
     /// Where the canvas starts, and what the camera is stored relative to. A panel may cover some of it.
     pub origin: [f32; 2],
-    /// What shows: the corners of the uncovered part.
-    pub min: [f32; 2],
-    pub max: [f32; 2],
+    /// The uncovered part.
+    pub shown: Rect,
 }
 
 impl Area {
@@ -251,41 +251,17 @@ impl Area {
         let v = window.viewport_size();
         Self {
             origin: [0.0; 2],
-            min: [0.0; 2],
-            max: [v.width.as_f32(), v.height.as_f32()],
+            shown: Rect::sized([v.width.as_f32(), v.height.as_f32()]),
         }
-    }
-
-    pub(crate) fn size(self) -> [f32; 2] {
-        [self.max[0] - self.min[0], self.max[1] - self.min[1]]
-    }
-
-    pub(crate) fn center(self) -> [f32; 2] {
-        self.centring_size().map(|v| v / 2.0)
-    }
-
-    /// A size whose middle is `center`, for camera and placement calls that centre in a viewport.
-    pub(crate) fn centring_size(self) -> [f32; 2] {
-        [self.min[0] + self.max[0], self.min[1] + self.max[1]]
-    }
-
-    /// A box over what shows, for things pinned to its edges.
-    pub(crate) fn frame(self) -> Div {
-        let [w, h] = self.size();
-        div()
-            .absolute()
-            .left(px(self.min[0]))
-            .top(px(self.min[1]))
-            .w(px(w))
-            .h(px(h))
     }
 }
 
 /// Where the canvas's texture starts, snapped to a device pixel, and its size from there to the area's far corner.
 fn surface(area: Area, scale: f32) -> ([f32; 2], gpui::Size<DevicePixels>) {
     let start = area.origin.map(|v| (v * scale).round());
-    let [w, h] = [0, 1]
-        .map(|i| DevicePixels(((area.max[i] * scale).round() - start[i]).max(1.0) as i32));
+    let [w, h] = [0, 1].map(|i| {
+        DevicePixels(((area.shown.max[i] * scale).round() - start[i]).max(1.0) as i32)
+    });
     (start.map(|v| v / scale), size(w, h))
 }
 
@@ -531,14 +507,14 @@ impl CanvasView {
             camera.offset[i] += (to[i] - from[i]) / camera.zoom;
         }
         if let Some(a) = area {
-            self.session.visible = Some([a.min, a.max]);
+            self.session.view = a.shown;
         }
     }
 
     /// The system's insets, as far as they reach into the area.
     pub(crate) fn insets(&self, window: &Window, cx: &App) -> Edges<Pixels> {
         let all = cx.try_global::<Insets>().cloned().unwrap_or_default();
-        let (all, area) = (all.0.effective(), self.area(window));
+        let (all, area) = (all.0.effective(), self.area(window).shown);
         let v = window.viewport_size();
         let within = |inset: Pixels, gap: f32| (inset - px(gap)).max(px(0.0));
         Edges {
@@ -890,8 +866,7 @@ impl CanvasView {
             "m" if plain => cx.emit(CanvasEvent::Embed),
             "space" if plain => self.space = true,
             key @ ("[" | "]") if plain => {
-                let size = self.area(window).centring_size();
-                self.session.step_flag(&self.doc, key == "]", size);
+                self.session.step_flag(&self.doc, key == "]");
             }
             "enter" if plain && self.session.point_editing(&self.doc).is_none() => {
                 self.session.toggle_point_edit(&self.doc)
@@ -907,7 +882,7 @@ impl CanvasView {
                 }
             }
             key @ ("c" | "x" | "v") if free && e.keystroke.modifiers.secondary() => match key {
-                "v" => self.paste(self.area(window).center(), window, cx),
+                "v" => self.paste(self.session.view.center(), window, cx),
                 _ => self.copy(key == "x", cx),
             },
             _ => return,
@@ -1004,7 +979,7 @@ impl Render for CanvasView {
         self.ensure_gpu(window);
         self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
         let area = self.area(window);
-        self.session.visible = Some([area.min, area.max]);
+        self.session.view = area.shown;
         self.session.flag_types = crate::blocks::flag::types(cx);
         self.session.flag_pdf_label = ui::t!(
             cx,

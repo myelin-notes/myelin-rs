@@ -3,7 +3,7 @@ use std::{borrow::Cow, collections::HashMap};
 use myelin_core::{
     anchor::Hang,
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
-    camera::{Camera, MIN_ZOOM},
+    camera::{Camera, MIN_ZOOM, Rect},
     doc::{Document, ElementHandle, LayerId, TextFace},
     recognize::recognize,
     shape::{self, Shape},
@@ -225,8 +225,8 @@ pub struct Session {
     pub swatches: Swatches,
     pub text_style: TextDefaults,
     pub camera: Camera,
-    /// The uncovered part of the canvas, as its min and max corners in screen px.
-    pub visible: Option<[[f32; 2]; 2]>,
+    /// The uncovered part of the canvas in screen px, which the view keeps up to date.
+    pub view: Rect,
     pub flow: Flow,
     /// Resolved output geometry before drag previews. Never synced to the document.
     pub(crate) output_rects: HashMap<BlockId, [f32; 4]>,
@@ -309,13 +309,11 @@ impl Session {
     }
 
     /// Whether a pen (`touch` false) or finger sample is this canvas's: every canvas hears every contact, and takes the
-    /// ones that start in its `visible` area.
+    /// ones that start in its `view`.
     pub fn admits(&mut self, key: (bool, u64), phase: Phase, pos: [f32; 2]) -> bool {
         match phase {
             Phase::Started => {
-                let inside = self.visible.is_none_or(|[min, max]| {
-                    (0..2).all(|i| pos[i] >= min[i] && pos[i] < max[i])
-                });
+                let inside = self.view.contains(pos);
                 if inside {
                     self.contacts.insert(key);
                 } else {
@@ -822,8 +820,8 @@ impl Session {
         }
     }
 
-    /// Frames everything visible in a viewport of `size` (screen px), or resets the camera when the document is empty.
-    pub fn fit_content(&mut self, doc: &Document, size: [f32; 2]) {
+    /// Frames everything visible in the view, or resets the camera when the document is empty.
+    pub fn fit_content(&mut self, doc: &Document) {
         let mut b = [
             f32::INFINITY,
             f32::INFINITY,
@@ -851,9 +849,10 @@ impl Session {
         }
         self.camera.cancel_inertia();
         if b[0] > b[2] {
-            (self.camera.zoom, self.camera.offset) = (1.0, [0.0; 2]);
+            (self.camera.zoom, self.camera.offset) = (1.0, self.view.min);
             return;
         }
+        let size = self.view.size();
         let avail = [
             (size[0] - 2.0 * FIT_MARGIN_PX).max(1.0),
             (size[1] - 2.0 * FIT_MARGIN_PX).max(1.0),
@@ -861,7 +860,7 @@ impl Session {
         let zoom = (avail[0] / (b[2] - b[0]).max(1.0)).min(avail[1] / (b[3] - b[1]).max(1.0));
         self.camera.zoom = zoom.clamp(MIN_ZOOM, 1.0);
         self.camera
-            .center_on([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], size);
+            .center_on([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], self.view);
     }
 
     pub fn pinch(&mut self, pos: [f32; 2], delta: f32) {
@@ -1251,17 +1250,13 @@ impl Session {
         true
     }
 
-    /// Shows or hides the ruler, placing it across the middle of a viewport of `size` (screen px).
-    pub fn toggle_ruler(&mut self, size: [f32; 2]) {
+    /// Shows or hides the ruler, placing it across the middle of the view.
+    pub fn toggle_ruler(&mut self) {
         if self.ruler.visible {
             self.ruler.hide();
             self.ruler_owner = None;
         } else {
-            let [min, max] = self
-                .visible
-                .unwrap_or([[0.0; 2], size])
-                .map(|p| self.camera.screen_to_world(p));
-            self.ruler.show(min, max);
+            self.ruler.show(self.camera.visible(self.view));
         }
     }
 

@@ -9,6 +9,7 @@ use editor::{
 };
 use myelin_core::{
     block::{BlockId, BlockKind, ImageBlock, Page},
+    camera::Rect,
     doc::{Document, ElementHandle},
     node::{Kind, NodeData},
 };
@@ -305,9 +306,10 @@ fn flags_are_edited_by_id_after_reload_and_stepped_in_reading_order() {
     let order: Vec<_> = s.flags(&loaded).iter().map(|b| b.id).collect();
     assert_eq!(order, [high, low]);
     s.camera.zoom = 0.5;
-    s.step_flag(&loaded, true, VIEW);
+    s.view = Rect::sized(VIEW);
+    s.step_flag(&loaded, true);
     assert_eq!((s.camera.zoom, s.camera.offset), (1.0, [200.0, 350.0]));
-    s.step_flag(&loaded, false, VIEW);
+    s.step_flag(&loaded, false);
     assert_eq!(s.camera.offset, [490.0, 200.0]);
     loaded.remove_block(high);
     assert_eq!(s.flags(&loaded).len(), 1);

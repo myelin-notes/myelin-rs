@@ -229,8 +229,7 @@ impl Shell {
             false => e.set_area(
                 editor::Area {
                     origin: [0.; 2],
-                    min: [0.; 2],
-                    max: [size.width.as_f32(), size.height.as_f32()],
+                    shown: editor::Rect::sized([size.width.as_f32(), size.height.as_f32()]),
                 },
                 cx,
             ),

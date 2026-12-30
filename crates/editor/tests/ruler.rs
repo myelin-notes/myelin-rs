@@ -2,7 +2,7 @@ use editor::{
     ruler::{PX_PER_CM, Part, Ruler},
     session::{Phase, Session},
 };
-use myelin_core::{doc::Document, stroke::unpack};
+use myelin_core::{camera::Rect, doc::Document, stroke::unpack};
 
 // show() over a 1000×500 view: 16 cm long, 2 cm wide, centred at (500, 250).
 const HALF: f32 = 8.0 * PX_PER_CM;
@@ -10,7 +10,7 @@ const HALF_WIDTH: f32 = PX_PER_CM;
 
 fn shown() -> Ruler {
     let mut r = Ruler::default();
-    r.show([0.0, 0.0], [1000.0, 500.0]);
+    r.show(Rect::sized([1000.0, 500.0]));
     r
 }
 
@@ -65,7 +65,8 @@ fn snaps_a_near_quarter_turn_and_carries_its_edges() {
 #[test]
 fn pen_stroke_along_an_edge_lies_flat_against_it() {
     let (mut d, mut s) = (Document::new(), Session::default());
-    s.toggle_ruler([1000.0, 500.0]);
+    s.view = Rect::sized([1000.0, 500.0]);
+    s.toggle_ruler();
     let edge = 250.0 + HALF_WIDTH + s.pen.size / 2.0;
     // Starts just below the bottom edge and wobbles; every point should land on the edge line.
     let at = |i: usize| {

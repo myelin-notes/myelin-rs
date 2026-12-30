@@ -1,5 +1,7 @@
 //! The gpui-free half of split panes: the tree of splits and where it puts each pane.
 
+pub use myelin_core::camera::Rect;
+
 /// The least either side of a split can be given.
 pub const MIN: f32 = 0.15;
 const DIVIDER: f32 = 1.;
@@ -18,22 +20,6 @@ pub enum Axis {
     Row,
     /// Stacked.
     Column,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub struct Rect {
-    pub min: [f32; 2],
-    pub max: [f32; 2],
-}
-
-impl Rect {
-    pub fn contains(&self, p: [f32; 2]) -> bool {
-        (0..2).all(|i| p[i] >= self.min[i] && p[i] < self.max[i])
-    }
-
-    pub fn size(&self) -> [f32; 2] {
-        [self.max[0] - self.min[0], self.max[1] - self.min[1]]
-    }
 }
 
 /// What releasing a tab over a pane does.

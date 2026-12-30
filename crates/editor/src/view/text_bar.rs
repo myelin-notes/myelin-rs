@@ -220,7 +220,7 @@ impl CanvasView {
             let rect = affine.map_or(rect, |a| a.bounds(rect));
             Some([(rect[0] + o[0]) * z, (rect[1] + o[1]) * z])
         });
-        let area = self.area(window);
+        let area = self.area(window).shown;
         Some(match at {
             Some([x, y]) => div()
                 .absolute()

@@ -488,8 +488,7 @@ impl Shell {
                 false => e.set_area(
                     editor::Area {
                         origin: [left, r.min[1]],
-                        min: r.min,
-                        max: r.max,
+                        shown: r,
                     },
                     cx,
                 ),

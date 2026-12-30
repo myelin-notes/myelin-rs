@@ -1,4 +1,4 @@
-use editor::{Area, Editor, session::Tool};
+use editor::{Area, Editor, Rect, session::Tool};
 use gpui::{
     AppContext as _, Context, Entity, IntoElement, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PlatformInput, Render, Window, div, point, prelude::*, px,
@@ -12,8 +12,10 @@ const H: f32 = 900.;
 fn half(x: f32) -> Area {
     Area {
         origin: [x, 0.],
-        min: [x, 0.],
-        max: [x + W / 2., H],
+        shown: Rect {
+            min: [x, 0.],
+            max: [x + W / 2., H],
+        },
     }
 }
 
@@ -32,8 +34,8 @@ impl Render for Panes {
                     .absolute()
                     .left(px(a.origin[0]))
                     .top(px(a.origin[1]))
-                    .w(px(a.max[0] - a.origin[0]))
-                    .h(px(a.max[1] - a.origin[1]))
+                    .w(px(a.shown.max[0] - a.origin[0]))
+                    .h(px(a.shown.max[1] - a.origin[1]))
                     .overflow_hidden()
                     .child(
                         div()
@@ -238,8 +240,7 @@ fn a_drag_draws_only_on_the_canvas_it_began_on() {
 fn a_short_panes_tools_start_below_its_bar() {
     let mut ui = open(&[Area {
         origin: [0.; 2],
-        min: [0.; 2],
-        max: [W, H / 3.],
+        shown: Rect::sized([W, H / 3.]),
     }]);
     let b = ui.h.get("insert").bounds.expect("bounds");
     assert!(b.origin.y >= px(40.), "{b:?}");

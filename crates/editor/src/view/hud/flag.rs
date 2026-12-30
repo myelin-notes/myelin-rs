@@ -653,10 +653,7 @@ impl Chrome {
                 .tooltip(ui::tip(label, None))
         };
         let step = |forward: bool| {
-            self.act(move |this, window, _| {
-                let size = this.area(window).centring_size();
-                this.session.step_flag(&this.doc, forward, size)
-            })
+            self.act(move |this, _, _| this.session.step_flag(&this.doc, forward))
         };
         let head = div()
             .flex()
@@ -792,10 +789,9 @@ impl Chrome {
                 div().flex_1().min_w_0().child(
                     ui::label_button(("flag-row", i), shown, false, th, layout)
                         .truncate()
-                        .on_click(self.act(move |this, window, _| {
-                            let size = this.area(window).centring_size();
-                            this.session.focus_flag(&this.doc, id, size)
-                        })),
+                        .on_click(
+                            self.act(move |this, _, _| this.session.focus_flag(&this.doc, id)),
+                        ),
                 ),
             )
             .child(

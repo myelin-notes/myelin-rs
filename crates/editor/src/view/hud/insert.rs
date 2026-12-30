@@ -37,7 +37,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             icons::PASTE,
             ui::t!(cx, canvas.insert.paste.label),
             |c, at, window, cx| {
-                let at = at.unwrap_or_else(|| c.area(window).center());
+                let at = at.unwrap_or_else(|| c.session.view.center());
                 c.paste(at, window, cx)
             },
         ),
@@ -67,7 +67,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             icons::IMAGE,
             ui::t!(cx, canvas.insert.importImage),
             |c, at, window, cx| {
-                let at = at.unwrap_or_else(|| c.area(window).center());
+                let at = at.unwrap_or_else(|| c.session.view.center());
                 c.import_images(at, window, cx)
             },
         ),
@@ -94,7 +94,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             "insert-audio",
             icons::MIC,
             ui::t!(cx, canvas.insert.audio.label),
-            |c, at, window, _| audio::insert(c, at, c.area(window).centring_size()),
+            |c, at, _, _| audio::insert(c, at),
         ),
     ]);
     items

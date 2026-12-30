@@ -33,7 +33,7 @@ use crate::{
     palette::{self, Palette, Swatches},
     session::THICKNESS,
 };
-use myelin_core::{block::BlockId, doc::FIRST_CUSTOM};
+use myelin_core::{block::BlockId, camera::Rect, doc::FIRST_CUSTOM};
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
@@ -136,6 +136,17 @@ pub struct Editor {
 pub struct Pressed;
 
 impl gpui::EventEmitter<Pressed> for Editor {}
+
+/// A box over what shows, for things pinned to its edges.
+fn over(shown: Rect) -> Div {
+    let [w, h] = shown.size();
+    div()
+        .absolute()
+        .left(px(shown.min[0]))
+        .top(px(shown.min[1]))
+        .w(px(w))
+        .h(px(h))
+}
 
 fn presses(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> gpui::Subscription {
     cx.subscribe(canvas, |_, _, event, cx| {
@@ -428,16 +439,15 @@ impl Render for Chrome {
                 }),
             )
         });
-        let area = c.area(window);
-        let pinned = area
-            .frame()
+        let shown = c.area(window).shown;
+        let pinned = over(shown)
             .child(self.rail(c, &th, layout, window, cx))
             .child(self.status(c, &th, layout, window, cx))
             .children(self.flags_chip(c, &th, layout, window, cx));
         let color = self.color_modal(&th, layout, window, cx);
         let removal = self.flag_removal_modal(&th, layout, window, cx);
         let modals = (color.is_some() || removal.is_some())
-            .then(|| area.frame().children(color).children(removal));
+            .then(|| over(shown).children(color).children(removal));
         div()
             .size_full()
             .children(scrim)
@@ -815,7 +825,7 @@ impl Chrome {
         let (target, anchor, fill, ink, [can_lower, can_raise]) = self.last_bar.get()?;
         let lock = c.session.selected_lock(&c.doc);
         let can_delete = c.session.can_delete_selected(&c.doc);
-        let (shown_area, insets) = (c.area(window), c.insets(window, cx));
+        let (shown_area, insets) = (c.area(window).shown, c.insets(window, cx));
         let [w, h] = shown_area.size();
         let area = [
             shown_area.min[0] + insets.left.as_f32(),
@@ -1322,7 +1332,7 @@ impl Chrome {
         };
         let pop = ui::EnterAnimation::Pop;
         let root = ui::enter(div(), "popover-insert-here", pop, th, window, cx);
-        let (area, v) = (c.area(window), window.viewport_size());
+        let (area, v) = (c.area(window).shown, window.viewport_size());
         let insets = c.insets(window, cx);
         let margin = gpui::Edges {
             top: insets.top + px(area.min[1] + 8.),
@@ -1399,9 +1409,7 @@ impl Chrome {
             layout,
         )
         .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.ruler), None))
-        .on_click(self.act(|this, window, _| {
-            this.session.toggle_ruler(this.area(window).centring_size());
-        }));
+        .on_click(self.act(|this, _, _| this.session.toggle_ruler()));
         let bar = ui::bar(th, vertical)
             .id("rail-tools")
             // Shorter than its tools in a short pane.
@@ -1569,14 +1577,7 @@ impl Chrome {
                     layout,
                 )
                 .tooltip(ui::tip(ui::t!(cx, canvas.statusBar.fitContent), None))
-                .on_click(self.act(|this, window, _| {
-                    let area = this.area(window);
-                    this.session.fit_content(&this.doc, area.size());
-                    let zoom = this.session.camera.zoom;
-                    for i in 0..2 {
-                        this.session.camera.offset[i] += area.min[i] / zoom;
-                    }
-                })),
+                .on_click(self.act(|this, _, _| this.session.fit_content(&this.doc))),
             )
             .child(
                 ui::mini_button(
@@ -1611,7 +1612,7 @@ impl Chrome {
                 .px_3()
                 .py_2()
                 .max_w(px(
-                    (c.area(window).size()[0] - 2.0 * STATUS_EDGE_PX).max(120.0)
+                    (c.area(window).shown.size()[0] - 2.0 * STATUS_EDGE_PX).max(120.0)
                 ))
                 .child(mono.child(c.stats_text()))
         });

@@ -205,8 +205,7 @@ impl PdfRenderer {
                 Err(e) => return log::error!("PDF import failed: {e}"),
             };
             let _ = this.update(cx, |view, cx| {
-                let vp = view.session.visible.map_or([0.0; 2], |v| v[1]);
-                add(&mut view.doc, &mut view.session, at, vp, bytes, pages, name);
+                add(&mut view.doc, &mut view.session, at, bytes, pages, name);
                 cx.notify();
             });
         })
@@ -215,27 +214,24 @@ impl PdfRenderer {
 }
 
 /// Places a parsed PDF on the active layer and selects it, as one undo step: its top centre at `at` (screen px), or else in
-/// the middle of the view. `vp` is the view's size for a session without a visible area.
+/// the middle of the view.
 pub fn add(
     doc: &mut Document,
     s: &mut Session,
     at: Option<[f32; 2]>,
-    vp: [f32; 2],
     bytes: Arc<[u8]>,
     pages: Vec<[f32; 2]>,
     name: Option<String>,
 ) -> Option<BlockId> {
     let [w, h] = layout::natural_size(&pages);
-    let [min, max] = s
-        .visible
-        .unwrap_or([[0.0; 2], vp])
-        .map(|p| s.camera.screen_to_world(p));
-    let x = (min[0] + max[0] - w) / 2.0;
+    let view = s.camera.visible(s.view);
+    let [cx, cy] = view.center();
+    let x = cx - w / 2.0;
     // A tall document starts at the top of the view rather than its middle.
-    let y = if h > max[1] - min[1] {
-        min[1] + 24.0 / s.camera.zoom
+    let y = if h > view.size()[1] {
+        view.min[1] + 24.0 / s.camera.zoom
     } else {
-        (min[1] + max[1] - h) / 2.0
+        cy - h / 2.0
     };
     let [x, y] = at.map_or([x, y], |p| {
         let [cx, top] = s.camera.screen_to_world(p);
