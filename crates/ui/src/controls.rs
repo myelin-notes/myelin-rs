@@ -79,12 +79,8 @@ pub fn swatch(
     layout: Layout,
 ) -> Stateful<Div> {
     let p = &th.tokens.palette;
-    let (ring, edge) = if selected {
-        (vec![Shadow::ring(3., p.halo).to_gpui()], p.deep)
-    } else {
-        (Vec::new(), p.border_strong)
-    };
-    Theme::fade(
+    let ring = &th.recipes.selected;
+    let swatch = Theme::fade(
         crate::focusable(crate::named(div(), Role::Button, id, label), th),
         &th.tokens.motion.smooth,
     )
@@ -93,11 +89,24 @@ pub fn swatch(
     .size(swatch_size(th, layout))
     .rounded(th.tokens.radius.sm)
     .bg(color)
-    .border(px(if selected { 2. } else { 1. }))
-    .border_color(edge)
-    .shadow(ring)
     .cursor_pointer()
-    .hover_style(|s| s.scale(1.06))
+    .hover_style(|s| s.scale(1.06));
+    if !selected {
+        return swatch.border_1().border_color(p.border_strong);
+    }
+    // The border covers the outer half, which leaves a gap between the ring and the color.
+    let gap = Shadow {
+        inset: true,
+        ..Shadow::ring(ring.width.as_f32() * 2., p.card)
+    }
+    .to_gpui();
+    let focus = th.recipes.focus.color;
+    swatch
+        .border(ring.width)
+        .border_color(ring.color)
+        .shadow(vec![gap])
+        // The border would hide the usual inset focus ring, so it takes the focus color instead.
+        .focus_visible_style(move |s| s.border_color(focus))
 }
 
 /// Wraps `swatch` with a corner delete badge: shown on hover, always on touch since there is no hover.

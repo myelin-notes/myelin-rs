@@ -585,6 +585,7 @@ impl CanvasStyleEditor {
         pattern: CanvasPattern,
         look: &Resolved,
         th: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = &th.tokens.palette;
@@ -633,15 +634,6 @@ impl CanvasStyleEditor {
                 .size_full()
                 .rounded(SWATCH_RADIUS)
         };
-        let shown = if selected { 1. } else { 0. };
-        // An outline, not a filled shadow, so it doesn't tint the swatch while the panel fades.
-        let halo = Theme::fade(layer("halo"), snappy)
-            .size_auto()
-            .inset(px(-3.))
-            .rounded(SWATCH_RADIUS + px(3.))
-            .border(px(3.))
-            .border_color(p.halo)
-            .opacity(shown);
         let fill = Theme::fade(layer("fill"), snappy)
             .bg(custom(look.background_mode, look.background, p.page))
             .flex()
@@ -649,50 +641,58 @@ impl CanvasStyleEditor {
             .justify_center()
             .children(content);
         let edge = p.control_edge;
-        // The rings are on top, so a change of ring never moves the pattern.
+        // The edge and ring are layers of their own, so selecting never moves the pattern.
         let rest = Theme::fade(layer("edge"), snappy)
             .border_1()
             .border_color(p.border_strong)
             .group_hover_style(id.clone(), move |s| s.border_color(edge));
+        let handle = ui::focus_handle(&id.clone().into(), cx);
+        let focused = handle.is_focused(window) && window.last_input_was_keyboard();
+        let selection = &th.recipes.selected;
+        let offset = selection.width * 2.;
         let ring = Theme::fade(layer("ring"), snappy)
-            .border_2()
-            .border_color(p.deep)
-            .opacity(shown);
+            .size_auto()
+            .inset(-offset)
+            .rounded(SWATCH_RADIUS + offset)
+            .border(selection.width)
+            .border_color(if focused {
+                th.recipes.focus.color
+            } else {
+                selection.color
+            })
+            .opacity(if selected || focused { 1. } else { 0. });
         let surface = div()
             .relative()
             .w_full()
             .aspect_ratio(4. / 3.)
-            .child(halo)
             .child(fill)
             .child(rest)
             .child(ring);
         let hover = p.fg;
-        let el = ui::named(div(), Role::Button, id.clone(), label.clone())
-            .track_focus(&ui::focus_handle(&id.clone().into(), cx));
-        th.text(
-            Theme::fade(ui::focusable(el, th), snappy),
-            &th.recipes.text.caption,
-        )
-        .text_size(px(12.))
-        .font_weight(FontWeight::MEDIUM)
-        .text_color(if selected { p.fg } else { p.muted })
-        .hover_style(move |s| s.text_color(hover))
-        .active_style(|s| s.scale(0.97))
-        .group(id)
-        .aria_selected(selected)
-        .min_w_0()
-        .flex()
-        .flex_col()
-        .items_center()
-        .gap(px(8.))
-        .rounded(SWATCH_RADIUS)
-        .cursor_pointer()
-        .child(surface)
-        .child(label)
-        .on_click(cx.listener(move |this, _, _, cx| {
-            cx.stop_propagation();
-            this.pick_pattern(pattern, cx)
-        }))
+        let el = ui::named(div(), Role::Button, id.clone(), label.clone()).track_focus(&handle);
+        // The tile would cover the usual focus ring, so its own ring shows focus instead.
+        let el = ui::focusable(el, th).focus_visible_style(|s| s);
+        th.text(Theme::fade(el, snappy), &th.recipes.text.caption)
+            .text_size(px(12.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(if selected { p.fg } else { p.muted })
+            .hover_style(move |s| s.text_color(hover))
+            .active_style(|s| s.scale(0.97))
+            .group(id)
+            .aria_selected(selected)
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .items_center()
+            .gap(px(8.))
+            .rounded(SWATCH_RADIUS)
+            .cursor_pointer()
+            .child(surface)
+            .child(label)
+            .on_click(cx.listener(move |this, _, _, cx| {
+                cx.stop_propagation();
+                this.pick_pattern(pattern, cx)
+            }))
     }
 
     fn color_mode(
@@ -746,7 +746,12 @@ impl CanvasStyleEditor {
     }
 
     /// The patterns, then a label, description and control for each setting that applies to the picked one.
-    fn parts(&self, th: &Theme, cx: &mut Context<Self>) -> (Div, Vec<StyleRow>) {
+    fn parts(
+        &self,
+        th: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> (Div, Vec<StyleRow>) {
         let (doc, device) = self.styles(cx);
         let look = overlay(&doc, &device);
         let swatches = [
@@ -756,7 +761,7 @@ impl CanvasStyleEditor {
             CanvasPattern::Blank,
             CanvasPattern::Image,
         ]
-        .map(|pattern| self.pattern_swatch(pattern, &look, th, cx));
+        .map(|pattern| self.pattern_swatch(pattern, &look, th, window, cx));
         let notice = self.notice.clone().map(|n| {
             th.text(
                 ui::named(div(), Role::Status, self.id("notice"), n.clone()),
@@ -805,8 +810,14 @@ impl CanvasStyleEditor {
         (patterns, rows)
     }
 
-    fn settings_card(&self, th: &Theme, layout: Layout, cx: &mut Context<Self>) -> Div {
-        let (patterns, rows) = self.parts(th, cx);
+    fn settings_card(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (patterns, rows) = self.parts(th, window, cx);
         let rows = rows.into_iter().map(|r| {
             controls::setting_row(th, layout, r.label, Some(r.description), r.control)
                 .when(layout.phone(), |d| d.flex_col().items_start().gap(px(12.)))
@@ -824,7 +835,7 @@ impl CanvasStyleEditor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let (patterns, rows) = self.parts(th, cx);
+        let (patterns, rows) = self.parts(th, window, cx);
         let overridden = self.styles(cx).0 != CanvasStyle::default();
         let title = ui::t!(cx, settings.canvasStyle.perCanvas.button);
         let note = if overridden {
@@ -1060,7 +1071,7 @@ impl Render for CanvasStyleEditor {
         }
         let dialog = self.color_dialog(&th, window, cx);
         if self.canvas.is_none() {
-            return self.settings_card(&th, layout, cx).children(dialog);
+            return self.settings_card(&th, layout, window, cx).children(dialog);
         }
         let label = ui::t!(cx, settings.canvasStyle.perCanvas.button);
         let bounds = self.trigger.clone();

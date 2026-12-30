@@ -165,9 +165,9 @@ impl TranscriptionView {
             .size(px(16.))
             .rounded_full()
             .border_1()
-            .border_color(if active { p.deep } else { p.muted })
+            .border_color(if active { p.primary } else { p.muted })
             .when(!ready, |d| d.opacity(0.4))
-            .children(active.then(|| ui::controls::node(th)));
+            .children(active.then(|| div().size(px(8.)).rounded_full().bg(p.primary)));
         let text = div()
             .flex()
             .flex_col()

@@ -4,6 +4,8 @@ use gpui::{Hsla, Pixels};
 pub struct Recipes {
     pub app: Look,
     pub focus: Stroke,
+    /// The ring around a picked swatch or card. Green is left to keyboard focus.
+    pub selected: Stroke,
     pub button: ButtonRecipe,
     pub toolbar: ToolbarRecipe,
     pub menu: MenuRecipe,

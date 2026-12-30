@@ -352,6 +352,7 @@ fn recipes(t: &Tokens, dark: bool, elevated: Vec<Shadow>) -> Recipes {
     Recipes {
         app: look(solid(p.page, px(0.)), body.clone()),
         focus: Stroke::solid(2., p.signal_ink),
+        selected: Stroke::solid(2., p.primary),
         button: ButtonRecipe {
             variants: [
                 default_states,
