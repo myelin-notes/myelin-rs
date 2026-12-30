@@ -117,6 +117,8 @@ impl KeybindsView {
             (prompt, waiting)
         } else {
             let caps = combo.parts().into_iter().map(|part| {
+                // The mono font squeezes these into a letter's width.
+                let symbol = matches!(&*part, "⌘" | "⇧" | "⌥");
                 th.look(
                     div()
                         .flex()
@@ -127,6 +129,9 @@ impl KeybindsView {
                         .px(px(6.)),
                     &th.recipes.kbd,
                 )
+                .when(symbol, |d| {
+                    d.font_family(".SystemUIFont").text_size(px(13.))
+                })
                 .child(part)
             });
             (
