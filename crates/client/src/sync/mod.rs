@@ -25,7 +25,7 @@ use futures::{
 use gpui::{App, AppContext, Context, Entity, EventEmitter, Global, Task};
 pub use myelin_core::repository::remote::{Account, Branch, Repo};
 use myelin_core::repository::{
-    FsStorage, Repository, RepositoryConfig, SettingKind, Settings,
+    FsStorage, Repository, RepositoryConfig, SettingKind, Settings, handoff,
     library::Library,
     remote::{
         Error, GitHub, HttpClient, Remote, SyncOutcome, begin, branches, exchange, finish,
@@ -196,6 +196,21 @@ impl Reporter {
             .unbounded_send(Msg::Update(self.epoch, Update::Status(self.status.clone())));
     }
 
+    fn opened(&mut self, repo: &SharedRepository) {
+        let r = repo.lock().unwrap();
+        self.settings = r.settings().clone();
+        // Sent under the lock, so no later write's delta can overtake it.
+        let opened = Opened {
+            repository: repo.clone(),
+            library: Box::new(Library::new(r.manifest())),
+            settings: Box::new(self.settings.clone()),
+        };
+        let _ = self
+            .main
+            .0
+            .unbounded_send(Msg::Update(self.epoch, Update::Opened(opened)));
+    }
+
     fn refreshed(&self) {
         let _ = self
             .main
@@ -311,6 +326,22 @@ async fn cycle(
     lost
 }
 
+/// Shows the library once its first download is in. Until then an empty one would look like lost
+/// notes, and settings changed in it would replace the remote's.
+fn downloaded(report: &mut Reporter, repo: &SharedRepository, waiting: &mut bool) {
+    if !*waiting {
+        return;
+    }
+    if repo.lock().unwrap().sync_state().head_revision.is_some() {
+        *waiting = false;
+        report.opened(repo);
+    } else if let Some(e) = report.status.last_error.take() {
+        report.status.last_error = Some(format!(
+            "Your notes have to be downloaded from GitHub again: {e}"
+        ));
+    }
+}
+
 async fn session(
     env: &Env,
     report: &mut Reporter,
@@ -318,14 +349,18 @@ async fn session(
     remote: &impl Remote,
     wake: &mut mpsc::Receiver<Wake>,
 ) -> bool {
-    let has_local = {
+    let (has_local, mut waiting) = {
         let r = repo.lock().unwrap();
-        !r.nodes().is_empty() || r.is_dirty() || r.sync_state().head_revision.is_some()
+        let waiting = r.awaits_remote().unwrap_or(false);
+        let has_local =
+            !r.nodes().is_empty() || r.is_dirty() || r.sync_state().head_revision.is_some();
+        (has_local && !waiting, waiting)
     };
     // An empty device downloads before anything is shown; otherwise the first sync runs behind the UI.
     if !has_local && cycle(env, report, repo, remote).await {
         return true;
     }
+    downloaded(report, repo, &mut waiting);
     report.status.initializing = false;
     report.send();
     let mut first = has_local;
@@ -348,6 +383,10 @@ async fn session(
             env.http.sleep(DEBOUNCE).await;
         }
         let lost = cycle(env, report, repo, remote).await;
+        if waiting {
+            downloaded(report, repo, &mut waiting);
+            report.send();
+        }
         if manual {
             report.refreshed();
         }
@@ -365,9 +404,10 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
         settings: Settings::default(),
     };
     report.send();
-    let Some(dir) = env.root.as_ref().map(|r| r.join(config.storage_dir())) else {
+    let Some(data) = env.root.as_ref() else {
         return report.stop(Some("No app data directory is available.".into()));
     };
+    let dir = data.join(config.storage_dir());
     let github = matches!(config, RepositoryConfig::GitHub { .. });
     let opened = {
         let mut open = env.opened.lock().unwrap();
@@ -376,11 +416,13 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
             Some(repo) => Ok(repo),
             None => {
                 let storage = FsStorage(dir.clone());
-                let repo = if github {
-                    Repository::open_tracked(storage)
-                } else {
-                    Repository::open(storage)
-                };
+                let repo = handoff::adopt(data, &config).and_then(|()| {
+                    if github {
+                        Repository::open_tracked(storage)
+                    } else {
+                        Repository::open(storage)
+                    }
+                });
                 repo.map(|r| {
                     let repo = Arc::new(Mutex::new(r));
                     open.insert(dir, Arc::downgrade(&repo));
@@ -393,21 +435,16 @@ async fn work(env: Env, config: RepositoryConfig, mut wake: mpsc::Receiver<Wake>
         Ok(r) => r,
         Err(e) => return report.stop(Some(format!("Could not open the repository: {e}"))),
     };
-    {
+    let waiting = {
         let r = repo.lock().unwrap();
         report.status.pending_remote_writes = r.outbox().len();
         report.status.last_remote_sync_at = r.sync_state().last_remote_sync_at;
-        report.settings = r.settings().clone();
-        // Sent under the lock, so no later write's delta can overtake it.
-        let opened = Opened {
-            repository: repo.clone(),
-            library: Box::new(Library::new(r.manifest())),
-            settings: Box::new(report.settings.clone()),
-        };
-        let _ = env
-            .main
-            .0
-            .unbounded_send(Msg::Update(env.epoch, Update::Opened(opened)));
+        r.awaits_remote()
+    };
+    match waiting {
+        Ok(true) => {}
+        Ok(false) => report.opened(&repo),
+        Err(e) => return report.stop(Some(format!("Could not open the repository: {e}"))),
     }
     let RepositoryConfig::GitHub {
         owner,
@@ -485,14 +522,18 @@ pub fn bind_swatches(editor: &Entity<editor::Editor>, cx: &mut App) {
     cx.set_global(editor::SwatchStore(|colors, cx| {
         global(cx).update(cx, |sync, cx| sync.save_colors(colors.clone(), cx));
     }));
-    let editor = editor.clone();
-    let load = move |sync: Entity<RepositorySync>, cx: &mut App| {
+    let load = |editor: &mut editor::Editor,
+                sync: Entity<RepositorySync>,
+                cx: &mut Context<editor::Editor>| {
         if let Some(colors) = sync.update(cx, |sync, cx| sync.load_colors(cx)) {
-            editor.update(cx, |editor, cx| editor.set_swatches(colors, cx));
+            editor.set_swatches(colors, cx);
         }
     };
-    load(global(cx), cx);
-    cx.observe(&global(cx), load).detach();
+    // The observer goes with the editor, whose pane may close.
+    editor.update(cx, |editor, cx| {
+        load(editor, global(cx), cx);
+        cx.observe(&global(cx), load).detach();
+    });
 }
 
 pub struct RepositorySync {
@@ -958,3 +999,129 @@ impl RepositorySync {
 
 #[cfg(target_os = "android")]
 pub use auth::deep_link;
+
+#[cfg(test)]
+mod tests {
+    use std::{
+        collections::HashSet,
+        sync::atomic::{AtomicBool, Ordering},
+    };
+
+    use myelin_core::repository::{
+        SyncState,
+        manifest::Manifest,
+        remote::Result,
+        sync::{Plan, Snapshot},
+    };
+
+    use super::*;
+
+    const RECORD: &str = r#"{"version":1,"links":[],"node":{"id":"folder","name":"Folder","type":"folder","parentId":null,"tags":[],"createdAt":1,"modifiedAt":1}}"#;
+
+    struct Cloud(Arc<AtomicBool>);
+
+    impl Remote for Cloud {
+        async fn head(&self) -> Result<String> {
+            match self.0.load(Ordering::Relaxed) {
+                true => Ok("head".into()),
+                false => Err(Error::Network("offline".into())),
+            }
+        }
+
+        async fn download_snapshot(
+            &self,
+            _: &SyncState,
+            _: &HashSet<String>,
+            _: &HashMap<String, Vec<u8>>,
+        ) -> Result<Snapshot> {
+            let mut settings = serde_json::to_value(Settings::default()).unwrap();
+            settings["version"] = 1.into();
+            let records = HashMap::from([
+                ("files/folder.meta.json".to_owned(), RECORD.into()),
+                ("repository.json".to_owned(), settings.to_string().into()),
+            ]);
+            Ok(Snapshot {
+                manifest: Manifest::from_records(&records).0,
+                records,
+                marker: true,
+                files: HashMap::new(),
+                sync: SyncState {
+                    head_revision: Some("head".into()),
+                    ..SyncState::default()
+                },
+                corrupt: Vec::new(),
+            })
+        }
+
+        async fn upload(&self, _: &Plan, _: &str) -> Result<SyncState> {
+            Ok(SyncState {
+                head_revision: Some("head".into()),
+                ..SyncState::default()
+            })
+        }
+    }
+
+    #[test]
+    fn a_replaced_copy_is_shown_only_once_it_is_downloaded() {
+        let dir = std::env::temp_dir().join(format!("myelin-session-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join(".handoff.json"),
+            r#"{"version":1,"fromRemote":true}"#,
+        )
+        .unwrap();
+        let repo = Repository::open_tracked(FsStorage(dir.clone())).unwrap();
+        assert!(repo.awaits_remote().unwrap());
+
+        let cx = gpui::TestAppContext::single();
+        let (tx, mut messages) = mpsc::unbounded();
+        let env = Env {
+            http: Http::new(cx.executor()),
+            main: Main(tx),
+            epoch: 1,
+            root: None,
+            opened: OpenRepositories::default(),
+        };
+        let mut report = Reporter {
+            main: env.main.clone(),
+            epoch: 1,
+            status: RepositoryStatus::new(RepositoryConfig::Local),
+            settings: Settings::default(),
+        };
+        let online = Arc::new(AtomicBool::new(false));
+        let remote = Cloud(online.clone());
+        let (_wake, mut woken) = mpsc::channel(1);
+        let repo = Arc::new(Mutex::new(repo));
+        let _session = cx
+            .executor()
+            .spawn(async move { session(&env, &mut report, &repo, &remote, &mut woken).await });
+        let mut drain = || {
+            cx.executor().run_until_parked();
+            let (mut nodes, mut status) = (None, None);
+            while let Ok(message) = messages.try_recv() {
+                match message {
+                    Msg::Update(_, Update::Opened(o)) => nodes = Some(o.library.is_empty()),
+                    Msg::Update(_, Update::Status(s)) => status = Some(s),
+                    _ => {}
+                }
+            }
+            (nodes, status.unwrap())
+        };
+
+        let (empty, status) = drain();
+        assert_eq!(empty, None);
+        assert!(!status.initializing);
+        assert!(
+            status
+                .last_error
+                .unwrap()
+                .contains("downloaded from GitHub")
+        );
+
+        online.store(true, Ordering::Relaxed);
+        cx.executor().advance_clock(INTERVAL);
+        let (empty, status) = drain();
+        assert_eq!((empty, status.last_error), (Some(false), None));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}

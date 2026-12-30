@@ -1,5 +1,7 @@
 use std::f32::consts::{FRAC_PI_4, PI};
 
+use myelin_core::camera::Rect;
+
 // World units print at 96 DPI, so these are true cm on paper.
 pub const PX_PER_CM: f32 = 96.0 / 2.54;
 pub const PX_PER_MM: f32 = PX_PER_CM / 10.0;
@@ -61,12 +63,12 @@ impl Default for Ruler {
 
 impl Ruler {
     /// Shows the ruler level across the middle of the world rect `min`..`max`.
-    pub fn show(&mut self, min: [f32; 2], max: [f32; 2]) {
-        let w = max[0] - min[0];
+    pub fn show(&mut self, across: Rect) {
+        let w = across.size()[0];
         *self = Self {
             visible: true,
             length: MIN_LENGTH.max((w * 0.6 / PX_PER_CM).round() * PX_PER_CM),
-            center: [(min[0] + max[0]) / 2.0, (min[1] + max[1]) / 2.0],
+            center: across.center(),
             ..Self::default()
         };
     }

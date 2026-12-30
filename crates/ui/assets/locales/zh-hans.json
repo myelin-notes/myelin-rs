@@ -95,7 +95,12 @@
   "tabBar": {
     "library": "资料库",
     "home": "主页",
-    "settings": "设置"
+    "settings": "设置",
+    "openFiles": "打开的文件",
+    "closeTab": "关闭 {title}",
+    "splitRight": "向右拆分",
+    "splitDown": "向下拆分",
+    "resizeSplit": "调整窗格大小"
   },
   "updater": {
     "action": "更新",

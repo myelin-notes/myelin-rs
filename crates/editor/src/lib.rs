@@ -15,13 +15,14 @@ pub use blocks::audio::transcribe::set_model as set_transcription_model;
 pub use blocks::code::runs::Gate;
 pub use blocks::flag::{FlagHost, TypeTest, set_flag_types};
 pub use blocks::image::{Fetched, ImageFetcher, MAX_URL_BYTES};
+pub use myelin_core::camera::Rect;
 pub use myelin_core::doc::{CanvasColorMode, CanvasPattern};
 pub use myelin_core::repository::new_uuid;
 #[cfg(not(target_family = "wasm"))]
 pub use view::thumbnail::Shot;
 pub use view::{
-    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, Covered,
-    DeviceCanvasStyle, Editor, Insets, NoteView, SwatchStore, TextStore, thumbnail,
+    Area, CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource,
+    DeviceCanvasStyle, Editor, Insets, NoteView, Pressed, SwatchStore, TextStore, thumbnail,
 };
 
 pub fn bind_text_input_keys(cx: &mut gpui::App) {

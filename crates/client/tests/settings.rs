@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
-use client::{prefs::Prefs, repository, settings, sync, tab_bar::Shell};
+use client::{prefs::Prefs, repository, settings, shell::EditorShell, sync};
 use editor::{CanvasPattern, Editor};
 use gpui::{AppContext as _, Entity};
 use myelin_core::repository::RepositoryConfig;
@@ -24,7 +24,7 @@ fn open(path: std::path::PathBuf) -> (Harness, Rc<RefCell<Option<Entity<Editor>>
         move |window, cx| {
             let e = cx.new(|cx| Editor::new(window, cx));
             *slot.borrow_mut() = Some(e.clone());
-            cx.new(|cx| Shell::new(e, window, cx))
+            cx.new(|cx| EditorShell::new(e, window, cx))
         },
     );
     (ui, editor)
@@ -185,10 +185,14 @@ fn kind_choice_persists_and_reaches_sync() {
         ui.cx
             .update(|cx| sync::global(cx).read(cx).status().config.clone())
     };
-    assert_eq!(config(&mut ui), RepositoryConfig::Local);
+    // Google Drive has no client here, and must not pass for the local library.
+    assert_eq!(config(&mut ui), RepositoryConfig::Unsupported);
 
     ui.click("tab-bar-settings");
     ui.click("settings-rail-sync");
+    assert_eq!(ui.get("settings-sync-kind-local").selected, Some(false));
+    ui.click("settings-sync-kind-local");
+    assert_eq!(config(&mut ui), RepositoryConfig::Local);
     assert_eq!(ui.get("settings-sync-kind-local").selected, Some(true));
     assert!(ui.find("settings-sync-sign-in").is_none());
 
@@ -215,9 +219,11 @@ fn kind_choice_persists_and_reaches_sync() {
     );
 }
 
-fn shell(ui: &mut Harness) -> Entity<Shell> {
+fn shell(ui: &mut Harness) -> Entity<EditorShell> {
     ui.cx
-        .update_window(ui.window, |root, _, _| root.downcast::<Shell>().unwrap())
+        .update_window(ui.window, |root, _, _| {
+            root.downcast::<EditorShell>().unwrap()
+        })
         .unwrap()
 }
 

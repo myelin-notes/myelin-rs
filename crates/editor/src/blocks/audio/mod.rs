@@ -403,16 +403,12 @@ pub fn overlay(
 }
 
 /// Adds an empty audio block on the active layer and selects it: its corner at `at` (screen px), or else centred in the view.
-pub fn insert(view: &mut CanvasView, at: Option<[f32; 2]>, viewport: [f32; 2]) {
+pub fn insert(view: &mut CanvasView, at: Option<[f32; 2]>) {
     let (doc, s) = (&mut view.doc, &mut view.session);
-    let (min, max) = s.camera.visible(viewport);
-    let at = at.map_or(
-        [
-            (min[0] + max[0] - NATURAL[0]) / 2.0,
-            (min[1] + max[1] - NATURAL[1]) / 2.0,
-        ],
-        |p| s.camera.screen_to_world(p),
-    );
+    let center = s.camera.visible(s.view).center();
+    let at = at.map_or([0, 1].map(|i| center[i] - NATURAL[i] / 2.0), |p| {
+        s.camera.screen_to_world(p)
+    });
     let layer = s.active_layer(doc).unwrap_or_else(|| doc.add_layer());
     s.set_active_layer(doc, layer);
     if let Some(id) = doc.add_block(

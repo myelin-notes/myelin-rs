@@ -28,7 +28,7 @@ pub struct PenSample {
 
 pub(crate) static SAMPLES: Subscriber<PenSample> = Subscriber::new();
 
-/// Starts delivering pen samples, replacing any earlier subscriber.
+/// Starts delivering pen samples to one more subscriber.
 pub fn subscribe() -> UnboundedReceiver<PenSample> {
     SAMPLES.subscribe()
 }

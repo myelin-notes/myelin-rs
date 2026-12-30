@@ -35,7 +35,7 @@ pub enum PencilAction {
 
 static GESTURES: Subscriber<PencilGesture> = Subscriber::new();
 
-/// Starts delivering gestures, replacing any earlier subscriber. Never yields off iOS.
+/// Starts delivering gestures to one more subscriber. Never yields off iOS.
 pub fn subscribe() -> UnboundedReceiver<PencilGesture> {
     GESTURES.subscribe()
 }

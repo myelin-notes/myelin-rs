@@ -9,6 +9,7 @@ pub mod insets;
 pub mod lifecycle;
 pub mod pen;
 pub mod pencil;
+pub mod pointer;
 mod save;
 pub mod store;
 mod subscriber;

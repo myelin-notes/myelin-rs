@@ -190,10 +190,9 @@ impl Chrome {
             ));
 
         // ponytail: the cap assumes the rail is about 260px tall and centred; measure it if the rail grows.
-        let insets = c.insets.effective();
-        let avail = window.viewport_size().height.as_f32()
-            - insets.top.as_f32()
-            - insets.bottom.as_f32();
+        let insets = c.insets(window, cx);
+        let avail =
+            c.area(window).shown.size()[1] - insets.top.as_f32() - insets.bottom.as_f32();
         let max_h = if layout.phone() {
             avail - 90.0
         } else {

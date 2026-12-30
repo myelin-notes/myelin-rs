@@ -8,7 +8,8 @@ use gpui::{HitboxId, TouchEvent};
 use crate::subscriber::Subscriber;
 
 pub(crate) static TOUCHES: Subscriber<TouchEvent> = Subscriber::new();
-static CAPTURE: Mutex<Option<HitboxId>> = Mutex::new(None);
+/// Each canvas's hitbox, by owner.
+static CAPTURE: Mutex<Vec<(u64, HitboxId)>> = Mutex::new(Vec::new());
 
 /// Where a contact goes for its whole lifetime, decided when it starts.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -18,14 +19,17 @@ pub(crate) enum Route {
     Touch,
 }
 
-/// Starts delivering raw finger touches, replacing any earlier subscriber. Never yields on desktop.
+/// Starts delivering raw finger touches to one more subscriber. Never yields on desktop.
 pub fn subscribe() -> UnboundedReceiver<TouchEvent> {
     TOUCHES.subscribe()
 }
 
-/// Pen and finger contacts that start where `hitbox` is hovered go only to the pen and touch streams; anything occluding it gets them through gpui.
-pub fn set_capture(hitbox: Option<HitboxId>) {
-    *CAPTURE.lock().unwrap() = hitbox;
+/// Pen and finger contacts that start where any owner's `hitbox` is hovered go only to the pen and touch streams; anything
+/// occluding it gets them through gpui. `None` removes `owner`'s.
+pub fn set_capture(owner: u64, hitbox: Option<HitboxId>) {
+    let mut all = CAPTURE.lock().unwrap();
+    all.retain(|c| c.0 != owner);
+    all.extend(hitbox.map(|id| (owner, id)));
 }
 
 /// Platform side: the route of a new contact from the hitboxes hovered where it starts; `stylus` is whether the tool is a pen.
@@ -35,7 +39,8 @@ pub(crate) fn route(stylus: bool, hovered: &[HitboxId]) -> Route {
         CAPTURE
             .lock()
             .unwrap()
-            .is_some_and(|id| hovered.contains(&id)),
+            .iter()
+            .any(|(_, id)| hovered.contains(id)),
         stylus,
     ) {
         (false, _) => Route::Gpui,

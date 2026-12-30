@@ -96,7 +96,12 @@
   "tabBar": {
     "library": "Bibliothèque",
     "home": "Accueil",
-    "settings": "Réglages"
+    "settings": "Réglages",
+    "openFiles": "Fichiers ouverts",
+    "closeTab": "Fermer {title}",
+    "splitRight": "Diviser à droite",
+    "splitDown": "Diviser en bas",
+    "resizeSplit": "Redimensionner les volets"
   },
   "updater": {
     "action": "Mettre à jour",

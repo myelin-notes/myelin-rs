@@ -9,13 +9,13 @@ use std::{
 
 use client::{
     prefs::Prefs,
+    shell::LibraryShell,
     sidebar::{
         HOVER_OPEN, SEARCH_DEBOUNCE, SIDEBAR_WIDTH, Sidebar, TAGS_HEIGHT,
         TEMPLATES_PLACEHOLDER, Tree, match_ranges,
     },
     store::{LibraryStore, Naming, Source, UNDO_WINDOW},
     sync,
-    tab_bar::Shell,
     workspace::{self, Workspace},
 };
 use editor::Editor;
@@ -32,6 +32,10 @@ use ui::testing::{Harness, run};
 
 #[path = "sidebar/narrow.rs"]
 mod narrow;
+#[path = "sidebar/panes.rs"]
+mod panes;
+#[path = "sidebar/tabs.rs"]
+mod tabs;
 #[path = "sidebar/templates.rs"]
 mod templates;
 
@@ -129,7 +133,7 @@ fn setup_required_leads_to_the_repository_settings() {
 
 /// The handles come first: the app checks on drop that none outlive it.
 struct Desk {
-    shell: Entity<Shell>,
+    shell: Entity<LibraryShell>,
     sidebar: Entity<Sidebar>,
     workspace: Entity<Workspace>,
     store: Entity<LibraryStore>,
@@ -171,6 +175,7 @@ fn start_as(
                 cx.set_global(ui::ForceLayout(layout));
             }
             editor::bind_text_input_keys(cx);
+            client::shell::bind_keys(cx);
             cx.set_global(Prefs::open(prefs));
             cx.set_reduce_motion(true);
             sync::init(config, cx);
@@ -178,8 +183,8 @@ fn start_as(
         |window, cx| {
             let editor = cx.new(|cx| Editor::new(window, cx));
             let workspace = workspace::init(&editor, window, cx);
-            let shell = cx.new(|cx| Shell::new(editor.clone(), window, cx));
-            let sidebar = shell.read(cx).sidebar().unwrap().clone();
+            let shell = cx.new(|cx| LibraryShell::new(workspace.clone(), window, cx));
+            let sidebar = shell.read(cx).sidebar().clone();
             let store = workspace.read(cx).library_store().clone();
             parts = Some((shell.clone(), sidebar, workspace, store, editor));
             shell
@@ -848,7 +853,7 @@ fn the_canvas_gets_no_input_meant_for_the_sidebar() {
         .into_iter()
         .filter(|n| {
             let id = n.id.as_deref().unwrap_or_default();
-            !id.starts_with("sidebar") && !id.starts_with("tab-bar")
+            !id.starts_with("sidebar") && !id.starts_with("tab-")
         })
         .filter(|n| n.role == ui::testing::Role::Button)
         .filter_map(|n| Some((n.id, n.bounds?)))
@@ -1870,6 +1875,8 @@ fn main() {
         return run(&[("measure", measure), ("measure_narrow", narrow::measure)]);
     }
     run(narrow::CASES);
+    run(tabs::CASES);
+    run(panes::CASES);
     run(templates::CASES);
     run(&[
         (

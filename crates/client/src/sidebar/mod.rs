@@ -12,7 +12,6 @@ mod tree;
 
 use std::{cell::Cell, collections::HashSet, ops::Range, rc::Rc, sync::Arc, time::Duration};
 
-use editor::Editor;
 use gpui::{
     AccessibleAction, AnyElement, App, ClickEvent, ColorExt as _, Context, Div, ElementId,
     Empty, Entity, EventEmitter, FocusHandle, Focusable as _, FontWeight, HighlightStyle,
@@ -84,7 +83,6 @@ pub enum SidebarEvent {
 }
 
 pub struct Sidebar {
-    editor: Entity<Editor>,
     workspace: Entity<Workspace>,
     store: Entity<LibraryStore>,
     width: f32,
@@ -138,7 +136,6 @@ fn sort_name(sort: SortMode, cx: &App) -> (SharedString, &'static str) {
 
 impl Sidebar {
     pub fn new(
-        editor: Entity<Editor>,
         workspace: Entity<Workspace>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -194,7 +191,6 @@ impl Sidebar {
         let focus = ui::focus_handle(&TREE.into(), cx);
         let dialogs = cx.new(|_| dialogs::Dialogs::new(store.clone(), focus.clone()));
         let mut this = Self {
-            editor,
             workspace,
             store,
             width: stored_width(cx),
@@ -339,7 +335,8 @@ impl Sidebar {
             && self.keep_focus.as_deref() == Some(id.as_str())
         {
             self.keep_focus = None;
-            if self.editor.read(cx).is_focused(window, cx) {
+            let editor = workspace.read(cx).editor().clone();
+            if editor.read(cx).is_focused(window, cx) {
                 window.focus(&self.focus, cx);
             }
         }
@@ -358,7 +355,8 @@ impl Sidebar {
             .update(cx, |w, cx| w.open_note(&id, window, cx));
         // Already on screen, so nothing else will hand the canvas the keys.
         if keyboard && self.workspace.read(cx).current() == Some(&*id) {
-            self.editor.update(cx, |e, cx| e.focus(window, cx));
+            let editor = self.workspace.read(cx).editor().clone();
+            editor.update(cx, |e, cx| e.focus(window, cx));
         }
         cx.emit(SidebarEvent::Opened);
     }

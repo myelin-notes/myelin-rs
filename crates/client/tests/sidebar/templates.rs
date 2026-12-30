@@ -1,5 +1,5 @@
 use super::*;
-use client::{templates::FIELDS, workspace::OpenState};
+use client::templates::FIELDS;
 use gpui::ClipboardItem;
 use myelin_core::{
     block::{BlockId, BlockKind, Page},
@@ -31,6 +31,10 @@ pub const CASES: &[(&str, fn())] = &[
     (
         "the_field_bar_types_into_text_and_copies_otherwise",
         the_field_bar_types_into_text_and_copies_otherwise,
+    ),
+    (
+        "in_a_split_the_field_bar_stays_with_its_template",
+        in_a_split_the_field_bar_stays_with_its_template,
     ),
     ("the_field_bar_looks_right", the_field_bar_looks_right),
 ];
@@ -100,26 +104,7 @@ impl Desk {
         })
     }
 
-    fn open_note(&mut self, id: &str) {
-        let workspace = self.workspace.clone();
-        self.ui
-            .cx
-            .update_window(self.ui.window, |_, window, cx| {
-                workspace.update(cx, |w, cx| w.open_note(id, window, cx))
-            })
-            .unwrap();
-        for _ in 0..500 {
-            self.settle();
-            let open = |cx: &mut App| matches!(workspace.read(cx).state(), OpenState::Open(_));
-            if self.ui.cx.update(open) {
-                return;
-            }
-            std::thread::sleep(Duration::from_millis(2));
-        }
-        panic!("the note did not open");
-    }
-
-    fn canvas<R>(
+    fn edit<R>(
         &mut self,
         f: impl FnOnce(&mut Document, &mut editor::session::Session) -> R,
     ) -> R {
@@ -329,7 +314,7 @@ fn the_field_bar_types_into_text_and_copies_otherwise() {
         })
         .unwrap();
     app.copy("before");
-    let boxed = app.canvas(|doc, session| {
+    let boxed = app.edit(|doc, session| {
         let id = first_text(doc).unwrap().0;
         session.set_editing(doc, Some(id));
         id
@@ -339,7 +324,7 @@ fn the_field_bar_types_into_text_and_copies_otherwise() {
     app.choose("template-field-title");
     app.choose("template-field-time");
     app.type_text("!");
-    let (page, text) = app.canvas(|doc, session| {
+    let (page, text) = app.edit(|doc, session| {
         session.set_editing(doc, None);
         let text = first_text(doc).unwrap();
         let layer = doc.layers()[0].id;
@@ -356,7 +341,7 @@ fn the_field_bar_types_into_text_and_copies_otherwise() {
     app.choose("template-field-date");
     app.type_text("!");
     assert_eq!(
-        app.canvas(|doc, _| doc.nodes(page)[0].text.clone()),
+        app.edit(|doc, _| doc.nodes(page)[0].text.clone()),
         "On {date}!"
     );
     assert_eq!(
@@ -369,11 +354,61 @@ fn the_field_bar_types_into_text_and_copies_otherwise() {
     app.ui
         .cx
         .update_window(app.ui.window, |_, window, cx| {
-            workspace.update(cx, |w, cx| w.close_note(window, cx))
+            workspace.update(cx, |w, cx| w.show_home(w.focused(), window, cx))
         })
         .unwrap();
     app.settle();
     assert!(!app.has("template-fields"));
+}
+
+fn in_a_split_the_field_bar_stays_with_its_template() {
+    let (data, ids, _, daily) = library("bar-split", "Due ");
+    let mut app = start(&data, 1100., 720.);
+    app.open_note(&ids.ideas);
+    app.open_note(&daily);
+    app.split_right(&daily);
+    let panes = app.pane_ids();
+    app.open_note(&ids.ideas);
+    assert_eq!(app.focused_pane(), panes[0]);
+
+    let (pane, bar) = (
+        app.pane_rect(panes[1]),
+        app.ui.get("template-fields").bounds.unwrap(),
+    );
+    assert!(
+        bar.left() >= px(pane.min[0]) && bar.right() <= px(pane.max[0]),
+        "{bar:?} in {pane:?}"
+    );
+
+    app.copy("before");
+    app.choose("template-field-title");
+    assert_eq!(app.focused_pane(), panes[1]);
+    assert_eq!(app.clipboard().as_deref(), Some("{title}"));
+
+    let workspace = app.workspace.clone();
+    app.ui
+        .cx
+        .update_window(app.ui.window, |_, window, cx| {
+            let editor = workspace.read(cx).editor_of(panes[1]).unwrap().clone();
+            editor.update(cx, |e, cx| e.use_headless_page_ui(window, cx));
+        })
+        .unwrap();
+    app.canvas(panes[1], |doc, session| {
+        let id = first_text(doc).unwrap().0;
+        session.set_editing(doc, Some(id));
+    });
+    app.settle();
+    app.press("cmd-a");
+    app.press("right");
+    // The fields after it are scrolled out of a pane this narrow.
+    app.choose("template-field-folder");
+    app.type_text("!");
+    let text = app.canvas(panes[1], |doc, session| {
+        session.set_editing(doc, None);
+        first_text(doc).unwrap().1
+    });
+    assert_eq!(text, "Due {folder}!");
+    assert_eq!(app.clipboard().as_deref(), Some("{title}"));
 }
 
 fn the_field_bar_looks_right() {
