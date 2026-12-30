@@ -9,10 +9,7 @@ use gpui::{
     PathPromptOptions, Pixels, RenderImage, Role, SharedString, Stateful, Window, anchored,
     canvas, deferred, div, img, point, prelude::*, px, size,
 };
-use image::{
-    DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, RgbaImage, imageops,
-    imageops::FilterType,
-};
+use image::{DynamicImage, ImageFormat, RgbaImage, imageops, imageops::FilterType};
 use myelin_core::{
     block::{BlobId, Blobs},
     doc::{CanvasColorMode, CanvasPattern, CanvasStyle, CanvasStyleEdit, CanvasTile},
@@ -65,16 +62,7 @@ impl CanvasImage {
 
     /// The tile Tauri makes from a chosen file: longest edge at most 512 px, stored as PNG at twice its world size.
     pub fn import(bytes: &[u8]) -> Option<Self> {
-        let mut decoder = ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?
-            .into_decoder()
-            .ok()?;
-        let orientation = decoder.orientation().ok();
-        let mut img = DynamicImage::from_decoder(decoder).ok()?;
-        if let Some(orientation) = orientation {
-            img.apply_orientation(orientation);
-        }
+        let mut img = widget::decode_oriented(bytes)?;
         let scale = (IMAGE_MAX_PX as f64 / img.width().max(img.height()) as f64).min(1.0);
         let [w, h] =
             [img.width(), img.height()].map(|v| ((f64::from(v) * scale).round() as u32).max(1));
