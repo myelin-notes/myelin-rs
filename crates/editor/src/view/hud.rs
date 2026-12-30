@@ -25,7 +25,7 @@ pub use style::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
 };
 
-use super::{Area, CanvasEvent, CanvasView, NoteView, TOOL_ACTIONS};
+use super::{Area, CanvasEvent, CanvasView, NoteView, keys::TOOL_ACTIONS};
 use crate::blocks::page::PageRenderer;
 use crate::keybinds::Keybinds;
 use crate::ruler::{self, Part, Ruler};

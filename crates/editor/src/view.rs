@@ -13,11 +13,10 @@ use futures::{
 };
 use gpui::{
     App, BackgroundExecutor, Context, CursorStyle, DevicePixels, DispatchPhase, Edges,
-    ExternalPaths, FocusHandle, HitboxBehavior, HitboxId, KeyDownEvent, KeyUpEvent,
-    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    NavigationDirection, ObjectFit, PinchEvent, Pixels, Point, Render, ScrollDelta,
-    ScrollWheelEvent, Task, TouchEvent, TouchPhase, Window, WindowInsets, canvas, div,
-    prelude::*, px, size,
+    ExternalPaths, FocusHandle, HitboxBehavior, HitboxId, KeyUpEvent, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, ObjectFit, PinchEvent,
+    Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, Task, TouchEvent, TouchPhase, Window,
+    WindowInsets, canvas, div, prelude::*, px, size,
 };
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use platform_adapter::{
@@ -46,16 +45,17 @@ use crate::{
     },
     gpu::GpuInk,
     ink::{self, Ink},
-    keybinds::{Action, Combo, Keybinds},
+    keybinds::Combo,
     palette,
     render::Renderer,
-    session::{Phase, Session, Tool},
+    session::{Phase, Session},
     textures::TextureCache,
 };
 
 mod clipboard;
 mod hud;
 mod hung;
+mod keys;
 mod paint;
 mod text_bar;
 pub use text_bar::TextStore;
@@ -71,15 +71,6 @@ pub use hud::{
 
 const MOUSE_ID: u64 = u64::MAX;
 const SYNTH_BATCH: u32 = 10_000;
-const TOOL_ACTIONS: [(Tool, Action); 7] = [
-    (Tool::Select, Action::Select),
-    (Tool::Pen, Action::Pen),
-    (Tool::Highlighter, Action::Highlighter),
-    (Tool::Eraser, Action::Eraser),
-    (Tool::Text, Action::Text),
-    (Tool::Flag, Action::Flag),
-    (Tool::Page, Action::InsertPage),
-];
 
 /// A platform event stream readable both by a waking task and synchronously at the top of `render`.
 struct Feed<T> {
@@ -822,118 +813,6 @@ impl CanvasView {
         cx.notify();
     }
 
-    fn key_released(&mut self, up: &Combo, cx: &mut Context<Self>) {
-        if self.pan_hold.as_ref().is_some_and(|c| c.same_key(up)) {
-            self.release_pan(cx);
-        }
-    }
-
-    fn release_pan(&mut self, cx: &mut Context<Self>) {
-        if self.pan_hold.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    fn page(&self) -> Option<&PageRenderer> {
-        self.gpu
-            .as_ref()
-            .map(|g| &g.page)
-            .or(self.headless_page.as_ref())
-    }
-
-    /// No text is being edited, so plain keys are the canvas's.
-    fn keys_free(&self) -> bool {
-        !self.page().is_some_and(|p| p.chrome.typing()) && self.session.editing().is_none()
-    }
-
-    /// Runs every action bound to `press`; false when none was.
-    fn run_bound(&mut self, press: &Combo, cx: &mut Context<Self>) -> bool {
-        let bound: Vec<_> = Keybinds::get(cx).pressed(press).collect();
-        let free = self.keys_free();
-        let mut ran = false;
-        for action in bound {
-            ran |= self.run_action(action, press, free, cx);
-        }
-        ran
-    }
-
-    fn run_action(
-        &mut self,
-        action: Action,
-        press: &Combo,
-        free: bool,
-        cx: &mut Context<Self>,
-    ) -> bool {
-        match action {
-            Action::Find => {
-                let Some(page) = self.page() else {
-                    return false;
-                };
-                page.chrome.open_find();
-            }
-            Action::Bold | Action::Italic => return self.toggle_box(action, cx),
-            _ if !free => return false,
-            Action::Pan => self.pan_hold = Some(press.clone()),
-            Action::Undo | Action::Redo => {
-                self.session.end_crop(&mut self.doc, true);
-                if self.doc.canvas_undo(action == Action::Redo) {
-                    self.session.select(&self.doc, None);
-                }
-            }
-            Action::SelectAll => self.session.select_all(&mut self.doc),
-            Action::Delete => {
-                self.session.delete_selected(&mut self.doc);
-            }
-            Action::PreviousFlag | Action::NextFlag => {
-                self.session
-                    .step_flag(&self.doc, action == Action::NextFlag);
-            }
-            Action::InsertEmbed => cx.emit(CanvasEvent::Embed),
-            _ => {
-                let Some((tool, _)) = TOOL_ACTIONS.iter().find(|t| t.1 == action) else {
-                    return false;
-                };
-                self.session.pick_tool(&mut self.doc, *tool);
-                // An open popover holds the last tool's options.
-                cx.emit(CanvasEvent::Dismiss);
-            }
-        }
-        true
-    }
-
-    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let free = self.keys_free();
-        let modifiers = e.keystroke.modifiers;
-        match e.keystroke.key.as_str() {
-            "escape" => {
-                // A popover opened by pointer leaves focus here.
-                cx.emit(CanvasEvent::Dismiss);
-                self.session.cancel_placement();
-                self.session.end_crop(&mut self.doc, false);
-                self.session.set_editing(&mut self.doc, None);
-                if self.session.point_editing(&self.doc).is_some() {
-                    self.session.toggle_point_edit(&self.doc);
-                }
-            }
-            _ if self.page().is_some_and(|p| p.chrome.key(e)) => {}
-            // Stopped so the platform neither types the key nor moves focus with it.
-            _ if self.run_bound(&(&e.keystroke).into(), cx) => cx.stop_propagation(),
-            "enter"
-                if free
-                    && !modifiers.modified()
-                    && self.session.point_editing(&self.doc).is_none() =>
-            {
-                self.session.toggle_point_edit(&self.doc)
-            }
-            key @ ("c" | "x" | "v") if free && modifiers.secondary() => match key {
-                "v" => self.paste(self.session.view.center(), window, cx),
-                _ => self.copy(key == "x", cx),
-            },
-            _ => return,
-        }
-        cx.notify();
-    }
-
     pub(crate) fn scroll(&mut self, e: &ScrollWheelEvent, cx: &mut Context<Self>) {
         let d = match e.delta {
             ScrollDelta::Pixels(p) => xy(p),
@@ -1136,16 +1015,7 @@ impl Render for CanvasView {
             .on_key_up(cx.listener(|this, e: &KeyUpEvent, _, cx| {
                 this.key_released(&(&e.keystroke).into(), cx)
             }))
-            // macOS reports no key-up while Command is down.
-            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
-                if this
-                    .pan_hold
-                    .as_ref()
-                    .is_some_and(|c| !c.held_by(&e.modifiers))
-                {
-                    this.release_pan(cx);
-                }
-            }))
+            .on_modifiers_changed(cx.listener(|this, e, _, cx| this.modifiers_changed(e, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let at = xy(window.mouse_position());
                 this.add_image_files(paths.paths().to_vec(), at, window, cx)

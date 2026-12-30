@@ -1,0 +1,149 @@
+use gpui::{Context, KeyDownEvent, ModifiersChangedEvent, Window};
+
+use super::{CanvasEvent, CanvasView};
+use crate::{
+    blocks::page::PageRenderer,
+    keybinds::{Action, Combo, Keybinds},
+    session::Tool,
+};
+
+pub(super) const TOOL_ACTIONS: [(Tool, Action); 7] = [
+    (Tool::Select, Action::Select),
+    (Tool::Pen, Action::Pen),
+    (Tool::Highlighter, Action::Highlighter),
+    (Tool::Eraser, Action::Eraser),
+    (Tool::Text, Action::Text),
+    (Tool::Flag, Action::Flag),
+    (Tool::Page, Action::InsertPage),
+];
+
+impl CanvasView {
+    pub(super) fn key_released(&mut self, up: &Combo, cx: &mut Context<Self>) {
+        if self.pan_hold.as_ref().is_some_and(|c| c.same_key(up)) {
+            self.release_pan(cx);
+        }
+    }
+
+    pub(super) fn release_pan(&mut self, cx: &mut Context<Self>) {
+        if self.pan_hold.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// macOS reports no key-up while Command is down.
+    pub(super) fn modifiers_changed(
+        &mut self,
+        e: &ModifiersChangedEvent,
+        cx: &mut Context<Self>,
+    ) {
+        let held = |c: &Combo| c.held_by(&e.modifiers);
+        if !self.pan_hold.as_ref().is_none_or(held) {
+            self.release_pan(cx);
+        }
+    }
+
+    fn page(&self) -> Option<&PageRenderer> {
+        self.gpu
+            .as_ref()
+            .map(|g| &g.page)
+            .or(self.headless_page.as_ref())
+    }
+
+    /// No text is being edited, so plain keys are the canvas's.
+    fn keys_free(&self) -> bool {
+        !self.page().is_some_and(|p| p.chrome.typing()) && self.session.editing().is_none()
+    }
+
+    /// Runs every action bound to `press`; false when none was.
+    pub(super) fn run_bound(&mut self, press: &Combo, cx: &mut Context<Self>) -> bool {
+        let bound: Vec<_> = Keybinds::get(cx).pressed(press).collect();
+        let free = self.keys_free();
+        let mut ran = false;
+        for action in bound {
+            ran |= self.run_action(action, press, free, cx);
+        }
+        ran
+    }
+
+    fn run_action(
+        &mut self,
+        action: Action,
+        press: &Combo,
+        free: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match action {
+            Action::Find => {
+                let Some(page) = self.page() else {
+                    return false;
+                };
+                page.chrome.open_find();
+            }
+            Action::Bold | Action::Italic => return self.toggle_box(action, cx),
+            _ if !free => return false,
+            Action::Pan => self.pan_hold = Some(press.clone()),
+            Action::Undo | Action::Redo => {
+                self.session.end_crop(&mut self.doc, true);
+                if self.doc.canvas_undo(action == Action::Redo) {
+                    self.session.select(&self.doc, None);
+                }
+            }
+            Action::SelectAll => self.session.select_all(&mut self.doc),
+            Action::Delete => {
+                self.session.delete_selected(&mut self.doc);
+            }
+            Action::PreviousFlag | Action::NextFlag => {
+                self.session
+                    .step_flag(&self.doc, action == Action::NextFlag);
+            }
+            Action::InsertEmbed => cx.emit(CanvasEvent::Embed),
+            _ => {
+                let Some((tool, _)) = TOOL_ACTIONS.iter().find(|t| t.1 == action) else {
+                    return false;
+                };
+                self.session.pick_tool(&mut self.doc, *tool);
+                // An open popover holds the last tool's options.
+                cx.emit(CanvasEvent::Dismiss);
+            }
+        }
+        true
+    }
+
+    pub(super) fn key_down(
+        &mut self,
+        e: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let free = self.keys_free();
+        let modifiers = e.keystroke.modifiers;
+        match e.keystroke.key.as_str() {
+            "escape" => {
+                // A popover opened by pointer leaves focus here.
+                cx.emit(CanvasEvent::Dismiss);
+                self.session.cancel_placement();
+                self.session.end_crop(&mut self.doc, false);
+                self.session.set_editing(&mut self.doc, None);
+                if self.session.point_editing(&self.doc).is_some() {
+                    self.session.toggle_point_edit(&self.doc);
+                }
+            }
+            _ if self.page().is_some_and(|p| p.chrome.key(e)) => {}
+            // Stopped so the platform neither types the key nor moves focus with it.
+            _ if self.run_bound(&(&e.keystroke).into(), cx) => cx.stop_propagation(),
+            "enter"
+                if free
+                    && !modifiers.modified()
+                    && self.session.point_editing(&self.doc).is_none() =>
+            {
+                self.session.toggle_point_edit(&self.doc)
+            }
+            key @ ("c" | "x" | "v") if free && modifiers.secondary() => match key {
+                "v" => self.paste(self.session.view.center(), window, cx),
+                _ => self.copy(key == "x", cx),
+            },
+            _ => return,
+        }
+        cx.notify();
+    }
+}
