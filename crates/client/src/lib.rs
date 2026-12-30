@@ -4,7 +4,6 @@ pub mod dates;
 pub mod flags;
 #[cfg(not(target_family = "wasm"))]
 pub mod home;
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
 mod keybinds;
 #[cfg(not(target_family = "wasm"))]
 pub mod models;

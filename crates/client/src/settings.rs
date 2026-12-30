@@ -34,12 +34,15 @@ enum Section {
     Transcription,
     #[cfg(not(target_family = "wasm"))]
     Sync,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    #[cfg_attr(
+        any(target_os = "ios", target_os = "android"),
+        expect(dead_code, reason = "not listed there")
+    )]
     Keybinds,
     About,
 }
 
-// The legacy web app had no GitHub sync, so the wasm build has no Sync section either.
+// The legacy web app had no GitHub sync, so the wasm build has no Sync section either, and the legacy mobile apps had no Keybinds.
 const SECTIONS: &[Section] = &[
     Section::Appearance,
     Section::Language,
@@ -63,7 +66,6 @@ impl Section {
             Section::Transcription => "transcription",
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => "sync",
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Section::Keybinds => "keybinds",
             Section::About => "about",
         }
@@ -78,7 +80,6 @@ impl Section {
             Section::Transcription => icons::MIC,
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => icons::CLOUD,
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Section::Keybinds => icons::KEYBOARD,
             Section::About => icons::INFO,
         }
@@ -93,7 +94,6 @@ impl Section {
             Section::Transcription => ui::t!(cx, settings.transcription.title),
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => ui::t!(cx, settings.repository.title),
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Section::Keybinds => ui::t!(cx, settings.keybinds.title),
             Section::About => ui::t!(cx, settings.about.title),
         }
@@ -102,7 +102,6 @@ impl Section {
     fn eyebrow(self, cx: &App) -> Option<SharedString> {
         match self {
             Section::Appearance => None,
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Section::Keybinds => None,
             Section::Language => Some(ui::t!(cx, settings.language.eyebrow)),
             Section::Input => Some(ui::t!(cx, settings.input.eyebrow)),
@@ -146,7 +145,6 @@ pub struct Settings {
     repository: Entity<crate::repository::RepositoryView>,
     #[cfg(not(target_family = "wasm"))]
     transcription: Entity<crate::transcription::TranscriptionView>,
-    #[cfg(not(any(target_os = "ios", target_os = "android")))]
     keybinds: Entity<crate::keybinds::KeybindsView>,
 }
 
@@ -171,7 +169,6 @@ impl Settings {
             repository: cx.new(crate::repository::RepositoryView::new),
             #[cfg(not(target_family = "wasm"))]
             transcription: cx.new(crate::transcription::TranscriptionView::new),
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             keybinds: cx.new(|_| crate::keybinds::KeybindsView::default()),
         }
     }
@@ -179,7 +176,6 @@ impl Settings {
     pub fn closed(&mut self, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         self.repository.update(cx, |r, cx| r.sign_in_abandoned(cx));
-        #[cfg(not(any(target_os = "ios", target_os = "android")))]
         self.keybinds.update(cx, |k, cx| k.cancel(cx));
         (self.fly, self.pinned) = (None, None);
     }
@@ -359,7 +355,6 @@ impl Settings {
             Section::Sync => {
                 return self.titled(s, th, self.repository.clone().into_any_element(), cx);
             }
-            #[cfg(not(any(target_os = "ios", target_os = "android")))]
             Section::Keybinds => {
                 let reset = crate::keybinds::reset_all(th, cx);
                 return self
