@@ -207,6 +207,15 @@ fn a_rebound_formatting_key_marks_text_and_the_old_one_stops() {
     assert!(marks(&mut ui).bold, "the old key does nothing");
     ui.press("alt-j");
     assert!(!marks(&mut ui).bold);
+
+    // The page's own key for a link.
+    let binds = serde_json::json!({"editor:bold": {"key": "k", "mod": true}});
+    ui.cx
+        .update(|cx| cx.set_global(editor::Keybinds::from_json(&binds)));
+    ui.press("secondary-k");
+    redraw(&mut ui);
+    assert!(marks(&mut ui).bold);
+    assert!(ui.find("popover-field").is_none());
     assert_eq!(table(&mut ui, page).content(0, 0).text, "ab");
 }
 

@@ -287,14 +287,17 @@ fn a_captured_key_is_bound_and_kept_until_reset() {
     ui.press("escape");
     assert_eq!(label(&mut ui, PAN), default);
 
-    // Bound to closing the tab, and Enter would press the row again.
-    for keys in ["secondary-w", "enter"] {
-        ui.click(PAN);
-        assert_eq!(label(&mut ui, PAN), waiting);
-        ui.press(keys);
-        let bound = label(&mut ui, PAN);
-        assert!(bound != waiting && bound != default, "{bound}");
-    }
+    ui.click(PAN);
+    ui.press("secondary-w");
+    assert_eq!(
+        label(&mut ui, PAN),
+        waiting,
+        "closing the tab keeps its key"
+    );
+    // Enter would press the row again.
+    ui.press("enter");
+    let bound = label(&mut ui, PAN);
+    assert!(bound != waiting && bound != default, "{bound}");
     let saved = |path: &std::path::Path| {
         Prefs::open(path.to_owned()).get::<serde_json::Value>("keybindings")
     };

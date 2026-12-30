@@ -181,6 +181,7 @@ macro_rules! actions {
 
 // Tauri's ids, which are also the stored and the translation keys. Its command palette and tool wheel join when they are ported.
 actions! {
+    CloseTab "tab:close" Locked = secondary("w");
     Undo "canvas:undo" Locked = secondary("z");
     Redo "canvas:redo" Locked = secondary_shift("z");
     SelectAll "canvas:select-all" Locked = secondary("a");
@@ -306,6 +307,13 @@ impl Keybinds {
             .iter()
             .map(|a| a.action)
             .filter(move |&a| self.combos(a).contains(press))
+    }
+
+    /// Whether a locked action has `combo`. It would run as well, or instead, so nothing else may take it.
+    pub fn is_locked(combo: &Combo) -> bool {
+        Group::Locked
+            .actions()
+            .any(|a| a.info().defaults.contains(combo))
     }
 
     pub fn is_rebound(&self) -> bool {

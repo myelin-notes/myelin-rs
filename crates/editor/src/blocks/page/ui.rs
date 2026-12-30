@@ -5,7 +5,7 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardEntry, ColorExt, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    InteractiveElement, IntoElement, KeyBinding, Keystroke, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Role, ScrollHandle,
     SharedString, StatefulInteractiveElement, Styled, UTF16Selection, WeakEntity, Window,
     canvas, div, point, px, size,
@@ -191,10 +191,19 @@ pub struct PageEditor {
     type_ahead: Option<(String, Instant)>,
     pub(super) saved_colors: Vec<[u8; 3]>,
     pub(super) figure: Option<super::figure::Resize>,
+    _formatting: gpui::Subscription,
 }
 
 impl PageEditor {
-    pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, focus: FocusHandle) -> Self {
+    pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let (me, page) = (cx.weak_entity(), focus.clone());
+        // Ahead of the page's own bindings, so formatting can take one of their keys.
+        let formatting = cx.intercept_keystrokes(move |e, window, cx| {
+            if page.is_focused(window) {
+                me.update(cx, |s, cx| s.format_key(&e.keystroke, cx)).ok();
+            }
+        });
         Self {
             view,
             ed,
@@ -214,6 +223,16 @@ impl PageEditor {
             type_ahead: None,
             saved_colors: Vec::new(),
             figure: None,
+            _formatting: formatting,
+        }
+    }
+
+    fn format_key(&mut self, pressed: &Keystroke, cx: &mut Context<Self>) {
+        let press = pressed.into();
+        let marks: Vec<_> = Keybinds::get(cx).pressed(&press).filter_map(mark).collect();
+        for mark in marks {
+            cx.stop_propagation();
+            self.command(cx, |ed, doc| ed.toggle(doc, mark));
         }
     }
 
@@ -981,15 +1000,6 @@ impl PageEditor {
             .command(cx, |ed, doc| ed.undo(doc, false)));
         root = on!(root, e, w, Redo, |s, w, cx| s
             .command(cx, |ed, doc| ed.undo(doc, true)));
-        // Not gpui bindings, so a rebind needs no new keymap.
-        root = root.on_key_down(w.listener_for(e, |s: &mut Self, e: &KeyDownEvent, _, cx| {
-            let press = (&e.keystroke).into();
-            let marks: Vec<_> = Keybinds::get(cx).pressed(&press).filter_map(mark).collect();
-            for mark in marks {
-                cx.stop_propagation();
-                s.command(cx, |ed, doc| ed.toggle(doc, mark));
-            }
-        }));
         root = on!(root, e, w, Link, |s, w, cx| s
             .command(cx, |ed, doc| ed.link(doc)));
         root = on!(root, e, w, ShowCharacterPalette, |s, w, cx| w

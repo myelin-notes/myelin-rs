@@ -58,6 +58,9 @@ impl KeybindsView {
     }
 
     fn captured(&mut self, combo: Combo, cx: &mut Context<Self>) {
+        if Keybinds::is_locked(&combo) {
+            return;
+        }
         if let Some(capture) = self.capture.take() {
             edit_keybinds(cx, |k| k.rebind(capture.action, combo));
         }
@@ -201,6 +204,7 @@ fn glyph(action: Action) -> &'static str {
         // Tauri has none for the flag steps either; the rest aren't listed.
         Action::PreviousFlag
         | Action::NextFlag
+        | Action::CloseTab
         | Action::Undo
         | Action::Redo
         | Action::SelectAll => icons::KEYBOARD,

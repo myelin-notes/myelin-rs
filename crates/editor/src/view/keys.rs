@@ -103,7 +103,9 @@ impl CanvasView {
                 // An open popover holds the last tool's options.
                 cx.emit(CanvasEvent::Dismiss);
             }
-            Action::Underline | Action::Strikethrough | Action::Code => return false,
+            Action::CloseTab | Action::Underline | Action::Strikethrough | Action::Code => {
+                return false;
+            }
         }
         true
     }
