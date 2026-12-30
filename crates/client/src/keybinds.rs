@@ -1,13 +1,11 @@
 //! The Keybinds section of the settings page.
 
+use editor::keybinds::{Action, Combo, Keybinds};
 use gpui::{
     App, Context, DispatchPhase, Div, FocusHandle, HitboxBehavior, IntoElement, MouseDownEvent,
     Render, Role, SharedString, Stateful, Subscription, Window, canvas, div, prelude::*, px,
 };
-use ui::{
-    ButtonVariant, Keybinds, Layout, Theme, icon, icons,
-    keybinds::{Action, Combo},
-};
+use ui::{ButtonVariant, Layout, Theme, icon, icons};
 
 use crate::prefs::edit_keybinds;
 

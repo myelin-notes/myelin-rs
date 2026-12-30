@@ -6,11 +6,12 @@ use myelin_core::{
     doc::ElementHandle,
     node::{MarkEdit, Marks},
 };
-use ui::{Theme, color_picker::srgb, keybinds::Action};
+use ui::{Theme, color_picker::srgb};
 
 use super::CanvasView;
 use crate::{
     blocks::text::controls::{BOX_COLORS, BOX_FONTS, Controls, TextEdit, button},
+    keybinds::Action,
     palette::{self, Palette, SwatchTool},
     session::Tool,
 };

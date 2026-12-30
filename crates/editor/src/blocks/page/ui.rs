@@ -18,10 +18,11 @@ use myelin_core::{
     table::Align,
 };
 
-use ui::{Keybinds, Theme, color_picker::srgb, icons, keybinds::Action};
+use ui::{Theme, color_picker::srgb, icons};
 
 use crate::{
     blocks::text::controls::{Controls, MONO_STACK, Menu, SERIF, TextEdit, pressable},
+    keybinds::{Action, Keybinds},
     palette::{PRESETS, Palette},
 };
 

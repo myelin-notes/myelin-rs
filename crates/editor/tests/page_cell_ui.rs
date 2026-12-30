@@ -202,7 +202,7 @@ fn a_rebound_formatting_key_marks_text_and_the_old_one_stops() {
 
     let binds = serde_json::json!({"editor:bold": {"key": "j", "alt": true}});
     ui.cx
-        .update(|cx| cx.set_global(ui::Keybinds::from_json(&binds)));
+        .update(|cx| cx.set_global(editor::Keybinds::from_json(&binds)));
     ui.press("secondary-b");
     assert!(marks(&mut ui).bold, "the old key does nothing");
     ui.press("alt-j");

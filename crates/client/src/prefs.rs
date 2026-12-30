@@ -1,11 +1,10 @@
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
-use editor::{CanvasColorMode, CanvasImage, CanvasPattern, DeviceCanvasStyle};
+use editor::{CanvasColorMode, CanvasImage, CanvasPattern, DeviceCanvasStyle, Keybinds};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
-use ui::Keybinds;
 
 /// Per-device preferences, keyed like Tauri's `UserPrefs` without the `myelin:` prefix; unknown keys survive every write.
 pub struct Prefs {

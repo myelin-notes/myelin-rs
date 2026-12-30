@@ -7,7 +7,7 @@ use gpui::{
     Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
     StyleRefinement, Window, anchored, canvas, div, point, prelude::*, px,
 };
-use ui::{Keybinds, Layout, Theme, color_picker::ColorPicker, icons};
+use ui::{Layout, Theme, color_picker::ColorPicker, icons};
 
 use gpui::Hsla;
 
@@ -27,6 +27,7 @@ pub use style::{
 
 use super::{Area, CanvasEvent, CanvasView, NoteView, TOOL_ACTIONS};
 use crate::blocks::page::PageRenderer;
+use crate::keybinds::Keybinds;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
 use crate::{

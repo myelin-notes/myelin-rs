@@ -520,7 +520,7 @@ fn rebound_keys_and_buttons_run_canvas_actions() {
     };
     let bind = |ui: &mut Harness, binds: serde_json::Value| {
         ui.cx
-            .update(|cx| cx.set_global(ui::Keybinds::from_json(&binds)));
+            .update(|cx| cx.set_global(editor::Keybinds::from_json(&binds)));
     };
     let mouse = |button, position, down| {
         if down {

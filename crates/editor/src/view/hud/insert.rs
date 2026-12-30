@@ -1,5 +1,5 @@
 use gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*};
-use ui::{Keybinds, Theme, icons, keybinds::Action};
+use ui::{Theme, icons};
 
 use super::{
     super::{CanvasView, SYNTH_BATCH},
@@ -7,6 +7,7 @@ use super::{
 };
 use crate::{
     blocks::{audio, image::ImageFetcher},
+    keybinds::{Action, Keybinds},
     session::Tool,
 };
 

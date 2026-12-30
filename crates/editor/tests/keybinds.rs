@@ -1,9 +1,7 @@
+use editor::keybinds::{Action, Combo, Keybinds};
 use gpui::{Keystroke, Modifiers, MouseButton, NavigationDirection};
 use serde_json::json;
-use ui::{
-    i18n::Messages,
-    keybinds::{Action, Combo, Keybinds},
-};
+use ui::i18n::Messages;
 
 fn press(keys: &str) -> Combo {
     (&Keystroke::parse(keys).unwrap()).into()
@@ -68,7 +66,10 @@ fn mouse_buttons_bind_by_their_dom_number() {
 // The names are looked up by id at run time, so the build doesn't catch a wrong one.
 #[test]
 fn every_action_in_settings_has_its_words() {
-    let path = format!("{}/assets/locales/en.json", env!("CARGO_MANIFEST_DIR"));
+    let path = format!(
+        "{}/../ui/assets/locales/en.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
     let en = Messages::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
     for action in Action::rebindable() {
         let (id, category) = (action.id(), action.category());

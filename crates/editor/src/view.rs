@@ -25,10 +25,7 @@ use platform_adapter::{
     pencil::{self, PencilAction, PencilGesture},
     tablet, touch,
 };
-use ui::{
-    Keybinds, Theme,
-    keybinds::{Action, Combo},
-};
+use ui::Theme;
 
 use myelin_core::{
     block::BlockId,
@@ -49,6 +46,7 @@ use crate::{
     },
     gpu::GpuInk,
     ink::{self, Ink},
+    keybinds::{Action, Combo, Keybinds},
     palette,
     render::Renderer,
     session::{Phase, Session, Tool},
