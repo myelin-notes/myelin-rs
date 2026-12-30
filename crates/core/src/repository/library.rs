@@ -1008,7 +1008,7 @@ impl Library {
 }
 
 /// `base`, or the first of `base 1`, `base 2`, ... that isn't taken.
-pub fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+pub(super) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
     let mut name = base.to_owned();
     let mut n = 0;
     while taken(&name) {

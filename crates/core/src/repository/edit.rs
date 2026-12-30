@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use super::{
     CAPTURED, Change, KIND, KIND_VERSION, Node, NodeKind, OpKind, Repository, SRC_ID,
     SettingKind, Storage, TYPE_DOC, content, err,
-    library::{is_templates_root, normalize_tag, tag_ancestors, tag_matches},
+    library::{free_name, is_templates_root, normalize_tag, tag_ancestors, tag_matches},
     manifest::{Entry, Manifest},
     media, new_uuid,
     storage::Op as Write,
@@ -17,6 +17,19 @@ const TEMPLATES_NAME: &str = ".myelin-templates";
 
 /// Each deletion's root with every id it tombstones.
 type Groups = Vec<(String, Vec<String>)>;
+
+fn new_document(name: &str, parent: Option<&str>, now: u64) -> Node {
+    let mut node = Node::new(&new_uuid(), name, NodeKind::File, now);
+    node.parent_id = parent.map(Into::into);
+    node.file_type = Some(TYPE_DOC.into());
+    node
+}
+
+fn new_templates_root(now: u64) -> Node {
+    let mut node = Node::new(&new_uuid(), TEMPLATES_NAME, NodeKind::Folder, now);
+    node.system = Some(json!({ KIND: "templates-root" }));
+    node
+}
 
 // A parent cycle nests nothing, so selected members of one are each treated as selected.
 fn nested(m: &Manifest, id: &str, selected: &HashSet<&str>) -> bool {
@@ -246,7 +259,6 @@ impl<S: Storage> Repository<S> {
         self.create(node)
     }
 
-    /// The node and its content appear in one commit.
     pub fn create_document(
         &mut self,
         name: &str,
@@ -254,27 +266,69 @@ impl<S: Storage> Repository<S> {
         doc: &Document,
         now: u64,
     ) -> io::Result<Node> {
-        let mut node = Node::new(&new_uuid(), name, NodeKind::File, now);
-        node.parent_id = parent.map(Into::into);
-        node.file_type = Some(TYPE_DOC.into());
+        self.create_tagged(name, parent, Vec::new(), doc, now)
+    }
+
+    /// The node, its tags and its content appear in one commit.
+    pub fn create_tagged(
+        &mut self,
+        name: &str,
+        parent: Option<&str>,
+        tags: Vec<String>,
+        doc: &Document,
+        now: u64,
+    ) -> io::Result<Node> {
+        let mut node = new_document(name, parent, now);
+        node.tags = tags;
         let mut c = Change::default();
         self.stage_document(&mut c, node.clone(), doc, now)?;
         self.commit(c)?;
         Ok(node)
     }
 
-    pub fn ensure_templates_root(&mut self, now: u64) -> io::Result<Node> {
-        let existing = self
-            .manifest
+    fn templates_root(&self) -> Option<&Node> {
+        self.manifest
             .live()
             .filter(|n| n.parent_id.is_none() && is_templates_root(n))
-            .min_by_key(|n| (n.created_at, &n.id));
-        if let Some(n) = existing {
-            return Ok(n.clone());
+            .min_by_key(|n| (n.created_at, &n.id))
+    }
+
+    pub fn ensure_templates_root(&mut self, now: u64) -> io::Result<Node> {
+        match self.templates_root() {
+            Some(root) => Ok(root.clone()),
+            None => self.create(new_templates_root(now)),
         }
-        let mut node = Node::new(&new_uuid(), TEMPLATES_NAME, NodeKind::Folder, now);
-        node.system = Some(json!({ KIND: "templates-root" }));
-        self.create(node)
+    }
+
+    /// Adds templates, and their folder if there is none, in one commit; a taken name gets a
+    /// number. Returns the folder's id and the templates'.
+    pub fn add_templates(
+        &mut self,
+        templates: &[(String, Document)],
+        now: u64,
+    ) -> io::Result<(String, Vec<String>)> {
+        let mut c = Change::default();
+        let root = match self.templates_root() {
+            Some(root) => root.id.clone(),
+            None => {
+                let root = new_templates_root(now);
+                self.stage_node(&mut c, &root)?;
+                root.id
+            }
+        };
+        let siblings = self.manifest.live();
+        let siblings = siblings.filter(|n| n.parent_id.as_ref() == Some(&root));
+        let mut taken: HashSet<String> = siblings.map(|n| n.name.clone()).collect();
+        let mut ids = Vec::new();
+        for (name, doc) in templates {
+            let name = free_name(name, |n| taken.contains(n));
+            let node = new_document(&name, Some(&root), now);
+            ids.push(node.id.clone());
+            self.stage_document(&mut c, node, doc, now)?;
+            taken.insert(name);
+        }
+        self.commit(c)?;
+        Ok((root, ids))
     }
 
     fn registry(&self) -> Vec<Value> {

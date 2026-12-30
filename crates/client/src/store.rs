@@ -7,7 +7,7 @@ use myelin_core::{
     doc::Document,
     repository::{
         FsStorage, Node, Repository, RepositoryConfig,
-        library::{Library, free_name, is_templates_root},
+        library::{Library, is_templates_root},
         note_json,
         remote::oauth::now_ms,
     },
@@ -333,10 +333,7 @@ impl LibraryStore {
                 doc.add_layer();
                 (doc, Vec::new())
             });
-            let node = r.create_document(&name, parent.as_deref(), &doc, now_ms())?;
-            if !tags.is_empty() {
-                r.set_tags(&node.id, tags, now_ms())?;
-            }
+            let node = r.create_tagged(&name, parent.as_deref(), tags, &doc, now_ms())?;
             Ok((node.id.clone(), vec![node.id]))
         })
     }
@@ -511,19 +508,8 @@ impl LibraryStore {
                             return Ok((None, Vec::new()));
                         }
                     };
-                    let root = r.ensure_templates_root(now_ms())?.id;
-                    let mut taken: HashSet<String> = r
-                        .nodes()
-                        .into_iter()
-                        .filter(|n| n.parent_id.as_ref() == Some(&root))
-                        .map(|n| n.name.clone())
-                        .collect();
-                    let mut ids = vec![root.clone()];
-                    for (name, doc) in files {
-                        let name = free_name(&name, |n| taken.contains(n));
-                        ids.push(r.create_document(&name, Some(&root), &doc, now_ms())?.id);
-                        taken.insert(name);
-                    }
+                    let (root, mut ids) = r.add_templates(&files, now_ms())?;
+                    ids.push(root.clone());
                     Ok((Some(root), ids))
                 })
             });
