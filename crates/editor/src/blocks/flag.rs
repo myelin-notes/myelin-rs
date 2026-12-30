@@ -1,4 +1,4 @@
-use gpui::{App, Global, SharedString, Task};
+use gpui::{App, Global, Task};
 use myelin_core::{
     block::{BlockId, BlockKind},
     repository::new_uuid,
@@ -7,7 +7,6 @@ use serde_json::Value;
 
 use super::{PrepareCtx, page::widget};
 use crate::{
-    Gate,
     render::Quad,
     textures::{Raster, bucket},
 };
@@ -80,25 +79,13 @@ impl Global for FlagHost {}
 pub const COLORS: [&str; 7] = [
     "#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#a855f7", "#6b7280",
 ];
-const FREE_TYPES: usize = 2;
 pub const MAX_TYPES: usize = 8;
-const FREE_PER_NOTE: usize = 25;
 
-fn is_free(cx: &App) -> bool {
-    cx.try_global::<Gate>().is_some_and(|g| !(g.0)(cx))
-}
-
-/// How many flags the plan lets a note have, if it limits them.
-pub(crate) fn note_limit(cx: &App) -> Option<usize> {
-    is_free(cx).then_some(FREE_PER_NOTE)
-}
-
-/// Adds a type in an unused colour. Past the plan's limit it adds nothing and returns what to tell the user.
-pub fn add_type(cx: &mut App) -> Result<FlagType, SharedString> {
+/// Adds a type in an unused colour, unless there are already `MAX_TYPES`.
+pub fn add_type(cx: &mut App) -> Option<FlagType> {
     let mut types = types(cx);
-    // ponytail: a short notice stands in for Tauri's upgrade dialog; builds without a gate allow it.
-    if types.len() >= if is_free(cx) { FREE_TYPES } else { MAX_TYPES } {
-        return Err(ui::t!(cx, plan.features.limits.description));
+    if types.len() >= MAX_TYPES {
+        return None;
     }
     let color = COLORS
         .into_iter()
@@ -111,7 +98,7 @@ pub fn add_type(cx: &mut App) -> Result<FlagType, SharedString> {
     };
     types.push(added.clone());
     save_types(&types, cx);
-    Ok(added)
+    Some(added)
 }
 
 /// Keeps the old name if the new one is blank.

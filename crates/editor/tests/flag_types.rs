@@ -239,7 +239,7 @@ fn a_type_stays_while_a_note_that_may_use_it_cannot_be_read() {
     assert!(ui.find("flag-type-1").is_some());
 }
 
-fn a_free_plan_stops_at_two_types_and_25_flags_a_note() {
+fn a_free_plan_does_not_limit_types_or_flags() {
     REPO.set(Some(Repository::open(MemStorage::default()).unwrap()));
     let mut ui = open();
     ui.cx.update(|cx| cx.set_global(editor::Gate(|_| false)));
@@ -247,7 +247,7 @@ fn a_free_plan_stops_at_two_types_and_25_flags_a_note() {
     ui.click("tool-7");
     ui.click("flag-type-add");
     ui.frame();
-    assert!(ui.find("flag-type-2").is_none());
+    assert_eq!(stored().len(), 3);
     ui.click("tool-7");
     for i in 0..30 {
         click_at(
@@ -256,7 +256,7 @@ fn a_free_plan_stops_at_two_types_and_25_flags_a_note() {
             300. + 60. * (i / 10) as f32,
         );
     }
-    assert_eq!(state(&mut ui, |doc, _| doc.flag_blocks().count()), 25);
+    assert_eq!(state(&mut ui, |doc, _| doc.flag_blocks().count()), 30);
 
     ui.click("flags-chip");
     ui.click("flags-close");
@@ -278,8 +278,8 @@ fn main() {
             a_type_stays_while_a_note_that_may_use_it_cannot_be_read,
         ),
         (
-            "a_free_plan_stops_at_two_types_and_25_flags_a_note",
-            a_free_plan_stops_at_two_types_and_25_flags_a_note,
+            "a_free_plan_does_not_limit_types_or_flags",
+            a_free_plan_does_not_limit_types_or_flags,
         ),
     ]);
 }

@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Role, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Role, Stateful, Window,
+    div, prelude::*, px,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
@@ -28,7 +28,6 @@ pub(super) struct State {
     editing: Option<(String, Entity<EditableTextState>)>,
     removal: Option<Removal>,
     removal_open: bool,
-    notice: Option<SharedString>,
 }
 
 /// A type whose deletion waits for consent because flags use it.
@@ -66,7 +65,6 @@ impl Chrome {
         }
         if self.popover != Some(Popover::Flag) {
             self.commit_type_edit(cx);
-            self.flag.notice = None;
         }
     }
 
@@ -95,12 +93,8 @@ impl Chrome {
 
     fn add_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_type_edit(cx);
-        let added = match flag::add_type(cx) {
-            Ok(added) => added,
-            Err(notice) => {
-                self.flag.notice = Some(notice);
-                return cx.notify();
-            }
+        let Some(added) = flag::add_type(cx) else {
+            return;
         };
         let chosen = added.id.clone();
         self.canvas.update(cx, |c, cx| {
@@ -113,7 +107,6 @@ impl Chrome {
     /// Asks which saved flags use the type, and asks the user before taking any with it.
     fn remove_type(&mut self, id: String, cx: &mut Context<Self>) {
         self.commit_type_edit(cx);
-        self.flag.notice = None;
         let used = flag::users_of(&id, cx);
         cx.spawn(async move |this, cx| {
             let Some(saved) = used.await else { return };
@@ -470,7 +463,6 @@ impl Chrome {
                 div().flex().flex_col().children(rows),
             ))
             .children(add)
-            .children(self.flag.notice.clone())
     }
 
     /// The flag count in the corner and, when open, every flag grouped by type.

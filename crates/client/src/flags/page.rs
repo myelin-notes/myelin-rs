@@ -502,9 +502,8 @@ impl FlagsPage {
 
     fn add_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.end_naming(cx);
-        let added = match flag::add_type(cx) {
-            Ok(added) => added,
-            Err(notice) => return ui::toast(notice, icons::FLAG, cx),
+        let Some(added) = flag::add_type(cx) else {
+            return;
         };
         let name =
             cx.new(|cx| EditableTextState::new(StringStorage::from(added.name.as_str()), cx));
