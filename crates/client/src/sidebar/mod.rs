@@ -34,7 +34,8 @@ pub use column::{column, resize_handle};
 pub(crate) use dialogs::Dialogs;
 pub use dnd::HOVER_OPEN;
 pub(crate) use menu::{
-    Act, Entry, ItemKind, Then, focus_menu, item_entries, popup, template_entries, templates,
+    Act, Entry, ItemKind, Then, focus_menu, item_entries, popup, popup_at, template_entries,
+    templates,
 };
 pub(crate) use naming::Renaming;
 use naming::{New, Unnamed};
@@ -123,12 +124,22 @@ fn stored_width(cx: &App) -> f32 {
         .map_or(DEFAULT_WIDTH, |w| w.clamp(MIN_WIDTH, MAX_WIDTH))
 }
 
-fn sort_name(sort: SortMode, cx: &App) -> (SharedString, &'static str) {
+/// How a list is sorted, in words and as a glyph.
+pub(crate) fn sort_name(sort: SortMode, cx: &App) -> (SharedString, &'static str) {
     match sort {
         SortMode::NameAsc => (ui::t!(cx, library.sortModes.name_asc), icons::SORT_A_Z),
         SortMode::NameDesc => (ui::t!(cx, library.sortModes.name_desc), icons::SORT_Z_A),
         SortMode::Modified => (ui::t!(cx, library.sortModes.modified), icons::CLOCK),
         SortMode::Created => (ui::t!(cx, library.sortModes.created), icons::CALENDAR_PLUS),
+    }
+}
+
+pub(crate) fn next_sort(sort: SortMode) -> SortMode {
+    match sort {
+        SortMode::NameAsc => SortMode::NameDesc,
+        SortMode::NameDesc => SortMode::Modified,
+        SortMode::Modified => SortMode::Created,
+        SortMode::Created => SortMode::NameAsc,
     }
 }
 
@@ -579,12 +590,7 @@ impl Sidebar {
     }
 
     fn cycle_sort(&mut self, cx: &mut Context<Self>) {
-        self.sort = match self.sort {
-            SortMode::NameAsc => SortMode::NameDesc,
-            SortMode::NameDesc => SortMode::Modified,
-            SortMode::Modified => SortMode::Created,
-            SortMode::Created => SortMode::NameAsc,
-        };
+        self.sort = next_sort(self.sort);
         self.rebuild(cx);
     }
 

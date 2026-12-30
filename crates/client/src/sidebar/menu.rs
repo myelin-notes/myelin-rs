@@ -257,6 +257,19 @@ pub(crate) fn popup(
     body: AnyElement,
     close: impl Fn(&mut Window, &mut App) + 'static,
 ) -> Div {
+    let placed = match at {
+        Some(at) => anchored().position(at),
+        None => anchored().offset(point(px(0.), px(4.))),
+    };
+    popup_at(placed, body, close)
+}
+
+/// `popup` with its place given.
+pub(crate) fn popup_at(
+    placed: gpui::Anchored,
+    body: AnyElement,
+    close: impl Fn(&mut Window, &mut App) + 'static,
+) -> Div {
     let close = Rc::new(close);
     let close_right = close.clone();
     let backdrop = div()
@@ -270,12 +283,7 @@ pub(crate) fn popup(
             cx.stop_propagation();
             close_right(window, cx);
         });
-    let placed = anchored()
-        .snap_to_window_with_margin(px(8.))
-        .map(|a| match at {
-            Some(at) => a.position(at),
-            None => a.offset(point(px(0.), px(4.))),
-        });
+    let placed = placed.snap_to_window_with_margin(px(8.));
     div()
         .child(deferred(
             anchored().position(point(px(0.), px(0.))).child(backdrop),
