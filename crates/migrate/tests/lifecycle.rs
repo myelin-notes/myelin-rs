@@ -192,13 +192,6 @@ fn converted_documents_open_edit_undo_and_sync() {
         };
         assert_eq!(unchecked(&name, &legacy, &done, &files), allowed, "{name}");
         live(&name, &done.bytes);
-        if let Some(dir) = std::env::var_os("MYELIN_CONVERTED_FIXTURES") {
-            use std::io::Write;
-            fs::File::create_new(Path::new(&dir).join(format!("{name}.myelin")))
-                .unwrap()
-                .write_all(&done.bytes)
-                .unwrap();
-        }
     }
 }
 
