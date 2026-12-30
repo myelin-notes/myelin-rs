@@ -254,24 +254,6 @@ fn label(ui: &mut Harness, id: &str) -> String {
     ui.get(id).label.expect("label")
 }
 
-fn mouse_down(ui: &mut Harness, button: gpui::MouseButton, at: gpui::Point<gpui::Pixels>) {
-    ui.cx
-        .update_window(ui.window, |_, window, cx| {
-            window.dispatch_event(
-                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                    button,
-                    position: at,
-                    click_count: 1,
-                    ..Default::default()
-                }),
-                cx,
-            );
-        })
-        .unwrap();
-    ui.frame();
-    ui.frame();
-}
-
 fn a_captured_key_is_bound_and_kept_until_reset() {
     let path = tmp("keybinds");
     let (mut ui, _) = open(path.clone());
@@ -321,19 +303,23 @@ fn capture_takes_other_mouse_buttons_and_a_left_press_elsewhere_ends_it() {
     ui.click(PAN);
     let on = ui.get(PAN).bounds.unwrap().center();
     let waiting = label(&mut ui, PAN);
-    mouse_down(&mut ui, gpui::MouseButton::Left, on);
+    ui.mouse_down(gpui::MouseButton::Left, on);
+    ui.frame();
     assert_eq!(label(&mut ui, PAN), waiting);
-    mouse_down(&mut ui, gpui::MouseButton::Left, away);
+    ui.mouse_down(gpui::MouseButton::Left, away);
+    ui.frame();
     assert_eq!(label(&mut ui, PAN), default);
 
     ui.click(PAN);
-    mouse_down(&mut ui, gpui::MouseButton::Right, away);
+    ui.mouse_down(gpui::MouseButton::Right, away);
+    ui.frame();
     assert!(label(&mut ui, PAN).ends_with("Right Click"));
 
     let bold = "settings-keybind-editor:bold";
     let before = label(&mut ui, bold);
     ui.click(bold);
-    mouse_down(&mut ui, gpui::MouseButton::Right, away);
+    ui.mouse_down(gpui::MouseButton::Right, away);
+    ui.frame();
     assert_eq!(label(&mut ui, bold), before);
 
     // Closed while waiting, it must not eat the canvas's next key.

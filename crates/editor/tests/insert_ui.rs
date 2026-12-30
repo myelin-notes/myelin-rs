@@ -435,62 +435,23 @@ fn a_left_drag_pans_while_space_is_held() {
     ui.press("v");
     let offset = |ui: &mut Harness| state(ui, |_, s| s.camera.offset);
     let from = offset(&mut ui);
-    let send = |ui: &mut Harness, event: PlatformInput| {
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                window.dispatch_event(event, cx);
-            })
-            .unwrap();
-        ui.frame();
-    };
-    let drag = |ui: &mut Harness| {
-        let (a, b) = (point(px(400.), px(300.)), point(px(450.), px(320.)));
-        send(
-            ui,
-            PlatformInput::MouseDown(gpui::MouseDownEvent {
-                position: a,
-                button: MouseButton::Left,
-                click_count: 1,
-                ..Default::default()
-            }),
-        );
-        send(
-            ui,
-            PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                position: b,
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            }),
-        );
-        send(
-            ui,
-            PlatformInput::MouseUp(gpui::MouseUpEvent {
-                position: b,
-                button: MouseButton::Left,
-                click_count: 1,
-                ..Default::default()
-            }),
-        );
-    };
+    let drag = |ui: &mut Harness| ui.drag(point(px(400.), px(300.)), point(px(450.), px(320.)));
     let space = Keystroke::parse("space").unwrap();
     let down = PlatformInput::KeyDown(gpui::KeyDownEvent {
         keystroke: space.clone(),
         is_held: false,
         prefer_character_input: false,
     });
-    send(&mut ui, down.clone());
+    ui.send(down.clone());
     drag(&mut ui);
     let panned = offset(&mut ui);
     assert_eq!([panned[0] - from[0], panned[1] - from[1]], [50., 20.]);
-    send(
-        &mut ui,
-        PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: space }),
-    );
+    ui.send(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: space }));
     drag(&mut ui);
     assert_eq!(offset(&mut ui), panned);
 
     // Something else takes the keys before the release, which then never reaches the canvas.
-    send(&mut ui, down);
+    ui.send(down);
     let canvas = ui
         .cx
         .update_window(ui.window, |_, window, cx| {
@@ -510,49 +471,15 @@ fn a_left_drag_pans_while_space_is_held() {
 
 fn rebound_keys_and_buttons_run_canvas_actions() {
     let mut ui = open();
-    let send = |ui: &mut Harness, event: PlatformInput| {
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                window.dispatch_event(event, cx);
-            })
-            .unwrap();
-        ui.frame();
-    };
     let bind = |ui: &mut Harness, binds: serde_json::Value| {
         ui.cx
             .update(|cx| cx.set_global(editor::Keybinds::from_json(&binds)));
-    };
-    let mouse = |button, position, down| {
-        if down {
-            PlatformInput::MouseDown(gpui::MouseDownEvent {
-                button,
-                position,
-                click_count: 1,
-                ..Default::default()
-            })
-        } else {
-            PlatformInput::MouseUp(gpui::MouseUpEvent {
-                button,
-                position,
-                click_count: 1,
-                ..Default::default()
-            })
-        }
     };
     let (a, b) = (point(px(400.), px(300.)), point(px(450.), px(320.)));
     // How far a left drag pans.
     let drag = |ui: &mut Harness| {
         let from = state(ui, |_, s| s.camera.offset);
-        send(ui, mouse(MouseButton::Left, a, true));
-        send(
-            ui,
-            PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                position: b,
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            }),
-        );
-        send(ui, mouse(MouseButton::Left, b, false));
+        ui.drag(a, b);
         let to = state(ui, |_, s| s.camera.offset);
         [to[0] - from[0], to[1] - from[1]]
     };
@@ -567,14 +494,14 @@ fn rebound_keys_and_buttons_run_canvas_actions() {
     );
     ui.press("v");
     let back = MouseButton::Navigate(gpui::NavigationDirection::Back);
-    send(&mut ui, mouse(back, a, true));
+    ui.mouse_down(back, a);
     assert_eq!(drag(&mut ui), [50., 20.]);
-    send(&mut ui, mouse(back, a, false));
+    ui.mouse_up(back, a);
     assert_eq!(drag(&mut ui), [0., 0.]);
 
     let tool = |ui: &mut Harness| state(ui, |_, s| s.tool);
-    send(&mut ui, mouse(MouseButton::Right, a, true));
-    send(&mut ui, mouse(MouseButton::Right, a, false));
+    ui.mouse_down(MouseButton::Right, a);
+    ui.mouse_up(MouseButton::Right, a);
     assert_eq!(tool(&mut ui), Tool::Highlighter);
     ui.press("p");
     assert_eq!(tool(&mut ui), Tool::Highlighter);
@@ -588,23 +515,19 @@ fn rebound_keys_and_buttons_run_canvas_actions() {
     );
     ui.press("v");
     let modifiers = gpui::Modifiers::secondary_key();
-    send(
-        &mut ui,
-        PlatformInput::ModifiersChanged(gpui::ModifiersChangedEvent {
+    ui.send(PlatformInput::ModifiersChanged(
+        gpui::ModifiersChangedEvent {
             modifiers,
             ..Default::default()
-        }),
-    );
-    send(
-        &mut ui,
-        PlatformInput::KeyDown(gpui::KeyDownEvent {
-            keystroke: Keystroke::parse("secondary-g").unwrap(),
-            is_held: false,
-            prefer_character_input: false,
-        }),
-    );
+        },
+    ));
+    ui.send(PlatformInput::KeyDown(gpui::KeyDownEvent {
+        keystroke: Keystroke::parse("secondary-g").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    }));
     assert_eq!(drag(&mut ui), [50., 20.]);
-    send(&mut ui, PlatformInput::ModifiersChanged(Default::default()));
+    ui.send(PlatformInput::ModifiersChanged(Default::default()));
     assert_eq!(drag(&mut ui), [0., 0.]);
 }
 
