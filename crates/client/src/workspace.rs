@@ -1,24 +1,24 @@
 //! A window's panes, their tabs and the notes they show: opening, saving, merging what sync brings in, and closing.
 
+mod notes;
+
 use std::{
     cell::RefCell,
     path::PathBuf,
     rc::Rc,
     sync::{Arc, atomic::Ordering},
-    time::{Duration, Instant},
 };
 
 use editor::{Editor, NoteView, PeerId};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
-    App, AppContext, AppLifecyclePhase, Context, Entity, EventEmitter, Global, Subscription,
-    Task, Window, WindowId,
+    App, AppContext, AppLifecyclePhase, Context, Entity, EventEmitter, Global, Task, Window,
+    WindowId,
 };
-use myelin_core::{
-    doc::{Document, Relation},
-    repository::{NodeKind, Snapshot, remote::oauth::now_ms, storage::write_atomic},
-};
+use myelin_core::{doc::Document, repository::NodeKind};
 use ui::Layout;
+
+use notes::Note;
 
 use crate::{
     panes::{Axis, PaneId, Panes, SplitId},
@@ -26,19 +26,9 @@ use crate::{
     sync::{self, RepoEvent, RepositorySync, SharedRepository},
     tabs::{Listing, Tab, TabId, Tabs},
     thumbnails::{self, Thumbnails},
-    writer::{
-        self, Next, Offset, SaveState, ThumbnailDue, Viewport, Viewports, Why, load_document,
-        parse_viewports,
-    },
+    writer::{SaveState, ThumbnailDue, Viewports, Why, load_document, parse_viewports},
 };
 
-/// The legacy app's autosave: this long after the last edit,
-const DEBOUNCE: Duration = Duration::from_secs(1);
-/// and at least this often while edits keep coming.
-const MAX_WAIT: Duration = Duration::from_secs(10);
-const RETRY: Duration = Duration::from_secs(5);
-const VIEWPORT_DELAY: Duration = Duration::from_millis(250);
-const RECORDING_PUMP: Duration = Duration::from_secs(1);
 const VIEWPORT_FILE: &str = "viewport-state.json";
 const THUMBNAIL_DIR: &str = "thumbnails";
 
@@ -63,32 +53,12 @@ pub enum OpenState {
     Failed(String, OpenError),
 }
 
-/// A note whose document is in memory: one on screen, or one still recording or saving.
-struct Note {
-    key: u64,
-    id: String,
-    repository: SharedRepository,
-    view: NoteView,
-    save: SaveState,
-    /// The first and last edit not yet captured.
-    edited: Option<(Instant, Instant)>,
-    timer: Option<Task<()>>,
-    thumbnail: ThumbnailDue,
-    thumbnail_timer: Option<Task<()>>,
-    /// Stored changes waiting for the open text box to close.
-    held: Vec<Snapshot>,
-    camera: (f32, [f32; 2]),
-    _observe: Subscription,
-}
-
 struct Pane {
     id: PaneId,
     editor: Entity<Editor>,
     tabs: Tabs,
     /// Of the active tab.
     state: OpenState,
-    /// The key of the note on screen.
-    current: Option<u64>,
     opening: Option<Task<()>>,
     /// Another window stored the note being read, so what was read may be stale.
     reread: bool,
@@ -101,7 +71,6 @@ impl Pane {
             editor,
             tabs: Tabs::default(),
             state: OpenState::Closed,
-            current: None,
             opening: None,
             reread: false,
         }
@@ -330,26 +299,13 @@ impl Workspace {
     }
 
     pub fn current_of(&self, pane: PaneId) -> Option<&str> {
-        let key = self.pane(pane)?.current?;
-        self.notes
-            .iter()
-            .find(|n| n.key == key)
-            .map(|n| n.id.as_str())
-    }
-
-    /// The pane the note is on screen in.
-    fn showing(&self, key: u64) -> Option<PaneId> {
-        let pane = self.panes.iter().find(|p| p.current == Some(key));
-        pane.map(|p| p.id)
+        let note = self.notes.iter().find(|n| n.pane == Some(pane));
+        note.map(|n| n.id.as_str())
     }
 
     fn holding(&self, key: TabId) -> Option<PaneId> {
         let pane = self.panes.iter().find(|p| p.tabs.index(key).is_some());
         pane.map(|p| p.id)
-    }
-
-    fn index(&self, key: u64) -> Option<usize> {
-        self.notes.iter().position(|n| n.key == key)
     }
 
     pub fn focus_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
@@ -588,15 +544,14 @@ impl Workspace {
             return self.fail(pane, id, OpenError::NotReady, window, cx);
         };
         // Still recording or saving: that copy is the note.
-        if let Some(note) = self
+        if let Some(i) = self
             .notes
             .iter()
-            .find(|n| n.id == id && Arc::ptr_eq(&n.repository, &repository))
+            .position(|n| n.id == id && Arc::ptr_eq(&n.repository, &repository))
         {
-            let (key, view) = (note.key, note.view.clone());
             self.leave(pane, cx);
-            self.show(pane, view, window, cx);
-            self.panes[at].current = Some(key);
+            self.notes[i].pane = Some(pane);
+            self.show(pane, self.notes[i].view.clone(), window, cx);
             self.panes[at].state = OpenState::Open(id.to_owned());
             self.prune(cx);
             return cx.notify();
@@ -685,6 +640,7 @@ impl Workspace {
         self.notes.push(Note {
             key,
             id: id.clone(),
+            pane: Some(pane),
             repository,
             camera: view.camera(cx),
             view,
@@ -696,7 +652,6 @@ impl Workspace {
             held: Vec::new(),
             _observe: observe,
         });
-        self.panes[at].current = Some(key);
         if !empty {
             self.check_thumbnail(key, &id, cx);
         }
@@ -729,11 +684,11 @@ impl Workspace {
 
     /// Takes the pane's note off the screen, saving; the caller shows something else.
     fn leave(&mut self, pane: PaneId, cx: &mut Context<Self>) {
-        let at = self.at(pane);
-        let Some(key) = self.panes[at].current.take() else {
+        let Some(i) = self.notes.iter().position(|n| n.pane == Some(pane)) else {
             return;
         };
-        let Some(i) = self.index(key) else { return };
+        self.notes[i].pane = None;
+        let key = self.notes[i].key;
         let view = self.notes[i].view.clone();
         view.end_editing(cx);
         self.apply_held(key, cx);
@@ -753,7 +708,7 @@ impl Workspace {
     /// Leaves the note on screen for a blank canvas, which nothing shows or saves.
     fn blank(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let at = self.at(pane);
-        if self.panes[at].current.is_none() {
+        if self.current_of(pane).is_none() {
             return false;
         }
         self.leave(pane, cx);
@@ -788,7 +743,7 @@ impl Workspace {
         let mut i = 0;
         while i < self.notes.len() {
             let n = &self.notes[i];
-            if self.showing(n.key).is_some() || n.save.unstored() || n.view.recording(cx) {
+            if n.pane.is_some() || n.save.unstored() || n.view.recording(cx) {
                 i += 1;
                 continue;
             }
@@ -838,264 +793,6 @@ impl Workspace {
                 }
             });
         }
-    }
-
-    /// A large document takes a while to free, so not on the UI thread.
-    fn discard(&mut self, view: NoteView, cx: &mut Context<Self>) {
-        let doc = view.take_document(cx);
-        cx.background_spawn(async move { drop(doc) }).detach();
-    }
-
-    /// Keeps recordings off screen moving into their documents until they stop.
-    fn pump_recordings(&mut self, cx: &mut Context<Self>) {
-        self.pump = Some(cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor().timer(RECORDING_PUMP).await;
-                let more = this.update(cx, |this, cx| {
-                    let mut recording = false;
-                    for n in &this.notes {
-                        if this.showing(n.key).is_none() && n.view.recording(cx) {
-                            n.view.pump_audio(cx);
-                            recording = true;
-                        }
-                    }
-                    this.prune(cx);
-                    recording
-                });
-                if !matches!(more, Ok(true)) {
-                    break;
-                }
-            }
-        }));
-    }
-
-    fn edited(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(i) = self.index(key) else { return };
-        let now = cx.background_executor().now();
-        let shown = self.showing(key).is_some();
-        let note = &mut self.notes[i];
-        note.edited.get_or_insert((now, now)).1 = now;
-        if note.timer.is_none() {
-            note.timer = Some(Self::autosave(key, cx));
-        }
-        if shown {
-            note.thumbnail.edited(now);
-            if note.thumbnail_timer.is_none() {
-                note.thumbnail_timer = Some(Self::thumbnail_timer(key, cx));
-            }
-        }
-    }
-
-    /// A note that was never given a thumbnail here, such as a synced one, gets one without being edited.
-    fn check_thumbnail(&mut self, key: u64, id: &str, cx: &mut Context<Self>) {
-        let Some(path) = self.thumbnails.read(cx).files().and_then(|f| f.path(id)) else {
-            return;
-        };
-        let exists = cx.background_spawn(async move { path.exists() });
-        cx.spawn(async move |this, cx| {
-            if exists.await {
-                return;
-            }
-            this.update(cx, |this, cx| {
-                let Some(i) = this.index(key).filter(|_| this.showing(key).is_some()) else {
-                    return;
-                };
-                let now = cx.background_executor().now();
-                this.notes[i].thumbnail.missing(now);
-                if this.notes[i].thumbnail_timer.is_none() {
-                    this.notes[i].thumbnail_timer = Some(Self::thumbnail_timer(key, cx));
-                }
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn thumbnail_timer(key: u64, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            while let Ok(Some(wait)) = this.update(cx, |this, cx| this.thumbnail_due(key, cx)) {
-                cx.background_executor().timer(wait).await;
-            }
-        })
-    }
-
-    /// Draws the thumbnail if it is time, else says how long to wait.
-    fn thumbnail_due(&mut self, key: u64, cx: &mut Context<Self>) -> Option<Duration> {
-        let i = self.index(key)?;
-        let now = cx.background_executor().now();
-        let wait = self.notes[i].thumbnail.wait(now)?;
-        if !wait.is_zero() {
-            return Some(wait);
-        }
-        if self.notes[i].view.gesturing(cx) {
-            self.notes[i].thumbnail.postpone(now);
-        } else {
-            self.notes[i].thumbnail.take();
-            if self.draw_thumbnail(i, false, cx) {
-                self.notes[i].thumbnail.incomplete(now);
-            }
-        }
-        let wait = self.notes[i].thumbnail.wait(now);
-        if wait.is_none() {
-            self.notes[i].thumbnail_timer = None;
-        }
-        wait
-    }
-
-    /// Whether it lacked something that may yet load. Does nothing without a GPU.
-    fn draw_thumbnail(&mut self, i: usize, leaving: bool, cx: &mut Context<Self>) -> bool {
-        let note = &self.notes[i];
-        let Some(shot) = note.view.thumbnail(leaving, cx) else {
-            return false;
-        };
-        self.thumbnails
-            .update(cx, |t, cx| t.store(&note.id, shot.pixels, cx));
-        shot.incomplete
-    }
-
-    fn autosave(key: u64, cx: &mut Context<Self>) -> Task<()> {
-        cx.spawn(async move |this, cx| {
-            while let Ok(Some(wait)) = this.update(cx, |this, cx| this.save_due(key, cx)) {
-                cx.background_executor().timer(wait).await;
-            }
-        })
-    }
-
-    /// Saves if it is time, else says how long to wait.
-    fn save_due(&mut self, key: u64, cx: &mut Context<Self>) -> Option<Duration> {
-        let i = self.index(key)?;
-        let now = cx.background_executor().now();
-        let (first, last) = self.notes[i].edited?;
-        let due = (last + DEBOUNCE).min(first + MAX_WAIT);
-        if now < due {
-            return Some(due - now);
-        }
-        self.notes[i].timer = None;
-        self.capture(key, Why::Timer, cx);
-        None
-    }
-
-    fn capture(&mut self, key: u64, why: Why, cx: &mut Context<Self>) {
-        let Some(i) = self.index(key) else { return };
-        let note = &mut self.notes[i];
-        let Some(capture) = note.save.capture(note.view.document(cx), why) else {
-            return;
-        };
-        note.edited = None;
-        let id = note.save.kept().unwrap_or(&note.id).to_owned();
-        let repository = note.repository.clone();
-        let state = capture.lineage.state_vector();
-        let done = self.sync.read(cx).write(cx, repository, move |r| {
-            writer::save(r, &id, &capture, now_ms())
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(result) = done.await else { return };
-            this.update(cx, |this, cx| this.saved(key, state, result, cx))
-                .ok();
-        })
-        .detach();
-    }
-
-    fn saved(
-        &mut self,
-        key: u64,
-        state: Vec<u8>,
-        result: std::io::Result<writer::Outcome>,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(i) = self.index(key) else { return };
-        let (outcome, error) = match result {
-            Ok(outcome) => (Some(outcome), None),
-            Err(e) => (None, Some(e.to_string())),
-        };
-        let next = self.notes[i].save.finished(state, outcome);
-        match next {
-            Next::Done => {
-                self.save_failing = false;
-                self.stored(&self.notes[i].id, cx);
-                // Edits made while it ran.
-                if self.notes[i].save.dirty() && self.notes[i].timer.is_none() {
-                    let now = cx.background_executor().now();
-                    self.notes[i].edited.get_or_insert((now, now));
-                    self.notes[i].timer = Some(Self::autosave(key, cx));
-                }
-            }
-            Next::SaveNow => self.capture(key, Why::Timer, cx),
-            Next::Replaced => cx.emit(Replaced(key)),
-            Next::RetryLater | Next::Stuck => {
-                if !std::mem::replace(&mut self.save_failing, true) {
-                    let reason = error.unwrap_or_else(|| "incomplete history".into());
-                    ui::toast_error(ui::t!(cx, library.noteSaveFailed, reason = reason), cx);
-                }
-                self.notes[i].timer = (next == Next::RetryLater).then(|| {
-                    cx.spawn(async move |this, cx| {
-                        cx.background_executor().timer(RETRY).await;
-                        this.update(cx, |this, cx| {
-                            if let Some(i) = this.index(key) {
-                                this.notes[i].timer = None;
-                                this.capture(key, Why::Timer, cx);
-                            }
-                        })
-                        .ok();
-                    })
-                });
-            }
-            // Deleted: nothing to keep. Closing it, if it is on screen, is `check_visible`'s.
-            Next::Gone => {
-                if self.showing(key).is_none() {
-                    let note = self.notes.remove(i);
-                    self.discard(note.view, cx);
-                }
-            }
-        }
-        self.prune(cx);
-    }
-
-    fn viewed(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(i) = self.index(key) else { return };
-        if self.showing(key).is_none() {
-            return;
-        }
-        self.record_camera(key, cx);
-        if !self.notes[i].held.is_empty() && !self.notes[i].view.typing_in_box(cx) {
-            self.apply_held(key, cx);
-        }
-    }
-
-    fn record_camera(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(i) = self.index(key) else { return };
-        let camera = self.notes[i].view.camera(cx);
-        if camera == self.notes[i].camera {
-            return;
-        }
-        self.notes[i].camera = camera;
-        let (zoom, [x, y]) = camera;
-        let viewport = Viewport {
-            zoom,
-            offset: Offset { x, y },
-        };
-        self.viewports
-            .borrow_mut()
-            .insert(self.notes[i].id.clone(), viewport);
-        self.viewport_timer = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(VIEWPORT_DELAY).await;
-            this.update(cx, |this, cx| this.write_viewports(cx)).ok();
-        }));
-    }
-
-    fn write_viewports(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = self.viewport_path.clone() else {
-            return;
-        };
-        let viewports = self.viewports.borrow().clone();
-        drop(self.sync.read(cx).run(cx, move || {
-            let written = serde_json::to_vec(&viewports)
-                .map_err(std::io::Error::other)
-                .and_then(|bytes| write_atomic(&path, &bytes));
-            if let Err(e) = written {
-                log::warn!("viewports were not saved: {e}");
-            }
-        }));
     }
 
     fn on_repository(
@@ -1164,51 +861,6 @@ impl Workspace {
         }
     }
 
-    /// Brings stored changes into a document that is in memory.
-    fn merge(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(i) = self.index(key) else { return };
-        let note = &self.notes[i];
-        let (id, repository) = (note.id.clone(), note.repository.clone());
-        let have = note.save.media().clone();
-        let lineage = note.view.document(cx).lineage();
-        let read = self.sync.read(cx).run(cx, move || {
-            repository.lock().unwrap().read_document(&id, &have)
-        });
-        cx.spawn(async move |this, cx| {
-            let Ok(Ok((bytes, media))) = read.await else {
-                return;
-            };
-            // Only what is missing, so the UI thread has little to apply. `None` when replaced.
-            let diff = cx
-                .background_spawn(async move {
-                    let stored = Document::load(&bytes)?.lineage();
-                    (stored.relation(&lineage) == Relation::Same)
-                        .then(|| Document::diff_snapshot(&bytes, &lineage.state_vector()))
-                        .transpose()
-                })
-                .await;
-            match diff {
-                Ok(None) => {
-                    this.update(cx, |_, cx| cx.emit(Replaced(key))).ok();
-                }
-                Ok(Some(diff)) => {
-                    this.update(cx, |this, cx| {
-                        if let Some(i) = this.index(key) {
-                            this.notes[i].held.push((diff, media));
-                            let view = &this.notes[i].view;
-                            if this.showing(key).is_none() || !view.typing_in_box(cx) {
-                                this.apply_held(key, cx);
-                            }
-                        }
-                    })
-                    .ok();
-                }
-                Err(e) => log::warn!("a synced change could not be read: {e}"),
-            }
-        })
-        .detach();
-    }
-
     fn on_replaced(
         &mut self,
         _: &Entity<Self>,
@@ -1226,7 +878,7 @@ impl Workspace {
         if self.notes[i].save.unstored() {
             return self.capture(key, Why::Timer, cx);
         }
-        if let Some(pane) = self.showing(key) {
+        if let Some(pane) = self.notes[i].pane {
             let id = self.notes[i].id.clone();
             let opening_another = matches!(self.state_of(pane), Some(OpenState::Loading(_)));
             self.close(pane, window, cx);
@@ -1236,17 +888,6 @@ impl Workspace {
         } else {
             let note = self.notes.remove(i);
             self.discard(note.view, cx);
-        }
-    }
-
-    fn apply_held(&mut self, key: u64, cx: &mut Context<Self>) {
-        let Some(i) = self.index(key) else { return };
-        let note = &mut self.notes[i];
-        for (diff, media) in std::mem::take(&mut note.held) {
-            match note.view.apply_remote(&diff, media, cx) {
-                Ok(media) => note.save.merged(note.view.document(cx), media),
-                Err(e) => log::warn!("a synced change could not be merged: {e}"),
-            }
         }
     }
 
