@@ -116,7 +116,7 @@ impl Render for LibraryShell {
         }
         let panel = column.then(|| {
             [
-                sidebar::column(&self.sidebar, &self.sync_line, window, cx)
+                sidebar::column(&self.sidebar, window, cx)
                     .absolute()
                     .top(px(HEIGHT))
                     .bottom_0()

@@ -132,11 +132,7 @@
     "resize": "Resize sidebar",
     "resizeTags": "Resize tags",
     "graph": "Open graph",
-    "openSettings": "Open repository settings",
-    "synced": "Synced with GitHub · {when}",
-    "syncedNever": "Synced with GitHub",
-    "syncing": "Syncing with GitHub…",
-    "savedLocally": "Saved on this device"
+    "openSettings": "Open repository settings"
   },
   "commandPalette": {
     "title": "Command Palette",

@@ -55,7 +55,7 @@ impl LibraryShell {
         let open = self.drawer_open;
         let width = (window.viewport_size().width * 0.85).min(px(320.));
         let focus = self.drawer_focus.clone();
-        let (sidebar, sync_line) = (self.sidebar.clone(), self.sync_line.clone());
+        let sidebar = self.sidebar.clone();
         // Closing the open note can hand the keys to the blank canvas underneath.
         let editor = self.workspace.read(cx).editor();
         if open && editor.read(cx).is_focused(window, cx) {
@@ -80,7 +80,7 @@ impl LibraryShell {
             let close = close.clone();
             move |_, window, cx| close(window, cx)
         });
-        let column = sidebar::column(&sidebar, &sync_line, window, cx)
+        let column = sidebar::column(&sidebar, window, cx)
             .flex_1()
             .min_h_0()
             .w_full();

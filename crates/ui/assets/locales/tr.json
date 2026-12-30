@@ -131,11 +131,7 @@
     "resize": "Kenar çubuğunu yeniden boyutlandır",
     "resizeTags": "Etiketleri yeniden boyutlandır",
     "graph": "Grafiği aç",
-    "openSettings": "Depo ayarlarını aç",
-    "synced": "GitHub ile eşitlendi · {when}",
-    "syncedNever": "GitHub ile eşitlendi",
-    "syncing": "GitHub ile eşitleniyor…",
-    "savedLocally": "Bu cihaza kaydedildi"
+    "openSettings": "Depo ayarlarını aç"
   },
   "commandPalette": {
     "title": "Komut Paleti",

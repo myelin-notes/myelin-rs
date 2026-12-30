@@ -131,11 +131,7 @@
     "resize": "Cambiar tamaño de la barra lateral",
     "resizeTags": "Cambiar tamaño de las etiquetas",
     "graph": "Abrir grafo",
-    "openSettings": "Abrir ajustes del repositorio",
-    "synced": "Sincronizado con GitHub · {when}",
-    "syncedNever": "Sincronizado con GitHub",
-    "syncing": "Sincronizando con GitHub…",
-    "savedLocally": "Guardado en este dispositivo"
+    "openSettings": "Abrir ajustes del repositorio"
   },
   "commandPalette": {
     "title": "Paleta de comandos",

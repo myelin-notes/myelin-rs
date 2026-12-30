@@ -131,11 +131,7 @@
     "resize": "调整侧边栏大小",
     "resizeTags": "调整标签区大小",
     "graph": "打开关系图谱",
-    "openSettings": "打开仓库设置",
-    "synced": "已与 GitHub 同步 · {when}",
-    "syncedNever": "已与 GitHub 同步",
-    "syncing": "正在与 GitHub 同步…",
-    "savedLocally": "已保存在此设备上"
+    "openSettings": "打开仓库设置"
   },
   "commandPalette": {
     "title": "命令面板",

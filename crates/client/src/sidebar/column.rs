@@ -471,13 +471,8 @@ pub fn resize_handle(sidebar: &Entity<Sidebar>, window: &Window, cx: &App) -> im
         .on_mouse_up_out(MouseButton::Left, move |_, _, cx| release_out(0., cx))
 }
 
-/// The panel as the shell shows it: the tree, repainted only when it changes, over the sync line.
-pub fn column(
-    sidebar: &Entity<Sidebar>,
-    sync_line: &Entity<SyncLine>,
-    window: &Window,
-    cx: &App,
-) -> Div {
+/// The panel as the shell shows it: the tree, repainted only when it changes.
+pub fn column(sidebar: &Entity<Sidebar>, window: &Window, cx: &App) -> Div {
     let th = Theme::get(cx);
     let view = gpui::AnyView::from(sidebar.clone());
     // A reused view leaves its nodes out of the accessibility tree, and a field's own changes don't redraw it.
@@ -493,5 +488,4 @@ pub fn column(
         .flex_col()
         .bg(th.tokens.palette.sidebar)
         .child(div().flex_1().min_h_0().child(view))
-        .child(sync_line.clone())
 }

@@ -132,11 +132,7 @@
     "resize": "Redimensionner la barre latérale",
     "resizeTags": "Redimensionner les étiquettes",
     "graph": "Ouvrir le graphe",
-    "openSettings": "Ouvrir les réglages du dépôt",
-    "synced": "Synchronisé avec GitHub · {when}",
-    "syncedNever": "Synchronisé avec GitHub",
-    "syncing": "Synchronisation avec GitHub…",
-    "savedLocally": "Enregistré sur cet appareil"
+    "openSettings": "Ouvrir les réglages du dépôt"
   },
   "commandPalette": {
     "title": "Palette de commandes",

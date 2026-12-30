@@ -8,7 +8,7 @@ use crate::{
     home::{Home, HomeEvent},
     panes::{PaneId, Rect, SplitId},
     settings::Settings,
-    sidebar::{self, Sidebar, SyncLine},
+    sidebar::{self, Sidebar},
     tab_strip::{Dragged, TabStrip},
     workspace::{OpenState, Opened, Workspace},
 };
@@ -35,7 +35,6 @@ pub fn bind_keys(cx: &mut App) {
 /// A window with a library: its panes beside the sidebar, and which of them has the keys.
 pub struct LibraryShell {
     pub(super) sidebar: Entity<Sidebar>,
-    pub(super) sync_line: Entity<SyncLine>,
     pub(super) workspace: Entity<Workspace>,
     pub(super) panes: Vec<PaneViews>,
     /// The pane whose elements have the plain focus handles.
@@ -125,7 +124,6 @@ impl LibraryShell {
         });
         let mut this = Self {
             sidebar,
-            sync_line: cx.new(SyncLine::new),
             focused: workspace.read(cx).focused(),
             workspace,
             panes: Vec::new(),

@@ -6,7 +6,6 @@ mod dnd;
 mod menu;
 mod naming;
 mod page;
-mod sync_line;
 mod tags;
 mod tree;
 
@@ -39,7 +38,6 @@ pub(crate) use menu::{
 };
 pub(crate) use naming::Renaming;
 use naming::{New, Unnamed};
-pub use sync_line::SyncLine;
 pub use tags::{MAX_HEIGHT as TAGS_MAX_HEIGHT, MIN_HEIGHT as TAGS_MIN_HEIGHT, TAGS_HEIGHT};
 pub(crate) use tree::glyph;
 pub use tree::{ExpandedFolders, Filter, TEMPLATES_PLACEHOLDER, Tree, TreeRow, match_ranges};
