@@ -16,6 +16,8 @@ pub mod sidebar;
 pub mod store;
 pub mod tab_bar;
 #[cfg(not(target_family = "wasm"))]
+mod template_files;
+#[cfg(not(target_family = "wasm"))]
 pub mod templates;
 #[cfg(not(target_family = "wasm"))]
 pub mod thumbnails;

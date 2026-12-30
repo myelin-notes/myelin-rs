@@ -2,18 +2,17 @@
 
 use std::{collections::HashSet, io, sync::Arc, time::Duration};
 
-use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, Task};
+use gpui::{App, Context, Entity, Task};
 use myelin_core::{
     doc::Document,
     repository::{
-        FsStorage, Node, Repository, RepositoryConfig, library::Library, note_json,
-        remote::oauth::now_ms,
+        FsStorage, Node, Repository, RepositoryConfig, library::Library, remote::oauth::now_ms,
     },
 };
 
 use crate::{
     sync::{RepoEvent, RepositorySync, SharedRepository},
-    templates::{self, Filler},
+    templates::Filler,
     thumbnails::Thumbnails,
     writer::Touched,
 };
@@ -257,7 +256,7 @@ impl LibraryStore {
         });
     }
 
-    fn not_ready(cx: &mut App) {
+    pub(crate) fn not_ready(cx: &mut App) {
         ui::toast_error(ui::t!(cx, library.notReady), cx);
     }
 
@@ -449,68 +448,16 @@ impl LibraryStore {
         .detach();
     }
 
-    /// Asks where to put a template's file.
-    pub fn export_template(&mut self, id: &str, cx: &mut Context<Self>) {
-        let library = self.library.as_deref();
-        let name = library.and_then(|l| Some(l.get(l.slot(id)?)?.name.to_owned()));
-        let (Some(repository), Some(name)) = (self.repository.clone(), name) else {
-            return Self::not_ready(cx);
-        };
-        let stem = editor::blocks::page::export::file_stem(&name);
-        let id = id.to_owned();
-        let read = move || {
-            let repository = repository.lock().unwrap();
-            let node = repository.get(&id).ok_or(io::ErrorKind::NotFound)?;
-            note_json::write(node, &repository.load_document(&id)?)
-        };
-        let saved = save_file(stem, read, cx);
-        cx.spawn(async move |_, cx| {
-            if let Err(e) = saved.await {
-                log::warn!("a template was not exported: {e}");
-                cx.update(|cx| ui::toast_error(ui::t!(cx, library.templates.exportFailed), cx));
-            }
-        })
-        .detach();
-    }
-
-    /// Asks for template files and adds them all, or none if one can't be read. Resolves to the
-    /// templates folder's id once they are in it.
-    pub fn import_templates(&mut self, cx: &mut Context<Self>) -> Task<Option<String>> {
-        let picked = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: None,
-        });
-        cx.spawn(async move |this, cx| {
-            let paths = picked.await.ok()?.unwrap_or_else(|e| {
-                log::warn!("no template could be picked: {e}");
-                None
-            })?;
-            if paths.is_empty() {
-                return None;
-            }
-            let added = this.update(cx, |this, cx| {
-                this.edit(cx, move |r| {
-                    let files: io::Result<Vec<_>> =
-                        paths.iter().map(|path| templates::read(path, r)).collect();
-                    let files = match files {
-                        Ok(files) => files,
-                        Err(e) => {
-                            log::warn!("a template was not imported: {e}");
-                            return Ok((None, Vec::new()));
-                        }
-                    };
-                    let (root, mut ids) = r.add_templates(&files, now_ms())?;
-                    ids.push(root.clone());
-                    Ok((Some(root), ids))
-                })
-            });
-            let added = added.ok()?.await?;
-            if added.is_none() {
-                cx.update(|cx| ui::toast_error(ui::t!(cx, library.templates.importFailed), cx));
-            }
-            added
+    /// Resolves to the templates folder's id once they are all in it.
+    pub fn add_templates(
+        &mut self,
+        templates: Vec<(String, Document)>,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<String>> {
+        self.edit(cx, move |r| {
+            let (root, mut ids) = r.add_templates(&templates, now_ms())?;
+            ids.push(root.clone());
+            Ok((root, ids))
         })
     }
 
@@ -658,50 +605,4 @@ impl LibraryStore {
             self.commit_delete(token, cx);
         }
     }
-}
-
-/// Writes what `read` gives to a file the user picks, and nothing if they cancel.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn save_file(
-    stem: String,
-    read: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
-    cx: &App,
-) -> Task<Result<(), String>> {
-    let home = std::env::home_dir().unwrap_or_default();
-    let name = format!("{stem}{}", templates::EXTENSION);
-    let picked = cx.prompt_for_new_path(&home, Some(&name));
-    cx.background_spawn(async move {
-        let picked = picked.await.map_err(|e| e.to_string())?;
-        let Some(path) = picked.map_err(|e| e.to_string())? else {
-            return Ok(());
-        };
-        let bytes = read().map_err(|e| e.to_string())?;
-        std::fs::write(path, bytes).map_err(|e| e.to_string())
-    })
-}
-
-/// Phones and tablets have no save dialog here, so the user picks the folder and the name stays free.
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn save_file(
-    stem: String,
-    read: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
-    cx: &App,
-) -> Task<Result<(), String>> {
-    use platform_adapter::folders;
-    cx.spawn(async move |cx| {
-        let picked = folders::pick_folder().await.map_err(|e| e.to_string())?;
-        let Some(folder) = picked else { return Ok(()) };
-        let bytes = cx.background_spawn(async move { read() });
-        let bytes = bytes.await.map_err(|e| e.to_string())?;
-        let (mut name, mut n) = (format!("{stem}{}", templates::EXTENSION), 0);
-        while folders::exists(&folder.id, &name)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            n += 1;
-            name = format!("{stem} {n}{}", templates::EXTENSION);
-        }
-        let written = folders::write_file(&folder.id, &name, &bytes, false).await;
-        written.map_err(|e| e.to_string())
-    })
 }

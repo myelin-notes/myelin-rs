@@ -110,7 +110,7 @@ impl Dialogs {
             Act::Move => self.open_move(ids, window, cx),
             Act::Tags => self.open_tags(id, cx),
             Act::SaveTemplate => self.store.update(cx, |s, cx| s.save_as_template(&id, cx)),
-            Act::ExportTemplate => self.store.update(cx, |s, cx| s.export_template(&id, cx)),
+            Act::ExportTemplate => template_files::export(&self.store, &id, cx),
             _ => {}
         }
     }

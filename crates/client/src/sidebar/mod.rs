@@ -49,7 +49,7 @@ use crate::{
     home::read_cards,
     prefs::Prefs,
     store::{LibraryState, LibraryStore, Naming, SharedRepositoryId, Source},
-    sync, thumbnails,
+    sync, template_files, thumbnails,
     workspace::{OpenState, Workspace},
 };
 

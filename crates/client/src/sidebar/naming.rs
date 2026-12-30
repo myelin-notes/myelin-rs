@@ -84,7 +84,7 @@ impl Sidebar {
     }
 
     pub(super) fn import_templates(&mut self, cx: &mut Context<Self>) {
-        let imported = self.store.update(cx, |s, cx| s.import_templates(cx));
+        let imported = template_files::import(&self.store, cx);
         self.show_templates(imported, cx);
     }
 
