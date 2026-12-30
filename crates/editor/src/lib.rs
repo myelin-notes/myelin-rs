@@ -24,7 +24,8 @@ pub use myelin_core::repository::new_uuid;
 pub use view::thumbnail::Shot;
 pub use view::{
     Area, CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource,
-    DeviceCanvasStyle, Editor, Insets, NoteView, Pressed, SwatchStore, TextStore, thumbnail,
+    DeviceCanvasStyle, Editor, Insets, NoteView, Pressed, SwatchStore, TextStore, over_window,
+    thumbnail,
 };
 
 pub fn bind_text_input_keys(cx: &mut gpui::App) {

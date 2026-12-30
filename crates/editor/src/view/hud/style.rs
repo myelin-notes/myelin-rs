@@ -6,8 +6,8 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ColorExt as _, Context, Deferred, Div, Entity,
     FontWeight, Global, Hsla, MouseDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels,
-    RenderImage, Role, SharedString, Stateful, Window, anchored, canvas, deferred, div, img,
-    point, prelude::*, px, size,
+    RenderImage, Role, SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px,
+    size,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage, imageops, imageops::FilterType};
 use myelin_core::{
@@ -20,7 +20,10 @@ use ui::{
     controls, icon, icons,
 };
 
-use super::{super::CanvasView, Chrome, Popover};
+use super::{
+    super::{CanvasView, over_window},
+    Chrome, Popover,
+};
 use crate::{Gate, blocks::page::widget};
 
 const IMAGE_MAX_PX: u32 = 512;
@@ -501,68 +504,22 @@ impl CanvasStyleEditor {
         cx: &mut Context<Self>,
     ) -> Option<Deferred> {
         let (field, picker) = self.picker.clone()?;
-        let title = field.label(cx);
-        let layout = Layout::get(cx);
-        let cancel = ui::label_button(
-            self.id("picker-cancel"),
-            ui::t!(cx, common.cancel),
-            false,
+        let (me, by) = (cx.entity(), cx.entity());
+        let dialog = controls::confirm_modal(
             th,
-            layout,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.close_picker(window, cx)));
-        let apply = ui::label_button(
-            self.id("picker-apply"),
-            ui::t!(cx, settings.canvasStyle.backgroundColor.confirm),
-            true,
-            th,
-            layout,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.apply_picker(window, cx)));
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(th.tokens.space.md)
-            .child(picker)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(th.tokens.space.sm)
-                    .child(cancel)
-                    .child(apply),
-            );
-        let (me, id) = (cx.entity(), self.id("picker-dialog"));
-        let dismiss = {
-            let me = me.clone();
-            move |window: &mut Window, cx: &mut App| {
-                me.update(cx, |this, cx| this.close_picker(window, cx))
-            }
-        };
-        let confirm = move |window: &mut Window, cx: &mut App| {
-            me.update(cx, |this, cx| this.apply_picker(window, cx))
-        };
-        let dialog = ui::presence(
-            self.id("picker-presence"),
+            Layout::get(cx),
+            &self.id("picker"),
             self.picker_open,
-            th,
+            field.label(cx),
+            ui::t!(cx, settings.canvasStyle.backgroundColor.confirm),
+            picker,
+            move |window, cx| me.update(cx, |this, cx| this.close_picker(window, cx)),
+            move |window, cx| by.update(cx, |this, cx| this.apply_picker(window, cx)),
             window,
             cx,
-            |phase| {
-                controls::modal(th, id, title, body, dismiss, confirm, &phase, cx)
-                    .into_any_element()
-            },
         )?;
         // The editor sits inside a scroller or a popover, and the dialog covers the window.
-        let view = window.viewport_size();
-        Some(
-            deferred(
-                anchored()
-                    .position(point(px(0.), px(0.)))
-                    .child(div().relative().w(view.width).h(view.height).child(dialog)),
-            )
-            .priority(1),
-        )
+        Some(over_window(dialog, window, cx).priority(1))
     }
 
     fn pattern_swatch(

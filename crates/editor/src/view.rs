@@ -267,6 +267,22 @@ pub struct Insets(pub WindowInsets);
 
 impl gpui::Global for Insets {}
 
+/// Draws `dialog` over the whole window from anywhere in it, centred in what the on-screen keyboard leaves.
+pub fn over_window(dialog: impl IntoElement, window: &Window, cx: &App) -> gpui::Deferred {
+    let view = window.viewport_size();
+    let keyboard = cx.try_global::<Insets>().map_or(px(0.), |i| i.0.ime.bottom);
+    let over = div()
+        .relative()
+        .w(view.width)
+        .h(view.height - keyboard)
+        .child(dialog);
+    gpui::deferred(
+        gpui::anchored()
+            .position(gpui::point(px(0.), px(0.)))
+            .child(over),
+    )
+}
+
 /// The platform's input streams, which every on-screen canvas listens to; dropping this unsubscribes.
 struct Input {
     pen: Rc<Feed<PenSample>>,

@@ -383,64 +383,19 @@ impl Chrome {
     ) -> Option<Stateful<Div>> {
         // The picker outlives its close so the modal has content to fade out.
         let picker = self.picker.clone()?;
-        let me = cx.entity();
-        let cancel = ui::label_button(
-            "pen-color-cancel",
-            ui::t!(cx, common.cancel),
-            false,
+        let (me, by) = (cx.entity(), cx.entity());
+        ui::controls::confirm_modal(
             th,
             layout,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.close_color_modal(window, cx)));
-        let commit = ui::label_button(
-            "pen-color-commit",
-            ui::t!(cx, canvas.toolOptions.add),
-            true,
-            th,
-            layout,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.commit_color_modal(window, cx)));
-        let foot = div()
-            .flex()
-            .items_center()
-            .justify_end()
-            .gap(th.tokens.space.sm)
-            .child(cancel)
-            .child(commit);
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(th.tokens.space.md)
-            .child(picker)
-            .child(foot);
-        let dismiss = {
-            let me = me.clone();
-            move |window: &mut Window, cx: &mut App| {
-                me.update(cx, |this, cx| this.close_color_modal(window, cx))
-            }
-        };
-        let confirm = move |window: &mut Window, cx: &mut App| {
-            me.update(cx, |this, cx| this.commit_color_modal(window, cx))
-        };
-        ui::presence(
-            "pen-color-presence",
+            "pen-color",
             self.picker_open,
-            th,
+            ui::t!(cx, colorPicker.customColor),
+            ui::t!(cx, canvas.toolOptions.add),
+            picker,
+            move |window, cx| me.update(cx, |this, cx| this.close_color_modal(window, cx)),
+            move |window, cx| by.update(cx, |this, cx| this.commit_color_modal(window, cx)),
             window,
             cx,
-            |phase| {
-                ui::controls::modal(
-                    th,
-                    "pen-color-modal",
-                    ui::t!(cx, colorPicker.customColor),
-                    body,
-                    dismiss,
-                    confirm,
-                    &phase,
-                    cx,
-                )
-                .into_any_element()
-            },
         )
     }
 }

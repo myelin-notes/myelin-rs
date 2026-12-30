@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, App, Context, Div, Entity, Focusable as _, KeyDownEvent, Role, SharedString,
+    AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Role, SharedString,
     Stateful, Task, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{
@@ -253,70 +253,24 @@ impl Chrome {
         let r = self.flag.removal.as_ref()?;
         let title = ui::t!(cx, canvas.flagTypes.removeTitle, name = r.name);
         let description = ui::t!(cx, canvas.flagTypes.removeDescription, count = r.count);
-        let me = cx.entity();
-        let cancel = ui::label_button(
-            "flag-type-remove-cancel",
-            ui::t!(cx, common.cancel),
-            false,
+        let (me, by) = (cx.entity(), cx.entity());
+        ui::controls::confirm_modal(
             th,
             layout,
-        )
-        .on_click(cx.listener(|this, _, _, cx| {
-            this.flag.removal_open = false;
-            cx.notify();
-        }));
-        let confirm = ui::label_button(
-            "flag-type-remove-confirm",
+            "flag-type-remove",
+            self.flag.removal_open,
+            title,
             ui::t!(cx, canvas.flagTypes.removeConfirm),
-            false,
-            th,
-            layout,
-        )
-        .on_click(cx.listener(|this, _, _, cx| this.confirm_removal(cx)));
-        let body = div()
-            .flex()
-            .flex_col()
-            .gap(th.tokens.space.md)
-            .child(description)
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(th.tokens.space.sm)
-                    .child(cancel)
-                    .child(confirm),
-            );
-        let dismiss = {
-            let me = me.clone();
-            move |_: &mut Window, cx: &mut App| {
+            description,
+            move |_, cx| {
                 me.update(cx, |this, cx| {
                     this.flag.removal_open = false;
                     cx.notify();
                 })
-            }
-        };
-        let enter = move |_: &mut Window, cx: &mut App| {
-            me.update(cx, |this, cx| this.confirm_removal(cx))
-        };
-        ui::presence(
-            "flag-type-remove-presence",
-            self.flag.removal_open,
-            th,
+            },
+            move |_, cx| by.update(cx, |this, cx| this.confirm_removal(cx)),
             window,
             cx,
-            |phase| {
-                ui::controls::modal(
-                    th,
-                    "flag-type-remove",
-                    title,
-                    body,
-                    dismiss,
-                    enter,
-                    &phase,
-                    cx,
-                )
-                .into_any_element()
-            },
         )
     }
 

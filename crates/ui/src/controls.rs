@@ -673,6 +673,61 @@ pub fn modal(
         .child(panel)
 }
 
+/// `modal` over `content` with Cancel and a primary `action` button, which Escape and Enter also press. It fades with `open`, so the caller keeps `content` until it has closed.
+#[allow(clippy::too_many_arguments)]
+pub fn confirm_modal(
+    th: &Theme,
+    layout: Layout,
+    id: &str,
+    open: bool,
+    title: impl Into<SharedString>,
+    action: SharedString,
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &App,
+) -> Option<Stateful<Div>> {
+    let part = |part: &str| SharedString::from(format!("{id}-{part}"));
+    let (dismiss, confirm) = (Rc::new(on_dismiss), Rc::new(on_confirm));
+    let (by_cancel, by_action) = (dismiss.clone(), confirm.clone());
+    let cancel = crate::label_button(
+        part("cancel"),
+        crate::t!(cx, common.cancel),
+        false,
+        th,
+        layout,
+    )
+    .on_click(move |_, window, cx| by_cancel(window, cx));
+    let action = crate::label_button(part("confirm"), action, true, th, layout)
+        .on_click(move |_, window, cx| by_action(window, cx));
+    let buttons = div()
+        .flex()
+        .justify_end()
+        .gap(th.tokens.space.sm)
+        .child(cancel)
+        .child(action);
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(th.tokens.space.md)
+        .child(content)
+        .child(buttons);
+    crate::presence(part("presence"), open, th, window, cx, |phase| {
+        modal(
+            th,
+            part("modal"),
+            title,
+            body,
+            move |window, cx| dismiss(window, cx),
+            move |window, cx| confirm(window, cx),
+            &phase,
+            cx,
+        )
+        .into_any_element()
+    })
+}
+
 /// Calls `f` with the press position when a finger rests on `el`; the lift that follows is then not a tap.
 /// `el` must be positioned, since the hit area fills it.
 pub fn long_press(

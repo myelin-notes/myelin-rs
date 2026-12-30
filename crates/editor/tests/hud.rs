@@ -125,7 +125,7 @@ fn custom_color_can_be_added_and_removed() {
         .filter(|n| n.label.as_deref().is_some_and(|l| l.starts_with("Color ")))
         .count();
     ui.click("pen-color-add");
-    ui.click("pen-color-commit");
+    ui.click("pen-color-confirm");
     let after = ui
         .tree()
         .iter()
@@ -163,7 +163,7 @@ fn saved_swatches_reach_the_app_and_stop_at_eight() {
     for n in 0..8 {
         ui.click("pen-color-add");
         ui.set_value("pen-color-picker.hue", f64::from(n) * 40.);
-        ui.click("pen-color-commit");
+        ui.click("pen-color-confirm");
         close_modal(&mut ui);
     }
     assert!(ui.find("pen-color-add").is_none());
@@ -241,7 +241,7 @@ fn picked_hue_is_what_gets_added() {
     close_modal(&mut ui);
     ui.click("pen-color-add");
     ui.set_value("pen-color-picker.hue", 120.);
-    ui.click("pen-color-commit");
+    ui.click("pen-color-confirm");
     assert!(ui.find("pen-color-modal").is_none());
     assert_eq!(count(&mut ui), before + 1);
 }

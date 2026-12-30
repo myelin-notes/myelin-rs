@@ -703,24 +703,11 @@ impl Dialogs {
             ui::controls::modal(th, DIALOG, title, content, dismiss, confirm, &phase, cx)
                 .into_any_element()
         })?;
-        let mut view = window.viewport_size();
-        // Centred in what the on-screen keyboard leaves.
-        view.height -= cx
-            .try_global::<editor::Insets>()
-            .map_or(px(0.), |i| i.0.ime.bottom);
-        Some(
-            deferred(
-                anchored().position(point(px(0.), px(0.))).child(
-                    div()
-                        .relative()
-                        .w(view.width)
-                        .h(view.height)
-                        .font_family(th.tokens.fonts.ui.clone())
-                        .text_size(px(13.))
-                        .child(layer),
-                ),
-            )
-            .priority(8),
-        )
+        let layer = div()
+            .size_full()
+            .font_family(th.tokens.fonts.ui.clone())
+            .text_size(px(13.))
+            .child(layer);
+        Some(editor::over_window(layer, window, cx).priority(8))
     }
 }

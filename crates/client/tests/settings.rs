@@ -496,7 +496,7 @@ fn canvas_style_defaults_are_device_prefs_that_the_canvas_inherits() {
     ui.click("tab-bar-settings");
     ui.click("settings-canvas-style-pattern-lines");
     ui.click("settings-canvas-style-background-custom");
-    ui.click("settings-canvas-style-picker-apply");
+    ui.click("settings-canvas-style-picker-confirm");
     ui.click("settings-canvas-style-pattern-image");
     let file = path.with_file_name("tile.png");
     std::fs::write(&file, PIXEL).unwrap();

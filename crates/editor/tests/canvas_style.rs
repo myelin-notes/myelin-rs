@@ -135,10 +135,10 @@ fn each_field_is_authored_alone_survives_reload_and_returns_to_inherited() {
 
     ui.click("canvas-style-background-custom");
     ui.type_hex("445566");
-    ui.click("canvas-style-picker-apply");
+    ui.click("canvas-style-picker-confirm");
     ui.click("canvas-style-pattern-color-custom");
     ui.type_hex("778899");
-    ui.click("canvas-style-picker-apply");
+    ui.click("canvas-style-picker-confirm");
     let all = own(|s| {
         s.pattern = Some(CanvasPattern::Grid);
         s.background_mode = Some(CanvasColorMode::Custom);
@@ -244,7 +244,7 @@ fn a_peer_editing_another_field_keeps_both() {
     peer.edit_canvas_style(CanvasStyleEdit::Pattern(Some(CanvasPattern::Blank)));
     let theirs = peer.encode();
     ui.edit(|doc, _| doc.apply_snapshot(&theirs).expect("merge"));
-    ui.click("canvas-style-picker-apply");
+    ui.click("canvas-style-picker-confirm");
     let ours = ui.edit(|doc, _| doc.encode());
     peer.apply_snapshot(&ours).expect("merge");
     let both = own(|s| {
@@ -297,7 +297,7 @@ fn the_panel_closes_on_any_outside_press_and_returns_keyboard_focus() {
         "a pattern with fewer settings leaves the swatches in place"
     );
     ui.click("canvas-style-background-custom");
-    let apply = center(&mut ui, "canvas-style-picker-apply");
+    let apply = center(&mut ui, "canvas-style-picker-confirm");
     ui.h.mouse_click(apply);
     assert!(shown(&mut ui), "the dialog is part of the panel");
     let rail = center(&mut ui, "layers-toggle");
