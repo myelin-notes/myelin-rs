@@ -280,7 +280,8 @@ pub fn focus_scope(scope: u64, child: impl IntoElement) -> impl IntoElement {
 }
 
 /// Call when the focused pane changes: `entering`'s handles become the plain ones and those they displace become
-/// `leaving`'s, so each control keeps its handle and any focus it holds.
+/// `leaving`'s, so controls of `entering`, and those both panes have, keep any focus they hold. One that only `leaving`
+/// has gets a new handle, so its focus has to be moved.
 pub fn swap_focus_scope(leaving: u64, entering: u64, cx: &mut App) {
     let Some(registry) = cx.try_global::<Registry>() else {
         return;
