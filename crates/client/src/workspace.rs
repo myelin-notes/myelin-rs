@@ -53,6 +53,15 @@ pub enum OpenState {
     Failed(String, OpenError),
 }
 
+impl OpenState {
+    fn id(&self) -> Option<&str> {
+        match self {
+            Self::Closed => None,
+            Self::Loading(id) | Self::Open(id) | Self::Failed(id, _) => Some(id),
+        }
+    }
+}
+
 struct Pane {
     id: PaneId,
     editor: Entity<Editor>,
@@ -255,14 +264,18 @@ impl Workspace {
     }
 
     /// For a pane known to be there.
-    fn at(&self, id: PaneId) -> usize {
-        let found = self.panes.iter().position(|p| p.id == id);
+    fn pane_mut(&mut self, id: PaneId) -> &mut Pane {
+        let found = self.panes.iter_mut().find(|p| p.id == id);
         found.expect("a pane of this window")
+    }
+
+    fn focused_pane(&self) -> &Pane {
+        self.pane(self.focused).expect("a focused pane")
     }
 
     /// The focused pane's, as are `state`, `tabs` and `current`.
     pub fn editor(&self) -> &Entity<Editor> {
-        &self.panes[self.at(self.focused)].editor
+        &self.focused_pane().editor
     }
 
     pub fn editor_of(&self, pane: PaneId) -> Option<&Entity<Editor>> {
@@ -274,7 +287,7 @@ impl Workspace {
     }
 
     pub fn state(&self) -> &OpenState {
-        &self.panes[self.at(self.focused)].state
+        &self.focused_pane().state
     }
 
     pub fn state_of(&self, pane: PaneId) -> Option<&OpenState> {
@@ -282,7 +295,7 @@ impl Workspace {
     }
 
     pub fn tabs(&self) -> &Tabs {
-        &self.panes[self.at(self.focused)].tabs
+        &self.focused_pane().tabs
     }
 
     pub fn tabs_of(&self, pane: PaneId) -> Option<&Tabs> {
@@ -330,9 +343,9 @@ impl Workspace {
         let has = |p: &&Pane| p.tabs.list().iter().any(|t| t.id == id);
         let pane = self.panes.iter().find(has).map_or(self.focused, |p| p.id);
         self.focused = pane;
-        let at = self.at(pane);
         // A phone has no strip to switch with.
-        for tab in self.panes[at].tabs.open(id, title, Layout::get(cx).phone()) {
+        let single = Layout::get(cx).phone();
+        for tab in self.pane_mut(pane).tabs.open(id, title, single) {
             self.release(&tab.id, cx);
         }
         self.load(pane, id, window, cx);
@@ -344,8 +357,7 @@ impl Workspace {
             return;
         };
         self.focused = pane;
-        let at = self.at(pane);
-        self.panes[at].tabs.activate(key);
+        self.pane_mut(pane).tabs.activate(key);
         self.show_active(pane, window, cx);
         cx.emit(Opened(pane));
     }
@@ -354,23 +366,15 @@ impl Workspace {
         let Some(pane) = self.holding(key) else {
             return;
         };
-        let at = self.at(pane);
-        let tabs = &mut self.panes[at].tabs;
-        let active = tabs.active().map(|t| t.key);
-        let Some(tab) = tabs.close(key) else { return };
-        let emptied = tabs.list().is_empty();
+        let Some(tab) = self.pane_mut(pane).tabs.close(key) else {
+            return;
+        };
         self.release(&tab.id, cx);
-        if emptied && self.panes.len() > 1 {
-            self.remove_pane(pane, cx);
-            self.prune(cx);
-        } else {
-            if active == Some(key) {
-                self.show_active(pane, window, cx);
-            }
-            if emptied {
-                cx.emit(Opened(pane));
-                self.close_if_empty(window, cx);
-            }
+        self.settle(&[pane], None, window, cx);
+        // The last pane stays, on its home page.
+        if self.tabs_of(pane).is_some_and(|t| t.list().is_empty()) {
+            cx.emit(Opened(pane));
+            self.close_if_empty(window, cx);
         }
         cx.notify();
     }
@@ -391,10 +395,9 @@ impl Workspace {
             return;
         }
         if from != to {
-            return self.transfer(key, (from, false), to, slot, window, cx);
+            return self.transfer(key, to, slot, false, window, cx);
         }
-        let at = self.at(from);
-        if self.panes[at].tabs.reorder(key, slot) {
+        if self.pane_mut(from).tabs.reorder(key, slot) {
             cx.notify();
         }
     }
@@ -415,63 +418,91 @@ impl Workspace {
         let Some(new) = self.layout.split(target, axis, before) else {
             return;
         };
-        let source = self.panes[self.at(from)].editor.clone();
+        let source = self.pane_mut(from).editor.clone();
         let editor = cx.new(|cx| Editor::new(window, cx));
         source.update(cx, |source, cx| {
             editor.update(cx, |e, cx| e.take_preferences(source, cx))
         });
         sync::bind_swatches(&editor, cx);
         self.panes.push(Pane::new(new, editor));
-        self.transfer(key, (from, from == target), new, 0, window, cx);
+        self.transfer(key, new, 0, from == target, window, cx);
     }
 
-    /// The source lets go of the note before the target shows it, so only one pane ever has it on screen.
     fn transfer(
         &mut self,
         key: TabId,
-        // Whether the source stays even if this empties it.
-        (from, keep): (PaneId, bool),
         to: PaneId,
         slot: usize,
+        // Whether the source stays even if this empties it.
+        keep: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let at = self.at(from);
-        let was_active = self.panes[at].tabs.active().map(|t| t.key) == Some(key);
-        let Some(tab) = self.panes[at].tabs.close(key) else {
+        let Some(from) = self.holding(key) else {
             return;
         };
+        let Some(tab) = self.pane_mut(from).tabs.close(key) else {
+            return;
+        };
+        self.pane_mut(to).tabs.insert(tab, slot);
         self.focused = to;
-        let removed = !keep && self.panes[at].tabs.list().is_empty();
-        if removed {
-            self.remove_pane(from, cx);
-        } else if was_active {
-            self.blank(from, window, cx);
-        }
-        let at = self.at(to);
-        self.panes[at].tabs.insert(tab, slot);
-        self.show_active(to, window, cx);
-        if !removed && was_active {
-            self.show_active(from, window, cx);
-        }
-        self.prune(cx);
+        self.settle(&[to, from], keep.then_some(from), window, cx);
         cx.emit(Opened(to));
         cx.notify();
     }
 
-    /// Takes a pane away from the tree. The caller prunes, once any note that is moving is on screen again.
+    /// Puts panes whose tabs changed on screen as their tabs now are: an emptied one goes, unless it is `keep` or the last,
+    /// and the rest show their active tab. A pane a note moved to is listed first, since showing another drops notes
+    /// that are off screen.
+    fn settle(
+        &mut self,
+        changed: &[PaneId],
+        keep: Option<PaneId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        // First, so that a note which moved is never on screen twice.
+        for &pane in changed {
+            let emptied = self.tabs_of(pane).is_some_and(|t| t.list().is_empty());
+            if emptied && keep != Some(pane) && self.panes.len() > 1 {
+                self.remove_pane(pane, cx);
+            } else if self.shows_moved(pane) {
+                self.blank(pane, window, cx);
+            }
+        }
+        for &pane in changed {
+            let Some(p) = self.pane(pane) else { continue };
+            if p.state.id() != p.tabs.active().map(|t| t.id.as_str()) {
+                self.show_active(pane, window, cx);
+            }
+        }
+        self.prune(cx);
+    }
+
+    /// Whether the note on screen has its tab in another pane.
+    fn shows_moved(&self, pane: PaneId) -> bool {
+        let Some(id) = self.current_of(pane) else {
+            return false;
+        };
+        let mut others = self.panes.iter().filter(|p| p.id != pane);
+        others.any(|p| p.tabs.list().iter().any(|t| t.id == id))
+    }
+
+    /// Takes a pane away, unless it is the last.
     fn remove_pane(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let Some(at) = self.panes.iter().position(|p| p.id == pane) else {
+            return;
+        };
         if !self.layout.remove(pane) {
             return;
         }
         self.leave(pane, cx);
-        let gone = self.panes.remove(self.at(pane));
+        let gone = self.panes.remove(at);
         gone.editor.update(cx, |e, cx| e.hide(cx));
         if self.focused == pane {
-            self.focused = self.layout.ids()[0];
+            self.focused = self.layout.top_left();
         }
-        let at = self.at(self.focused);
-        self.panes[at].tabs.inherit(gone.tabs);
+        self.pane_mut(self.focused).tabs.inherit(gone.tabs);
         cx.notify();
     }
 
@@ -481,21 +512,18 @@ impl Workspace {
             return;
         }
         self.focused = pane;
-        let at = self.at(pane);
-        self.panes[at].tabs.show_home();
+        self.pane_mut(pane).tabs.show_home();
         self.show_active(pane, window, cx);
         cx.emit(Opened(pane));
     }
 
     fn show_active(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.at(pane);
-        if let Some(id) = self.panes[at].tabs.active().map(|t| t.id.clone()) {
+        if let Some(id) = self.pane_mut(pane).tabs.active().map(|t| t.id.clone()) {
             return self.load(pane, &id, window, cx);
         }
-        self.panes[at].opening = None;
         self.close(pane, window, cx);
-        let at = self.at(pane);
-        self.panes[at].state = OpenState::Closed;
+        let p = self.pane_mut(pane);
+        (p.opening, p.state) = (None, OpenState::Closed);
         cx.notify();
     }
 
@@ -533,11 +561,10 @@ impl Workspace {
     }
 
     fn load(&mut self, pane: PaneId, id: &str, window: &mut Window, cx: &mut Context<Self>) {
-        let at = self.at(pane);
-        self.panes[at].opening = None;
-        self.panes[at].reread = false;
+        let p = self.pane_mut(pane);
+        (p.opening, p.reread) = (None, false);
         if self.current_of(pane) == Some(id) {
-            self.panes[at].state = OpenState::Open(id.to_owned());
+            self.pane_mut(pane).state = OpenState::Open(id.to_owned());
             return cx.notify();
         }
         let Some(repository) = self.sync.read(cx).repository().cloned() else {
@@ -552,14 +579,14 @@ impl Workspace {
             self.leave(pane, cx);
             self.notes[i].pane = Some(pane);
             self.show(pane, self.notes[i].view.clone(), window, cx);
-            self.panes[at].state = OpenState::Open(id.to_owned());
+            self.pane_mut(pane).state = OpenState::Open(id.to_owned());
             self.prune(cx);
             return cx.notify();
         }
         if matches!(self.listing(id, cx), Listing::Hidden) {
             return self.fail(pane, id, OpenError::Missing, window, cx);
         }
-        self.panes[at].state = OpenState::Loading(id.to_owned());
+        self.pane_mut(pane).state = OpenState::Loading(id.to_owned());
         cx.notify();
         let (node, reading) = (id.to_owned(), repository.clone());
         let read = self.sync.read(cx).run(cx, move || {
@@ -581,7 +608,7 @@ impl Workspace {
         });
         let peer = cx.try_global::<PeerId>().map(|p| p.0.clone());
         let id = id.to_owned();
-        self.panes[at].opening = Some(cx.spawn_in(window, async move |this, cx| {
+        self.pane_mut(pane).opening = Some(cx.spawn_in(window, async move |this, cx| {
             let Ok(read) = read.await else { return };
             let loaded = match read {
                 Ok((bytes, media)) => cx
@@ -621,9 +648,10 @@ impl Workspace {
             .iter()
             .all(|l| l.strokes() == 0 && doc.blocks(l.id).is_empty());
         let (flag, changes) = (save.flag(), self.changes.clone());
-        let at = self.at(pane);
-        let view = self.panes[at]
+        let view = self
+            .pane_mut(pane)
             .editor
+            .clone()
             .update(cx, |e, cx| e.new_view(Some(doc), window, cx));
         view.edit_document(cx, |doc| {
             doc.watch_local(move || {
@@ -655,9 +683,9 @@ impl Workspace {
         if !empty {
             self.check_thumbnail(key, &id, cx);
         }
-        self.panes[at].state = OpenState::Open(id);
+        self.pane_mut(pane).state = OpenState::Open(id);
         self.prune(cx);
-        if std::mem::take(&mut self.panes[at].reread) {
+        if std::mem::take(&mut self.pane_mut(pane).reread) {
             self.merge(key, cx);
         }
         cx.notify();
@@ -672,7 +700,7 @@ impl Workspace {
     ) {
         // Only the focused pane's canvas may take the keys.
         let keys = (pane != self.focused).then(|| window.focused(cx));
-        self.panes[self.at(pane)].editor.update(cx, |e, cx| {
+        self.pane_mut(pane).editor.clone().update(cx, |e, cx| {
             e.show(view, window, cx);
         });
         match keys {
@@ -707,12 +735,11 @@ impl Workspace {
 
     /// Leaves the note on screen for a blank canvas, which nothing shows or saves.
     fn blank(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let at = self.at(pane);
         if self.current_of(pane).is_none() {
             return false;
         }
         self.leave(pane, cx);
-        let editor = &self.panes[at].editor;
+        let editor = self.pane_mut(pane).editor.clone();
         let scratch = editor.update(cx, |e, cx| e.new_view(None, window, cx));
         self.show(pane, scratch, window, cx);
         true
@@ -733,8 +760,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         self.close(pane, window, cx);
-        let at = self.at(pane);
-        self.panes[at].state = OpenState::Failed(id.to_owned(), error);
+        self.pane_mut(pane).state = OpenState::Failed(id.to_owned(), error);
         cx.notify();
     }
 
@@ -765,11 +791,10 @@ impl Workspace {
     /// Lets go of everything the window showed, which is about to close.
     fn retire(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         for pane in self.layout.ids() {
-            let at = self.at(pane);
-            for tab in self.panes[at].tabs.list().to_vec() {
+            for tab in self.pane_mut(pane).tabs.list().to_vec() {
                 self.release(&tab.id, cx);
             }
-            self.panes[at].tabs.clear();
+            self.pane_mut(pane).tabs.clear();
             self.show_active(pane, window, cx);
         }
         self.viewport_timer = None;
@@ -847,8 +872,7 @@ impl Workspace {
                         self.remove_pane(pane, cx);
                     }
                 }
-                let at = self.at(self.focused);
-                self.panes[at].tabs.clear();
+                self.pane_mut(self.focused).tabs.clear();
                 self.show_active(self.focused, window, cx);
                 let keys: Vec<u64> = self.notes.iter().map(|n| n.key).collect();
                 for key in keys {
@@ -896,34 +920,26 @@ impl Workspace {
         if self.store.read(cx).library().is_none() {
             return;
         }
-        let (mut gone, mut changed, mut moved) = (Vec::new(), false, Vec::new());
+        let (mut gone, mut renamed, mut changed) = (Vec::new(), false, Vec::new());
         for i in 0..self.panes.len() {
             let mut tabs = std::mem::take(&mut self.panes[i].tabs);
             let was = tabs.active().map(|t| t.key);
-            let (taken, renamed) = tabs.follow(|id| self.listing(id, cx));
-            let emptied = !taken.is_empty() && tabs.list().is_empty();
-            if tabs.active().map(|t| t.key) != was || emptied {
-                moved.push((self.panes[i].id, emptied));
+            let (taken, any) = tabs.follow(|id| self.listing(id, cx));
+            if !taken.is_empty() || tabs.active().map(|t| t.key) != was {
+                changed.push(self.panes[i].id);
             }
             self.panes[i].tabs = tabs;
             gone.extend(taken);
-            changed |= renamed;
+            renamed |= any;
         }
         for Tab { id, .. } in &gone {
             self.release(id, cx);
         }
-        for (pane, emptied) in moved {
-            if emptied && self.panes.len() > 1 {
-                self.remove_pane(pane, cx);
-            } else {
-                self.show_active(pane, window, cx);
-            }
-        }
-        self.prune(cx);
+        self.settle(&changed, None, window, cx);
         if !gone.is_empty() {
             self.close_if_empty(window, cx);
         }
-        if changed {
+        if renamed {
             cx.notify();
         }
     }
