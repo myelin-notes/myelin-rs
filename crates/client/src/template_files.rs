@@ -7,7 +7,7 @@ use myelin_core::{doc::Document, repository::note_json};
 
 use crate::{store::LibraryStore, sync::SharedRepository};
 
-const EXTENSION: &str = ".myelin-template";
+const EXTENSION: &str = "myelin-template";
 
 struct Media<'a>(&'a SharedRepository);
 
@@ -29,7 +29,10 @@ fn read(path: &Path, repository: &SharedRepository) -> io::Result<(String, Docum
     let name = name.filter(|n| !n.is_empty()).map(str::to_owned);
     let file = || {
         let file = path.file_name().unwrap_or_default().to_string_lossy();
-        let mut stem = file.strip_suffix(EXTENSION).unwrap_or(&file);
+        let named = file
+            .strip_suffix(EXTENSION)
+            .and_then(|f| f.strip_suffix('.'));
+        let mut stem = named.unwrap_or(&file);
         // Android's picker copies files as `0-Name`, `1-Name`, ...
         if cfg!(target_os = "android") {
             stem = stem.split_once('-').map_or(stem, |(_, name)| name);
@@ -85,12 +88,16 @@ pub(crate) fn export(store: &Entity<LibraryStore>, id: &str, cx: &mut App) {
     };
     let stem = editor::blocks::page::export::file_stem(&name);
     let id = id.to_owned();
-    let read = move || {
-        let repository = repository.lock().unwrap();
-        let node = repository.get(&id).ok_or(io::ErrorKind::NotFound)?;
-        note_json::write(node, &repository.load_document(&id)?)
+    let executor = cx.background_executor().clone();
+    let contents = async move {
+        let write = move || {
+            let repository = repository.lock().unwrap();
+            let node = repository.get(&id).ok_or(io::ErrorKind::NotFound)?;
+            note_json::write(node, &repository.load_document(&id)?)
+        };
+        executor.spawn(async move { write() }).await
     };
-    let saved = save_file(stem, read, cx);
+    let saved = platform_adapter::save_file(&stem, EXTENSION, contents, cx);
     cx.spawn(async move |cx| {
         if let Err(e) = saved.await {
             log::warn!("a template was not exported: {e}");
@@ -98,50 +105,4 @@ pub(crate) fn export(store: &Entity<LibraryStore>, id: &str, cx: &mut App) {
         }
     })
     .detach();
-}
-
-/// Writes what `read` gives to a file the user picks, and nothing if they cancel.
-#[cfg(not(any(target_os = "ios", target_os = "android")))]
-fn save_file(
-    stem: String,
-    read: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
-    cx: &App,
-) -> Task<Result<(), String>> {
-    let home = std::env::home_dir().unwrap_or_default();
-    let name = format!("{stem}{}", EXTENSION);
-    let picked = cx.prompt_for_new_path(&home, Some(&name));
-    cx.background_spawn(async move {
-        let picked = picked.await.map_err(|e| e.to_string())?;
-        let Some(path) = picked.map_err(|e| e.to_string())? else {
-            return Ok(());
-        };
-        let bytes = read().map_err(|e| e.to_string())?;
-        std::fs::write(path, bytes).map_err(|e| e.to_string())
-    })
-}
-
-/// Phones and tablets have no save dialog here, so the user picks the folder and the name stays free.
-#[cfg(any(target_os = "ios", target_os = "android"))]
-fn save_file(
-    stem: String,
-    read: impl FnOnce() -> io::Result<Vec<u8>> + Send + 'static,
-    cx: &App,
-) -> Task<Result<(), String>> {
-    use platform_adapter::folders;
-    cx.spawn(async move |cx| {
-        let picked = folders::pick_folder().await.map_err(|e| e.to_string())?;
-        let Some(folder) = picked else { return Ok(()) };
-        let bytes = cx.background_spawn(async move { read() });
-        let bytes = bytes.await.map_err(|e| e.to_string())?;
-        let (mut name, mut n) = (format!("{stem}{}", EXTENSION), 0);
-        while folders::exists(&folder.id, &name)
-            .await
-            .map_err(|e| e.to_string())?
-        {
-            n += 1;
-            name = format!("{stem} {n}{}", EXTENSION);
-        }
-        let written = folders::write_file(&folder.id, &name, &bytes, false).await;
-        written.map_err(|e| e.to_string())
-    })
 }
