@@ -1,5 +1,5 @@
 use gpui::{Context, Div, Stateful, div, prelude::*, px};
-use ui::{Layout, Theme, icons};
+use ui::{Layout, Theme, controls::Lead, icons};
 
 use super::{super::CanvasView, Chrome, pen::PEN_PANEL_WIDTH};
 use crate::session::{ERASER_RADIUS, EraserMode};
@@ -20,12 +20,12 @@ impl Chrome {
             &[
                 (
                     "eraser-stroke",
-                    Some(icons::ERASER),
+                    Some(Lead::Icon(icons::ERASER)),
                     ui::t!(cx, canvas.toolOptions.stroke),
                 ),
                 (
                     "eraser-precise",
-                    Some(icons::SPLINE_POINTER),
+                    Some(Lead::Icon(icons::SPLINE_POINTER)),
                     ui::t!(cx, canvas.toolOptions.precise),
                 ),
             ],

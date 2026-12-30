@@ -1,7 +1,7 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla, IntoElement,
+    App, ColorExt as _, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla, IntoElement,
     LongPressEvent, MouseButton, Pixels, Point, Role, SharedString, Stateful, Toggled,
     TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
@@ -213,36 +213,30 @@ pub fn node(th: &Theme) -> Div {
         .shadow(vec![Shadow::ring(1.5, p.signal_ink).to_gpui()])
 }
 
-/// Items are (id, glyph, label); a glyph sits before its label.
-pub fn segmented(
-    th: &Theme,
-    items: &[(&'static str, Option<&'static str>, SharedString)],
-    selected: usize,
-    cx: &App,
-    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
-) -> Div {
-    let items = items.iter().map(|(id, glyph, label)| {
-        let glyph = *glyph;
-        let lead = move |color| glyph.map(|g| icon(g, px(14.), color).into_any_element());
-        (SharedString::from(*id), lead, label.clone())
-    });
-    segmented_with(th, items, selected, cx, on_select)
+/// What sits before a segment's label.
+#[derive(Clone, Copy)]
+pub enum Lead {
+    Icon(&'static str),
+    Color(Hsla),
 }
 
-/// `segmented` with any element before each label; it is given the label's color.
-pub fn segmented_with<L: Fn(Hsla) -> Option<AnyElement>>(
+/// Items are (id, lead, label).
+pub fn segmented(
     th: &Theme,
-    items: impl IntoIterator<Item = (SharedString, L, SharedString)>,
+    items: &[(impl Into<SharedString> + Clone, Option<Lead>, SharedString)],
     selected: usize,
     cx: &App,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
-    let items: Vec<_> = items.into_iter().collect();
     let r = &th.recipes.segmented;
     let on_select: crate::OnSelect = Rc::new(on_select);
-    let ids: Rc<[ElementId]> = items.iter().map(|(id, ..)| id.clone().into()).collect();
+    let ids: Rc<[ElementId]> = items
+        .iter()
+        .map(|(id, ..)| ElementId::from(id.clone().into()))
+        .collect();
     let row = Theme::surface(div().flex().items_center().p(r.pad).gap(r.pad), &r.track);
     row.children(items.iter().enumerate().map(|(i, (id, lead, label))| {
+        let id: SharedString = id.clone().into();
         let on_sel = i == selected;
         let look = if on_sel {
             &r.item.selected
@@ -302,7 +296,21 @@ pub fn segmented_with<L: Fn(Hsla) -> Option<AnyElement>>(
             .cursor_pointer()
             .child(shadow)
             .child(fill)
-            .children(lead(look.text.color).map(|el| div().relative().child(el)))
+            .children(lead.map(|lead| {
+                match lead {
+                    Lead::Icon(glyph) => icon(glyph, px(14.), look.text.color)
+                        .relative()
+                        .into_any_element(),
+                    Lead::Color(color) => div()
+                        .relative()
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(color)
+                        .border_1()
+                        .border_color(look.text.color.opacity(0.35))
+                        .into_any_element(),
+                }
+            }))
             .child(div().relative().child(label.clone()));
         let item = if on_sel {
             item

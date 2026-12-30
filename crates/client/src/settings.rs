@@ -4,7 +4,7 @@ use gpui::{
     App, Context, Entity, IntoElement, Pixels, Render, Role, ScrollHandle, SharedString,
     Window, div, point, prelude::*, px,
 };
-use ui::{Layout, Theme, icon, icons, theme::ColorMode};
+use ui::{Layout, Theme, controls::Lead, icon, icons, theme::ColorMode};
 
 use crate::prefs::Prefs;
 
@@ -449,7 +449,7 @@ impl Settings {
             .iter()
             .zip(labels)
             .zip(ids)
-            .map(|(((_, _, glyph), label), id)| (id, Some(*glyph), label))
+            .map(|(((_, _, glyph), label), id)| (id, Some(Lead::Icon(glyph)), label))
             .collect();
         let selected = THEMES.iter().position(|t| t.1 == current).unwrap_or(2);
         let seg = ui::controls::segmented(th, &items, selected, cx, move |i, window, cx| {

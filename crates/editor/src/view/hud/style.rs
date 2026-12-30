@@ -4,10 +4,9 @@ use std::{io::Cursor, path::Path, sync::Arc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, ColorExt as _, Context, Deferred, Div, Entity,
-    FontWeight, Global, Hsla, MouseDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels,
-    RenderImage, Role, SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px,
-    size,
+    AnyElement, App, Bounds, ClickEvent, Context, Deferred, Div, Entity, FontWeight, Global,
+    Hsla, MouseDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels, RenderImage, Role,
+    SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px, size,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage, imageops, imageops::FilterType};
 use myelin_core::{
@@ -17,7 +16,9 @@ use myelin_core::{
 use ui::{
     Layout, Theme, color_picker,
     color_picker::{ColorPicker, srgb},
-    controls, icon, icons,
+    controls,
+    controls::Lead,
+    icon, icons,
 };
 
 use super::{
@@ -655,21 +656,13 @@ impl CanvasStyleEditor {
                 ui::t!(cx, settings.canvasStyle.backgroundColor.options.custom),
             ),
         ]
-        .map(|(part, chip, label)| {
-            let lead = move |text: Hsla| {
-                let chip = div()
-                    .size(px(14.))
-                    .rounded_full()
-                    .bg(chip)
-                    .border_1()
-                    .border_color(text.opacity(0.35));
-                Some(chip.into_any_element())
-            };
-            (self.id(&format!("{}-{part}", field.id())), lead, label)
+        .map(|(part, color, label)| {
+            let id = self.id(&format!("{}-{part}", field.id()));
+            (id, Some(Lead::Color(color)), label)
         });
         let me = cx.entity();
         let selected = usize::from(choice.mode == CanvasColorMode::Custom);
-        controls::segmented_with(th, items, selected, cx, move |i, window, cx| {
+        controls::segmented(th, &items, selected, cx, move |i, window, cx| {
             me.update(cx, |this, cx| {
                 let mode = [CanvasColorMode::Theme, CanvasColorMode::Custom][i];
                 this.write([field.mode_edit(mode)], cx);

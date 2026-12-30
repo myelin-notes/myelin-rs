@@ -7,7 +7,7 @@ use gpui::{
     Focusable as _, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
     StyleRefinement, Window, anchored, canvas, div, point, prelude::*, px,
 };
-use ui::{Layout, Theme, color_picker::ColorPicker, icons};
+use ui::{Layout, Theme, color_picker::ColorPicker, controls::Lead, icons};
 
 use gpui::Hsla;
 
@@ -1224,12 +1224,12 @@ impl Chrome {
         let items = [
             (
                 "select-rect",
-                Some(icons::MARQUEE),
+                Some(Lead::Icon(icons::MARQUEE)),
                 ui::t!(cx, canvas.toolOptions.rectangle),
             ),
             (
                 "select-lasso",
-                Some(icons::LASSO),
+                Some(Lead::Icon(icons::LASSO)),
                 ui::t!(cx, canvas.toolOptions.lasso),
             ),
         ];
