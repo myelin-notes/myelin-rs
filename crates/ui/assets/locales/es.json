@@ -499,7 +499,8 @@
       "other": "¿Eliminar {count} banderas?"
     },
     "deleteDescription": "Se quitarán de sus notas.",
-    "editFailed": "No se pudieron actualizar las banderas"
+    "editFailed": "No se pudieron actualizar las banderas",
+    "unreadNotes": "No se pudieron leer estas notas, así que sus banderas no se muestran: {names}"
   },
   "graph": {
     "title": "Grafo",
@@ -1230,7 +1231,9 @@
         "one": "{count} bandera usa este tipo. También se eliminará de tus notas.",
         "other": "{count} banderas usan este tipo. También se eliminarán de tus notas."
       },
-      "removeConfirm": "Eliminar"
+      "removeConfirm": "Eliminar",
+      "kept": "No se eliminó el tipo de bandera",
+      "keptDescription": "No se pudieron leer estas notas y puede que aún lo usen: {names}"
     },
     "toolbar": {
       "clickForOptions": "clic para opciones",
@@ -1628,5 +1631,9 @@
     },
     "forceQuit": "Salir de todas formas",
     "forceQuitHint": "Los cambios sin sincronizar quedan en cola y se reintentarán al iniciar."
+  },
+  "unreadableNotes": {
+    "title": "No se cambió ningún enlace ni bandera",
+    "description": "No se pueden leer estas notas: {names}. Restaura una versión anterior o elimínalas y vuelve a intentarlo."
   }
 }

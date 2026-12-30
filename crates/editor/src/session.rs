@@ -239,6 +239,10 @@ pub struct Session {
     pub flag_type: String,
     /// The localized "file, page" label of a flag placed on a PDF, with `{file}` and `{page}`.
     pub flag_pdf_label: String,
+    /// How many flags the user's plan lets a note have, if it limits them.
+    pub flag_limit: Option<usize>,
+    /// Set when the tool placed nothing because of `flag_limit`.
+    pub(crate) flag_refused: bool,
     last_flag: Option<BlockId>,
     pub select_mode: SelectMode,
     /// Touch-first layout: a tap passes through strokes and shapes, which only a marquee or lasso picks up, so a stray tap
@@ -894,6 +898,7 @@ impl Session {
             flag_types: std::mem::take(&mut self.flag_types),
             flag_type: std::mem::take(&mut self.flag_type),
             flag_pdf_label: std::mem::take(&mut self.flag_pdf_label),
+            flag_limit: self.flag_limit,
             tool: self.tool,
             pen: self.pen,
             highlighter: self.highlighter,

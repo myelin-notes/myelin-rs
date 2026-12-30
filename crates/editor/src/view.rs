@@ -696,7 +696,7 @@ impl CanvasView {
 
     fn drain_input(&mut self, cx: &mut Context<Self>) {
         let Some(input) = &self.input else {
-            return self.ask_insert(cx);
+            return self.answer(cx);
         };
         let (pen, touch, pencil) =
             (input.pen.clone(), input.touch.clone(), input.pencil.clone());
@@ -744,10 +744,19 @@ impl CanvasView {
                 _ => {}
             }
         }
-        self.ask_insert(cx);
+        self.answer(cx);
     }
 
-    fn ask_insert(&mut self, cx: &mut Context<Self>) {
+    /// Follows up on what the input just taken asked of the HUD or the user.
+    fn answer(&mut self, cx: &mut Context<Self>) {
+        if std::mem::take(&mut self.session.flag_refused) {
+            // ponytail: as for flag types, a notice stands in for Tauri's upgrade dialog.
+            ui::toast(
+                ui::t!(cx, plan.features.limits.description),
+                ui::icons::FLAG,
+                cx,
+            );
+        }
         if let Some(at) = self.session.take_insert_at() {
             cx.emit(CanvasEvent::Insert(at));
         }
@@ -830,7 +839,7 @@ impl CanvasView {
             self.key_released(&up, cx);
         }
         self.doc.canvas_undo_boundary();
-        self.ask_insert(cx);
+        self.answer(cx);
         cx.notify();
     }
 
@@ -925,6 +934,7 @@ impl Render for CanvasView {
         let area = self.area(window);
         self.session.view = area.shown;
         self.session.flag_types = crate::blocks::flag::types(cx);
+        self.session.flag_limit = crate::blocks::flag::note_limit(cx);
         self.session.flag_pdf_label = ui::t!(
             cx,
             canvas.flags.pdfPage,

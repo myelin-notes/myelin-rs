@@ -16,6 +16,10 @@ impl Session {
         if !is_click(from, to) {
             return;
         }
+        if self.flag_limit.is_some_and(|n| self.flags(doc).len() >= n) {
+            self.flag_refused = true;
+            return;
+        }
         let at = self.camera.screen_to_world(from);
         let label = self.flag_label_at(doc, at);
         let type_id = flag::resolve(&self.flag_types, &self.flag_type)

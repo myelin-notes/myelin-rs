@@ -1,9 +1,13 @@
-use gpui::{App, Global, Task};
-use myelin_core::block::{BlockId, BlockKind};
+use gpui::{App, Global, SharedString, Task};
+use myelin_core::{
+    block::{BlockId, BlockKind},
+    repository::new_uuid,
+};
 use serde_json::Value;
 
 use super::{PrepareCtx, page::widget};
 use crate::{
+    Gate,
     render::Quad,
     textures::{Raster, bucket},
 };
@@ -40,8 +44,31 @@ pub fn set_flag_types(value: Value, cx: &mut App) {
 pub struct FlagHost {
     pub save_types: fn(Value, &mut App),
     /// Saved flags, as (canvas, block), whose type id passes the test.
-    pub used: fn(TypeTest, &mut App) -> Task<Result<Used, String>>,
-    pub remove: fn(Used, &mut App) -> Task<Result<(), String>>,
+    pub used: fn(TypeTest, &mut App) -> Task<Result<Used, FlagError>>,
+    pub remove: fn(Used, &mut App) -> Task<Result<(), FlagError>>,
+}
+
+/// Why flags across notes were left alone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlagError {
+    /// Names the notes that can't be read.
+    Unreadable(Vec<String>),
+    Failed(String),
+}
+
+impl FlagError {
+    /// Tells the user an edit was not made.
+    pub fn show(&self, cx: &mut App) {
+        let text = match self {
+            Self::Unreadable(names) => format!(
+                "{}. {}",
+                ui::t!(cx, unreadableNotes.title),
+                ui::t!(cx, unreadableNotes.description, names = names.join(", "))
+            ),
+            Self::Failed(e) => format!("{}: {e}", ui::t!(cx, flagsPage.editFailed)),
+        };
+        ui::toast_error(text, cx);
+    }
 }
 
 /// Flags as (canvas id, block id).
@@ -53,10 +80,111 @@ impl Global for FlagHost {}
 pub const COLORS: [&str; 7] = [
     "#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#a855f7", "#6b7280",
 ];
-pub const FREE_TYPES: usize = 2;
+const FREE_TYPES: usize = 2;
 pub const MAX_TYPES: usize = 8;
+const FREE_PER_NOTE: usize = 25;
 
-pub(crate) fn save_types(types: &[FlagType], cx: &mut App) {
+fn is_free(cx: &App) -> bool {
+    cx.try_global::<Gate>().is_some_and(|g| !(g.0)(cx))
+}
+
+/// How many flags the plan lets a note have, if it limits them.
+pub(crate) fn note_limit(cx: &App) -> Option<usize> {
+    is_free(cx).then_some(FREE_PER_NOTE)
+}
+
+/// Adds a type in an unused colour. Past the plan's limit it adds nothing and returns what to tell the user.
+pub fn add_type(cx: &mut App) -> Result<FlagType, SharedString> {
+    let mut types = types(cx);
+    // ponytail: a short notice stands in for Tauri's upgrade dialog; builds without a gate allow it.
+    if types.len() >= if is_free(cx) { FREE_TYPES } else { MAX_TYPES } {
+        return Err(ui::t!(cx, plan.features.limits.description));
+    }
+    let color = COLORS
+        .into_iter()
+        .find(|c| types.iter().all(|t| t.color != *c))
+        .unwrap_or(COLORS[0]);
+    let added = FlagType {
+        id: new_uuid(),
+        name: ui::t!(cx, canvas.flagTypes.newFlag).to_string(),
+        color: color.into(),
+    };
+    types.push(added.clone());
+    save_types(&types, cx);
+    Ok(added)
+}
+
+/// Keeps the old name if the new one is blank.
+pub fn rename_type(id: &str, name: &str, cx: &mut App) {
+    let name = name.trim();
+    let mut types = types(cx);
+    if let Some(t) = types.iter_mut().find(|t| t.id == id)
+        && !name.is_empty()
+        && name != t.name
+    {
+        t.name = name.to_owned();
+        save_types(&types, cx);
+    }
+}
+
+pub fn recolor_type(id: &str, color: &str, cx: &mut App) {
+    let mut types = types(cx);
+    if let Some(t) = types.iter_mut().find(|t| t.id == id) {
+        t.color = color.into();
+        save_types(&types, cx);
+    }
+}
+
+pub fn drop_type(id: &str, cx: &mut App) {
+    let mut types = types(cx);
+    types.retain(|t| t.id != id);
+    save_types(&types, cx);
+}
+
+/// The saved flags that deleting type `id` takes with it. `None` if that can't be known, which the user is told.
+pub fn users_of(id: &str, cx: &mut App) -> Task<Option<Used>> {
+    let Some(host) = cx.try_global::<FlagHost>().copied() else {
+        return Task::ready(Some(Vec::new()));
+    };
+    let (types, target) = (types(cx), id.to_owned());
+    let used = (host.used)(
+        Box::new(move |of| resolve(&types, of).is_some_and(|t| t.id == target)),
+        cx,
+    );
+    cx.spawn(async move |cx| match used.await {
+        Ok(used) => Some(used),
+        Err(FlagError::Unreadable(names)) => {
+            cx.update(|cx| {
+                let names = names.join(", ");
+                let kept = ui::t!(cx, canvas.flagTypes.kept);
+                let why = ui::t!(cx, canvas.flagTypes.keptDescription, names = names);
+                ui::toast_error(format!("{kept}. {why}"), cx);
+            });
+            None
+        }
+        Err(e) => {
+            cx.update(|cx| e.show(cx));
+            None
+        }
+    })
+}
+
+/// Removes saved flags, telling the user if it couldn't; returns whether it did.
+pub fn remove_flags(flags: Used, cx: &mut App) -> Task<bool> {
+    let Some(host) = cx.try_global::<FlagHost>().copied() else {
+        return Task::ready(true);
+    };
+    let removed = (host.remove)(flags, cx);
+    cx.spawn(async move |cx| match removed.await {
+        Ok(()) => true,
+        Err(e) => {
+            cx.update(|cx| e.show(cx));
+            false
+        }
+    })
+}
+
+fn save_types(types: &[FlagType], cx: &mut App) {
     let value = types
         .iter()
         .map(|t| serde_json::json!({ "id": t.id, "name": t.name, "color": t.color }))
@@ -67,7 +195,7 @@ pub(crate) fn save_types(types: &[FlagType], cx: &mut App) {
     }
 }
 
-pub(crate) fn observe<T: 'static>(cx: &mut gpui::Context<T>) {
+pub fn observe<T: 'static>(cx: &mut gpui::Context<T>) {
     cx.observe_global::<Definitions>(|_, cx| cx.notify())
         .detach();
 }

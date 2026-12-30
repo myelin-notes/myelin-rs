@@ -2,7 +2,7 @@ use std::collections::HashSet;
 
 use gpui::{
     AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Role, SharedString,
-    Stateful, Task, Window, div, prelude::*, px,
+    Stateful, Window, div, prelude::*, px,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
@@ -12,12 +12,11 @@ use gpui_elements::editable_text::{
 use myelin_core::{
     block::{Block, BlockId, BlockKind},
     doc::FlagEdit,
-    repository::new_uuid,
 };
 use ui::{Layout, Theme, icons};
 
 use super::{BlockField, Chrome, PANEL, Popover, STATUS_EDGE_PX, is_plain};
-use crate::{Gate, blocks::flag, view::CanvasView};
+use crate::{blocks::flag, view::CanvasView};
 
 #[derive(Default)]
 pub(super) struct State {
@@ -36,7 +35,7 @@ pub(super) struct State {
 struct Removal {
     id: String,
     name: String,
-    saved: Vec<(String, BlockId)>,
+    saved: flag::Used,
     count: usize,
 }
 
@@ -49,20 +48,6 @@ fn parts(block: &Block) -> (&str, &str) {
         BlockKind::Flag { type_id, label } => (type_id, label),
         _ => ("", ""),
     }
-}
-
-fn save_type_name(id: &str, name: &str, cx: &mut Context<Chrome>) {
-    let name = name.trim().to_owned();
-    let mut types = flag::types(cx);
-    let Some(t) = types.iter_mut().find(|t| t.id == id) else {
-        return;
-    };
-    if name.is_empty() || name == t.name {
-        return;
-    }
-    t.name = name;
-    // Deferred because settling runs inside render.
-    cx.defer(move |cx| flag::save_types(&types, cx));
 }
 
 /// Flags of the open canvas that resolve to type `id`.
@@ -88,7 +73,8 @@ impl Chrome {
     fn commit_type_edit(&mut self, cx: &mut Context<Self>) {
         if let Some((id, state)) = self.flag.editing.take() {
             let name = state.read(cx).as_str().to_owned();
-            save_type_name(&id, &name, cx);
+            // Deferred because settling runs inside render.
+            cx.defer(move |cx| flag::rename_type(&id, &name, cx));
             cx.notify();
         }
     }
@@ -109,74 +95,34 @@ impl Chrome {
 
     fn add_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.commit_type_edit(cx);
-        let mut types = flag::types(cx);
-        if types.len() >= flag::MAX_TYPES {
-            return;
-        }
-        // ponytail: a short notice stands in for Tauri's upgrade dialog; builds without a gate allow it.
-        if types.len() >= flag::FREE_TYPES
-            && cx.try_global::<Gate>().is_some_and(|g| !(g.0)(cx))
-        {
-            self.flag.notice = Some(ui::t!(cx, plan.features.limits.description));
-            return cx.notify();
-        }
-        let color = flag::COLORS
-            .into_iter()
-            .find(|c| types.iter().all(|t| t.color != *c))
-            .unwrap_or(flag::COLORS[0]);
-        let name = ui::t!(cx, canvas.flagTypes.newFlag).to_string();
-        let id = new_uuid();
-        types.push(flag::FlagType {
-            id: id.clone(),
-            name: name.clone(),
-            color: color.into(),
-        });
-        flag::save_types(&types, cx);
-        let chosen = id.clone();
+        let added = match flag::add_type(cx) {
+            Ok(added) => added,
+            Err(notice) => {
+                self.flag.notice = Some(notice);
+                return cx.notify();
+            }
+        };
+        let chosen = added.id.clone();
         self.canvas.update(cx, |c, cx| {
             c.session.flag_type = chosen;
             cx.notify();
         });
-        self.start_type_edit(id, &name, window, cx);
-    }
-
-    fn recolor_type(&mut self, id: &str, color: &str, cx: &mut Context<Self>) {
-        let mut types = flag::types(cx);
-        if let Some(t) = types.iter_mut().find(|t| t.id == id) {
-            t.color = color.into();
-            flag::save_types(&types, cx);
-        }
+        self.start_type_edit(added.id, &added.name, window, cx);
     }
 
     /// Asks which saved flags use the type, and asks the user before taking any with it.
     fn remove_type(&mut self, id: String, cx: &mut Context<Self>) {
         self.commit_type_edit(cx);
         self.flag.notice = None;
-        let (types, target) = (flag::types(cx), id.clone());
-        let used = match cx.try_global::<flag::FlagHost>().copied() {
-            Some(host) => (host.used)(
-                Box::new(move |of| flag::resolve(&types, of).is_some_and(|t| t.id == target)),
-                cx,
-            ),
-            None => Task::ready(Ok(Vec::new())),
-        };
+        let used = flag::users_of(&id, cx);
         cx.spawn(async move |this, cx| {
-            let saved = used.await;
+            let Some(saved) = used.await else { return };
             let _ = this.update(cx, |this, cx| this.ask_removal(id, saved, cx));
         })
         .detach();
     }
 
-    fn ask_removal(
-        &mut self,
-        id: String,
-        saved: Result<Vec<(String, BlockId)>, String>,
-        cx: &mut Context<Self>,
-    ) {
-        let Ok(saved) = saved else {
-            self.flag.notice = Some(ui::t!(cx, flagsPage.editFailed));
-            return cx.notify();
-        };
+    fn ask_removal(&mut self, id: String, saved: flag::Used, cx: &mut Context<Self>) {
         let types = flag::types(cx);
         let Some(name) = types.iter().find(|t| t.id == id).map(|t| t.name.clone()) else {
             return;
@@ -187,7 +133,7 @@ impl Chrome {
         }
         let count = saved.len() + open.len();
         if count == 0 {
-            return self.drop_type(&id, cx);
+            return flag::drop_type(&id, cx);
         }
         self.flag.removal = Some(Removal {
             id,
@@ -196,13 +142,6 @@ impl Chrome {
             count,
         });
         self.flag.removal_open = true;
-        cx.notify();
-    }
-
-    fn drop_type(&mut self, id: &str, cx: &mut Context<Self>) {
-        let mut types = flag::types(cx);
-        types.retain(|t| t.id != id);
-        flag::save_types(&types, cx);
         cx.notify();
     }
 
@@ -218,24 +157,19 @@ impl Chrome {
         else {
             return;
         };
-        let removed = match cx.try_global::<flag::FlagHost>().copied() {
-            Some(host) => (host.remove)(saved, cx),
-            None => Task::ready(Ok(())),
-        };
+        let removed = flag::remove_flags(saved, cx);
         cx.spawn(async move |this, cx| {
-            let done = removed.await;
+            if !removed.await {
+                return;
+            }
             let _ = this.update(cx, |this, cx| {
-                if done.is_err() {
-                    this.flag.notice = Some(ui::t!(cx, flagsPage.editFailed));
-                    return cx.notify();
-                }
                 let types = flag::types(cx);
                 this.canvas.update(cx, |c, cx| {
                     let gone = open_flags(c, &types, &id);
                     c.doc.edit_flags(&gone, &FlagEdit::Remove);
                     cx.notify();
                 });
-                this.drop_type(&id, cx);
+                flag::drop_type(&id, cx);
             });
         })
         .detach();
@@ -436,7 +370,7 @@ impl Chrome {
                 th,
                 layout,
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.recolor_type(&target, hex, cx)))
+            .on_click(move |_, _, cx| flag::recolor_type(&target, hex, cx))
         });
         let done =
             ui::label_button("flag-type-done", ui::t!(cx, common.done), false, th, layout)
@@ -629,6 +563,11 @@ impl Chrome {
                     icons::DOWN,
                 )
                 .on_click(step(true)),
+            )
+            .child(
+                button("flags-close".into(), ui::t!(cx, common.close), icons::CLOSE).on_click(
+                    cx.listener(|this, _, window, cx| this.close_popover(window, cx)),
+                ),
             );
         let types = &c.session.flag_types;
         let mut rows = Vec::new();

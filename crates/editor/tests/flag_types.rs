@@ -3,7 +3,7 @@ use std::{
     collections::{HashMap, HashSet},
 };
 
-use editor::{Editor, FlagHost, TypeTest, session::Session};
+use editor::{Editor, FlagError, FlagHost, TypeTest, Used, session::Session};
 use gpui::{App, AppContext as _, Task, point, px};
 use myelin_core::{
     block::{BlockId, BlockKind},
@@ -26,15 +26,20 @@ fn save_types(value: Value, cx: &mut App) {
     editor::set_flag_types(value, cx);
 }
 
-fn used(test: TypeTest, _: &mut App) -> Task<Result<Vec<(String, BlockId)>, String>> {
-    Task::ready(Ok(repo(|r| r.list_flags())
+fn used(test: TypeTest, _: &mut App) -> Task<Result<Used, FlagError>> {
+    let listing = repo(|r| r.list_flags());
+    if !listing.unread.is_empty() {
+        return Task::ready(Err(FlagError::Unreadable(listing.unread)));
+    }
+    Task::ready(Ok(listing
+        .flags
         .into_iter()
         .filter(|f| test(&f.type_id))
         .map(|f| (f.canvas, f.id))
         .collect()))
 }
 
-fn remove(flags: Vec<(String, BlockId)>, _: &mut App) -> Task<Result<(), String>> {
+fn remove(flags: Used, _: &mut App) -> Task<Result<(), FlagError>> {
     let mut targets: HashMap<String, HashSet<BlockId>> = HashMap::new();
     for (canvas, id) in flags {
         targets.entry(canvas).or_default().insert(id);
@@ -152,7 +157,7 @@ fn types_are_added_renamed_recoloured_and_deleted_with_their_flags_everywhere() 
     assert_eq!(stored().len(), 3, "nothing changes before consent");
     ui.click("flag-type-remove-cancel");
     settle(&mut ui);
-    assert_eq!(repo(|r| r.list_flags()).len(), 2);
+    assert_eq!(repo(|r| r.list_flags()).flags.len(), 2);
 
     ui.click("flag-type-remove-1");
     ui.frame();
@@ -162,7 +167,7 @@ fn types_are_added_renamed_recoloured_and_deleted_with_their_flags_everywhere() 
         stored().iter().map(|t| &*t.0).collect::<Vec<_>>(),
         ["review", &*added.0]
     );
-    let left = repo(|r| r.list_flags());
+    let left = repo(|r| r.list_flags()).flags;
     assert_eq!(left.len(), 1);
     assert_eq!(left[0].type_id, "review");
     let open_types = state(&mut ui, |d, _| {
@@ -214,8 +219,48 @@ fn deleting_a_type_spares_a_retyped_flag_with_the_same_id_in_a_copied_canvas() {
     ui.frame();
     ui.click("flag-type-remove-confirm");
     settle(&mut ui);
-    assert!(repo(|r| r.list_flags()).is_empty());
+    assert!(repo(|r| r.list_flags()).flags.is_empty());
     assert_eq!(state(&mut ui, |doc, _| doc.flag_blocks().count()), 1);
+}
+
+fn a_type_stays_while_a_note_that_may_use_it_cannot_be_read() {
+    let mut saved = Repository::open(MemStorage::default()).unwrap();
+    let mut node = Node::new("lost", "Lost", NodeKind::File, 1);
+    node.file_type = Some("myelin".into());
+    saved.put_node(&node).unwrap();
+    REPO.set(Some(saved));
+
+    let mut ui = open();
+    ui.click("tool-7");
+    ui.click("tool-7");
+    ui.click("flag-type-remove-1");
+    settle(&mut ui);
+    assert!(ui.find("flag-type-remove-confirm").is_none());
+    assert!(ui.find("flag-type-1").is_some());
+}
+
+fn a_free_plan_stops_at_two_types_and_25_flags_a_note() {
+    REPO.set(Some(Repository::open(MemStorage::default()).unwrap()));
+    let mut ui = open();
+    ui.cx.update(|cx| cx.set_global(editor::Gate(|_| false)));
+    ui.click("tool-7");
+    ui.click("tool-7");
+    ui.click("flag-type-add");
+    ui.frame();
+    assert!(ui.find("flag-type-2").is_none());
+    ui.click("tool-7");
+    for i in 0..30 {
+        click_at(
+            &mut ui,
+            300. + 40. * (i % 10) as f32,
+            300. + 60. * (i / 10) as f32,
+        );
+    }
+    assert_eq!(state(&mut ui, |doc, _| doc.flag_blocks().count()), 25);
+
+    ui.click("flags-chip");
+    ui.click("flags-close");
+    assert!(ui.find("flags-panel").is_none());
 }
 
 fn main() {
@@ -227,6 +272,14 @@ fn main() {
         (
             "deleting_a_type_spares_a_retyped_flag_with_the_same_id_in_a_copied_canvas",
             deleting_a_type_spares_a_retyped_flag_with_the_same_id_in_a_copied_canvas,
+        ),
+        (
+            "a_type_stays_while_a_note_that_may_use_it_cannot_be_read",
+            a_type_stays_while_a_note_that_may_use_it_cannot_be_read,
+        ),
+        (
+            "a_free_plan_stops_at_two_types_and_25_flags_a_note",
+            a_free_plan_stops_at_two_types_and_25_flags_a_note,
         ),
     ]);
 }

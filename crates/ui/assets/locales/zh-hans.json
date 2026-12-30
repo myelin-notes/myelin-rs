@@ -481,7 +481,8 @@
       "other": "删除 {count} 个旗标？"
     },
     "deleteDescription": "它们将从所在笔记中移除。",
-    "editFailed": "无法更新旗标"
+    "editFailed": "无法更新旗标",
+    "unreadNotes": "以下笔记无法读取，因此未显示其中的旗标：{names}"
   },
   "graph": {
     "title": "关系图谱",
@@ -1208,7 +1209,9 @@
       "removeDescription": {
         "other": "有 {count} 个旗标使用此类型，它们也会从笔记中删除。"
       },
-      "removeConfirm": "删除"
+      "removeConfirm": "删除",
+      "kept": "未删除该旗标类型",
+      "keptDescription": "以下笔记无法读取，可能仍在使用该类型：{names}"
     },
     "toolbar": {
       "clickForOptions": "点击查看选项",
@@ -1604,5 +1607,9 @@
     },
     "forceQuit": "仍要退出",
     "forceQuitHint": "未同步的更改会保留在队列中，下次启动时重试。"
+  },
+  "unreadableNotes": {
+    "title": "未更改任何链接或旗标",
+    "description": "以下笔记无法读取：{names}。请恢复其早期版本或将其删除，然后重试。"
   }
 }
