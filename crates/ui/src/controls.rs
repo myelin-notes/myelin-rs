@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla, IntoElement, LongPressEvent,
-    MouseButton, Pixels, Point, Role, SharedString, Stateful, Toggled, TouchPhase, Window,
-    canvas, div, prelude::*, px, relative,
+    AnyElement, App, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla, IntoElement,
+    LongPressEvent, MouseButton, Pixels, Point, Role, SharedString, Stateful, Toggled,
+    TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
 
 use gpui_elements::editable_text::actions::{Enter, Escape};
@@ -212,11 +212,28 @@ pub fn segmented(
     cx: &App,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
+    let items = items.iter().map(|(id, glyph, label)| {
+        let glyph = *glyph;
+        let lead = move |color| glyph.map(|g| icon(g, px(14.), color).into_any_element());
+        (SharedString::from(*id), lead, label.clone())
+    });
+    segmented_with(th, items, selected, cx, on_select)
+}
+
+/// `segmented` with any element before each label; it is given the label's color.
+pub fn segmented_with<L: Fn(Hsla) -> Option<AnyElement>>(
+    th: &Theme,
+    items: impl IntoIterator<Item = (SharedString, L, SharedString)>,
+    selected: usize,
+    cx: &App,
+    on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
+) -> Div {
+    let items: Vec<_> = items.into_iter().collect();
     let r = &th.recipes.segmented;
     let on_select: crate::OnSelect = Rc::new(on_select);
-    let ids: Rc<[ElementId]> = items.iter().map(|(id, ..)| ElementId::from(*id)).collect();
+    let ids: Rc<[ElementId]> = items.iter().map(|(id, ..)| id.clone().into()).collect();
     let row = Theme::surface(div().flex().items_center().p(r.pad).gap(r.pad), &r.track);
-    row.children(items.iter().enumerate().map(|(i, (id, glyph, label))| {
+    row.children(items.iter().enumerate().map(|(i, (id, lead, label))| {
         let on_sel = i == selected;
         let look = if on_sel {
             &r.item.selected
@@ -252,7 +269,7 @@ pub fn segmented(
             })
             .transitions(move |t| t.bg(fill_fade));
         let radio = crate::radio(
-            crate::named(div(), Role::RadioButton, *id, label.clone()),
+            crate::named(div(), Role::RadioButton, id.clone(), label.clone()),
             &ids,
             i,
             selected,
@@ -276,7 +293,7 @@ pub fn segmented(
             .cursor_pointer()
             .child(shadow)
             .child(fill)
-            .children(glyph.map(|g| icon(g, px(14.), look.text.color).relative()))
+            .children(lead(look.text.color).map(|el| div().relative().child(el)))
             .child(div().relative().child(label.clone()));
         let item = if on_sel {
             item

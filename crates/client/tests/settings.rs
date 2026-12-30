@@ -57,6 +57,7 @@ fn choices_apply_and_persist() {
     assert!(ui.cx.update(|cx| Theme::get(cx).dark));
     assert_eq!(ui.get("settings-theme-dark").selected, Some(true));
 
+    ui.click("settings-rail-language");
     ui.click("settings-language-fr");
     assert_eq!(ui.cx.update(|cx| ui::i18n::locale(cx)), "fr");
 

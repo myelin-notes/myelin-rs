@@ -269,6 +269,7 @@ impl Render for ColorPicker {
         let field = Theme::surface(div(), &th.recipes.field.surface.rest)
             .flex_1()
             .px_1()
+            .text_color(th.tokens.palette.fg)
             .child(
                 text_input(sub_id(&self.id, "hex"))
                     .state(self.text.downgrade())

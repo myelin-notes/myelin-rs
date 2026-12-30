@@ -126,7 +126,6 @@ fn each_field_is_authored_alone_survives_reload_and_returns_to_inherited() {
         (CanvasPattern::Lines, Some([0x11, 0x22, 0x33]))
     );
     ui.click("canvas-style");
-    assert!(ui.h.find("canvas-style-pattern-reset").is_none());
     assert!(ui.h.find("canvas-style-reset").is_none());
 
     ui.click("canvas-style-pattern-grid");
@@ -162,38 +161,10 @@ fn each_field_is_authored_alone_survives_reload_and_returns_to_inherited() {
     ui.click("canvas-style-picker-cancel");
     assert_eq!(ui.style(), all);
 
-    let mut expected = all;
-    for (control, clear) in [
-        (
-            "canvas-style-pattern-reset",
-            (|s| s.pattern = None) as fn(&mut CanvasStyle),
-        ),
-        ("canvas-style-background-color-reset", |s| {
-            s.background = None
-        }),
-        ("canvas-style-background-mode-reset", |s| {
-            s.background_mode = None
-        }),
-        ("canvas-style-pattern-color-color-reset", |s| {
-            s.pattern_color = None
-        }),
-        ("canvas-style-pattern-color-mode-reset", |s| {
-            s.pattern_mode = None
-        }),
-    ] {
-        ui.click(control);
-        clear(&mut expected);
-        assert_eq!(
-            (ui.style(), ui.saved()),
-            (expected.clone(), expected.clone()),
-            "{control}"
-        );
-    }
-    assert_eq!(ui.appearance(), inherited);
-
     ui.click("canvas-style-pattern-blank");
     ui.click("canvas-style-reset");
     assert_eq!(ui.saved(), CanvasStyle::default());
+    assert_eq!(ui.appearance(), inherited);
 }
 
 fn the_image_is_scaled_stored_as_a_blob_suppressed_or_inherited() {
@@ -233,10 +204,16 @@ fn the_image_is_scaled_stored_as_a_blob_suppressed_or_inherited() {
         ..Default::default()
     });
     assert_eq!(ui.appearance().tile.expect("own").blob, tile.blob);
-    ui.click("canvas-style-image-none");
+    // A converted canvas can hide the device's image; picking the pattern then asks for one.
+    ui.edit(|doc, _| doc.edit_canvas_style(CanvasStyleEdit::Tile(Some(None))));
     assert_eq!(ui.saved().tile, Some(None));
     assert_eq!(ui.appearance().tile, None);
-    ui.click("canvas-style-image-reset");
+    let hidden = ui.style();
+    ui.click("canvas-style-pattern-image");
+    ui.h.choose_paths(vec![]);
+    ui.redraw();
+    assert_eq!(ui.style(), hidden);
+    ui.edit(|doc, _| doc.edit_canvas_style(CanvasStyleEdit::Tile(None)));
     assert_eq!(ui.saved().tile, None);
     assert_eq!(ui.appearance().tile.expect("device").world_size, [2.0, 1.0]);
 
@@ -247,16 +224,10 @@ fn the_image_is_scaled_stored_as_a_blob_suppressed_or_inherited() {
     ui.h.choose_paths(vec![junk]);
     ui.redraw();
     assert_eq!(ui.style(), before);
-    let notice = |ui: &mut Ui| ui.h.get("canvas-style-notice").label;
-    assert_eq!(
-        notice(&mut ui).as_deref(),
-        Some("Could not load that image")
-    );
-
     ui.h.cx.update(|cx| cx.set_global(editor::Gate(|_| false)));
     ui.click("canvas-style-image-choose");
     assert_eq!(
-        notice(&mut ui).as_deref(),
+        ui.h.get("canvas-style-notice").label.as_deref(),
         Some("Your own canvas background")
     );
     assert_eq!(ui.style(), before);
