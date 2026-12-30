@@ -15,7 +15,7 @@ use gpui::{
     App, AppContext, AppLifecyclePhase, Context, Entity, EventEmitter, Global, Task, Window,
     WindowId,
 };
-use myelin_core::{doc::Document, repository::NodeKind};
+use myelin_core::{block::BlockId, doc::Document, repository::NodeKind};
 use ui::Layout;
 
 use notes::Note;
@@ -69,6 +69,8 @@ struct Pane {
     /// Of the active tab.
     state: OpenState,
     opening: Option<Task<()>>,
+    /// To go to once the note being read is on screen.
+    flag: Option<BlockId>,
     /// Another window stored the note being read, so what was read may be stale.
     reread: bool,
 }
@@ -81,6 +83,7 @@ impl Pane {
             tabs: Tabs::default(),
             state: OpenState::Closed,
             opening: None,
+            flag: None,
             reread: false,
         }
     }
@@ -343,6 +346,7 @@ impl Workspace {
         let has = |p: &&Pane| p.tabs.list().iter().any(|t| t.id == id);
         let pane = self.panes.iter().find(has).map_or(self.focused, |p| p.id);
         self.focused = pane;
+        self.pane_mut(pane).flag = None;
         // A phone has no strip to switch with.
         let single = Layout::get(cx).phone();
         for tab in self.pane_mut(pane).tabs.open(id, title, single) {
@@ -350,6 +354,32 @@ impl Workspace {
         }
         self.load(pane, id, window, cx);
         cx.emit(Opened(pane));
+    }
+
+    /// As `open_note`, then goes to one of the note's flags.
+    pub fn open_flag(
+        &mut self,
+        id: &str,
+        flag: BlockId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.open_note(id, window, cx);
+        let pane = self.focused;
+        self.pane_mut(pane).flag = Some(flag);
+        self.go_to_flag(pane, cx);
+    }
+
+    fn go_to_flag(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let p = self.pane_mut(pane);
+        if !matches!(p.state, OpenState::Open(_)) {
+            return;
+        }
+        let flag = p.flag.take();
+        let note = self.notes.iter().find(|n| n.pane == Some(pane));
+        if let (Some(flag), Some(note)) = (flag, note) {
+            note.view.focus_flag(flag, cx);
+        }
     }
 
     pub fn activate_tab(&mut self, key: TabId, window: &mut Window, cx: &mut Context<Self>) {
@@ -518,6 +548,7 @@ impl Workspace {
     }
 
     fn show_active(&mut self, pane: PaneId, window: &mut Window, cx: &mut Context<Self>) {
+        self.pane_mut(pane).flag = None;
         if let Some(id) = self.pane_mut(pane).tabs.active().map(|t| t.id.clone()) {
             return self.load(pane, &id, window, cx);
         }
@@ -684,6 +715,7 @@ impl Workspace {
             self.check_thumbnail(key, &id, cx);
         }
         self.pane_mut(pane).state = OpenState::Open(id);
+        self.go_to_flag(pane, cx);
         self.prune(cx);
         if std::mem::take(&mut self.pane_mut(pane).reread) {
             self.merge(key, cx);
