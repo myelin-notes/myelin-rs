@@ -375,12 +375,14 @@ impl CanvasStyleEditor {
         .detach();
     }
 
-    fn write(&mut self, edits: Vec<CanvasStyleEdit>, cx: &mut Context<Self>) {
+    fn write(
+        &mut self,
+        edits: impl IntoIterator<Item = CanvasStyleEdit>,
+        cx: &mut Context<Self>,
+    ) {
         match &self.canvas {
             Some(canvas) => canvas.update(cx, |c, cx| {
-                for edit in edits {
-                    c.doc.edit_canvas_style(edit);
-                }
+                c.doc.edit_canvas_styles(edits);
                 cx.notify();
             }),
             None => {
@@ -409,11 +411,11 @@ impl CanvasStyleEditor {
                     blob: c.doc.blobs.insert(image.png),
                     world_size: image.world_size,
                 });
-                self.write(vec![pattern, CanvasStyleEdit::Tile(Some(Some(tile)))], cx);
+                self.write([pattern, CanvasStyleEdit::Tile(Some(Some(tile)))], cx);
             }
             None => {
                 cx.default_global::<DeviceCanvasStyle>().image = Some(image);
-                self.write(vec![pattern], cx);
+                self.write([pattern], cx);
             }
         }
     }
@@ -455,7 +457,7 @@ impl CanvasStyleEditor {
             return self.choose_image(cx);
         }
         self.notice = None;
-        self.write(vec![CanvasStyleEdit::Pattern(Some(pattern))], cx);
+        self.write([CanvasStyleEdit::Pattern(Some(pattern))], cx);
     }
 
     fn open_picker(&mut self, field: ColorField, cx: &mut Context<Self>) {
@@ -494,7 +496,7 @@ impl CanvasStyleEditor {
             ColorField::Pattern => CanvasStyleEdit::PatternColor(hex),
         };
         self.close_picker(window, cx);
-        self.write(vec![edit], cx);
+        self.write([edit], cx);
     }
 
     fn color_dialog(
@@ -724,7 +726,7 @@ impl CanvasStyleEditor {
         controls::segmented_with(th, items, selected, cx, move |i, window, cx| {
             me.update(cx, |this, cx| {
                 let mode = [CanvasColorMode::Theme, CanvasColorMode::Custom][i];
-                this.write(vec![field.mode_edit(mode)], cx);
+                this.write([field.mode_edit(mode)], cx);
                 match mode {
                     CanvasColorMode::Theme => this.close_picker(window, cx),
                     CanvasColorMode::Custom => this.open_picker(field, cx),
@@ -846,17 +848,7 @@ impl CanvasStyleEditor {
                 .child(label)
                 .on_click(cx.listener(|this, _, window, cx| {
                     this.close_picker(window, cx);
-                    this.write(
-                        vec![
-                            CanvasStyleEdit::Pattern(None),
-                            CanvasStyleEdit::BackgroundMode(None),
-                            CanvasStyleEdit::Background(None),
-                            CanvasStyleEdit::PatternMode(None),
-                            CanvasStyleEdit::PatternColor(None),
-                            CanvasStyleEdit::Tile(None),
-                        ],
-                        cx,
-                    );
+                    this.write(CanvasStyleEdit::CLEAR, cx);
                 }))
         });
         let close = ui::mini_button(
