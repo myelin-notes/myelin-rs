@@ -435,62 +435,23 @@ fn a_left_drag_pans_while_space_is_held() {
     ui.press("v");
     let offset = |ui: &mut Harness| state(ui, |_, s| s.camera.offset);
     let from = offset(&mut ui);
-    let send = |ui: &mut Harness, event: PlatformInput| {
-        ui.cx
-            .update_window(ui.window, |_, window, cx| {
-                window.dispatch_event(event, cx);
-            })
-            .unwrap();
-        ui.frame();
-    };
-    let drag = |ui: &mut Harness| {
-        let (a, b) = (point(px(400.), px(300.)), point(px(450.), px(320.)));
-        send(
-            ui,
-            PlatformInput::MouseDown(gpui::MouseDownEvent {
-                position: a,
-                button: MouseButton::Left,
-                click_count: 1,
-                ..Default::default()
-            }),
-        );
-        send(
-            ui,
-            PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                position: b,
-                pressed_button: Some(MouseButton::Left),
-                ..Default::default()
-            }),
-        );
-        send(
-            ui,
-            PlatformInput::MouseUp(gpui::MouseUpEvent {
-                position: b,
-                button: MouseButton::Left,
-                click_count: 1,
-                ..Default::default()
-            }),
-        );
-    };
+    let drag = |ui: &mut Harness| ui.drag(point(px(400.), px(300.)), point(px(450.), px(320.)));
     let space = Keystroke::parse("space").unwrap();
     let down = PlatformInput::KeyDown(gpui::KeyDownEvent {
         keystroke: space.clone(),
         is_held: false,
         prefer_character_input: false,
     });
-    send(&mut ui, down.clone());
+    ui.send(down.clone());
     drag(&mut ui);
     let panned = offset(&mut ui);
     assert_eq!([panned[0] - from[0], panned[1] - from[1]], [50., 20.]);
-    send(
-        &mut ui,
-        PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: space }),
-    );
+    ui.send(PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke: space }));
     drag(&mut ui);
     assert_eq!(offset(&mut ui), panned);
 
     // Something else takes the keys before the release, which then never reaches the canvas.
-    send(&mut ui, down);
+    ui.send(down);
     let canvas = ui
         .cx
         .update_window(ui.window, |_, window, cx| {
@@ -506,6 +467,68 @@ fn a_left_drag_pans_while_space_is_held() {
     ui.frame();
     drag(&mut ui);
     assert_eq!(offset(&mut ui), panned);
+}
+
+fn rebound_keys_and_buttons_run_canvas_actions() {
+    let mut ui = open();
+    let bind = |ui: &mut Harness, binds: serde_json::Value| {
+        ui.cx
+            .update(|cx| cx.set_global(editor::Keybinds::from_json(&binds)));
+    };
+    let (a, b) = (point(px(400.), px(300.)), point(px(450.), px(320.)));
+    // How far a left drag pans.
+    let drag = |ui: &mut Harness| {
+        let from = state(ui, |_, s| s.camera.offset);
+        ui.drag(a, b);
+        let to = state(ui, |_, s| s.camera.offset);
+        [to[0] - from[0], to[1] - from[1]]
+    };
+
+    bind(
+        &mut ui,
+        serde_json::json!({
+            "canvas:pan": {"key": "Mouse3"},
+            "canvas:tool-highlighter": {"key": "Mouse2"},
+            "canvas:tool-pen": {"key": "ArrowUp", "shift": true},
+        }),
+    );
+    ui.press("v");
+    let back = MouseButton::Navigate(gpui::NavigationDirection::Back);
+    ui.mouse_down(back, a);
+    assert_eq!(drag(&mut ui), [50., 20.]);
+    ui.mouse_up(back, a);
+    assert_eq!(drag(&mut ui), [0., 0.]);
+
+    let tool = |ui: &mut Harness| state(ui, |_, s| s.tool);
+    ui.mouse_down(MouseButton::Right, a);
+    ui.mouse_up(MouseButton::Right, a);
+    assert_eq!(tool(&mut ui), Tool::Highlighter);
+    ui.press("p");
+    assert_eq!(tool(&mut ui), Tool::Highlighter);
+    ui.press("shift-up");
+    assert_eq!(tool(&mut ui), Tool::Pen);
+
+    // The key-up of a Command combo never comes; Command's own release has to do.
+    bind(
+        &mut ui,
+        serde_json::json!({"canvas:pan": {"key": "g", "mod": true}}),
+    );
+    ui.press("v");
+    let modifiers = gpui::Modifiers::secondary_key();
+    ui.send(PlatformInput::ModifiersChanged(
+        gpui::ModifiersChangedEvent {
+            modifiers,
+            ..Default::default()
+        },
+    ));
+    ui.send(PlatformInput::KeyDown(gpui::KeyDownEvent {
+        keystroke: Keystroke::parse("secondary-g").unwrap(),
+        is_held: false,
+        prefer_character_input: false,
+    }));
+    assert_eq!(drag(&mut ui), [50., 20.]);
+    ui.send(PlatformInput::ModifiersChanged(Default::default()));
+    assert_eq!(drag(&mut ui), [0., 0.]);
 }
 
 fn the_text_tool_gives_a_box_the_stored_style_and_the_bar_restyles_it() {
@@ -742,6 +765,10 @@ fn main() {
         (
             "keys_pick_tools_and_leave_typing_alone",
             keys_pick_tools_and_leave_typing_alone,
+        ),
+        (
+            "rebound_keys_and_buttons_run_canvas_actions",
+            rebound_keys_and_buttons_run_canvas_actions,
         ),
         (
             "a_left_drag_pans_while_space_is_held",

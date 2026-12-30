@@ -1,6 +1,7 @@
 pub mod blocks;
 mod gpu;
 pub mod ink;
+pub mod keybinds;
 pub mod palette;
 pub use myelin_core::pen;
 mod render;
@@ -15,6 +16,7 @@ pub use blocks::audio::transcribe::set_model as set_transcription_model;
 pub use blocks::code::runs::Gate;
 pub use blocks::flag::{FlagHost, TypeTest, set_flag_types};
 pub use blocks::image::{Fetched, ImageFetcher, MAX_URL_BYTES};
+pub use keybinds::Keybinds;
 pub use myelin_core::camera::Rect;
 pub use myelin_core::doc::{CanvasColorMode, CanvasPattern};
 pub use myelin_core::repository::new_uuid;

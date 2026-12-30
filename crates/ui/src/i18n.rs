@@ -269,6 +269,11 @@ pub fn locale(cx: &App) -> &'static str {
     cx.global::<Current>().0.locale
 }
 
+/// For keys made at run time; use [`t!`](crate::t) for the rest.
+pub fn lookup(cx: &App, key: &str) -> SharedString {
+    cx.global::<Current>().0.text(key, None, &[])
+}
+
 impl Key {
     pub fn get(self, cx: &App, args: &[(&str, &dyn Display)]) -> SharedString {
         cx.global::<Current>().0.text(self.0, None, args)

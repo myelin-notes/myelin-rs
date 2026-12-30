@@ -4,6 +4,7 @@ pub mod dates;
 pub mod flags;
 #[cfg(not(target_family = "wasm"))]
 pub mod home;
+mod keybinds;
 #[cfg(not(target_family = "wasm"))]
 pub mod models;
 #[cfg(not(target_family = "wasm"))]
@@ -86,6 +87,7 @@ pub fn run() -> gpui::ApplicationHandle {
         flags::follow(&sync::init(repository::load_config(&prefs), cx), cx);
         #[cfg(not(target_family = "wasm"))]
         models::apply(&prefs);
+        cx.set_global(prefs::keybinds(&prefs));
         cx.set_global(prefs);
         #[cfg(not(any(target_family = "wasm", target_os = "ios", target_os = "android")))]
         cx.set_global(editor::Gate(|cx| {

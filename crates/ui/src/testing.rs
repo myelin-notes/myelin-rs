@@ -184,6 +184,44 @@ impl Harness {
         self.act(id, accesskit::Action::Click, None);
     }
 
+    pub fn send(&mut self, event: gpui::PlatformInput) {
+        self.cx
+            .update_window(self.window, |_, window, cx| {
+                window.dispatch_event(event, cx);
+            })
+            .expect("window");
+        self.frame();
+    }
+
+    pub fn mouse_down(&mut self, button: gpui::MouseButton, at: gpui::Point<gpui::Pixels>) {
+        self.send(gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+            button,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        }));
+    }
+
+    pub fn mouse_up(&mut self, button: gpui::MouseButton, at: gpui::Point<gpui::Pixels>) {
+        self.send(gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
+            button,
+            position: at,
+            click_count: 1,
+            ..Default::default()
+        }));
+    }
+
+    /// Moves a mouse whose left button is held from `from` to `to`, then lets go.
+    pub fn drag(&mut self, from: gpui::Point<gpui::Pixels>, to: gpui::Point<gpui::Pixels>) {
+        self.mouse_down(gpui::MouseButton::Left, from);
+        self.send(gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+            position: to,
+            pressed_button: Some(gpui::MouseButton::Left),
+            ..Default::default()
+        }));
+        self.mouse_up(gpui::MouseButton::Left, to);
+    }
+
     /// A real left mouse press and release at `at`, so bubbling and hitboxes apply.
     pub fn mouse_click(&mut self, at: gpui::Point<gpui::Pixels>) {
         self.cx

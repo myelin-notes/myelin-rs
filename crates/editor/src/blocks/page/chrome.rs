@@ -139,18 +139,20 @@ impl Chrome {
         Ref::map(self.st.borrow(), |s| &s.find)
     }
 
-    /// Runs the shortcut keys of the find bar that are not text input; `true` when the key was used.
+    pub fn open_find(&self) {
+        let mut st = self.st.borrow_mut();
+        st.find.open = true;
+        st.input.take();
+    }
+
+    /// Steps the find bar back on Shift+Enter, which is not text input; `true` when the key was used.
     pub fn key(&self, e: &KeyDownEvent) -> bool {
         let mut st = self.st.borrow_mut();
-        match e.keystroke.key.as_str() {
-            "f" if e.keystroke.modifiers.secondary() => {
-                st.find.open = true;
-                st.input.take();
-            }
-            "enter" if st.find.open && e.keystroke.modifiers.shift => st.find.step(true),
-            _ => return false,
+        let back = st.find.open && e.keystroke.key == "enter" && e.keystroke.modifiers.shift;
+        if back {
+            st.find.step(true);
         }
-        true
+        back
     }
 
     /// The chrome elements for this frame, and an export the user asked for.

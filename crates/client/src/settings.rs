@@ -34,10 +34,15 @@ enum Section {
     Transcription,
     #[cfg(not(target_family = "wasm"))]
     Sync,
+    #[cfg_attr(
+        any(target_os = "ios", target_os = "android"),
+        expect(dead_code, reason = "not listed there")
+    )]
+    Keybinds,
     About,
 }
 
-// The legacy web app had no GitHub sync, so the wasm build has no Sync section either.
+// The legacy web app had no GitHub sync, so the wasm build has no Sync section either, and the legacy mobile apps had no Keybinds.
 const SECTIONS: &[Section] = &[
     Section::Appearance,
     Section::Language,
@@ -46,6 +51,8 @@ const SECTIONS: &[Section] = &[
     Section::Transcription,
     #[cfg(not(target_family = "wasm"))]
     Section::Sync,
+    #[cfg(not(any(target_os = "ios", target_os = "android")))]
+    Section::Keybinds,
     Section::About,
 ];
 
@@ -59,6 +66,7 @@ impl Section {
             Section::Transcription => "transcription",
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => "sync",
+            Section::Keybinds => "keybinds",
             Section::About => "about",
         }
     }
@@ -72,6 +80,7 @@ impl Section {
             Section::Transcription => icons::MIC,
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => icons::CLOUD,
+            Section::Keybinds => icons::KEYBOARD,
             Section::About => icons::INFO,
         }
     }
@@ -85,6 +94,7 @@ impl Section {
             Section::Transcription => ui::t!(cx, settings.transcription.title),
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => ui::t!(cx, settings.repository.title),
+            Section::Keybinds => ui::t!(cx, settings.keybinds.title),
             Section::About => ui::t!(cx, settings.about.title),
         }
     }
@@ -92,6 +102,7 @@ impl Section {
     fn eyebrow(self, cx: &App) -> Option<SharedString> {
         match self {
             Section::Appearance => None,
+            Section::Keybinds => None,
             Section::Language => Some(ui::t!(cx, settings.language.eyebrow)),
             Section::Input => Some(ui::t!(cx, settings.input.eyebrow)),
             #[cfg(not(target_family = "wasm"))]
@@ -134,6 +145,7 @@ pub struct Settings {
     repository: Entity<crate::repository::RepositoryView>,
     #[cfg(not(target_family = "wasm"))]
     transcription: Entity<crate::transcription::TranscriptionView>,
+    keybinds: Entity<crate::keybinds::KeybindsView>,
 }
 
 impl Settings {
@@ -157,14 +169,14 @@ impl Settings {
             repository: cx.new(crate::repository::RepositoryView::new),
             #[cfg(not(target_family = "wasm"))]
             transcription: cx.new(crate::transcription::TranscriptionView::new),
+            keybinds: cx.new(|_| crate::keybinds::KeybindsView::default()),
         }
     }
 
     pub fn closed(&mut self, cx: &mut Context<Self>) {
         #[cfg(not(target_family = "wasm"))]
         self.repository.update(cx, |r, cx| r.sign_in_abandoned(cx));
-        #[cfg(target_family = "wasm")]
-        let _ = cx;
+        self.keybinds.update(cx, |k, cx| k.cancel(cx));
         (self.fly, self.pinned) = (None, None);
     }
 
@@ -337,11 +349,28 @@ impl Settings {
             Section::Input => vec![self.pen_row(th, layout, cx)],
             #[cfg(not(target_family = "wasm"))]
             Section::Transcription => {
-                return self.titled(s, th, self.transcription.clone().into_any_element(), cx);
+                return self.titled(
+                    s,
+                    th,
+                    None,
+                    self.transcription.clone().into_any_element(),
+                    cx,
+                );
             }
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => {
-                return self.titled(s, th, self.repository.clone().into_any_element(), cx);
+                return self.titled(
+                    s,
+                    th,
+                    None,
+                    self.repository.clone().into_any_element(),
+                    cx,
+                );
+            }
+            Section::Keybinds => {
+                let reset = crate::keybinds::reset_all(th, cx).into_any_element();
+                let body = self.keybinds.clone().into_any_element();
+                return self.titled(s, th, Some(reset), body, cx);
             }
             Section::About => vec![
                 ui::controls::setting_row(
@@ -369,21 +398,27 @@ impl Settings {
                 .child(self.canvas_style.clone())
                 .into_any_element();
         }
-        self.titled(s, th, body, cx)
+        self.titled(s, th, None, body, cx)
     }
 
     fn titled(
         &self,
         s: Section,
         th: &Theme,
+        control: Option<gpui::AnyElement>,
         body: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(format!("settings-{}", s.id()))
             .child(
-                th.text(div().mb(px(4.)), &th.recipes.text.title)
-                    .child(s.title(cx)),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb(px(4.))
+                    .child(th.text(div(), &th.recipes.text.title).child(s.title(cx)))
+                    .children(control),
             )
             .children(
                 s.eyebrow(cx)

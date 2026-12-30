@@ -1722,6 +1722,7 @@ dependencies = [
  "raw-window-handle",
  "rayon",
  "resvg",
+ "serde",
  "serde_json",
  "ui",
  "unicode-segmentation",

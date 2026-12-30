@@ -1,8 +1,8 @@
 #[cfg(not(target_family = "wasm"))]
 use std::path::PathBuf;
 
-use editor::{CanvasColorMode, CanvasImage, CanvasPattern, DeviceCanvasStyle};
-use gpui::Global;
+use editor::{CanvasColorMode, CanvasImage, CanvasPattern, DeviceCanvasStyle, Keybinds};
+use gpui::{App, Global};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
 
@@ -106,6 +106,21 @@ pub fn set_canvas_style(prefs: &mut Prefs, style: &DeviceCanvasStyle) {
             prefs.set(IMAGE, stored);
         }
     }
+}
+
+const KEYBINDS: &str = "keybindings";
+
+pub fn keybinds(prefs: &Prefs) -> Keybinds {
+    Keybinds::from_json(&prefs.get(KEYBINDS).unwrap_or_default())
+}
+
+/// Changes the keybinds for every window and keeps them.
+pub fn edit_keybinds(cx: &mut App, f: impl FnOnce(&mut Keybinds)) {
+    let mut keybinds = Keybinds::get(cx).clone();
+    f(&mut keybinds);
+    cx.global_mut::<Prefs>().set(KEYBINDS, keybinds.to_json());
+    cx.set_global(keybinds);
+    cx.refresh_windows();
 }
 
 fn parse(raw: &str) -> Option<Map<String, Value>> {

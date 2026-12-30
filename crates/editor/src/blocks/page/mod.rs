@@ -1048,7 +1048,7 @@ impl PageRenderer {
                     l.hit([w[0] - rect[0], w[1] - rect[1]]).pos
                 });
                 let (ed, view) = (PageEdit::new(doc, id, at), cx.entity().downgrade());
-                let state = cx.new(|cx| PageEditor::new(view, ed, cx.focus_handle()));
+                let state = cx.new(|cx| PageEditor::new(view, ed, cx));
                 let focus = state.read(cx).focus.clone();
                 window.focus(&focus, cx);
                 self.state = Some(state.clone());

@@ -112,6 +112,15 @@ icons! {
     HOUSE = "house",
     FILE_QUESTION = "file-question",
     LIST = "list",
+    KEYBOARD = "keyboard",
+    RESET = "rotate-ccw",
+    PAN = "hand",
+    PEN_TOOL = "pen-tool",
+    BOLD = "bold",
+    ITALIC = "italic",
+    UNDERLINE = "underline",
+    STRIKETHROUGH = "strikethrough",
+    CODE = "code",
 }
 
 pub fn assets() -> AssetRegistry {
@@ -372,6 +381,19 @@ pub fn label_button(
     press(base, selected, 0.97, th)
 }
 
+/// Puts a shortcut in `el`. The mono font squeezes macOS's modifier symbols into a letter's width, so those take the system's.
+pub fn key_text(el: Div, keys: SharedString) -> Div {
+    el.when(keys.contains(['⌘', '⇧', '⌥']), |d| {
+        d.font_family(".SystemUIFont").text_size(px(13.))
+    })
+    .child(keys)
+}
+
+pub fn keycap(keys: SharedString, look: &Look, th: &Theme) -> Div {
+    let cap = div().flex().items_center().justify_center();
+    key_text(th.look(cap, look), keys)
+}
+
 struct Tip {
     label: SharedString,
     key: Option<SharedString>,
@@ -399,31 +421,23 @@ impl Render for Tip {
             &t.look,
         )
         .child(self.label.clone())
-        .children(self.key.clone().map(|k| {
-            th.look(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .min_w(px(18.))
-                    .h(px(18.))
-                    .px(px(5.)),
-                &t.kbd,
-            )
-            .child(k)
-        }))
+        .children(
+            self.key
+                .clone()
+                .map(|k| keycap(k, &t.kbd, &th).min_w(px(18.)).h(px(18.)).px(px(5.))),
+        )
     }
 }
 
 pub fn tip(
     label: impl Into<SharedString>,
-    key: Option<&'static str>,
+    key: Option<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let label = label.into();
     move |_, cx| {
         cx.new(|_| Tip {
             label: label.clone(),
-            key: key.map(Into::into),
+            key: key.clone(),
         })
         .into()
     }

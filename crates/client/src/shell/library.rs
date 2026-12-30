@@ -16,6 +16,7 @@ use crate::{
 gpui::actions!(tabs, [CloseTab]);
 
 pub fn bind_keys(cx: &mut App) {
+    // `Action::CloseTab` keeps other actions off this key.
     cx.bind_keys([gpui::KeyBinding::new("secondary-w", CloseTab, None)]);
     // For the whole app, since a window only hears actions while what has its focus is drawn.
     cx.on_action(|_: &CloseTab, cx| {

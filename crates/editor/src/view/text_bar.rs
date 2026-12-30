@@ -68,16 +68,15 @@ impl CanvasView {
         cx.notify();
     }
 
-    pub(super) fn toggle_box(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn toggle_box(
+        &mut self,
+        toggled: fn(&Marks) -> MarkEdit,
+        cx: &mut Context<Self>,
+    ) -> bool {
         let Some(id) = self.styled_box() else {
             return false;
         };
-        let marks = self.box_marks(id, cx);
-        let edit = match key {
-            "b" => MarkEdit::Bold(!marks.bold),
-            _ => MarkEdit::Italic(!marks.italic),
-        };
-        self.style_box(id, edit, cx);
+        self.style_box(id, toggled(&self.box_marks(id, cx)), cx);
         true
     }
 

@@ -5,10 +5,10 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardEntry, ColorExt, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, UTF16Selection, WeakEntity, Window, canvas, div, point,
-    px, size,
+    InteractiveElement, IntoElement, KeyBinding, Keystroke, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, UTF16Selection, WeakEntity, Window,
+    canvas, div, point, px, size,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, actions::*, text_area};
 use myelin_core::{
@@ -22,6 +22,7 @@ use ui::{Theme, color_picker::srgb, icons};
 
 use crate::{
     blocks::text::controls::{Controls, MONO_STACK, Menu, SERIF, TextEdit, pressable},
+    keybinds::{Action, Keybinds},
     palette::{PRESETS, Palette},
 };
 
@@ -122,11 +123,6 @@ gpui::actions!(
         PageDown,
         SelectPageUp,
         SelectPageDown,
-        Bold,
-        Italic,
-        Code,
-        Strike,
-        Underline,
         Link
     ]
 );
@@ -145,11 +141,6 @@ pub fn bindings() -> Vec<KeyBinding> {
         .with::<PageDown>("pagedown")
         .with::<SelectPageUp>("shift-pageup")
         .with::<SelectPageDown>("shift-pagedown")
-        .with::<Bold>("secondary-b")
-        .with::<Italic>("secondary-i")
-        .with::<Underline>("secondary-u")
-        .with::<Code>("secondary-e")
-        .with::<Strike>("secondary-shift-x")
         .with::<Link>("secondary-k")
         .as_keybindings(Some(CONTEXT))
         .collect();
@@ -200,10 +191,19 @@ pub struct PageEditor {
     type_ahead: Option<(String, Instant)>,
     pub(super) saved_colors: Vec<[u8; 3]>,
     pub(super) figure: Option<super::figure::Resize>,
+    _formatting: gpui::Subscription,
 }
 
 impl PageEditor {
-    pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, focus: FocusHandle) -> Self {
+    pub fn new(view: WeakEntity<CanvasView>, ed: PageEdit, cx: &mut Context<Self>) -> Self {
+        let focus = cx.focus_handle();
+        let (me, page) = (cx.weak_entity(), focus.clone());
+        // Ahead of the page's own bindings, so formatting can take one of their keys.
+        let formatting = cx.intercept_keystrokes(move |e, window, cx| {
+            if page.is_focused(window) {
+                me.update(cx, |s, cx| s.format_key(&e.keystroke, cx)).ok();
+            }
+        });
         Self {
             view,
             ed,
@@ -223,6 +223,16 @@ impl PageEditor {
             type_ahead: None,
             saved_colors: Vec::new(),
             figure: None,
+            _formatting: formatting,
+        }
+    }
+
+    fn format_key(&mut self, pressed: &Keystroke, cx: &mut Context<Self>) {
+        let press = pressed.into();
+        let marks: Vec<_> = Keybinds::get(cx).pressed(&press).filter_map(mark).collect();
+        for mark in marks {
+            cx.stop_propagation();
+            self.command(cx, |ed, doc| ed.toggle(doc, mark));
         }
     }
 
@@ -683,6 +693,17 @@ fn button(
     pressable(b, run)
 }
 
+fn mark(action: Action) -> Option<Mark> {
+    Some(match action {
+        Action::Bold => Mark::Bold,
+        Action::Italic => Mark::Italic,
+        Action::Underline => Mark::Underline,
+        Action::Strikethrough => Mark::Strike,
+        Action::Code => Mark::Code,
+        _ => return None,
+    })
+}
+
 impl PageEditor {
     /// The editing surface for the frame: selection and caret painting, pointer and input-method wiring, key actions, the slash menu and the selection toolbar.
     pub fn element(
@@ -979,16 +1000,6 @@ impl PageEditor {
             .command(cx, |ed, doc| ed.undo(doc, false)));
         root = on!(root, e, w, Redo, |s, w, cx| s
             .command(cx, |ed, doc| ed.undo(doc, true)));
-        root = on!(root, e, w, Bold, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Bold)));
-        root = on!(root, e, w, Italic, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Italic)));
-        root = on!(root, e, w, Underline, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Underline)));
-        root = on!(root, e, w, Code, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Code)));
-        root = on!(root, e, w, Strike, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Strike)));
         root = on!(root, e, w, Link, |s, w, cx| s
             .command(cx, |ed, doc| ed.link(doc)));
         root = on!(root, e, w, ShowCharacterPalette, |s, w, cx| w

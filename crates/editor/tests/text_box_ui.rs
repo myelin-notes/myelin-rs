@@ -167,6 +167,14 @@ fn arrows_and_shift_click_cross_rows_of_different_heights() {
     ui.press("cmd-b");
     let runs = edit(&mut ui, |doc, _| doc.text_block_runs(id).expect("runs"));
     assert!(runs.iter().all(|(_, m)| m.bold), "{runs:?}");
+
+    // The field's own key for copying.
+    let binds = serde_json::json!({"editor:italic": {"key": "c", "mod": true}});
+    ui.cx
+        .update(|cx| cx.set_global(editor::Keybinds::from_json(&binds)));
+    ui.press("secondary-c");
+    let runs = edit(&mut ui, |doc, _| doc.text_block_runs(id).expect("runs"));
+    assert!(runs.iter().all(|(_, m)| m.italic), "{runs:?}");
 }
 
 fn a_large_run_wraps_the_input_where_it_wraps_the_box() {
