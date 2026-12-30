@@ -9,13 +9,13 @@ use std::{
 
 use client::{
     prefs::Prefs,
+    shell::LibraryShell,
     sidebar::{
         HOVER_OPEN, SEARCH_DEBOUNCE, SIDEBAR_WIDTH, Sidebar, TAGS_HEIGHT,
         TEMPLATES_PLACEHOLDER, Tree, match_ranges,
     },
     store::{LibraryStore, UNDO_WINDOW},
     sync,
-    tab_bar::Shell,
     workspace::{self, Workspace},
 };
 use editor::Editor;
@@ -131,7 +131,7 @@ fn setup_required_leads_to_the_repository_settings() {
 
 /// The handles come first: the app checks on drop that none outlive it.
 struct Desk {
-    shell: Entity<Shell>,
+    shell: Entity<LibraryShell>,
     sidebar: Entity<Sidebar>,
     workspace: Entity<Workspace>,
     store: Entity<LibraryStore>,
@@ -173,7 +173,7 @@ fn start_as(
                 cx.set_global(ui::ForceLayout(layout));
             }
             editor::bind_text_input_keys(cx);
-            client::tab_bar::bind_keys(cx);
+            client::shell::bind_keys(cx);
             cx.set_global(Prefs::open(prefs));
             cx.set_reduce_motion(true);
             sync::init(config, cx);
@@ -181,8 +181,8 @@ fn start_as(
         |window, cx| {
             let editor = cx.new(|cx| Editor::new(window, cx));
             let workspace = workspace::init(&editor, window, cx);
-            let shell = cx.new(|cx| Shell::new(editor.clone(), window, cx));
-            let sidebar = shell.read(cx).sidebar().unwrap().clone();
+            let shell = cx.new(|cx| LibraryShell::new(workspace.clone(), window, cx));
+            let sidebar = shell.read(cx).sidebar().clone();
             let store = workspace.read(cx).library_store().clone();
             parts = Some((shell.clone(), sidebar, workspace, store, editor));
             shell

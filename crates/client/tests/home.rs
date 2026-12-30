@@ -7,9 +7,9 @@ use std::{
 
 use client::{
     prefs::Prefs,
+    shell::LibraryShell,
     store::{LibraryStore, UNDO_WINDOW},
     sync,
-    tab_bar::Shell,
     workspace::{self, OpenError, OpenState, Workspace},
     writer::Touched,
 };
@@ -89,7 +89,7 @@ fn start_with(
         |window, cx| {
             let editor = cx.new(|cx| Editor::new(window, cx));
             let workspace = workspace::init(&editor, window, cx);
-            let shell = cx.new(|cx| Shell::new(editor.clone(), window, cx));
+            let shell = cx.new(|cx| LibraryShell::new(workspace.clone(), window, cx));
             let store = workspace.read(cx).library_store().clone();
             parts = Some((workspace, store, editor));
             shell
@@ -788,8 +788,8 @@ fn measure() {
                 sync::init(RepositoryConfig::Local, cx);
                 let editor = cx.new(|cx| Editor::new(window, cx));
                 let workspace = workspace::init(&editor, window, cx);
-                parts = Some(workspace);
-                let shell = cx.new(|cx| Shell::new(editor.clone(), window, cx));
+                parts = Some(workspace.clone());
+                let shell = cx.new(|cx| LibraryShell::new(workspace.clone(), window, cx));
                 built = began.unwrap().elapsed();
                 shell
             },

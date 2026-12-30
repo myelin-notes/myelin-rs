@@ -591,7 +591,7 @@ impl Render for Settings {
         let rail = wide.then(|| {
             div()
                 .absolute()
-                .top(px(crate::tab_bar::HEIGHT))
+                .top(px(crate::shell::HEIGHT))
                 .left_0()
                 .right_0()
                 .px(gutter)
@@ -617,10 +617,10 @@ impl Render for Settings {
             .relative()
             .size_full()
             .bg(p.page)
-            .pt(px(crate::tab_bar::HEIGHT))
+            .pt(px(crate::shell::HEIGHT))
             // Before the scroller so Tab reaches it first; the scroller has no fill and doesn't block its clicks.
             .children(rail)
             .child(column)
-            .children(bar.map(|b| b.top(px(crate::tab_bar::HEIGHT))))
+            .children(bar.map(|b| b.top(px(crate::shell::HEIGHT))))
     }
 }

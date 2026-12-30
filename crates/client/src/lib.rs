@@ -10,11 +10,11 @@ pub mod prefs;
 #[cfg(not(target_family = "wasm"))]
 pub mod repository;
 pub mod settings;
+pub mod shell;
 #[cfg(not(target_family = "wasm"))]
 pub mod sidebar;
 #[cfg(not(target_family = "wasm"))]
 pub mod store;
-pub mod tab_bar;
 #[cfg(not(target_family = "wasm"))]
 pub mod tab_strip;
 #[cfg(not(target_family = "wasm"))]
@@ -87,7 +87,7 @@ pub fn run() -> gpui::ApplicationHandle {
         }));
         editor::bind_text_input_keys(cx);
         #[cfg(not(target_family = "wasm"))]
-        tab_bar::bind_keys(cx);
+        shell::bind_keys(cx);
         open_window(None, cx).unwrap();
         cx.activate(true);
     })
@@ -148,7 +148,10 @@ pub fn open_window(from: Option<(AnyWindowHandle, &str)>, cx: &mut App) -> gpui:
                     );
                 })
                 .detach();
-                tab_bar::Shell::new(editor, window, cx)
+                #[cfg(not(target_family = "wasm"))]
+                return shell::LibraryShell::new(workspace.clone(), window, cx);
+                #[cfg(target_family = "wasm")]
+                return shell::EditorShell::new(editor, window, cx);
             });
             #[cfg(not(target_family = "wasm"))]
             if let Some((_, id)) = from {
