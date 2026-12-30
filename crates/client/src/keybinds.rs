@@ -206,32 +206,16 @@ fn copy(action: Action, part: &str, cx: &App) -> SharedString {
 
 pub fn reset_all(th: &Theme, cx: &App) -> Stateful<Div> {
     let on = Keybinds::get(cx).is_rebound();
-    let p = &th.tokens.palette;
-    let (fg, hover) = (p.fg, p.hover);
-    let label = ui::t!(cx, settings.keybinds.resetAll);
-    let button = ui::named(
-        div(),
-        Role::Button,
+    ui::action_button(
         "settings-keybinds-reset",
-        label.clone(),
+        ui::t!(cx, settings.keybinds.resetAll),
+        icons::RESET,
+        !on,
+        th,
     )
-    .flex()
-    .items_center()
-    .gap(px(6.))
-    .px(px(10.))
-    .py(px(6.))
-    .rounded(px(8.))
-    .border_1()
-    .border_color(p.border_strong)
-    .child(icon(icons::RESET, px(12.), p.muted))
-    .child(th.text(div(), &th.recipes.text.muted).child(label));
-    if !on {
-        return button.aria_disabled(true).opacity(0.4);
-    }
-    ui::focusable(button, th)
-        .cursor_pointer()
-        .hover_style(move |s| s.bg(hover).text_color(fg))
-        .on_click(|_, _, cx| edit_keybinds(cx, Keybinds::reset))
+    .when(on, |b| {
+        b.on_click(|_, _, cx| edit_keybinds(cx, Keybinds::reset))
+    })
 }
 
 impl Render for KeybindsView {

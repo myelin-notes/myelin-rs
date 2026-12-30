@@ -77,3 +77,21 @@ pub fn button_with_icon(
     .children(glyph.map(|g| icon(g, th.tokens.space.icon_sm, tint)))
     .child(label)
 }
+
+pub fn action_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    glyph: &'static str,
+    disabled: bool,
+    th: &Theme,
+) -> Stateful<Div> {
+    let b = button_with_icon(id, label, Some(glyph), false, th);
+    if disabled {
+        b.aria_disabled(true)
+            .tab_stop(false)
+            .opacity(0.4)
+            .cursor_default()
+    } else {
+        b
+    }
+}

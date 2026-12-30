@@ -672,24 +672,6 @@ fn note(th: &Theme, text: SharedString) -> Div {
     .child(text)
 }
 
-fn action(
-    th: &Theme,
-    id: &'static str,
-    label: SharedString,
-    glyph: &'static str,
-    disabled: bool,
-) -> gpui::Stateful<Div> {
-    let b = ui::button_with_icon(id, label, Some(glyph), false, th);
-    if disabled {
-        b.aria_disabled(true)
-            .tab_stop(false)
-            .opacity(0.4)
-            .cursor_default()
-    } else {
-        b
-    }
-}
-
 impl RepositoryView {
     #[allow(clippy::too_many_arguments)]
     fn kind_card(
@@ -810,12 +792,12 @@ impl RepositoryView {
                 )
             };
             control = control.child(badge).child(
-                action(
-                    th,
+                ui::action_button(
                     "settings-sync-sign-out",
                     ui::t!(cx, settings.repository.auth.buttons.signOut),
                     icons::LOG_OUT,
                     false,
+                    th,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.sign_out(cx))),
             );
@@ -829,22 +811,22 @@ impl RepositoryView {
                     reduce,
                 ))
                 .child(
-                    action(
-                        th,
+                    ui::action_button(
                         "settings-sync-cancel",
                         ui::t!(cx, common.cancel),
                         icons::CLOSE,
                         false,
+                        th,
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))),
                 );
         } else {
-            let button = action(
-                th,
+            let button = ui::action_button(
                 "settings-sync-sign-in",
                 ui::t!(cx, settings.repository.auth.buttons.signIn),
                 icons::EXTERNAL_LINK,
                 !available,
+                th,
             );
             control = control.child(if available {
                 button.on_click(cx.listener(|this, _, _, cx| this.sign_in(cx)))
