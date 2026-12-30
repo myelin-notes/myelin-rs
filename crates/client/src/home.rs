@@ -91,8 +91,8 @@ pub struct Home {
     /// Refreshes the cards' times.
     clock: Option<Task<()>>,
     repository: SharedRepositoryId,
-    /// How much of the window's width isn't this page's.
-    pub(crate) covered: f32,
+    /// The page's width, set by the shell.
+    pub(crate) width: f32,
 }
 
 impl EventEmitter<HomeEvent> for Home {}
@@ -172,7 +172,7 @@ impl Home {
             awaiting_focus: false,
             clock: None,
             repository: SharedRepositoryId::default(),
-            covered: 0.,
+            width: 0.,
         };
         // A new pane's file may already have failed to open.
         this.on_workspace(window, cx);
@@ -994,7 +994,7 @@ impl Render for Home {
         self.refresh(cx);
         let th = Theme::get(cx);
         let p = &th.tokens.palette;
-        let width = window.viewport_size().width.as_f32() - self.covered;
+        let width = self.width;
         let state = self.store.read(cx).state(cx);
         if self.awaiting_focus && state != LibraryState::Loading {
             cx.defer_in(window, |this, window, cx| {

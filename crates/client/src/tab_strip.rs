@@ -57,7 +57,7 @@ pub struct TabStrip {
     /// The tab last scrolled to.
     revealed: Option<TabId>,
     /// A page such as settings is over the tabs' content, so none of them shows.
-    pub(crate) covered: bool,
+    pub(crate) page_open: bool,
 }
 
 fn tab_id(id: &str) -> ElementId {
@@ -128,7 +128,7 @@ impl TabStrip {
             menu: None,
             keep_focus: None,
             revealed: None,
-            covered: false,
+            page_open: false,
         }
     }
 
@@ -551,7 +551,7 @@ impl Render for TabStrip {
                 self.scroll.scroll_to_item(at);
             }
         }
-        let selected = shown.filter(|_| !self.covered);
+        let selected = shown.filter(|_| !self.page_open);
         let ids: Rc<[ElementId]> = list.iter().map(|t| tab_id(&t.id)).collect();
         let items: Vec<_> = list
             .iter()

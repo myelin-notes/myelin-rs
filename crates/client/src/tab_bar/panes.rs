@@ -494,13 +494,13 @@ impl Shell {
                 ),
             });
             let content = if open {
-                settings.update(cx, |s, _| s.covered = width - w);
+                settings.update(cx, |s, _| s.width = w);
                 beside().top_0().child(settings)
             } else if at_home {
                 let page = if library_page {
                     gpui::AnyView::from(sidebar_view.clone())
                 } else {
-                    home.update(cx, |h, _| h.covered = width - w);
+                    home.update(cx, |h, _| h.width = w);
                     gpui::AnyView::from(home)
                 };
                 beside().top(bar_h).child(page)
@@ -540,7 +540,7 @@ impl Shell {
                 zone.min[1] = rect.max[1];
             }
             zones.push((id, zone));
-            strip.update(cx, |s, _| s.covered = open);
+            strip.update(cx, |s, _| s.page_open = open);
             let title_strip = self.strip_in_bar(id, strip, cx);
             let el = title_bar(&th)
                 .when(id == top_left, drag_window)

@@ -234,7 +234,7 @@ impl Shell {
                 cx,
             ),
         });
-        settings.update(cx, |s, _| s.covered = 0.);
+        settings.update(cx, |s, _| s.width = size.width.as_f32());
         let content = match open {
             true => settings.into_any_element(),
             false => editor.into_any_element(),
