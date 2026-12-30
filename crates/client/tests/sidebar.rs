@@ -30,6 +30,8 @@ use myelin_core::{
 };
 use ui::testing::{Harness, run};
 
+#[path = "sidebar/flags.rs"]
+mod flags;
 #[path = "sidebar/narrow.rs"]
 mod narrow;
 #[path = "sidebar/panes.rs"]
@@ -178,7 +180,8 @@ fn start_as(
             client::shell::bind_keys(cx);
             cx.set_global(Prefs::open(prefs));
             cx.set_reduce_motion(true);
-            sync::init(config, cx);
+            let sync = sync::init(config, cx);
+            client::flags::follow(&sync, cx);
         },
         |window, cx| {
             let editor = cx.new(|cx| Editor::new(window, cx));
@@ -1874,6 +1877,7 @@ fn main() {
     if std::env::var_os("MYELIN_MEASURE").is_some() {
         return run(&[("measure", measure), ("measure_narrow", narrow::measure)]);
     }
+    run(flags::CASES);
     run(narrow::CASES);
     run(tabs::CASES);
     run(panes::CASES);

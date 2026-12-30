@@ -5,6 +5,7 @@ use ui::Layout;
 
 use super::{Page, drag::Dragging};
 use crate::{
+    flags::FlagsPage,
     home::{Home, HomeEvent},
     panes::{PaneId, Rect, SplitId},
     settings::Settings,
@@ -56,18 +57,43 @@ pub struct LibraryShell {
     _escape: Subscription,
 }
 
+/// What can stand over a pane's tab.
+#[derive(Clone, Copy, PartialEq)]
+pub(super) enum PageKind {
+    Settings,
+    Flags,
+}
+
 pub(super) struct PaneViews {
     pub(super) id: PaneId,
     pub(super) editor: Entity<Editor>,
     pub(super) strip: Entity<TabStrip>,
     pub(super) home: Entity<Home>,
-    pub(super) page: Page,
+    pub(super) settings: Page,
+    /// Made anew each time it opens.
+    pub(super) flags: Option<Entity<FlagsPage>>,
     /// Around the content and the bar, to see the keyboard move into either.
     pub(super) body: FocusHandle,
     pub(super) bar: FocusHandle,
     /// No note is open, so the home page stands where the canvas would.
     pub(super) at_home: bool,
     _subscriptions: [Subscription; 5],
+}
+
+impl PaneViews {
+    pub(super) fn page(&self) -> Option<PageKind> {
+        match self.flags {
+            Some(_) => Some(PageKind::Flags),
+            None => self.settings.open.then_some(PageKind::Settings),
+        }
+    }
+
+    fn close_page(&mut self, cx: &mut App) {
+        self.settings.set(false, cx);
+        if let Some(flags) = self.flags.take() {
+            flags.update(cx, |f, cx| f.close(cx));
+        }
+    }
 }
 
 /// Nonzero, since 0 is the scope of the focused pane and all that is outside panes.
@@ -92,7 +118,7 @@ impl LibraryShell {
         .detach();
         cx.subscribe_in(&workspace, window, |this, _, event: &Opened, window, cx| {
             this.sync_panes(window, cx);
-            this.show_page(event.0, false, window, cx);
+            this.show_page(event.0, None, window, cx);
         })
         .detach();
         cx.observe_global::<editor::Insets>(|_, cx| cx.notify())
@@ -149,7 +175,7 @@ impl LibraryShell {
 
     /// The focused pane's.
     pub fn settings(&self) -> &Entity<Settings> {
-        &self.focused_views().page.settings
+        &self.focused_views().settings.settings
     }
 
     pub(super) fn views(&self, pane: PaneId) -> Option<&PaneViews> {
@@ -207,7 +233,8 @@ impl LibraryShell {
         ];
         Some(PaneViews {
             id,
-            page: Page::new(editor.clone(), cx),
+            settings: Page::new(editor.clone(), cx),
+            flags: None,
             editor,
             strip,
             home,
@@ -244,7 +271,7 @@ impl LibraryShell {
         self.panes.retain_mut(|p| {
             let keep = ids.contains(&p.id);
             if !keep {
-                p.page.set(false, cx);
+                p.close_page(cx);
                 ui::drop_focus_scope(scope(p.id), cx);
             }
             keep
@@ -263,7 +290,7 @@ impl LibraryShell {
                 let views = this.focused_views();
                 let lost = views.editor.read(cx).is_focused(window, cx)
                     || window.focused(cx).is_none();
-                if lost && !views.page.open {
+                if lost && views.page().is_none() {
                     this.focus_page(window, cx);
                 }
             });
@@ -299,7 +326,7 @@ impl LibraryShell {
     /// Hands the keys to what the focused pane shows.
     pub(super) fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let views = self.focused_views();
-        if views.page.open {
+        if views.page().is_some() {
             return window.focus(&views.body, cx);
         }
         if !views.at_home {
@@ -316,24 +343,33 @@ impl LibraryShell {
     pub(super) fn show_page(
         &mut self,
         pane: PaneId,
-        open: bool,
+        page: Option<PageKind>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let Some(views) = self.panes.iter_mut().find(|p| p.id == pane) else {
             return;
         };
-        if !views.page.set(open, cx) {
+        if views.page() == page {
             return;
         }
-        if !open && self.focused == pane {
+        views.close_page(cx);
+        match page {
+            Some(PageKind::Settings) => drop(views.settings.set(true, cx)),
+            Some(PageKind::Flags) => {
+                let workspace = self.workspace.clone();
+                views.flags = Some(cx.new(|cx| FlagsPage::new(workspace, window, cx)));
+            }
+            None => {}
+        }
+        if page.is_none() && self.focused == pane {
             self.focus_page(window, cx);
         }
         cx.notify();
     }
 
     fn reveal_repository(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.show_page(self.focused, true, window, cx);
+        self.show_page(self.focused, Some(PageKind::Settings), window, cx);
         self.settings()
             .clone()
             .update(cx, |s, cx| s.reveal_sync(window, cx));
@@ -341,8 +377,13 @@ impl LibraryShell {
 
     /// The system's back: a menu or dialog, then the search, then a folder, then the note.
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused_views().page.open {
-            return self.show_page(self.focused, false, window, cx);
+        if let Some(flags) = self.focused_views().flags.clone()
+            && flags.update(cx, |f, cx| f.back(window, cx))
+        {
+            return;
+        }
+        if self.focused_views().page().is_some() {
+            return self.show_page(self.focused, None, window, cx);
         }
         if self.focused_views().at_home && self.shows_library_page(cx) {
             let sidebar = self.sidebar.clone();
@@ -369,7 +410,7 @@ impl LibraryShell {
 
     fn can_back(&self, cx: &App) -> bool {
         let views = self.focused_views();
-        if views.page.open || !views.at_home {
+        if views.page().is_some() || !views.at_home {
             return true;
         }
         if self.shows_library_page(cx) {
@@ -381,8 +422,8 @@ impl LibraryShell {
 
     /// The page over the tab goes first, as in Tauri.
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused_views().page.open {
-            return self.back(window, cx);
+        if self.focused_views().page().is_some() {
+            return self.show_page(self.focused, None, window, cx);
         }
         self.workspace.clone().update(cx, |w, cx| {
             if let Some(key) = w.tabs().active().map(|t| t.key) {
@@ -406,7 +447,12 @@ impl LibraryShell {
                     self.focus_page(window, cx);
                 }
             }
-            SidebarEvent::Settings => self.show_page(self.focused, true, window, cx),
+            SidebarEvent::Settings => {
+                self.show_page(self.focused, Some(PageKind::Settings), window, cx)
+            }
+            SidebarEvent::Flags => {
+                self.show_page(self.focused, Some(PageKind::Flags), window, cx)
+            }
             SidebarEvent::Dismiss => self.close_drawer(true, window, cx),
             SidebarEvent::RepositorySettings => {
                 self.close_drawer(false, window, cx);

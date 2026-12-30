@@ -3,8 +3,8 @@ use super::*;
 /// A name being edited where the item is listed.
 pub(crate) struct Renaming {
     pub(crate) id: Arc<str>,
-    name: Arc<str>,
-    input: Entity<EditableTextState>,
+    pub(crate) name: Arc<str>,
+    pub(crate) input: Entity<EditableTextState>,
     /// A new note, whose template fields wait for its name.
     unfilled: bool,
     _blur: Subscription,

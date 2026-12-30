@@ -1,3 +1,4 @@
+mod page;
 mod tree;
 
 use std::{
@@ -14,6 +15,7 @@ use myelin_core::{
 };
 use serde_json::Value;
 
+pub use page::FlagsPage;
 pub use tree::{FlagTree, FlagsFilter, Row};
 
 use crate::{

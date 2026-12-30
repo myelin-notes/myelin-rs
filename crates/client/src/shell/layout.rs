@@ -9,7 +9,7 @@ use ui::{FormFactor, Layout, Theme, icons};
 
 use super::{
     HEIGHT, LibraryShell, TRAFFIC_LIGHT_INSET, bar_height, drag_window,
-    library::{PaneViews, scope},
+    library::{PageKind, PaneViews, scope},
     safe_area, settings_button, title_bar, window_controls,
 };
 use crate::{
@@ -160,7 +160,7 @@ impl Render for LibraryShell {
 }
 
 impl LibraryShell {
-    /// The settings page, the home page or the canvas.
+    /// The page over the tab, the home page or the canvas.
     fn pane_body(
         &self,
         plan: &Plan,
@@ -182,7 +182,7 @@ impl LibraryShell {
                 .right_0()
                 .left(px(r.min[0] - left))
         };
-        let shows_canvas = !views.page.open && !views.at_home;
+        let shows_canvas = views.page().is_none() && !views.at_home;
         views.editor.update(cx, |e, cx| match shows_canvas {
             false => e.hide(cx),
             true => e.set_area(
@@ -193,8 +193,12 @@ impl LibraryShell {
                 cx,
             ),
         });
-        let content = if views.page.open {
-            let settings = views.page.settings.clone();
+        let content = if let Some(flags) = &views.flags {
+            beside()
+                .top(plan.bar + plan.safe_top(r))
+                .child(flags.clone())
+        } else if views.settings.open {
+            let settings = views.settings.settings.clone();
             settings.update(cx, |s, _| s.width = w);
             beside().top_0().child(settings)
         } else if views.at_home {
@@ -264,20 +268,36 @@ impl LibraryShell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (id, open) = (views.id, views.page.open);
+        let (id, page) = (views.id, views.page());
         let (th, safe, phone) = (Theme::get(cx), safe_area(cx), Layout::get(cx).phone());
         let (first, last) = (id == plan.top_left, id == plan.top_right);
         let rect = plan.bar(id, r);
-        views.strip.update(cx, |s, _| s.page_open = open);
-        // A phone's settings button is on the library page, as in Tauri.
-        let settings = (last && !phone).then(|| {
-            let button = settings_button(open, &th, cx).on_click(cx.listener(
-                move |this, _, window, cx| {
+        views.strip.update(cx, |s, _| s.page_open = page.is_some());
+        // A phone's buttons for these are on the library page.
+        let pages = (last && !phone).then(|| {
+            let toggle = |button: gpui::Stateful<Div>, kind| {
+                button.on_click(cx.listener(move |this, _, window, cx| {
                     this.focus_pane(id, window, cx);
-                    this.show_page(id, !open, window, cx)
-                },
-            ));
-            div().flex().items_center().px_2().child(button)
+                    this.show_page(id, (page != Some(kind)).then_some(kind), window, cx)
+                }))
+            };
+            let flags = ui::mini_button(
+                "tab-bar-flags",
+                ui::t!(cx, flagsPage.title),
+                icons::FLAG,
+                page == Some(PageKind::Flags),
+                &th,
+                Layout::get(cx),
+            )
+            .occlude();
+            let settings = settings_button(page == Some(PageKind::Settings), &th, cx);
+            div()
+                .flex()
+                .items_center()
+                .gap(px(2.))
+                .px_2()
+                .child(toggle(flags, PageKind::Flags))
+                .child(toggle(settings, PageKind::Settings))
         });
         title_bar(&th)
             .when(first, drag_window)
@@ -293,7 +313,7 @@ impl LibraryShell {
             .when(plan.split && id != self.focused, |d| d.opacity(0.75))
             .track_focus(&views.bar)
             .on_any_mouse_down(|_, window, _| window.prevent_default())
-            .children(first.then(|| self.left_buttons(id, open, cx)))
+            .children(first.then(|| self.left_buttons(id, page.is_some(), cx)))
             .child(
                 div()
                     .flex_1()
@@ -308,7 +328,7 @@ impl LibraryShell {
                     })
                     .child(self.strip_in_bar(id, views.strip.clone(), cx)),
             )
-            .children(settings)
+            .children(pages)
             .when(cfg!(target_os = "windows") && last, |d| {
                 d.child(window_controls(window, cx))
             })
@@ -361,7 +381,7 @@ impl LibraryShell {
         )
         .occlude()
         .on_click(cx.listener(move |this, _, window, cx| {
-            this.show_page(pane, false, window, cx);
+            this.show_page(pane, None, window, cx);
             this.workspace
                 .update(cx, |w, cx| w.show_home(pane, window, cx));
         }));

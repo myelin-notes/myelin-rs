@@ -75,8 +75,9 @@ pub enum SidebarEvent {
     /// A note was asked for, so whatever covers the canvas should go.
     Opened,
     RepositorySettings,
-    /// The page's own settings button, on phones.
+    /// The page's own buttons, on phones.
     Settings,
+    Flags,
     /// Escape in the empty search field, which would otherwise keep it to itself.
     Dismiss,
 }
