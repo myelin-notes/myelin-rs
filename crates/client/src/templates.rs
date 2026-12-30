@@ -9,7 +9,7 @@ use gpui::{
 };
 use myelin_core::{
     doc::Document,
-    repository::{FsStorage, Repository, note_json},
+    repository::{FsStorage, Node, Repository, library::is_templates_root, note_json},
 };
 use ui::{Theme, icons};
 
@@ -45,6 +45,31 @@ pub fn field(
         "weekday" => dates::weekday(at, locale).into(),
         _ => return None,
     })
+}
+
+/// What a note's fields become besides its own names, fixed when its name is.
+pub(crate) struct Filler {
+    at: NaiveDateTime,
+    locale: &'static str,
+}
+
+impl Filler {
+    pub(crate) fn now(cx: &App) -> Self {
+        Self {
+            at: Local::now().naive_local(),
+            locale: ui::i18n::locale(cx),
+        }
+    }
+
+    /// Fills the fields of a note called `title` in `folder`, and says whether it had any. A
+    /// template keeps its own.
+    pub(crate) fn fill(&self, doc: &mut Document, title: &str, folder: Option<&Node>) -> bool {
+        if folder.is_some_and(is_templates_root) {
+            return false;
+        }
+        let folder = folder.map_or("", |f| &f.name);
+        doc.fill_fields(|name| field(name, title, folder, self.at, self.locale)) > 0
+    }
 }
 
 struct Media<'a>(Mutex<&'a mut Repository<FsStorage>>);

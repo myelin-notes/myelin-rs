@@ -48,7 +48,7 @@ pub use tree::{ExpandedFolders, Filter, TEMPLATES_PLACEHOLDER, Tree, TreeRow, ma
 use crate::{
     home::read_cards,
     prefs::Prefs,
-    store::{LibraryState, LibraryStore, SharedRepositoryId, Source},
+    store::{LibraryState, LibraryStore, Naming, SharedRepositoryId, Source},
     sync, thumbnails,
     workspace::{OpenState, Workspace},
 };

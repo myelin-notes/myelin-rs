@@ -6,16 +6,14 @@ use gpui::{App, AppContext as _, Context, Entity, PathPromptOptions, Task};
 use myelin_core::{
     doc::Document,
     repository::{
-        FsStorage, Node, Repository, RepositoryConfig,
-        library::{Library, is_templates_root},
-        note_json,
+        FsStorage, Node, Repository, RepositoryConfig, library::Library, note_json,
         remote::oauth::now_ms,
     },
 };
 
 use crate::{
     sync::{RepoEvent, RepositorySync, SharedRepository},
-    templates,
+    templates::{self, Filler},
     thumbnails::Thumbnails,
     writer::Touched,
 };
@@ -83,6 +81,14 @@ impl Source {
         doc.add_layer();
         Ok((doc, Vec::new()))
     }
+}
+
+/// Whether a new note keeps the name it is made with.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Naming {
+    Final,
+    /// The user is asked for one, so a template's fields stay as typed until `fill_fields`.
+    Pending,
 }
 
 /// Hidden, not yet deleted.
@@ -312,43 +318,38 @@ impl LibraryStore {
         })
     }
 
-    /// Resolves to the new note's id. A template gives its content, media and tags; its fields stay
-    /// as typed until `fill_fields`, when the name is final.
+    /// Resolves to the new note's id. A template gives its content, media and tags.
     pub fn create_note(
         &mut self,
         name: &str,
         parent: Option<&str>,
         source: Source,
+        naming: Naming,
         cx: &mut Context<Self>,
     ) -> Task<Option<String>> {
         let (name, parent) = (name.to_owned(), parent.map(str::to_owned));
+        let filler = (naming == Naming::Final).then(|| Filler::now(cx));
         self.edit(cx, move |r| {
-            let (doc, tags) = source.open(r, parent.as_deref())?;
+            let (mut doc, tags) = source.open(r, parent.as_deref())?;
+            if let Some(filler) = filler {
+                filler.fill(&mut doc, &name, parent.as_deref().and_then(|p| r.get(p)));
+            }
             let node = r.create_tagged(&name, parent.as_deref(), tags, &doc, now_ms())?;
             Ok((node.id.clone(), vec![node.id]))
         })
     }
 
-    /// Replaces `{title}`, `{folder}`, `{date}` and the like with the note's own. Does nothing to a
-    /// template, which has to keep them.
-    pub fn fill_fields(&mut self, id: &str, cx: &mut Context<Self>) -> Task<Option<()>> {
-        let id = id.to_owned();
-        let (at, locale) = (chrono::Local::now().naive_local(), ui::i18n::locale(cx));
+    /// Fills the fields a note kept while it was being named.
+    pub fn fill_fields(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (id, filler) = (id.to_owned(), Filler::now(cx));
         self.edit_content(cx, move |r| {
-            let unchanged = Ok(((), Touched::default()));
             let Some(node) = r.get(&id) else {
-                return unchanged;
+                return Ok(((), Touched::default()));
             };
-            let parent = node.parent_id.as_deref().and_then(|p| r.get(p));
-            if parent.is_some_and(is_templates_root) {
-                return unchanged;
-            }
-            let title = node.name.clone();
-            let folder = parent.map(|p| p.name.clone()).unwrap_or_default();
+            let folder = node.parent_id.as_deref().and_then(|p| r.get(p));
             let mut doc = r.load_document(&id)?;
-            if doc.fill_fields(|name| templates::field(name, &title, &folder, at, locale)) == 0
-            {
-                return unchanged;
+            if !filler.fill(&mut doc, &node.name, folder) {
+                return Ok(((), Touched::default()));
             }
             r.save_document(&id, &doc, now_ms())?;
             let touched = Touched {
@@ -357,6 +358,7 @@ impl LibraryStore {
             };
             Ok(((), touched))
         })
+        .detach();
     }
 
     /// Shown at once, and put back if the write fails.

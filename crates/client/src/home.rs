@@ -16,7 +16,7 @@ use crate::{
         Act, Canvas, Dialogs, Entry, NOTE_TYPE, Renaming, Then, focus_menu, glyph,
         item_entries, popup, template_entries, templates,
     },
-    store::{LibraryState, LibraryStore, SharedRepositoryId, Source},
+    store::{LibraryState, LibraryStore, Naming, SharedRepositoryId, Source},
     sync,
     thumbnails::{self, Thumbnails},
     workspace::{OpenError, OpenState, Workspace},
@@ -314,17 +314,12 @@ impl Home {
             return ui::toast_error(ui::t!(cx, library.notReady), cx);
         };
         let name = library.unique_name(&base, None);
-        let store = self.store.clone();
-        let templated = matches!(source, Source::Template(_));
-        let created = store.update(cx, |s, cx| s.create_note(&name, None, source, cx));
+        let created = self.store.update(cx, |s, cx| {
+            s.create_note(&name, None, source, Naming::Final, cx)
+        });
         self.creating = true;
         cx.spawn_in(window, async move |this, cx| {
             let id = created.await;
-            if let Some(id) = &id
-                && templated
-            {
-                store.update(cx, |s, cx| s.fill_fields(id, cx)).await;
-            }
             this.update_in(cx, |this, window, cx| {
                 this.creating = false;
                 // Unless something else was opened meanwhile.

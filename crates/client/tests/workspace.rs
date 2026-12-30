@@ -8,7 +8,7 @@ use std::{
 };
 
 use client::{
-    store::{LibraryState, Source},
+    store::{LibraryState, Naming, Source},
     sync, thumbnails,
     workspace::{self, OpenError, OpenState, Workspace},
     writer::Touched,
@@ -489,7 +489,8 @@ fn a_new_note_keeps_its_history_across_devices() {
     let store = app.update(|w, _, _| w.library_store().clone());
     app.ui.cx.update(|cx: &mut App| {
         store.update(cx, |s, cx| {
-            s.create_note("new", None, Source::Blank, cx).detach()
+            s.create_note("new", None, Source::Blank, Naming::Final, cx)
+                .detach()
         })
     });
     app.settle();

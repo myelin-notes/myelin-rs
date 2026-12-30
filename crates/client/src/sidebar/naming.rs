@@ -143,8 +143,7 @@ impl Sidebar {
             renaming.commit(&self.store, cx);
         }
         if let Some(id) = unfilled {
-            let filled = self.store.update(cx, |s, cx| s.fill_fields(&id, cx));
-            filled.detach();
+            self.store.update(cx, |s, cx| s.fill_fields(&id, cx));
         }
         cx.notify();
     }
@@ -199,7 +198,7 @@ impl Sidebar {
             let parent = parent.as_deref();
             match what {
                 New::Folder => s.create_folder(&name, parent, cx),
-                New::Note(source) => s.create_note(&name, parent, source, cx),
+                New::Note(source) => s.create_note(&name, parent, source, Naming::Pending, cx),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
