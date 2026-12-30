@@ -141,8 +141,27 @@ impl KeybindsView {
         };
         let id = SharedString::from(format!("settings-keybind-{}", action.id()));
         let handle = ui::focus_handle(&id.clone().into(), cx);
-        let row =
-            ui::controls::setting_row(th, layout, label.clone(), Some(description), control);
+        let p = &th.tokens.palette;
+        let tile = div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_center()
+            .size(px(32.))
+            .rounded(px(8.))
+            .bg(p.control)
+            .child(icon(glyph(action), px(16.), p.fg_soft));
+        let text =
+            ui::controls::setting_row(th, layout, label.clone(), Some(description), control)
+                .flex_1()
+                .min_w_0()
+                .pl(px(12.));
+        let row = div()
+            .flex()
+            .items_center()
+            .pl(th.space(layout).pad + px(2.))
+            .child(tile)
+            .child(text);
         let row = ui::named(
             row.relative(),
             Role::Button,
@@ -160,6 +179,29 @@ impl KeybindsView {
             .on_click(
                 cx.listener(move |this, _, window, cx| this.start(action, &handle, window, cx)),
             )
+    }
+}
+
+fn glyph(action: Action) -> &'static str {
+    match action {
+        Action::Find => icons::SEARCH,
+        Action::Pan => icons::PAN,
+        Action::Delete => icons::TRASH,
+        Action::Select => icons::POINTER,
+        Action::Pen => icons::PEN_TOOL,
+        Action::Highlighter => icons::HIGHLIGHTER,
+        Action::Eraser => icons::ERASER,
+        Action::Text => icons::TEXT,
+        Action::Flag => icons::FLAG,
+        Action::InsertPage => icons::SQUARE,
+        Action::InsertEmbed => icons::IMAGE,
+        Action::Bold => icons::BOLD,
+        Action::Italic => icons::ITALIC,
+        Action::Underline => icons::UNDERLINE,
+        Action::Strikethrough => icons::STRIKETHROUGH,
+        Action::Code => icons::CODE,
+        // Tauri has none for the flag steps either.
+        _ => icons::KEYBOARD,
     }
 }
 

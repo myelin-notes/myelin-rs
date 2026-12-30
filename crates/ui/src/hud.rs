@@ -114,6 +114,13 @@ icons! {
     LIST = "list",
     KEYBOARD = "keyboard",
     RESET = "rotate-ccw",
+    PAN = "hand",
+    PEN_TOOL = "pen-tool",
+    BOLD = "bold",
+    ITALIC = "italic",
+    UNDERLINE = "underline",
+    STRIKETHROUGH = "strikethrough",
+    CODE = "code",
 }
 
 pub fn assets() -> AssetRegistry {
