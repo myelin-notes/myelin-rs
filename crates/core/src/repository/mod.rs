@@ -4,6 +4,7 @@ mod flags;
 pub mod handoff;
 pub mod library;
 pub mod manifest;
+pub mod note_json;
 pub mod outbox;
 pub mod remote;
 mod save;

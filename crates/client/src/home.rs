@@ -14,10 +14,10 @@ use crate::{
     panes::PaneId,
     repository::{refresh_interval, time_ago_short},
     sidebar::{
-        Act, Dialogs, Entry, NOTE_TYPE, Renaming, Then, focus_menu, glyph, item_entries, popup,
-        template_entries, templates,
+        Act, Dialogs, Entry, ItemKind, NOTE_TYPE, Renaming, Then, focus_menu, glyph,
+        item_entries, popup, template_entries, templates,
     },
-    store::{LibraryState, LibraryStore, SharedRepositoryId},
+    store::{LibraryState, LibraryStore, Naming, SharedRepositoryId, Source},
     sync,
     thumbnails::{self, Thumbnails},
     workspace::{OpenError, OpenState, Workspace},
@@ -318,12 +318,7 @@ impl Home {
     }
 
     /// Unlike the sidebar, which only names a new note, the home page opens it.
-    fn create(
-        &mut self,
-        template: Option<Arc<str>>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn create(&mut self, source: Source, window: &mut Window, cx: &mut Context<Self>) {
         if self.creating {
             return;
         }
@@ -332,9 +327,8 @@ impl Home {
             return ui::toast_error(ui::t!(cx, library.notReady), cx);
         };
         let name = library.unique_name(&base, None);
-        let created = self.store.update(cx, |s, cx| match &template {
-            None => s.create_note(&name, None, cx),
-            Some(template) => s.create_from_template(template, &name, None, cx),
+        let created = self.store.update(cx, |s, cx| {
+            s.create_note(&name, None, source, Naming::Final, cx)
         });
         self.creating = true;
         cx.spawn_in(window, async move |this, cx| {
@@ -381,7 +375,14 @@ impl Home {
         match self.menu.as_ref().map(|m| &m.target) {
             Some(Target::Card(id)) => {
                 let note = self.cards.iter().any(|c| c.id == *id && c.note);
-                item_entries(false, note, cx)
+                item_entries(
+                    if note {
+                        ItemKind::Note
+                    } else {
+                        ItemKind::Other
+                    },
+                    cx,
+                )
             }
             Some(Target::Templates) => template_entries(self.templates.clone(), cx),
             None => Vec::new(),
@@ -395,8 +396,7 @@ impl Home {
         };
         self.close_menu(window, cx);
         match (act, id) {
-            (Act::NewNote, _) => self.create(None, window, cx),
-            (Act::FromTemplate(template), _) => self.create(Some(template), window, cx),
+            (Act::NewNote(source), _) => self.create(source, window, cx),
             (Act::Rename, Some(id)) => self.start_rename(&id, window, cx),
             (Act::Remove, Some(id)) => self.delete(&id, window, cx),
             (act, Some(id)) => self
@@ -731,7 +731,7 @@ impl Home {
         .when(!self.templates.is_empty(), |b| b.aria_expanded(open))
         .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
             if this.templates.is_empty() {
-                this.create(None, window, cx)
+                this.create(Source::Blank, window, cx)
             } else {
                 this.open_menu(Target::Templates, None, e.is_keyboard(), window, cx)
             }

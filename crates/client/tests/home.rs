@@ -19,6 +19,7 @@ use gpui::{
     MouseUpEvent, Pixels, PlatformInput, Point, point, px, size,
 };
 use myelin_core::{
+    block::BlockKind,
     doc::Document,
     repository::{FsStorage, Node, NodeKind, Repository, RepositoryConfig},
 };
@@ -487,6 +488,12 @@ fn the_empty_library_button_offers_templates() {
     let mut doc = Document::new();
     let layer = doc.add_layer();
     myelin_core::synth::fill(&mut doc, layer, 1, 3);
+    let kind = BlockKind::Text {
+        text: "{title}|{folder}".into(),
+        size: 16.,
+        color: 0,
+    };
+    doc.add_block(layer, [0., 0., 300., 40.], kind).unwrap();
     let weekly = r
         .create_document("Weekly", Some(&templates), &doc, ago(1))
         .unwrap()
@@ -503,6 +510,15 @@ fn the_empty_library_button_offers_templates() {
     let made = app.current().expect("opened");
     assert_ne!(made, weekly);
     assert_eq!(app.strokes(), 3);
+    let editor = app.editor.clone();
+    let text = app.ui.cx.update(|cx| {
+        let doc = editor.read(cx).view().document(cx);
+        match &doc.blocks(doc.layers()[0].id)[0].kind {
+            BlockKind::Text { text, .. } => text.clone(),
+            other => panic!("{other:?}"),
+        }
+    });
+    assert_eq!(text, "Untitled Canvas|", "its name is final at once");
 }
 
 fn each_failure_has_its_page_which_follows_the_file() {

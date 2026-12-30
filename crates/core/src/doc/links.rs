@@ -3,7 +3,7 @@ use yrs::{Any, Array, Map, Out, ReadTxn, Text, TextRef, Transact, types::Attrs};
 use super::{Document, UNTRACKED};
 use crate::{block::BlockKind, node::InlineObject};
 
-fn texts(txn: &impl ReadTxn, value: Out, found: &mut Vec<TextRef>) {
+pub(super) fn texts(txn: &impl ReadTxn, value: Out, found: &mut Vec<TextRef>) {
     match value {
         Out::YText(text) => found.push(text),
         Out::YMap(map) => map.iter(txn).for_each(|(_, v)| texts(txn, v, found)),

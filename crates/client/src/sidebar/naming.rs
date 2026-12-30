@@ -5,7 +5,15 @@ pub(crate) struct Renaming {
     pub(crate) id: Arc<str>,
     name: Arc<str>,
     input: Entity<EditableTextState>,
+    /// A new note, whose template fields wait for its name.
+    unfilled: bool,
     _blur: Subscription,
+}
+
+/// Created, and waiting to show up in the library to be named.
+pub(super) struct Unnamed {
+    id: String,
+    unfilled: bool,
 }
 
 impl Renaming {
@@ -26,6 +34,7 @@ impl Renaming {
             id,
             name,
             input,
+            unfilled: false,
             _blur,
         }
     }
@@ -64,16 +73,24 @@ impl Renaming {
 
 pub(super) enum New {
     Folder,
-    /// Blank, or a copy of a template.
-    Note(Option<Arc<str>>),
+    Note(Source),
 }
 
 impl Sidebar {
     /// Creates the templates folder on first use, so an unsynced device can't add a second one.
     pub(super) fn open_templates(&mut self, cx: &mut Context<Self>) {
         let created = self.store.update(cx, |s, cx| s.ensure_templates_root(cx));
+        self.show_templates(created, cx);
+    }
+
+    pub(super) fn import_templates(&mut self, cx: &mut Context<Self>) {
+        let imported = template_files::import(&self.store, cx);
+        self.show_templates(imported, cx);
+    }
+
+    fn show_templates(&mut self, folder: Task<Option<String>>, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
-            let Some(id) = created.await else { return };
+            let Some(id) = folder.await else { return };
             this.update(cx, |this, cx| {
                 if this.page.shown {
                     return this.enter(Some(id.into()), cx);
@@ -91,7 +108,7 @@ impl Sidebar {
         cx.spawn_in(window, async move |this, cx| {
             let Some(root) = created.await else { return };
             this.update_in(cx, |this, window, cx| {
-                this.create(New::Note(None), Some(root.into()), window, cx)
+                this.create(New::Note(Source::Blank), Some(root.into()), window, cx)
             })
             .ok();
         })
@@ -119,6 +136,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.end_rename(true, cx);
         self.page.renaming_recent = recent;
         self.renaming = Some(Renaming::start(id, name, window, cx, |this, cx| {
             this.end_rename(true, cx)
@@ -130,22 +148,29 @@ impl Sidebar {
         let Some(renaming) = self.renaming.take() else {
             return;
         };
+        let unfilled = renaming.unfilled.then(|| renaming.id.clone());
         if commit {
             renaming.commit(&self.store, cx);
+        }
+        if let Some(id) = unfilled {
+            self.store.update(cx, |s, cx| s.fill_fields(&id, cx));
         }
         cx.notify();
     }
 
     pub(super) fn start_pending_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(id) = self.pending_rename.clone() else {
+        let new = self.pending_rename.as_ref();
+        let Some(at) = new.and_then(|new| self.tree.index_of(&new.id)) else {
             return;
         };
-        let Some(at) = self.tree.index_of(&id) else {
+        let Some(new) = self.pending_rename.take() else {
             return;
         };
-        self.pending_rename = None;
         self.tree.move_to(at, false);
-        self.start_rename(&id, window, cx);
+        self.start_rename(&new.id, window, cx);
+        if let Some(renaming) = self.renaming.as_mut().filter(|r| *r.id == *new.id) {
+            renaming.unfilled = new.unfilled;
+        }
     }
 
     pub fn new_note(
@@ -154,7 +179,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.create(New::Note(None), parent, window, cx);
+        self.create(New::Note(Source::FolderDefault), parent, window, cx);
     }
 
     pub fn new_folder(
@@ -177,18 +202,16 @@ impl Sidebar {
             New::Folder => ui::t!(cx, library.createNew.unnamedFolder),
             New::Note(_) => ui::t!(cx, library.createNew.untitledCanvas),
         };
+        let unfilled = matches!(&what, New::Note(s) if !matches!(s, Source::Blank));
         let Some(library) = self.store.read(cx).library() else {
             return ui::toast_error(ui::t!(cx, library.notReady), cx);
         };
         let name = library.unique_name(&base, parent.as_deref().and_then(|p| library.slot(p)));
         let created = self.store.update(cx, |s, cx| {
             let parent = parent.as_deref();
-            match &what {
+            match what {
                 New::Folder => s.create_folder(&name, parent, cx),
-                New::Note(None) => s.create_note(&name, parent, cx),
-                New::Note(Some(template)) => {
-                    s.create_from_template(template, &name, parent, cx)
-                }
+                New::Note(source) => s.create_note(&name, parent, source, Naming::Pending, cx),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -215,7 +238,11 @@ impl Sidebar {
                 }
                 this.apply_query(String::new(), cx);
                 this.tags.active.clear();
-                this.pending_rename = Some(id);
+                let new = Unnamed { id, unfilled };
+                // One that never got to be named keeps the name it was made with.
+                if let Some(old) = this.pending_rename.replace(new).filter(|n| n.unfilled) {
+                    this.store.update(cx, |s, cx| s.fill_fields(&old.id, cx));
+                }
                 this.rebuild(cx);
                 this.start_pending_rename(window, cx);
             })

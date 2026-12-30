@@ -920,7 +920,7 @@ impl PageRenderer {
     ) {
     }
 
-    // ponytail: the file dialog opens in the home folder and the result is only logged; add a toast and a remembered folder with the app's notification UI.
+    // ponytail: the result is only logged; add a toast with the app's notification UI.
     #[cfg(not(target_family = "wasm"))]
     fn export(
         &mut self,
@@ -942,11 +942,6 @@ impl PageRenderer {
             export::file_stem(&page.name),
             if format == Format::Pdf { "pdf" } else { "md" },
         );
-        let home = std::env::var_os("HOME")
-            .or_else(|| std::env::var_os("USERPROFILE"))
-            .map(std::path::PathBuf::from)
-            .unwrap_or_default();
-        let picked = cx.prompt_for_new_path(&home, Some(&format!("{stem}.{ext}")));
         let (sizes, blobs, slots, over, flow) = (
             self.sizes.clone(),
             doc.blobs.clone(),
@@ -954,12 +949,9 @@ impl PageRenderer {
             export::overlays(doc, id),
             flow.clone(),
         );
-        cx.spawn(async move |_, cx| {
-            let Ok(Ok(Some(path))) = picked.await else {
-                return;
-            };
-            let bg = cx.background_executor();
-            let written = if format == Format::Markdown {
+        let bg = cx.background_executor().clone();
+        let contents = async move {
+            if format == Format::Markdown {
                 let md = match page.nodes.last() {
                     Some(last) => page.markdown(
                         Pos { node: 0, at: 0 },
@@ -970,8 +962,7 @@ impl PageRenderer {
                     ),
                     None => String::new(),
                 };
-                bg.spawn(async move { std::fs::write(&path, md).map_err(|e| e.to_string()) })
-                    .await
+                Ok(md.into_bytes())
             } else {
                 // Diagrams and images are rendered first so layout knows their sizes.
                 let mut jobs = pdf::jobs(&paras(&page.nodes), |b| blobs.get(b));
@@ -991,7 +982,7 @@ impl PageRenderer {
                 let (Some(laid), Some(shaper)) =
                     (flow.laid(id, &page, width, &slots), flow.shaper())
                 else {
-                    return;
+                    return Err(std::io::Error::other("the page has no layout"));
                 };
                 let ink: Vec<_> = page
                     .ink
@@ -1004,16 +995,15 @@ impl PageRenderer {
                     })
                     .collect();
                 let sheets = export::sheets(&laid, &g, &ink, &over, &palette, &*shaper);
-                bg.spawn(async move {
-                    let bytes = pdf::render(&sheets, &pictures)?;
-                    std::fs::write(&path, bytes).map_err(|e| e.to_string())
-                })
-                .await
-            };
-            match written {
-                Ok(()) => log::info!("exported page frame"),
-                Err(e) => log::error!("page frame export failed: {e}"),
+                let rendered = bg.spawn(async move { pdf::render(&sheets, &pictures) });
+                rendered.await.map_err(std::io::Error::other)
             }
+        };
+        let saved = platform_adapter::save_file(&stem, ext, contents, cx);
+        cx.spawn(async move |_, _| match saved.await {
+            Ok(true) => log::info!("exported page frame"),
+            Ok(false) => {}
+            Err(e) => log::error!("page frame export failed: {e}"),
         })
         .detach();
     }

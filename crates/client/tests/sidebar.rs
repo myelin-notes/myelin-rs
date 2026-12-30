@@ -14,7 +14,7 @@ use client::{
         HOVER_OPEN, SEARCH_DEBOUNCE, SIDEBAR_WIDTH, Sidebar, TAGS_HEIGHT,
         TEMPLATES_PLACEHOLDER, Tree, match_ranges,
     },
-    store::{LibraryStore, UNDO_WINDOW},
+    store::{LibraryStore, Naming, Source, UNDO_WINDOW},
     sync,
     workspace::{self, Workspace},
 };
@@ -36,6 +36,8 @@ mod narrow;
 mod panes;
 #[path = "sidebar/tabs.rs"]
 mod tabs;
+#[path = "sidebar/templates.rs"]
+mod templates;
 
 /// A fresh home, so the app's data directory is this test's own.
 fn home(name: &str) -> PathBuf {
@@ -570,7 +572,9 @@ fn state_survives_removal_slot_reuse_and_reopening() {
     let store = app.store.clone();
     app.ui.cx.update(|cx| {
         store
-            .update(cx, |s, cx| s.create_note("Aaa", None, cx))
+            .update(cx, |s, cx| {
+                s.create_note("Aaa", None, Source::Blank, Naming::Final, cx)
+            })
             .detach()
     });
     app.settle();
@@ -1873,6 +1877,7 @@ fn main() {
     run(narrow::CASES);
     run(tabs::CASES);
     run(panes::CASES);
+    run(templates::CASES);
     run(&[
         (
             "matches_are_found_ignoring_case_and_merged",

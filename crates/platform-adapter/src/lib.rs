@@ -10,11 +10,14 @@ pub mod lifecycle;
 pub mod pen;
 pub mod pencil;
 pub mod pointer;
+mod save;
 pub mod store;
 mod subscriber;
 pub mod tablet;
 pub mod touch;
 pub mod web_auth;
+
+pub use save::save_file;
 
 // `test`: android/convert.rs is pure and its tests run on the host.
 #[cfg(any(test, target_os = "android"))]

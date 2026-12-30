@@ -35,10 +35,10 @@ pub use column::{column, resize_handle};
 pub(crate) use dialogs::Dialogs;
 pub use dnd::HOVER_OPEN;
 pub(crate) use menu::{
-    Act, Entry, Then, focus_menu, item_entries, popup, template_entries, templates,
+    Act, Entry, ItemKind, Then, focus_menu, item_entries, popup, template_entries, templates,
 };
-use naming::New;
 pub(crate) use naming::Renaming;
+use naming::{New, Unnamed};
 pub use sync_line::SyncLine;
 pub use tags::{MAX_HEIGHT as TAGS_MAX_HEIGHT, MIN_HEIGHT as TAGS_MIN_HEIGHT, TAGS_HEIGHT};
 pub(crate) use tree::glyph;
@@ -47,8 +47,8 @@ pub use tree::{ExpandedFolders, Filter, TEMPLATES_PLACEHOLDER, Tree, TreeRow, ma
 use crate::{
     home::read_cards,
     prefs::Prefs,
-    store::{LibraryState, LibraryStore, SharedRepositoryId},
-    sync, thumbnails,
+    store::{LibraryState, LibraryStore, Naming, SharedRepositoryId, Source},
+    sync, template_files, thumbnails,
     workspace::{OpenState, Workspace},
 };
 
@@ -99,8 +99,7 @@ pub struct Sidebar {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     renaming: Option<Renaming>,
-    /// Created, and waiting to show up in the library to be renamed.
-    pending_rename: Option<String>,
+    pending_rename: Option<Unnamed>,
     /// The press now down ended a rename, so its click does nothing.
     swallow_click: bool,
     after_delete: Option<usize>,
@@ -238,6 +237,10 @@ impl Sidebar {
         self.menu = None;
         self.dialogs.update(cx, |d, cx| d.clear(cx));
         cx.notify();
+    }
+
+    pub(crate) fn library<'a>(&self, cx: &'a App) -> Option<&'a Library> {
+        self.store.read(cx).library()
     }
 
     pub fn tree(&self) -> &Tree {

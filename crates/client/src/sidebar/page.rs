@@ -135,6 +135,15 @@ impl Sidebar {
         self.rebuild(cx);
     }
 
+    /// Whether the folder on screen is the templates folder.
+    pub(super) fn in_templates(&self, cx: &App) -> bool {
+        let library = self.store.read(cx).library();
+        library.zip(self.page.folder()).is_some_and(|(l, id)| {
+            let folder = l.slot(&id).and_then(|s| l.get(s));
+            folder.is_some_and(|f| f.is_templates_root)
+        })
+    }
+
     fn searching(&self, cx: &App) -> bool {
         !self.search.read(cx).as_str().is_empty()
     }
@@ -567,13 +576,7 @@ impl Sidebar {
     fn page_empty(&self, th: &Theme, cx: &mut Context<Self>) -> Div {
         let filter = self.filter();
         let browsing = !filter.active();
-        let library = self.store.read(cx).library();
-        let in_templates = library.is_some_and(|l| {
-            let folder = self.page.trail.last().and_then(|id| l.slot(id));
-            folder
-                .and_then(|s| l.get(s))
-                .is_some_and(|i| i.is_templates_root)
-        });
+        let in_templates = self.in_templates(cx);
         let text = if !filter.query.is_empty() {
             ui::t!(cx, library.explorerTree.emptySearch)
         } else if !filter.tags.is_empty() {
@@ -622,6 +625,12 @@ impl Sidebar {
                     .child(text),
             )
             .children(action)
+            .children((browsing && in_templates).then(|| {
+                let label = ui::t!(cx, library.templates.importTemplate);
+                let import = Some(icons::IMPORT);
+                ui::button_with_icon("library-import-template", label, import, false, th)
+                    .on_click(cx.listener(|this, _, _, cx| this.import_templates(cx)))
+            }))
     }
 
     fn row_tags(&self, id: &str, cx: &App) -> Vec<SharedString> {

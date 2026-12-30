@@ -50,12 +50,12 @@ pub const CASES: &[(&str, fn())] = &[
 ];
 
 impl Desk {
-    fn pane_ids(&mut self) -> Vec<PaneId> {
+    pub fn pane_ids(&mut self) -> Vec<PaneId> {
         let workspace = self.workspace.clone();
         self.ui.cx.update(|cx| workspace.read(cx).panes().ids())
     }
 
-    fn focused_pane(&mut self) -> PaneId {
+    pub fn focused_pane(&mut self) -> PaneId {
         let workspace = self.workspace.clone();
         self.ui.cx.update(|cx| workspace.read(cx).focused())
     }
@@ -86,7 +86,7 @@ impl Desk {
     }
 
     /// Where a pane is, beside the sidebar.
-    fn pane_rect(&mut self, pane: PaneId) -> Rect {
+    pub fn pane_rect(&mut self, pane: PaneId) -> Rect {
         let workspace = self.workspace.clone();
         let whole = Rect {
             min: [self.sidebar_width(), 0.],
@@ -106,7 +106,7 @@ impl Desk {
         point(px(r.min[0] + w * x), px(r.min[1] + h * y))
     }
 
-    fn split_right(&mut self, id: &str) {
+    pub fn split_right(&mut self, id: &str) {
         let at = self.center(&tab(id));
         self.right_click_at(at);
         self.choose("tab-menu-split-right");
@@ -129,7 +129,7 @@ impl Desk {
             .unwrap()
     }
 
-    fn canvas<R>(
+    pub fn canvas<R>(
         &mut self,
         pane: PaneId,
         f: impl FnOnce(&mut Document, &mut editor::session::Session) -> R,

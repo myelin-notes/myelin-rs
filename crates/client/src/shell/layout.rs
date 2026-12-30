@@ -16,6 +16,7 @@ use crate::{
     panes::{PaneId, Rect},
     sidebar,
     tab_strip::{self, TabDrag, TabStrip},
+    templates,
 };
 
 /// How the window is shared out for one frame.
@@ -214,6 +215,22 @@ impl LibraryShell {
                 .h(px(height))
                 .child(views.editor.clone())
         };
+        let fields = shows_canvas
+            .then(|| self.template_fields(views.id, cx))
+            .flatten()
+            .map(|fields| {
+                // A phone has the zoom controls in Tauri's place for it.
+                let gap = if Layout::get(cx).phone() { 66. } else { 24. };
+                div()
+                    .absolute()
+                    .top(plan.bar + plan.safe_top(r) + px(gap))
+                    .left(px(r.min[0] - left))
+                    .right_0()
+                    .px(px(16.))
+                    .flex()
+                    .justify_center()
+                    .child(fields)
+            });
         div()
             .id(("pane", views.id.0))
             .absolute()
@@ -226,7 +243,17 @@ impl LibraryShell {
             // Or a press on bare page would take the keys from what the pane shows.
             .on_any_mouse_down(|_, window, _| window.prevent_default())
             .child(content)
+            .children(fields)
             .child(watch_press(views.id, cx))
+    }
+
+    /// The bar of fields over a pane's open template.
+    fn template_fields(&self, pane: PaneId, cx: &App) -> Option<impl IntoElement + use<>> {
+        let library = self.sidebar.read(cx).library(cx)?;
+        let id = self.workspace.read(cx).current_of(pane)?;
+        let note = library.get(library.slot(id)?)?;
+        note.is_template
+            .then(|| templates::fields_bar(note.name.to_owned().into(), &Theme::get(cx), cx))
     }
 
     fn pane_bar(

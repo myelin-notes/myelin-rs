@@ -19,6 +19,7 @@ platform-adapter = { path = "crates/platform-adapter" }
 myelin-core = { path = "crates/core" }
 ui = { path = "crates/ui" }
 editor = { path = "crates/editor" }
+migrate = { path = "crates/migrate" }
 yrs = { path = "crates/yrs", features = ["sync"] }
 hayro = { path = "crates/hayro" }
 bytemuck = { version = "1", features = ["derive"] }

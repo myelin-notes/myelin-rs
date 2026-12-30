@@ -1003,12 +1003,17 @@ impl Library {
             .filter(|&s| !self.entry(s).templates_root)
             .map(|s| &*self.entry(s).name)
             .collect();
-        let mut name = base.to_owned();
-        let mut n = 0;
-        while taken.contains(name.as_str()) {
-            n += 1;
-            name = format!("{base} {n}");
-        }
-        name
+        free_name(base, |name| taken.contains(name))
     }
+}
+
+/// `base`, or the first of `base 1`, `base 2`, ... that isn't taken.
+pub(super) fn free_name(base: &str, taken: impl Fn(&str) -> bool) -> String {
+    let mut name = base.to_owned();
+    let mut n = 0;
+    while taken(&name) {
+        n += 1;
+        name = format!("{base} {n}");
+    }
+    name
 }

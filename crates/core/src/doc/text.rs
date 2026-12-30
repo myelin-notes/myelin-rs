@@ -207,7 +207,11 @@ impl Document {
         Some((self.block_map(layer, id)?, text.clone()))
     }
 
-    fn ensure_block_text(txn: &mut TransactionMut, parent: &MapRef, initial: &str) -> TextRef {
+    pub(super) fn ensure_block_text(
+        txn: &mut TransactionMut,
+        parent: &MapRef,
+        initial: &str,
+    ) -> TextRef {
         match parent.get(txn, "text") {
             Some(Out::YText(text)) => text,
             _ => parent.insert(txn, "text", TextPrelim::new(initial)),

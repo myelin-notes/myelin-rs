@@ -12,6 +12,7 @@ use myelin_core::{
 
 use crate::{
     sync::{RepoEvent, RepositorySync, SharedRepository},
+    templates::Filler,
     thumbnails::Thumbnails,
     writer::Touched,
 };
@@ -40,6 +41,53 @@ impl SharedRepositoryId {
         self.0 = now.cloned();
         !same
     }
+}
+
+/// What a new note starts as.
+#[derive(Clone)]
+pub enum Source {
+    Blank,
+    /// The default template of the folder it is made in, or blank without one.
+    FolderDefault,
+    Template(Arc<str>),
+}
+
+impl Source {
+    /// The content and tags to start with: blank if the template is gone, as in Tauri.
+    fn open(
+        &self,
+        r: &Repository<FsStorage>,
+        folder: Option<&str>,
+    ) -> io::Result<(Document, Vec<String>)> {
+        let template = match self {
+            Source::Blank => None,
+            Source::FolderDefault => {
+                folder.and_then(|id| r.get(id)?.extra.get("defaultTemplateId")?.as_str())
+            }
+            Source::Template(id) => Some(&**id),
+        };
+        if let Some(id) = template {
+            match r.load_document(id) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                doc => {
+                    let tags = r.get(id).map(|n| n.tags.clone());
+                    return Ok((doc?, tags.unwrap_or_default()));
+                }
+            }
+        }
+        // Its layer tells sync that every copy began here, so their edits merge.
+        let mut doc = Document::new();
+        doc.add_layer();
+        Ok((doc, Vec::new()))
+    }
+}
+
+/// Whether a new note keeps the name it is made with.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Naming {
+    Final,
+    /// The user is asked for one, so a template's fields stay as typed until `fill_fields`.
+    Pending,
 }
 
 /// Hidden, not yet deleted.
@@ -208,7 +256,7 @@ impl LibraryStore {
         });
     }
 
-    fn not_ready(cx: &mut App) {
+    pub(crate) fn not_ready(cx: &mut App) {
         ui::toast_error(ui::t!(cx, library.notReady), cx);
     }
 
@@ -220,14 +268,23 @@ impl LibraryStore {
         + Send
         + 'static,
     ) -> Task<Option<T>> {
+        self.edit_content(cx, |r| {
+            edit(r).map(|(value, ids)| (value, Touched::from(ids)))
+        })
+    }
+
+    /// `edit` for one that may change the content of an open note.
+    fn edit_content<T: Send + 'static>(
+        &self,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Repository<FsStorage>) -> io::Result<(T, Touched)> + Send + 'static,
+    ) -> Task<Option<T>> {
         let sync = self.sync.read(cx);
         let Some(repository) = sync.repository().cloned() else {
             Self::not_ready(cx);
             return Task::ready(None);
         };
-        let done = sync.write(cx, repository, |r| {
-            edit(r).map(|(value, ids)| (value, Touched::from(ids)))
-        });
+        let done = sync.write(cx, repository, edit);
         cx.spawn(async move |_, cx| match done.await.ok()? {
             Ok(value) => Some(value),
             Err(e) => {
@@ -260,21 +317,47 @@ impl LibraryStore {
         })
     }
 
-    /// Resolves to the new note's id.
+    /// Resolves to the new note's id. A template gives its content, media and tags.
     pub fn create_note(
         &mut self,
         name: &str,
         parent: Option<&str>,
+        source: Source,
+        naming: Naming,
         cx: &mut Context<Self>,
     ) -> Task<Option<String>> {
         let (name, parent) = (name.to_owned(), parent.map(str::to_owned));
+        let filler = (naming == Naming::Final).then(|| Filler::now(cx));
         self.edit(cx, move |r| {
-            // Its layer tells sync that every copy began here, so their edits merge.
-            let mut doc = Document::new();
-            doc.add_layer();
-            let node = r.create_document(&name, parent.as_deref(), &doc, now_ms())?;
+            let (mut doc, tags) = source.open(r, parent.as_deref())?;
+            if let Some(filler) = filler {
+                filler.fill(&mut doc, &name, parent.as_deref().and_then(|p| r.get(p)));
+            }
+            let node = r.create_tagged(&name, parent.as_deref(), tags, &doc, now_ms())?;
             Ok((node.id.clone(), vec![node.id]))
         })
+    }
+
+    /// Fills the fields a note kept while it was being named.
+    pub fn fill_fields(&mut self, id: &str, cx: &mut Context<Self>) {
+        let (id, filler) = (id.to_owned(), Filler::now(cx));
+        self.edit_content(cx, move |r| {
+            let Some(node) = r.get(&id) else {
+                return Ok(((), Touched::default()));
+            };
+            let folder = node.parent_id.as_deref().and_then(|p| r.get(p));
+            let mut doc = r.load_document(&id)?;
+            if !filler.fill(&mut doc, &node.name, folder) {
+                return Ok(((), Touched::default()));
+            }
+            r.save_document(&id, &doc, now_ms())?;
+            let touched = Touched {
+                ids: vec![id.clone()],
+                content: vec![id],
+            };
+            Ok(((), touched))
+        })
+        .detach();
     }
 
     /// Shown at once, and put back if the write fails.
@@ -334,31 +417,6 @@ impl LibraryStore {
         cx.notify();
     }
 
-    /// A new note with the template's content, media and tags. Resolves to its id.
-    // ponytail: `{title}` and `{date}` fields stay as typed; filling them needs a text rewrite in core.
-    pub fn create_from_template(
-        &mut self,
-        template: &str,
-        name: &str,
-        parent: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Task<Option<String>> {
-        let (template, name, parent) = (
-            template.to_owned(),
-            name.to_owned(),
-            parent.map(str::to_owned),
-        );
-        self.edit(cx, move |r| {
-            let doc = r.load_document(&template)?;
-            let tags = r.get(&template).map(|n| n.tags.clone()).unwrap_or_default();
-            let node = r.create_document(&name, parent.as_deref(), &doc, now_ms())?;
-            if !tags.is_empty() {
-                r.set_tags(&node.id, tags, now_ms())?;
-            }
-            Ok((node.id.clone(), vec![node.id]))
-        })
-    }
-
     /// Copies a note into the templates folder, creating that if need be.
     pub fn save_as_template(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(library) = &self.library else {
@@ -388,6 +446,19 @@ impl LibraryStore {
             }
         })
         .detach();
+    }
+
+    /// Resolves to the templates folder's id once they are all in it.
+    pub fn add_templates(
+        &mut self,
+        templates: Vec<(String, Document)>,
+        cx: &mut Context<Self>,
+    ) -> Task<Option<String>> {
+        self.edit(cx, move |r| {
+            let (root, mut ids) = r.add_templates(&templates, now_ms())?;
+            ids.push(root.clone());
+            Ok((root, ids))
+        })
     }
 
     pub fn set_tags(&mut self, id: &str, tags: Vec<String>, cx: &mut Context<Self>) {

@@ -1,10 +1,17 @@
-use std::collections::{BTreeMap, BTreeSet};
+use std::{
+    cell::Cell,
+    collections::{BTreeMap, BTreeSet},
+    io,
+    rc::Rc,
+};
 
 use myelin_core::{
+    block::{BlockKind, ImageBlock},
     doc::Document,
     repository::{
-        IdSource, MemStorage, Node, NodeKind, Op, OpKind, Repository,
+        IdSource, MemStorage, Node, NodeKind, Op, OpKind, Repository, Storage,
         manifest::{Entry, Manifest},
+        storage::Op as Batched,
         sync::replay,
     },
 };
@@ -202,4 +209,76 @@ fn created_nodes_and_colors_survive_reopening() {
     assert!(r.set_folder_color(&dir.id, Some("#abc"), 4).is_err());
     let root = r.ensure_templates_root(5).unwrap();
     assert_eq!(r.ensure_templates_root(6).unwrap(), root);
+}
+
+/// Takes `left` more batches, then fails.
+struct Full {
+    s: MemStorage,
+    left: Rc<Cell<usize>>,
+}
+
+impl Storage for Full {
+    fn read(&self, key: &str) -> io::Result<Option<Vec<u8>>> {
+        self.s.read(key)
+    }
+    fn write(&self, key: &str, bytes: &[u8]) -> io::Result<()> {
+        self.s.write(key, bytes)
+    }
+    fn delete(&self, key: &str) -> io::Result<()> {
+        self.s.delete(key)
+    }
+    fn list(&self, prefix: &str) -> io::Result<Vec<String>> {
+        self.s.list(prefix)
+    }
+    fn apply(&self, batch: &[Batched]) -> io::Result<()> {
+        let left = self.left.get().checked_sub(1);
+        self.left
+            .set(left.ok_or_else(|| io::Error::other("disk full"))?);
+        self.s.apply(batch)
+    }
+}
+
+#[test]
+fn templates_are_added_together_or_not_at_all() {
+    let left = Rc::new(Cell::new(usize::MAX));
+    let s = Full {
+        s: MemStorage::default(),
+        left: left.clone(),
+    };
+    let mut r = Repository::open_with(s, true, ids()).unwrap();
+    let files = ["A", "A", "B"].map(|name| {
+        let mut doc = Document::new();
+        let layer = doc.add_layer();
+        let image = ImageBlock {
+            blob: doc.blobs.insert(b"picture".to_vec().into()),
+            source_size: [4, 2],
+            crop: [0.0, 0.0, 4.0, 2.0],
+            source_url: None,
+        };
+        doc.add_block(layer, [0.0, 0.0, 4.0, 2.0], BlockKind::Image(image));
+        (name.to_owned(), doc)
+    });
+
+    left.set(0);
+    assert!(r.add_templates(&files, 1).is_err());
+    assert!(r.nodes().is_empty());
+    assert!(r.outbox().is_empty());
+
+    left.set(1);
+    let (root, added) = r.add_templates(&files, 1).unwrap();
+    let name = |id: &String| r.get(id).unwrap().name.clone();
+    assert_eq!(
+        added.iter().map(name).collect::<Vec<_>>(),
+        ["A", "A 1", "B"]
+    );
+    for id in &added {
+        assert_eq!(r.get(id).unwrap().parent_id.as_ref(), Some(&root));
+        let blobs = r.load_document(id).unwrap().blobs;
+        let pictures: Vec<_> = blobs.iter().map(|(_, bytes)| bytes.to_vec()).collect();
+        assert_eq!(pictures, [b"picture"]);
+    }
+    left.set(1);
+    let (again, added) = r.add_templates(&files[..1], 2).unwrap();
+    assert_eq!(again, root);
+    assert_eq!(r.get(&added[0]).unwrap().name, "A 2");
 }
