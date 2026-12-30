@@ -1,21 +1,12 @@
 use gpui::{Context, KeyDownEvent, ModifiersChangedEvent, Window};
 
+use myelin_core::node::MarkEdit;
+
 use super::{CanvasEvent, CanvasView};
 use crate::{
     blocks::page::PageRenderer,
     keybinds::{Action, Combo, Keybinds},
-    session::Tool,
 };
-
-pub(super) const TOOL_ACTIONS: [(Tool, Action); 7] = [
-    (Tool::Select, Action::Select),
-    (Tool::Pen, Action::Pen),
-    (Tool::Highlighter, Action::Highlighter),
-    (Tool::Eraser, Action::Eraser),
-    (Tool::Text, Action::Text),
-    (Tool::Flag, Action::Flag),
-    (Tool::Page, Action::InsertPage),
-];
 
 impl CanvasView {
     pub(super) fn key_released(&mut self, up: &Combo, cx: &mut Context<Self>) {
@@ -79,7 +70,8 @@ impl CanvasView {
                 };
                 page.chrome.open_find();
             }
-            Action::Bold | Action::Italic => return self.toggle_box(action, cx),
+            Action::Bold => return self.toggle_box(|m| MarkEdit::Bold(!m.bold), cx),
+            Action::Italic => return self.toggle_box(|m| MarkEdit::Italic(!m.italic), cx),
             _ if !free => return false,
             Action::Pan => self.pan_hold = Some(press.clone()),
             Action::Undo | Action::Redo => {
@@ -97,14 +89,21 @@ impl CanvasView {
                     .step_flag(&self.doc, action == Action::NextFlag);
             }
             Action::InsertEmbed => cx.emit(CanvasEvent::Embed),
-            _ => {
-                let Some((tool, _)) = TOOL_ACTIONS.iter().find(|t| t.1 == action) else {
+            Action::Select
+            | Action::Pen
+            | Action::Highlighter
+            | Action::Eraser
+            | Action::Text
+            | Action::Flag
+            | Action::InsertPage => {
+                let Some(tool) = action.tool() else {
                     return false;
                 };
-                self.session.pick_tool(&mut self.doc, *tool);
+                self.session.pick_tool(&mut self.doc, tool);
                 // An open popover holds the last tool's options.
                 cx.emit(CanvasEvent::Dismiss);
             }
+            Action::Underline | Action::Strikethrough | Action::Code => return false,
         }
         true
     }

@@ -25,9 +25,9 @@ pub use style::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
 };
 
-use super::{Area, CanvasEvent, CanvasView, NoteView, keys::TOOL_ACTIONS};
+use super::{Area, CanvasEvent, CanvasView, NoteView};
 use crate::blocks::page::PageRenderer;
-use crate::keybinds::Keybinds;
+use crate::keybinds::{Action, Keybinds};
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
 use crate::{
@@ -1163,10 +1163,7 @@ impl Chrome {
                 .justify_center()
                 .child(div().w(px(12.)).h(px(2.)).rounded_full().bg(color))
         });
-        let key = TOOL_ACTIONS
-            .iter()
-            .find(|t| t.0 == tool)
-            .map(|t| Keybinds::get(cx).combo(t.1).label());
+        let key = Action::for_tool(tool).map(|a| Keybinds::get(cx).combo(a).label());
         let options = match tool {
             Tool::Pen => Some(Popover::Pen),
             Tool::Highlighter => Some(Popover::Highlighter),

@@ -198,8 +198,12 @@ fn glyph(action: Action) -> &'static str {
         Action::Underline => icons::UNDERLINE,
         Action::Strikethrough => icons::STRIKETHROUGH,
         Action::Code => icons::CODE,
-        // Tauri has none for the flag steps either.
-        _ => icons::KEYBOARD,
+        // Tauri has none for the flag steps either; the rest aren't listed.
+        Action::PreviousFlag
+        | Action::NextFlag
+        | Action::Undo
+        | Action::Redo
+        | Action::SelectAll => icons::KEYBOARD,
     }
 }
 

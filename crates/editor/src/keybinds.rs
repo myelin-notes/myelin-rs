@@ -4,6 +4,8 @@ use gpui::{App, Global, Keystroke, Modifiers, MouseButton, NavigationDirection, 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::session::Tool;
+
 // As in `Modifiers::secondary`, so a label never names a key that does nothing.
 const MAC: bool = cfg!(target_os = "macos");
 
@@ -192,6 +194,24 @@ impl Action {
     /// The part of the id before the colon.
     pub fn category(self) -> &'static str {
         self.id().split(':').next().unwrap_or_default()
+    }
+
+    /// The tool this picks.
+    pub fn tool(self) -> Option<Tool> {
+        Some(match self {
+            Self::Select => Tool::Select,
+            Self::Pen => Tool::Pen,
+            Self::Highlighter => Tool::Highlighter,
+            Self::Eraser => Tool::Eraser,
+            Self::Text => Tool::Text,
+            Self::Flag => Tool::Flag,
+            Self::InsertPage => Tool::Page,
+            _ => return None,
+        })
+    }
+
+    pub fn for_tool(tool: Tool) -> Option<Self> {
+        ACTIONS.iter().map(|a| a.0).find(|a| a.tool() == Some(tool))
     }
 
     fn locked(self) -> bool {
