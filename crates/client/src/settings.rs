@@ -349,18 +349,28 @@ impl Settings {
             Section::Input => vec![self.pen_row(th, layout, cx)],
             #[cfg(not(target_family = "wasm"))]
             Section::Transcription => {
-                return self.titled(s, th, self.transcription.clone().into_any_element(), cx);
+                return self.titled(
+                    s,
+                    th,
+                    None,
+                    self.transcription.clone().into_any_element(),
+                    cx,
+                );
             }
             #[cfg(not(target_family = "wasm"))]
             Section::Sync => {
-                return self.titled(s, th, self.repository.clone().into_any_element(), cx);
+                return self.titled(
+                    s,
+                    th,
+                    None,
+                    self.repository.clone().into_any_element(),
+                    cx,
+                );
             }
             Section::Keybinds => {
-                let reset = crate::keybinds::reset_all(th, cx);
-                return self
-                    .titled(s, th, self.keybinds.clone().into_any_element(), cx)
-                    .relative()
-                    .child(reset.absolute().top_0().right_0());
+                let reset = crate::keybinds::reset_all(th, cx).into_any_element();
+                let body = self.keybinds.clone().into_any_element();
+                return self.titled(s, th, Some(reset), body, cx);
             }
             Section::About => vec![
                 ui::controls::setting_row(
@@ -388,21 +398,27 @@ impl Settings {
                 .child(self.canvas_style.clone())
                 .into_any_element();
         }
-        self.titled(s, th, body, cx)
+        self.titled(s, th, None, body, cx)
     }
 
     fn titled(
         &self,
         s: Section,
         th: &Theme,
+        control: Option<gpui::AnyElement>,
         body: gpui::AnyElement,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
         div()
             .id(format!("settings-{}", s.id()))
             .child(
-                th.text(div().mb(px(4.)), &th.recipes.text.title)
-                    .child(s.title(cx)),
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .mb(px(4.))
+                    .child(th.text(div(), &th.recipes.text.title).child(s.title(cx)))
+                    .children(control),
             )
             .children(
                 s.eyebrow(cx)
