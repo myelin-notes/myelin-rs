@@ -6,7 +6,7 @@ use editor::Editor;
 use futures::StreamExt;
 use gpui::{
     Animation, AnimationExt as _, App, AppContext as _, ClickEvent, ColorExt as _, Context,
-    DispatchPhase, Div, DragMoveEvent, Entity, FocusHandle, HitboxBehavior, IntoElement,
+    DispatchPhase, Div, DragMoveEvent, Empty, Entity, FocusHandle, HitboxBehavior, IntoElement,
     KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, Pixels, Point, Role, SharedString,
     Subscription, Window, canvas, div, linear_color_stop, linear_gradient, prelude::*, px,
 };
@@ -75,14 +75,6 @@ enum Over {
 }
 
 struct ResizeSplit(SplitId);
-
-struct Nothing;
-
-impl Render for Nothing {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        gpui::Empty
-    }
-}
 
 /// Nonzero, since 0 is the scope of the focused pane and all that is outside panes.
 fn scope(pane: PaneId) -> u64 {
@@ -873,7 +865,7 @@ impl Shell {
                 reset(0.5, cx);
             }
         })
-        .on_drag(ResizeSplit(split), |_, _, _, cx| cx.new(|_| Nothing))
+        .on_drag(ResizeSplit(split), |_, _, _, cx| cx.new(|_| Empty))
         .on_drag_move::<ResizeSplit>(cx.listener(
             move |this, e: &DragMoveEvent<ResizeSplit>, _, cx| {
                 let grab = this.library.as_ref().and_then(|l| l.resizing);
