@@ -17,7 +17,7 @@ pub const REPOSITORY_CONFIG: &str = "repository-config";
 
 const PROVIDER: &str = "GitHub";
 
-/// The stored config, or Local when it is missing, unparsable or for a provider this app doesn't have.
+/// The stored config, or Local when it is missing or unparsable.
 pub fn load_config(prefs: &Prefs) -> RepositoryConfig {
     prefs
         .get::<RepositoryConfig>(REPOSITORY_CONFIG)
@@ -255,7 +255,7 @@ impl RepositoryView {
                 branch: branch.clone(),
                 credential_id: credential_id.clone(),
             }),
-            RepositoryConfig::Local => None,
+            RepositoryConfig::Local | RepositoryConfig::Unsupported => None,
         }
     }
 
@@ -266,7 +266,8 @@ impl RepositoryView {
     }
 
     fn pick_kind(&mut self, github: bool, cx: &mut Context<Self>) {
-        if github == self.remote(cx).is_some() {
+        let current = &self.sync.read(cx).status().config;
+        if github == self.remote(cx).is_some() && *current != RepositoryConfig::Unsupported {
             return;
         }
         let config = if github {
@@ -1409,7 +1410,7 @@ impl Render for RepositoryView {
                 icons::HARD_DRIVE,
                 ui::t!(cx, settings.repository.kinds.local.label),
                 ui::t!(cx, settings.repository.kinds.local.description),
-                remote.is_none(),
+                status.config == RepositoryConfig::Local,
                 false,
                 cx,
             ))

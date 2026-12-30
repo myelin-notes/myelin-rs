@@ -1,6 +1,7 @@
 pub mod config;
 mod edit;
 mod flags;
+pub mod handoff;
 pub mod library;
 pub mod manifest;
 pub mod outbox;
@@ -430,6 +431,12 @@ impl<S: Storage> Repository<S> {
 
     /// Tombstones media unreferenced by any stored document or version for `MEDIA_TTL_MS`; returns the removed ids.
     pub fn cleanup_media(&mut self, now: u64) -> io::Result<Vec<String>> {
+        // What the Tauri app kept there can cite media in a format this app cannot read.
+        for kept in [handoff::ORIGINALS, handoff::UPDATES] {
+            if !self.s.list(&format!("{kept}/"))?.is_empty() {
+                return Ok(Vec::new());
+            }
+        }
         let mut used = HashSet::new();
         for k in self.s.list(DIR)? {
             if k.ends_with(DOC_EXT) {

@@ -185,10 +185,14 @@ fn kind_choice_persists_and_reaches_sync() {
         ui.cx
             .update(|cx| sync::global(cx).read(cx).status().config.clone())
     };
-    assert_eq!(config(&mut ui), RepositoryConfig::Local);
+    // Google Drive has no client here, and must not pass for the local library.
+    assert_eq!(config(&mut ui), RepositoryConfig::Unsupported);
 
     ui.click("tab-bar-settings");
     ui.click("settings-rail-sync");
+    assert_eq!(ui.get("settings-sync-kind-local").selected, Some(false));
+    ui.click("settings-sync-kind-local");
+    assert_eq!(config(&mut ui), RepositoryConfig::Local);
     assert_eq!(ui.get("settings-sync-kind-local").selected, Some(true));
     assert!(ui.find("settings-sync-sign-in").is_none());
 

@@ -22,6 +22,9 @@ pub enum RepositoryConfig {
         #[serde(default)]
         credential_id: String,
     },
+    /// A provider this app has no client for, such as Google Drive. Never opened as another kind.
+    #[serde(other)]
+    Unsupported,
 }
 
 fn or(value: &str, default: &str) -> String {
@@ -53,6 +56,7 @@ impl RepositoryConfig {
     pub fn normalized(&self) -> Self {
         match self {
             Self::Local => Self::Local,
+            Self::Unsupported => Self::Unsupported,
             Self::GitHub {
                 owner,
                 repo,
@@ -70,14 +74,14 @@ impl RepositoryConfig {
     /// Whether owner and repo are filled in; sync also needs a sign-in.
     pub fn is_complete(&self) -> bool {
         match self.normalized() {
-            Self::Local => true,
+            Self::Local | Self::Unsupported => true,
             Self::GitHub { owner, repo, .. } => !owner.is_empty() && !repo.is_empty(),
         }
     }
 
     pub fn credential_id(&self) -> Option<String> {
         match self.normalized() {
-            Self::Local => None,
+            Self::Local | Self::Unsupported => None,
             Self::GitHub { credential_id, .. } => Some(credential_id),
         }
     }
@@ -86,6 +90,8 @@ impl RepositoryConfig {
     pub fn storage_dir(&self) -> String {
         match self.normalized() {
             Self::Local => "repositories/local".into(),
+            // `handoff::adopt` refuses it, so nothing creates this.
+            Self::Unsupported => "repositories/unsupported".into(),
             Self::GitHub {
                 owner,
                 repo,

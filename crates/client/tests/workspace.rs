@@ -18,7 +18,7 @@ use gpui::{
     App, AppContext as _, Context, Entity, IntoElement, Render, Window, div, prelude::*,
 };
 use myelin_core::{
-    block::{BlockId, BlockKind},
+    block::{BlockId, BlockKind, sha256_hex},
     doc::{Document, Relation},
     repository::{FsStorage, Node, NodeKind, Repository, RepositoryConfig},
     synth,
@@ -90,12 +90,16 @@ fn open(name: &str) -> (Desk, String, String) {
 }
 
 fn start(data: PathBuf) -> Desk {
+    start_with(RepositoryConfig::Local, data)
+}
+
+fn start_with(config: RepositoryConfig, data: PathBuf) -> Desk {
     let mut parts = None;
     let ui = Harness::open(
         900.,
         700.,
         |cx| {
-            sync::init(RepositoryConfig::Local, cx);
+            sync::init(config, cx);
         },
         |window, cx| {
             let editor = cx.new(|cx| Editor::new(window, cx));
@@ -165,6 +169,14 @@ impl Desk {
 
     fn state(&mut self) -> OpenState {
         self.update(|w, _, _| w.state().clone())
+    }
+
+    fn library(&mut self) -> (LibraryState, Option<String>) {
+        let store = self.update(|w, _, _| w.library_store().clone());
+        self.ui.cx.update(|cx| {
+            let error = sync::global(cx).read(cx).status().last_error.clone();
+            (store.read(cx).state(cx), error)
+        })
     }
 
     fn repo(&self) -> Repository<FsStorage> {
@@ -402,6 +414,111 @@ fn a_delete_hides_the_open_note_until_undone_or_committed() {
 
     app.update(|w, _, cx| w.flush(true, cx));
     assert!(!app.exists(&b));
+}
+
+/// A home holding everything the Tauri app's engine wrote for `name`, nothing left out.
+fn tauri_home(name: &str) -> PathBuf {
+    let from = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../core/tests/fixtures/tauri-handoff")
+        .join(name);
+    let data = home(&format!("tauri-{name}"));
+    copy(&from, &data);
+    data
+}
+
+fn copy(from: &std::path::Path, to: &std::path::Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap() {
+        let e = e.unwrap();
+        let to = to.join(e.file_name());
+        if e.path().is_dir() {
+            copy(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
+}
+
+fn flags(doc: &Document) -> Vec<String> {
+    let mut flags: Vec<_> = doc.flag_blocks().map(|f| f.2.to_owned()).collect();
+    flags.sort();
+    flags
+}
+
+fn a_library_from_the_tauri_app_is_edited_and_restarted() {
+    let data = tauri_home("local");
+    let picture = b"a picture only an unsaved edit shows";
+    let mut app = start(data.clone());
+    let version = app.repo().versions("note")[0].id.clone();
+    for strokes_before in 0..2 {
+        assert_eq!(app.library(), (LibraryState::Ready, None));
+        app.open_note("note");
+        assert_eq!(app.state(), OpenState::Open("note".into()));
+        assert_eq!(
+            app.canvas(|doc, _| (flags(doc), strokes(doc))),
+            (vec!["saved".into(), "unsaved".into()], strokes_before)
+        );
+        app.canvas(|doc, _| draw(doc, 1));
+        app.pass(Duration::from_secs(2));
+        drop(app);
+        app = start(data.clone());
+    }
+    assert_eq!(app.stored("note"), 2);
+    let repo = app.repo();
+    let node = repo.get("note").unwrap();
+    assert_eq!(
+        (&*node.name, node.parent_id.as_deref(), &node.tags[..]),
+        ("note.myelin", Some("folder"), &["kept".to_owned()][..])
+    );
+    let media = repo.read_media(&sha256_hex(picture)).unwrap().unwrap();
+    assert_eq!(&media[..], picture);
+    assert!(repo.versions("note").iter().any(|v| v.id == version));
+    assert_eq!(flags(&repo.load_document(&version).unwrap()), ["saved"]);
+}
+
+fn notes_the_tauri_app_never_moved_are_not_hidden_by_an_empty_library() {
+    let data = tauri_home("local");
+    copy(&root(&data), &data);
+    std::fs::remove_dir_all(root(&data)).unwrap();
+    let mut app = start(data.clone());
+    let (state, error) = app.library();
+    assert_eq!(state, LibraryState::Unavailable);
+    assert!(error.unwrap().contains("Open that app once"));
+    assert!(!root(&data).exists());
+}
+
+fn a_synced_copy_from_the_tauri_app_waits_for_its_download() {
+    let config = RepositoryConfig::GitHub {
+        owner: "owner".into(),
+        repo: "repo".into(),
+        branch: "main".into(),
+        credential_id: "default".into(),
+    };
+    let data = tauri_home("github");
+    let aside = data.join("repositories/.tauri-handoff/github/owner__repo__main");
+    // There is no sign-in here, so nothing is ever sent.
+    for _ in 0..2 {
+        let mut app = start_with(config.clone(), data.clone());
+        let (state, error) = app.library();
+        assert_ne!(state, LibraryState::Ready, "{error:?}");
+        assert!(
+            app.ui
+                .cx
+                .update(|cx| sync::global(cx).read(cx).repository().is_none())
+        );
+        assert!(aside.join("outbox.json").exists());
+        assert!(aside.join("files/note.myelin").exists());
+    }
+}
+
+fn a_library_on_an_unsupported_service_is_not_opened_as_local() {
+    let data = tauri_home("github");
+    let mut app = start_with(RepositoryConfig::Unsupported, data.clone());
+    let (state, error) = app.library();
+    assert_eq!(state, LibraryState::Unavailable);
+    assert!(error.unwrap().contains("Google Drive"));
+    assert!(!root(&data).exists());
+    assert!(!data.join("repositories/unsupported").exists());
 }
 
 fn quitting_stores_unsaved_edits() {
@@ -739,6 +856,10 @@ fn main() {
         a_note_that_cannot_open_leaves_no_note_open,
         a_delete_hides_the_open_note_until_undone_or_committed,
         quitting_stores_unsaved_edits,
+        a_library_from_the_tauri_app_is_edited_and_restarted,
+        notes_the_tauri_app_never_moved_are_not_hidden_by_an_empty_library,
+        a_synced_copy_from_the_tauri_app_waits_for_its_download,
+        a_library_on_an_unsupported_service_is_not_opened_as_local,
         switching_repository_commits_its_pending_deletes_there,
         a_synced_change_merges_without_becoming_a_local_edit,
         a_synced_change_waits_while_a_text_box_is_open,
