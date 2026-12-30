@@ -1,3 +1,5 @@
+mod tree;
+
 use std::{
     collections::{HashMap, HashSet},
     io,
@@ -11,6 +13,8 @@ use myelin_core::{
     repository::{SettingKind, UnreadableNotes, remote::oauth::now_ms},
 };
 use serde_json::Value;
+
+pub use tree::{FlagTree, FlagsFilter, Row};
 
 use crate::{
     sync::{self, RepositorySync},
