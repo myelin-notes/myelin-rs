@@ -1,13 +1,13 @@
 //! Canvas style: the device defaults, how they overlay a canvas's own fields, and the controls for both.
 
-use std::{io::Cursor, path::Path, sync::Arc};
+use std::{cell::Cell, io::Cursor, path::Path, rc::Rc, sync::Arc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{
-    AnyElement, App, Bounds, ColorExt as _, Context, Deferred, Div, Entity, FontWeight, Global,
-    Hsla, KeyDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels, RenderImage, Role,
-    SharedString, Stateful, Window, anchored, canvas, deferred, div, img, point, prelude::*,
-    px, size,
+    AnyElement, App, Bounds, ClickEvent, ColorExt as _, Context, Deferred, Div, Entity,
+    FontWeight, Global, Hsla, KeyDownEvent, MouseDownEvent, ObjectFit, PaintQuad,
+    PathPromptOptions, Pixels, RenderImage, Role, SharedString, Stateful, Window, anchored,
+    canvas, deferred, div, img, point, prelude::*, px, size,
 };
 use image::{
     DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, RgbaImage, imageops,
@@ -21,7 +21,6 @@ use ui::{
     Layout, Theme, color_picker,
     color_picker::{ColorPicker, srgb},
     controls, icon, icons,
-    theme::Shadow,
 };
 
 use super::{
@@ -36,6 +35,7 @@ const IMAGE_MAX_WORLD: f32 = IMAGE_MAX_PX as f32 / 2.0;
 const DATA_URL: &str = "data:image/png;base64,";
 const BACKGROUND: &str = "#f7f9fb";
 const PATTERN_COLOR: &str = "#a4a8ac";
+const TRIGGER: &str = "canvas-style";
 const PANEL_WIDTH: f32 = 448.;
 const SWATCH_RADIUS: Pixels = px(9.);
 // The swatches' 4:3 at about twice the size settings shows them.
@@ -244,6 +244,9 @@ pub struct CanvasStyleEditor {
     canvas: Option<Entity<CanvasView>>,
     prefix: &'static str,
     open: bool,
+    /// The panel is still drawn while it closes.
+    shown: bool,
+    trigger: Rc<Cell<Bounds<Pixels>>>,
     /// Outlives its close so the dialog has content to fade out.
     picker: Option<(ColorField, Entity<ColorPicker>)>,
     picker_open: bool,
@@ -266,7 +269,7 @@ impl CanvasStyleEditor {
         cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&canvas, |this, _, event, cx| {
             if matches!(event, CanvasEvent::Pressed | CanvasEvent::Dismiss) {
-                this.set_open(false, cx);
+                this.close(cx);
             }
         })
         .detach();
@@ -288,6 +291,8 @@ impl CanvasStyleEditor {
             canvas,
             prefix,
             open: false,
+            shown: false,
+            trigger: Rc::default(),
             picker: None,
             picker_open: false,
             notice: None,
@@ -295,9 +300,34 @@ impl CanvasStyleEditor {
         }
     }
 
-    fn set_open(&mut self, open: bool, cx: &mut Context<Self>) {
-        (self.open, self.picker_open, self.notice) = (open, false, None);
+    fn close(&mut self, cx: &mut Context<Self>) {
+        (self.open, self.picker_open, self.notice) = (false, false, None);
         cx.notify();
+    }
+
+    /// Focus goes back to the button only if it was inside, so a pointer close leaves the canvas its keys.
+    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if ui::focus_handle(&self.id("panel").into(), cx).contains_focused(window, cx) {
+            ui::focus(&TRIGGER.into(), window, cx);
+        }
+        self.close(cx);
+    }
+
+    fn toggle(&mut self, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            return self.close_panel(window, cx);
+        }
+        (self.open, self.shown, self.notice) = (true, true, None);
+        if keyboard {
+            let (doc, device) = self.styles(cx);
+            let pattern = overlay(&doc, &device).pattern;
+            ui::focus(&self.pattern_id(pattern).into(), window, cx);
+        }
+        cx.notify();
+    }
+
+    fn pattern_id(&self, pattern: CanvasPattern) -> SharedString {
+        self.id(&format!("pattern-{}", pattern.name()))
     }
 
     fn id(&self, part: &str) -> SharedString {
@@ -330,12 +360,16 @@ impl CanvasStyleEditor {
         if self.preview.as_ref().map(|p| &p.0) == source.as_ref().map(|s| &s.0) {
             return;
         }
-        if let Some((_, Some(old))) = self.preview.take() {
-            // This frame's window is being drawn and would be skipped.
-            cx.defer(move |cx| cx.drop_image(old, None));
-        }
-        let Some((blob, bytes)) = source else { return };
-        self.preview = Some((blob.clone(), None));
+        let old = self.preview.take().and_then(|p| p.1);
+        let Some((blob, bytes)) = source else {
+            if let Some(old) = old {
+                // This frame's window is being drawn and would be skipped.
+                cx.defer(move |cx| cx.drop_image(old, None));
+            }
+            return;
+        };
+        // The old image stays until the new one is ready, so the swatch never blinks.
+        self.preview = Some((blob.clone(), old));
         cx.spawn(async move |this, cx| {
             let image = cx
                 .background_executor()
@@ -343,7 +377,9 @@ impl CanvasStyleEditor {
                 .await;
             let _ = this.update(cx, |this, cx| {
                 if let Some((_, slot)) = this.preview.as_mut().filter(|p| p.0 == blob) {
-                    *slot = image;
+                    if let Some(old) = std::mem::replace(slot, image) {
+                        cx.drop_image(old, None);
+                    }
                     cx.notify();
                 }
             });
@@ -448,6 +484,9 @@ impl CanvasStyleEditor {
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.picker_open {
+            return;
+        }
         self.picker_open = false;
         // The hex field held focus; without handing it back the canvas would stop receiving keys.
         if let Some(canvas) = &self.canvas {
@@ -490,7 +529,7 @@ impl CanvasStyleEditor {
         let apply = ui::label_button(
             self.id("picker-apply"),
             ui::t!(cx, settings.canvasStyle.backgroundColor.confirm),
-            false,
+            true,
             th,
             layout,
         )
@@ -585,42 +624,61 @@ impl CanvasStyleEditor {
                 .into_any_element(),
             ),
         };
-        let (edge, width, halo) = if selected {
-            (p.deep, 2., vec![Shadow::ring(3., p.halo).to_gpui()])
-        } else {
-            (p.border_strong, 1., Vec::new())
+        let id = self.pattern_id(pattern);
+        let snappy = &th.tokens.motion.snappy;
+        let layer = |part: &str| {
+            div()
+                .id(SharedString::from(format!("{id}-{part}")))
+                .absolute()
+                .size_full()
+                .rounded(SWATCH_RADIUS)
         };
+        let shown = if selected { 1. } else { 0. };
+        // An outline, not a filled shadow, so it doesn't tint the swatch while the panel fades.
+        let halo = Theme::fade(layer("halo"), snappy)
+            .size_auto()
+            .inset(px(-3.))
+            .rounded(SWATCH_RADIUS + px(3.))
+            .border(px(3.))
+            .border_color(p.halo)
+            .opacity(shown);
+        let fill = Theme::fade(layer("fill"), snappy)
+            .bg(custom(look.background_mode, look.background, p.page))
+            .flex()
+            .items_center()
+            .justify_center()
+            .children(content);
+        let edge = p.control_edge;
+        // The rings are on top, so a change of ring never moves the pattern.
+        let rest = Theme::fade(layer("edge"), snappy)
+            .border_1()
+            .border_color(p.border_strong)
+            .group_hover_style(id.clone(), move |s| s.border_color(edge));
+        let ring = Theme::fade(layer("ring"), snappy)
+            .border_2()
+            .border_color(p.deep)
+            .opacity(shown);
         let surface = div()
             .relative()
             .w_full()
             .aspect_ratio(4. / 3.)
-            .rounded(SWATCH_RADIUS)
-            .bg(custom(look.background_mode, look.background, p.page))
-            .shadow(halo)
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(content)
-            // On top, so a change of ring never moves the pattern.
-            .child(
-                div()
-                    .absolute()
-                    .size_full()
-                    .rounded(SWATCH_RADIUS)
-                    .border(px(width))
-                    .border_color(edge),
-            );
-        let id = self.id(&format!("pattern-{}", pattern.name()));
+            .child(halo)
+            .child(fill)
+            .child(rest)
+            .child(ring);
         let hover = p.fg;
-        let el = ui::focusable(ui::named(div(), Role::Button, id, label.clone()), th);
+        let el = ui::named(div(), Role::Button, id.clone(), label.clone())
+            .track_focus(&ui::focus_handle(&id.clone().into(), cx));
         th.text(
-            Theme::fade(el, &th.tokens.motion.snappy),
+            Theme::fade(ui::focusable(el, th), snappy),
             &th.recipes.text.caption,
         )
         .text_size(px(12.))
         .font_weight(FontWeight::MEDIUM)
         .text_color(if selected { p.fg } else { p.muted })
         .hover_style(move |s| s.text_color(hover))
+        .active_style(|s| s.scale(0.97))
+        .group(id)
         .aria_selected(selected)
         .min_w_0()
         .flex()
@@ -777,7 +835,10 @@ impl CanvasStyleEditor {
         let reset = overridden.then(|| {
             let label = ui::t!(cx, settings.canvasStyle.perCanvas.reset);
             let el = ui::named(div(), Role::Button, self.id("reset"), label.clone());
-            th.text(ui::focusable(el, th), &th.recipes.text.caption)
+            let el = Theme::fade(ui::focusable(el, th), &th.tokens.motion.snappy)
+                .hover_style(|s| s.opacity(0.7))
+                .active_style(|s| s.scale(0.97));
+            th.text(el, &th.recipes.text.caption)
                 .flex_none()
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(th.tokens.palette.fg)
@@ -807,7 +868,7 @@ impl CanvasStyleEditor {
             th,
             layout,
         )
-        .on_click(cx.listener(|this, _, _, cx| this.set_open(false, cx)));
+        .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx)));
         let header = div()
             .flex_none()
             .px(px(16.))
@@ -833,6 +894,8 @@ impl CanvasStyleEditor {
                             .flex_1()
                             .min_w_0()
                             .text_color(th.tokens.palette.muted)
+                            // Two lines, as the longer of the two notes takes there.
+                            .when(layout.phone(), |d| d.min_h(px(36.)))
                             .child(note),
                     )
                     .children(reset),
@@ -841,8 +904,11 @@ impl CanvasStyleEditor {
             th.text(div().mb(px(8.)), &th.recipes.text.eyebrow)
                 .child(label)
         };
+        // Blank has one row fewer; its place is kept so the swatches above don't move under the pointer.
+        let row = || div().min_h(px(36.));
+        let spare = (rows.len() < 2).then(row);
         let rows = rows.into_iter().map(|r| {
-            div()
+            row()
                 .flex()
                 .items_center()
                 .justify_between()
@@ -864,7 +930,14 @@ impl CanvasStyleEditor {
             .child(eyebrow(ui::t!(cx, settings.canvasStyle.sections.pattern)))
             .child(patterns)
             .child(eyebrow(ui::t!(cx, settings.canvasStyle.sections.colors)).mt(px(20.)))
-            .child(div().flex().flex_col().gap(px(6.)).children(rows));
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(rows)
+                    .children(spare),
+            );
         let [width, height] = match &self.canvas {
             Some(canvas) => canvas.read(cx).area(window).shown.size(),
             None => {
@@ -873,7 +946,8 @@ impl CanvasStyleEditor {
             }
         };
         let panel = Theme::surface(
-            ui::named(div(), Role::Dialog, self.id("panel"), title),
+            ui::named(div(), Role::Dialog, self.id("panel"), title)
+                .track_focus(&ui::focus_handle(&self.id("panel").into(), cx).tab_stop(false)),
             &th.recipes.popover,
         )
         .absolute()
@@ -886,26 +960,24 @@ impl CanvasStyleEditor {
         .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
             if is_plain(e, "escape") {
                 cx.stop_propagation();
-                this.set_open(false, cx);
-                this.close_picker(window, cx);
+                this.close_panel(window, cx);
+            }
+        }))
+        .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+            // The button closes on its own click, and the dialog is part of the panel.
+            let own = this.picker_open || this.trigger.get().contains(&e.position);
+            if this.open && !own {
+                this.close_panel(window, cx);
             }
         }))
         .child(header)
         .child(body);
         // The status pill sits at the top on phones and at the bottom elsewhere.
-        let panel = if layout.phone() {
+        if layout.phone() {
             panel.top_full().mt(px(8.))
         } else {
             panel.bottom_full().mb(px(8.))
-        };
-        ui::enter(
-            panel,
-            self.id("panel-enter"),
-            ui::EnterAnimation::Pop,
-            th,
-            window,
-            cx,
-        )
+        }
     }
 }
 
@@ -991,17 +1063,43 @@ impl Render for CanvasStyleEditor {
             return self.settings_card(&th, layout, cx).children(dialog);
         }
         let label = ui::t!(cx, settings.canvasStyle.perCanvas.button);
+        let bounds = self.trigger.clone();
         let trigger = ui::mini_button(
-            "canvas-style",
+            TRIGGER,
             label.clone(),
             icons::PALETTE,
             self.open,
             &th,
             layout,
         )
+        .track_focus(&ui::focus_handle(&TRIGGER.into(), cx))
+        .on_prepaint(move |e, _, _| bounds.set(e.bounds))
         .tooltip(ui::tip(label, None))
-        .on_click(cx.listener(|this, _, _, cx| this.set_open(!this.open, cx)));
-        let panel = self.open.then(|| self.panel(&th, layout, window, cx));
+        .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+            this.toggle(e.is_keyboard(), window, cx)
+        }));
+        let panel = self
+            .shown
+            .then(|| self.panel(&th, layout, window, cx))
+            .and_then(|panel| {
+                let id = self.id("presence");
+                // Out of the button it opens from.
+                let from = if layout.phone() { -6. } else { 6. };
+                ui::presence(id, self.open, &th, window, cx, |phase| {
+                    let k = 1. - phase.t;
+                    panel
+                        // A panel on its way out takes no more clicks.
+                        .when(!phase.live, |d| {
+                            d.child(div().absolute().inset_0().occlude())
+                        })
+                        .translate(point(px(0.), px(from * k)))
+                        .scale(1. - 0.02 * k)
+                        .into_any_element()
+                })
+                // Over the button, so the panel is placed from the button's edges.
+                .map(|d| d.inset_0())
+            });
+        self.shown = panel.is_some();
         div()
             .relative()
             .child(trigger)

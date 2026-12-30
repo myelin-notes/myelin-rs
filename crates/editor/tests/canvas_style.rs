@@ -277,6 +277,52 @@ fn undo_leaves_canvas_style_alone() {
     assert_eq!(ui.saved(), expected);
 }
 
+fn the_panel_closes_on_any_outside_press_and_returns_keyboard_focus() {
+    let mut ui = open();
+    let center = |ui: &mut Ui, id: &str| ui.h.get(id).bounds.expect("bounds").center();
+    let shown = |ui: &mut Ui| ui.h.find("canvas-style-panel").is_some();
+    let trigger = center(&mut ui, "canvas-style");
+    ui.h.mouse_click(trigger);
+    assert!(shown(&mut ui));
+    // The button's own press must not close and reopen it.
+    ui.h.mouse_click(trigger);
+    assert!(!shown(&mut ui));
+
+    ui.h.mouse_click(trigger);
+    let blank = center(&mut ui, "canvas-style-pattern-blank");
+    ui.h.mouse_click(blank);
+    assert_eq!(
+        center(&mut ui, "canvas-style-pattern-blank"),
+        blank,
+        "a pattern with fewer settings leaves the swatches in place"
+    );
+    ui.click("canvas-style-background-custom");
+    let apply = center(&mut ui, "canvas-style-picker-apply");
+    ui.h.mouse_click(apply);
+    assert!(shown(&mut ui), "the dialog is part of the panel");
+    let rail = center(&mut ui, "layers-toggle");
+    ui.h.mouse_click(rail);
+    assert!(!shown(&mut ui));
+
+    ui.h.focus("canvas-style");
+    ui.h.press("enter");
+    let focused = |ui: &mut Ui| ui.h.focused();
+    assert_eq!(
+        focused(&mut ui).as_deref(),
+        Some("canvas-style-pattern-blank")
+    );
+    ui.h.focus("canvas-style-background-custom");
+    ui.h.press("left");
+    assert_eq!(
+        focused(&mut ui).as_deref(),
+        Some("canvas-style-background-theme"),
+        "choosing the theme color keeps focus in the panel"
+    );
+    ui.h.press("escape");
+    assert!(!shown(&mut ui));
+    assert_eq!(focused(&mut ui).as_deref(), Some("canvas-style"));
+}
+
 fn close(a: f32, b: f32) {
     assert!((a - b).abs() < 0.01, "{a} != {b}");
 }
@@ -441,6 +487,10 @@ fn main() {
         (
             "undo_leaves_canvas_style_alone",
             undo_leaves_canvas_style_alone,
+        ),
+        (
+            "the_panel_closes_on_any_outside_press_and_returns_keyboard_focus",
+            the_panel_closes_on_any_outside_press_and_returns_keyboard_focus,
         ),
         (
             "page_setup_sets_the_frame_spacing_in_both_layouts",

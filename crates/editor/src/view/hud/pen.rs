@@ -395,7 +395,7 @@ impl Chrome {
         let commit = ui::label_button(
             "pen-color-commit",
             ui::t!(cx, canvas.toolOptions.add),
-            false,
+            true,
             th,
             layout,
         )

@@ -105,18 +105,23 @@ fn sv_and_hue(
     .w_full()
     .h(px(AREA_HEIGHT))
     .rounded(px(8.))
-    .overflow_hidden()
     .cursor_pointer()
     .bg(linear_gradient(
         90.,
         linear_color_stop(white(), 0.),
         linear_color_stop(solid([h, 1., 1.]), 1.),
     ))
-    .child(div().absolute().size_full().bg(linear_gradient(
-        180.,
-        linear_color_stop(hsla(0., 0., 0., 0.), 0.),
-        linear_color_stop(hsla(0., 0., 0., 1.), 1.),
-    )))
+    .child(
+        div()
+            .absolute()
+            .size_full()
+            .rounded(px(8.))
+            .bg(linear_gradient(
+                180.,
+                linear_color_stop(hsla(0., 0., 0., 0.), 0.),
+                linear_color_stop(hsla(0., 0., 0., 1.), 1.),
+            )),
+    )
     .child(area_track.measure())
     .child(thumb(solid(hsv)).left(relative(s)).top(relative(1. - v)));
 
@@ -125,11 +130,17 @@ fn sv_and_hue(
     let (by_bar, by_a11y) = (on_change.clone(), on_change);
     let sectors = (0..6).map(|i| {
         let at = |k: u32| solid([k as f32 * 60., 1., 1.]);
-        div().flex_1().h_full().bg(linear_gradient(
-            90.,
-            linear_color_stop(at(i), 0.),
-            linear_color_stop(at(i + 1), 1.),
-        ))
+        // gpui clips to rectangles, so the bar's ends round themselves.
+        div()
+            .flex_1()
+            .h_full()
+            .when(i == 0, |d| d.rounded_l_full())
+            .when(i == 5, |d| d.rounded_r_full())
+            .bg(linear_gradient(
+                90.,
+                linear_color_stop(at(i), 0.),
+                linear_color_stop(at(i + 1), 1.),
+            ))
     });
     let track = div()
         .absolute()
@@ -201,8 +212,12 @@ impl ColorPicker {
         let id = id.into();
         cx.new(|cx| {
             let seen = to_hex(hsv_to_rgb(hsv));
-            let text =
-                cx.new(|cx| EditableTextState::new(StringStorage::from(seen.as_str()), cx));
+            // Selected, so typing or pasting a color replaces it.
+            let text = cx.new(|cx| {
+                let mut text = EditableTextState::new(StringStorage::from(seen.as_str()), cx);
+                text.select_document(cx);
+                text
+            });
             let observe = cx.observe(&text, |this: &mut Self, text, cx| {
                 let typed = text.read(cx).as_str().to_owned();
                 if this.seen == typed {
@@ -266,14 +281,23 @@ impl Render for ColorPicker {
             &th,
             layout,
         );
-        let field = Theme::surface(div(), &th.recipes.field.surface.rest)
+        let field = th
+            .text(
+                Theme::surface(div(), &th.recipes.field.surface.rest),
+                &th.recipes.text.mono,
+            )
             .flex_1()
-            .px_1()
+            .h(px(28.))
+            .px(px(8.))
+            .flex()
+            .items_center()
+            .text_size(px(12.))
             .text_color(th.tokens.palette.fg)
             .child(
                 text_input(sub_id(&self.id, "hex"))
                     .state(self.text.downgrade())
                     .caret_color(th.tokens.palette.fg)
+                    .selection_color(th.tokens.palette.halo)
                     .w_full(),
             );
         let hex = div()
