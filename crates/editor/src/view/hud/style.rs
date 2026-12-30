@@ -1,13 +1,13 @@
 //! Canvas style: the device defaults, how they overlay a canvas's own fields, and the controls for both.
 
-use std::{cell::Cell, io::Cursor, path::Path, rc::Rc, sync::Arc};
+use std::{io::Cursor, path::Path, sync::Arc};
 
 use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, ColorExt as _, Context, Deferred, Div, Entity,
-    FontWeight, Global, Hsla, KeyDownEvent, MouseDownEvent, ObjectFit, PaintQuad,
-    PathPromptOptions, Pixels, RenderImage, Role, SharedString, Stateful, Window, anchored,
-    canvas, deferred, div, img, point, prelude::*, px, size,
+    FontWeight, Global, Hsla, MouseDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels,
+    RenderImage, Role, SharedString, Stateful, Window, anchored, canvas, deferred, div, img,
+    point, prelude::*, px, size,
 };
 use image::{DynamicImage, ImageFormat, RgbaImage, imageops, imageops::FilterType};
 use myelin_core::{
@@ -20,10 +20,7 @@ use ui::{
     controls, icon, icons,
 };
 
-use super::{
-    super::{CanvasEvent, CanvasView},
-    is_plain,
-};
+use super::{super::CanvasView, Chrome, Popover};
 use crate::{Gate, blocks::page::widget};
 
 const IMAGE_MAX_PX: u32 = 512;
@@ -32,7 +29,7 @@ const IMAGE_MAX_WORLD: f32 = IMAGE_MAX_PX as f32 / 2.0;
 const DATA_URL: &str = "data:image/png;base64,";
 const BACKGROUND: &str = "#f7f9fb";
 const PATTERN_COLOR: &str = "#a4a8ac";
-const TRIGGER: &str = "canvas-style";
+pub(super) const TRIGGER: &str = "canvas-style";
 const PANEL_WIDTH: f32 = 448.;
 const SWATCH_RADIUS: Pixels = px(9.);
 // The swatches' 4:3 at about twice the size settings shows them.
@@ -231,10 +228,6 @@ impl ColorField {
 pub struct CanvasStyleEditor {
     canvas: Option<Entity<CanvasView>>,
     prefix: &'static str,
-    open: bool,
-    /// The panel is still drawn while it closes.
-    shown: bool,
-    trigger: Rc<Cell<Bounds<Pixels>>>,
     /// Outlives its close so the dialog has content to fade out.
     picker: Option<(ColorField, Entity<ColorPicker>)>,
     picker_open: bool,
@@ -252,15 +245,9 @@ impl CanvasStyleEditor {
         Self::new(None, "settings-canvas-style", cx)
     }
 
-    /// The button on the canvas with its popover.
+    /// The editor for one canvas, shown in its popover.
     pub(super) fn canvas(canvas: Entity<CanvasView>, cx: &mut Context<Self>) -> Self {
         cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&canvas, |this, _, event, cx| {
-            if matches!(event, CanvasEvent::Pressed | CanvasEvent::Dismiss) {
-                this.close(cx);
-            }
-        })
-        .detach();
         Self::new(Some(canvas), "canvas-style", cx)
     }
 
@@ -278,9 +265,6 @@ impl CanvasStyleEditor {
         Self {
             canvas,
             prefix,
-            open: false,
-            shown: false,
-            trigger: Rc::default(),
             picker: None,
             picker_open: false,
             notice: None,
@@ -288,30 +272,10 @@ impl CanvasStyleEditor {
         }
     }
 
-    fn close(&mut self, cx: &mut Context<Self>) {
-        (self.open, self.picker_open, self.notice) = (false, false, None);
-        cx.notify();
-    }
-
-    /// Focus goes back to the button only if it was inside, so a pointer close leaves the canvas its keys.
-    fn close_panel(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if ui::focus_handle(&self.id("panel").into(), cx).contains_focused(window, cx) {
-            ui::focus(&TRIGGER.into(), window, cx);
-        }
-        self.close(cx);
-    }
-
-    fn toggle(&mut self, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.open {
-            return self.close_panel(window, cx);
-        }
-        (self.open, self.shown, self.notice) = (true, true, None);
-        if keyboard {
-            let (doc, device) = self.styles(cx);
-            let pattern = overlay(&doc, &device).pattern;
-            ui::focus(&self.pattern_id(pattern).into(), window, cx);
-        }
-        cx.notify();
+    /// The swatch of the pattern in use, where keyboard focus starts.
+    pub(super) fn current(&self, cx: &App) -> SharedString {
+        let (doc, device) = self.styles(cx);
+        self.pattern_id(overlay(&doc, &device).pattern)
     }
 
     fn pattern_id(&self, pattern: CanvasPattern) -> SharedString {
@@ -818,16 +782,16 @@ impl CanvasStyleEditor {
         )
     }
 
-    fn panel(
+    /// What the popover shows under its title.
+    fn canvas_body(
         &self,
         th: &Theme,
         layout: Layout,
-        window: &mut Window,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
+    ) -> Div {
         let (patterns, rows) = self.parts(th, window, cx);
         let overridden = self.styles(cx).0 != CanvasStyle::default();
-        let title = ui::t!(cx, settings.canvasStyle.perCanvas.button);
         let note = if overridden {
             ui::t!(cx, settings.canvasStyle.perCanvas.custom)
         } else {
@@ -851,46 +815,26 @@ impl CanvasStyleEditor {
                     this.write(CanvasStyleEdit::CLEAR, cx);
                 }))
         });
-        let close = ui::mini_button(
-            self.id("close"),
-            ui::t!(cx, common.close),
-            icons::CLOSE,
-            false,
-            th,
-            layout,
-        )
-        .on_click(cx.listener(|this, _, window, cx| this.close_panel(window, cx)));
-        let header = div()
+        let status = div()
             .flex_none()
+            .flex()
+            .items_start()
+            .gap(px(12.))
             .px(px(16.))
-            .py(px(12.))
+            .pt(px(4.))
+            .pb(px(12.))
             .border_b_1()
             .border_color(th.tokens.palette.divider)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(th.text(div(), &th.recipes.text.strong).child(title.clone()))
-                    .child(close),
+                th.text(div(), &th.recipes.text.caption)
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(th.tokens.palette.muted)
+                    // Two lines, as the longer of the two notes takes there.
+                    .when(layout.phone(), |d| d.min_h(px(36.)))
+                    .child(note),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_start()
-                    .gap(px(12.))
-                    .mt(px(4.))
-                    .child(
-                        th.text(div(), &th.recipes.text.caption)
-                            .flex_1()
-                            .min_w_0()
-                            .text_color(th.tokens.palette.muted)
-                            // Two lines, as the longer of the two notes takes there.
-                            .when(layout.phone(), |d| d.min_h(px(36.)))
-                            .child(note),
-                    )
-                    .children(reset),
-            );
+            .children(reset);
         let eyebrow = |label: SharedString| {
             th.text(div().mb(px(8.)), &th.recipes.text.eyebrow)
                 .child(label)
@@ -929,46 +873,127 @@ impl CanvasStyleEditor {
                     .children(rows)
                     .children(spare),
             );
-        let [width, height] = match &self.canvas {
-            Some(canvas) => canvas.read(cx).area(window).shown.size(),
-            None => {
-                let v = window.viewport_size();
-                [v.width.as_f32(), v.height.as_f32()]
-            }
-        };
-        let panel = Theme::surface(
-            ui::named(div(), Role::Dialog, self.id("panel"), title)
-                .track_focus(&ui::focus_handle(&self.id("panel").into(), cx).tab_stop(false)),
+        div().flex().flex_col().min_h_0().child(status).child(body)
+    }
+}
+
+impl Chrome {
+    /// Drops the picker and notice once the popover closes, however that happened.
+    pub(super) fn settle_style(&mut self, cx: &mut Context<Self>) {
+        if self.popover != Some(Popover::Style) {
+            self.style.update(cx, |style, cx| {
+                if style.picker_open || style.notice.is_some() {
+                    (style.picker_open, style.notice) = (false, None);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    pub(super) fn style_button(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = ui::t!(cx, settings.canvasStyle.perCanvas.button);
+        let open = self.popover == Some(Popover::Style);
+        let bounds = self.style_trigger.clone();
+        ui::mini_button(TRIGGER, label.clone(), icons::PALETTE, open, th, layout)
+            .track_focus(&ui::focus_handle(&TRIGGER.into(), cx))
+            .on_prepaint(move |e, _, _| bounds.set(e.bounds))
+            .tooltip(ui::tip(label, None))
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                this.toggle_popover(Popover::Style, e.is_keyboard(), window, cx)
+            }))
+    }
+
+    /// The popover of the style button, which `area` limits the size of.
+    pub(super) fn style_popover(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        area: [f32; 2],
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let open = self.popover == Some(Popover::Style);
+        let presence = ui::presence("canvas-style-presence", open, th, window, cx, |phase| {
+            let k = 1. - phase.t;
+            // Out of the button it opens from.
+            let from = if layout.phone() { -6. } else { 6. };
+            let at = div()
+                .absolute()
+                .right_0()
+                .translate(point(px(0.), px(from * k)))
+                .scale(1. - 0.02 * k);
+            // The status pill sits at the top on phones and at the bottom elsewhere.
+            let at = if layout.phone() {
+                at.top_full().mt(px(8.))
+            } else {
+                at.bottom_full().mb(px(8.))
+            };
+            // On its way out it takes no more keys or clicks, and leaves the popover's focus to the next one.
+            let at = if phase.live {
+                self.popover_root(at, cx)
+            } else {
+                at
+            };
+            at.child(self.style_panel(th, layout, area, cx))
+                .when(!phase.live, |d| {
+                    d.child(div().absolute().inset_0().occlude())
+                })
+                .into_any_element()
+        });
+        // Over the button, so the panel is placed from the button's edges.
+        presence.map(|d| d.inset_0())
+    }
+
+    fn style_panel(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        [width, height]: [f32; 2],
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let title = ui::t!(cx, settings.canvasStyle.perCanvas.button);
+        let close = ui::mini_button(
+            "canvas-style-close",
+            ui::t!(cx, common.close),
+            icons::CLOSE,
+            false,
+            th,
+            layout,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.close_popover(window, cx)));
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(16.))
+            .pt(px(12.))
+            .child(th.text(div(), &th.recipes.text.strong).child(title.clone()))
+            .child(close);
+        Theme::surface(
+            ui::named(div(), Role::Dialog, "canvas-style-panel", title),
             &th.recipes.popover,
         )
-        .absolute()
-        .right_0()
         .w(px(PANEL_WIDTH.min(width - 48.)))
         .max_h(px(height - 120.))
         .flex()
         .flex_col()
         .occlude()
-        .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-            if is_plain(e, "escape") {
-                cx.stop_propagation();
-                this.close_panel(window, cx);
-            }
-        }))
         .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, window, cx| {
-            // The button closes on its own click, and the dialog is part of the panel.
-            let own = this.picker_open || this.trigger.get().contains(&e.position);
-            if this.open && !own {
-                this.close_panel(window, cx);
+            // The button closes on its own click, and the color dialog is part of the panel.
+            let own = this.style.read(cx).picker_open
+                || this.style_trigger.get().contains(&e.position);
+            if this.popover == Some(Popover::Style) && !own {
+                this.close_popover(window, cx);
             }
         }))
         .child(header)
-        .child(body);
-        // The status pill sits at the top on phones and at the bottom elsewhere.
-        if layout.phone() {
-            panel.top_full().mt(px(8.))
-        } else {
-            panel.bottom_full().mb(px(8.))
-        }
+        .child(self.style.clone())
     }
 }
 
@@ -1046,55 +1071,12 @@ fn read_image(path: &Path) -> Option<CanvasImage> {
 impl Render for CanvasStyleEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
-        if self.open || self.canvas.is_none() {
-            self.load_preview(cx);
-        }
+        self.load_preview(cx);
         let dialog = self.color_dialog(&th, window, cx);
-        if self.canvas.is_none() {
-            return self.settings_card(&th, layout, window, cx).children(dialog);
-        }
-        let label = ui::t!(cx, settings.canvasStyle.perCanvas.button);
-        let bounds = self.trigger.clone();
-        let trigger = ui::mini_button(
-            TRIGGER,
-            label.clone(),
-            icons::PALETTE,
-            self.open,
-            &th,
-            layout,
-        )
-        .track_focus(&ui::focus_handle(&TRIGGER.into(), cx))
-        .on_prepaint(move |e, _, _| bounds.set(e.bounds))
-        .tooltip(ui::tip(label, None))
-        .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-            this.toggle(e.is_keyboard(), window, cx)
-        }));
-        let panel = self
-            .shown
-            .then(|| self.panel(&th, layout, window, cx))
-            .and_then(|panel| {
-                let id = self.id("presence");
-                // Out of the button it opens from.
-                let from = if layout.phone() { -6. } else { 6. };
-                ui::presence(id, self.open, &th, window, cx, |phase| {
-                    let k = 1. - phase.t;
-                    panel
-                        // A panel on its way out takes no more clicks.
-                        .when(!phase.live, |d| {
-                            d.child(div().absolute().inset_0().occlude())
-                        })
-                        .translate(point(px(0.), px(from * k)))
-                        .scale(1. - 0.02 * k)
-                        .into_any_element()
-                })
-                // Over the button, so the panel is placed from the button's edges.
-                .map(|d| d.inset_0())
-            });
-        self.shown = panel.is_some();
-        div()
-            .relative()
-            .child(trigger)
-            .children(panel)
-            .children(dialog)
+        let body = match self.canvas {
+            Some(_) => self.canvas_body(&th, layout, window, cx),
+            None => self.settings_card(&th, layout, window, cx),
+        };
+        body.children(dialog)
     }
 }

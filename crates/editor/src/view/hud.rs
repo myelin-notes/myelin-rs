@@ -61,6 +61,7 @@ pub(super) enum Popover {
     Select,
     Flag,
     Flags,
+    Style,
     /// The web address composer, which like Tauri's stays open while the canvas is used.
     Embed(Option<[f32; 2]>),
 }
@@ -81,6 +82,7 @@ impl Popover {
             Popover::Select => ("tool", Tool::Select as usize).into(),
             Popover::Flag => ("tool", Tool::Flag as usize).into(),
             Popover::Flags => "flags-chip".into(),
+            Popover::Style => style::TRIGGER.into(),
         })
     }
 }
@@ -164,6 +166,7 @@ fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrom
         cx.subscribe(&canvas, Chrome::on_canvas).detach();
         Chrome {
             style,
+            style_trigger: Rc::default(),
             canvas,
             popover: None,
             picker: None,
@@ -406,6 +409,7 @@ impl BlockField {
 struct Chrome {
     canvas: Entity<CanvasView>,
     style: Entity<CanvasStyleEditor>,
+    style_trigger: Rc<Cell<Bounds<Pixels>>>,
     popover: Option<Popover>,
     picker: Option<Entity<ColorPicker>>,
     picker_open: bool,
@@ -426,6 +430,7 @@ impl Render for Chrome {
         self.settle_latex(window, cx);
         self.settle_embed(cx);
         self.settle_types(cx);
+        self.settle_style(cx);
         let c = self.canvas.read(cx);
         // On phones the press that closes a popover is swallowed rather than drawing.
         let scrim = (layout.phone()
@@ -1286,6 +1291,7 @@ impl Chrome {
                         .map_or_else(|| "add-layer".into(), |i| ("layer", i).into()),
                 )
             }
+            Popover::Style => Some(self.style.read(cx).current(cx).into()),
             _ => None,
         };
         match first {
@@ -1501,7 +1507,7 @@ impl Chrome {
                 Popover::Flag => ("popover-flag", pop, self.flag_tool_panel(c, th, layout, cx)),
                 Popover::Embed(_) => ("popover-embed", pop, self.embed_panel(th, layout, cx)),
                 // Drawn where they were opened, outside the rail.
-                Popover::Insert(Some(_)) | Popover::Flags => return None,
+                Popover::Insert(Some(_)) | Popover::Flags | Popover::Style => return None,
             };
             let anchor = ui::enter(div().absolute(), key, kind, th, window, cx);
             let anchor = self.popover_root(anchor, cx).child(panel);
@@ -1549,7 +1555,7 @@ impl Chrome {
         c: &CanvasView,
         th: &Theme,
         layout: Layout,
-        window: &Window,
+        window: &mut Window,
         cx: &Context<Self>,
     ) -> Div {
         let locked = c.session.zoom_locked;
@@ -1604,7 +1610,18 @@ impl Chrome {
                 .on_click(self.act(|this, _, _| this.session.toggle_zoom_lock())),
             )
             .child(zoom.when(locked, |d| d.opacity(0.6)))
-            .child(self.style.clone());
+            .child(
+                div()
+                    .relative()
+                    .child(self.style_button(th, layout, cx))
+                    .children(self.style_popover(
+                        th,
+                        layout,
+                        c.area(window).shown.size(),
+                        window,
+                        cx,
+                    )),
+            );
         let dev = cfg!(debug_assertions).then(|| {
             let mono = th
                 .text(div(), &th.recipes.text.mono)

@@ -304,6 +304,16 @@ fn the_panel_closes_on_any_outside_press_and_returns_keyboard_focus() {
     ui.h.mouse_click(rail);
     assert!(!shown(&mut ui));
 
+    let layers = |ui: &mut Ui| ui.h.find("add-layer").is_some();
+    assert!(layers(&mut ui));
+    ui.h.focus("canvas-style");
+    ui.h.press("enter");
+    assert_eq!((layers(&mut ui), shown(&mut ui)), (false, true));
+    ui.h.focus("layers-toggle");
+    ui.h.press("enter");
+    assert_eq!((layers(&mut ui), shown(&mut ui)), (true, false));
+    ui.h.press("escape");
+
     ui.h.focus("canvas-style");
     ui.h.press("enter");
     let focused = |ui: &mut Ui| ui.h.focused();
