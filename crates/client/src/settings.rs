@@ -169,6 +169,7 @@ impl Settings {
     }
 
     /// Scrolls to the repository settings once the page has been laid out.
+    #[cfg(not(target_family = "wasm"))]
     pub fn reveal_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.on_next_frame(window, |this, _, cx| {
             if let Some(i) = SECTIONS.iter().position(|s| matches!(s, Section::Sync)) {
