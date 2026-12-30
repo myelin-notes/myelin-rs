@@ -1,4 +1,4 @@
-use gpui::{Context, KeyDownEvent, ModifiersChangedEvent, Window};
+use gpui::{Context, KeyDownEvent, Keystroke, ModifiersChangedEvent, Window};
 
 use myelin_core::node::MarkEdit;
 
@@ -54,6 +54,22 @@ impl CanvasView {
             ran |= self.run_action(action, press, free, cx);
         }
         ran
+    }
+
+    /// Runs what `pressed` is bound to while text on this canvas has the keys.
+    pub(super) fn typing_key(
+        &mut self,
+        pressed: &Keystroke,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.focus.contains_focused(window, cx)
+            && !self.keys_free()
+            && self.run_bound(&pressed.into(), cx)
+        {
+            cx.stop_propagation();
+            cx.notify();
+        }
     }
 
     fn run_action(

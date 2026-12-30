@@ -15,8 +15,8 @@ use gpui::{
     App, BackgroundExecutor, Context, CursorStyle, DevicePixels, DispatchPhase, Edges,
     ExternalPaths, FocusHandle, HitboxBehavior, HitboxId, KeyUpEvent, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, NavigationDirection, ObjectFit, PinchEvent,
-    Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, Task, TouchEvent, TouchPhase, Window,
-    WindowInsets, canvas, div, prelude::*, px, size,
+    Pixels, Point, Render, ScrollDelta, ScrollWheelEvent, Subscription, Task, TouchEvent,
+    TouchPhase, Window, WindowInsets, canvas, div, prelude::*, px, size,
 };
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use platform_adapter::{
@@ -171,6 +171,7 @@ pub struct CanvasView {
     hover: Option<[f32; 2]>,
     /// What is held down for panning, so a left drag pans.
     pan_hold: Option<Combo>,
+    _typing_keys: Subscription,
     pub(crate) audio: AudioIo,
     pub(crate) runs: Runs,
     pdf_ui: PdfUi,
@@ -566,6 +567,12 @@ impl CanvasView {
         // The release goes to whatever has the keys by then.
         cx.on_focus_out(&focus, window, |this, _, _, cx| this.release_pan(cx))
             .detach();
+        let me = cx.weak_entity();
+        // Ahead of the text fields' own bindings, so an action can take one of their keys.
+        let typing_keys = cx.intercept_keystrokes(move |e, window, cx| {
+            me.update(cx, |this, cx| this.typing_key(&e.keystroke, window, cx))
+                .ok();
+        });
         cx.observe_global::<Insets>(|_, cx| cx.notify()).detach();
         let owner = cx.entity_id().as_u64();
         cx.on_release(move |_, _| touch::set_capture(owner, None))
@@ -595,6 +602,7 @@ impl CanvasView {
             renders: 0,
             hover: None,
             pan_hold: None,
+            _typing_keys: typing_keys,
             audio: AudioIo::new(Default::default()),
             runs: Runs::default(),
             pdf_ui: PdfUi::default(),

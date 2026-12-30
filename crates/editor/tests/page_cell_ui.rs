@@ -216,6 +216,14 @@ fn a_rebound_formatting_key_marks_text_and_the_old_one_stops() {
     redraw(&mut ui);
     assert!(marks(&mut ui).bold);
     assert!(ui.find("popover-field").is_none());
+
+    let binds = serde_json::json!({"canvas:find": {"key": "k", "mod": true}});
+    ui.cx
+        .update(|cx| cx.set_global(editor::Keybinds::from_json(&binds)));
+    ui.press("secondary-k");
+    redraw(&mut ui);
+    assert!(ui.find("find-close").is_some());
+    assert!(ui.find("popover-field").is_none());
     assert_eq!(table(&mut ui, page).content(0, 0).text, "ab");
 }
 
