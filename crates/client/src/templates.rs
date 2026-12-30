@@ -113,7 +113,11 @@ fn insert(name: &'static str, window: &mut Window, cx: &mut App) {
 }
 
 /// Shown over an open template called `title`.
-pub(crate) fn fields_bar(title: SharedString, th: &Theme, cx: &App) -> impl IntoElement {
+pub(crate) fn fields_bar(
+    title: SharedString,
+    th: &Theme,
+    cx: &App,
+) -> impl IntoElement + use<> {
     let p = &th.tokens.palette;
     let label = ui::t!(cx, library.templates.fieldsLabel);
     let caption = th

@@ -1,4 +1,6 @@
 use editor::Covered;
+#[cfg(not(target_family = "wasm"))]
+use gpui::{App, Pixels};
 use gpui::{
     Context, Entity, FocusHandle, IntoElement, KeyDownEvent, Render, Role, Window,
     WindowControlArea, div, point, prelude::*, px,
@@ -451,30 +453,9 @@ impl Render for Shell {
         #[cfg(target_family = "wasm")]
         let page = None::<gpui::Empty>;
         #[cfg(not(target_family = "wasm"))]
-        let fields = self
-            .library
-            .as_ref()
-            .filter(|l| !l.at_home && !self.settings_open)
-            .and_then(|l| {
-                let id = l.workspace.read(cx).current()?;
-                let library = l.sidebar.read(cx).library(cx)?;
-                let note = library.get(library.slot(id)?)?;
-                note.is_template.then(|| note.name.to_owned().into())
-            })
-            .map(|name| {
-                div()
-                    .absolute()
-                    // A phone has the zoom controls in Tauri's place for it.
-                    .top(bar_height + px(if layout.phone() { 66. } else { 24. }))
-                    .left(px(covered))
-                    .right_0()
-                    .px(px(16.))
-                    .flex()
-                    .justify_center()
-                    .child(templates::fields_bar(name, &th, cx))
-            });
+        let fields = self.template_fields(bar_height, covered, cx);
         #[cfg(target_family = "wasm")]
-        let fields = None::<gpui::Div>;
+        let fields = None::<gpui::Empty>;
         let beside = || div().absolute().bottom_0().right_0().left(px(covered));
         let content = if self.settings_open {
             beside()
@@ -529,6 +510,36 @@ impl Render for Shell {
 
 #[cfg(not(target_family = "wasm"))]
 impl Shell {
+    /// The bar of fields over an open template.
+    fn template_fields(
+        &self,
+        bar_height: Pixels,
+        covered: f32,
+        cx: &App,
+    ) -> Option<impl IntoElement + use<>> {
+        let views = self.library.as_ref();
+        let views = views.filter(|l| !l.at_home && !self.settings_open)?;
+        let library = views.sidebar.read(cx).library(cx)?;
+        let note = library.get(library.slot(views.workspace.read(cx).current()?)?)?;
+        if !note.is_template {
+            return None;
+        }
+        // A phone has the zoom controls in Tauri's place for it.
+        let gap = if Layout::get(cx).phone() { 66. } else { 24. };
+        let fields = templates::fields_bar(note.name.to_owned().into(), &Theme::get(cx), cx);
+        Some(
+            div()
+                .absolute()
+                .top(bar_height + px(gap))
+                .left(px(covered))
+                .right_0()
+                .px(px(16.))
+                .flex()
+                .justify_center()
+                .child(fields),
+        )
+    }
+
     /// The sidebar over the content, in windows too narrow for the column.
     fn drawer(
         &self,
@@ -550,7 +561,7 @@ impl Shell {
             window.on_next_frame(move |window, cx| window.focus(&tree, cx));
         }
         let me = cx.entity();
-        let close = move |window: &mut Window, cx: &mut gpui::App| {
+        let close = move |window: &mut Window, cx: &mut App| {
             me.update(cx, |this, cx| this.close_drawer(true, window, cx))
         };
         let label = ui::t!(cx, sidebar.close);
