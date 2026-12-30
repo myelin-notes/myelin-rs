@@ -10,7 +10,7 @@ use crate::{
 
 impl CanvasView {
     pub(super) fn key_released(&mut self, up: &Combo, cx: &mut Context<Self>) {
-        if self.pan_hold.as_ref().is_some_and(|c| c.same_key(up)) {
+        if self.pan_hold.as_ref().is_some_and(|c| c.key == up.key) {
             self.release_pan(cx);
         }
     }

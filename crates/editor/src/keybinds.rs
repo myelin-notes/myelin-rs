@@ -1,7 +1,7 @@
 use std::{borrow::Cow, collections::BTreeMap};
 
 use gpui::{App, Global, Keystroke, Modifiers, MouseButton, NavigationDirection, SharedString};
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::session::Tool;
@@ -12,13 +12,26 @@ const MAC: bool = cfg!(target_os = "macos");
 /// A key or mouse button and its modifiers, in Tauri's stored shape: `key` is the DOM's name for the key, or `Mouse` and the DOM's button number.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Combo {
-    key: Cow<'static, str>,
+    /// A letter is in lower case, whatever Shift does to it.
+    #[serde(deserialize_with = "stored_key")]
+    pub(crate) key: Cow<'static, str>,
     #[serde(default, rename = "mod", skip_serializing_if = "std::ops::Not::not")]
     secondary: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     shift: bool,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     alt: bool,
+}
+
+fn stored_key<'de, D: Deserializer<'de>>(d: D) -> Result<Cow<'static, str>, D::Error> {
+    Ok(letter_lowered(String::deserialize(d)?).into())
+}
+
+fn letter_lowered(key: String) -> String {
+    match key.chars().count() {
+        1 => key.to_lowercase(),
+        _ => key,
+    }
 }
 
 const fn key(key: &'static str) -> Combo {
@@ -64,7 +77,7 @@ impl From<&Keystroke> for Combo {
                     (Some(first), rest) if !rest.is_empty() => {
                         format!("{}{rest}", first.to_uppercase()).into()
                     }
-                    _ => other.to_owned().into(),
+                    _ => letter_lowered(other.to_owned()).into(),
                 }
             }
         };
@@ -92,17 +105,6 @@ impl Combo {
             MouseButton::Navigate(NavigationDirection::Forward) => "Mouse4",
         };
         Some(Self::with(key.into(), m))
-    }
-
-    /// Whether both are the same key or button, whatever their modifiers.
-    pub fn same_key(&self, other: &Self) -> bool {
-        let lower = |c: &Self| c.key.to_lowercase();
-        self.key == other.key || lower(self) == lower(other)
-    }
-
-    fn matches(&self, press: &Self) -> bool {
-        (self.secondary, self.shift, self.alt) == (press.secondary, press.shift, press.alt)
-            && self.same_key(press)
     }
 
     /// Whether the modifiers this needs are all in `m`.
@@ -303,7 +305,7 @@ impl Keybinds {
         ACTIONS
             .iter()
             .map(|a| a.action)
-            .filter(move |&a| self.combos(a).iter().any(|c| c.matches(press)))
+            .filter(move |&a| self.combos(a).contains(press))
     }
 
     pub fn is_rebound(&self) -> bool {

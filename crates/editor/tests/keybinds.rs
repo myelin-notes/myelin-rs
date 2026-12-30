@@ -18,6 +18,7 @@ fn a_stored_combo_replaces_every_default_and_wants_exactly_its_modifiers() {
         "canvas:undo": {"key": "u"},
         "canvas:tool-wheel": {"key": "Mouse2"},
         "canvas:tool-pen": {"shift": true},
+        "canvas:tool-text": {"key": "T", "shift": true},
     });
     let binds = Keybinds::from_json(&stored);
     assert_eq!(pressed(&binds, "secondary-left"), [Action::Delete]);
@@ -27,6 +28,7 @@ fn a_stored_combo_replaces_every_default_and_wants_exactly_its_modifiers() {
     assert_eq!(pressed(&binds, "delete"), []);
     assert_eq!(pressed(&binds, "secondary-z"), [Action::Undo], "locked");
     assert_eq!(pressed(&binds, "p"), [Action::Pen], "an unreadable entry");
+    assert_eq!(pressed(&binds, "shift-t"), [Action::Text], "a DOM capital");
     assert_eq!(
         binds.to_json()["canvas:tool-wheel"],
         json!({"key": "Mouse2"}),
