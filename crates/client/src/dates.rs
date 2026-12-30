@@ -1,13 +1,19 @@
 //! Dates as `Intl.DateTimeFormat` writes them in the app's languages, so notes read the same as Tauri's.
-use chrono::{Datelike, NaiveDateTime, Timelike};
+use chrono::{Datelike, NaiveDate, NaiveDateTime, NaiveTime, Timelike};
 
-struct Names {
+struct Language {
     /// Sunday first.
     days: [&'static str; 7],
     months: [&'static str; 12],
+    /// From the date and its month's name.
+    long: fn(NaiveDate, &str) -> String,
+    /// From the weekday and the long date.
+    full: fn(&str, &str) -> String,
+    short: fn(NaiveDate) -> String,
+    time: fn(NaiveTime) -> String,
 }
 
-const EN: Names = Names {
+const EN: Language = Language {
     days: [
         "Sunday",
         "Monday",
@@ -31,8 +37,15 @@ const EN: Names = Names {
         "November",
         "December",
     ],
+    long: |d, month| format!("{month} {}, {}", d.day(), d.year()),
+    full: |day, long| format!("{day}, {long}"),
+    short: |d| format!("{}/{}/{:02}", d.month(), d.day(), d.year().rem_euclid(100)),
+    time: |t| {
+        let (pm, h) = t.hour12();
+        format!("{h}:{:02} {}", t.minute(), if pm { "PM" } else { "AM" })
+    },
 };
-const ES: Names = Names {
+const ES: Language = Language {
     days: [
         "domingo",
         "lunes",
@@ -56,8 +69,12 @@ const ES: Names = Names {
         "noviembre",
         "diciembre",
     ],
+    long: |d, month| format!("{} de {month} de {}", d.day(), d.year()),
+    full: |day, long| format!("{day}, {long}"),
+    short: |d| format!("{}/{}/{:02}", d.day(), d.month(), d.year().rem_euclid(100)),
+    time: |t| format!("{}:{:02}", t.hour(), t.minute()),
 };
-const FR: Names = Names {
+const FR: Language = Language {
     days: [
         "dimanche", "lundi", "mardi", "mercredi", "jeudi", "vendredi", "samedi",
     ],
@@ -75,8 +92,12 @@ const FR: Names = Names {
         "novembre",
         "décembre",
     ],
+    long: |d, month| format!("{} {month} {}", d.day(), d.year()),
+    full: |day, long| format!("{day} {long}"),
+    short: |d| format!("{:02}/{:02}/{}", d.day(), d.month(), d.year()),
+    time: |t| format!("{:02}:{:02}", t.hour(), t.minute()),
 };
-const TR: Names = Names {
+const TR: Language = Language {
     days: [
         "Pazar",
         "Pazartesi",
@@ -90,75 +111,58 @@ const TR: Names = Names {
         "Ocak", "Şubat", "Mart", "Nisan", "Mayıs", "Haziran", "Temmuz", "Ağustos", "Eylül",
         "Ekim", "Kasım", "Aralık",
     ],
+    long: |d, month| format!("{} {month} {}", d.day(), d.year()),
+    full: |day, long| format!("{long} {day}"),
+    short: |d| format!("{}.{:02}.{}", d.day(), d.month(), d.year()),
+    time: |t| format!("{:02}:{:02}", t.hour(), t.minute()),
 };
-const ZH_DAYS: [&str; 7] = [
-    "星期日",
-    "星期一",
-    "星期二",
-    "星期三",
-    "星期四",
-    "星期五",
-    "星期六",
-];
+const ZH: Language = Language {
+    days: [
+        "星期日",
+        "星期一",
+        "星期二",
+        "星期三",
+        "星期四",
+        "星期五",
+        "星期六",
+    ],
+    months: [
+        "1月", "2月", "3月", "4月", "5月", "6月", "7月", "8月", "9月", "10月", "11月", "12月",
+    ],
+    long: |d, month| format!("{}年{month}{}日", d.year(), d.day()),
+    full: |day, long| format!("{long}{day}"),
+    short: |d| format!("{}/{}/{}", d.year(), d.month(), d.day()),
+    time: |t| format!("{:02}:{:02}", t.hour(), t.minute()),
+};
 
-fn names(locale: &str) -> &'static Names {
+/// `locale` is one of `ui::i18n::LOCALES`.
+fn language(locale: &str) -> &'static Language {
     match locale {
         "es" => &ES,
         "fr" => &FR,
         "tr" => &TR,
+        "zh-hans" => &ZH,
         _ => &EN,
     }
 }
 
 pub fn weekday(at: NaiveDateTime, locale: &str) -> &'static str {
-    let day = at.weekday().num_days_from_sunday() as usize;
-    match locale {
-        "zh-hans" => ZH_DAYS[day],
-        _ => names(locale).days[day],
-    }
+    language(locale).days[at.weekday().num_days_from_sunday() as usize]
 }
 
 pub fn long(at: NaiveDateTime, locale: &str) -> String {
-    let (y, m, d) = (at.year(), at.month(), at.day());
-    let month = names(locale).months[m as usize - 1];
-    match locale {
-        "es" => format!("{d} de {month} de {y}"),
-        "fr" | "tr" => format!("{d} {month} {y}"),
-        "zh-hans" => format!("{y}年{m}月{d}日"),
-        _ => format!("{month} {d}, {y}"),
-    }
+    let language = language(locale);
+    (language.long)(at.date(), language.months[at.month0() as usize])
 }
 
 pub fn full(at: NaiveDateTime, locale: &str) -> String {
-    let (day, date) = (weekday(at, locale), long(at, locale));
-    match locale {
-        "fr" => format!("{day} {date}"),
-        "tr" => format!("{date} {day}"),
-        "zh-hans" => format!("{date}{day}"),
-        _ => format!("{day}, {date}"),
-    }
+    (language(locale).full)(weekday(at, locale), &long(at, locale))
 }
 
 pub fn short(at: NaiveDateTime, locale: &str) -> String {
-    let (y, m, d) = (at.year(), at.month(), at.day());
-    let yy = y.rem_euclid(100);
-    match locale {
-        "es" => format!("{d}/{m}/{yy:02}"),
-        "fr" => format!("{d:02}/{m:02}/{y}"),
-        "tr" => format!("{d}.{m:02}.{y}"),
-        "zh-hans" => format!("{y}/{m}/{d}"),
-        _ => format!("{m}/{d}/{yy:02}"),
-    }
+    (language(locale).short)(at.date())
 }
 
 pub fn time(at: NaiveDateTime, locale: &str) -> String {
-    let (h, m) = (at.hour(), at.minute());
-    match locale {
-        "es" => format!("{h}:{m:02}"),
-        "fr" | "tr" | "zh-hans" => format!("{h:02}:{m:02}"),
-        _ => {
-            let (pm, h) = at.hour12();
-            format!("{h}:{m:02} {}", if pm { "PM" } else { "AM" })
-        }
-    }
+    (language(locale).time)(at.time())
 }
