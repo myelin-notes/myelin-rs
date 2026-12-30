@@ -51,6 +51,7 @@ icons! {
     LAYERS = "layers",
     IMPORT = "file-up",
     FLAG = "flag",
+    FLAG_FILLED = "flag-filled",
     CROP = "crop",
     IMAGE = "image-plus",
     PASTE = "clipboard-paste",

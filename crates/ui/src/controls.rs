@@ -321,6 +321,38 @@ pub fn segmented(
     }))
 }
 
+/// `Mixed` is for a group with only some of it checked.
+pub fn checkbox(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    state: Toggled,
+    th: &Theme,
+    layout: Layout,
+) -> Stateful<Div> {
+    let r = &th.recipes.check;
+    let (surface, mark) = match state {
+        Toggled::True => (&r.on, Some(icons::CHECK)),
+        Toggled::Mixed => (&r.on, Some(icons::MINIMIZE)),
+        Toggled::False => (&r.off, None),
+    };
+    let square = Theme::surface(div(), surface)
+        .size(r.size)
+        .flex()
+        .items_center()
+        .justify_center()
+        .children(mark.map(|glyph| icon(glyph, r.size - px(4.), r.mark)));
+    crate::focusable(crate::named(div(), Role::CheckBox, id, label), th)
+        .aria_toggled(state)
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .size(px(if layout.comfortable() { 36. } else { 24. }))
+        .rounded(px(6.))
+        .cursor_pointer()
+        .child(square)
+}
+
 pub fn switch(
     id: impl Into<ElementId>,
     label: impl Into<SharedString>,
