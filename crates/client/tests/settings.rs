@@ -498,6 +498,17 @@ fn canvas_style_defaults_are_device_prefs_that_the_canvas_inherits() {
     ui.click("settings-canvas-style-background-custom");
     ui.click("settings-canvas-style-picker-confirm");
     ui.click("settings-canvas-style-pattern-image");
+    let junk = path.with_file_name("junk.png");
+    std::fs::write(&junk, b"not an image").unwrap();
+    ui.choose_paths(vec![junk]);
+    let toast = ui
+        .ids("toast-")
+        .into_iter()
+        .find(|id| !id.contains("close"));
+    let toast = ui.get(&toast.expect("a toast"));
+    assert_eq!(toast.label.as_deref(), Some("Could not load that image"));
+
+    ui.click("settings-canvas-style-pattern-image");
     let file = path.with_file_name("tile.png");
     std::fs::write(&file, PIXEL).unwrap();
     ui.choose_paths(vec![file]);
