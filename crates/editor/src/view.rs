@@ -64,10 +64,7 @@ use hung::Hung;
 use paint::Scene;
 use thumbnail::Target;
 
-pub use hud::{
-    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
-    Editor, Pressed,
-};
+pub use hud::{CanvasStyleEditor, Editor, Pressed};
 
 const MOUSE_ID: u64 = u64::MAX;
 const SYNTH_BATCH: u32 = 10_000;
@@ -578,7 +575,7 @@ impl CanvasView {
         })
         .detach();
         let focus = cx.focus_handle();
-        cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
+        cx.observe_global::<crate::DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
         // The release goes to whatever has the keys by then.
         cx.on_focus_out(&focus, window, |this, _, _, cx| this.release_pan(cx))

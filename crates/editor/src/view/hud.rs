@@ -20,13 +20,11 @@ mod pen;
 mod style;
 mod transform;
 
-pub(super) use style::appearance;
-pub use style::{
-    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
-};
+pub use style::CanvasStyleEditor;
 
 use super::{Area, CanvasEvent, CanvasView, NoteView};
 use crate::blocks::page::PageRenderer;
+use crate::canvas_style::{self, CanvasAppearance, DeviceCanvasStyle};
 use crate::keybinds::{Action, Keybinds};
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
@@ -292,11 +290,11 @@ impl Editor {
     /// The canvas style as resolved over the device and theme defaults.
     pub fn canvas_appearance(&self, cx: &App) -> CanvasAppearance {
         let c = self.canvas.read(cx);
-        let device = cx
-            .try_global::<DeviceCanvasStyle>()
-            .cloned()
-            .unwrap_or_default();
-        style::appearance(&c.doc.canvas_style(), &c.doc.blobs, &device)
+        canvas_style::appearance(
+            &c.doc.canvas_style(),
+            &c.doc.blobs,
+            &DeviceCanvasStyle::get(cx),
+        )
     }
 
     pub fn canvas_renders(&self, cx: &App) -> u64 {

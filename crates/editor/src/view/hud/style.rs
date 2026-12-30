@@ -1,16 +1,12 @@
-//! Canvas style: the device defaults, how they overlay a canvas's own fields, and the controls for both.
+use std::path::Path;
 
-use std::{io::Cursor, path::Path, sync::Arc};
-
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Deferred, Div, Entity, FontWeight, Global,
-    Hsla, MouseDownEvent, ObjectFit, PaintQuad, PathPromptOptions, Pixels, RenderImage, Role,
-    SharedString, Stateful, Window, canvas, div, img, point, prelude::*, px, size,
+    AnyElement, App, ClickEvent, Context, Deferred, Div, Entity, FontWeight, Hsla,
+    MouseDownEvent, PathPromptOptions, Role, SharedString, Stateful, Window, div, point,
+    prelude::*, px,
 };
-use image::{DynamicImage, ImageFormat, RgbaImage, imageops, imageops::FilterType};
 use myelin_core::{
-    block::{BlobId, Blobs},
+    block::Blobs,
     doc::{CanvasColorMode, CanvasPattern, CanvasStyle, CanvasStyleEdit, CanvasTile},
 };
 use ui::{
@@ -18,212 +14,25 @@ use ui::{
     color_picker::{ColorPicker, srgb},
     controls,
     controls::Lead,
-    icon, icons,
+    icons,
 };
 
 use super::{
     super::{CanvasView, over_window},
     Chrome, Popover,
 };
-use crate::{Gate, blocks::page::widget};
+use crate::{
+    Gate,
+    canvas_style::{
+        CanvasImage, CanvasTileSource, ColorChoice, DeviceCanvasStyle, Resolved, overlay, tile,
+    },
+};
+use swatch::TilePreview;
 
-const IMAGE_MAX_PX: u32 = 512;
-// The background's overdraw grows with the tile, so a stored size is capped.
-const IMAGE_MAX_WORLD: f32 = IMAGE_MAX_PX as f32 / 2.0;
-const DATA_URL: &str = "data:image/png;base64,";
-const BACKGROUND: &str = "#f7f9fb";
-const PATTERN_COLOR: &str = "#a4a8ac";
+mod swatch;
+
 pub(super) const TRIGGER: &str = "canvas-style";
 const PANEL_WIDTH: f32 = 448.;
-const SWATCH_RADIUS: Pixels = px(9.);
-// The swatches' 4:3 at about twice the size settings shows them.
-const PREVIEW_PX: [u32; 2] = [320, 240];
-
-/// A background tile held by this device.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanvasImage {
-    png: Arc<[u8]>,
-    id: BlobId,
-    world_size: [f32; 2],
-}
-
-impl CanvasImage {
-    fn new(png: Vec<u8>, world_size: [f32; 2]) -> Option<Self> {
-        if !world_size.iter().all(|v| *v > 0.0 && *v <= IMAGE_MAX_WORLD) {
-            return None;
-        }
-        let png: Arc<[u8]> = png.into();
-        let id = Blobs::default().insert(png.clone());
-        Some(Self {
-            png,
-            id,
-            world_size,
-        })
-    }
-
-    /// The tile Tauri makes from a chosen file: longest edge at most 512 px, stored as PNG at twice its world size.
-    pub fn import(bytes: &[u8]) -> Option<Self> {
-        let mut img = widget::decode_oriented(bytes)?;
-        let scale = (IMAGE_MAX_PX as f64 / img.width().max(img.height()) as f64).min(1.0);
-        let [w, h] =
-            [img.width(), img.height()].map(|v| ((f64::from(v) * scale).round() as u32).max(1));
-        if scale < 1.0 {
-            img = img.resize_exact(w, h, FilterType::Triangle);
-        }
-        let mut png = Vec::new();
-        DynamicImage::ImageRgba8(img.to_rgba8())
-            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-            .ok()?;
-        Self::new(png, [w as f32 / 2.0, h as f32 / 2.0])
-    }
-
-    /// Reads the stored preference form; anything but a PNG data URL with a bounded size is no image.
-    pub fn from_data_url(src: &str, world_size: [f32; 2]) -> Option<Self> {
-        Self::new(
-            STANDARD.decode(src.strip_prefix(DATA_URL)?).ok()?,
-            world_size,
-        )
-    }
-
-    pub fn data_url(&self) -> String {
-        format!("{DATA_URL}{}", STANDARD.encode(&self.png))
-    }
-
-    pub fn world_size(&self) -> [f32; 2] {
-        self.world_size
-    }
-}
-
-/// This device's defaults; the app loads and persists them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeviceCanvasStyle {
-    pub pattern: Option<CanvasPattern>,
-    pub background_mode: Option<CanvasColorMode>,
-    pub background: Option<String>,
-    pub pattern_mode: Option<CanvasColorMode>,
-    pub pattern_color: Option<String>,
-    pub image: Option<CanvasImage>,
-}
-
-impl Global for DeviceCanvasStyle {}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanvasTileSource {
-    pub blob: BlobId,
-    /// `None` when the canvas's own tile blob is not here.
-    pub bytes: Option<Arc<[u8]>>,
-    pub world_size: [f32; 2],
-}
-
-/// The style a canvas draws with; a `None` colour is the theme's.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanvasAppearance {
-    pub pattern: CanvasPattern,
-    pub background: Option<[u8; 3]>,
-    pub pattern_color: Option<[u8; 3]>,
-    pub tile: Option<CanvasTileSource>,
-}
-
-/// The stored color is kept while the theme's is picked.
-struct ColorChoice<'a> {
-    mode: CanvasColorMode,
-    hex: &'a str,
-}
-
-impl ColorChoice<'_> {
-    /// The color to draw; `None` is the theme's, also when the stored one can't be read.
-    fn custom(&self) -> Option<[u8; 3]> {
-        match self.mode {
-            CanvasColorMode::Custom => color_picker::parse_hex(self.hex),
-            CanvasColorMode::Theme => None,
-        }
-    }
-
-    fn stored(&self) -> [u8; 3] {
-        color_picker::parse_hex(self.hex).unwrap_or([0; 3])
-    }
-}
-
-struct Resolved<'a> {
-    pattern: CanvasPattern,
-    background: ColorChoice<'a>,
-    pattern_color: ColorChoice<'a>,
-}
-
-impl<'a> Resolved<'a> {
-    fn color(&self, field: ColorField) -> &ColorChoice<'a> {
-        match field {
-            ColorField::Background => &self.background,
-            ColorField::Pattern => &self.pattern_color,
-        }
-    }
-}
-
-/// Field by field: the canvas's own value, then the device's, then Tauri's default.
-fn overlay<'a>(doc: &'a CanvasStyle, device: &'a DeviceCanvasStyle) -> Resolved<'a> {
-    Resolved {
-        pattern: doc
-            .pattern
-            .or(device.pattern)
-            .unwrap_or(CanvasPattern::Dots),
-        background: ColorChoice {
-            mode: doc
-                .background_mode
-                .or(device.background_mode)
-                .unwrap_or(CanvasColorMode::Theme),
-            hex: doc
-                .background
-                .as_deref()
-                .or(device.background.as_deref())
-                .unwrap_or(BACKGROUND),
-        },
-        pattern_color: ColorChoice {
-            mode: doc
-                .pattern_mode
-                .or(device.pattern_mode)
-                .unwrap_or(CanvasColorMode::Theme),
-            hex: doc
-                .pattern_color
-                .as_deref()
-                .or(device.pattern_color.as_deref())
-                .unwrap_or(PATTERN_COLOR),
-        },
-    }
-}
-
-/// The background image, which is kept while another pattern is picked.
-fn tile(
-    doc: &CanvasStyle,
-    blobs: &Blobs,
-    device: &DeviceCanvasStyle,
-) -> Option<CanvasTileSource> {
-    match &doc.tile {
-        Some(own) => own.as_ref().map(|t| CanvasTileSource {
-            blob: t.blob.clone(),
-            bytes: blobs.get(&t.blob),
-            world_size: t.world_size,
-        }),
-        None => device.image.as_ref().map(|i| CanvasTileSource {
-            blob: i.id.clone(),
-            bytes: Some(i.png.clone()),
-            world_size: i.world_size,
-        }),
-    }
-}
-
-pub(crate) fn appearance(
-    doc: &CanvasStyle,
-    blobs: &Blobs,
-    device: &DeviceCanvasStyle,
-) -> CanvasAppearance {
-    let r = overlay(doc, device);
-    CanvasAppearance {
-        pattern: r.pattern,
-        background: r.background.custom(),
-        pattern_color: r.pattern_color.custom(),
-        tile: tile(doc, blobs, device).filter(|_| r.pattern == CanvasPattern::Image),
-    }
-}
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ColorField {
@@ -260,6 +69,13 @@ impl ColorField {
         }
     }
 
+    fn of<'a, 'b>(self, look: &'b Resolved<'a>) -> &'b ColorChoice<'a> {
+        match self {
+            Self::Background => &look.background,
+            Self::Pattern => &look.pattern_color,
+        }
+    }
+
     fn inherited(self, th: &Theme) -> Hsla {
         match self {
             Self::Background => th.tokens.palette.page,
@@ -277,8 +93,7 @@ pub struct CanvasStyleEditor {
     picker_open: bool,
     /// The message shown under the patterns after a refused choice.
     notice: Option<SharedString>,
-    /// The background image tiled for its swatch; `None` inside while it decodes or when it can't.
-    preview: Option<(BlobId, Option<Arc<RenderImage>>)>,
+    preview: TilePreview,
 }
 
 impl CanvasStyleEditor {
@@ -300,19 +115,14 @@ impl CanvasStyleEditor {
         prefix: &'static str,
         cx: &mut Context<Self>,
     ) -> Self {
-        cx.on_release(|this, cx| {
-            if let Some((_, Some(image))) = this.preview.take() {
-                cx.drop_image(image, None);
-            }
-        })
-        .detach();
+        cx.on_release(|this, cx| this.preview.release(cx)).detach();
         Self {
             canvas,
             prefix,
             picker: None,
             picker_open: false,
             notice: None,
-            preview: None,
+            preview: TilePreview::default(),
         }
     }
 
@@ -336,9 +146,7 @@ impl CanvasStyleEditor {
                 .as_ref()
                 .map(|c| c.read(cx).doc.canvas_style())
                 .unwrap_or_default(),
-            cx.try_global::<DeviceCanvasStyle>()
-                .cloned()
-                .unwrap_or_default(),
+            DeviceCanvasStyle::get(cx),
         )
     }
 
@@ -348,39 +156,6 @@ impl CanvasStyleEditor {
             Some(canvas) => tile(&doc, &canvas.read(cx).doc.blobs, &device),
             None => tile(&doc, &Blobs::default(), &device),
         }
-    }
-
-    /// Decodes the image swatch off the main thread, once per image.
-    fn load_preview(&mut self, cx: &mut Context<Self>) {
-        let source = self.tile(cx).and_then(|t| Some((t.blob, t.bytes?)));
-        if self.preview.as_ref().map(|p| &p.0) == source.as_ref().map(|s| &s.0) {
-            return;
-        }
-        let old = self.preview.take().and_then(|p| p.1);
-        let Some((blob, bytes)) = source else {
-            if let Some(old) = old {
-                // This frame's window is being drawn and would be skipped.
-                cx.defer(move |cx| cx.drop_image(old, None));
-            }
-            return;
-        };
-        // The old image stays until the new one is ready, so the swatch never blinks.
-        self.preview = Some((blob.clone(), old));
-        cx.spawn(async move |this, cx| {
-            let image = cx
-                .background_executor()
-                .spawn(async move { tiled_preview(&bytes) })
-                .await;
-            let _ = this.update(cx, |this, cx| {
-                if let Some((_, slot)) = this.preview.as_mut().filter(|p| p.0 == blob) {
-                    if let Some(old) = std::mem::replace(slot, image) {
-                        cx.drop_image(old, None);
-                    }
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
     }
 
     fn write(
@@ -470,7 +245,7 @@ impl CanvasStyleEditor {
 
     fn open_picker(&mut self, field: ColorField, cx: &mut Context<Self>) {
         let (doc, device) = self.styles(cx);
-        let rgb = overlay(&doc, &device).color(field).stored();
+        let rgb = field.of(&overlay(&doc, &device)).stored();
         let picker = ColorPicker::new(self.id("picker"), color_picker::rgb_to_hsv(rgb), cx);
         (self.picker, self.picker_open) = (Some((field, picker)), true);
         cx.notify();
@@ -523,119 +298,6 @@ impl CanvasStyleEditor {
         Some(over_window(dialog, window, cx).priority(1))
     }
 
-    fn pattern_swatch(
-        &self,
-        pattern: CanvasPattern,
-        look: &Resolved,
-        th: &Theme,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let p = &th.tokens.palette;
-        let selected = look.pattern == pattern;
-        let label = match pattern {
-            CanvasPattern::Grid => ui::t!(cx, settings.canvasStyle.options.grid),
-            CanvasPattern::Dots => ui::t!(cx, settings.canvasStyle.options.dots),
-            CanvasPattern::Lines => ui::t!(cx, settings.canvasStyle.options.lines),
-            CanvasPattern::Blank => ui::t!(cx, settings.canvasStyle.options.blank),
-            CanvasPattern::Image => ui::t!(cx, settings.canvasStyle.options.image),
-        };
-        let shown =
-            |field: ColorField| look.color(field).custom().map_or(field.inherited(th), srgb);
-        let color = shown(ColorField::Pattern);
-        let content = match (pattern, &self.preview) {
-            (CanvasPattern::Blank, _) => None,
-            (CanvasPattern::Image, None) => {
-                Some(icon(icons::IMAGE, px(20.), p.muted).into_any_element())
-            }
-            (CanvasPattern::Image, Some((_, image))) => image.clone().map(|image| {
-                img(image)
-                    .absolute()
-                    .size_full()
-                    .rounded(SWATCH_RADIUS)
-                    .object_fit(ObjectFit::Cover)
-                    .into_any_element()
-            }),
-            _ => Some(
-                canvas(
-                    |_, _, _| {},
-                    move |bounds, _, window, _| paint_pattern(pattern, color, bounds, window),
-                )
-                .absolute()
-                .size_full()
-                .into_any_element(),
-            ),
-        };
-        let id = self.pattern_id(pattern);
-        let snappy = &th.tokens.motion.snappy;
-        let layer = |part: &str| {
-            div()
-                .id(SharedString::from(format!("{id}-{part}")))
-                .absolute()
-                .size_full()
-                .rounded(SWATCH_RADIUS)
-        };
-        let fill = Theme::fade(layer("fill"), snappy)
-            .bg(shown(ColorField::Background))
-            .flex()
-            .items_center()
-            .justify_center()
-            .children(content);
-        let edge = p.control_edge;
-        // The edge and ring are layers of their own, so selecting never moves the pattern.
-        let rest = Theme::fade(layer("edge"), snappy)
-            .border_1()
-            .border_color(p.border_strong)
-            .group_hover_style(id.clone(), move |s| s.border_color(edge));
-        let handle = ui::focus_handle(&id.clone().into(), cx);
-        let focused = handle.is_focused(window) && window.last_input_was_keyboard();
-        let selection = &th.recipes.selected;
-        let offset = selection.width * 2.;
-        let ring = Theme::fade(layer("ring"), snappy)
-            .size_auto()
-            .inset(-offset)
-            .rounded(SWATCH_RADIUS + offset)
-            .border(selection.width)
-            .border_color(if focused {
-                th.recipes.focus.color
-            } else {
-                selection.color
-            })
-            .opacity(if selected || focused { 1. } else { 0. });
-        let surface = div()
-            .relative()
-            .w_full()
-            .aspect_ratio(4. / 3.)
-            .child(fill)
-            .child(rest)
-            .child(ring);
-        let hover = p.fg;
-        let el = ui::named(div(), Role::Button, id.clone(), label.clone()).track_focus(&handle);
-        // The tile would cover the usual focus ring, so its own ring shows focus instead.
-        let el = ui::focusable(el, th).focus_visible_style(|s| s);
-        th.text(Theme::fade(el, snappy), &th.recipes.text.caption)
-            .text_size(px(12.))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(if selected { p.fg } else { p.muted })
-            .hover_style(move |s| s.text_color(hover))
-            .active_style(|s| s.scale(0.97))
-            .group(id)
-            .aria_selected(selected)
-            .min_w_0()
-            .flex()
-            .flex_col()
-            .items_center()
-            .gap(px(8.))
-            .rounded(SWATCH_RADIUS)
-            .cursor_pointer()
-            .child(surface)
-            .child(label)
-            .on_click(cx.listener(move |this, _, _, cx| {
-                cx.stop_propagation();
-                this.pick_pattern(pattern, cx)
-            }))
-    }
-
     fn color_mode(
         &self,
         field: ColorField,
@@ -643,7 +305,7 @@ impl CanvasStyleEditor {
         th: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let choice = look.color(field);
+        let choice = field.of(look);
         let items = [
             (
                 "theme",
@@ -978,63 +640,6 @@ struct StyleRow {
     control: AnyElement,
 }
 
-/// Centres the marks at least half a step from the edges, so none reaches past the rounded corners.
-fn paint_pattern(
-    pattern: CanvasPattern,
-    color: Hsla,
-    bounds: Bounds<Pixels>,
-    window: &mut Window,
-) {
-    let dots = pattern == CanvasPattern::Dots;
-    let step = if dots { 10. } else { 12. };
-    let marks = |start: Pixels, len: Pixels| {
-        let len = len.as_f32();
-        let n = (len / step).floor();
-        let first = (len - (n - 1.) * step) / 2.;
-        (0..n as usize).map(move |i| start + px((first + i as f32 * step).round()))
-    };
-    // Inside the ring drawn over it.
-    let bounds = bounds.inset(px(1.));
-    let (origin, area) = (bounds.origin, bounds.size);
-    if dots {
-        for x in marks(origin.x, area.width) {
-            for y in marks(origin.y, area.height) {
-                let dot = Bounds::centered_at(point(x, y), size(px(2.), px(2.)));
-                window.paint_quad(PaintQuad::new(dot).background(color).corner_radii(px(1.)));
-            }
-        }
-        return;
-    }
-    for y in marks(origin.y, area.height) {
-        let line = Bounds::new(point(origin.x, y), size(area.width, px(1.)));
-        window.paint_quad(PaintQuad::new(line).background(color));
-    }
-    if pattern == CanvasPattern::Grid {
-        for x in marks(origin.x, area.width) {
-            let line = Bounds::new(point(x, origin.y), size(px(1.), area.height));
-            window.paint_quad(PaintQuad::new(line).background(color));
-        }
-    }
-}
-
-/// The image repeated from the top left at half the swatch's height, as in Tauri's preview.
-fn tiled_preview(png: &[u8]) -> Option<Arc<RenderImage>> {
-    let tile = widget::decode_oriented(png)?;
-    let [w, h] = PREVIEW_PX;
-    let scale = f64::from(h / 2) / f64::from(tile.height());
-    // Cropped first: a strip only a few pixels high would grow very wide.
-    let tile = tile.crop_imm(0, 0, (f64::from(w) / scale).ceil() as u32, tile.height());
-    let width = (f64::from(tile.width()) * scale).round().max(1.0) as u32;
-    let tile = tile
-        .resize_exact(width, h / 2, FilterType::Triangle)
-        .into_rgba8();
-    let mut out = RgbaImage::new(w, h);
-    imageops::tile(&mut out, &tile);
-    // gpui draws BGRA.
-    out.pixels_mut().for_each(|p| p.0.swap(0, 2));
-    Some(Arc::new(RenderImage::new(vec![image::Frame::new(out)])))
-}
-
 fn read_image(path: &Path) -> Option<CanvasImage> {
     CanvasImage::import(&std::fs::read(path).ok()?)
 }
@@ -1042,7 +647,8 @@ fn read_image(path: &Path) -> Option<CanvasImage> {
 impl Render for CanvasStyleEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
-        self.load_preview(cx);
+        let tile = self.tile(cx).and_then(|t| Some((t.blob, t.bytes?)));
+        self.preview.follow(tile, cx);
         let dialog = self.color_dialog(&th, window, cx);
         let body = match self.canvas {
             Some(_) => self.canvas_body(&th, layout, window, cx),
