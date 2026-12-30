@@ -13,7 +13,7 @@ use ui::{Theme, icon, icons, theme::Shadow};
 use crate::{
     repository::{refresh_interval, time_ago_short},
     sidebar::{
-        Act, Canvas, Dialogs, Entry, NOTE_TYPE, Renaming, Then, focus_menu, glyph,
+        Act, Dialogs, Entry, ItemKind, NOTE_TYPE, Renaming, Then, focus_menu, glyph,
         item_entries, popup, template_entries, templates,
     },
     store::{LibraryState, LibraryStore, Naming, SharedRepositoryId, Source},
@@ -362,7 +362,14 @@ impl Home {
         match self.menu.as_ref().map(|m| &m.target) {
             Some(Target::Card(id)) => {
                 let note = self.cards.iter().any(|c| c.id == *id && c.note);
-                item_entries(false, note.then_some(Canvas::Note), cx)
+                item_entries(
+                    if note {
+                        ItemKind::Note
+                    } else {
+                        ItemKind::Other
+                    },
+                    cx,
+                )
             }
             Some(Target::Templates) => template_entries(self.templates.clone(), cx),
             None => Vec::new(),

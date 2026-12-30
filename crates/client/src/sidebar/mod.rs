@@ -36,7 +36,7 @@ pub use column::{column, resize_handle};
 pub(crate) use dialogs::Dialogs;
 pub use dnd::HOVER_OPEN;
 pub(crate) use menu::{
-    Act, Canvas, Entry, Then, focus_menu, item_entries, popup, template_entries, templates,
+    Act, Entry, ItemKind, Then, focus_menu, item_entries, popup, template_entries, templates,
 };
 pub(crate) use naming::Renaming;
 use naming::{New, Unnamed};

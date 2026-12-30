@@ -170,17 +170,19 @@ fn templates_folder_entries(cx: &App) -> Vec<Entry> {
     ]
 }
 
-/// A canvas's file, which can be saved as a template or, if it is one, exported.
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) enum Canvas {
+pub(crate) enum ItemKind {
+    Folder,
     Note,
     Template,
+    /// A file that isn't a canvas.
+    Other,
 }
 
-/// The menu of a folder or file, wherever it is listed; `canvas` is what kind the file is, if any.
-pub(crate) fn item_entries(folder: bool, canvas: Option<Canvas>, cx: &App) -> Vec<Entry> {
+/// The menu of a folder or file, wherever it is listed.
+pub(crate) fn item_entries(kind: ItemKind, cx: &App) -> Vec<Entry> {
     let mut out = Vec::new();
-    if folder {
+    if kind == ItemKind::Folder {
         out.push(entry(
             "sidebar-menu-new",
             icons::PLUS,
@@ -208,28 +210,27 @@ pub(crate) fn item_entries(folder: bool, canvas: Option<Canvas>, cx: &App) -> Ve
             Then::Do(Act::Tags),
         ),
     ]);
-    if folder {
-        out.push(entry(
+    out.extend(match kind {
+        ItemKind::Folder => Some(entry(
             "sidebar-menu-color",
             icons::PALETTE,
             ui::t!(cx, library.itemMenu.color),
             Then::Open(Level::Color),
-        ));
-    }
-    out.extend(canvas.map(|canvas| match canvas {
-        Canvas::Note => entry(
+        )),
+        ItemKind::Note => Some(entry(
             "sidebar-menu-save-template",
             icons::TEMPLATE,
             ui::t!(cx, library.templates.saveAsTemplate),
             Then::Do(Act::SaveTemplate),
-        ),
-        Canvas::Template => entry(
+        )),
+        ItemKind::Template => Some(entry(
             "sidebar-menu-export-template",
             icons::DOWNLOAD,
             ui::t!(cx, library.templates.exportTemplate),
             Then::Do(Act::ExportTemplate),
-        ),
-    }));
+        )),
+        ItemKind::Other => None,
+    });
     out.push(Entry {
         danger: true,
         separated: true,
@@ -325,11 +326,14 @@ impl Sidebar {
         let Some(item) = item else {
             return Vec::new();
         };
-        let canvas = (item.file_type == Some(NOTE_TYPE)).then_some(match item.is_template {
-            true => Canvas::Template,
-            false => Canvas::Note,
-        });
-        item_entries(item.kind == NodeKind::Folder, canvas, cx)
+        let canvas = item.file_type == Some(NOTE_TYPE);
+        let kind = match item.kind {
+            NodeKind::Folder => ItemKind::Folder,
+            NodeKind::File if canvas && item.is_template => ItemKind::Template,
+            NodeKind::File if canvas => ItemKind::Note,
+            NodeKind::File => ItemKind::Other,
+        };
+        item_entries(kind, cx)
     }
 
     fn entries(&self, level: Option<Level>, cx: &App) -> Vec<Entry> {
