@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use yrs::{Any, Map, MapRef, Out, Text, TextPrelim, TextRef, Transact, TransactionMut};
+use yrs::{Any, Map, Out, Text, TextRef, Transact, TransactionMut};
 
 use super::{Document, UNTRACKED, links::texts};
 use crate::{
@@ -40,6 +40,12 @@ fn filled(text: &str, value: &impl Fn(&str) -> Option<String>) -> Option<String>
     Some(out)
 }
 
+/// What a field, or a formula holding some, becomes; offsets are bytes of the text.
+enum Edit {
+    Field(Range<usize>, String),
+    Formula(usize, String),
+}
+
 fn fill_text(
     txn: &mut TransactionMut,
     text: &TextRef,
@@ -52,14 +58,15 @@ fn fill_text(
         match &part.insert {
             Out::Any(Any::String(run)) => {
                 for (range, new) in fields(run, value) {
-                    edits.push((at + range.start, range.len(), new, attrs.clone()));
+                    let range = at + range.start..at + range.end;
+                    edits.push((Edit::Field(range, new), attrs.clone()));
                 }
                 at += run.len();
             }
             Out::Any(embed) => {
                 let source = InlineObject::latex(embed, Some(&attrs));
                 if let Some(new) = source.and_then(|s| filled(&s, value)) {
-                    edits.push((at, 0, new, attrs));
+                    edits.push((Edit::Formula(at, new), attrs));
                 }
                 at += 1;
             }
@@ -68,14 +75,15 @@ fn fill_text(
     }
     let count = edits.len();
     // Last first, so the earlier offsets stay true.
-    for (at, len, new, attrs) in edits.into_iter().rev() {
-        if len == 0 {
-            set_formula(txn, text, at, &new, &read_marks(&attrs));
-            continue;
-        }
-        text.remove_range(txn, at as u32, len as u32);
-        if !new.is_empty() {
-            text.insert_with_attributes(txn, at as u32, &new, attrs);
+    for (edit, attrs) in edits.into_iter().rev() {
+        match edit {
+            Edit::Formula(at, new) => set_formula(txn, text, at, &new, &read_marks(&attrs)),
+            Edit::Field(range, new) => {
+                text.remove_range(txn, range.start as u32, range.len() as u32);
+                if !new.is_empty() {
+                    text.insert_with_attributes(txn, range.start as u32, &new, attrs);
+                }
+            }
         }
     }
     count
@@ -89,38 +97,29 @@ impl Document {
             let blocks = l.blocks.iter();
             blocks.filter_map(|b| Some((self.block_map(l.id, b.id)?, &b.kind)))
         });
+        let blocks: Vec<_> = blocks.collect();
+        let mut txn = self.doc.transact_mut_with(UNTRACKED);
         let mut found = Vec::new();
-        let mut strings: Vec<(MapRef, &str, String)> = Vec::new();
-        {
-            let txn = self.doc.transact();
-            for (map, kind) in blocks.collect::<Vec<_>>() {
-                match kind {
-                    BlockKind::Page(_) => texts(&txn, Out::YMap(map), &mut found),
-                    BlockKind::Text { text, .. } => match map.get(&txn, "text") {
-                        Some(Out::YText(rich)) => found.push(rich),
-                        _ => strings.extend(filled(text, &value).map(|t| (map, "text", t))),
-                    },
-                    BlockKind::Flag { label, .. } => {
-                        strings.extend(filled(label, &value).map(|t| (map, "label", t)))
+        let mut count = 0;
+        for (map, kind) in blocks {
+            match kind {
+                BlockKind::Page(_) => texts(&txn, Out::YMap(map), &mut found),
+                BlockKind::Text { text, .. } if !fields(text, &value).is_empty() => {
+                    found.push(Self::ensure_block_text(&mut txn, &map, text));
+                }
+                BlockKind::Flag { label, .. } => {
+                    if let Some(label) = filled(label, &value) {
+                        map.insert(&mut txn, "label", label);
+                        count += 1;
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
-        let mut count = strings.len();
-        {
-            let mut txn = self.doc.transact_mut_with(UNTRACKED);
-            for (map, key, new) in strings {
-                if key == "text" {
-                    map.insert(&mut txn, key, TextPrelim::new(new));
-                } else {
-                    map.insert(&mut txn, key, new);
-                }
-            }
-            for text in found {
-                count += fill_text(&mut txn, &text, &value);
-            }
+        for text in found {
+            count += fill_text(&mut txn, &text, &value);
         }
+        drop(txn);
         self.project_pending();
         count
     }
