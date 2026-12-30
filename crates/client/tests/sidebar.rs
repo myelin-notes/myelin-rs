@@ -13,7 +13,7 @@ use client::{
         HOVER_OPEN, SEARCH_DEBOUNCE, SIDEBAR_WIDTH, Sidebar, TAGS_HEIGHT,
         TEMPLATES_PLACEHOLDER, Tree, match_ranges,
     },
-    store::{LibraryStore, UNDO_WINDOW},
+    store::{LibraryStore, Source, UNDO_WINDOW},
     sync,
     tab_bar::Shell,
     workspace::{self, Workspace},
@@ -567,7 +567,7 @@ fn state_survives_removal_slot_reuse_and_reopening() {
     let store = app.store.clone();
     app.ui.cx.update(|cx| {
         store
-            .update(cx, |s, cx| s.create_note("Aaa", None, cx))
+            .update(cx, |s, cx| s.create_note("Aaa", None, Source::Blank, cx))
             .detach()
     });
     app.settle();

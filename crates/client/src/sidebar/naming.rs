@@ -64,11 +64,7 @@ impl Renaming {
 
 pub(super) enum New {
     Folder,
-    /// From the folder's default template, if it has one.
-    Note,
-    Blank,
-    /// From this template.
-    Copy(Arc<str>),
+    Note(Source),
 }
 
 impl Sidebar {
@@ -103,7 +99,7 @@ impl Sidebar {
         cx.spawn_in(window, async move |this, cx| {
             let Some(root) = created.await else { return };
             this.update_in(cx, |this, window, cx| {
-                this.create(New::Blank, Some(root.into()), window, cx)
+                this.create(New::Note(Source::Blank), Some(root.into()), window, cx)
             })
             .ok();
         })
@@ -171,7 +167,7 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.create(New::Note, parent, window, cx);
+        self.create(New::Note(Source::FolderDefault), parent, window, cx);
     }
 
     pub fn new_folder(
@@ -192,20 +188,18 @@ impl Sidebar {
     ) {
         let base = match what {
             New::Folder => ui::t!(cx, library.createNew.unnamedFolder),
-            _ => ui::t!(cx, library.createNew.untitledCanvas),
+            New::Note(_) => ui::t!(cx, library.createNew.untitledCanvas),
         };
-        let note = !matches!(what, New::Folder);
+        let templated = matches!(&what, New::Note(s) if !matches!(s, Source::Blank));
         let Some(library) = self.store.read(cx).library() else {
             return ui::toast_error(ui::t!(cx, library.notReady), cx);
         };
         let name = library.unique_name(&base, parent.as_deref().and_then(|p| library.slot(p)));
         let created = self.store.update(cx, |s, cx| {
             let parent = parent.as_deref();
-            match &what {
+            match what {
                 New::Folder => s.create_folder(&name, parent, cx),
-                New::Note => s.create_note(&name, parent, cx),
-                New::Blank => s.create_blank(&name, parent, cx),
-                New::Copy(template) => s.create_from_template(template, &name, parent, cx),
+                New::Note(source) => s.create_note(&name, parent, source, cx),
             }
         });
         cx.spawn_in(window, async move |this, cx| {
@@ -232,7 +226,7 @@ impl Sidebar {
                 }
                 this.apply_query(String::new(), cx);
                 this.tags.active.clear();
-                this.unfilled = note.then(|| id.clone());
+                this.unfilled = templated.then(|| id.clone());
                 this.pending_rename = Some(id);
                 this.rebuild(cx);
                 this.start_pending_rename(window, cx);

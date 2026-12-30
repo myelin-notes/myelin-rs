@@ -46,6 +46,45 @@ impl SharedRepositoryId {
     }
 }
 
+/// What a new note starts as.
+#[derive(Clone)]
+pub enum Source {
+    Blank,
+    /// The default template of the folder it is made in, or blank without one.
+    FolderDefault,
+    Template(Arc<str>),
+}
+
+impl Source {
+    /// The content and tags to start with: blank if the template is gone, as in Tauri.
+    fn open(
+        &self,
+        r: &Repository<FsStorage>,
+        folder: Option<&str>,
+    ) -> io::Result<(Document, Vec<String>)> {
+        let template = match self {
+            Source::Blank => None,
+            Source::FolderDefault => {
+                folder.and_then(|id| r.get(id)?.extra.get("defaultTemplateId")?.as_str())
+            }
+            Source::Template(id) => Some(&**id),
+        };
+        if let Some(id) = template {
+            match r.load_document(id) {
+                Err(e) if e.kind() == io::ErrorKind::NotFound => {}
+                doc => {
+                    let tags = r.get(id).map(|n| n.tags.clone());
+                    return Ok((doc?, tags.unwrap_or_default()));
+                }
+            }
+        }
+        // Its layer tells sync that every copy began here, so their edits merge.
+        let mut doc = Document::new();
+        doc.add_layer();
+        Ok((doc, Vec::new()))
+    }
+}
+
 /// Hidden, not yet deleted.
 struct PendingDelete {
     token: u64,
@@ -273,66 +312,18 @@ impl LibraryStore {
         })
     }
 
-    /// A new note from the folder's default template, or blank without one. Resolves to its id.
+    /// Resolves to the new note's id. A template gives its content, media and tags; its fields stay
+    /// as typed until `fill_fields`, when the name is final.
     pub fn create_note(
         &mut self,
         name: &str,
         parent: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Task<Option<String>> {
-        let folder = parent.map(str::to_owned);
-        let default = move |r: &Repository<FsStorage>| {
-            let id = r.get(folder.as_deref()?)?.extra.get("defaultTemplateId")?;
-            id.as_str().map(str::to_owned)
-        };
-        self.create_canvas(name, parent, default, cx)
-    }
-
-    pub fn create_blank(
-        &mut self,
-        name: &str,
-        parent: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Task<Option<String>> {
-        self.create_canvas(name, parent, |_| None, cx)
-    }
-
-    /// A new note with the template's content, media and tags. Resolves to its id. Its fields stay
-    /// as typed until `fill_fields`, when its name is final.
-    pub fn create_from_template(
-        &mut self,
-        template: &str,
-        name: &str,
-        parent: Option<&str>,
-        cx: &mut Context<Self>,
-    ) -> Task<Option<String>> {
-        let template = template.to_owned();
-        self.create_canvas(name, parent, |_| Some(template), cx)
-    }
-
-    /// Blank if the template is gone, as in Tauri.
-    fn create_canvas(
-        &mut self,
-        name: &str,
-        parent: Option<&str>,
-        template: impl FnOnce(&Repository<FsStorage>) -> Option<String> + Send + 'static,
+        source: Source,
         cx: &mut Context<Self>,
     ) -> Task<Option<String>> {
         let (name, parent) = (name.to_owned(), parent.map(str::to_owned));
         self.edit(cx, move |r| {
-            let source = match template(r) {
-                Some(id) => match r.load_document(&id) {
-                    Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-                    doc => Some((doc?, r.get(&id).map(|n| n.tags.clone()).unwrap_or_default())),
-                },
-                None => None,
-            };
-            let (doc, tags) = source.unwrap_or_else(|| {
-                // Its layer tells sync that every copy began here, so their edits merge.
-                let mut doc = Document::new();
-                doc.add_layer();
-                (doc, Vec::new())
-            });
+            let (doc, tags) = source.open(r, parent.as_deref())?;
             let node = r.create_tagged(&name, parent.as_deref(), tags, &doc, now_ms())?;
             Ok((node.id.clone(), vec![node.id]))
         })

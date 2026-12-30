@@ -37,10 +37,7 @@ pub(crate) enum Level {
 
 #[derive(Clone)]
 pub(crate) enum Act {
-    /// From the folder's default template, if it has one.
-    NewNote,
-    NewBlank,
-    FromTemplate(Arc<str>),
+    NewNote(Source),
     NewFolder,
     NewTemplate,
     ImportTemplates,
@@ -139,7 +136,7 @@ pub(crate) fn template_entries(
         "sidebar-new-blank",
         icons::CANVAS,
         ui::t!(cx, library.templates.blankCanvas),
-        Then::Do(Act::NewBlank),
+        Then::Do(Act::NewNote(Source::Blank)),
     )];
     for (i, (id, name)) in templates.into_iter().enumerate() {
         out.push(Entry {
@@ -148,7 +145,7 @@ pub(crate) fn template_entries(
                 format!("sidebar-new-template-{id}"),
                 icons::PAGE,
                 name,
-                Then::Do(Act::FromTemplate(id)),
+                Then::Do(Act::NewNote(Source::Template(id))),
             )
         });
     }
@@ -300,7 +297,7 @@ impl Sidebar {
             "sidebar-new-note",
             icons::CANVAS,
             ui::t!(cx, library.createNew.canvas),
-            Then::Do(Act::NewNote),
+            Then::Do(Act::NewNote(Source::FolderDefault)),
         )];
         let library = self.store.read(cx).library();
         if library.is_some_and(|l| !templates(l).is_empty()) {
@@ -483,9 +480,7 @@ impl Sidebar {
             None => self.page.folder(),
         };
         match (act, id) {
-            (Act::NewNote, _) => self.create(New::Note, parent, window, cx),
-            (Act::NewBlank, _) => self.create(New::Blank, parent, window, cx),
-            (Act::FromTemplate(t), _) => self.create(New::Copy(t), parent, window, cx),
+            (Act::NewNote(source), _) => self.create(New::Note(source), parent, window, cx),
             (Act::NewFolder, _) => self.create(New::Folder, parent, window, cx),
             (Act::NewTemplate, _) => self.new_template(window, cx),
             (Act::ImportTemplates, _) => self.import_templates(cx),
