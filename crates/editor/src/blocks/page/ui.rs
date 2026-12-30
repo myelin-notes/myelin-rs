@@ -5,10 +5,10 @@ use gpui::prelude::FluentBuilder;
 use gpui::{
     AnyElement, App, AppContext, Bounds, ClipboardEntry, ColorExt, DispatchPhase,
     ElementInputHandler, Entity, EntityInputHandler, FocusHandle, Focusable, FontWeight, Hsla,
-    InteractiveElement, IntoElement, KeyBinding, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement, Styled, UTF16Selection, WeakEntity, Window, canvas, div, point,
-    px, size,
+    InteractiveElement, IntoElement, KeyBinding, KeyDownEvent, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PaintQuad, ParentElement, Pixels, Point, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement, Styled, UTF16Selection, WeakEntity, Window,
+    canvas, div, point, px, size,
 };
 use gpui_elements::editable_text::{EditableTextState, StringStorage, actions::*, text_area};
 use myelin_core::{
@@ -18,7 +18,7 @@ use myelin_core::{
     table::Align,
 };
 
-use ui::{Theme, color_picker::srgb, icons};
+use ui::{Keybinds, Theme, color_picker::srgb, icons, keybinds::Action};
 
 use crate::{
     blocks::text::controls::{Controls, MONO_STACK, Menu, SERIF, TextEdit, pressable},
@@ -122,11 +122,6 @@ gpui::actions!(
         PageDown,
         SelectPageUp,
         SelectPageDown,
-        Bold,
-        Italic,
-        Code,
-        Strike,
-        Underline,
         Link
     ]
 );
@@ -145,11 +140,6 @@ pub fn bindings() -> Vec<KeyBinding> {
         .with::<PageDown>("pagedown")
         .with::<SelectPageUp>("shift-pageup")
         .with::<SelectPageDown>("shift-pagedown")
-        .with::<Bold>("secondary-b")
-        .with::<Italic>("secondary-i")
-        .with::<Underline>("secondary-u")
-        .with::<Code>("secondary-e")
-        .with::<Strike>("secondary-shift-x")
         .with::<Link>("secondary-k")
         .as_keybindings(Some(CONTEXT))
         .collect();
@@ -683,6 +673,17 @@ fn button(
     pressable(b, run)
 }
 
+fn mark(action: Action) -> Option<Mark> {
+    Some(match action {
+        Action::Bold => Mark::Bold,
+        Action::Italic => Mark::Italic,
+        Action::Underline => Mark::Underline,
+        Action::Strikethrough => Mark::Strike,
+        Action::Code => Mark::Code,
+        _ => return None,
+    })
+}
+
 impl PageEditor {
     /// The editing surface for the frame: selection and caret painting, pointer and input-method wiring, key actions, the slash menu and the selection toolbar.
     pub fn element(
@@ -979,16 +980,15 @@ impl PageEditor {
             .command(cx, |ed, doc| ed.undo(doc, false)));
         root = on!(root, e, w, Redo, |s, w, cx| s
             .command(cx, |ed, doc| ed.undo(doc, true)));
-        root = on!(root, e, w, Bold, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Bold)));
-        root = on!(root, e, w, Italic, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Italic)));
-        root = on!(root, e, w, Underline, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Underline)));
-        root = on!(root, e, w, Code, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Code)));
-        root = on!(root, e, w, Strike, |s, w, cx| s
-            .command(cx, |ed, doc| ed.toggle(doc, Mark::Strike)));
+        // Not gpui bindings, so a rebind needs no new keymap.
+        root = root.on_key_down(w.listener_for(e, |s: &mut Self, e: &KeyDownEvent, _, cx| {
+            let press = (&e.keystroke).into();
+            let marks: Vec<_> = Keybinds::get(cx).pressed(&press).filter_map(mark).collect();
+            for mark in marks {
+                cx.stop_propagation();
+                s.command(cx, |ed, doc| ed.toggle(doc, mark));
+            }
+        }));
         root = on!(root, e, w, Link, |s, w, cx| s
             .command(cx, |ed, doc| ed.link(doc)));
         root = on!(root, e, w, ShowCharacterPalette, |s, w, cx| w

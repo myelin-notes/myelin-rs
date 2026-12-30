@@ -139,14 +139,16 @@ impl Chrome {
         Ref::map(self.st.borrow(), |s| &s.find)
     }
 
+    pub fn open_find(&self) {
+        let mut st = self.st.borrow_mut();
+        st.find.open = true;
+        st.input.take();
+    }
+
     /// Runs the shortcut keys of the find bar that are not text input; `true` when the key was used.
     pub fn key(&self, e: &KeyDownEvent) -> bool {
         let mut st = self.st.borrow_mut();
         match e.keystroke.key.as_str() {
-            "f" if e.keystroke.modifiers.secondary() => {
-                st.find.open = true;
-                st.input.take();
-            }
             "enter" if st.find.open && e.keystroke.modifiers.shift => st.find.step(true),
             _ => return false,
         }

@@ -1,0 +1,230 @@
+//! The Keybinds section of the settings page.
+
+use gpui::{
+    App, Context, DispatchPhase, Div, FocusHandle, HitboxBehavior, IntoElement, MouseDownEvent,
+    Render, Role, SharedString, Stateful, Subscription, Window, canvas, div, prelude::*, px,
+};
+use ui::{
+    ButtonVariant, Keybinds, Layout, Theme, icon, icons,
+    keybinds::{Action, Combo},
+};
+
+use crate::prefs::edit_keybinds;
+
+/// The row waiting for a key.
+struct Capture {
+    action: Action,
+    _keys: Subscription,
+    _blur: Subscription,
+}
+
+#[derive(Default)]
+pub struct KeybindsView {
+    capture: Option<Capture>,
+}
+
+impl KeybindsView {
+    pub fn cancel(&mut self, cx: &mut Context<Self>) {
+        if self.capture.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn start(
+        &mut self,
+        action: Action,
+        row: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(row, cx);
+        let me = cx.weak_entity();
+        // Ahead of every binding, so a combo that already does something can be taken.
+        let keys = cx.intercept_keystrokes(move |e, _, cx| {
+            cx.stop_propagation();
+            me.update(cx, |this, cx| match e.keystroke.key.as_str() {
+                "escape" => this.cancel(cx),
+                "shift" | "control" | "alt" | "platform" | "function" | "capslock" => {}
+                _ => this.captured((&e.keystroke).into(), cx),
+            })
+            .ok();
+        });
+        // The window losing focus counts too.
+        let blur = cx.on_focus_out(row, window, |this, _, _, cx| this.cancel(cx));
+        self.capture = Some(Capture {
+            action,
+            _keys: keys,
+            _blur: blur,
+        });
+        cx.notify();
+    }
+
+    fn captured(&mut self, combo: Combo, cx: &mut Context<Self>) {
+        if let Some(capture) = self.capture.take() {
+            edit_keybinds(cx, |k| k.rebind(capture.action, combo));
+        }
+    }
+
+    /// Takes presses anywhere in the window while `action` waits: other buttons bind, and a left press elsewhere gives up.
+    fn mouse_capture(action: Action, cx: &Context<Self>) -> impl IntoElement {
+        let me = cx.weak_entity();
+        canvas(
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |_, row, window, _| {
+                window.on_mouse_event(move |e: &MouseDownEvent, phase, window, cx| {
+                    if phase != DispatchPhase::Capture {
+                        return;
+                    }
+                    let combo =
+                        Combo::mouse(e.button, &e.modifiers).filter(|_| action.takes_mouse());
+                    me.update(cx, |this, cx| match combo {
+                        Some(combo) => {
+                            cx.stop_propagation();
+                            this.captured(combo, cx)
+                        }
+                        None if !row.is_hovered(window) => this.cancel(cx),
+                        None => {}
+                    })
+                    .ok();
+                });
+            },
+        )
+        .absolute()
+        .inset_0()
+    }
+
+    fn row(
+        &self,
+        action: Action,
+        th: &Theme,
+        layout: Layout,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let capturing = self.capture.as_ref().is_some_and(|c| c.action == action);
+        let text = |part| copy(action, part, cx);
+        let (label, description) = (text("label"), text("description"));
+        let combo = Keybinds::get(cx).combo(action);
+        let (value, control) = if capturing {
+            let prompt = if action.takes_mouse() {
+                ui::t!(cx, settings.keybinds.pressKeyOrButton)
+            } else {
+                ui::t!(cx, settings.keybinds.pressKey)
+            };
+            let look = &th.recipes.button.variant(ButtonVariant::Default).rest;
+            let waiting = th
+                .look(div().px(px(10.)).py(px(4.)), look)
+                .child(prompt.clone());
+            (prompt, waiting)
+        } else {
+            let caps = combo.parts().into_iter().map(|part| {
+                th.look(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .min_w(px(24.))
+                        .h(px(22.))
+                        .px(px(6.)),
+                    &th.recipes.kbd,
+                )
+                .child(part)
+            });
+            (
+                combo.label(),
+                div().flex().items_center().gap(px(4.)).children(caps),
+            )
+        };
+        let id = SharedString::from(format!("settings-keybind-{}", action.id()));
+        let handle = ui::focus_handle(&id.clone().into(), cx);
+        let row =
+            ui::controls::setting_row(th, layout, label.clone(), Some(description), control);
+        let row = ui::named(
+            row.relative(),
+            Role::Button,
+            id,
+            format!("{label}: {value}"),
+        );
+        let row = ui::focusable(row.track_focus(&handle), th);
+        if capturing {
+            return row.child(Self::mouse_capture(action, cx));
+        }
+        let (hover, snappy) = (th.tokens.palette.hover, th.tokens.motion.snappy.clone());
+        row.cursor_pointer()
+            .hover_style(move |s| s.bg(hover))
+            .transitions(move |t| t.bg(snappy))
+            .on_click(
+                cx.listener(move |this, _, window, cx| this.start(action, &handle, window, cx)),
+            )
+    }
+}
+
+fn copy(action: Action, part: &str, cx: &App) -> SharedString {
+    let id = action.id();
+    ui::i18n::lookup(cx, &format!("settings.keybinds.actions.{id}.{part}"))
+}
+
+pub fn reset_all(th: &Theme, cx: &App) -> Stateful<Div> {
+    let on = Keybinds::get(cx).is_rebound();
+    let p = &th.tokens.palette;
+    let (fg, hover) = (p.fg, p.hover);
+    let label = ui::t!(cx, settings.keybinds.resetAll);
+    let button = ui::named(
+        div(),
+        Role::Button,
+        "settings-keybinds-reset",
+        label.clone(),
+    )
+    .flex()
+    .items_center()
+    .gap(px(6.))
+    .px(px(10.))
+    .py(px(6.))
+    .rounded(px(8.))
+    .border_1()
+    .border_color(p.border_strong)
+    .child(icon(icons::RESET, px(12.), p.muted))
+    .child(th.text(div(), &th.recipes.text.muted).child(label));
+    if !on {
+        return button.aria_disabled(true).opacity(0.4);
+    }
+    ui::focusable(button, th)
+        .cursor_pointer()
+        .hover_style(move |s| s.bg(hover).text_color(fg))
+        .on_click(|_, _, cx| edit_keybinds(cx, Keybinds::reset))
+}
+
+impl Render for KeybindsView {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let (th, layout) = (Theme::get(cx), Layout::get(cx));
+        let actions: Vec<_> = Action::rebindable().collect();
+        let groups = actions
+            .chunk_by(|a, b| a.category() == b.category())
+            .map(|group| {
+                let key = format!("settings.keybinds.categories.{}", group[0].category());
+                let last = group.len() - 1;
+                let rows: Vec<_> = group
+                    .iter()
+                    .enumerate()
+                    .map(|(i, &a)| {
+                        ui::controls::group_ends(
+                            self.row(a, &th, layout, cx),
+                            &th,
+                            i == 0,
+                            i == last,
+                        )
+                    })
+                    .collect();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .child(
+                        th.text(div(), &th.recipes.text.eyebrow)
+                            .child(ui::i18n::lookup(cx, &key)),
+                    )
+                    .child(ui::controls::setting_group(&th, rows))
+            })
+            .collect::<Vec<_>>();
+        div().flex().flex_col().gap(px(24.)).children(groups)
+    }
+}

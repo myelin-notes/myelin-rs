@@ -14,9 +14,10 @@ use futures::{
 use gpui::{
     App, BackgroundExecutor, Context, CursorStyle, DevicePixels, DispatchPhase, Edges,
     ExternalPaths, FocusHandle, HitboxBehavior, HitboxId, KeyDownEvent, KeyUpEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels,
-    Point, Render, ScrollDelta, ScrollWheelEvent, Task, TouchEvent, TouchPhase, Window,
-    WindowInsets, canvas, div, prelude::*, px, size,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    NavigationDirection, ObjectFit, PinchEvent, Pixels, Point, Render, ScrollDelta,
+    ScrollWheelEvent, Task, TouchEvent, TouchPhase, Window, WindowInsets, canvas, div,
+    prelude::*, px, size,
 };
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use platform_adapter::{
@@ -24,7 +25,10 @@ use platform_adapter::{
     pencil::{self, PencilAction, PencilGesture},
     tablet, touch,
 };
-use ui::Theme;
+use ui::{
+    Keybinds, Theme,
+    keybinds::{Action, Combo},
+};
 
 use myelin_core::{
     block::BlockId,
@@ -69,14 +73,14 @@ pub use hud::{
 
 const MOUSE_ID: u64 = u64::MAX;
 const SYNTH_BATCH: u32 = 10_000;
-const TOOL_KEYS: [(Tool, &str); 7] = [
-    (Tool::Select, "V"),
-    (Tool::Pen, "P"),
-    (Tool::Highlighter, "H"),
-    (Tool::Eraser, "E"),
-    (Tool::Text, "T"),
-    (Tool::Flag, "B"),
-    (Tool::Page, "F"),
+const TOOL_ACTIONS: [(Tool, Action); 7] = [
+    (Tool::Select, Action::Select),
+    (Tool::Pen, Action::Pen),
+    (Tool::Highlighter, Action::Highlighter),
+    (Tool::Eraser, Action::Eraser),
+    (Tool::Text, Action::Text),
+    (Tool::Flag, Action::Flag),
+    (Tool::Page, Action::InsertPage),
 ];
 
 /// A platform event stream readable both by a waking task and synchronously at the top of `render`.
@@ -176,8 +180,8 @@ pub struct CanvasView {
     capture: Rc<Cell<Option<HitboxId>>>,
     renders: u64,
     hover: Option<[f32; 2]>,
-    /// Space is down, so a left drag pans.
-    space: bool,
+    /// What is held down for panning, so a left drag pans.
+    pan_hold: Option<Combo>,
     pub(crate) audio: AudioIo,
     pub(crate) runs: Runs,
     pdf_ui: PdfUi,
@@ -204,7 +208,9 @@ fn button_bit(button: MouseButton) -> u8 {
     match button {
         MouseButton::Left => 1,
         MouseButton::Middle => 2,
-        _ => 0,
+        MouseButton::Right => 4,
+        MouseButton::Navigate(NavigationDirection::Back) => 8,
+        MouseButton::Navigate(NavigationDirection::Forward) => 16,
     }
 }
 
@@ -569,7 +575,7 @@ impl CanvasView {
         cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
         // The release goes to whatever has the keys by then.
-        cx.on_focus_out(&focus, window, |this, _, _, cx| this.release_space(cx))
+        cx.on_focus_out(&focus, window, |this, _, _, cx| this.release_pan(cx))
             .detach();
         cx.observe_global::<Insets>(|_, cx| cx.notify()).detach();
         let owner = cx.entity_id().as_u64();
@@ -599,7 +605,7 @@ impl CanvasView {
             capture: Rc::default(),
             renders: 0,
             hover: None,
-            space: false,
+            pan_hold: None,
             audio: AudioIo::new(Default::default()),
             runs: Runs::default(),
             pdf_ui: PdfUi::default(),
@@ -743,7 +749,7 @@ impl CanvasView {
         self.doc.canvas_undo_boundary();
         self.session.shift = e.modifiers.shift;
         match e.button {
-            MouseButton::Left if self.space => {
+            MouseButton::Left if self.pan_hold.is_some() => {
                 self.session.pan_begin(xy(e.position), Instant::now())
             }
             MouseButton::Left => {
@@ -764,6 +770,11 @@ impl CanvasView {
             }
             MouseButton::Middle => self.session.pan_begin(xy(e.position), Instant::now()),
             _ => {}
+        }
+        // A pen's barrel button arrives as a mouse button too, and is the eraser.
+        if let Some(press) = Combo::mouse(e.button, &e.modifiers).filter(|_| !tablet::eraser())
+        {
+            self.run_bound(&press, cx);
         }
         cx.notify();
     }
@@ -805,44 +816,96 @@ impl CanvasView {
             MouseButton::Middle => self.session.pan_end(),
             _ => {}
         }
+        if let Some(up) = Combo::mouse(e.button, &e.modifiers) {
+            self.key_released(&up, cx);
+        }
         self.doc.canvas_undo_boundary();
         self.ask_insert(cx);
         cx.notify();
     }
 
-    /// Picks the tool `key` stands for; false when it stands for none.
-    fn tool_key(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
-        let Some((tool, _)) = TOOL_KEYS.iter().find(|(_, k)| k.eq_ignore_ascii_case(key))
-        else {
-            return false;
-        };
-        self.session.pick_tool(&mut self.doc, *tool);
-        // An open popover holds the last tool's options.
-        cx.emit(CanvasEvent::Dismiss);
-        true
-    }
-
-    fn key_up(&mut self, e: &KeyUpEvent, cx: &mut Context<Self>) {
-        if e.keystroke.key == "space" {
-            self.release_space(cx);
+    fn key_released(&mut self, up: &Combo, cx: &mut Context<Self>) {
+        if self.pan_hold.as_ref().is_some_and(|c| c.same_key(up)) {
+            self.release_pan(cx);
         }
     }
 
-    fn release_space(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.space) {
+    fn release_pan(&mut self, cx: &mut Context<Self>) {
+        if self.pan_hold.take().is_some() {
             cx.notify();
         }
     }
 
-    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let page = self
-            .gpu
+    fn page(&self) -> Option<&PageRenderer> {
+        self.gpu
             .as_ref()
             .map(|g| &g.page)
-            .or(self.headless_page.as_ref());
-        let typing = page.is_some_and(|p| p.chrome.typing());
-        let free = !typing && self.session.editing().is_none();
-        let plain = free && !e.keystroke.modifiers.modified();
+            .or(self.headless_page.as_ref())
+    }
+
+    /// No text is being edited, so plain keys are the canvas's.
+    fn keys_free(&self) -> bool {
+        !self.page().is_some_and(|p| p.chrome.typing()) && self.session.editing().is_none()
+    }
+
+    /// Runs every action bound to `press`; false when none was.
+    fn run_bound(&mut self, press: &Combo, cx: &mut Context<Self>) -> bool {
+        let bound: Vec<_> = Keybinds::get(cx).pressed(press).collect();
+        let free = self.keys_free();
+        let mut ran = false;
+        for action in bound {
+            ran |= self.run_action(action, press, free, cx);
+        }
+        ran
+    }
+
+    fn run_action(
+        &mut self,
+        action: Action,
+        press: &Combo,
+        free: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        match action {
+            Action::Find => {
+                let Some(page) = self.page() else {
+                    return false;
+                };
+                page.chrome.open_find();
+            }
+            Action::Bold | Action::Italic => return self.toggle_box(action, cx),
+            _ if !free => return false,
+            Action::Pan => self.pan_hold = Some(press.clone()),
+            Action::Undo | Action::Redo => {
+                self.session.end_crop(&mut self.doc, true);
+                if self.doc.canvas_undo(action == Action::Redo) {
+                    self.session.select(&self.doc, None);
+                }
+            }
+            Action::SelectAll => self.session.select_all(&mut self.doc),
+            Action::Delete => {
+                self.session.delete_selected(&mut self.doc);
+            }
+            Action::PreviousFlag | Action::NextFlag => {
+                self.session
+                    .step_flag(&self.doc, action == Action::NextFlag);
+            }
+            Action::InsertEmbed => cx.emit(CanvasEvent::Embed),
+            _ => {
+                let Some((tool, _)) = TOOL_ACTIONS.iter().find(|t| t.1 == action) else {
+                    return false;
+                };
+                self.session.pick_tool(&mut self.doc, *tool);
+                // An open popover holds the last tool's options.
+                cx.emit(CanvasEvent::Dismiss);
+            }
+        }
+        true
+    }
+
+    fn key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let free = self.keys_free();
+        let modifiers = e.keystroke.modifiers;
         match e.keystroke.key.as_str() {
             "escape" => {
                 // A popover opened by pointer leaves focus here.
@@ -854,34 +917,17 @@ impl CanvasView {
                     self.session.toggle_point_edit(&self.doc);
                 }
             }
-            "delete" | "backspace" if free => {
-                self.session.delete_selected(&mut self.doc);
-            }
-            _ if page.is_some_and(|p| p.chrome.key(e)) => {}
-            key @ ("b" | "i")
-                if e.keystroke.modifiers.secondary() && self.toggle_box(key, cx) =>
+            _ if self.page().is_some_and(|p| p.chrome.key(e)) => {}
+            // Stopped so the platform neither types the key nor moves focus with it.
+            _ if self.run_bound(&(&e.keystroke).into(), cx) => cx.stop_propagation(),
+            "enter"
+                if free
+                    && !modifiers.modified()
+                    && self.session.point_editing(&self.doc).is_none() =>
             {
-                cx.stop_propagation()
-            }
-            "m" if plain => cx.emit(CanvasEvent::Embed),
-            "space" if plain => self.space = true,
-            key @ ("[" | "]") if plain => {
-                self.session.step_flag(&self.doc, key == "]");
-            }
-            "enter" if plain && self.session.point_editing(&self.doc).is_none() => {
                 self.session.toggle_point_edit(&self.doc)
             }
-            key if plain && self.tool_key(key, cx) => {}
-            "a" if free && e.keystroke.modifiers.secondary() => {
-                self.session.select_all(&mut self.doc)
-            }
-            "z" if free && e.keystroke.modifiers.secondary() => {
-                self.session.end_crop(&mut self.doc, true);
-                if self.doc.canvas_undo(e.keystroke.modifiers.shift) {
-                    self.session.select(&self.doc, None);
-                }
-            }
-            key @ ("c" | "x" | "v") if free && e.keystroke.modifiers.secondary() => match key {
+            key @ ("c" | "x" | "v") if free && modifiers.secondary() => match key {
                 "v" => self.paste(self.session.view.center(), window, cx),
                 _ => self.copy(key == "x", cx),
             },
@@ -1025,7 +1071,7 @@ impl Render for CanvasView {
         let placement = self.placement_overlay(&th);
         let cursor = if self.session.panning() {
             Some(CursorStyle::ClosedHand)
-        } else if self.space {
+        } else if self.pan_hold.is_some() {
             Some(CursorStyle::OpenHand)
         } else {
             let placing = self.session.tool.placed_size();
@@ -1089,17 +1135,24 @@ impl Render for CanvasView {
             .bg(th.tokens.palette.page)
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, e, window, cx| this.key_down(e, window, cx)))
-            .on_key_up(cx.listener(|this, e, _, cx| this.key_up(e, cx)))
+            .on_key_up(cx.listener(|this, e: &KeyUpEvent, _, cx| {
+                this.key_released(&(&e.keystroke).into(), cx)
+            }))
+            // macOS reports no key-up while Command is down.
+            .on_modifiers_changed(cx.listener(|this, e: &ModifiersChangedEvent, _, cx| {
+                if this
+                    .pan_hold
+                    .as_ref()
+                    .is_some_and(|c| !c.held_by(&e.modifiers))
+                {
+                    this.release_pan(cx);
+                }
+            }))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                 let at = xy(window.mouse_position());
                 this.add_image_files(paths.paths().to_vec(), at, window, cx)
             }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Middle,
+            .on_any_mouse_down(
                 cx.listener(|this, e, window, cx| this.mouse_down(e, window, cx)),
             )
             // A held button keeps feeding the canvas over occluding chrome, so a drag never stalls under a button.
@@ -1117,22 +1170,15 @@ impl Render for CanvasView {
                     }
                 }
             })
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|this, e, _, cx| this.mouse_up(e, cx)),
-            )
-            .on_mouse_up(
-                MouseButton::Middle,
-                cx.listener(|this, e, _, cx| this.mouse_up(e, cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Left,
-                cx.listener(|this, e, _, cx| this.mouse_up(e, cx)),
-            )
-            .on_mouse_up_out(
-                MouseButton::Middle,
-                cx.listener(|this, e, _, cx| this.mouse_up(e, cx)),
-            )
+            .map(|d| {
+                MouseButton::all().into_iter().fold(d, |d, button| {
+                    d.on_mouse_up(button, cx.listener(|this, e, _, cx| this.mouse_up(e, cx)))
+                        .on_mouse_up_out(
+                            button,
+                            cx.listener(|this, e, _, cx| this.mouse_up(e, cx)),
+                        )
+                })
+            })
             .on_scroll_wheel(cx.listener(|this, e, _, cx| this.scroll(e, cx)))
             .on_pinch(cx.listener(|this, e, _, cx| this.pinch(e, cx)))
             .children(self.gpu.as_ref().and_then(|g| {

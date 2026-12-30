@@ -4,6 +4,7 @@ pub mod env;
 mod focus;
 mod hud;
 pub mod i18n;
+pub mod keybinds;
 mod layout;
 mod presence;
 pub mod scrollbar;
@@ -18,6 +19,7 @@ pub use focus::{
     menu_step, radio, radio_step, swap_focus_scope,
 };
 pub use hud::*;
+pub use keybinds::Keybinds;
 pub use layout::{ForceLayout, FormFactor, Layout};
 pub use presence::{EnterAnimation, PresenceState, enter, enter_after, presence};
 pub use theme::{ButtonVariant, Theme};

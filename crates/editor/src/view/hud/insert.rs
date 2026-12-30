@@ -1,8 +1,8 @@
 use gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude::*};
-use ui::{Theme, icons};
+use ui::{Keybinds, Theme, icons, keybinds::Action};
 
 use super::{
-    super::{CanvasView, SYNTH_BATCH, TOOL_KEYS},
+    super::{CanvasView, SYNTH_BATCH},
     Chrome, Popover,
 };
 use crate::{
@@ -17,8 +17,8 @@ struct Item {
     id: &'static str,
     glyph: &'static str,
     label: SharedString,
-    /// The tool that places it, whose key the menu shows.
-    tool: Option<Tool>,
+    /// What also does it, whose key the menu shows.
+    action: Option<Action>,
     /// `None` opens the address composer instead.
     insert: Option<Insert>,
 }
@@ -28,7 +28,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
         id,
         glyph,
         label,
-        tool: None,
+        action: None,
         insert: Some(insert),
     };
     let mut items = vec![
@@ -42,7 +42,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             },
         ),
         Item {
-            tool: Some(Tool::Page),
+            action: Some(Action::InsertPage),
             ..item(
                 "insert-page",
                 icons::PAGE,
@@ -57,7 +57,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             id: "insert-embed",
             glyph: icons::LINK,
             label: ui::t!(cx, canvas.insert.embed.label),
-            tool: None,
+            action: Some(Action::InsertEmbed),
             insert: None,
         });
     }
@@ -81,15 +81,12 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
                 }
             },
         ),
-        Item {
-            tool: Some(Tool::Latex),
-            ..item(
-                "insert-latex",
-                icons::SIGMA,
-                ui::t!(cx, canvas.insert.latex.label),
-                |c, at, _, _| c.session.insert(&mut c.doc, Tool::Latex, at),
-            )
-        },
+        item(
+            "insert-latex",
+            icons::SIGMA,
+            ui::t!(cx, canvas.insert.latex.label),
+            |c, at, _, _| c.session.insert(&mut c.doc, Tool::Latex, at),
+        ),
         item(
             "insert-audio",
             icons::MIC,
@@ -116,9 +113,9 @@ impl Chrome {
         let menu = ui::menu(th)
             .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
             .children(entries.into_iter().map(|e| {
-                let key = TOOL_KEYS.iter().find(|k| Some(k.0) == e.tool).map(|k| {
+                let key = e.action.map(|a| {
                     th.text(div().ml_auto().pl_3(), &th.recipes.menu.shortcut)
-                        .child(k.1)
+                        .child(Keybinds::get(cx).combo(a).label())
                 });
                 ui::menu_item(e.id, e.glyph, e.label, th, cx)
                     .children(key)

@@ -248,6 +248,99 @@ fn wheel(ui: &mut Harness, dy: f32) {
     ui.frame();
 }
 
+const PAN: &str = "settings-keybind-canvas:pan";
+
+fn label(ui: &mut Harness, id: &str) -> String {
+    ui.get(id).label.expect("label")
+}
+
+fn mouse_down(ui: &mut Harness, button: gpui::MouseButton, at: gpui::Point<gpui::Pixels>) {
+    ui.cx
+        .update_window(ui.window, |_, window, cx| {
+            window.dispatch_event(
+                gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                    button,
+                    position: at,
+                    click_count: 1,
+                    ..Default::default()
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+    ui.frame();
+    ui.frame();
+}
+
+fn a_captured_key_is_bound_and_kept_until_reset() {
+    let path = tmp("keybinds");
+    let (mut ui, _) = open(path.clone());
+    ui.cx.update(client::shell::bind_keys);
+    ui.click("tab-bar-settings");
+    ui.click("settings-rail-keybinds");
+    let default = label(&mut ui, PAN);
+    assert!(ui.get("settings-keybinds-reset").disabled);
+
+    ui.click(PAN);
+    let waiting = label(&mut ui, PAN);
+    assert_ne!(waiting, default);
+    ui.press("escape");
+    assert_eq!(label(&mut ui, PAN), default);
+
+    // Bound to closing the tab, and Enter would press the row again.
+    for keys in ["secondary-w", "enter"] {
+        ui.click(PAN);
+        assert_eq!(label(&mut ui, PAN), waiting);
+        ui.press(keys);
+        let bound = label(&mut ui, PAN);
+        assert!(bound != waiting && bound != default, "{bound}");
+    }
+    let saved = |path: &std::path::Path| {
+        Prefs::open(path.to_owned()).get::<serde_json::Value>("keybindings")
+    };
+    assert_eq!(
+        saved(&path),
+        Some(serde_json::json!({"canvas:pan": {"key": "Enter"}}))
+    );
+
+    ui.click("settings-keybinds-reset");
+    assert_eq!(label(&mut ui, PAN), default);
+    assert_eq!(saved(&path), Some(serde_json::json!({})));
+}
+
+fn capture_takes_other_mouse_buttons_and_a_left_press_elsewhere_ends_it() {
+    let (mut ui, _) = open(tmp("keybinds-mouse"));
+    ui.click("tab-bar-settings");
+    ui.click("settings-rail-keybinds");
+    let away = ui.get("tab-bar-settings").bounds.unwrap().center();
+    let default = label(&mut ui, PAN);
+
+    ui.click(PAN);
+    let on = ui.get(PAN).bounds.unwrap().center();
+    let waiting = label(&mut ui, PAN);
+    mouse_down(&mut ui, gpui::MouseButton::Left, on);
+    assert_eq!(label(&mut ui, PAN), waiting);
+    mouse_down(&mut ui, gpui::MouseButton::Left, away);
+    assert_eq!(label(&mut ui, PAN), default);
+
+    ui.click(PAN);
+    mouse_down(&mut ui, gpui::MouseButton::Right, away);
+    assert!(label(&mut ui, PAN).ends_with("Right Click"));
+
+    let bold = "settings-keybind-editor:bold";
+    let before = label(&mut ui, bold);
+    ui.click(bold);
+    mouse_down(&mut ui, gpui::MouseButton::Right, away);
+    assert_eq!(label(&mut ui, bold), before);
+
+    // Closed while waiting, it must not eat the canvas's next key.
+    ui.click(PAN);
+    ui.click("tab-bar-settings");
+    ui.press("h");
+    ui.click("tab-bar-settings");
+    assert!(label(&mut ui, PAN).ends_with("Right Click"));
+}
+
 fn closing_settings_returns_focus_to_the_canvas() {
     let (mut ui, editor) = open(tmp("focus"));
     let editor = editor.borrow().clone().unwrap();
@@ -495,6 +588,14 @@ fn main() {
         (
             "kind_choice_persists_and_reaches_sync",
             kind_choice_persists_and_reaches_sync,
+        ),
+        (
+            "a_captured_key_is_bound_and_kept_until_reset",
+            a_captured_key_is_bound_and_kept_until_reset,
+        ),
+        (
+            "capture_takes_other_mouse_buttons_and_a_left_press_elsewhere_ends_it",
+            capture_takes_other_mouse_buttons_and_a_left_press_elsewhere_ends_it,
         ),
         (
             "closing_settings_returns_focus_to_the_canvas",

@@ -112,6 +112,8 @@ icons! {
     HOUSE = "house",
     FILE_QUESTION = "file-question",
     LIST = "list",
+    KEYBOARD = "keyboard",
+    RESET = "rotate-ccw",
 }
 
 pub fn assets() -> AssetRegistry {
@@ -417,13 +419,13 @@ impl Render for Tip {
 
 pub fn tip(
     label: impl Into<SharedString>,
-    key: Option<&'static str>,
+    key: Option<SharedString>,
 ) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     let label = label.into();
     move |_, cx| {
         cx.new(|_| Tip {
             label: label.clone(),
-            key: key.map(Into::into),
+            key: key.clone(),
         })
         .into()
     }

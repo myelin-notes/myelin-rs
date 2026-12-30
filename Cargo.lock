@@ -7313,6 +7313,7 @@ dependencies = [
  "gpui_ce_elements",
  "gpui_ce_platform",
  "image",
+ "serde",
  "serde_json",
  "sys-locale",
  "web-time",

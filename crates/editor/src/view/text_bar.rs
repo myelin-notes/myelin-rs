@@ -6,7 +6,7 @@ use myelin_core::{
     doc::ElementHandle,
     node::{MarkEdit, Marks},
 };
-use ui::{Theme, color_picker::srgb};
+use ui::{Theme, color_picker::srgb, keybinds::Action};
 
 use super::CanvasView;
 use crate::{
@@ -68,13 +68,13 @@ impl CanvasView {
         cx.notify();
     }
 
-    pub(super) fn toggle_box(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+    pub(super) fn toggle_box(&mut self, action: Action, cx: &mut Context<Self>) -> bool {
         let Some(id) = self.styled_box() else {
             return false;
         };
         let marks = self.box_marks(id, cx);
-        let edit = match key {
-            "b" => MarkEdit::Bold(!marks.bold),
+        let edit = match action {
+            Action::Bold => MarkEdit::Bold(!marks.bold),
             _ => MarkEdit::Italic(!marks.italic),
         };
         self.style_box(id, edit, cx);

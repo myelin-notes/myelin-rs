@@ -187,6 +187,29 @@ fn typing_shortcuts_and_the_link_button_work_in_a_cell() {
     assert!(ui.find("popover-field").is_none());
 }
 
+fn a_rebound_formatting_key_marks_text_and_the_old_one_stops() {
+    let (mut ui, page, at) = open(Table::blank(1, 2));
+    let marks = |ui: &mut Harness| table(ui, page).content(0, 0).runs()[0].1.clone();
+    press(&mut ui, at(0, 0));
+    release(&mut ui, at(0, 0));
+    typ(&mut ui, "ab");
+    ui.press("shift-left");
+    ui.press("shift-left");
+    ui.press("secondary-shift-s");
+    assert!(marks(&mut ui).strike);
+    ui.press("secondary-b");
+    assert!(marks(&mut ui).bold);
+
+    let binds = serde_json::json!({"editor:bold": {"key": "j", "alt": true}});
+    ui.cx
+        .update(|cx| cx.set_global(ui::Keybinds::from_json(&binds)));
+    ui.press("secondary-b");
+    assert!(marks(&mut ui).bold, "the old key does nothing");
+    ui.press("alt-j");
+    assert!(!marks(&mut ui).bold);
+    assert_eq!(table(&mut ui, page).content(0, 0).text, "ab");
+}
+
 fn a_click_on_a_cell_checkbox_ticks_it_and_a_formula_block_opens_its_source() {
     let mut t = Table::blank(1, 2);
     t.header = vec!["do".into(), "x^2".into()];
@@ -329,6 +352,10 @@ fn main() {
         (
             "typing_shortcuts_and_the_link_button_work_in_a_cell",
             typing_shortcuts_and_the_link_button_work_in_a_cell,
+        ),
+        (
+            "a_rebound_formatting_key_marks_text_and_the_old_one_stops",
+            a_rebound_formatting_key_marks_text_and_the_old_one_stops,
         ),
         (
             "a_click_on_a_cell_checkbox_ticks_it_and_a_formula_block_opens_its_source",
