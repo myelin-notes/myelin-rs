@@ -3,7 +3,9 @@ use std::collections::{HashMap, HashSet};
 use myelin_core::{
     block::{BlockId, BlockKind},
     doc::{Document, ElementHandle, FlagEdit},
-    repository::{MemStorage, Node, NodeKind, OpKind, Repository},
+    repository::{
+        FsStorage, MemStorage, Node, NodeKind, OpKind, Repository, Storage, UnreadableNotes,
+    },
 };
 
 fn flag(d: &mut Document, type_id: &str) -> BlockId {
@@ -27,7 +29,7 @@ fn flags(d: &Document) -> Vec<(BlockId, String, String)> {
     out
 }
 
-fn save(repo: &mut Repository<MemStorage>, id: &str, d: &Document) {
+fn save(repo: &mut Repository<impl Storage>, id: &str, d: &Document) {
     repo.put_node(&Node::new(id, id, NodeKind::File, 1))
         .unwrap();
     repo.save_document(id, d, 2).unwrap();
@@ -53,7 +55,7 @@ fn bulk_edits_reach_only_the_listed_flags_past_locks_and_merge_into_an_open_canv
             .collect::<Vec<_>>(),
     )
     .unwrap();
-    assert_eq!(repo.list_flags().len(), 4);
+    assert_eq!(repo.list_flags().flags.len(), 4);
 
     // The open copy of `a` is ahead of the saved one.
     let mut open = repo.load_document("a").unwrap();
@@ -83,7 +85,7 @@ fn bulk_edits_reach_only_the_listed_flags_past_locks_and_merge_into_an_open_canv
             .filter_map(|o| o.node_id.clone())
             .collect();
         assert_eq!(pushed, HashSet::from(["a".into(), "b".into()]));
-        let listed = repo.list_flags();
+        let listed = repo.list_flags().flags;
         (repo.load_document("a").unwrap(), listed)
     };
 
@@ -105,4 +107,31 @@ fn bulk_edits_reach_only_the_listed_flags_past_locks_and_merge_into_an_open_canv
 
     let before = repo.load_document("other").unwrap().encode();
     assert_eq!(before, other.encode());
+}
+
+#[test]
+fn an_unreadable_canvas_is_reported_and_stops_an_edit_before_it_changes_anything() {
+    let dir = std::env::temp_dir().join(format!("myelin-flags-{}", std::process::id()));
+    let mut repo = Repository::open(FsStorage(dir.clone())).unwrap();
+    let mut good = Document::new();
+    let id = flag(&mut good, "x");
+    for name in ["a", "b", "broken", "empty"] {
+        save(&mut repo, name, &good);
+    }
+    std::fs::write(dir.join("files/broken.myelin"), b"junk").unwrap();
+    std::fs::remove_file(dir.join("files/empty.myelin")).unwrap();
+
+    let mut listing = repo.list_flags();
+    listing.unread.sort();
+    assert_eq!(listing.unread, ["broken", "empty"]);
+    assert_eq!(listing.flags.len(), 2);
+
+    let targets = ["a", "broken", "b", "empty"]
+        .map(|c| (c.to_owned(), HashSet::from([id])))
+        .into();
+    let error = repo.edit_flags(&targets, &FlagEdit::Remove, 3).unwrap_err();
+    let named = error.get_ref().unwrap().downcast_ref::<UnreadableNotes>();
+    assert_eq!(named.unwrap().0, ["broken", "empty"]);
+    assert_eq!(repo.list_flags().flags.len(), 2);
+    std::fs::remove_dir_all(dir).unwrap();
 }

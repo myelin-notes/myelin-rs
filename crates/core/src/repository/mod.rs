@@ -23,7 +23,7 @@ use web_time::{SystemTime, UNIX_EPOCH};
 
 use crate::{block::sha256_hex, doc::Document};
 pub use config::RepositoryConfig;
-pub use flags::{NoteFlag, new_uuid};
+pub use flags::{FlagListing, NoteFlag, UnreadableNotes, new_uuid};
 use manifest::{DIR, SETTINGS_KEY, meta_key};
 pub use manifest::{Entry, Manifest, Node, NodeKind, Settings};
 pub use outbox::{Op, OpKind, SettingKind};
