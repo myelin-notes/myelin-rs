@@ -846,11 +846,82 @@ fn print_ui_thread_costs() {
     );
 }
 
+fn tauri_checkpoint() {
+    let data = home("equivalence");
+    let target = root(&data);
+    let id = if let Some(dir) = std::env::var_os("MYELIN_TEST_REPOSITORY") {
+        let src = PathBuf::from(dir);
+        std::fs::create_dir_all(target.join("files")).unwrap();
+        for name in ["manifest.json", "repository.json"] {
+            if src.join(name).is_file() {
+                std::fs::copy(src.join(name), target.join(name)).unwrap();
+            }
+        }
+        for file in std::fs::read_dir(src.join("files")).unwrap() {
+            let file = file.unwrap();
+            if file.file_type().unwrap().is_file() {
+                std::fs::copy(file.path(), target.join("files").join(file.file_name()))
+                    .unwrap();
+            }
+        }
+        std::env::var("MYELIN_TEST_ID").unwrap()
+    } else {
+        let mut repo = Repository::open(FsStorage(target)).unwrap();
+        let doc = Document::load(include_bytes!(
+            "../../core/tests/fixtures/canvas-v1/24-text-spots.myelin"
+        ))
+        .unwrap();
+        repo.create_document("Spots", None, &doc, 1).unwrap().id
+    };
+    let repo = Repository::open(FsStorage(root(&data))).unwrap();
+    let original = repo.load_document(&id).unwrap();
+    let count = strokes(&original);
+    let text = myelin_core::extract::search_text(&original);
+    let heights = |d: &Document| {
+        d.layers()
+            .iter()
+            .flat_map(|l| d.blocks(l.id))
+            .map(|b| (b.id, b.rect[3]))
+            .collect::<Vec<_>>()
+    };
+    let mut app = start(data);
+    app.open_note(&id);
+    assert_eq!(app.current(), Some(id.clone()));
+    app.pass(Duration::from_millis(1300));
+    let opened = app.repo().load_document(&id).unwrap();
+    println!(
+        "height before {:?} after {:?}",
+        heights(&original),
+        heights(&opened)
+    );
+    assert_eq!(myelin_core::extract::search_text(&opened), text);
+    assert_eq!(strokes(&opened), count);
+    app.canvas(|doc, _| draw(doc, 1));
+    app.update(|w, _, cx| w.flush(true, cx));
+    assert_eq!(app.stored(&id), count + 1);
+    app = start(app.data);
+    app.open_note(&id);
+    assert_eq!(app.current(), Some(id.clone()));
+    assert_eq!(app.canvas(|doc, _| strokes(doc)), count + 1);
+    assert_eq!(
+        app.canvas(|doc, _| myelin_core::extract::search_text(doc)),
+        text
+    );
+    if let Some(out) = std::env::var_os("MYELIN_TEST_RETURN") {
+        use std::io::Write;
+        std::fs::File::create_new(out)
+            .unwrap()
+            .write_all(&app.repo().load_document(&id).unwrap().encode())
+            .unwrap();
+    }
+}
+
 fn main() {
     macro_rules! cases {
         ($($name:ident),+) => { run(&[$((stringify!($name), $name)),+]) };
     }
     cases!(
+        tauri_checkpoint,
         edits_are_saved_after_a_second_and_before_switching,
         a_newer_open_cancels_an_older_one,
         a_note_that_cannot_open_leaves_no_note_open,

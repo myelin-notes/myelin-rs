@@ -522,14 +522,18 @@ pub fn bind_swatches(editor: &Entity<editor::Editor>, cx: &mut App) {
     cx.set_global(editor::SwatchStore(|colors, cx| {
         global(cx).update(cx, |sync, cx| sync.save_colors(colors.clone(), cx));
     }));
-    let editor = editor.clone();
-    let load = move |sync: Entity<RepositorySync>, cx: &mut App| {
+    let load = |editor: &mut editor::Editor,
+                sync: Entity<RepositorySync>,
+                cx: &mut Context<editor::Editor>| {
         if let Some(colors) = sync.update(cx, |sync, cx| sync.load_colors(cx)) {
-            editor.update(cx, |editor, cx| editor.set_swatches(colors, cx));
+            editor.set_swatches(colors, cx);
         }
     };
-    load(global(cx), cx);
-    cx.observe(&global(cx), load).detach();
+    // The observer goes with the editor, whose pane may close.
+    editor.update(cx, |editor, cx| {
+        load(editor, global(cx), cx);
+        cx.observe(&global(cx), load).detach();
+    });
 }
 
 pub struct RepositorySync {

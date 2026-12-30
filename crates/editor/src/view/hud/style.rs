@@ -229,7 +229,7 @@ impl CanvasStyleEditor {
     pub(super) fn canvas(canvas: Entity<CanvasView>, cx: &mut Context<Self>) -> Self {
         cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
         cx.subscribe(&canvas, |this, _, event, cx| {
-            if matches!(event, CanvasEvent::Pressed) {
+            if matches!(event, CanvasEvent::Pressed | CanvasEvent::Dismiss) {
                 (this.open, this.picker, this.notice) = (false, None, None);
                 cx.notify();
             }
@@ -766,7 +766,9 @@ impl Render for CanvasStyleEditor {
             cx.notify();
         }));
         let panel = self.open.then(|| {
-            let room = window.viewport_size().height - px(120.);
+            let area = self.canvas.as_ref().map(|c| c.read(cx).area(window));
+            let shown = area.map(|a| px(a.shown.size()[1]));
+            let room = shown.unwrap_or_else(|| window.viewport_size().height) - px(120.);
             let panel = ui::controls::panel(&th)
                 .id("canvas-style-panel")
                 .absolute()

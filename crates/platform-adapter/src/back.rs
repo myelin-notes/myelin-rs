@@ -7,8 +7,7 @@ use crate::subscriber::Subscriber;
 
 pub(crate) static PRESSES: Subscriber<()> = Subscriber::new();
 
-/// One item per back press, delivered only while [`set_enabled`] is true. Replaces any
-/// earlier subscriber.
+/// One item per back press, delivered only while [`set_enabled`] is true.
 pub fn subscribe() -> UnboundedReceiver<()> {
     PRESSES.subscribe()
 }

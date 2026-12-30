@@ -210,7 +210,7 @@ impl Chrome {
             st.find.update(doc, &q);
         }
         if st.find.jump {
-            jump(st, doc, session, window);
+            jump(st, doc, session);
         }
 
         let vp = window.viewport_size();
@@ -294,7 +294,12 @@ impl Chrome {
         }
         out = out.children(menu).children(setup);
         if let Some(bar) = find_bar(st, &st_rc, &me, &th, cx) {
-            out = out.child(bar);
+            let view = session.view;
+            out = out.child(
+                bar.bottom(px(vp.height.as_f32() - view.max[1] + 16.0))
+                    .left(px(view.min[0]))
+                    .w(px(view.size()[0])),
+            );
             any = true;
         }
         let export = st.export.take();
@@ -306,7 +311,7 @@ impl Chrome {
 }
 
 /// Moves the camera to the current hit; until its page has a layout, to the top of its frame.
-fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) {
+fn jump(st: &mut State, doc: &Document, session: &mut Session) {
     let Some(found) = st.find.current().cloned() else {
         return (st.find.jump = false);
     };
@@ -315,8 +320,6 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
     };
     let r = session.block_rect(b);
     let r = session.block_affine(b).map_or(r, |a| a.bounds(r));
-    let vp = window.viewport_size();
-    let vp = [vp.width.as_f32(), vp.height.as_f32()];
     let hit = session
         .flow
         .laid_of(doc, found.block)
@@ -328,9 +331,11 @@ fn jump(st: &mut State, doc: &Document, session: &mut Session, window: &Window) 
     };
     st.tries += 1;
     match at {
-        Some(p) => session.camera.center_on(p, vp),
+        Some(p) => session.camera.center_on(p, session.view),
         None if st.tries < 60 => {
-            return session.camera.center_on([r[0] + r[2] / 2.0, r[1]], vp);
+            return session
+                .camera
+                .center_on([r[0] + r[2] / 2.0, r[1]], session.view);
         }
         None => {}
     }
@@ -748,7 +753,7 @@ fn find_bar(
     me: &WeakEntity<CanvasView>,
     th: &Theme,
     cx: &App,
-) -> Option<AnyElement> {
+) -> Option<gpui::Div> {
     let input = st.input.as_ref()?;
     let f = &st.find;
     let count = if f.query.trim().is_empty() {
@@ -803,14 +808,5 @@ fn find_bar(
                     |st: &mut State, _, _, _| st.find.close(),
                 )),
             );
-    Some(
-        div()
-            .absolute()
-            .bottom(px(16.0))
-            .w_full()
-            .flex()
-            .justify_center()
-            .child(bar)
-            .into_any_element(),
-    )
+    Some(div().absolute().flex().justify_center().child(bar))
 }

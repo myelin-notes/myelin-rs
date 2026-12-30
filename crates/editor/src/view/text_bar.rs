@@ -8,7 +8,7 @@ use myelin_core::{
 };
 use ui::{Theme, color_picker::srgb};
 
-use super::{CanvasView, covered};
+use super::CanvasView;
 use crate::{
     blocks::text::controls::{BOX_COLORS, BOX_FONTS, Controls, TextEdit, button},
     palette::{self, Palette, SwatchTool},
@@ -111,7 +111,12 @@ impl CanvasView {
     }
 
     /// Above the styled box, or at the top of the view for the text tool's defaults.
-    pub(super) fn text_bar(&self, th: &Theme, cx: &mut Context<Self>) -> Option<gpui::Div> {
+    pub(super) fn text_bar(
+        &self,
+        th: &Theme,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<gpui::Div> {
         let target = self.styled_box();
         if target.is_none() && self.session.tool != Tool::Text {
             return None;
@@ -215,17 +220,18 @@ impl CanvasView {
             let rect = affine.map_or(rect, |a| a.bounds(rect));
             Some([(rect[0] + o[0]) * z, (rect[1] + o[1]) * z])
         });
+        let area = self.area(window).shown;
         Some(match at {
             Some([x, y]) => div()
                 .absolute()
-                .left(px(x.max(covered(cx) + 4.0)))
-                .top(px((y - 40.0).max(4.0)))
+                .left(px(x.max(area.min[0] + 4.0)))
+                .top(px((y - 40.0).max(area.min[1] + 4.0)))
                 .child(bar),
             None => div()
                 .absolute()
-                .top(px(8.0))
-                .left(px(covered(cx)))
-                .right_0()
+                .top(px(area.min[1] + 8.0))
+                .left(px(area.min[0]))
+                .w(px(area.size()[0]))
                 .flex()
                 .justify_center()
                 .child(bar),

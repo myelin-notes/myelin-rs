@@ -4,7 +4,7 @@ use gpui::App;
 use gpui_wgpu::wgpu;
 use myelin_core::{
     block::{Block, BlockId, BlockKind, Id},
-    camera::Camera,
+    camera::{Camera, Rect},
     doc::{CanvasPattern, Document, Layer, LayerId, PaintRun},
     stroke,
     transform::Affine,
@@ -56,12 +56,14 @@ impl Scene {
     pub fn window(
         doc: &Document,
         session: &Session,
+        origin: [f32; 2],
         viewport: [f32; 2],
         scale: f32,
         cx: &App,
     ) -> Self {
         let mut camera = Camera::default();
-        (camera.offset, camera.zoom) = (session.camera.offset, session.camera.zoom);
+        camera.zoom = session.camera.zoom;
+        camera.offset = [0, 1].map(|i| session.camera.offset[i] - origin[i] / camera.zoom);
         let defaults = cx
             .try_global::<DeviceCanvasStyle>()
             .cloned()
@@ -104,7 +106,7 @@ impl Scene {
 
     /// The world area that shows, grown by `margin` px.
     fn area(&self, margin: f32) -> Area {
-        let (min, max) = self.camera.visible(self.viewport);
+        let Rect { min, max } = self.camera.visible(Rect::sized(self.viewport));
         let m = margin / self.camera.zoom;
         [[min[0] - m, min[1] - m], [max[0] + m, max[1] + m]]
     }

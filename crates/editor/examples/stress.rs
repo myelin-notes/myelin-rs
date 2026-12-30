@@ -24,7 +24,7 @@ use hayro::{
     },
 };
 use myelin_core::{
-    camera::Camera,
+    camera::{Camera, Rect},
     doc::{Document, ElementHandle, LayerId},
     stroke::{P3, simplify},
     synth,
@@ -300,7 +300,7 @@ fn bench_size(raw: &[Raw]) {
                 -(min[0] + t * (max[0] - min[0] - view[0]).max(0.0)),
                 -(min[1] + t * (max[1] - min[1] - view[1]).max(0.0)),
             ];
-            let (lo, hi) = cam.visible([1920.0, 1080.0]);
+            let Rect { min: lo, max: hi } = cam.visible(Rect::sized([1920.0, 1080.0]));
             visible_ranges(&ink.chunks, k, lo, hi, &mut frame);
             pts += frame.iter().map(|r| (r.end - r.start) as u64).sum::<u64>();
         });

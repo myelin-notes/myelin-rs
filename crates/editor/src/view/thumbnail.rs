@@ -3,10 +3,10 @@ use std::{sync::mpsc, time::Duration};
 
 use gpui::{App, DevicePixels, Task, Window};
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget, wgpu};
-use myelin_core::camera::Camera;
+use myelin_core::camera::{Camera, Rect};
 use ui::Theme;
 
-use super::{CanvasView, Editor, NoteView, covered, gpu_state, paint::Scene};
+use super::{CanvasView, Editor, NoteView, gpu_state, paint::Scene};
 use crate::{render::Renderer, textures::Raster};
 
 pub const MAX_SIDE: f32 = 600.0;
@@ -142,17 +142,12 @@ pub fn framing(offset: [f32; 2], zoom: f32, viewport: [f32; 2]) -> Option<Framin
     })
 }
 
-/// `framing` of what shows to the right of a panel covering `left` px.
-pub fn visible_framing(
-    offset: [f32; 2],
-    zoom: f32,
-    viewport: [f32; 2],
-    left: f32,
-) -> Option<Framing> {
+/// `framing` of the part of the screen in `view`.
+pub fn visible_framing(offset: [f32; 2], zoom: f32, view: Rect) -> Option<Framing> {
     framing(
-        [offset[0] - left / zoom, offset[1]],
+        [0, 1].map(|i| offset[i] - view.min[i] / zoom),
         zoom,
-        [viewport[0] - left, viewport[1]],
+        view.size(),
     )
 }
 
@@ -204,7 +199,9 @@ impl NoteView {
 impl CanvasView {
     fn thumbnail(&mut self, leaving: bool, cx: &App) -> Option<Shot> {
         let camera = &self.session.camera;
-        let framing = visible_framing(camera.offset, camera.zoom, self.viewport?, covered(cx))?;
+        let drawn = self.drawn?;
+        let area = self.area.unwrap_or(drawn);
+        let framing = visible_framing(camera.offset, camera.zoom, area.shown)?;
         let gpu = self.gpu.as_mut()?;
         if gpu.ctx.window.as_ref().is_some_and(|w| w.device_lost()) {
             return None;
@@ -309,7 +306,7 @@ impl Editor {
             format: wgpu::TextureFormat::Bgra8Unorm,
             window: None,
         };
-        let to = super::target_size(window);
+        let (_, to) = super::surface(super::Area::window(window), window.scale_factor());
         let target = Target::Offscreen(Offscreen::new(
             &ctx,
             [to.width.0 as u32, to.height.0 as u32],

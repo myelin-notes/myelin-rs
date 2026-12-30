@@ -1,6 +1,7 @@
 use editor::session::{Handle, Phase, Session, Tool};
 use myelin_core::{
     block::BlockKind,
+    camera::Rect,
     doc::{Document, ElementHandle, LayerId},
     stroke::{simplify, unpack},
 };
@@ -657,14 +658,15 @@ fn handles_follow_the_selection() {
 #[test]
 fn fit_content_frames_everything_and_respects_the_zoom_lock() {
     let (mut d, mut s) = setup(Tool::Select);
-    s.fit_content(&d, [800.0, 600.0]);
+    s.view = Rect::sized([800.0, 600.0]);
+    s.fit_content(&d);
     assert_eq!((s.camera.zoom, s.camera.offset), (1.0, [0.0, 0.0]));
 
     let l = d.add_layer();
     d.add_block(l, [1000.0, 2000.0, 1000.0, 500.0], latex())
         .unwrap();
     d.add_block(l, [-1000.0, 0.0, 10.0, 10.0], latex()).unwrap();
-    s.fit_content(&d, [800.0, 600.0]);
+    s.fit_content(&d);
     // 3000 x 2500 world units into 704 x 504 px.
     let z = 504.0 / 2500.0;
     assert!((s.camera.zoom - z).abs() < 1e-5, "{}", s.camera.zoom);
@@ -792,7 +794,8 @@ fn only_a_still_double_press_on_empty_canvas_asks_for_the_insert_menu() {
     }
     assert_eq!(s.take_insert_at(), Some(at), "two finger taps");
 
-    s.toggle_ruler([600.0, 600.0]);
+    s.view = Rect::sized([600.0, 600.0]);
+    s.toggle_ruler();
     press_twice(&mut d, &mut s);
     p(&mut s, &mut d, 1, Phase::Ended, at);
     assert_eq!(s.take_insert_at(), None, "the ruler lies there");
@@ -806,4 +809,26 @@ fn only_a_still_double_press_on_empty_canvas_asks_for_the_insert_menu() {
     press_twice(&mut d, &mut s);
     p(&mut s, &mut d, 1, Phase::Ended, at);
     assert_eq!(s.take_insert_at(), None, "ink lies there");
+}
+
+#[test]
+fn a_canvas_takes_only_the_contacts_that_start_in_its_area() {
+    let mut s = Session::default();
+    s.view = Rect {
+        min: [100.0, 0.0],
+        max: [200.0, 100.0],
+    };
+    let pen = (false, 7);
+    assert!(!s.admits(pen, Phase::Started, [50.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Moved, [150.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Ended, [150.0, 50.0]));
+
+    assert!(s.admits(pen, Phase::Started, [150.0, 50.0]));
+    // A finger with the same number is another contact.
+    assert!(!s.admits((true, 7), Phase::Moved, [150.0, 50.0]));
+    assert!(s.admits(pen, Phase::Moved, [20.0, 50.0]));
+    assert!(s.admits(pen, Phase::Ended, [20.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Moved, [150.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Started, [250.0, 50.0]));
+    assert!(!s.admits(pen, Phase::Moved, [150.0, 50.0]));
 }

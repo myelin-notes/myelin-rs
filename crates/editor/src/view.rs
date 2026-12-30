@@ -12,11 +12,11 @@ use futures::{
     future::poll_fn,
 };
 use gpui::{
-    App, BackgroundExecutor, Context, CursorStyle, DevicePixels, DispatchPhase, ExternalPaths,
-    FocusHandle, HitboxBehavior, HitboxId, KeyDownEvent, KeyUpEvent, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels, Point, Render,
-    ScrollDelta, ScrollWheelEvent, TouchEvent, TouchPhase, Window, WindowInsets, canvas, div,
-    prelude::*, size,
+    App, BackgroundExecutor, Context, CursorStyle, DevicePixels, DispatchPhase, Edges,
+    ExternalPaths, FocusHandle, HitboxBehavior, HitboxId, KeyDownEvent, KeyUpEvent,
+    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, PinchEvent, Pixels,
+    Point, Render, ScrollDelta, ScrollWheelEvent, Task, TouchEvent, TouchPhase, Window,
+    WindowInsets, canvas, div, prelude::*, px, size,
 };
 use gpui_wgpu::{WgpuContextHandle, WgpuRenderTarget};
 use platform_adapter::{
@@ -28,6 +28,7 @@ use ui::Theme;
 
 use myelin_core::{
     block::BlockId,
+    camera::Rect,
     doc::{Document, LayerId},
 };
 
@@ -63,7 +64,7 @@ use thumbnail::Target;
 
 pub use hud::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
-    Editor,
+    Editor, Pressed,
 };
 
 const MOUSE_ID: u64 = u64::MAX;
@@ -100,7 +101,7 @@ impl<T: 'static> Feed<T> {
         out.append(&mut queue);
     }
 
-    fn pump(self: &Rc<Self>, cx: &mut Context<CanvasView>) {
+    fn pump(self: &Rc<Self>, cx: &mut Context<CanvasView>) -> Task<()> {
         let feed = self.clone();
         cx.spawn(async move |this, cx| {
             while let Some(item) = poll_fn(|c| feed.rx.borrow_mut().poll_next_unpin(c)).await {
@@ -110,7 +111,6 @@ impl<T: 'static> Feed<T> {
                 }
             }
         })
-        .detach();
     }
 }
 
@@ -149,14 +149,18 @@ pub struct SwatchStore(pub fn(&serde_json::Value, &mut App));
 impl gpui::Global for SwatchStore {}
 
 pub struct CanvasView {
-    pen: Rc<Feed<PenSample>>,
-    touch: Rc<Feed<TouchEvent>>,
-    pencil: Rc<Feed<PencilGesture>>,
+    /// `None` while off screen.
+    input: Option<Input>,
+    insets_task: Option<Task<()>>,
     pen_buf: Vec<(PenSample, Instant)>,
     touch_buf: Vec<(TouchEvent, Instant)>,
     gpu: Option<Gpu>,
-    /// The window size the last frame drew for, in logical pixels.
-    viewport: Option<[f32; 2]>,
+    /// `None` is the whole window.
+    pub(crate) area: Option<Area>,
+    /// What the last frame drew for.
+    drawn: Option<Area>,
+    /// Mouse buttons pressed on this canvas and not yet released, one bit each.
+    held: u8,
     /// Stands in for the GPU's page renderer so headless tests reach page controls.
     pub(crate) headless_page: Option<PageRenderer>,
     edit: Edit,
@@ -168,7 +172,6 @@ pub struct CanvasView {
     focus: FocusHandle,
     stats: Stats,
     text_menu: Rc<std::cell::Cell<crate::blocks::text::controls::Menu>>,
-    insets: WindowInsets,
     /// Pen and finger contacts that start where this is hovered draw; the rest reach gpui.
     capture: Rc<Cell<Option<HitboxId>>>,
     renders: u64,
@@ -182,8 +185,9 @@ pub struct CanvasView {
 
 /// What the canvas asks of the HUD over it.
 enum CanvasEvent {
-    /// A press, or a key that leaves the open popover out of date.
     Pressed,
+    /// A key that leaves the open popover out of date.
+    Dismiss,
     /// The key that opens the web address composer.
     Embed,
     /// The insert menu, at this point on screen.
@@ -194,6 +198,14 @@ impl gpui::EventEmitter<CanvasEvent> for CanvasView {}
 
 fn xy(p: Point<Pixels>) -> [f32; 2] {
     [p.x.as_f32(), p.y.as_f32()]
+}
+
+fn button_bit(button: MouseButton) -> u8 {
+    match button {
+        MouseButton::Left => 1,
+        MouseButton::Middle => 2,
+        _ => 0,
+    }
 }
 
 /// Device uptime on the clock input timestamps use; `None` on desktop.
@@ -225,75 +237,75 @@ fn phase(p: TouchPhase) -> Phase {
     }
 }
 
-fn target_size(window: &Window) -> gpui::Size<DevicePixels> {
-    let (vp, scale) = (window.viewport_size(), window.scale_factor());
-    size(
-        DevicePixels((vp.width.as_f32() * scale).round() as i32),
-        DevicePixels((vp.height.as_f32() * scale).round() as i32),
-    )
+/// The part of the window a canvas has, in window pixels.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Area {
+    /// Where the canvas starts, and what the camera is stored relative to. A panel may cover some of it.
+    pub origin: [f32; 2],
+    /// The uncovered part.
+    pub shown: Rect,
 }
 
-type Feeds = (
-    Rc<Feed<PenSample>>,
-    Rc<Feed<TouchEvent>>,
-    Rc<Feed<PencilGesture>>,
-);
+impl Area {
+    fn window(window: &Window) -> Self {
+        let v = window.viewport_size();
+        Self {
+            origin: [0.0; 2],
+            shown: Rect::sized([v.width.as_f32(), v.height.as_f32()]),
+        }
+    }
+}
 
-/// Width of the window's left edge that another panel covers. The canvas still draws under it, so only what must
-/// stay reachable moves clear.
-#[derive(Clone, Copy, Default, PartialEq)]
-pub struct Covered(pub f32);
+/// Where the canvas's texture starts, snapped to a device pixel, and its size from there to the area's far corner.
+fn surface(area: Area, scale: f32) -> ([f32; 2], gpui::Size<DevicePixels>) {
+    let start = area.origin.map(|v| (v * scale).round());
+    let [w, h] = [0, 1].map(|i| {
+        DevicePixels(((area.shown.max[i] * scale).round() - start[i]).max(1.0) as i32)
+    });
+    (start.map(|v| v / scale), size(w, h))
+}
 
-impl gpui::Global for Covered {}
-
-/// The system's safe area and keyboard, republished because the platform's stream has one subscriber, the canvas.
+/// The system's safe area and keyboard, republished because gpui doesn't hand them out.
 #[derive(Clone, Default)]
 pub struct Insets(pub WindowInsets);
 
 impl gpui::Global for Insets {}
 
-pub(crate) fn covered(cx: &App) -> f32 {
-    cx.try_global::<Covered>().map_or(0.0, |c| c.0)
+/// The platform's input streams, which every on-screen canvas listens to; dropping this unsubscribes.
+struct Input {
+    pen: Rc<Feed<PenSample>>,
+    touch: Rc<Feed<TouchEvent>>,
+    pencil: Rc<Feed<PencilGesture>>,
+    _tasks: [Task<()>; 3],
 }
 
-/// The middle of the uncovered part of the window.
-pub(crate) fn visible_center(window: &Window, cx: &App) -> [f32; 2] {
-    let v = window.viewport_size();
-    [
-        (v.width.as_f32() + covered(cx)) / 2.0,
-        v.height.as_f32() / 2.0,
-    ]
-}
-
-/// A size whose middle is `visible_center`, for camera and placement calls that centre in the viewport.
-pub(crate) fn centring_size(window: &Window, cx: &App) -> [f32; 2] {
-    let v = window.viewport_size();
-    [v.width.as_f32() + covered(cx), v.height.as_f32()]
-}
-
-/// Subscribes to the platform's input and insets, which have one subscriber: the canvas on screen.
-fn subscribe_input(cx: &mut Context<CanvasView>) -> Feeds {
+fn subscribe_input(cx: &mut Context<CanvasView>) -> Input {
     let pen = Feed::new(pen::subscribe());
     let touch = Feed::new(touch::subscribe());
     let pencil = Feed::new(pencil::subscribe());
-    pen.pump(cx);
-    touch.pump(cx);
-    pencil.pump(cx);
+    let _tasks = [pen.pump(cx), touch.pump(cx), pencil.pump(cx)];
+    Input {
+        pen,
+        touch,
+        pencil,
+        _tasks,
+    }
+}
+
+fn follow_insets(cx: &mut Context<CanvasView>) -> Task<()> {
     let mut insets = platform_adapter::insets::subscribe();
     cx.spawn(async move |this, cx| {
         while let Some(insets) = insets.next().await {
-            let updated = this.update(cx, |this, cx| {
-                cx.set_global(Insets(insets.clone()));
-                this.insets = insets;
-                cx.notify();
+            let updated = this.update(cx, |_, cx| {
+                if cx.try_global::<Insets>().is_none_or(|i| i.0 != insets) {
+                    cx.set_global(Insets(insets));
+                }
             });
             if updated.is_err() {
                 break;
             }
         }
     })
-    .detach();
-    (pen, touch, pencil)
 }
 
 /// The GPU state of one note: caches are keyed by ids that another note may repeat.
@@ -374,12 +386,16 @@ impl NoteView {
 
     /// Zoom and offset.
     pub fn camera(&self, cx: &App) -> (f32, [f32; 2]) {
-        let camera = &self.0.read(cx).session.camera;
-        (camera.zoom, camera.offset)
+        let c = self.0.read(cx);
+        let (camera, origin) = (&c.session.camera, c.origin());
+        let offset = [0, 1].map(|i| camera.offset[i] - origin[i] / camera.zoom);
+        (camera.zoom, offset)
     }
 
     pub fn set_camera(&self, zoom: f32, offset: [f32; 2], cx: &mut App) {
         self.0.update(cx, |c, cx| {
+            let origin = c.origin();
+            let offset = [0, 1].map(|i| offset[i] + origin[i] / zoom);
             (c.session.camera.zoom, c.session.camera.offset) = (zoom, offset);
             cx.notify();
         });
@@ -455,17 +471,74 @@ impl NoteView {
 }
 
 impl CanvasView {
+    pub(crate) fn take_input(&mut self, cx: &mut Context<Self>) {
+        self.input = Some(subscribe_input(cx));
+        self.insets_task = Some(follow_insets(cx));
+    }
+
+    pub(crate) fn resume_input(&mut self, cx: &mut Context<Self>) {
+        if self.input.is_none() {
+            self.take_input(cx);
+        }
+    }
+
+    /// Insets are still followed, as they are needed while no canvas shows.
+    pub(crate) fn drop_input(&mut self, owner: u64) {
+        if self.input.take().is_some() {
+            touch::set_capture(owner, None);
+        }
+    }
+
+    fn origin(&self) -> [f32; 2] {
+        self.area.map_or([0.0; 2], |a| a.origin)
+    }
+
+    pub(crate) fn area(&self, window: &Window) -> Area {
+        self.area.unwrap_or_else(|| Area::window(window))
+    }
+
+    /// Moves the content with the area's origin.
+    pub(crate) fn set_area(&mut self, area: Option<Area>) {
+        let from = self.origin();
+        self.area = area;
+        let to = self.origin();
+        let camera = &mut self.session.camera;
+        for i in 0..2 {
+            camera.offset[i] += (to[i] - from[i]) / camera.zoom;
+        }
+        if let Some(a) = area {
+            self.session.view = a.shown;
+        }
+    }
+
+    /// The system's insets, as far as they reach into the area.
+    pub(crate) fn insets(&self, window: &Window, cx: &App) -> Edges<Pixels> {
+        let all = cx.try_global::<Insets>().cloned().unwrap_or_default();
+        let (all, area) = (all.0.effective(), self.area(window).shown);
+        let v = window.viewport_size();
+        let within = |inset: Pixels, gap: f32| (inset - px(gap)).max(px(0.0));
+        Edges {
+            top: within(all.top, area.min[1]),
+            left: within(all.left, area.min[0]),
+            right: within(all.right, v.width.as_f32() - area.max[0]),
+            bottom: within(all.bottom, v.height.as_f32() - area.max[1]),
+        }
+    }
+
     /// Takes over from the canvas that was on screen.
     pub(crate) fn adopt(
         &mut self,
         from: &mut CanvasView,
         window: &mut Window,
+        from_owner: u64,
         cx: &mut Context<Self>,
     ) {
-        (self.pen, self.touch, self.pencil) = subscribe_input(cx);
+        self.take_input(cx);
         window.focus(&self.focus, cx);
         self.session.take_choices(&from.session);
-        self.insets = from.insets.clone();
+        self.set_area(from.area);
+        from.drop_input(from_owner);
+        from.insets_task = None;
         if let Some(old) = from.gpu.take() {
             self.gpu = Some(gpu_state(
                 old.ctx,
@@ -495,22 +568,24 @@ impl CanvasView {
         let focus = cx.focus_handle();
         cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
-        window.focus(&focus, cx);
         // The release goes to whatever has the keys by then.
         cx.on_focus_out(&focus, window, |this, _, _, cx| this.release_space(cx))
             .detach();
-        cx.observe_global::<Covered>(|_, cx| cx.notify()).detach();
+        cx.observe_global::<Insets>(|_, cx| cx.notify()).detach();
+        let owner = cx.entity_id().as_u64();
+        cx.on_release(move |_, _| touch::set_capture(owner, None))
+            .detach();
         crate::blocks::flag::observe(cx);
         tablet::install(window);
-        let (pen, touch, pencil) = subscribe_input(cx);
         Self {
-            pen,
-            touch,
-            pencil,
+            input: None,
+            insets_task: None,
             pen_buf: Vec::new(),
             touch_buf: Vec::new(),
             gpu: None,
-            viewport: None,
+            area: None,
+            drawn: None,
+            held: 0,
             headless_page: None,
             edit: Edit::default(),
             doc: new_document(cx.try_global::<audio::PeerId>().map(|p| p.0.as_str())),
@@ -521,7 +596,6 @@ impl CanvasView {
             focus,
             stats: Stats::default(),
             text_menu: Default::default(),
-            insets: WindowInsets::default(),
             capture: Rc::default(),
             renders: 0,
             hover: None,
@@ -555,9 +629,11 @@ impl CanvasView {
         {
             self.gpu = None;
         }
+        let area = self.area(window);
         if self.gpu.is_none() {
             let renderer = Renderer::new(ctx.device(), ctx.queue(), ctx.texture_format());
-            let target = Target::Window(WgpuRenderTarget::new(&ctx, target_size(window)));
+            let (_, to) = surface(area, window.scale_factor());
+            let target = Target::Window(WgpuRenderTarget::new(&ctx, to));
             self.gpu = Some(gpu_state(
                 thumbnail::Context::new(ctx),
                 renderer,
@@ -570,6 +646,10 @@ impl CanvasView {
     }
 
     fn pen_sample(&mut self, s: &PenSample, at: Instant, cx: &mut Context<Self>) {
+        let (id, at_xy) = ((false, s.id.0), xy(s.position));
+        if !self.session.admits(id, phase(s.phase), at_xy) {
+            return;
+        }
         if !s.predicted && phase(s.phase) == Phase::Started {
             cx.emit(CanvasEvent::Pressed);
             self.doc.canvas_undo_boundary();
@@ -599,8 +679,13 @@ impl CanvasView {
     }
 
     fn drain_input(&mut self, cx: &mut Context<Self>) {
+        let Some(input) = &self.input else {
+            return self.ask_insert(cx);
+        };
+        let (pen, touch, pencil) =
+            (input.pen.clone(), input.touch.clone(), input.pencil.clone());
         let mut buf = std::mem::take(&mut self.pen_buf);
-        self.pen.drain(&mut buf);
+        pen.drain(&mut buf);
         let (now, up) = (Instant::now(), uptime());
         for (s, drained) in buf.drain(..) {
             // The sample's hardware time on the drain clock; samples drained together keep their real spacing.
@@ -611,9 +696,12 @@ impl CanvasView {
         }
         self.pen_buf = buf;
         let mut buf = std::mem::take(&mut self.touch_buf);
-        self.touch.drain(&mut buf);
+        touch.drain(&mut buf);
         for (e, at) in buf.drain(..) {
             let phase = phase(e.phase);
+            if !self.session.admits((true, e.id.0), phase, xy(e.position)) {
+                continue;
+            }
             if phase == Phase::Started {
                 cx.emit(CanvasEvent::Pressed);
                 self.doc.canvas_undo_boundary();
@@ -626,7 +714,7 @@ impl CanvasView {
         }
         self.touch_buf = buf;
         let mut gestures = Vec::new();
-        self.pencil.drain(&mut gestures);
+        pencil.drain(&mut gestures);
         for (g, _) in gestures {
             if matches!(
                 g.action,
@@ -650,6 +738,7 @@ impl CanvasView {
     }
 
     fn mouse_down(&mut self, e: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        self.held |= button_bit(e.button);
         cx.emit(CanvasEvent::Pressed);
         self.doc.canvas_undo_boundary();
         self.session.shift = e.modifiers.shift;
@@ -696,6 +785,11 @@ impl CanvasView {
     }
 
     fn mouse_up(&mut self, e: &MouseUpEvent, cx: &mut Context<Self>) {
+        // Every canvas hears every release outside it.
+        if self.held & button_bit(e.button) == 0 {
+            return;
+        }
+        self.held &= !button_bit(e.button);
         match e.button {
             MouseButton::Left => {
                 self.session.mouse_input(
@@ -724,7 +818,7 @@ impl CanvasView {
         };
         self.session.pick_tool(&mut self.doc, *tool);
         // An open popover holds the last tool's options.
-        cx.emit(CanvasEvent::Pressed);
+        cx.emit(CanvasEvent::Dismiss);
         true
     }
 
@@ -752,7 +846,7 @@ impl CanvasView {
         match e.keystroke.key.as_str() {
             "escape" => {
                 // A popover opened by pointer leaves focus here.
-                cx.emit(CanvasEvent::Pressed);
+                cx.emit(CanvasEvent::Dismiss);
                 self.session.cancel_placement();
                 self.session.end_crop(&mut self.doc, false);
                 self.session.set_editing(&mut self.doc, None);
@@ -772,8 +866,7 @@ impl CanvasView {
             "m" if plain => cx.emit(CanvasEvent::Embed),
             "space" if plain => self.space = true,
             key @ ("[" | "]") if plain => {
-                let size = centring_size(window, cx);
-                self.session.step_flag(&self.doc, key == "]", size);
+                self.session.step_flag(&self.doc, key == "]");
             }
             "enter" if plain && self.session.point_editing(&self.doc).is_none() => {
                 self.session.toggle_point_edit(&self.doc)
@@ -789,7 +882,7 @@ impl CanvasView {
                 }
             }
             key @ ("c" | "x" | "v") if free && e.keystroke.modifiers.secondary() => match key {
-                "v" => self.paste(visible_center(window, cx), window, cx),
+                "v" => self.paste(self.session.view.center(), window, cx),
                 _ => self.copy(key == "x", cx),
             },
             _ => return,
@@ -812,14 +905,16 @@ impl CanvasView {
     }
 
     fn render_window(&mut self, window: &Window, th: &Theme, cx: &App) {
+        let area = self.area(window);
         let Some(gpu) = self.gpu.as_mut() else { return };
-        let vp = window.viewport_size();
-        let vp = [vp.width.as_f32(), vp.height.as_f32()];
-        gpu.target.resize(&gpu.ctx, target_size(window));
-        self.viewport = Some(vp);
+        let scale = window.scale_factor();
+        let (origin, to) = surface(area, scale);
+        gpu.target.resize(&gpu.ctx, to);
+        self.drawn = Some(area);
         let started = Instant::now();
         gpu.textures.begin_frame(gpu.ctx.device(), gpu.ctx.queue());
-        let scene = Scene::window(&self.doc, &self.session, vp, window.scale_factor(), cx);
+        let viewport = [to.width.0, to.height.0].map(|v| v as f32 / scale);
+        let scene = Scene::window(&self.doc, &self.session, origin, viewport, scale, cx);
         let target = (&gpu.target.view().clone(), gpu.target.size());
         let shown = (&self.doc, &self.session, &self.audio);
         self.stats.instances = gpu.paint(&mut self.paint, shown, &scene, target, th, cx);
@@ -883,9 +978,8 @@ impl Render for CanvasView {
         let th = Theme::get(cx);
         self.ensure_gpu(window);
         self.session.tap_through_ink = ui::Layout::get(cx).comfortable();
-        let vp = window.viewport_size();
-        self.session.visible =
-            Some([[covered(cx), 0.0], [vp.width.as_f32(), vp.height.as_f32()]]);
+        let area = self.area(window);
+        self.session.view = area.shown;
         self.session.flag_types = crate::blocks::flag::types(cx);
         self.session.flag_pdf_label = ui::t!(
             cx,
@@ -905,7 +999,10 @@ impl Render for CanvasView {
         self.render_window(window, &th, cx);
         self.pdf_ui.extract(&self.doc, cx);
 
-        let area = div().absolute().size_full().child(
+        let (origin, to) = surface(area, window.scale_factor());
+        let shown = [to.width.0, to.height.0].map(|v| px(v as f32 / window.scale_factor()));
+        let owner = cx.entity_id().as_u64();
+        let hit_area = div().absolute().size_full().child(
             canvas(
                 {
                     let capture = self.capture.clone();
@@ -913,7 +1010,7 @@ impl Render for CanvasView {
                         // Inserted before every overlay and HUD surface, so whatever occludes it is on top.
                         let id = window.insert_hitbox(bounds, HitboxBehavior::Normal).id;
                         capture.set(Some(id));
-                        touch::set_capture(Some(id));
+                        touch::set_capture(owner, Some(id));
                     }
                 },
                 |_, _, _, _| {},
@@ -982,7 +1079,7 @@ impl Render for CanvasView {
             }),
         };
 
-        let text_bar = self.text_bar(&th, cx);
+        let text_bar = self.text_bar(&th, window, cx);
         let code_ui = code::ui::overlay(self, window, &th, cx);
         let pdf_ui = self.pdf_ui.view(&self.doc, &self.session, window, cx);
 
@@ -1009,7 +1106,8 @@ impl Render for CanvasView {
             .on_mouse_move_all({
                 let view = cx.entity().downgrade();
                 move |e: &MouseMoveEvent, phase, hitbox, window, cx| {
-                    let routed = if e.pressed_button.is_some() {
+                    let held = view.upgrade().is_some_and(|v| v.read(cx).held != 0);
+                    let routed = if held && e.pressed_button.is_some() {
                         phase == DispatchPhase::Capture
                     } else {
                         phase == DispatchPhase::Bubble && hitbox.is_hovered(window)
@@ -1043,13 +1141,16 @@ impl Render for CanvasView {
                         t.surface()
                             .object_fit(ObjectFit::Fill)
                             .absolute()
-                            .size_full(),
+                            .left(px(origin[0]))
+                            .top(px(origin[1]))
+                            .w(shown[0])
+                            .h(shown[1]),
                     ),
                     Target::Offscreen(_) => None,
                 }
             }))
             .when_some(ruler_cursor.or(cursor), |d, c| d.cursor(c))
-            .child(area)
+            .child(hit_area)
             .children(ruler)
             .children(selection)
             .children(placement)

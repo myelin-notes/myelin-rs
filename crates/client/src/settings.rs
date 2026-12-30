@@ -126,6 +126,8 @@ pub struct Settings {
     // A clicked section stays highlighted at its offset, even when the page ends before it reaches the spy line.
     pinned: Option<(Section, Pixels)>,
     canvas_style: Entity<editor::CanvasStyleEditor>,
+    /// The page's width, set by the shell.
+    pub(crate) width: f32,
     // Kept while no section crosses the band, like Tauri's spy.
     spied: Section,
     #[cfg(not(target_family = "wasm"))]
@@ -146,6 +148,7 @@ impl Settings {
         Self {
             canvas_style: cx.new(editor::CanvasStyleEditor::device),
             editor,
+            width: 0.,
             scroll: ScrollHandle::new(),
             fly: None,
             pinned: None,
@@ -166,6 +169,7 @@ impl Settings {
     }
 
     /// Scrolls to the repository settings once the page has been laid out.
+    #[cfg(not(target_family = "wasm"))]
     pub fn reveal_sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         cx.on_next_frame(window, |this, _, cx| {
             if let Some(i) = SECTIONS.iter().position(|s| matches!(s, Section::Sync)) {
@@ -483,7 +487,12 @@ impl Settings {
         let editor = self.editor.clone();
         let toggle = std::rc::Rc::new(move |cx: &mut App| {
             cx.global_mut::<Prefs>().set(PEN_BARREL_IMMEDIATE, !on);
+            // The workspaces don't have the editor of a window without a library.
             editor.update(cx, |e, cx| e.set_pen_barrel_immediate(!on, cx));
+            #[cfg(not(target_family = "wasm"))]
+            for editor in crate::workspace::editors(cx) {
+                editor.update(cx, |e, cx| e.set_pen_barrel_immediate(!on, cx));
+            }
             cx.refresh_windows();
         });
         let t = toggle.clone();
@@ -533,8 +542,7 @@ impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
         let p = &th.tokens.palette;
-        let covered = cx.try_global::<editor::Covered>().map_or(0., |c| c.0);
-        let wide = f32::from(window.viewport_size().width) - covered >= RAIL_MIN_WIDTH;
+        let wide = self.width >= RAIL_MIN_WIDTH;
         self.follow(&th, window);
         let active = self.active();
         let gutter = if layout.phone() { px(16.) } else { px(32.) };
@@ -583,7 +591,7 @@ impl Render for Settings {
         let rail = wide.then(|| {
             div()
                 .absolute()
-                .top(px(crate::tab_bar::HEIGHT))
+                .top(px(crate::shell::HEIGHT))
                 .left_0()
                 .right_0()
                 .px(gutter)
@@ -609,10 +617,10 @@ impl Render for Settings {
             .relative()
             .size_full()
             .bg(p.page)
-            .pt(px(crate::tab_bar::HEIGHT))
+            .pt(px(crate::shell::HEIGHT))
             // Before the scroller so Tab reaches it first; the scroller has no fill and doesn't block its clicks.
             .children(rail)
             .child(column)
-            .children(bar.map(|b| b.top(px(crate::tab_bar::HEIGHT))))
+            .children(bar.map(|b| b.top(px(crate::shell::HEIGHT))))
     }
 }

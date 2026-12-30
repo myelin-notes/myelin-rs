@@ -158,17 +158,18 @@ impl Session {
     }
 
     /// Centres the flag, zoomed in to at least 100%.
-    pub fn focus_flag(&mut self, doc: &Document, id: BlockId, viewport: [f32; 2]) {
+    pub fn focus_flag(&mut self, doc: &Document, id: BlockId) {
         let Some((_, block)) = doc.find_block(id) else {
             return;
         };
         self.last_flag = Some(id);
         let zoom = self.camera.zoom.max(1.0);
         self.camera.zoom = zoom;
-        self.camera.offset = [0, 1].map(|i| viewport[i] / (2.0 * zoom) - block.rect[i]);
+        let at = self.view.center();
+        self.camera.offset = [0, 1].map(|i| at[i] / zoom - block.rect[i]);
     }
 
-    pub fn step_flag(&mut self, doc: &Document, forward: bool, viewport: [f32; 2]) {
+    pub fn step_flag(&mut self, doc: &Document, forward: bool) {
         let ids: Vec<_> = self.flags(doc).iter().map(|b| b.id).collect();
         let n = ids.len();
         if n == 0 {
@@ -181,6 +182,6 @@ impl Session {
             None if forward => 0,
             None => n - 1,
         };
-        self.focus_flag(doc, ids[next], viewport);
+        self.focus_flag(doc, ids[next]);
     }
 }

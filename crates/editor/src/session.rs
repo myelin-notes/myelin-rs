@@ -3,7 +3,7 @@ use std::{borrow::Cow, collections::HashMap};
 use myelin_core::{
     anchor::Hang,
     block::{Block, BlockId, BlockKind, Id, Layout, Page},
-    camera::{Camera, MIN_ZOOM},
+    camera::{Camera, MIN_ZOOM, Rect},
     doc::{Document, ElementHandle, LayerId, TextFace},
     recognize::recognize,
     shape::{self, Shape},
@@ -225,8 +225,8 @@ pub struct Session {
     pub swatches: Swatches,
     pub text_style: TextDefaults,
     pub camera: Camera,
-    /// The uncovered part of the canvas, as its min and max corners in screen px.
-    pub visible: Option<[[f32; 2]; 2]>,
+    /// The uncovered part of the canvas in screen px, which the view keeps up to date.
+    pub view: Rect,
     pub flow: Flow,
     /// Resolved output geometry before drag previews. Never synced to the document.
     pub(crate) output_rects: HashMap<BlockId, [f32; 4]>,
@@ -250,6 +250,8 @@ pub struct Session {
     finger_drag: Option<u64>,
     pub zoom_locked: bool,
     pub ruler: Ruler,
+    /// Contacts `admits` took and hasn't seen end.
+    contacts: std::collections::HashSet<(bool, u64)>,
     /// The pointer dragging the ruler, keyed like the view's HUD pointers: (is touch, id).
     ruler_owner: Option<(bool, u64)>,
     /// The ruler edge the live stroke follows, chosen at its first point.
@@ -284,21 +286,44 @@ pub struct Session {
 impl Session {
     /// Carries over what the user chose in the toolbar; everything else belongs to one note.
     pub fn take_choices(&mut self, from: &Session) {
+        self.take_preferences(from);
+        self.tool = from.tool;
+        self.previous = from.previous;
+        self.hardware = from.hardware;
+        self.tap_through_ink = from.tap_through_ink;
+        self.zoom_locked = from.zoom_locked;
+        self.ruler = from.ruler;
+        self.flag_type = from.flag_type.clone();
+    }
+
+    /// The part of `take_choices` that isn't the state of the tool in hand, which each pane has its own of.
+    pub fn take_preferences(&mut self, from: &Session) {
         self.pen = from.pen;
         self.highlighter = from.highlighter;
         self.eraser = from.eraser;
         self.pen_barrel_immediate = from.pen_barrel_immediate;
         self.swatches = from.swatches.clone();
         self.text_style = from.text_style.clone();
-        self.tool = from.tool;
-        self.previous = from.previous;
-        self.hardware = from.hardware;
         self.select_mode = from.select_mode;
-        self.tap_through_ink = from.tap_through_ink;
-        self.zoom_locked = from.zoom_locked;
-        self.ruler = from.ruler;
         self.flag_types = from.flag_types.clone();
-        self.flag_type = from.flag_type.clone();
+    }
+
+    /// Whether a pen (`touch` false) or finger sample is this canvas's: every canvas hears every contact, and takes the
+    /// ones that start in its `view`.
+    pub fn admits(&mut self, key: (bool, u64), phase: Phase, pos: [f32; 2]) -> bool {
+        match phase {
+            Phase::Started => {
+                let inside = self.view.contains(pos);
+                if inside {
+                    self.contacts.insert(key);
+                } else {
+                    self.contacts.remove(&key);
+                }
+                inside
+            }
+            Phase::Moved => self.contacts.contains(&key),
+            Phase::Ended | Phase::Cancelled => self.contacts.remove(&key),
+        }
     }
 
     pub fn active_layer(&self, doc: &Document) -> Option<LayerId> {
@@ -795,8 +820,8 @@ impl Session {
         }
     }
 
-    /// Frames everything visible in a viewport of `size` (screen px), or resets the camera when the document is empty.
-    pub fn fit_content(&mut self, doc: &Document, size: [f32; 2]) {
+    /// Frames everything visible in the view, or resets the camera when the document is empty.
+    pub fn fit_content(&mut self, doc: &Document) {
         let mut b = [
             f32::INFINITY,
             f32::INFINITY,
@@ -824,9 +849,10 @@ impl Session {
         }
         self.camera.cancel_inertia();
         if b[0] > b[2] {
-            (self.camera.zoom, self.camera.offset) = (1.0, [0.0; 2]);
+            (self.camera.zoom, self.camera.offset) = (1.0, self.view.min);
             return;
         }
+        let size = self.view.size();
         let avail = [
             (size[0] - 2.0 * FIT_MARGIN_PX).max(1.0),
             (size[1] - 2.0 * FIT_MARGIN_PX).max(1.0),
@@ -834,7 +860,7 @@ impl Session {
         let zoom = (avail[0] / (b[2] - b[0]).max(1.0)).min(avail[1] / (b[3] - b[1]).max(1.0));
         self.camera.zoom = zoom.clamp(MIN_ZOOM, 1.0);
         self.camera
-            .center_on([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], size);
+            .center_on([(b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0], self.view);
     }
 
     pub fn pinch(&mut self, pos: [f32; 2], delta: f32) {
@@ -1224,14 +1250,13 @@ impl Session {
         true
     }
 
-    /// Shows or hides the ruler, placing it across the middle of a viewport of `size` (screen px).
-    pub fn toggle_ruler(&mut self, size: [f32; 2]) {
+    /// Shows or hides the ruler, placing it across the middle of the view.
+    pub fn toggle_ruler(&mut self) {
         if self.ruler.visible {
             self.ruler.hide();
             self.ruler_owner = None;
         } else {
-            let (min, max) = self.camera.visible(size);
-            self.ruler.show(min, max);
+            self.ruler.show(self.camera.visible(self.view));
         }
     }
 

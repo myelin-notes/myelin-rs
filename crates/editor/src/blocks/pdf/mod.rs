@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use gpui::{Context, PathPromptOptions, Window};
+use gpui::{Context, PathPromptOptions};
 use hayro::{
     RenderCache, RenderSettings,
     hayro_interpret::{InterpreterSettings, util::TransformExt},
@@ -174,20 +174,13 @@ impl PdfRenderer {
     }
 
     /// Prompts for a PDF and adds it to the active layer; may complete asynchronously through `cx`.
-    pub fn import(
-        &mut self,
-        at: Option<[f32; 2]>,
-        window: &mut Window,
-        cx: &mut Context<CanvasView>,
-    ) {
+    pub fn import(&mut self, at: Option<[f32; 2]>, cx: &mut Context<CanvasView>) {
         let picked = cx.prompt_for_paths(PathPromptOptions {
             files: true,
             directories: false,
             multiple: false,
             prompt: None,
         });
-        let vp = window.viewport_size();
-        let vp = [vp.width.as_f32(), vp.height.as_f32()];
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(paths))) = picked.await else {
                 return;
@@ -212,7 +205,7 @@ impl PdfRenderer {
                 Err(e) => return log::error!("PDF import failed: {e}"),
             };
             let _ = this.update(cx, |view, cx| {
-                add(&mut view.doc, &mut view.session, at, vp, bytes, pages, name);
+                add(&mut view.doc, &mut view.session, at, bytes, pages, name);
                 cx.notify();
             });
         })
@@ -226,19 +219,19 @@ pub fn add(
     doc: &mut Document,
     s: &mut Session,
     at: Option<[f32; 2]>,
-    vp: [f32; 2],
     bytes: Arc<[u8]>,
     pages: Vec<[f32; 2]>,
     name: Option<String>,
 ) -> Option<BlockId> {
     let [w, h] = layout::natural_size(&pages);
-    let (min, max) = s.camera.visible(vp);
-    let x = (min[0] + max[0] - w) / 2.0;
+    let view = s.camera.visible(s.view);
+    let [cx, cy] = view.center();
+    let x = cx - w / 2.0;
     // A tall document starts at the top of the view rather than its middle.
-    let y = if h > max[1] - min[1] {
-        min[1] + 24.0 / s.camera.zoom
+    let y = if h > view.size()[1] {
+        view.min[1] + 24.0 / s.camera.zoom
     } else {
-        (min[1] + max[1] - h) / 2.0
+        cy - h / 2.0
     };
     let [x, y] = at.map_or([x, y], |p| {
         let [cx, top] = s.camera.screen_to_world(p);

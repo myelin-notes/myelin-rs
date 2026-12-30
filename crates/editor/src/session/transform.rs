@@ -2,6 +2,7 @@ use std::f32::consts::PI;
 
 use myelin_core::{
     block::{Block, BlockId, BlockKind, Id},
+    camera::Rect,
     doc::{Document, ElementHandle},
     stroke::P3,
     transform::{Affine, Transform},
@@ -205,7 +206,8 @@ impl Outline {
     }
 
     /// `handle`, but a side longer than the `view` (world min and max) has its handle midway along the part in view.
-    fn handle_in(&self, h: Handle, pad: f32, (min, max): ([f32; 2], [f32; 2])) -> [f32; 2] {
+    fn handle_in(&self, h: Handle, pad: f32, view: Rect) -> [f32; 2] {
+        let Rect { min, max } = view;
         let at = self.handle(h, pad);
         let Some(along) = h.at().iter().position(|&f| f == 0.5) else {
             return at;
@@ -317,13 +319,7 @@ impl Session {
     /// Where handle `h` of the selection's `outline` is drawn and grabbed, in world units.
     pub fn handle_at(&self, outline: &Outline, h: Handle) -> [f32; 2] {
         let pad = super::SELECT_PAD_PX / self.camera.zoom;
-        match self.visible {
-            Some([min, max]) => {
-                let view = [min, max].map(|p| self.camera.screen_to_world(p));
-                outline.handle_in(h, pad, view.into())
-            }
-            None => outline.handle(h, pad),
-        }
+        outline.handle_in(h, pad, self.camera.visible(self.view))
     }
 
     /// Whether a finger at `pos` (screen px) lands on the selection or one of its handles.

@@ -2,7 +2,7 @@ use gpui::{Context, Div, ElementId, SharedString, Stateful, Window, div, prelude
 use ui::{Theme, icons};
 
 use super::{
-    super::{CanvasView, SYNTH_BATCH, TOOL_KEYS, centring_size, visible_center},
+    super::{CanvasView, SYNTH_BATCH, TOOL_KEYS},
     Chrome, Popover,
 };
 use crate::{
@@ -37,7 +37,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             icons::PASTE,
             ui::t!(cx, canvas.insert.paste.label),
             |c, at, window, cx| {
-                let at = at.unwrap_or_else(|| visible_center(window, cx));
+                let at = at.unwrap_or_else(|| c.session.view.center());
                 c.paste(at, window, cx)
             },
         ),
@@ -67,7 +67,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             icons::IMAGE,
             ui::t!(cx, canvas.insert.importImage),
             |c, at, window, cx| {
-                let at = at.unwrap_or_else(|| visible_center(window, cx));
+                let at = at.unwrap_or_else(|| c.session.view.center());
                 c.import_images(at, window, cx)
             },
         ),
@@ -75,9 +75,9 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             "import-pdf",
             icons::IMPORT,
             ui::t!(cx, canvas.insert.importPdf),
-            |c, at, window, cx| {
+            |c, at, _, cx| {
                 if let Some(g) = c.gpu.as_mut() {
-                    g.pdf.import(at, window, cx);
+                    g.pdf.import(at, cx);
                 }
             },
         ),
@@ -94,7 +94,7 @@ fn items(cx: &Context<Chrome>) -> Vec<Item> {
             "insert-audio",
             icons::MIC,
             ui::t!(cx, canvas.insert.audio.label),
-            |c, at, window, cx| audio::insert(c, at, centring_size(window, cx)),
+            |c, at, _, _| audio::insert(c, at),
         ),
     ]);
     items

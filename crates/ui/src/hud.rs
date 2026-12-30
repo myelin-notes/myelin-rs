@@ -62,6 +62,8 @@ icons! {
     ANCHOR = "anchor",
     UNLINK = "unlink",
     ROWS = "rows-3",
+    COLUMNS_2 = "columns-2",
+    ROWS_2 = "rows-2",
     TRASH = "trash-2",
     ELLIPSIS = "ellipsis",
     FILL = "paint-bucket",

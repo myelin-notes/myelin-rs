@@ -1,12 +1,13 @@
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
 use gpui::{
-    App, Div, ElementId, FocusHandle, Global, MouseButton, SharedString, Stateful,
-    WeakFocusHandle, Window, prelude::*,
+    AnyElement, App, Bounds, Div, Element, ElementId, FocusHandle, Global, GlobalElementId,
+    InspectorElementId, LayoutId, MouseButton, Pixels, SharedString, Stateful, WeakFocusHandle,
+    Window, prelude::*,
 };
 
 use crate::{Theme, theme::Shadow};
@@ -17,7 +18,9 @@ const TYPE_AHEAD: Duration = Duration::from_millis(1000);
 
 #[derive(Default)]
 struct Registry {
-    handles: RefCell<HashMap<ElementId, FocusHandle>>,
+    handles: RefCell<HashMap<(u64, ElementId), FocusHandle>>,
+    /// The scope being rendered; 0 is outside any `focus_scope`.
+    scope: Cell<u64>,
     // Menu choices are reached by arrow keys, so they aren't tab stops.
     roving: RefCell<HashSet<ElementId>>,
     typed: RefCell<Option<(String, Instant)>>,
@@ -58,7 +61,7 @@ pub fn focus_handle(id: &ElementId, cx: &App) -> FocusHandle {
     let handle = registry
         .handles
         .borrow_mut()
-        .entry(id.clone())
+        .entry((registry.scope.get(), id.clone()))
         .or_insert_with(|| cx.focus_handle())
         .clone();
     handle.tab_stop(!registry.roving.borrow().contains(id))
@@ -261,8 +264,132 @@ fn menu_has_focus(window: &Window, cx: &App) -> bool {
         r.roving.borrow().iter().any(|id| {
             r.handles
                 .borrow()
-                .get(id)
+                .get(&(r.scope.get(), id.clone()))
                 .is_some_and(|h| h.is_focused(window))
         })
     })
+}
+
+/// Gives `child`'s controls focus handles of their own, so two copies of a panel don't share them. The focused copy and
+/// everything outside panes uses scope 0, which changes nothing.
+pub fn focus_scope(scope: u64, child: impl IntoElement) -> impl IntoElement {
+    FocusScope {
+        scope,
+        child: child.into_any_element(),
+    }
+}
+
+/// Call when the focused pane changes: `entering`'s handles become the plain ones and those they displace become
+/// `leaving`'s, so controls of `entering`, and those both panes have, keep any focus they hold. One that only `leaving`
+/// has gets a new handle, so its focus has to be moved.
+pub fn swap_focus_scope(leaving: u64, entering: u64, cx: &mut App) {
+    let Some(registry) = cx.try_global::<Registry>() else {
+        return;
+    };
+    let mut handles = registry.handles.borrow_mut();
+    let ids: Vec<_> = handles
+        .keys()
+        .filter(|k| k.0 == entering)
+        .map(|k| k.1.clone())
+        .collect();
+    for id in ids {
+        if let Some(new) = handles.remove(&(entering, id.clone()))
+            && let Some(old) = handles.insert((0, id.clone()), new)
+        {
+            handles.insert((leaving, id), old);
+        }
+    }
+}
+
+/// Forgets a closed pane's handles.
+pub fn drop_focus_scope(scope: u64, cx: &mut App) {
+    if let Some(registry) = cx.try_global::<Registry>() {
+        registry.handles.borrow_mut().retain(|k, _| k.0 != scope);
+    }
+}
+
+/// An element rather than a call around building `child`, since child views render inside these phases.
+struct FocusScope {
+    scope: u64,
+    child: AnyElement,
+}
+
+impl FocusScope {
+    fn scoped<R>(
+        &mut self,
+        window: &mut Window,
+        cx: &mut App,
+        f: impl FnOnce(&mut AnyElement, &mut Window, &mut App) -> R,
+    ) -> R {
+        let set = |scope, cx: &App| cx.try_global::<Registry>().map(|r| r.scope.replace(scope));
+        let outer = (self.scope != 0).then(|| set(self.scope, cx)).flatten();
+        let result = f(&mut self.child, window, cx);
+        if let Some(outer) = outer {
+            set(outer, cx);
+        }
+        result
+    }
+}
+
+impl IntoElement for FocusScope {
+    type Element = Self;
+
+    fn into_element(self) -> Self {
+        self
+    }
+}
+
+impl Element for FocusScope {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        (
+            self.scoped(window, cx, |child, window, cx| {
+                child.request_layout(window, cx)
+            }),
+            (),
+        )
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.scoped(window, cx, |child, window, cx| {
+            child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        self.scoped(window, cx, |child, window, cx| child.paint(window, cx));
+    }
 }

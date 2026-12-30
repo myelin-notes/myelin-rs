@@ -7,9 +7,9 @@ use std::{
 
 use client::{
     prefs::Prefs,
+    shell::LibraryShell,
     store::{LibraryStore, UNDO_WINDOW},
     sync,
-    tab_bar::Shell,
     workspace::{self, OpenError, OpenState, Workspace},
     writer::Touched,
 };
@@ -89,7 +89,7 @@ fn start_with(
         |window, cx| {
             let editor = cx.new(|cx| Editor::new(window, cx));
             let workspace = workspace::init(&editor, window, cx);
-            let shell = cx.new(|cx| Shell::new(editor.clone(), window, cx));
+            let shell = cx.new(|cx| LibraryShell::new(workspace.clone(), window, cx));
             let store = workspace.read(cx).library_store().clone();
             parts = Some((workspace, store, editor));
             shell
@@ -379,7 +379,8 @@ fn home_shows_until_a_note_opens_and_after_it_goes() {
     app.click(&card(&older));
     assert_eq!(app.current(), Some(older.clone()));
     app.delete(&older);
-    assert!(app.has("home"), "deleted here");
+    assert_eq!(app.current(), Some(newer.clone()), "the other tab");
+    app.click("tab-bar-home");
     assert_eq!(app.cards(), ["Newer"]);
     app.pass(UNDO_WINDOW);
 
@@ -787,8 +788,8 @@ fn measure() {
                 sync::init(RepositoryConfig::Local, cx);
                 let editor = cx.new(|cx| Editor::new(window, cx));
                 let workspace = workspace::init(&editor, window, cx);
-                parts = Some(workspace);
-                let shell = cx.new(|cx| Shell::new(editor.clone(), window, cx));
+                parts = Some(workspace.clone());
+                let shell = cx.new(|cx| LibraryShell::new(workspace.clone(), window, cx));
                 built = began.unwrap().elapsed();
                 shell
             },
@@ -826,7 +827,7 @@ fn measure() {
         app.ui
             .cx
             .update_window(app.ui.window, |_, window, cx| {
-                workspace.update(cx, |w, cx| w.close_note(window, cx))
+                workspace.update(cx, |w, cx| w.show_home(w.focused(), window, cx))
             })
             .unwrap();
         let close = t.elapsed();
@@ -843,7 +844,7 @@ fn measure() {
         }
     }
     entering.sort_by(f64::total_cmp);
-    println!("return home, (close_note, first frame) ms: {returning:.2?}");
+    println!("return home, (show_home, first frame) ms: {returning:.2?}");
     println!(
         "frames while cards animate in, ms: median {:.2}, max {:.2}",
         entering[entering.len() / 2],

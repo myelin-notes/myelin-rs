@@ -25,7 +25,7 @@ pub use style::{
     CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
 };
 
-use super::{CanvasEvent, CanvasView, NoteView, TOOL_KEYS, centring_size, covered};
+use super::{Area, CanvasEvent, CanvasView, NoteView, TOOL_KEYS};
 use crate::blocks::page::PageRenderer;
 use crate::ruler::{self, Part, Ruler};
 use crate::session::{AnchorUi, SELECT_PAD_PX, SelectMode, Tool};
@@ -33,7 +33,7 @@ use crate::{
     palette::{self, Palette, Swatches},
     session::THICKNESS,
 };
-use myelin_core::{block::BlockId, doc::FIRST_CUSTOM};
+use myelin_core::{block::BlockId, camera::Rect, doc::FIRST_CUSTOM};
 
 const HANDLE_PX: f32 = 8.0;
 const HANDLE_GRAB_PX: f32 = 20.0;
@@ -41,6 +41,8 @@ const OUTLINE_PX: f32 = 1.5;
 const KNOB_CLEAR_PX: f32 = 28.0;
 pub(super) const PANEL_WIDTH: f32 = 208.0;
 const RAIL_EDGE_PX: f32 = 16.0;
+// The shell's bar over the canvas, at its tallest.
+const TOP_BAR_PX: f32 = 40.0;
 const STATUS_EDGE_PX: f32 = 14.0;
 const BAR_MARGIN_PX: f32 = 12.0;
 const BAR_GAP_PX: f32 = 12.0;
@@ -125,6 +127,33 @@ fn dashed_rect(a: [f32; 2], b: [f32; 2], color: Hsla) -> Div {
 pub struct Editor {
     canvas: Entity<CanvasView>,
     chrome: Entity<Chrome>,
+    /// The area as of the last render, which the cached canvas was drawn for.
+    drawn_area: Option<Area>,
+    _pressed: gpui::Subscription,
+}
+
+/// A press on the canvas, including pen and finger contacts that gpui never sees.
+pub struct Pressed;
+
+impl gpui::EventEmitter<Pressed> for Editor {}
+
+/// A box over what shows, for things pinned to its edges.
+fn over(shown: Rect) -> Div {
+    let [w, h] = shown.size();
+    div()
+        .absolute()
+        .left(px(shown.min[0]))
+        .top(px(shown.min[1]))
+        .w(px(w))
+        .h(px(h))
+}
+
+fn presses(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> gpui::Subscription {
+    cx.subscribe(canvas, |_, _, event, cx| {
+        if matches!(event, CanvasEvent::Pressed) {
+            cx.emit(Pressed);
+        }
+    })
 }
 
 fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrome> {
@@ -152,8 +181,40 @@ fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrom
 impl Editor {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let canvas = cx.new(|cx| CanvasView::new(window, cx));
-        let chrome = chrome(&canvas, cx);
-        Self { canvas, chrome }
+        canvas.update(cx, |c, cx| {
+            window.focus(&c.focus, cx);
+            c.take_input(cx);
+        });
+        Self {
+            chrome: chrome(&canvas, cx),
+            _pressed: presses(&canvas, cx),
+            canvas,
+            drawn_area: None,
+        }
+    }
+
+    /// The part of the window this editor has, for the parent to call as it renders.
+    pub fn set_area(&mut self, area: Area, cx: &mut App) {
+        self.canvas.update(cx, |c, cx| {
+            c.resume_input(cx);
+            c.set_area(Some(area));
+        });
+    }
+
+    /// For a parent that isn't rendering this editor: it stops hearing pen and touch.
+    pub fn hide(&mut self, cx: &mut App) {
+        self.canvas
+            .update(cx, |c, cx| c.drop_input(cx.entity_id().as_u64()));
+    }
+
+    /// Carries over another pane's pen, style and selection preferences; the tool stays.
+    pub fn take_preferences(&self, from: &Editor, cx: &mut App) {
+        from.canvas.clone().update(cx, |from, cx| {
+            self.canvas.update(cx, |to, cx| {
+                to.session.take_preferences(&from.session);
+                cx.notify();
+            })
+        });
     }
 
     /// The canvas on screen.
@@ -185,10 +246,13 @@ impl Editor {
         cx: &mut Context<Self>,
     ) -> NoteView {
         let previous = std::mem::replace(&mut self.canvas, view.0.clone());
+        let owner = previous.entity_id().as_u64();
         previous.update(cx, |from, cx| {
-            view.0.update(cx, |to, cx| to.adopt(from, window, cx))
+            view.0
+                .update(cx, |to, cx| to.adopt(from, window, owner, cx))
         });
         self.chrome = chrome(&self.canvas, cx);
+        self._pressed = presses(&self.canvas, cx);
         cx.notify();
         NoteView(previous)
     }
@@ -284,14 +348,20 @@ impl Editor {
 impl Render for Editor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         Layout::update(window, cx);
+        let area = self.canvas.read(cx).area;
+        let canvas = self.canvas.clone();
+        // A cached canvas would keep drawing for the old area.
+        let canvas = if std::mem::replace(&mut self.drawn_area, area) == area {
+            canvas
+                .cached(StyleRefinement::default().size_full())
+                .into_any_element()
+        } else {
+            canvas.into_any_element()
+        };
         div()
             .size_full()
             .relative()
-            .child(
-                self.canvas
-                    .clone()
-                    .cached(StyleRefinement::default().size_full()),
-            )
+            .child(canvas)
             .child(div().absolute().inset_0().child(self.chrome.clone()))
     }
 }
@@ -369,16 +439,22 @@ impl Render for Chrome {
                 }),
             )
         });
+        let shown = c.area(window).shown;
+        let pinned = over(shown)
+            .child(self.rail(c, &th, layout, window, cx))
+            .child(self.status(c, &th, layout, window, cx))
+            .children(self.flags_chip(c, &th, layout, window, cx));
+        let color = self.color_modal(&th, layout, window, cx);
+        let removal = self.flag_removal_modal(&th, layout, window, cx);
+        let modals = (color.is_some() || removal.is_some())
+            .then(|| over(shown).children(color).children(removal));
         div()
             .size_full()
             .children(scrim)
             .children(self.selection_bar(c, &th, layout, window, cx))
-            .child(self.rail(c, &th, layout, window, cx))
-            .child(self.status(c, &th, layout, window, cx))
-            .children(self.flags_chip(c, &th, layout, cx))
+            .child(pinned)
             .children(self.insert_here(c, &th, window, cx))
-            .children(self.color_modal(&th, layout, window, cx))
-            .children(self.flag_removal_modal(&th, layout, window, cx))
+            .children(modals)
     }
 }
 
@@ -390,8 +466,12 @@ impl Chrome {
         cx: &mut Context<Self>,
     ) {
         match *event {
-            CanvasEvent::Pressed if matches!(self.popover, Some(Popover::Embed(_))) => return,
-            CanvasEvent::Pressed => self.popover = None,
+            CanvasEvent::Pressed | CanvasEvent::Dismiss
+                if matches!(self.popover, Some(Popover::Embed(_))) =>
+            {
+                return;
+            }
+            CanvasEvent::Pressed | CanvasEvent::Dismiss => self.popover = None,
             CanvasEvent::Embed if !cx.has_global::<ImageFetcher>() => return,
             CanvasEvent::Embed => self.popover = Some(Popover::Embed(None)),
             CanvasEvent::Insert(at) => self.popover = Some(Popover::Insert(Some(at))),
@@ -745,13 +825,13 @@ impl Chrome {
         let (target, anchor, fill, ink, [can_lower, can_raise]) = self.last_bar.get()?;
         let lock = c.session.selected_lock(&c.doc);
         let can_delete = c.session.can_delete_selected(&c.doc);
-        let (v, insets) = (window.viewport_size(), c.insets.effective());
-        let left = insets.left.as_f32().max(covered(cx));
+        let (shown_area, insets) = (c.area(window).shown, c.insets(window, cx));
+        let [w, h] = shown_area.size();
         let area = [
-            left,
-            insets.top.as_f32(),
-            v.width.as_f32() - left - insets.right.as_f32(),
-            (v.height - insets.top - insets.bottom).as_f32(),
+            shown_area.min[0] + insets.left.as_f32(),
+            shown_area.min[1] + insets.top.as_f32(),
+            w - (insets.left + insets.right).as_f32(),
+            h - (insets.top + insets.bottom).as_f32(),
         ];
         ui::presence("selection-bar", shown.is_some(), th, window, cx, |phase| {
             let live = phase.live;
@@ -1239,7 +1319,7 @@ impl Chrome {
             }))
     }
 
-    /// The insert menu with its corner where the canvas was double-clicked, nudged to stay on screen.
+    /// The insert menu with its corner where the canvas was double-clicked, nudged to stay in the area.
     fn insert_here(
         &self,
         c: &CanvasView,
@@ -1252,7 +1332,14 @@ impl Chrome {
         };
         let pop = ui::EnterAnimation::Pop;
         let root = ui::enter(div(), "popover-insert-here", pop, th, window, cx);
-        let margin = c.insets.effective().map(|inset| *inset + px(8.));
+        let (area, v) = (c.area(window).shown, window.viewport_size());
+        let insets = c.insets(window, cx);
+        let margin = gpui::Edges {
+            top: insets.top + px(area.min[1] + 8.),
+            left: insets.left + px(area.min[0] + 8.),
+            right: insets.right + v.width - px(area.max[0] - 8.),
+            bottom: insets.bottom + v.height - px(area.max[1] - 8.),
+        };
         Some(
             anchored()
                 .position(point(px(x), px(y)))
@@ -1322,10 +1409,11 @@ impl Chrome {
             layout,
         )
         .tooltip(ui::tip(ui::t!(cx, canvas.toolbar.ruler), None))
-        .on_click(self.act(|this, window, cx| {
-            this.session.toggle_ruler(centring_size(window, cx));
-        }));
+        .on_click(self.act(|this, _, _| this.session.toggle_ruler()));
         let bar = ui::bar(th, vertical)
+            .id("rail-tools")
+            // Shorter than its tools in a short pane.
+            .when(vertical, |d| d.min_h_0().overflow_y_scroll())
             .child(insert)
             .child(ui::divider(th, vertical))
             .child(self.tool_button(
@@ -1423,7 +1511,7 @@ impl Chrome {
             })
         });
         let rail = ui::enter(
-            div().relative(),
+            div().relative().flex().flex_col().max_h_full(),
             "rail",
             ui::EnterAnimation::Fade,
             th,
@@ -1432,20 +1520,21 @@ impl Chrome {
         )
         .child(bar)
         .children(panel);
-        let insets = c.insets.effective();
+        let insets = c.insets(window, cx);
         if vertical {
             div()
                 .absolute()
-                .top(insets.top)
+                .top(insets.top + px(TOP_BAR_PX))
                 .bottom(insets.bottom)
-                .left(px(covered(cx) + RAIL_EDGE_PX))
+                .left(px(RAIL_EDGE_PX))
+                .py(px(16.))
                 .flex()
                 .items_center()
                 .child(rail)
         } else {
             div()
                 .absolute()
-                .left(px(covered(cx)))
+                .left_0()
                 .right_0()
                 .bottom(insets.bottom + px(12.))
                 .flex()
@@ -1488,13 +1577,7 @@ impl Chrome {
                     layout,
                 )
                 .tooltip(ui::tip(ui::t!(cx, canvas.statusBar.fitContent), None))
-                .on_click(self.act(|this, window, cx| {
-                    let v = window.viewport_size();
-                    let left = covered(cx);
-                    this.session
-                        .fit_content(&this.doc, [v.width.as_f32() - left, v.height.as_f32()]);
-                    this.session.camera.offset[0] += left / this.session.camera.zoom;
-                })),
+                .on_click(self.act(|this, _, _| this.session.fit_content(&this.doc))),
             )
             .child(
                 ui::mini_button(
@@ -1528,9 +1611,9 @@ impl Chrome {
             ui::float(th)
                 .px_3()
                 .py_2()
-                .max_w(px((window.viewport_size().width.as_f32()
-                    - 2.0 * STATUS_EDGE_PX)
-                    .max(120.0)))
+                .max_w(px(
+                    (c.area(window).shown.size()[0] - 2.0 * STATUS_EDGE_PX).max(120.0)
+                ))
                 .child(mono.child(c.stats_text()))
         });
         // On phones the bottom edge is the rail's, so the status moves to the top corner.
@@ -1541,7 +1624,7 @@ impl Chrome {
             .gap_2()
             .children(dev)
             .child(pill);
-        let insets = c.insets.effective();
+        let insets = c.insets(window, cx);
         let at = div().absolute().right(px(STATUS_EDGE_PX));
         if layout.phone() {
             // Clear of the shell's top bar, 40px on phones.
