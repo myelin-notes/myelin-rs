@@ -144,56 +144,75 @@ impl Combo {
     }
 }
 
+/// Who an action is for, and with that what may be bound to it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Group {
+    /// The user can't rebind it, so settings leaves it out.
+    Locked,
+    Canvas,
+    /// Text formatting is for typing only, so a mouse button can't stand for it.
+    Text,
+}
+
+struct Info {
+    action: Action,
+    id: &'static str,
+    group: Group,
+    defaults: &'static [Combo],
+}
+
 macro_rules! actions {
-    ($($action:ident $id:literal = $($default:expr),+;)*) => {
+    ($($action:ident $id:literal $group:ident = $($default:expr),+;)*) => {
         #[derive(Clone, Copy, Debug, PartialEq, Eq)]
         pub enum Action {
             $($action),*
         }
 
-        static ACTIONS: &[(Action, &str, &[Combo])] =
-            &[$((Action::$action, $id, &[$($default),+])),*];
+        static ACTIONS: &[Info] = &[$(Info {
+            action: Action::$action,
+            id: $id,
+            group: Group::$group,
+            defaults: &[$($default),+],
+        }),*];
     };
 }
 
 // Tauri's ids, which are also the stored and the translation keys. Its command palette and tool wheel join when they are ported.
 actions! {
-    Undo "canvas:undo" = secondary("z");
-    Redo "canvas:redo" = secondary_shift("z");
-    SelectAll "canvas:select-all" = secondary("a");
-    Find "canvas:find" = secondary("f");
-    Pan "canvas:pan" = key(" ");
-    Delete "canvas:delete" = key("Backspace"), key("Delete");
-    Select "canvas:tool-select" = key("v");
-    Pen "canvas:tool-pen" = key("p");
-    Highlighter "canvas:tool-highlighter" = key("h");
-    Eraser "canvas:tool-eraser" = key("e");
-    Text "canvas:tool-text" = key("t");
-    Flag "canvas:tool-flag" = key("b");
-    PreviousFlag "canvas:flag-previous" = key("[");
-    NextFlag "canvas:flag-next" = key("]");
-    InsertPage "canvas:insert-frame" = key("f");
-    InsertEmbed "canvas:insert-embed" = key("m");
-    Bold "editor:bold" = secondary("b");
-    Italic "editor:italic" = secondary("i");
-    Underline "editor:underline" = secondary("u");
-    Strikethrough "editor:strikethrough" = secondary_shift("s");
-    Code "editor:code" = secondary("e");
+    Undo "canvas:undo" Locked = secondary("z");
+    Redo "canvas:redo" Locked = secondary_shift("z");
+    SelectAll "canvas:select-all" Locked = secondary("a");
+    Find "canvas:find" Canvas = secondary("f");
+    Pan "canvas:pan" Canvas = key(" ");
+    Delete "canvas:delete" Canvas = key("Backspace"), key("Delete");
+    Select "canvas:tool-select" Canvas = key("v");
+    Pen "canvas:tool-pen" Canvas = key("p");
+    Highlighter "canvas:tool-highlighter" Canvas = key("h");
+    Eraser "canvas:tool-eraser" Canvas = key("e");
+    Text "canvas:tool-text" Canvas = key("t");
+    Flag "canvas:tool-flag" Canvas = key("b");
+    PreviousFlag "canvas:flag-previous" Canvas = key("[");
+    NextFlag "canvas:flag-next" Canvas = key("]");
+    InsertPage "canvas:insert-frame" Canvas = key("f");
+    InsertEmbed "canvas:insert-embed" Canvas = key("m");
+    Bold "editor:bold" Text = secondary("b");
+    Italic "editor:italic" Text = secondary("i");
+    Underline "editor:underline" Text = secondary("u");
+    Strikethrough "editor:strikethrough" Text = secondary_shift("s");
+    Code "editor:code" Text = secondary("e");
 }
 
 impl Action {
-    /// The actions the user can rebind, in the order settings lists them.
-    pub fn rebindable() -> impl Iterator<Item = Self> {
-        ACTIONS.iter().map(|a| a.0).filter(|a| !a.locked())
+    fn info(self) -> &'static Info {
+        &ACTIONS[self as usize]
     }
 
     pub fn id(self) -> &'static str {
-        ACTIONS[self as usize].1
+        self.info().id
     }
 
-    /// The part of the id before the colon.
-    pub fn category(self) -> &'static str {
-        self.id().split(':').next().unwrap_or_default()
+    pub fn group(self) -> Group {
+        self.info().group
     }
 
     /// The tool this picks.
@@ -211,16 +230,28 @@ impl Action {
     }
 
     pub fn for_tool(tool: Tool) -> Option<Self> {
-        ACTIONS.iter().map(|a| a.0).find(|a| a.tool() == Some(tool))
+        ACTIONS
+            .iter()
+            .map(|a| a.action)
+            .find(|a| a.tool() == Some(tool))
     }
 
     fn locked(self) -> bool {
-        matches!(self, Self::Undo | Self::Redo | Self::SelectAll)
+        self.group() == Group::Locked
     }
 
-    /// Text formatting is for typing only, so a mouse button can't stand for it.
     pub fn takes_mouse(self) -> bool {
-        self.category() != "editor"
+        self.group() != Group::Text
+    }
+}
+
+impl Group {
+    /// In the order settings lists them.
+    pub fn actions(self) -> impl Iterator<Item = Action> {
+        ACTIONS
+            .iter()
+            .filter(move |a| a.group == self)
+            .map(|a| a.action)
     }
 }
 
@@ -260,7 +291,7 @@ impl Keybinds {
         self.overrides
             .get(action.id())
             .filter(|_| !action.locked())
-            .map_or(ACTIONS[action as usize].2, std::slice::from_ref)
+            .map_or(action.info().defaults, std::slice::from_ref)
     }
 
     /// The combo to show for `action`.
@@ -271,12 +302,14 @@ impl Keybinds {
     pub fn pressed<'a>(&'a self, press: &'a Combo) -> impl Iterator<Item = Action> + 'a {
         ACTIONS
             .iter()
-            .map(|a| a.0)
+            .map(|a| a.action)
             .filter(move |&a| self.combos(a).iter().any(|c| c.matches(press)))
     }
 
     pub fn is_rebound(&self) -> bool {
-        Action::rebindable().any(|a| self.overrides.contains_key(a.id()))
+        ACTIONS
+            .iter()
+            .any(|a| a.group != Group::Locked && self.overrides.contains_key(a.id))
     }
 
     pub fn rebind(&mut self, action: Action, combo: Combo) {

@@ -1,6 +1,6 @@
 //! The Keybinds section of the settings page.
 
-use editor::keybinds::{Action, Combo, Keybinds};
+use editor::keybinds::{Action, Combo, Group, Keybinds};
 use gpui::{
     App, Context, DispatchPhase, Div, FocusHandle, HitboxBehavior, IntoElement, MouseDownEvent,
     Render, Role, SharedString, Stateful, Subscription, Window, canvas, div, prelude::*, px,
@@ -245,13 +245,19 @@ pub fn reset_all(th: &Theme, cx: &App) -> Stateful<Div> {
 impl Render for KeybindsView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
-        let actions: Vec<_> = Action::rebindable().collect();
-        let groups = actions
-            .chunk_by(|a, b| a.category() == b.category())
-            .map(|group| {
-                let key = format!("settings.keybinds.categories.{}", group[0].category());
-                let last = group.len() - 1;
-                let rows: Vec<_> = group
+        let groups = [
+            (
+                Group::Canvas,
+                ui::t!(cx, settings.keybinds.categories.canvas),
+            ),
+            (Group::Text, ui::t!(cx, settings.keybinds.categories.editor)),
+        ];
+        let groups = groups
+            .into_iter()
+            .map(|(group, title)| {
+                let actions: Vec<_> = group.actions().collect();
+                let last = actions.len() - 1;
+                let rows: Vec<_> = actions
                     .iter()
                     .enumerate()
                     .map(|(i, &a)| {
@@ -267,10 +273,7 @@ impl Render for KeybindsView {
                     .flex()
                     .flex_col()
                     .gap(px(10.))
-                    .child(
-                        th.text(div(), &th.recipes.text.eyebrow)
-                            .child(ui::i18n::lookup(cx, &key)),
-                    )
+                    .child(th.text(div(), &th.recipes.text.eyebrow).child(title))
                     .child(ui::controls::setting_group(&th, rows))
             })
             .collect::<Vec<_>>();

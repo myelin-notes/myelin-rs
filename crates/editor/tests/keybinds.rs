@@ -1,4 +1,4 @@
-use editor::keybinds::{Action, Combo, Keybinds};
+use editor::keybinds::{Action, Combo, Group, Keybinds};
 use gpui::{Keystroke, Modifiers, MouseButton, NavigationDirection};
 use serde_json::json;
 use ui::i18n::Messages;
@@ -71,12 +71,11 @@ fn every_action_in_settings_has_its_words() {
         env!("CARGO_MANIFEST_DIR")
     );
     let en = Messages::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
-    for action in Action::rebindable() {
-        let (id, category) = (action.id(), action.category());
+    for action in Group::Canvas.actions().chain(Group::Text.actions()) {
+        let id = action.id();
         for key in [
             format!("actions.{id}.label"),
             format!("actions.{id}.description"),
-            format!("categories.{category}"),
         ] {
             assert!(
                 en.get(&format!("settings.keybinds.{key}")).is_some(),
