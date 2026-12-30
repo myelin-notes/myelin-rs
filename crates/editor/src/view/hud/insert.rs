@@ -115,8 +115,10 @@ impl Chrome {
             .child(ui::menu_label(th, ui::t!(cx, canvas.insert.title)))
             .children(entries.into_iter().map(|e| {
                 let key = e.action.map(|a| {
-                    th.text(div().ml_auto().pl_3(), &th.recipes.menu.shortcut)
-                        .child(Keybinds::get(cx).combo(a).label())
+                    ui::key_text(
+                        th.text(div().ml_auto().pl_3(), &th.recipes.menu.shortcut),
+                        Keybinds::get(cx).combo(a).label(),
+                    )
                 });
                 ui::menu_item(e.id, e.glyph, e.label, th, cx)
                     .children(key)
