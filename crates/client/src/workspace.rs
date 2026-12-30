@@ -462,7 +462,7 @@ impl Workspace {
         let source = self.panes[self.at(from)].editor.clone();
         let editor = cx.new(|cx| Editor::new(window, cx));
         source.update(cx, |source, cx| {
-            editor.update(cx, |e, cx| e.take_choices(source, cx))
+            editor.update(cx, |e, cx| e.take_preferences(source, cx))
         });
         sync::bind_swatches(&editor, cx);
         self.panes.push(Pane::new(new, editor));
@@ -601,7 +601,7 @@ impl Workspace {
             self.prune(cx);
             return cx.notify();
         }
-        if self.hidden(id, cx) {
+        if matches!(self.listing(id, cx), Listing::Hidden) {
             return self.fail(pane, id, OpenError::Missing, window, cx);
         }
         self.panes[at].state = OpenState::Loading(id.to_owned());
@@ -645,14 +645,6 @@ impl Workspace {
         }));
     }
 
-    /// Whether a pending delete covers the node.
-    fn hidden(&self, id: &str, cx: &App) -> bool {
-        self.store
-            .read(cx)
-            .library()
-            .is_some_and(|l| l.contains(id) && l.slot(id).is_none())
-    }
-
     fn show_loaded(
         &mut self,
         pane: PaneId,
@@ -662,7 +654,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.hidden(&id, cx) {
+        if matches!(self.listing(&id, cx), Listing::Hidden) {
             return self.fail(pane, &id, OpenError::Missing, window, cx);
         }
         self.leave(pane, cx);
@@ -880,12 +872,13 @@ impl Workspace {
     fn edited(&mut self, key: u64, cx: &mut Context<Self>) {
         let Some(i) = self.index(key) else { return };
         let now = cx.background_executor().now();
+        let shown = self.showing(key).is_some();
         let note = &mut self.notes[i];
         note.edited.get_or_insert((now, now)).1 = now;
         if note.timer.is_none() {
             note.timer = Some(Self::autosave(key, cx));
         }
-        if self.panes.iter().any(|p| p.current == Some(key)) {
+        if shown {
             note.thumbnail.edited(now);
             if note.thumbnail_timer.is_none() {
                 note.thumbnail_timer = Some(Self::thumbnail_timer(key, cx));

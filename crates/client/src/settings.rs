@@ -487,6 +487,7 @@ impl Settings {
         let editor = self.editor.clone();
         let toggle = std::rc::Rc::new(move |cx: &mut App| {
             cx.global_mut::<Prefs>().set(PEN_BARREL_IMMEDIATE, !on);
+            // The workspaces don't have the editor of a window without a library.
             editor.update(cx, |e, cx| e.set_pen_barrel_immediate(!on, cx));
             #[cfg(not(target_family = "wasm"))]
             for editor in crate::workspace::editors(cx) {

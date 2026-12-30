@@ -197,7 +197,7 @@ impl Editor {
     }
 
     /// Carries over another pane's pen, style and selection preferences; the tool stays.
-    pub fn take_choices(&self, from: &Editor, cx: &mut App) {
+    pub fn take_preferences(&self, from: &Editor, cx: &mut App) {
         from.canvas.clone().update(cx, |from, cx| {
             self.canvas.update(cx, |to, cx| {
                 to.session.take_preferences(&from.session);
