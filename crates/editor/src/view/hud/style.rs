@@ -1,196 +1,38 @@
-//! Canvas style: the device defaults, how they overlay a canvas's own fields, and the controls for both.
+use std::path::Path;
 
-use std::{io::Cursor, path::Path, sync::Arc};
-
-use base64::{Engine as _, engine::general_purpose::STANDARD};
 use gpui::{
-    App, Context, Div, Entity, Global, KeyDownEvent, PathPromptOptions, Role, SharedString,
-    Stateful, Window, div, prelude::*, px,
+    AnyElement, App, ClickEvent, Context, Deferred, Div, Entity, FontWeight, Hsla,
+    MouseDownEvent, PathPromptOptions, Role, SharedString, Stateful, Window, div, point,
+    prelude::*, px,
 };
-use image::{DynamicImage, ImageDecoder as _, ImageFormat, ImageReader, imageops::FilterType};
 use myelin_core::{
-    block::{BlobId, Blobs},
+    block::Blobs,
     doc::{CanvasColorMode, CanvasPattern, CanvasStyle, CanvasStyleEdit, CanvasTile},
 };
 use ui::{
     Layout, Theme, color_picker,
     color_picker::{ColorPicker, srgb},
+    controls,
+    controls::Lead,
     icons,
 };
 
 use super::{
-    super::{CanvasEvent, CanvasView},
-    is_plain,
+    super::{CanvasView, over_window},
+    Chrome, Popover,
 };
-use crate::Gate;
+use crate::{
+    Gate,
+    canvas_style::{
+        CanvasImage, CanvasTileSource, ColorChoice, DeviceCanvasStyle, Resolved, overlay, tile,
+    },
+};
+use swatch::TilePreview;
 
-const IMAGE_MAX_PX: u32 = 512;
-// The background's overdraw grows with the tile, so a stored size is capped.
-const IMAGE_MAX_WORLD: f32 = IMAGE_MAX_PX as f32 / 2.0;
-const DATA_URL: &str = "data:image/png;base64,";
-const BACKGROUND: &str = "#f7f9fb";
-const PATTERN_COLOR: &str = "#a4a8ac";
+mod swatch;
 
-/// A background tile held by this device.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanvasImage {
-    png: Arc<[u8]>,
-    id: BlobId,
-    world_size: [f32; 2],
-}
-
-impl CanvasImage {
-    fn new(png: Vec<u8>, world_size: [f32; 2]) -> Option<Self> {
-        if !world_size.iter().all(|v| *v > 0.0 && *v <= IMAGE_MAX_WORLD) {
-            return None;
-        }
-        let png: Arc<[u8]> = png.into();
-        let id = Blobs::default().insert(png.clone());
-        Some(Self {
-            png,
-            id,
-            world_size,
-        })
-    }
-
-    /// The tile Tauri makes from a chosen file: longest edge at most 512 px, stored as PNG at twice its world size.
-    pub fn import(bytes: &[u8]) -> Option<Self> {
-        let mut decoder = ImageReader::new(Cursor::new(bytes))
-            .with_guessed_format()
-            .ok()?
-            .into_decoder()
-            .ok()?;
-        let orientation = decoder.orientation().ok();
-        let mut img = DynamicImage::from_decoder(decoder).ok()?;
-        if let Some(orientation) = orientation {
-            img.apply_orientation(orientation);
-        }
-        let scale = (IMAGE_MAX_PX as f64 / img.width().max(img.height()) as f64).min(1.0);
-        let [w, h] =
-            [img.width(), img.height()].map(|v| ((f64::from(v) * scale).round() as u32).max(1));
-        if scale < 1.0 {
-            img = img.resize_exact(w, h, FilterType::Triangle);
-        }
-        let mut png = Vec::new();
-        DynamicImage::ImageRgba8(img.to_rgba8())
-            .write_to(&mut Cursor::new(&mut png), ImageFormat::Png)
-            .ok()?;
-        Self::new(png, [w as f32 / 2.0, h as f32 / 2.0])
-    }
-
-    /// Reads the stored preference form; anything but a PNG data URL with a bounded size is no image.
-    pub fn from_data_url(src: &str, world_size: [f32; 2]) -> Option<Self> {
-        Self::new(
-            STANDARD.decode(src.strip_prefix(DATA_URL)?).ok()?,
-            world_size,
-        )
-    }
-
-    pub fn data_url(&self) -> String {
-        format!("{DATA_URL}{}", STANDARD.encode(&self.png))
-    }
-
-    pub fn world_size(&self) -> [f32; 2] {
-        self.world_size
-    }
-}
-
-/// This device's defaults; the app loads and persists them.
-#[derive(Clone, Debug, Default, PartialEq)]
-pub struct DeviceCanvasStyle {
-    pub pattern: Option<CanvasPattern>,
-    pub background_mode: Option<CanvasColorMode>,
-    pub background: Option<String>,
-    pub pattern_mode: Option<CanvasColorMode>,
-    pub pattern_color: Option<String>,
-    pub image: Option<CanvasImage>,
-}
-
-impl Global for DeviceCanvasStyle {}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanvasTileSource {
-    pub blob: BlobId,
-    /// `None` when the canvas's own tile blob is not here.
-    pub bytes: Option<Arc<[u8]>>,
-    pub world_size: [f32; 2],
-}
-
-/// The style a canvas draws with; a `None` colour is the theme's.
-#[derive(Clone, Debug, PartialEq)]
-pub struct CanvasAppearance {
-    pub pattern: CanvasPattern,
-    pub background: Option<[u8; 3]>,
-    pub pattern_color: Option<[u8; 3]>,
-    pub tile: Option<CanvasTileSource>,
-}
-
-struct Resolved<'a> {
-    pattern: CanvasPattern,
-    background_mode: CanvasColorMode,
-    background: &'a str,
-    pattern_mode: CanvasColorMode,
-    pattern_color: &'a str,
-}
-
-/// Field by field: the canvas's own value, then the device's, then Tauri's default.
-fn overlay<'a>(doc: &'a CanvasStyle, device: &'a DeviceCanvasStyle) -> Resolved<'a> {
-    Resolved {
-        pattern: doc
-            .pattern
-            .or(device.pattern)
-            .unwrap_or(CanvasPattern::Dots),
-        background_mode: doc
-            .background_mode
-            .or(device.background_mode)
-            .unwrap_or(CanvasColorMode::Theme),
-        background: doc
-            .background
-            .as_deref()
-            .or(device.background.as_deref())
-            .unwrap_or(BACKGROUND),
-        pattern_mode: doc
-            .pattern_mode
-            .or(device.pattern_mode)
-            .unwrap_or(CanvasColorMode::Theme),
-        pattern_color: doc
-            .pattern_color
-            .as_deref()
-            .or(device.pattern_color.as_deref())
-            .unwrap_or(PATTERN_COLOR),
-    }
-}
-
-pub(crate) fn appearance(
-    doc: &CanvasStyle,
-    blobs: &Blobs,
-    device: &DeviceCanvasStyle,
-) -> CanvasAppearance {
-    let r = overlay(doc, device);
-    let custom = |mode, hex| {
-        (mode == CanvasColorMode::Custom)
-            .then(|| color_picker::parse_hex(hex))
-            .flatten()
-    };
-    let tile = match &doc.tile {
-        Some(own) => own.as_ref().map(|t| CanvasTileSource {
-            blob: t.blob.clone(),
-            bytes: blobs.get(&t.blob),
-            world_size: t.world_size,
-        }),
-        None => device.image.as_ref().map(|i| CanvasTileSource {
-            blob: i.id.clone(),
-            bytes: Some(i.png.clone()),
-            world_size: i.world_size,
-        }),
-    };
-    CanvasAppearance {
-        pattern: r.pattern,
-        background: custom(r.background_mode, r.background),
-        pattern_color: custom(r.pattern_mode, r.pattern_color),
-        tile: tile.filter(|_| r.pattern == CanvasPattern::Image),
-    }
-}
+pub(super) const TRIGGER: &str = "canvas-style";
+const PANEL_WIDTH: f32 = 448.;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ColorField {
@@ -205,16 +47,53 @@ impl ColorField {
             Self::Pattern => "pattern-color",
         }
     }
+
+    fn label(self, cx: &App) -> SharedString {
+        match self {
+            Self::Background => ui::t!(cx, settings.canvasStyle.backgroundColor.label),
+            Self::Pattern => ui::t!(cx, settings.canvasStyle.patternColor.label),
+        }
+    }
+
+    fn mode_edit(self, mode: CanvasColorMode) -> CanvasStyleEdit {
+        match self {
+            Self::Background => CanvasStyleEdit::BackgroundMode(Some(mode)),
+            Self::Pattern => CanvasStyleEdit::PatternMode(Some(mode)),
+        }
+    }
+
+    fn color_edit(self, hex: String) -> CanvasStyleEdit {
+        match self {
+            Self::Background => CanvasStyleEdit::Background(Some(hex)),
+            Self::Pattern => CanvasStyleEdit::PatternColor(Some(hex)),
+        }
+    }
+
+    fn of<'a, 'b>(self, look: &'b Resolved<'a>) -> &'b ColorChoice<'a> {
+        match self {
+            Self::Background => &look.background,
+            Self::Pattern => &look.pattern_color,
+        }
+    }
+
+    fn inherited(self, th: &Theme) -> Hsla {
+        match self {
+            Self::Background => th.tokens.palette.page,
+            Self::Pattern => th.tokens.palette.canvas_grid,
+        }
+    }
 }
 
 /// Edits one canvas's own style, or the device defaults when there is no canvas.
 pub struct CanvasStyleEditor {
     canvas: Option<Entity<CanvasView>>,
     prefix: &'static str,
-    open: bool,
+    /// Outlives its close so the dialog has content to fade out.
     picker: Option<(ColorField, Entity<ColorPicker>)>,
-    /// The message shown under the image row after a refused or failed choice.
+    picker_open: bool,
+    /// The message shown under the patterns after a refused choice.
     notice: Option<SharedString>,
+    preview: TilePreview,
 }
 
 impl CanvasStyleEditor {
@@ -222,30 +101,39 @@ impl CanvasStyleEditor {
     pub fn device(cx: &mut Context<Self>) -> Self {
         cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
-        Self::new(None, "settings-canvas-style")
+        Self::new(None, "settings-canvas-style", cx)
     }
 
-    /// The button on the canvas with its popover.
+    /// The editor for one canvas, shown in its popover.
     pub(super) fn canvas(canvas: Entity<CanvasView>, cx: &mut Context<Self>) -> Self {
         cx.observe(&canvas, |_, _, cx| cx.notify()).detach();
-        cx.subscribe(&canvas, |this, _, event, cx| {
-            if matches!(event, CanvasEvent::Pressed | CanvasEvent::Dismiss) {
-                (this.open, this.picker, this.notice) = (false, None, None);
-                cx.notify();
-            }
-        })
-        .detach();
-        Self::new(Some(canvas), "canvas-style")
+        Self::new(Some(canvas), "canvas-style", cx)
     }
 
-    fn new(canvas: Option<Entity<CanvasView>>, prefix: &'static str) -> Self {
+    fn new(
+        canvas: Option<Entity<CanvasView>>,
+        prefix: &'static str,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        cx.on_release(|this, cx| this.preview.release(cx)).detach();
         Self {
             canvas,
             prefix,
-            open: false,
             picker: None,
+            picker_open: false,
             notice: None,
+            preview: TilePreview::default(),
         }
+    }
+
+    /// The swatch of the pattern in use, where keyboard focus starts.
+    pub(super) fn current(&self, cx: &App) -> SharedString {
+        let (doc, device) = self.styles(cx);
+        self.pattern_id(overlay(&doc, &device).pattern)
+    }
+
+    fn pattern_id(&self, pattern: CanvasPattern) -> SharedString {
+        self.id(&format!("pattern-{}", pattern.name()))
     }
 
     fn id(&self, part: &str) -> SharedString {
@@ -258,18 +146,26 @@ impl CanvasStyleEditor {
                 .as_ref()
                 .map(|c| c.read(cx).doc.canvas_style())
                 .unwrap_or_default(),
-            cx.try_global::<DeviceCanvasStyle>()
-                .cloned()
-                .unwrap_or_default(),
+            DeviceCanvasStyle::get(cx),
         )
     }
 
-    fn write(&mut self, edits: Vec<CanvasStyleEdit>, cx: &mut Context<Self>) {
+    fn tile(&self, cx: &App) -> Option<CanvasTileSource> {
+        let (doc, device) = self.styles(cx);
+        match &self.canvas {
+            Some(canvas) => tile(&doc, &canvas.read(cx).doc.blobs, &device),
+            None => tile(&doc, &Blobs::default(), &device),
+        }
+    }
+
+    fn write(
+        &mut self,
+        edits: impl IntoIterator<Item = CanvasStyleEdit>,
+        cx: &mut Context<Self>,
+    ) {
         match &self.canvas {
             Some(canvas) => canvas.update(cx, |c, cx| {
-                for edit in edits {
-                    c.doc.edit_canvas_style(edit);
-                }
+                c.doc.edit_canvas_styles(edits);
                 cx.notify();
             }),
             None => {
@@ -298,11 +194,11 @@ impl CanvasStyleEditor {
                     blob: c.doc.blobs.insert(image.png),
                     world_size: image.world_size,
                 });
-                self.write(vec![pattern, CanvasStyleEdit::Tile(Some(Some(tile)))], cx);
+                self.write([pattern, CanvasStyleEdit::Tile(Some(Some(tile)))], cx);
             }
             None => {
                 cx.default_global::<DeviceCanvasStyle>().image = Some(image);
-                self.write(vec![pattern], cx);
+                self.write([pattern], cx);
             }
         }
     }
@@ -333,42 +229,33 @@ impl CanvasStyleEditor {
                 .await;
             let _ = this.update(cx, |this, cx| match image {
                 Some(image) => this.set_image(image, cx),
-                None => {
-                    this.notice = Some(ui::t!(cx, settings.canvasStyle.image.failed));
-                    cx.notify();
-                }
+                None => ui::toast_error(ui::t!(cx, settings.canvasStyle.image.failed), cx),
             });
         })
         .detach();
     }
 
     fn pick_pattern(&mut self, pattern: CanvasPattern, cx: &mut Context<Self>) {
-        let (doc, device) = self.styles(cx);
-        let has_image = match &doc.tile {
-            Some(own) => own.is_some(),
-            None => device.image.is_some(),
-        };
-        if pattern == CanvasPattern::Image && !has_image {
+        if pattern == CanvasPattern::Image && self.tile(cx).is_none() {
             return self.choose_image(cx);
         }
-        self.write(vec![CanvasStyleEdit::Pattern(Some(pattern))], cx);
+        self.notice = None;
+        self.write([CanvasStyleEdit::Pattern(Some(pattern))], cx);
     }
 
     fn open_picker(&mut self, field: ColorField, cx: &mut Context<Self>) {
         let (doc, device) = self.styles(cx);
-        let r = overlay(&doc, &device);
-        let hex = match field {
-            ColorField::Background => r.background,
-            ColorField::Pattern => r.pattern_color,
-        };
-        let rgb = color_picker::parse_hex(hex).unwrap_or([0; 3]);
+        let rgb = field.of(&overlay(&doc, &device)).stored();
         let picker = ColorPicker::new(self.id("picker"), color_picker::rgb_to_hsv(rgb), cx);
-        self.picker = Some((field, picker));
+        (self.picker, self.picker_open) = (Some((field, picker)), true);
         cx.notify();
     }
 
     fn close_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.picker = None;
+        if !self.picker_open {
+            return;
+        }
+        self.picker_open = false;
         // The hex field held focus; without handing it back the canvas would stop receiving keys.
         if let Some(canvas) = &self.canvas {
             let focus = canvas.read(cx).focus.clone();
@@ -377,368 +264,380 @@ impl CanvasStyleEditor {
         cx.notify();
     }
 
-    fn button(
-        &self,
-        part: &str,
-        label: impl Into<SharedString>,
-        selected: bool,
-        cx: &mut Context<Self>,
-        f: impl Fn(&mut Self, &mut Window, &mut Context<Self>) + 'static,
-    ) -> Stateful<Div> {
-        let th = Theme::get(cx);
-        ui::button(self.id(part), label, selected, &th)
-            .aria_selected(selected)
-            .on_click(cx.listener(move |this, _, window, cx| {
-                cx.stop_propagation();
-                f(this, window, cx)
-            }))
+    fn apply_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((field, picker)) = self.picker.as_ref().filter(|_| self.picker_open) else {
+            return;
+        };
+        let edit = field.color_edit(color_picker::to_hex(picker.read(cx).rgb()));
+        self.close_picker(window, cx);
+        self.write([edit], cx);
     }
 
-    /// The control returning one field to inherited, shown only while the canvas has its own value.
-    fn reset(
+    fn color_dialog(
         &self,
-        part: &str,
-        field: SharedString,
-        shown: bool,
+        th: &Theme,
+        window: &mut Window,
         cx: &mut Context<Self>,
-        edit: fn() -> CanvasStyleEdit,
-    ) -> Option<Stateful<Div>> {
-        let shown = shown && self.canvas.is_some();
-        let label = format!(
-            "{}: {field}",
-            ui::t!(cx, settings.canvasStyle.perCanvas.reset)
-        );
-        shown.then(|| {
-            let th = Theme::get(cx);
-            ui::mini_button(
-                self.id(part),
-                label,
-                icons::CLOSE,
-                false,
-                &th,
-                Layout::get(cx),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.write(vec![edit()], cx)))
+    ) -> Option<Deferred> {
+        let (field, picker) = self.picker.clone()?;
+        let (me, by) = (cx.entity(), cx.entity());
+        let dialog = controls::confirm_modal(
+            th,
+            Layout::get(cx),
+            &self.id("picker"),
+            self.picker_open,
+            field.label(cx),
+            ui::t!(cx, settings.canvasStyle.backgroundColor.confirm),
+            picker,
+            move |window, cx| me.update(cx, |this, cx| this.close_picker(window, cx)),
+            move |window, cx| by.update(cx, |this, cx| this.apply_picker(window, cx)),
+            window,
+            cx,
+        )?;
+        // The editor sits inside a scroller or a popover, and the dialog covers the window.
+        Some(over_window(dialog, window, cx).priority(1))
+    }
+
+    fn color_mode(
+        &self,
+        field: ColorField,
+        look: &Resolved,
+        th: &Theme,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let choice = field.of(look);
+        let items = [
+            (
+                "theme",
+                field.inherited(th),
+                ui::t!(cx, settings.canvasStyle.backgroundColor.options.theme),
+            ),
+            (
+                "custom",
+                srgb(choice.stored()),
+                ui::t!(cx, settings.canvasStyle.backgroundColor.options.custom),
+            ),
+        ]
+        .map(|(part, color, label)| {
+            let id = self.id(&format!("{}-{part}", field.id()));
+            (id, Some(Lead::Color(color)), label)
+        });
+        let me = cx.entity();
+        let selected = usize::from(choice.mode == CanvasColorMode::Custom);
+        controls::segmented(th, &items, selected, cx, move |i, window, cx| {
+            me.update(cx, |this, cx| {
+                let mode = [CanvasColorMode::Theme, CanvasColorMode::Custom][i];
+                this.write([field.mode_edit(mode)], cx);
+                match mode {
+                    CanvasColorMode::Theme => this.close_picker(window, cx),
+                    CanvasColorMode::Custom => this.open_picker(field, cx),
+                }
+            })
         })
     }
 
-    fn color_rows(
+    /// The patterns, then a label, description and control for each setting that applies to the picked one.
+    fn parts(
         &self,
-        field: ColorField,
-        mode: CanvasColorMode,
-        own_color: bool,
-        own_mode: bool,
+        th: &Theme,
+        window: &Window,
         cx: &mut Context<Self>,
-    ) -> Div {
-        let (label, mode_edit, clear_mode, clear_color): (
-            SharedString,
-            fn(Option<CanvasColorMode>) -> CanvasStyleEdit,
-            fn() -> CanvasStyleEdit,
-            fn() -> CanvasStyleEdit,
-        ) = match field {
-            ColorField::Background => (
-                ui::t!(cx, settings.canvasStyle.backgroundColor.label),
-                CanvasStyleEdit::BackgroundMode,
-                || CanvasStyleEdit::BackgroundMode(None),
-                || CanvasStyleEdit::Background(None),
-            ),
-            ColorField::Pattern => (
-                ui::t!(cx, settings.canvasStyle.patternColor.label),
-                CanvasStyleEdit::PatternMode,
-                || CanvasStyleEdit::PatternMode(None),
-                || CanvasStyleEdit::PatternColor(None),
-            ),
-        };
-        let id = field.id();
-        let custom = mode == CanvasColorMode::Custom;
-        let theme = self.button(
-            &format!("{id}-theme"),
-            ui::t!(cx, settings.canvasStyle.backgroundColor.options.theme),
-            !custom,
-            cx,
-            move |this, window, cx| {
-                this.close_picker(window, cx);
-                this.write(vec![mode_edit(Some(CanvasColorMode::Theme))], cx);
-            },
-        );
-        let custom_button = self.button(
-            &format!("{id}-custom"),
-            ui::t!(cx, settings.canvasStyle.backgroundColor.options.custom),
-            custom,
-            cx,
-            move |this, _, cx| {
-                this.write(vec![mode_edit(Some(CanvasColorMode::Custom))], cx);
-                this.open_picker(field, cx);
-            },
-        );
-        let mode_reset = self.reset(
-            &format!("{id}-mode-reset"),
-            label.clone(),
-            own_mode,
-            cx,
-            clear_mode,
-        );
-        // An inactive custom colour is retained, so it stays visible enough to be cleared.
-        let swatch = (custom || own_color).then(|| {
-            let (doc, device) = self.styles(cx);
-            let r = overlay(&doc, &device);
-            let hex = match field {
-                ColorField::Background => r.background,
-                ColorField::Pattern => r.pattern_color,
-            }
-            .to_owned();
-            let color = color_picker::parse_hex(&hex).map(srgb);
-            let th = Theme::get(cx);
-            let reset = self.reset(
-                &format!("{id}-color-reset"),
-                format!("{label} ({hex})").into(),
-                own_color,
-                cx,
-                clear_color,
-            );
-            let button = self
-                .button(
-                    &format!("{id}-color"),
-                    hex.clone(),
-                    false,
-                    cx,
-                    move |this, _, cx| this.open_picker(field, cx),
-                )
-                .flex()
-                .items_center()
-                .gap_1p5()
-                .children(color.map(|c| {
-                    div()
-                        .size(px(12.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(th.tokens.palette.border)
-                        .bg(c)
-                }));
-            div()
-                .flex()
-                .items_center()
-                .justify_end()
-                .gap_1()
-                .child(button)
-                .children(reset)
+    ) -> (Div, Vec<StyleRow>) {
+        let (doc, device) = self.styles(cx);
+        let look = overlay(&doc, &device);
+        let swatches = [
+            CanvasPattern::Grid,
+            CanvasPattern::Dots,
+            CanvasPattern::Lines,
+            CanvasPattern::Blank,
+            CanvasPattern::Image,
+        ]
+        .map(|pattern| self.pattern_swatch(pattern, &look, th, window, cx));
+        let notice = self.notice.clone().map(|n| {
+            th.text(
+                ui::named(div(), Role::Status, self.id("notice"), n.clone()),
+                &th.recipes.text.muted,
+            )
+            .child(n)
         });
-        div()
+        let patterns = div()
             .flex()
             .flex_col()
-            .gap_1()
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().flex_1().child(label))
-                    .child(theme)
-                    .child(custom_button)
-                    .children(mode_reset),
-            )
-            .children(swatch)
+            .gap(px(12.))
+            .child(div().grid().grid_cols(5).gap(px(10.)).children(swatches))
+            .children(notice);
+        let mut rows = vec![StyleRow {
+            label: ColorField::Background.label(cx),
+            description: ui::t!(cx, settings.canvasStyle.backgroundColor.description),
+            control: self
+                .color_mode(ColorField::Background, &look, th, cx)
+                .into_any_element(),
+        }];
+        match look.pattern {
+            CanvasPattern::Grid | CanvasPattern::Dots | CanvasPattern::Lines => {
+                rows.push(StyleRow {
+                    label: ColorField::Pattern.label(cx),
+                    description: ui::t!(cx, settings.canvasStyle.patternColor.description),
+                    control: self
+                        .color_mode(ColorField::Pattern, &look, th, cx)
+                        .into_any_element(),
+                })
+            }
+            CanvasPattern::Image => rows.push(StyleRow {
+                label: ui::t!(cx, settings.canvasStyle.image.label),
+                description: ui::t!(cx, settings.canvasStyle.image.description),
+                control: ui::button_with_icon(
+                    self.id("image-choose"),
+                    ui::t!(cx, settings.canvasStyle.image.choose),
+                    Some(icons::IMAGE),
+                    false,
+                    th,
+                )
+                .on_click(cx.listener(|this, _, _, cx| this.choose_image(cx)))
+                .into_any_element(),
+            }),
+            CanvasPattern::Blank => {}
+        }
+        (patterns, rows)
     }
 
-    fn body(&self, cx: &mut Context<Self>) -> Div {
-        let th = Theme::get(cx);
-        let (doc, device) = self.styles(cx);
-        let r = overlay(&doc, &device);
-        let (pattern, background_mode, pattern_mode) =
-            (r.pattern, r.background_mode, r.pattern_mode);
-        let patterns = [
-            (
-                CanvasPattern::Grid,
-                ui::t!(cx, settings.canvasStyle.options.grid),
-            ),
-            (
-                CanvasPattern::Dots,
-                ui::t!(cx, settings.canvasStyle.options.dots),
-            ),
-            (
-                CanvasPattern::Lines,
-                ui::t!(cx, settings.canvasStyle.options.lines),
-            ),
-            (
-                CanvasPattern::Blank,
-                ui::t!(cx, settings.canvasStyle.options.blank),
-            ),
-            (
-                CanvasPattern::Image,
-                ui::t!(cx, settings.canvasStyle.options.image),
-            ),
-        ];
-        let patterns: Vec<_> = patterns
-            .into_iter()
-            .map(|(value, label)| {
-                self.button(
-                    &format!("pattern-{}", value.name()),
-                    label,
-                    pattern == value,
-                    cx,
-                    move |this, _, cx| this.pick_pattern(value, cx),
-                )
-            })
-            .collect();
-        let pattern_reset = self.reset(
-            "pattern-reset",
-            ui::t!(cx, settings.canvasStyle.sections.pattern),
-            doc.pattern.is_some(),
-            cx,
-            || CanvasStyleEdit::Pattern(None),
-        );
-        let background = self.color_rows(
-            ColorField::Background,
-            background_mode,
-            doc.background.is_some(),
-            doc.background_mode.is_some(),
-            cx,
-        );
-        let drawn = matches!(
-            pattern,
-            CanvasPattern::Grid | CanvasPattern::Dots | CanvasPattern::Lines
-        );
-        let own = doc.pattern_mode.is_some() || doc.pattern_color.is_some();
-        let pattern_color = (drawn || own).then(|| {
-            self.color_rows(
-                ColorField::Pattern,
-                pattern_mode,
-                doc.pattern_color.is_some(),
-                doc.pattern_mode.is_some(),
-                cx,
-            )
+    fn settings_card(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (patterns, rows) = self.parts(th, window, cx);
+        let rows = rows.into_iter().map(|r| {
+            controls::setting_row(th, layout, r.label, Some(r.description), r.control)
+                .when(layout.phone(), |d| d.flex_col().items_start().gap(px(12.)))
         });
-        let image = (pattern == CanvasPattern::Image || doc.tile.is_some()).then(|| {
-            let label = ui::t!(cx, settings.canvasStyle.image.label);
-            let choose = self.button(
-                "image-choose",
-                ui::t!(cx, settings.canvasStyle.image.choose),
-                false,
-                cx,
-                |this, _, cx| this.choose_image(cx),
-            );
-            let none = self.canvas.is_some().then(|| {
-                self.button(
-                    "image-none",
-                    ui::t!(cx, common.none),
-                    doc.tile == Some(None),
-                    cx,
-                    |this, _, cx| this.write(vec![CanvasStyleEdit::Tile(Some(None))], cx),
-                )
-            });
-            let reset =
-                self.reset("image-reset", label.clone(), doc.tile.is_some(), cx, || {
-                    CanvasStyleEdit::Tile(None)
-                });
-            div()
-                .flex()
-                .items_center()
-                .gap_1()
-                .child(div().flex_1().child(label))
-                .child(choose)
-                .children(none)
-                .children(reset)
-        });
-        let picker = self.picker.as_ref().map(|(field, picker)| {
-            let (field, picker) = (*field, picker.clone());
-            let cancel = self.button(
-                "picker-cancel",
-                ui::t!(cx, common.cancel),
-                false,
-                cx,
-                |this, window, cx| this.close_picker(window, cx),
-            );
-            let apply = self.button(
-                "picker-apply",
-                ui::t!(cx, settings.canvasStyle.backgroundColor.confirm),
-                false,
-                cx,
-                move |this, window, cx| {
-                    let Some((_, picker)) = &this.picker else {
-                        return;
-                    };
-                    let hex = color_picker::to_hex(picker.read(cx).rgb());
+        controls::setting_group(
+            th,
+            std::iter::once(patterns.p(th.space(layout).pad + px(2.))).chain(rows),
+        )
+    }
+
+    /// What the popover shows under its title.
+    fn canvas_body(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let (patterns, rows) = self.parts(th, window, cx);
+        let overridden = self.styles(cx).0 != CanvasStyle::default();
+        let note = if overridden {
+            ui::t!(cx, settings.canvasStyle.perCanvas.custom)
+        } else {
+            ui::t!(cx, settings.canvasStyle.perCanvas.followingDefault)
+        };
+        let reset = overridden.then(|| {
+            let label = ui::t!(cx, settings.canvasStyle.perCanvas.reset);
+            let el = ui::named(div(), Role::Button, self.id("reset"), label.clone());
+            let el = Theme::fade(ui::focusable(el, th), &th.tokens.motion.snappy)
+                .hover_style(|s| s.opacity(0.7))
+                .active_style(|s| s.scale(0.97));
+            th.text(el, &th.recipes.text.caption)
+                .flex_none()
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(th.tokens.palette.fg)
+                .underline()
+                .cursor_pointer()
+                .child(label)
+                .on_click(cx.listener(|this, _, window, cx| {
                     this.close_picker(window, cx);
-                    let edit = match field {
-                        ColorField::Background => CanvasStyleEdit::Background(Some(hex)),
-                        ColorField::Pattern => CanvasStyleEdit::PatternColor(Some(hex)),
-                    };
-                    this.write(vec![edit], cx);
-                },
-            );
-            div().flex().flex_col().gap_2().child(picker).child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_1()
-                    .child(cancel)
-                    .child(apply),
-            )
+                    this.write(CanvasStyleEdit::CLEAR, cx);
+                }))
         });
-        let header = self.canvas.is_some().then(|| {
-            let overridden = doc != CanvasStyle::default();
-            let note = if overridden {
-                ui::t!(cx, settings.canvasStyle.perCanvas.custom)
-            } else {
-                ui::t!(cx, settings.canvasStyle.perCanvas.followingDefault)
-            };
-            let reset = overridden.then(|| {
-                self.button(
-                    "reset",
-                    ui::t!(cx, settings.canvasStyle.perCanvas.reset),
-                    false,
-                    cx,
-                    |this, window, cx| {
-                        this.close_picker(window, cx);
-                        this.write(
-                            vec![
-                                CanvasStyleEdit::Pattern(None),
-                                CanvasStyleEdit::BackgroundMode(None),
-                                CanvasStyleEdit::Background(None),
-                                CanvasStyleEdit::PatternMode(None),
-                                CanvasStyleEdit::PatternColor(None),
-                                CanvasStyleEdit::Tile(None),
-                            ],
-                            cx,
-                        );
-                    },
-                )
-            });
-            div()
+        let status = div()
+            .flex_none()
+            .flex()
+            .items_start()
+            .gap(px(12.))
+            .px(px(16.))
+            .pt(px(4.))
+            .pb(px(12.))
+            .border_b_1()
+            .border_color(th.tokens.palette.divider)
+            .child(
+                th.text(div(), &th.recipes.text.caption)
+                    .flex_1()
+                    .min_w_0()
+                    .text_color(th.tokens.palette.muted)
+                    // Two lines, as the longer of the two notes takes there.
+                    .when(layout.phone(), |d| d.min_h(px(36.)))
+                    .child(note),
+            )
+            .children(reset);
+        let eyebrow = |label: SharedString| {
+            th.text(div().mb(px(8.)), &th.recipes.text.eyebrow)
+                .child(label)
+        };
+        // Blank has one row fewer; its place is kept so the swatches above don't move under the pointer.
+        let row = || div().min_h(px(36.));
+        let spare = (rows.len() < 2).then(row);
+        let rows = rows.into_iter().map(|r| {
+            row()
                 .flex()
                 .items_center()
-                .gap_2()
-                .child(th.text(div().flex_1(), &th.recipes.text.muted).child(note))
-                .children(reset)
+                .justify_between()
+                .gap(px(12.))
+                .child(
+                    th.text(div(), &th.recipes.text.label)
+                        .min_w_0()
+                        .child(r.label),
+                )
+                .child(div().flex_none().child(r.control))
         });
-        div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .text_size(th.tokens.text.small)
-            .text_color(th.tokens.palette.fg)
-            .children(header)
+        let body = div()
+            .id(self.id("scroll"))
+            .min_h_0()
+            .overflow_y_scroll()
+            .px(px(16.))
+            .pt(px(12.))
+            .pb(px(16.))
+            .child(eyebrow(ui::t!(cx, settings.canvasStyle.sections.pattern)))
+            .child(patterns)
+            .child(eyebrow(ui::t!(cx, settings.canvasStyle.sections.colors)).mt(px(20.)))
             .child(
                 div()
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .gap_1()
-                    .children(patterns)
-                    .children(pattern_reset),
-            )
-            .child(background)
-            .children(pattern_color)
-            .children(image)
-            .children(self.notice.clone().map(|n| {
-                th.text(
-                    ui::named(div(), Role::Status, self.id("notice"), n.clone()),
-                    &th.recipes.text.muted,
-                )
-                .child(n)
-            }))
-            .children(picker)
+                    .flex_col()
+                    .gap(px(6.))
+                    .children(rows)
+                    .children(spare),
+            );
+        div().flex().flex_col().min_h_0().child(status).child(body)
     }
+}
+
+impl Chrome {
+    /// Drops the picker and notice once the popover closes, however that happened.
+    pub(super) fn settle_style(&mut self, cx: &mut Context<Self>) {
+        if self.popover != Some(Popover::Style) {
+            self.style.update(cx, |style, cx| {
+                if style.picker_open || style.notice.is_some() {
+                    (style.picker_open, style.notice) = (false, None);
+                    cx.notify();
+                }
+            });
+        }
+    }
+
+    pub(super) fn style_button(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let label = ui::t!(cx, settings.canvasStyle.perCanvas.button);
+        let open = self.popover == Some(Popover::Style);
+        let bounds = self.style_trigger.clone();
+        ui::mini_button(TRIGGER, label.clone(), icons::PALETTE, open, th, layout)
+            .track_focus(&ui::focus_handle(&TRIGGER.into(), cx))
+            .on_prepaint(move |e, _, _| bounds.set(e.bounds))
+            .tooltip(ui::tip(label, None))
+            .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
+                this.toggle_popover(Popover::Style, e.is_keyboard(), window, cx)
+            }))
+    }
+
+    /// The popover of the style button, which `area` limits the size of.
+    pub(super) fn style_popover(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        area: [f32; 2],
+        window: &mut Window,
+        cx: &Context<Self>,
+    ) -> Option<Stateful<Div>> {
+        let open = self.popover == Some(Popover::Style);
+        let presence = ui::presence("canvas-style-presence", open, th, window, cx, |phase| {
+            let k = 1. - phase.t;
+            // Out of the button it opens from.
+            let from = if layout.phone() { -6. } else { 6. };
+            let at = div()
+                .absolute()
+                .right_0()
+                .translate(point(px(0.), px(from * k)))
+                .scale(1. - 0.02 * k);
+            // The status pill sits at the top on phones and at the bottom elsewhere.
+            let at = if layout.phone() {
+                at.top_full().mt(px(8.))
+            } else {
+                at.bottom_full().mb(px(8.))
+            };
+            // On its way out it takes no more keys or clicks, and leaves the popover's focus to the next one.
+            let at = if phase.live {
+                self.popover_root(at, cx)
+            } else {
+                at
+            };
+            at.child(self.style_panel(th, layout, area, cx))
+                .when(!phase.live, |d| {
+                    d.child(div().absolute().inset_0().occlude())
+                })
+                .into_any_element()
+        });
+        // Over the button, so the panel is placed from the button's edges.
+        presence.map(|d| d.inset_0())
+    }
+
+    fn style_panel(
+        &self,
+        th: &Theme,
+        layout: Layout,
+        [width, height]: [f32; 2],
+        cx: &Context<Self>,
+    ) -> Stateful<Div> {
+        let title = ui::t!(cx, settings.canvasStyle.perCanvas.button);
+        let close = ui::mini_button(
+            "canvas-style-close",
+            ui::t!(cx, common.close),
+            icons::CLOSE,
+            false,
+            th,
+            layout,
+        )
+        .on_click(cx.listener(|this, _, window, cx| this.close_popover(window, cx)));
+        let header = div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(16.))
+            .pt(px(12.))
+            .child(th.text(div(), &th.recipes.text.strong).child(title.clone()))
+            .child(close);
+        Theme::surface(
+            ui::named(div(), Role::Dialog, "canvas-style-panel", title),
+            &th.recipes.popover,
+        )
+        .w(px(PANEL_WIDTH.min(width - 48.)))
+        .max_h(px(height - 120.))
+        .flex()
+        .flex_col()
+        .occlude()
+        .on_mouse_down_out(cx.listener(|this, e: &MouseDownEvent, window, cx| {
+            // The button closes on its own click, and the color dialog is part of the panel.
+            let own = this.style.read(cx).picker_open
+                || this.style_trigger.get().contains(&e.position);
+            if this.popover == Some(Popover::Style) && !own {
+                this.close_popover(window, cx);
+            }
+        }))
+        .child(header)
+        .child(self.style.clone())
+    }
+}
+
+struct StyleRow {
+    label: SharedString,
+    description: SharedString,
+    control: AnyElement,
 }
 
 fn read_image(path: &Path) -> Option<CanvasImage> {
@@ -747,56 +646,14 @@ fn read_image(path: &Path) -> Option<CanvasImage> {
 
 impl Render for CanvasStyleEditor {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.canvas.is_none() {
-            return self.body(cx).into_any_element();
-        }
         let (th, layout) = (Theme::get(cx), Layout::get(cx));
-        let label = ui::t!(cx, settings.canvasStyle.perCanvas.button);
-        let trigger = ui::mini_button(
-            "canvas-style",
-            label.clone(),
-            icons::BRUSH,
-            self.open,
-            &th,
-            layout,
-        )
-        .tooltip(ui::tip(label, None))
-        .on_click(cx.listener(|this, _, _, cx| {
-            (this.open, this.picker, this.notice) = (!this.open, None, None);
-            cx.notify();
-        }));
-        let panel = self.open.then(|| {
-            let area = self.canvas.as_ref().map(|c| c.read(cx).area(window));
-            let shown = area.map(|a| px(a.shown.size()[1]));
-            let room = shown.unwrap_or_else(|| window.viewport_size().height) - px(120.);
-            let panel = ui::controls::panel(&th)
-                .id("canvas-style-panel")
-                .absolute()
-                .right_0()
-                .w(px(320.))
-                .max_h(room)
-                .overflow_y_scroll()
-                .p_3()
-                .occlude()
-                .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                    if is_plain(e, "escape") {
-                        cx.stop_propagation();
-                        this.open = false;
-                        this.close_picker(window, cx);
-                    }
-                }))
-                .child(self.body(cx));
-            // The status pill sits at the top on phones and at the bottom elsewhere.
-            if layout.phone() {
-                panel.top_full().mt(px(8.))
-            } else {
-                panel.bottom_full().mb(px(8.))
-            }
-        });
-        div()
-            .relative()
-            .child(trigger)
-            .children(panel)
-            .into_any_element()
+        let tile = self.tile(cx).and_then(|t| Some((t.blob, t.bytes?)));
+        self.preview.follow(tile, cx);
+        let dialog = self.color_dialog(&th, window, cx);
+        let body = match self.canvas {
+            Some(_) => self.canvas_body(&th, layout, window, cx),
+            None => self.settings_card(&th, layout, window, cx),
+        };
+        body.children(dialog)
     }
 }

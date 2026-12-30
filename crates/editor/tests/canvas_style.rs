@@ -126,7 +126,6 @@ fn each_field_is_authored_alone_survives_reload_and_returns_to_inherited() {
         (CanvasPattern::Lines, Some([0x11, 0x22, 0x33]))
     );
     ui.click("canvas-style");
-    assert!(ui.h.find("canvas-style-pattern-reset").is_none());
     assert!(ui.h.find("canvas-style-reset").is_none());
 
     ui.click("canvas-style-pattern-grid");
@@ -136,10 +135,10 @@ fn each_field_is_authored_alone_survives_reload_and_returns_to_inherited() {
 
     ui.click("canvas-style-background-custom");
     ui.type_hex("445566");
-    ui.click("canvas-style-picker-apply");
+    ui.click("canvas-style-picker-confirm");
     ui.click("canvas-style-pattern-color-custom");
     ui.type_hex("778899");
-    ui.click("canvas-style-picker-apply");
+    ui.click("canvas-style-picker-confirm");
     let all = own(|s| {
         s.pattern = Some(CanvasPattern::Grid);
         s.background_mode = Some(CanvasColorMode::Custom);
@@ -162,38 +161,10 @@ fn each_field_is_authored_alone_survives_reload_and_returns_to_inherited() {
     ui.click("canvas-style-picker-cancel");
     assert_eq!(ui.style(), all);
 
-    let mut expected = all;
-    for (control, clear) in [
-        (
-            "canvas-style-pattern-reset",
-            (|s| s.pattern = None) as fn(&mut CanvasStyle),
-        ),
-        ("canvas-style-background-color-reset", |s| {
-            s.background = None
-        }),
-        ("canvas-style-background-mode-reset", |s| {
-            s.background_mode = None
-        }),
-        ("canvas-style-pattern-color-color-reset", |s| {
-            s.pattern_color = None
-        }),
-        ("canvas-style-pattern-color-mode-reset", |s| {
-            s.pattern_mode = None
-        }),
-    ] {
-        ui.click(control);
-        clear(&mut expected);
-        assert_eq!(
-            (ui.style(), ui.saved()),
-            (expected.clone(), expected.clone()),
-            "{control}"
-        );
-    }
-    assert_eq!(ui.appearance(), inherited);
-
     ui.click("canvas-style-pattern-blank");
     ui.click("canvas-style-reset");
     assert_eq!(ui.saved(), CanvasStyle::default());
+    assert_eq!(ui.appearance(), inherited);
 }
 
 fn the_image_is_scaled_stored_as_a_blob_suppressed_or_inherited() {
@@ -233,10 +204,16 @@ fn the_image_is_scaled_stored_as_a_blob_suppressed_or_inherited() {
         ..Default::default()
     });
     assert_eq!(ui.appearance().tile.expect("own").blob, tile.blob);
-    ui.click("canvas-style-image-none");
+    // A converted canvas can hide the device's image; picking the pattern then asks for one.
+    ui.edit(|doc, _| doc.edit_canvas_style(CanvasStyleEdit::Tile(Some(None))));
     assert_eq!(ui.saved().tile, Some(None));
     assert_eq!(ui.appearance().tile, None);
-    ui.click("canvas-style-image-reset");
+    let hidden = ui.style();
+    ui.click("canvas-style-pattern-image");
+    ui.h.choose_paths(vec![]);
+    ui.redraw();
+    assert_eq!(ui.style(), hidden);
+    ui.edit(|doc, _| doc.edit_canvas_style(CanvasStyleEdit::Tile(None)));
     assert_eq!(ui.saved().tile, None);
     assert_eq!(ui.appearance().tile.expect("device").world_size, [2.0, 1.0]);
 
@@ -247,16 +224,10 @@ fn the_image_is_scaled_stored_as_a_blob_suppressed_or_inherited() {
     ui.h.choose_paths(vec![junk]);
     ui.redraw();
     assert_eq!(ui.style(), before);
-    let notice = |ui: &mut Ui| ui.h.get("canvas-style-notice").label;
-    assert_eq!(
-        notice(&mut ui).as_deref(),
-        Some("Could not load that image")
-    );
-
     ui.h.cx.update(|cx| cx.set_global(editor::Gate(|_| false)));
     ui.click("canvas-style-image-choose");
     assert_eq!(
-        notice(&mut ui).as_deref(),
+        ui.h.get("canvas-style-notice").label.as_deref(),
         Some("Your own canvas background")
     );
     assert_eq!(ui.style(), before);
@@ -273,7 +244,7 @@ fn a_peer_editing_another_field_keeps_both() {
     peer.edit_canvas_style(CanvasStyleEdit::Pattern(Some(CanvasPattern::Blank)));
     let theirs = peer.encode();
     ui.edit(|doc, _| doc.apply_snapshot(&theirs).expect("merge"));
-    ui.click("canvas-style-picker-apply");
+    ui.click("canvas-style-picker-confirm");
     let ours = ui.edit(|doc, _| doc.encode());
     peer.apply_snapshot(&ours).expect("merge");
     let both = own(|s| {
@@ -304,6 +275,62 @@ fn undo_leaves_canvas_style_alone() {
         s.background = Some("#000000".into());
     });
     assert_eq!(ui.saved(), expected);
+}
+
+fn the_panel_closes_on_any_outside_press_and_returns_keyboard_focus() {
+    let mut ui = open();
+    let center = |ui: &mut Ui, id: &str| ui.h.get(id).bounds.expect("bounds").center();
+    let shown = |ui: &mut Ui| ui.h.find("canvas-style-panel").is_some();
+    let trigger = center(&mut ui, "canvas-style");
+    ui.h.mouse_click(trigger);
+    assert!(shown(&mut ui));
+    // The button's own press must not close and reopen it.
+    ui.h.mouse_click(trigger);
+    assert!(!shown(&mut ui));
+
+    ui.h.mouse_click(trigger);
+    let blank = center(&mut ui, "canvas-style-pattern-blank");
+    ui.h.mouse_click(blank);
+    assert_eq!(
+        center(&mut ui, "canvas-style-pattern-blank"),
+        blank,
+        "a pattern with fewer settings leaves the swatches in place"
+    );
+    ui.click("canvas-style-background-custom");
+    let apply = center(&mut ui, "canvas-style-picker-confirm");
+    ui.h.mouse_click(apply);
+    assert!(shown(&mut ui), "the dialog is part of the panel");
+    let rail = center(&mut ui, "layers-toggle");
+    ui.h.mouse_click(rail);
+    assert!(!shown(&mut ui));
+
+    let layers = |ui: &mut Ui| ui.h.find("add-layer").is_some();
+    assert!(layers(&mut ui));
+    ui.h.focus("canvas-style");
+    ui.h.press("enter");
+    assert_eq!((layers(&mut ui), shown(&mut ui)), (false, true));
+    ui.h.focus("layers-toggle");
+    ui.h.press("enter");
+    assert_eq!((layers(&mut ui), shown(&mut ui)), (true, false));
+    ui.h.press("escape");
+
+    ui.h.focus("canvas-style");
+    ui.h.press("enter");
+    let focused = |ui: &mut Ui| ui.h.focused();
+    assert_eq!(
+        focused(&mut ui).as_deref(),
+        Some("canvas-style-pattern-blank")
+    );
+    ui.h.focus("canvas-style-background-custom");
+    ui.h.press("left");
+    assert_eq!(
+        focused(&mut ui).as_deref(),
+        Some("canvas-style-background-theme"),
+        "choosing the theme color keeps focus in the panel"
+    );
+    ui.h.press("escape");
+    assert!(!shown(&mut ui));
+    assert_eq!(focused(&mut ui).as_deref(), Some("canvas-style"));
 }
 
 fn close(a: f32, b: f32) {
@@ -470,6 +497,10 @@ fn main() {
         (
             "undo_leaves_canvas_style_alone",
             undo_leaves_canvas_style_alone,
+        ),
+        (
+            "the_panel_closes_on_any_outside_press_and_returns_keyboard_focus",
+            the_panel_closes_on_any_outside_press_and_returns_keyboard_focus,
         ),
         (
             "page_setup_sets_the_frame_spacing_in_both_layouts",

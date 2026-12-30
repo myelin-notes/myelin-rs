@@ -1,4 +1,5 @@
 pub mod blocks;
+mod canvas_style;
 mod gpu;
 pub mod ink;
 pub mod keybinds;
@@ -16,6 +17,7 @@ pub use blocks::audio::transcribe::set_model as set_transcription_model;
 pub use blocks::code::runs::Gate;
 pub use blocks::flag::{FlagHost, TypeTest, set_flag_types};
 pub use blocks::image::{Fetched, ImageFetcher, MAX_URL_BYTES};
+pub use canvas_style::{CanvasAppearance, CanvasImage, CanvasTileSource, DeviceCanvasStyle};
 pub use keybinds::Keybinds;
 pub use myelin_core::camera::Rect;
 pub use myelin_core::doc::{CanvasColorMode, CanvasPattern};
@@ -23,8 +25,8 @@ pub use myelin_core::repository::new_uuid;
 #[cfg(not(target_family = "wasm"))]
 pub use view::thumbnail::Shot;
 pub use view::{
-    Area, CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource,
-    DeviceCanvasStyle, Editor, Insets, NoteView, Pressed, SwatchStore, TextStore, thumbnail,
+    Area, CanvasStyleEditor, Editor, Insets, NoteView, Pressed, SwatchStore, TextStore,
+    over_window, thumbnail,
 };
 
 pub fn bind_text_input_keys(cx: &mut gpui::App) {

@@ -340,7 +340,11 @@ fn concurrent_first_canvas_style_edits_share_metadata_and_preserve_explicit_clea
         world_size: [16., 512.],
     };
     let before = left.encode();
-    assert!(!left.edit_canvas_style(CanvasStyleEdit::Tile(Some(Some(invalid)))));
+    // The storable edit beside it is held back too.
+    assert!(!left.edit_canvas_styles([
+        CanvasStyleEdit::Pattern(Some(CanvasPattern::Image)),
+        CanvasStyleEdit::Tile(Some(Some(invalid))),
+    ]));
     assert_eq!(left.encode(), before);
     assert!(left.edit_canvas_style(CanvasStyleEdit::Tile(None)));
     assert_eq!(left.canvas_style().tile, None);

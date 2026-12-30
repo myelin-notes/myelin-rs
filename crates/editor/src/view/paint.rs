@@ -13,11 +13,11 @@ use ui::Theme;
 
 use super::{
     Gpu, LayerGpu,
-    hud::{self, CanvasAppearance, CanvasTileSource, DeviceCanvasStyle},
     hung::{self, Hung},
 };
 use crate::{
     blocks::{PrepareCtx, VisibleBlock, audio::AudioIo, page::widget, shape},
+    canvas_style::{self, CanvasAppearance, CanvasTileSource, DeviceCanvasStyle},
     gpu::GpuInk,
     ink::{self, Ink, StrokeDrag},
     palette::{self, Palette},
@@ -64,10 +64,7 @@ impl Scene {
         let mut camera = Camera::default();
         camera.zoom = session.camera.zoom;
         camera.offset = [0, 1].map(|i| session.camera.offset[i] - origin[i] / camera.zoom);
-        let defaults = cx
-            .try_global::<DeviceCanvasStyle>()
-            .cloned()
-            .unwrap_or_default();
+        let defaults = DeviceCanvasStyle::get(cx);
         let pen = session.live_pen().unwrap_or_default();
         let mut points: Vec<_> = session.live_points().copied().collect();
         stroke::dedupe(&mut points);
@@ -75,7 +72,7 @@ impl Scene {
             camera,
             viewport,
             scale,
-            style: hud::appearance(&doc.canvas_style(), &doc.blobs, &defaults),
+            style: canvas_style::appearance(&doc.canvas_style(), &doc.blobs, &defaults),
             live: stroke::from_pen_points(&points, pen.color, pen.dashed.then_some(pen.width)),
             live_color: session.live_color(),
             drags: session.stroke_drags(doc),

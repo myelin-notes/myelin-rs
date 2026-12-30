@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla, IntoElement, LongPressEvent,
-    MouseButton, Pixels, Point, Role, SharedString, Stateful, Toggled, TouchPhase, Window,
-    canvas, div, prelude::*, px, relative,
+    App, ColorExt as _, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla, IntoElement,
+    LongPressEvent, MouseButton, Pixels, Point, Role, SharedString, Stateful, Toggled,
+    TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
 
 use gpui_elements::editable_text::actions::{Enter, Escape};
@@ -79,12 +79,8 @@ pub fn swatch(
     layout: Layout,
 ) -> Stateful<Div> {
     let p = &th.tokens.palette;
-    let (ring, edge) = if selected {
-        (vec![Shadow::ring(3., p.halo).to_gpui()], p.deep)
-    } else {
-        (Vec::new(), p.border_strong)
-    };
-    Theme::fade(
+    let ring = &th.recipes.selected;
+    let swatch = Theme::fade(
         crate::focusable(crate::named(div(), Role::Button, id, label), th),
         &th.tokens.motion.smooth,
     )
@@ -93,11 +89,24 @@ pub fn swatch(
     .size(swatch_size(th, layout))
     .rounded(th.tokens.radius.sm)
     .bg(color)
-    .border(px(if selected { 2. } else { 1. }))
-    .border_color(edge)
-    .shadow(ring)
     .cursor_pointer()
-    .hover_style(|s| s.scale(1.06))
+    .hover_style(|s| s.scale(1.06));
+    if !selected {
+        return swatch.border_1().border_color(p.border_strong);
+    }
+    // The border covers the outer half, which leaves a gap between the ring and the color.
+    let gap = Shadow {
+        inset: true,
+        ..Shadow::ring(ring.width.as_f32() * 2., p.card)
+    }
+    .to_gpui();
+    let focus = th.recipes.focus.color;
+    swatch
+        .border(ring.width)
+        .border_color(ring.color)
+        .shadow(vec![gap])
+        // The border would hide the usual inset focus ring, so it takes the focus color instead.
+        .focus_visible_style(move |s| s.border_color(focus))
 }
 
 /// Wraps `swatch` with a corner delete badge: shown on hover, always on touch since there is no hover.
@@ -204,19 +213,30 @@ pub fn node(th: &Theme) -> Div {
         .shadow(vec![Shadow::ring(1.5, p.signal_ink).to_gpui()])
 }
 
-/// Items are (id, glyph, label); a glyph sits before its label.
+/// What sits before a segment's label.
+#[derive(Clone, Copy)]
+pub enum Lead {
+    Icon(&'static str),
+    Color(Hsla),
+}
+
+/// Items are (id, lead, label).
 pub fn segmented(
     th: &Theme,
-    items: &[(&'static str, Option<&'static str>, SharedString)],
+    items: &[(impl Into<SharedString> + Clone, Option<Lead>, SharedString)],
     selected: usize,
     cx: &App,
     on_select: impl Fn(usize, &mut Window, &mut App) + 'static,
 ) -> Div {
     let r = &th.recipes.segmented;
     let on_select: crate::OnSelect = Rc::new(on_select);
-    let ids: Rc<[ElementId]> = items.iter().map(|(id, ..)| ElementId::from(*id)).collect();
+    let ids: Rc<[ElementId]> = items
+        .iter()
+        .map(|(id, ..)| ElementId::from(id.clone().into()))
+        .collect();
     let row = Theme::surface(div().flex().items_center().p(r.pad).gap(r.pad), &r.track);
-    row.children(items.iter().enumerate().map(|(i, (id, glyph, label))| {
+    row.children(items.iter().enumerate().map(|(i, (id, lead, label))| {
+        let id: SharedString = id.clone().into();
         let on_sel = i == selected;
         let look = if on_sel {
             &r.item.selected
@@ -252,7 +272,7 @@ pub fn segmented(
             })
             .transitions(move |t| t.bg(fill_fade));
         let radio = crate::radio(
-            crate::named(div(), Role::RadioButton, *id, label.clone()),
+            crate::named(div(), Role::RadioButton, id.clone(), label.clone()),
             &ids,
             i,
             selected,
@@ -276,7 +296,21 @@ pub fn segmented(
             .cursor_pointer()
             .child(shadow)
             .child(fill)
-            .children(glyph.map(|g| icon(g, px(14.), look.text.color).relative()))
+            .children(lead.map(|lead| {
+                match lead {
+                    Lead::Icon(glyph) => icon(glyph, px(14.), look.text.color)
+                        .relative()
+                        .into_any_element(),
+                    Lead::Color(color) => div()
+                        .relative()
+                        .size(px(14.))
+                        .rounded_full()
+                        .bg(color)
+                        .border_1()
+                        .border_color(look.text.color.opacity(0.35))
+                        .into_any_element(),
+                }
+            }))
             .child(div().relative().child(label.clone()));
         let item = if on_sel {
             item
@@ -645,6 +679,61 @@ pub fn modal(
         })
         .child(enter_focus)
         .child(panel)
+}
+
+/// `modal` over `content` with Cancel and a primary `action` button, which Escape and Enter also press. It fades with `open`, so the caller keeps `content` until it has closed.
+#[allow(clippy::too_many_arguments)]
+pub fn confirm_modal(
+    th: &Theme,
+    layout: Layout,
+    id: &str,
+    open: bool,
+    title: impl Into<SharedString>,
+    action: SharedString,
+    content: impl IntoElement,
+    on_dismiss: impl Fn(&mut Window, &mut App) + 'static,
+    on_confirm: impl Fn(&mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &App,
+) -> Option<Stateful<Div>> {
+    let part = |part: &str| SharedString::from(format!("{id}-{part}"));
+    let (dismiss, confirm) = (Rc::new(on_dismiss), Rc::new(on_confirm));
+    let (by_cancel, by_action) = (dismiss.clone(), confirm.clone());
+    let cancel = crate::label_button(
+        part("cancel"),
+        crate::t!(cx, common.cancel),
+        false,
+        th,
+        layout,
+    )
+    .on_click(move |_, window, cx| by_cancel(window, cx));
+    let action = crate::label_button(part("confirm"), action, true, th, layout)
+        .on_click(move |_, window, cx| by_action(window, cx));
+    let buttons = div()
+        .flex()
+        .justify_end()
+        .gap(th.tokens.space.sm)
+        .child(cancel)
+        .child(action);
+    let body = div()
+        .flex()
+        .flex_col()
+        .gap(th.tokens.space.md)
+        .child(content)
+        .child(buttons);
+    crate::presence(part("presence"), open, th, window, cx, |phase| {
+        modal(
+            th,
+            part("modal"),
+            title,
+            body,
+            move |window, cx| dismiss(window, cx),
+            move |window, cx| confirm(window, cx),
+            &phase,
+            cx,
+        )
+        .into_any_element()
+    })
 }
 
 /// Calls `f` with the press position when a finger rests on `el`; the lift that follows is then not a tap.

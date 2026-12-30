@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use image::{DynamicImage, ImageDecoder, imageops::FilterType};
+use image::{DynamicImage, ImageDecoder, imageops::FilterType, metadata::Orientation};
 use mermaid_rs_renderer::{RenderOptions, Theme, parse_mermaid_strict, render_with_options};
 
 use crate::textures::Raster;
@@ -185,7 +185,8 @@ pub(crate) fn decode_oriented(bytes: &[u8]) -> Option<DynamicImage> {
         .ok()?
         .into_decoder()
         .ok()?;
-    let orientation = decoder.orientation().ok()?;
+    // Damaged metadata shouldn't cost the picture.
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
     let mut img = DynamicImage::from_decoder(decoder).ok()?;
     img.apply_orientation(orientation);
     Some(img)

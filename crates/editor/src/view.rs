@@ -64,10 +64,7 @@ use hung::Hung;
 use paint::Scene;
 use thumbnail::Target;
 
-pub use hud::{
-    CanvasAppearance, CanvasImage, CanvasStyleEditor, CanvasTileSource, DeviceCanvasStyle,
-    Editor, Pressed,
-};
+pub use hud::{CanvasStyleEditor, Editor, Pressed};
 
 const MOUSE_ID: u64 = u64::MAX;
 const SYNTH_BATCH: u32 = 10_000;
@@ -266,6 +263,22 @@ fn surface(area: Area, scale: f32) -> ([f32; 2], gpui::Size<DevicePixels>) {
 pub struct Insets(pub WindowInsets);
 
 impl gpui::Global for Insets {}
+
+/// Draws `dialog` over the whole window from anywhere in it, centred in what the on-screen keyboard leaves.
+pub fn over_window(dialog: impl IntoElement, window: &Window, cx: &App) -> gpui::Deferred {
+    let view = window.viewport_size();
+    let keyboard = cx.try_global::<Insets>().map_or(px(0.), |i| i.0.ime.bottom);
+    let over = div()
+        .relative()
+        .w(view.width)
+        .h(view.height - keyboard)
+        .child(dialog);
+    gpui::deferred(
+        gpui::anchored()
+            .position(gpui::point(px(0.), px(0.)))
+            .child(over),
+    )
+}
 
 /// The platform's input streams, which every on-screen canvas listens to; dropping this unsubscribes.
 struct Input {
@@ -562,7 +575,7 @@ impl CanvasView {
         })
         .detach();
         let focus = cx.focus_handle();
-        cx.observe_global::<DeviceCanvasStyle>(|_, cx| cx.notify())
+        cx.observe_global::<crate::DeviceCanvasStyle>(|_, cx| cx.notify())
             .detach();
         // The release goes to whatever has the keys by then.
         cx.on_focus_out(&focus, window, |this, _, _, cx| this.release_pan(cx))

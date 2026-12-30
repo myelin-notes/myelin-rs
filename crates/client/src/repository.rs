@@ -709,9 +709,9 @@ impl RepositoryView {
         );
         Theme::fade(card, &th.tokens.motion.snappy)
             .aria_selected(selected)
-            .border_2()
+            .border(th.recipes.selected.width)
             .border_color(if selected {
-                p.deep
+                th.recipes.selected.color
             } else {
                 gpui::transparent_black()
             })

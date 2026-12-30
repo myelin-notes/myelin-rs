@@ -127,6 +127,32 @@ pub enum CanvasStyleEdit {
     Tile(Option<Option<CanvasTile>>),
 }
 
+impl CanvasStyleEdit {
+    /// Returns every field to inherited.
+    pub const CLEAR: [Self; 6] = [
+        Self::Pattern(None),
+        Self::BackgroundMode(None),
+        Self::Background(None),
+        Self::PatternMode(None),
+        Self::PatternColor(None),
+        Self::Tile(None),
+    ];
+
+    /// The stored field and its value, `None` to remove it; an unstorable tile is refused.
+    fn wire(self) -> Option<(&'static str, Option<Any>)> {
+        Some(match self {
+            Self::Pattern(v) => ("pattern", v.map(CanvasPattern::wire)),
+            Self::BackgroundMode(v) => ("backgroundMode", v.map(CanvasColorMode::wire)),
+            Self::Background(v) => ("background", v.map(Any::from)),
+            Self::PatternMode(v) => ("patternMode", v.map(CanvasColorMode::wire)),
+            Self::PatternColor(v) => ("patternColor", v.map(Any::from)),
+            Self::Tile(None) => ("tile", None),
+            Self::Tile(Some(None)) => ("tile", Some(Any::Null)),
+            Self::Tile(Some(Some(tile))) => ("tile", Some(tile.wire()?)),
+        })
+    }
+}
+
 impl Document {
     fn style_map(&self, txn: &impl ReadTxn) -> Option<MapRef> {
         let Out::YMap(meta) = self.layer_records.get(txn, METADATA)? else {
@@ -163,31 +189,23 @@ impl Document {
     }
 
     pub fn edit_canvas_style(&mut self, edit: CanvasStyleEdit) -> bool {
-        let (field, value) = match edit {
-            CanvasStyleEdit::Pattern(v) => ("pattern", v.map(CanvasPattern::wire)),
-            CanvasStyleEdit::BackgroundMode(v) => {
-                ("backgroundMode", v.map(CanvasColorMode::wire))
-            }
-            CanvasStyleEdit::Background(v) => ("background", v.map(Any::from)),
-            CanvasStyleEdit::PatternMode(v) => ("patternMode", v.map(CanvasColorMode::wire)),
-            CanvasStyleEdit::PatternColor(v) => ("patternColor", v.map(Any::from)),
-            CanvasStyleEdit::Tile(v) => (
-                "tile",
-                match v {
-                    None => None,
-                    Some(None) => Some(Any::Null),
-                    Some(Some(tile)) => match tile.wire() {
-                        Some(value) => Some(value),
-                        None => return false,
-                    },
-                },
-            ),
+        self.edit_canvas_styles([edit])
+    }
+
+    /// Applies all of `edits` in one update, or none if any can't be stored.
+    pub fn edit_canvas_styles(
+        &mut self,
+        edits: impl IntoIterator<Item = CanvasStyleEdit>,
+    ) -> bool {
+        let fields: Option<Vec<_>> = edits.into_iter().map(CanvasStyleEdit::wire).collect();
+        let Some(fields) = fields else {
+            return false;
         };
 
         let map = self.style_map(&self.doc.transact());
         let map = match map {
             Some(map) => map,
-            None if value.is_none() => return true,
+            None if fields.iter().all(|(_, value)| value.is_none()) => return true,
             None => {
                 let seed = Self::metadata_seed();
                 if self
@@ -206,10 +224,12 @@ impl Document {
         };
         // Outside undo, as in Tauri.
         let mut txn = self.doc.transact_mut_with(LAYOUT);
-        if let Some(value) = value {
-            map.insert(&mut txn, field, value);
-        } else {
-            map.remove(&mut txn, field);
+        for (field, value) in fields {
+            if let Some(value) = value {
+                map.insert(&mut txn, field, value);
+            } else {
+                map.remove(&mut txn, field);
+            }
         }
         true
     }
