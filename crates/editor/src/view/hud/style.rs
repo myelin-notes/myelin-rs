@@ -120,12 +120,39 @@ pub struct CanvasAppearance {
     pub tile: Option<CanvasTileSource>,
 }
 
+/// The stored color is kept while the theme's is picked.
+struct ColorChoice<'a> {
+    mode: CanvasColorMode,
+    hex: &'a str,
+}
+
+impl ColorChoice<'_> {
+    /// The color to draw; `None` is the theme's, also when the stored one can't be read.
+    fn custom(&self) -> Option<[u8; 3]> {
+        match self.mode {
+            CanvasColorMode::Custom => color_picker::parse_hex(self.hex),
+            CanvasColorMode::Theme => None,
+        }
+    }
+
+    fn stored(&self) -> [u8; 3] {
+        color_picker::parse_hex(self.hex).unwrap_or([0; 3])
+    }
+}
+
 struct Resolved<'a> {
     pattern: CanvasPattern,
-    background_mode: CanvasColorMode,
-    background: &'a str,
-    pattern_mode: CanvasColorMode,
-    pattern_color: &'a str,
+    background: ColorChoice<'a>,
+    pattern_color: ColorChoice<'a>,
+}
+
+impl<'a> Resolved<'a> {
+    fn color(&self, field: ColorField) -> &ColorChoice<'a> {
+        match field {
+            ColorField::Background => &self.background,
+            ColorField::Pattern => &self.pattern_color,
+        }
+    }
 }
 
 /// Field by field: the canvas's own value, then the device's, then Tauri's default.
@@ -135,24 +162,28 @@ fn overlay<'a>(doc: &'a CanvasStyle, device: &'a DeviceCanvasStyle) -> Resolved<
             .pattern
             .or(device.pattern)
             .unwrap_or(CanvasPattern::Dots),
-        background_mode: doc
-            .background_mode
-            .or(device.background_mode)
-            .unwrap_or(CanvasColorMode::Theme),
-        background: doc
-            .background
-            .as_deref()
-            .or(device.background.as_deref())
-            .unwrap_or(BACKGROUND),
-        pattern_mode: doc
-            .pattern_mode
-            .or(device.pattern_mode)
-            .unwrap_or(CanvasColorMode::Theme),
-        pattern_color: doc
-            .pattern_color
-            .as_deref()
-            .or(device.pattern_color.as_deref())
-            .unwrap_or(PATTERN_COLOR),
+        background: ColorChoice {
+            mode: doc
+                .background_mode
+                .or(device.background_mode)
+                .unwrap_or(CanvasColorMode::Theme),
+            hex: doc
+                .background
+                .as_deref()
+                .or(device.background.as_deref())
+                .unwrap_or(BACKGROUND),
+        },
+        pattern_color: ColorChoice {
+            mode: doc
+                .pattern_mode
+                .or(device.pattern_mode)
+                .unwrap_or(CanvasColorMode::Theme),
+            hex: doc
+                .pattern_color
+                .as_deref()
+                .or(device.pattern_color.as_deref())
+                .unwrap_or(PATTERN_COLOR),
+        },
     }
 }
 
@@ -182,15 +213,10 @@ pub(crate) fn appearance(
     device: &DeviceCanvasStyle,
 ) -> CanvasAppearance {
     let r = overlay(doc, device);
-    let custom = |mode, hex| {
-        (mode == CanvasColorMode::Custom)
-            .then(|| color_picker::parse_hex(hex))
-            .flatten()
-    };
     CanvasAppearance {
         pattern: r.pattern,
-        background: custom(r.background_mode, r.background),
-        pattern_color: custom(r.pattern_mode, r.pattern_color),
+        background: r.background.custom(),
+        pattern_color: r.pattern_color.custom(),
         tile: tile(doc, blobs, device).filter(|_| r.pattern == CanvasPattern::Image),
     }
 }
@@ -220,6 +246,20 @@ impl ColorField {
         match self {
             Self::Background => CanvasStyleEdit::BackgroundMode(Some(mode)),
             Self::Pattern => CanvasStyleEdit::PatternMode(Some(mode)),
+        }
+    }
+
+    fn color_edit(self, hex: String) -> CanvasStyleEdit {
+        match self {
+            Self::Background => CanvasStyleEdit::Background(Some(hex)),
+            Self::Pattern => CanvasStyleEdit::PatternColor(Some(hex)),
+        }
+    }
+
+    fn inherited(self, th: &Theme) -> Hsla {
+        match self {
+            Self::Background => th.tokens.palette.page,
+            Self::Pattern => th.tokens.palette.canvas_grid,
         }
     }
 }
@@ -426,12 +466,7 @@ impl CanvasStyleEditor {
 
     fn open_picker(&mut self, field: ColorField, cx: &mut Context<Self>) {
         let (doc, device) = self.styles(cx);
-        let r = overlay(&doc, &device);
-        let hex = match field {
-            ColorField::Background => r.background,
-            ColorField::Pattern => r.pattern_color,
-        };
-        let rgb = color_picker::parse_hex(hex).unwrap_or([0; 3]);
+        let rgb = overlay(&doc, &device).color(field).stored();
         let picker = ColorPicker::new(self.id("picker"), color_picker::rgb_to_hsv(rgb), cx);
         (self.picker, self.picker_open) = (Some((field, picker)), true);
         cx.notify();
@@ -454,11 +489,7 @@ impl CanvasStyleEditor {
         let Some((field, picker)) = self.picker.as_ref().filter(|_| self.picker_open) else {
             return;
         };
-        let hex = Some(color_picker::to_hex(picker.read(cx).rgb()));
-        let edit = match field {
-            ColorField::Background => CanvasStyleEdit::Background(hex),
-            ColorField::Pattern => CanvasStyleEdit::PatternColor(hex),
-        };
+        let edit = field.color_edit(color_picker::to_hex(picker.read(cx).rgb()));
         self.close_picker(window, cx);
         self.write([edit], cx);
     }
@@ -551,11 +582,9 @@ impl CanvasStyleEditor {
             CanvasPattern::Blank => ui::t!(cx, settings.canvasStyle.options.blank),
             CanvasPattern::Image => ui::t!(cx, settings.canvasStyle.options.image),
         };
-        let custom = |mode, hex, inherited| match mode {
-            CanvasColorMode::Custom => hex_color(hex),
-            CanvasColorMode::Theme => inherited,
-        };
-        let color = custom(look.pattern_mode, look.pattern_color, p.canvas_grid);
+        let shown =
+            |field: ColorField| look.color(field).custom().map_or(field.inherited(th), srgb);
+        let color = shown(ColorField::Pattern);
         let content = match (pattern, &self.preview) {
             (CanvasPattern::Blank, _) => None,
             (CanvasPattern::Image, None) => {
@@ -589,7 +618,7 @@ impl CanvasStyleEditor {
                 .rounded(SWATCH_RADIUS)
         };
         let fill = Theme::fade(layer("fill"), snappy)
-            .bg(custom(look.background_mode, look.background, p.page))
+            .bg(shown(ColorField::Background))
             .flex()
             .items_center()
             .justify_center()
@@ -656,20 +685,16 @@ impl CanvasStyleEditor {
         th: &Theme,
         cx: &mut Context<Self>,
     ) -> Div {
-        let p = &th.tokens.palette;
-        let (mode, hex, inherited) = match field {
-            ColorField::Background => (look.background_mode, look.background, p.page),
-            ColorField::Pattern => (look.pattern_mode, look.pattern_color, p.canvas_grid),
-        };
+        let choice = look.color(field);
         let items = [
             (
                 "theme",
-                inherited,
+                field.inherited(th),
                 ui::t!(cx, settings.canvasStyle.backgroundColor.options.theme),
             ),
             (
                 "custom",
-                hex_color(hex),
+                srgb(choice.stored()),
                 ui::t!(cx, settings.canvasStyle.backgroundColor.options.custom),
             ),
         ]
@@ -686,7 +711,7 @@ impl CanvasStyleEditor {
             (self.id(&format!("{}-{part}", field.id())), lead, label)
         });
         let me = cx.entity();
-        let selected = usize::from(mode == CanvasColorMode::Custom);
+        let selected = usize::from(choice.mode == CanvasColorMode::Custom);
         controls::segmented_with(th, items, selected, cx, move |i, window, cx| {
             me.update(cx, |this, cx| {
                 let mode = [CanvasColorMode::Theme, CanvasColorMode::Custom][i];
@@ -1001,10 +1026,6 @@ struct StyleRow {
     label: SharedString,
     description: SharedString,
     control: AnyElement,
-}
-
-fn hex_color(hex: &str) -> Hsla {
-    srgb(color_picker::parse_hex(hex).unwrap_or([0; 3]))
 }
 
 /// Centres the marks at least half a step from the edges, so none reaches past the rounded corners.
