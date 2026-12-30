@@ -17,6 +17,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_folders_default_template_makes_its_new_canvases,
     ),
     (
+        "each_of_two_notes_made_at_once_is_filled",
+        each_of_two_notes_made_at_once_is_filled,
+    ),
+    (
         "templates_are_exported_and_imported",
         templates_are_exported_and_imported,
     ),
@@ -218,6 +222,35 @@ fn a_folders_default_template_makes_its_new_canvases() {
     let blank = app.renamed();
     app.press("escape");
     assert_eq!(app.text_of(&blank), None);
+}
+
+fn each_of_two_notes_made_at_once_is_filled() {
+    let (data, ids, _, daily) = library("at-once", "from {folder}");
+    let mut repo = Repository::open(FsStorage(root(&data))).unwrap();
+    let mut node = repo.get(&ids.school).unwrap().clone();
+    node.extra
+        .insert("defaultTemplateId".into(), daily.as_str().into());
+    repo.put_node(&node).unwrap();
+    let before: Vec<String> = repo.nodes().iter().map(|n| n.id.clone()).collect();
+    drop(repo);
+    let mut app = start(&data, 1100., 720.);
+    app.update(|s, window, cx| {
+        for _ in 0..2 {
+            s.new_note(Some(ids.school.as_str().into()), window, cx);
+        }
+    });
+    app.settle();
+    app.press("enter");
+    let store = app.store.clone();
+    let new = app.ui.cx.update(|cx| {
+        let repository = store.read(cx).repository().unwrap().lock().unwrap();
+        let ids = repository.nodes().into_iter().map(|n| n.id.clone());
+        ids.filter(|id| !before.contains(id)).collect::<Vec<_>>()
+    });
+    assert_eq!(new.len(), 2);
+    for id in new {
+        assert_eq!(app.text_of(&id).as_deref(), Some("from School"));
+    }
 }
 
 fn templates_are_exported_and_imported() {

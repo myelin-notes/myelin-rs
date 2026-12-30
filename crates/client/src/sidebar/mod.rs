@@ -38,8 +38,8 @@ pub use dnd::HOVER_OPEN;
 pub(crate) use menu::{
     Act, Canvas, Entry, Then, focus_menu, item_entries, popup, template_entries, templates,
 };
-use naming::New;
 pub(crate) use naming::Renaming;
+use naming::{New, Unnamed};
 pub use sync_line::SyncLine;
 pub use tags::{MAX_HEIGHT as TAGS_MAX_HEIGHT, MIN_HEIGHT as TAGS_MIN_HEIGHT, TAGS_HEIGHT};
 pub(crate) use tree::glyph;
@@ -101,10 +101,7 @@ pub struct Sidebar {
     focus: FocusHandle,
     scroll: UniformListScrollHandle,
     renaming: Option<Renaming>,
-    /// Created, and waiting to show up in the library to be renamed.
-    pending_rename: Option<String>,
-    /// A new note, whose template fields wait for its name.
-    unfilled: Option<String>,
+    pending_rename: Option<Unnamed>,
     /// The press now down ended a rename, so its click does nothing.
     swallow_click: bool,
     after_delete: Option<usize>,
@@ -213,7 +210,6 @@ impl Sidebar {
             scroll: UniformListScrollHandle::new(),
             renaming: None,
             pending_rename: None,
-            unfilled: None,
             swallow_click: false,
             after_delete: None,
             menu: None,
@@ -281,7 +277,6 @@ impl Sidebar {
             self.tree.clear();
             self.renaming = None;
             self.pending_rename = None;
-            self.unfilled = None;
             self.after_delete = None;
             self.collapsed_results.clear();
             self.menu = None;
