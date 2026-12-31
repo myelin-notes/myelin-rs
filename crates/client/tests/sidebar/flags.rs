@@ -22,6 +22,10 @@ pub const CASES: &[(&str, fn())] = &[
         types_are_added_named_and_removed_with_their_flags,
     ),
     (
+        "a_type_added_while_another_is_named_keeps_both",
+        a_type_added_while_another_is_named_keeps_both,
+    ),
+    (
         "the_page_follows_notes_and_says_which_it_cannot_read",
         the_page_follows_notes_and_says_which_it_cannot_read,
     ),
@@ -328,6 +332,20 @@ fn types_are_added_named_and_removed_with_their_flags() {
         f.app.ui.ids("flags-type-remove-").is_empty(),
         "the last stays"
     );
+}
+
+fn a_type_added_while_another_is_named_keeps_both() {
+    let mut f = open_page("flags-type-race");
+    let ribosome = f.cells(f.ribosome);
+    f.click(&ribosome);
+    // The panel of the flag tool, on the canvas.
+    f.click("tool-7");
+    f.click("tool-7");
+    f.click("flag-type-edit-0");
+    f.app.press("secondary-a");
+    f.app.type_text("exam");
+    f.click("flag-type-add");
+    assert_eq!(f.types(), ["exam", "To do", "New flag"]);
 }
 
 fn the_page_follows_notes_and_says_which_it_cannot_read() {

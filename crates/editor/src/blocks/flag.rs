@@ -172,13 +172,14 @@ pub fn remove_flags(flags: Used, cx: &mut App) -> Task<bool> {
 }
 
 fn save_types(types: &[FlagType], cx: &mut App) {
-    let value = types
+    let value: Value = types
         .iter()
         .map(|t| serde_json::json!({ "id": t.id, "name": t.name, "color": t.color }))
         .collect();
-    match cx.try_global::<FlagHost>().copied() {
-        Some(host) => (host.save_types)(value, cx),
-        None => set_flag_types(value, cx),
+    // Not left to the host, whose answer comes too late for an edit made right after this one.
+    set_flag_types(value.clone(), cx);
+    if let Some(host) = cx.try_global::<FlagHost>().copied() {
+        (host.save_types)(value, cx);
     }
 }
 
