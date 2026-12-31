@@ -214,7 +214,7 @@ impl Home {
                 }
             }
             // What is on screen stays while the next note is read.
-            OpenState::Loading(_) => {}
+            OpenState::Loading(..) => {}
             OpenState::Open(_) | OpenState::Closed => self.problem = None,
         }
         cx.notify();
