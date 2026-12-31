@@ -9,7 +9,7 @@ use ui::{FormFactor, Layout, Theme, icons};
 
 use super::{
     HEIGHT, LibraryShell, TRAFFIC_LIGHT_INSET, bar_height, drag_window,
-    library::{PageKind, PaneViews, scope},
+    library::{Page, PageKind, PaneViews, scope},
     safe_area, settings_button, title_bar, window_controls,
 };
 use crate::{
@@ -182,7 +182,7 @@ impl LibraryShell {
                 .right_0()
                 .left(px(r.min[0] - left))
         };
-        let shows_canvas = views.page().is_none() && !views.at_home;
+        let shows_canvas = views.page.is_none() && !views.at_home;
         views.editor.update(cx, |e, cx| match shows_canvas {
             false => e.hide(cx),
             true => e.set_area(
@@ -193,31 +193,33 @@ impl LibraryShell {
                 cx,
             ),
         });
-        let content = if let Some(flags) = &views.flags {
-            beside()
+        let content = match &views.page {
+            Some(Page::Flags(flags)) => beside()
                 .top(plan.bar + plan.safe_top(r))
-                .child(flags.clone())
-        } else if views.settings.open {
-            let settings = views.settings.settings.clone();
-            settings.update(cx, |s, _| s.width = w);
-            beside().top_0().child(settings)
-        } else if views.at_home {
-            let page = if self.shows_library_page(cx) {
-                AnyView::from(self.sidebar.clone())
-            } else {
-                views.home.update(cx, |h, _| h.width = w);
-                AnyView::from(views.home.clone())
-            };
-            beside().top(plan.bar + plan.safe_top(r)).child(page)
-        } else {
-            let [width, height] = plan.window.size();
-            div()
-                .absolute()
-                .left(px(-left))
-                .top(px(-r.min[1]))
-                .w(px(width))
-                .h(px(height))
-                .child(views.editor.clone())
+                .child(flags.clone()),
+            Some(Page::Settings) => {
+                views.settings.update(cx, |s, _| s.width = w);
+                beside().top_0().child(views.settings.clone())
+            }
+            None if views.at_home => {
+                let page = if self.shows_library_page(cx) {
+                    AnyView::from(self.sidebar.clone())
+                } else {
+                    views.home.update(cx, |h, _| h.width = w);
+                    AnyView::from(views.home.clone())
+                };
+                beside().top(plan.bar + plan.safe_top(r)).child(page)
+            }
+            None => {
+                let [width, height] = plan.window.size();
+                div()
+                    .absolute()
+                    .left(px(-left))
+                    .top(px(-r.min[1]))
+                    .w(px(width))
+                    .h(px(height))
+                    .child(views.editor.clone())
+            }
         };
         let fields = shows_canvas
             .then(|| self.template_fields(views.id, cx))
@@ -268,7 +270,7 @@ impl LibraryShell {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let (id, page) = (views.id, views.page());
+        let (id, page) = (views.id, views.page_kind());
         let (th, safe, phone) = (Theme::get(cx), safe_area(cx), Layout::get(cx).phone());
         let (first, last) = (id == plan.top_left, id == plan.top_right);
         let rect = plan.bar(id, r);

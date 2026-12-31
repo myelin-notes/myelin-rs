@@ -3,7 +3,7 @@ use futures::StreamExt;
 use gpui::{App, AppContext as _, Context, Entity, FocusHandle, Subscription, Window};
 use ui::Layout;
 
-use super::{Page, drag::Dragging};
+use super::drag::Dragging;
 use crate::{
     flags::FlagsPage,
     home::{Home, HomeEvent},
@@ -57,11 +57,16 @@ pub struct LibraryShell {
     _escape: Subscription,
 }
 
-/// What can stand over a pane's tab.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum PageKind {
     Settings,
     Flags,
+}
+
+pub(super) enum Page {
+    Settings,
+    /// Made anew each time it opens.
+    Flags(Entity<FlagsPage>),
 }
 
 pub(super) struct PaneViews {
@@ -69,9 +74,9 @@ pub(super) struct PaneViews {
     pub(super) editor: Entity<Editor>,
     pub(super) strip: Entity<TabStrip>,
     pub(super) home: Entity<Home>,
-    pub(super) settings: Page,
-    /// Made anew each time it opens.
-    pub(super) flags: Option<Entity<FlagsPage>>,
+    pub(super) settings: Entity<Settings>,
+    /// What stands over the tab.
+    pub(super) page: Option<Page>,
     /// Around the content and the bar, to see the keyboard move into either.
     pub(super) body: FocusHandle,
     pub(super) bar: FocusHandle,
@@ -81,17 +86,18 @@ pub(super) struct PaneViews {
 }
 
 impl PaneViews {
-    pub(super) fn page(&self) -> Option<PageKind> {
-        match self.flags {
-            Some(_) => Some(PageKind::Flags),
-            None => self.settings.open.then_some(PageKind::Settings),
-        }
+    pub(super) fn page_kind(&self) -> Option<PageKind> {
+        self.page.as_ref().map(|page| match page {
+            Page::Settings => PageKind::Settings,
+            Page::Flags(_) => PageKind::Flags,
+        })
     }
 
     fn close_page(&mut self, cx: &mut App) {
-        self.settings.set(false, cx);
-        if let Some(flags) = self.flags.take() {
-            flags.update(cx, |f, cx| f.close(cx));
+        match self.page.take() {
+            Some(Page::Settings) => self.settings.update(cx, |s, cx| s.closed(cx)),
+            Some(Page::Flags(flags)) => flags.update(cx, |f, cx| f.close(cx)),
+            None => {}
         }
     }
 }
@@ -175,7 +181,7 @@ impl LibraryShell {
 
     /// The focused pane's.
     pub fn settings(&self) -> &Entity<Settings> {
-        &self.focused_views().settings.settings
+        &self.focused_views().settings
     }
 
     pub(super) fn views(&self, pane: PaneId) -> Option<&PaneViews> {
@@ -233,8 +239,8 @@ impl LibraryShell {
         ];
         Some(PaneViews {
             id,
-            settings: Page::new(editor.clone(), cx),
-            flags: None,
+            settings: cx.new(|cx| Settings::new(editor.clone(), cx)),
+            page: None,
             editor,
             strip,
             home,
@@ -290,7 +296,7 @@ impl LibraryShell {
                 let views = this.focused_views();
                 let lost = views.editor.read(cx).is_focused(window, cx)
                     || window.focused(cx).is_none();
-                if lost && views.page().is_none() {
+                if lost && views.page.is_none() {
                     this.focus_page(window, cx);
                 }
             });
@@ -326,7 +332,7 @@ impl LibraryShell {
     /// Hands the keys to what the focused pane shows.
     pub(super) fn focus_page(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let views = self.focused_views();
-        if views.page().is_some() {
+        if views.page.is_some() {
             return window.focus(&views.body, cx);
         }
         if !views.at_home {
@@ -350,18 +356,17 @@ impl LibraryShell {
         let Some(views) = self.panes.iter_mut().find(|p| p.id == pane) else {
             return;
         };
-        if views.page() == page {
+        if views.page_kind() == page {
             return;
         }
         views.close_page(cx);
-        match page {
-            Some(PageKind::Settings) => drop(views.settings.set(true, cx)),
-            Some(PageKind::Flags) => {
+        views.page = page.map(|kind| match kind {
+            PageKind::Settings => Page::Settings,
+            PageKind::Flags => {
                 let workspace = self.workspace.clone();
-                views.flags = Some(cx.new(|cx| FlagsPage::new(workspace, window, cx)));
+                Page::Flags(cx.new(|cx| FlagsPage::new(workspace, window, cx)))
             }
-            None => {}
-        }
+        });
         if page.is_none() && self.focused == pane {
             self.focus_page(window, cx);
         }
@@ -377,12 +382,12 @@ impl LibraryShell {
 
     /// The system's back: a menu or dialog, then the search, then a folder, then the note.
     pub fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(flags) = self.focused_views().flags.clone()
-            && flags.update(cx, |f, cx| f.back(window, cx))
+        if let Some(Page::Flags(flags)) = &self.focused_views().page
+            && flags.clone().update(cx, |f, cx| f.back(window, cx))
         {
             return;
         }
-        if self.focused_views().page().is_some() {
+        if self.focused_views().page.is_some() {
             return self.show_page(self.focused, None, window, cx);
         }
         if self.focused_views().at_home && self.shows_library_page(cx) {
@@ -410,7 +415,7 @@ impl LibraryShell {
 
     fn can_back(&self, cx: &App) -> bool {
         let views = self.focused_views();
-        if views.page().is_some() || !views.at_home {
+        if views.page.is_some() || !views.at_home {
             return true;
         }
         if self.shows_library_page(cx) {
@@ -422,7 +427,7 @@ impl LibraryShell {
 
     /// The page over the tab goes first, as in Tauri.
     fn close_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.focused_views().page().is_some() {
+        if self.focused_views().page.is_some() {
             return self.show_page(self.focused, None, window, cx);
         }
         self.workspace.clone().update(cx, |w, cx| {
