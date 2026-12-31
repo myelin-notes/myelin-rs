@@ -15,7 +15,7 @@ mod track;
 
 pub use focus::{
     OnSelect, drop_focus_scope, focus, focus_handle, focus_scope, focusable, menu_nav,
-    menu_step, radio, radio_step, swap_focus_scope,
+    menu_step, opens_menu, radio, radio_step, swap_focus_scope,
 };
 pub use hud::*;
 pub use layout::{ForceLayout, FormFactor, Layout};

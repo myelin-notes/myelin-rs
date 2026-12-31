@@ -475,7 +475,7 @@ impl TabStrip {
             .on_key_down(
                 cx.listener(move |this, e: &gpui::KeyDownEvent, window, cx| {
                     let k = &e.keystroke;
-                    if (k.key == "f10" && k.modifiers.shift) || k.key == "menu" {
+                    if ui::opens_menu(k) {
                         let bounds = this.scroll.bounds_for_item(at).unwrap_or_default();
                         let under =
                             point(bounds.left() + this.scroll.offset().x, bounds.bottom());

@@ -53,21 +53,15 @@ impl Renaming {
         id: &'static str,
         text_id: &'static str,
         label: SharedString,
+        placeholder: SharedString,
         th: &Theme,
     ) -> Div {
         div()
             .border_b_1()
             .border_color(th.tokens.palette.signal_ink)
-            .child(
-                ui::named(div(), Role::TextInput, id, label).child(
-                    text_input(text_id)
-                        .state(self.input.downgrade())
-                        .caret_color(th.recipes.field.caret)
-                        .selection_color(th.recipes.field.selection)
-                        .whitespace_nowrap()
-                        .w_full(),
-                ),
-            )
+            .child(ui::named(div(), Role::TextInput, id, label).child(
+                ui::controls::text_field(text_id, &self.input, placeholder, th),
+            ))
     }
 }
 
@@ -260,7 +254,7 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> Div {
         renaming
-            .field("sidebar-rename", "sidebar-rename-text", name, th)
+            .field("sidebar-rename", "sidebar-rename-text", name, "".into(), th)
             .capture_action(cx.listener(|this, _: &Enter, window, cx| {
                 cx.stop_propagation();
                 this.end_rename(true, cx);

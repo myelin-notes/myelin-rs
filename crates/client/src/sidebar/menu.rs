@@ -76,15 +76,39 @@ impl Entry {
     }
 
     pub(crate) fn separator(&self, th: &Theme) -> Option<Div> {
-        self.separated.then(|| {
-            div()
-                .flex_none()
-                .h(px(1.))
-                .mx(px(4.))
-                .my(px(4.))
-                .bg(th.tokens.palette.border)
-        })
+        self.separated.then(|| menu_separator(th))
     }
+}
+
+pub(crate) fn menu_separator(th: &Theme) -> Div {
+    div()
+        .flex_none()
+        .h(px(1.))
+        .mx(px(4.))
+        .my(px(4.))
+        .bg(th.tokens.palette.border)
+}
+
+/// Marks `item` as one with a submenu, which shows while `open`.
+pub(crate) fn opens_submenu(
+    item: gpui::Stateful<Div>,
+    open: bool,
+    th: &Theme,
+) -> gpui::Stateful<Div> {
+    let chevron = icon(icons::CHEVRON_RIGHT, px(13.), th.tokens.palette.muted);
+    item.aria_expanded(open)
+        .child(div().flex_1())
+        .child(chevron)
+}
+
+/// Puts a submenu beside its item, which must be in a positioned box with it. `depth` is 0 for the first.
+pub(crate) fn flyout(body: AnyElement, depth: usize) -> Div {
+    let placed = anchored().snap_to_window_with_margin(px(8.)).child(body);
+    div()
+        .absolute()
+        .top(px(-6.))
+        .left_full()
+        .child(deferred(placed).priority(2 + depth))
 }
 
 fn entry(
@@ -583,13 +607,7 @@ impl Sidebar {
                     .is_some_and(|m| m.open.get(depth).copied() == sub);
             let then = e.then.clone();
             let item = item
-                .when(sub.is_some(), |d| {
-                    d.aria_expanded(open).child(div().flex_1()).child(icon(
-                        icons::CHEVRON_RIGHT,
-                        px(13.),
-                        th.tokens.palette.muted,
-                    ))
-                })
+                .when(sub.is_some(), |d| opens_submenu(d, open, th))
                 .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                     match then.clone() {
                         Then::Do(act) => this.perform(act, window, cx),
@@ -598,13 +616,7 @@ impl Sidebar {
                         }
                     }
                 }));
-            let flyout = open.then(|| {
-                let body = self.menu_level(depth + 1, th, cx);
-                div().absolute().top(px(-6.)).left_full().child(
-                    deferred(anchored().snap_to_window_with_margin(px(8.)).child(body))
-                        .priority(2 + depth),
-                )
-            });
+            let flyout = open.then(|| flyout(self.menu_level(depth + 1, th, cx), depth));
             menu = menu.child(
                 div()
                     .flex()

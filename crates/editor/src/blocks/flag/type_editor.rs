@@ -7,7 +7,6 @@ use gpui::{
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage,
     actions::{Enter, Escape},
-    text_input,
 };
 use myelin_core::{
     block::BlockId,
@@ -244,17 +243,12 @@ impl TypeEditor {
     /// The field for the name of the type being edited.
     pub fn field(&self, th: &Theme, cx: &App) -> Option<impl IntoElement + use<>> {
         let (_, field) = self.editing.as_ref()?;
-        let p = &th.tokens.palette;
-        Some(
-            text_input("flag-type-name")
-                .state(field.downgrade())
-                .placeholder(ui::t!(cx, canvas.flagTypes.name))
-                .placeholder_color(p.muted)
-                .caret_color(th.recipes.field.caret)
-                .selection_color(th.recipes.field.selection)
-                .whitespace_nowrap()
-                .w_full(),
-        )
+        Some(ui::controls::text_field(
+            "flag-type-name",
+            field,
+            ui::t!(cx, canvas.flagTypes.name),
+            th,
+        ))
     }
 }
 

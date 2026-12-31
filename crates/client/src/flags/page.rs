@@ -3,14 +3,13 @@ use std::{collections::HashSet, ops::Range, sync::Arc};
 use editor::blocks::flag::{self, Edited, TypeEditor};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ColorExt as _, Context, Div, ElementId, Entity,
-    FocusHandle, Focusable as _, FontWeight, KeyDownEvent, ListAlignment, ListState,
-    MouseButton, MouseDownEvent, Pixels, Point, Render, Role, SharedString, Stateful, Task,
-    Toggled, Window, anchored, deferred, div, list, point, prelude::*, px,
+    FocusHandle, FontWeight, KeyDownEvent, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, Pixels, Point, Render, Role, SharedString, Stateful, Task, Toggled, Window,
+    anchored, div, list, point, prelude::*, px,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage, TextChanged,
     actions::{Enter, Escape},
-    text_input,
 };
 use myelin_core::{
     doc::FlagEdit,
@@ -21,7 +20,10 @@ use ui::{Layout, Theme, icon, icons};
 use super::tree::{FlagTree, FlagsFilter, Row};
 use crate::{
     home::{display, solid_button},
-    sidebar::{Renaming, focus_menu, next_sort, popup, popup_at, sort_name},
+    sidebar::{
+        Renaming, flyout, focus_menu, menu_separator, next_sort, opens_submenu, popup,
+        popup_at, search_box, sort_name,
+    },
     store::{LibraryState, LibraryStore, SharedRepositoryId},
     sync::{self, RepoEvent},
     workspace::Workspace,
@@ -628,26 +630,15 @@ impl FlagsPage {
                 this.close_menu(window, cx);
                 this.start_rename(&key, window, cx);
             }));
-        let change = ui::menu_item(CHANGE_TYPE, icons::FLAG, change, th, cx)
-            .aria_expanded(submenu)
-            .child(div().flex_1())
-            .child(icon(icons::CHEVRON_RIGHT, px(13.), th.tokens.palette.muted))
+        let change = ui::menu_item(CHANGE_TYPE, icons::FLAG, change, th, cx);
+        let change = opens_submenu(change, submenu, th)
             .on_mouse_move(
                 cx.listener(|this, _, window, cx| this.set_submenu(true, false, window, cx)),
             )
             .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                 this.set_submenu(true, e.is_keyboard(), window, cx)
             }));
-        let flyout = submenu.then(|| {
-            div().absolute().top(px(-6.)).left_full().child(
-                deferred(
-                    anchored()
-                        .snap_to_window_with_margin(px(8.))
-                        .child(self.types_menu(th, cx)),
-                )
-                .priority(2),
-            )
-        });
+        let flyout = submenu.then(|| flyout(self.types_menu(th, cx), 0));
         let delete = ui::menu_item_danger(DELETE, icons::TRASH, delete, th, cx)
             .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, window, cx| {
                 this.set_submenu(false, false, window, cx)
@@ -676,14 +667,7 @@ impl FlagsPage {
                 .child(change)
                 .children(flyout),
         )
-        .child(
-            div()
-                .flex_none()
-                .h(px(1.))
-                .mx(px(4.))
-                .my(px(4.))
-                .bg(th.tokens.palette.border),
-        )
+        .child(menu_separator(th))
         .child(delete);
         let me = cx.entity();
         ui::menu_nav(menu, MENU.into(), items, cx, move |window, cx| {
@@ -713,39 +697,17 @@ impl FlagsPage {
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let p = &th.tokens.palette;
-        let layout = Layout::get(cx);
-        let focused = self.search.focus_handle(cx).is_focused(window);
         let label = ui::t!(cx, flagsPage.searchPlaceholder);
-        let clear = (!self.search.read(cx).as_str().is_empty()).then(|| {
-            let label = ui::t!(cx, common.clear);
-            ui::mini_button(
-                "flags-search-clear",
-                label.clone(),
-                icons::CLOSE,
-                false,
-                th,
-                layout,
-            )
-            .size(px(24.))
-            .tooltip(ui::tip(label, None))
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.search.update(cx, |s, cx| s.emplace("", cx));
-            }))
-        });
-        ui::named(div(), Role::SearchInput, "flags-search", label.clone())
+        let search = self.search.clone();
+        let clear = move |_: &mut Window, cx: &mut App| {
+            search.update(cx, |s, cx| s.emplace("", cx));
+        };
+        search_box("flags-search", &self.search, label, clear, th, window, cx)
             .flex_1()
             .min_w(px(200.))
             .max_w(px(340.))
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(if layout.comfortable() { 44. } else { 34. }))
-            .px(px(10.))
-            .rounded(px(10.))
-            .border_1()
-            .bg(p.card)
-            .border_color(if focused { p.signal_ink } else { p.border })
+            .when(Layout::get(cx).comfortable(), |d| d.h(px(44.)))
+            .bg(th.tokens.palette.card)
             .capture_action(cx.listener(|this, _: &Escape, window, cx| {
                 cx.stop_propagation();
                 if this.search.read(cx).as_str().is_empty() {
@@ -753,24 +715,6 @@ impl FlagsPage {
                 }
                 this.search.update(cx, |s, cx| s.emplace("", cx));
             }))
-            .child(icon(
-                icons::SEARCH,
-                px(14.),
-                if focused { p.signal_ink } else { p.muted },
-            ))
-            .child(
-                div().flex_1().min_w_0().child(
-                    text_input("flags-search-text")
-                        .state(self.search.downgrade())
-                        .placeholder(label)
-                        .placeholder_color(p.muted)
-                        .caret_color(th.recipes.field.caret)
-                        .selection_color(th.recipes.field.selection)
-                        .whitespace_nowrap()
-                        .w_full(),
-                ),
-            )
-            .children(clear)
     }
 
     fn chip(
@@ -1264,45 +1208,30 @@ impl FlagsPage {
         let renaming = self.renaming.as_ref();
         let renaming = renaming.filter(|(at, _)| *at == key);
         let body = match renaming {
-            Some((_, field)) => ui::named(
-                div(),
-                Role::TextInput,
-                "flags-rename",
-                ui::t!(cx, library.itemMenu.rename),
-            )
-            .flex_1()
-            .min_w_0()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                cx.stop_propagation();
-                this.end_rename_from_keys(true, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                cx.stop_propagation();
-                this.end_rename_from_keys(false, window, cx);
-            }))
-            // A press in the field doesn't end the rename.
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(glyph)
-            .child(
+            Some((_, field)) => {
+                let label = ui::t!(cx, library.itemMenu.rename);
+                let field =
+                    field.field("flags-rename", "flags-rename-text", label, untitled, th);
                 div()
+                    .id("flags-renaming")
                     .flex_1()
                     .min_w_0()
-                    .border_b_1()
-                    .border_color(p.signal_ink)
-                    .child(
-                        text_input("flags-rename-text")
-                            .state(field.input.downgrade())
-                            .placeholder(untitled)
-                            .placeholder_color(p.muted)
-                            .caret_color(th.recipes.field.caret)
-                            .selection_color(th.recipes.field.selection)
-                            .whitespace_nowrap()
-                            .w_full(),
-                    ),
-            ),
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .capture_action(cx.listener(|this, _: &Enter, window, cx| {
+                        cx.stop_propagation();
+                        this.end_rename_from_keys(true, window, cx);
+                    }))
+                    .capture_action(cx.listener(|this, _: &Escape, window, cx| {
+                        cx.stop_propagation();
+                        this.end_rename_from_keys(false, window, cx);
+                    }))
+                    // A press in the field doesn't end the rename.
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(glyph)
+                    .child(field.flex_1().min_w_0())
+            }
             None => {
                 let (open, menu) = (key.clone(), key.clone());
                 self.row_button(row_id(&key), label.clone(), th, cx)
@@ -1310,8 +1239,7 @@ impl FlagsPage {
                         cx.listener(move |this, _, window, cx| this.open(&open, window, cx)),
                     )
                     .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
-                        let k = &e.keystroke;
-                        if (k.key == "f10" && k.modifiers.shift) || k.key == "menu" {
+                        if ui::opens_menu(&e.keystroke) {
                             cx.stop_propagation();
                             let target = Target::Flag(menu.clone());
                             this.open_menu(target, None, true, window, cx);

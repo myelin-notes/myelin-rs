@@ -848,6 +848,7 @@ impl Home {
                     "home-rename",
                     "home-rename-text",
                     card.name.clone().into(),
+                    "".into(),
                     th,
                 )
                 .capture_action(cx.listener(|this, _: &Enter, window, cx| {
@@ -891,8 +892,7 @@ impl Home {
                 }),
             )
             .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
-                let k = &e.keystroke;
-                if (k.key == "f10" && k.modifiers.shift) || k.key == "menu" {
+                if ui::opens_menu(&e.keystroke) {
                     cx.stop_propagation();
                     this.open_menu(Target::Card(keys.clone()), None, true, window, cx);
                 }

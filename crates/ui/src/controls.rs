@@ -1,12 +1,16 @@
 use std::rc::Rc;
 
 use gpui::{
-    App, ColorExt as _, DispatchPhase, Div, ElementId, HitboxBehavior, Hsla, IntoElement,
-    LongPressEvent, MouseButton, Pixels, Point, Role, SharedString, Stateful, Toggled,
-    TouchPhase, Window, canvas, div, prelude::*, px, relative,
+    App, ColorExt as _, DispatchPhase, Div, ElementId, Entity, HitboxBehavior, Hsla,
+    IntoElement, LongPressEvent, MouseButton, Pixels, Point, Role, SharedString, Stateful,
+    Toggled, TouchPhase, Window, canvas, div, prelude::*, px, relative,
 };
 
-use gpui_elements::editable_text::actions::{Enter, Escape};
+use gpui_elements::editable_text::{
+    EditableTextElement, EditableTextState,
+    actions::{Enter, Escape},
+    text_input,
+};
 
 use crate::{
     Layout, Theme,
@@ -319,6 +323,24 @@ pub fn segmented(
         };
         item.on_click(move |_, w, cx| on(i, w, cx))
     }))
+}
+
+/// What is typed into, without a frame of its own.
+pub fn text_field(
+    id: impl Into<ElementId>,
+    state: &Entity<EditableTextState>,
+    placeholder: impl Into<SharedString>,
+    th: &Theme,
+) -> EditableTextElement {
+    let field = &th.recipes.field;
+    text_input(id)
+        .state(state.downgrade())
+        .placeholder(placeholder.into())
+        .placeholder_color(th.tokens.palette.muted)
+        .caret_color(field.caret)
+        .selection_color(field.selection)
+        .whitespace_nowrap()
+        .w_full()
 }
 
 /// `Mixed` is for a group with only some of it checked.

@@ -395,18 +395,12 @@ impl Dialogs {
         .border_1()
         .border_color(p.control_edge)
         .child(icon(icons::SEARCH, px(14.), p.muted))
-        .child(
-            div().flex_1().min_w_0().child(
-                text_input("sidebar-move-search-text")
-                    .state(d.input.downgrade())
-                    .placeholder(search)
-                    .placeholder_color(p.muted)
-                    .caret_color(th.recipes.field.caret)
-                    .selection_color(th.recipes.field.selection)
-                    .whitespace_nowrap()
-                    .w_full(),
-            ),
-        );
+        .child(div().flex_1().min_w_0().child(ui::controls::text_field(
+            "sidebar-move-search-text",
+            &d.input,
+            search,
+            th,
+        )));
         let label = ui::t!(cx, library.itemMenu.moveTo);
         let list = if d.shown.is_empty() {
             message(th, ui::t!(cx, library.explorerTree.emptySearch)).into_any_element()
@@ -577,18 +571,12 @@ impl Dialogs {
             .border_b_1()
             .border_color(p.signal_ink)
             .child(div().text_color(p.muted).child("#"))
-            .child(
-                div().flex_1().min_w_0().child(
-                    text_input("tag-dialog-input-text")
-                        .state(input.downgrade())
-                        .placeholder(ui::t!(cx, library.tagDialog.placeholder))
-                        .placeholder_color(p.muted)
-                        .caret_color(th.recipes.field.caret)
-                        .selection_color(th.recipes.field.selection)
-                        .whitespace_nowrap()
-                        .w_full(),
-                ),
-            )
+            .child(div().flex_1().min_w_0().child(ui::controls::text_field(
+                "tag-dialog-input-text",
+                &input,
+                ui::t!(cx, library.tagDialog.placeholder),
+                th,
+            )))
             .into_any_element(),
             None => div()
                 .flex()
