@@ -4,8 +4,8 @@ use editor::blocks::flag::{self, Edited, TypeEditor};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ColorExt as _, Context, Div, ElementId, Entity,
     FocusHandle, FontWeight, KeyDownEvent, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, Pixels, Point, Render, Role, SharedString, Stateful, Task, Toggled, Window,
-    anchored, div, list, point, prelude::*, px,
+    MouseDownEvent, MouseMoveEvent, Pixels, Point, Render, Role, SharedString, Stateful, Task,
+    Toggled, Window, anchored, div, list, point, prelude::*, px,
 };
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage, TextChanged,
@@ -45,17 +45,23 @@ enum Notes {
     Some(HashSet<String>),
 }
 
-enum Target {
-    Flag(FlagRef),
+enum Menu {
+    Flag {
+        flag: FlagRef,
+        /// `None` opens it under the flag's row.
+        at: Option<Point<Pixels>>,
+        /// Whether the submenu of types is open.
+        types: bool,
+    },
+    /// The types the selected flags can change to.
     Selected,
 }
 
-struct Menu {
-    target: Target,
-    /// `None` opens it at what it belongs to.
-    at: Option<Point<Pixels>>,
-    /// Whether the submenu of types is open.
-    types: bool,
+/// Flags to delete once the user agrees.
+struct Deletion {
+    flags: Vec<FlagRef>,
+    /// Cleared to close; the rest stays while the dialog fades.
+    open: bool,
 }
 
 pub struct FlagsPage {
@@ -78,15 +84,17 @@ pub struct FlagsPage {
     menu: Option<Menu>,
     renaming: Option<(FlagRef, Renaming)>,
     type_editor: Entity<TypeEditor>,
-    /// Kept while its dialog fades.
-    deleting: Vec<FlagRef>,
-    deleting_open: bool,
+    deletion: Option<Deletion>,
     focus: FocusHandle,
     list: ListState,
 }
 
 fn row_id(FlagRef { canvas, id }: &FlagRef) -> ElementId {
     SharedString::from(format!("flags-row-{canvas}/{id}")).into()
+}
+
+fn pick_id(kind: &flag::FlagType) -> SharedString {
+    format!("flags-pick-{}", kind.id).into()
 }
 
 fn type_chip_id(id: &str) -> SharedString {
@@ -177,8 +185,7 @@ impl FlagsPage {
             menu: None,
             renaming: None,
             type_editor,
-            deleting: Vec::new(),
-            deleting_open: false,
+            deletion: None,
             focus: cx.focus_handle(),
             list: ListState::new(1, ListAlignment::Top, px(200.)),
         }
@@ -194,16 +201,14 @@ impl FlagsPage {
     pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.menu.is_some() {
             self.close_menu(window, cx);
-        } else if self.deleting_open {
-            self.deleting_open = false;
-        } else if self.type_editor.update(cx, |t, cx| t.back(cx)) {
+        } else if self.deletion.as_ref().is_some_and(|d| d.open) {
+            self.dismiss_delete(cx);
         } else if self.renaming.is_some() {
             self.end_rename(false, cx);
             window.focus(&self.focus, cx);
         } else {
-            return false;
+            return self.type_editor.update(cx, |t, cx| t.back(cx));
         }
-        cx.notify();
         true
     }
 
@@ -276,7 +281,7 @@ impl FlagsPage {
             self.unread.clear();
             self.closed.clear();
             self.selected.clear();
-            (self.menu, self.renaming, self.deleting_open) = (None, None, false);
+            (self.menu, self.renaming, self.deletion) = (None, None, None);
             self.type_editor.update(cx, |t, cx| t.clear(cx));
             (self.loading, self.loaded, self.stale) = (None, false, true);
             self.request(Notes::All, cx);
@@ -302,8 +307,7 @@ impl FlagsPage {
         if matches!(&self.renaming, Some((at, _)) if self.flag(at).is_none()) {
             self.renaming = None;
         }
-        if matches!(&self.menu, Some(Menu { target: Target::Flag(at), .. }) if self.flag(at).is_none())
-        {
+        if matches!(&self.menu, Some(Menu::Flag { flag, .. }) if self.flag(flag).is_none()) {
             self.menu = None;
         }
         // The header, then the rows.
@@ -458,45 +462,57 @@ impl FlagsPage {
         }
     }
 
-    fn ask_delete(&mut self, targets: Vec<FlagRef>, cx: &mut Context<Self>) {
-        if !targets.is_empty() {
-            (self.deleting, self.deleting_open) = (targets, true);
+    fn ask_delete(&mut self, flags: Vec<FlagRef>, cx: &mut Context<Self>) {
+        if !flags.is_empty() {
+            self.deletion = Some(Deletion { flags, open: true });
+            cx.notify();
+        }
+    }
+
+    fn dismiss_delete(&mut self, cx: &mut Context<Self>) {
+        if let Some(d) = &mut self.deletion {
+            d.open = false;
             cx.notify();
         }
     }
 
     fn confirm_delete(&mut self, cx: &mut Context<Self>) {
-        if std::mem::take(&mut self.deleting_open) {
-            self.edit(self.deleting.clone(), FlagEdit::Remove, cx);
+        if let Some(d) = self.deletion.as_mut().filter(|d| d.open) {
+            d.open = false;
+            let flags = d.flags.clone();
+            self.edit(flags, FlagEdit::Remove, cx);
         }
     }
 
-    fn open_menu(
+    fn open_flag_menu(
         &mut self,
-        target: Target,
+        flag: FlagRef,
         at: Option<Point<Pixels>>,
         keyboard: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.end_rename(true, cx);
-        let (menu, first) = match target {
-            Target::Flag(_) => (MENU, Some(RENAME.into())),
-            Target::Selected => (TYPES_MENU, self.pickable(None).next().map(|i| i.1)),
-        };
-        self.menu = Some(Menu {
-            target,
+        self.menu = Some(Menu::Flag {
+            flag,
             at,
             types: false,
         });
-        focus_menu(menu, first.filter(|_| keyboard), window);
+        focus_menu(MENU, keyboard.then(|| RENAME.into()), window);
+        cx.notify();
+    }
+
+    fn open_bulk_menu(&mut self, keyboard: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_rename(true, cx);
+        self.menu = Some(Menu::Selected);
+        self.focus_types(None, keyboard, window);
         cx.notify();
     }
 
     fn close_menu(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.menu.take().map(|m| m.target) {
-            Some(Target::Flag(key)) => ui::focus(&row_id(&key), window, cx),
-            Some(Target::Selected) => ui::focus(&BULK_TYPE.into(), window, cx),
+        match self.menu.take() {
+            Some(Menu::Flag { flag, .. }) => ui::focus(&row_id(&flag), window, cx),
+            Some(Menu::Selected) => ui::focus(&BULK_TYPE.into(), window, cx),
             None => return,
         }
         cx.notify();
@@ -509,79 +525,66 @@ impl FlagsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let current = self.menu_type();
-        let Some(menu) = &mut self.menu else { return };
-        if std::mem::replace(&mut menu.types, open) == open {
+        let Some(Menu::Flag { flag, types, .. }) = &mut self.menu else {
+            return;
+        };
+        if std::mem::replace(types, open) == open {
             return;
         }
-        if keyboard {
-            match open {
-                true => {
-                    let first = self.pickable(current.as_deref()).next().map(|i| i.1);
-                    focus_menu(TYPES_MENU, first, window);
-                }
-                false => ui::focus(&CHANGE_TYPE.into(), window, cx),
-            }
+        let flag = flag.clone();
+        match (keyboard, open) {
+            (true, true) => self.focus_types(self.type_of(&flag), true, window),
+            (true, false) => ui::focus(&CHANGE_TYPE.into(), window, cx),
+            _ => {}
         }
         cx.notify();
     }
 
-    /// The type of the flag the menu is for.
-    fn menu_type(&self) -> Option<String> {
-        let Target::Flag(at) = &self.menu.as_ref()?.target else {
-            return None;
-        };
-        flag::resolve(&self.types, &self.flag(at)?.type_id).map(|t| t.id.clone())
+    fn type_of(&self, flag: &FlagRef) -> Option<&flag::FlagType> {
+        flag::resolve(&self.types, &self.flag(flag)?.type_id)
     }
 
-    /// The types a flag of type `current` can change to, with their menu items' ids.
-    fn pickable(
+    /// Focuses the menu of types, or for the keyboard the first a flag of type `current` can change to.
+    fn focus_types(
         &self,
-        current: Option<&str>,
-    ) -> impl Iterator<Item = (&flag::FlagType, SharedString)> {
-        let others = self.types.iter().filter(move |t| Some(&*t.id) != current);
-        others.map(|t| (t, format!("flags-pick-{}", t.id).into()))
+        current: Option<&flag::FlagType>,
+        keyboard: bool,
+        window: &mut Window,
+    ) {
+        let first = self.types.iter().find(|t| Some(*t) != current);
+        focus_menu(TYPES_MENU, first.filter(|_| keyboard).map(pick_id), window);
     }
 
-    fn pick_type(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
-        let targets = match self.menu.as_ref().map(|m| &m.target) {
-            Some(Target::Flag(key)) => vec![key.clone()],
-            Some(Target::Selected) => self.selection(),
-            None => return,
-        };
-        self.close_menu(window, cx);
-        self.edit(targets, FlagEdit::SetType(id), cx);
-    }
-
-    fn types_menu(&self, th: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.menu_type();
-        let choices = self.pickable(current.as_deref());
-        let items = choices
-            .map(|(t, id)| (id.into(), t.name.clone().into()))
-            .collect();
-        let rows: Vec<_> = self
-            .types
-            .iter()
-            .map(|t| {
-                let glyph = icon(icons::FLAG_FILLED, th.tokens.space.icon_sm, t.tint());
-                let item = ui::menu_item_with(
-                    SharedString::from(format!("flags-pick-{}", t.id)),
-                    glyph,
-                    t.name.clone(),
-                    th,
-                    cx,
-                );
-                if current.as_ref() == Some(&t.id) {
-                    return item.aria_disabled(true).opacity(0.5).cursor_default();
-                }
-                let id = t.id.clone();
-                item.on_click(cx.listener(move |this, _, window, cx| {
-                    this.pick_type(id.clone(), window, cx)
-                }))
-            })
-            .collect();
+    /// The types that `flag`, or without one the selected flags, can change to.
+    fn types_menu(
+        &self,
+        flag: Option<&FlagRef>,
+        th: &Theme,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let current = flag.and_then(|f| self.type_of(f));
+        let mut items = Vec::new();
+        let mut rows = Vec::new();
+        for t in &self.types {
+            let glyph = icon(icons::FLAG_FILLED, th.tokens.space.icon_sm, t.tint());
+            let item = ui::menu_item_with(pick_id(t), glyph, t.name.clone(), th, cx);
+            if current == Some(t) {
+                rows.push(item.aria_disabled(true).opacity(0.5).cursor_default());
+                continue;
+            }
+            items.push((pick_id(t).into(), t.name.clone().into()));
+            let (id, flag) = (t.id.clone(), flag.cloned());
+            rows.push(item.on_click(cx.listener(move |this, _, window, cx| {
+                let flags = match &flag {
+                    Some(flag) => vec![flag.clone()],
+                    None => this.selection(),
+                };
+                this.close_menu(window, cx);
+                this.edit(flags, FlagEdit::SetType(id.clone()), cx);
+            })));
+        }
         let me = cx.entity();
-        let submenu = matches!(&self.menu, Some(m) if m.types);
+        let submenu = flag.is_some();
         let label = ui::t!(cx, flagsPage.changeType);
         let menu = ui::named(ui::menu(th), Role::Menu, TYPES_MENU, label)
             .max_w(px(260.))
@@ -605,8 +608,11 @@ impl FlagsPage {
         .into_any_element()
     }
 
-    fn flag_menu(&self, th: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let submenu = matches!(&self.menu, Some(m) if m.types);
+    fn flag_popup(&self, th: &Theme, cx: &mut Context<Self>) -> Option<Div> {
+        let Some(Menu::Flag { flag, at, types }) = &self.menu else {
+            return None;
+        };
+        let (renamed, deleted) = (flag.clone(), flag.clone());
         let rename = ui::t!(cx, library.itemMenu.rename);
         let change = ui::t!(cx, flagsPage.changeType);
         let delete = ui::t!(cx, flagsPage.delete);
@@ -616,62 +622,40 @@ impl FlagsPage {
             (DELETE.into(), delete.clone()),
         ];
         // Moving to another item closes the submenu.
-        let elsewhere = cx.listener(|this, _: &gpui::MouseMoveEvent, window, cx| {
-            this.set_submenu(false, false, window, cx)
-        });
+        let submenu = |open| {
+            cx.listener(move |this: &mut Self, _: &MouseMoveEvent, window, cx| {
+                this.set_submenu(open, false, window, cx)
+            })
+        };
         let rename = ui::menu_item(RENAME, icons::PENCIL, rename, th, cx)
-            .on_mouse_move(elsewhere)
-            .on_click(cx.listener(|this, _, window, cx| {
-                let target = this.menu.as_ref().map(|m| &m.target);
-                let Some(Target::Flag(key)) = target else {
-                    return;
-                };
-                let key = key.clone();
+            .on_mouse_move(submenu(false))
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_menu(window, cx);
-                this.start_rename(&key, window, cx);
+                this.start_rename(&renamed, window, cx);
             }));
         let change = ui::menu_item(CHANGE_TYPE, icons::FLAG, change, th, cx);
-        let change = opens_submenu(change, submenu, th)
-            .on_mouse_move(
-                cx.listener(|this, _, window, cx| this.set_submenu(true, false, window, cx)),
-            )
+        let change = opens_submenu(change, *types, th)
+            .on_mouse_move(submenu(true))
             .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
                 this.set_submenu(true, e.is_keyboard(), window, cx)
             }));
-        let flyout = submenu.then(|| flyout(self.types_menu(th, cx), 0));
         let delete = ui::menu_item_danger(DELETE, icons::TRASH, delete, th, cx)
-            .on_mouse_move(cx.listener(|this, _: &gpui::MouseMoveEvent, window, cx| {
-                this.set_submenu(false, false, window, cx)
-            }))
-            .on_click(cx.listener(|this, _, window, cx| {
-                let target = this.menu.as_ref().map(|m| &m.target);
-                let Some(Target::Flag(key)) = target else {
-                    return;
-                };
-                let key = key.clone();
+            .on_mouse_move(submenu(false))
+            .on_click(cx.listener(move |this, _, window, cx| {
                 this.close_menu(window, cx);
-                this.ask_delete(vec![key], cx);
+                this.ask_delete(vec![deleted.clone()], cx);
             }));
-        let menu = ui::named(
-            ui::menu(th),
-            Role::Menu,
-            MENU,
-            ui::t!(cx, canvas.flags.title),
-        )
-        .child(rename)
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .relative()
-                .child(change)
-                .children(flyout),
-        )
-        .child(menu_separator(th))
-        .child(delete);
-        let me = cx.entity();
-        ui::menu_nav(menu, MENU.into(), items, cx, move |window, cx| {
-            me.update(cx, |this, cx| this.close_menu(window, cx))
+        let flyout = types.then(|| flyout(self.types_menu(Some(flag), th, cx), 0));
+        let change = div().flex().flex_col().relative().child(change);
+        let label = ui::t!(cx, canvas.flags.title);
+        let menu = ui::named(ui::menu(th), Role::Menu, MENU, label)
+            .child(rename)
+            .child(change.children(flyout))
+            .child(menu_separator(th))
+            .child(delete);
+        let (by_key, by_press) = (cx.entity(), cx.entity());
+        let menu = ui::menu_nav(menu, MENU.into(), items, cx, move |window, cx| {
+            by_key.update(cx, |this, cx| this.close_menu(window, cx))
         })
         .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
             let on_type = ui::focus_handle(&CHANGE_TYPE.into(), cx).is_focused(window);
@@ -679,15 +663,9 @@ impl FlagsPage {
                 cx.stop_propagation();
                 this.set_submenu(true, true, window, cx);
             }
-        }))
-        .into_any_element()
-    }
-
-    fn flag_popup(&self, th: &Theme, cx: &mut Context<Self>) -> Option<Div> {
-        let at = self.menu.as_ref()?.at;
-        let me = cx.entity();
-        Some(popup(at, self.flag_menu(th, cx), move |window, cx| {
-            me.update(cx, |this, cx| this.close_menu(window, cx))
+        }));
+        Some(popup(*at, menu.into_any_element(), move |window, cx| {
+            by_press.update(cx, |this, cx| this.close_menu(window, cx))
         }))
     }
 
@@ -1241,8 +1219,7 @@ impl FlagsPage {
                     .on_key_down(cx.listener(move |this, e: &KeyDownEvent, window, cx| {
                         if ui::opens_menu(&e.keystroke) {
                             cx.stop_propagation();
-                            let target = Target::Flag(menu.clone());
-                            this.open_menu(target, None, true, window, cx);
+                            this.open_flag_menu(menu.clone(), None, true, window, cx);
                         }
                     }))
                     .child(glyph)
@@ -1281,8 +1258,7 @@ impl FlagsPage {
                 cx.listener(move |this, e: &MouseDownEvent, window, cx| {
                     cx.stop_propagation();
                     window.prevent_default();
-                    let target = Target::Flag(right.clone());
-                    this.open_menu(target, Some(e.position), false, window, cx);
+                    this.open_flag_menu(right.clone(), Some(e.position), false, window, cx);
                 }),
             )
             .child(check)
@@ -1290,13 +1266,13 @@ impl FlagsPage {
             .child(tag);
         let row = ui::controls::long_press(row, move |at, window, cx| {
             me.update(cx, |this, cx| {
-                this.open_menu(Target::Flag(held.clone()), Some(at), false, window, cx);
+                this.open_flag_menu(held.clone(), Some(at), false, window, cx);
             });
         });
         // Opened by the keyboard, it goes under its row.
         let below = matches!(
             &self.menu,
-            Some(Menu { target: Target::Flag(of), at: None, .. }) if *of == key
+            Some(Menu::Flag { flag: of, at: None, .. }) if *of == key
         )
         .then(|| self.flag_popup(th, cx))
         .flatten();
@@ -1373,13 +1349,7 @@ impl FlagsPage {
                     false => d.w(height),
                 })
         };
-        let picking = matches!(
-            &self.menu,
-            Some(Menu {
-                target: Target::Selected,
-                ..
-            })
-        );
+        let picking = matches!(self.menu, Some(Menu::Selected));
         let change = button(
             BULK_TYPE,
             ui::t!(cx, flagsPage.changeType),
@@ -1388,7 +1358,7 @@ impl FlagsPage {
         )
         .aria_expanded(picking)
         .on_click(cx.listener(|this, e: &ClickEvent, window, cx| {
-            this.open_menu(Target::Selected, None, e.is_keyboard(), window, cx)
+            this.open_bulk_menu(e.is_keyboard(), window, cx)
         }));
         let delete = button(
             "flags-bulk-delete",
@@ -1409,7 +1379,7 @@ impl FlagsPage {
             let placed = anchored()
                 .anchor(Anchor::BottomLeft)
                 .offset(point(px(0.), px(-8.)));
-            popup_at(placed, self.types_menu(th, cx), move |window, cx| {
+            popup_at(placed, self.types_menu(None, th, cx), move |window, cx| {
                 me.update(cx, |this, cx| this.close_menu(window, cx))
             })
         });
@@ -1464,25 +1434,22 @@ impl FlagsPage {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement + use<>> {
         let layout = Layout::get(cx);
-        let (me, by) = (cx.entity(), cx.entity());
-        let delete = ui::controls::confirm_modal(
-            th,
-            layout,
-            "flags-delete",
-            self.deleting_open,
-            ui::t!(cx, flagsPage.deleteTitle, count = self.deleting.len()),
-            ui::t!(cx, flagsPage.delete),
-            ui::t!(cx, flagsPage.deleteDescription),
-            move |_, cx| {
-                me.update(cx, |this, cx| {
-                    this.deleting_open = false;
-                    cx.notify();
-                })
-            },
-            move |_, cx| by.update(cx, |this, cx| this.confirm_delete(cx)),
-            window,
-            cx,
-        );
+        let delete = self.deletion.as_ref().and_then(|d| {
+            let (me, by) = (cx.entity(), cx.entity());
+            ui::controls::confirm_modal(
+                th,
+                layout,
+                "flags-delete",
+                d.open,
+                ui::t!(cx, flagsPage.deleteTitle, count = d.flags.len()),
+                ui::t!(cx, flagsPage.delete),
+                ui::t!(cx, flagsPage.deleteDescription),
+                move |_, cx| me.update(cx, |this, cx| this.dismiss_delete(cx)),
+                move |_, cx| by.update(cx, |this, cx| this.confirm_delete(cx)),
+                window,
+                cx,
+            )
+        });
         let removal = flag::removal_modal(&self.type_editor, th, layout, window, cx);
         let layer = delete.or(removal)?;
         let layer = div()
@@ -1508,7 +1475,7 @@ impl Render for FlagsPage {
         let selected = self.count_selected(0..self.tree.visible.len());
         let bulk = (selected > 0).then(|| self.bulk_bar(selected, &th, window, cx));
         // One opened by the pointer goes where that was.
-        let menu = matches!(&self.menu, Some(Menu { at: Some(_), .. }))
+        let menu = matches!(&self.menu, Some(Menu::Flag { at: Some(_), .. }))
             .then(|| self.flag_popup(&th, cx))
             .flatten();
         let dialogs = self.dialogs(&th, window, cx);
