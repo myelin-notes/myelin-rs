@@ -143,6 +143,13 @@ fn types_are_added_renamed_recoloured_and_deleted_with_their_flags_everywhere() 
     ui.frame();
     assert_eq!(stored()[2].1, "urg");
     assert!(ui.find("flag-type-name").is_none());
+    ui.click("flag-type-edit-2");
+    ui.press("x");
+    ui.focus("flag-color-3");
+    ui.press("escape");
+    ui.frame();
+    assert_eq!(stored()[2].1, "urg");
+    assert!(ui.find("flag-type-0").is_some(), "the panel stays");
 
     // One open flag of the to-do type, then one of the new type.
     ui.click("flag-type-1");

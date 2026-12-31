@@ -1,41 +1,43 @@
-use std::collections::HashSet;
-
-use gpui::{
-    AnyElement, Context, Div, Entity, Focusable as _, KeyDownEvent, Role, Stateful, Window,
-    div, prelude::*, px,
-};
+use gpui::{AnyElement, Context, Div, Entity, KeyDownEvent, Role, Window, div, prelude::*, px};
 use gpui_elements::editable_text::{
-    EditableTextState, StringStorage,
     actions::{Enter, Escape},
     text_input,
 };
-use myelin_core::{
-    block::{Block, BlockId, BlockKind},
-    doc::FlagEdit,
-};
+use myelin_core::block::{Block, BlockId, BlockKind};
 use ui::{Layout, Theme, icons};
 
 use super::{BlockField, Chrome, PANEL, Popover, STATUS_EDGE_PX, is_plain};
-use crate::{blocks::flag, view::CanvasView};
+use crate::{
+    blocks::flag::{self, Edited, TypeEditor},
+    view::CanvasView,
+};
 
-#[derive(Default)]
 pub(super) struct State {
     /// The flag whose label is being typed.
     rename: Option<BlockField>,
     /// The flag whose type choices are showing in the list.
     picking: Option<BlockId>,
-    /// The type being renamed or recoloured, and its name field.
-    editing: Option<(String, Entity<EditableTextState>)>,
-    removal: Option<Removal>,
-    removal_open: bool,
+    pub(super) types: Entity<TypeEditor>,
 }
 
-/// A type whose deletion waits for consent because flags use it.
-struct Removal {
-    id: String,
-    name: String,
-    saved: flag::Used,
-    count: usize,
+impl State {
+    pub(super) fn new(
+        canvas: &Entity<CanvasView>,
+        window: &Window,
+        cx: &mut Context<Chrome>,
+    ) -> Self {
+        let types = cx.new(|_| TypeEditor::on(canvas.clone()));
+        cx.observe(&types, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&types, window, |this, _, _: &Edited, window, cx| {
+            this.focus_popover(Popover::Flag, window, cx)
+        })
+        .detach();
+        Self {
+            rename: None,
+            picking: None,
+            types,
+        }
+    }
 }
 
 fn tint(types: &[flag::FlagType], id: &str) -> gpui::Hsla {
@@ -49,156 +51,24 @@ fn parts(block: &Block) -> (&str, &str) {
     }
 }
 
-/// Flags of the open canvas that resolve to type `id`.
-fn open_flags(c: &CanvasView, types: &[flag::FlagType], id: &str) -> HashSet<BlockId> {
-    c.doc
-        .flag_blocks()
-        .filter(|(_, of, _)| flag::resolve(types, of).is_some_and(|t| t.id == id))
-        .map(|(block, ..)| block)
-        .collect()
-}
-
 impl Chrome {
     pub(super) fn settle_types(&mut self, cx: &mut Context<Self>) {
         if self.popover != Some(Popover::Flags) {
             self.flag.picking = None;
         }
         if self.popover != Some(Popover::Flag) {
-            self.commit_type_edit(cx);
+            self.flag.types.update(cx, |t, cx| t.settle(cx));
         }
-    }
-
-    fn commit_type_edit(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, state)) = self.flag.editing.take() {
-            let name = state.read(cx).as_str().to_owned();
-            // Deferred because settling runs inside render.
-            cx.defer(move |cx| flag::rename_type(&id, &name, cx));
-            cx.notify();
-        }
-    }
-
-    fn start_type_edit(
-        &mut self,
-        id: String,
-        name: &str,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.commit_type_edit(cx);
-        let state = cx.new(|cx| EditableTextState::new(StringStorage::from(name), cx));
-        window.focus(&state.read(cx).focus_handle(cx), cx);
-        self.flag.editing = Some((id, state));
-        cx.notify();
     }
 
     fn add_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit_type_edit(cx);
-        let Some(added) = flag::add_type(cx) else {
-            return;
-        };
-        let chosen = added.id.clone();
-        self.canvas.update(cx, |c, cx| {
-            c.session.flag_type = chosen;
-            cx.notify();
-        });
-        self.start_type_edit(added.id, &added.name, window, cx);
-    }
-
-    /// Asks which saved flags use the type, and asks the user before taking any with it.
-    fn remove_type(&mut self, id: String, cx: &mut Context<Self>) {
-        self.commit_type_edit(cx);
-        let used = flag::users_of(&id, cx);
-        cx.spawn(async move |this, cx| {
-            let Some(saved) = used.await else { return };
-            let _ = this.update(cx, |this, cx| this.ask_removal(id, saved, cx));
-        })
-        .detach();
-    }
-
-    fn ask_removal(&mut self, id: String, saved: flag::Used, cx: &mut Context<Self>) {
-        let types = flag::types(cx);
-        let Some(name) = types.iter().find(|t| t.id == id).map(|t| t.name.clone()) else {
-            return;
-        };
-        let mut open = open_flags(self.canvas.read(cx), &types, &id);
-        for (_, block) in &saved {
-            open.remove(block);
-        }
-        let count = saved.len() + open.len();
-        if count == 0 {
-            return flag::drop_type(&id, cx);
-        }
-        self.flag.removal = Some(Removal {
-            id,
-            name,
-            saved,
-            count,
-        });
-        self.flag.removal_open = true;
-        cx.notify();
-    }
-
-    fn confirm_removal(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.flag.removal_open) {
-            return;
-        }
-        let Some((id, saved)) = self
-            .flag
-            .removal
-            .as_ref()
-            .map(|r| (r.id.clone(), r.saved.clone()))
-        else {
-            return;
-        };
-        let removed = flag::remove_flags(saved, cx);
-        cx.spawn(async move |this, cx| {
-            if !removed.await {
-                return;
-            }
-            let _ = this.update(cx, |this, cx| {
-                let types = flag::types(cx);
-                this.canvas.update(cx, |c, cx| {
-                    let gone = open_flags(c, &types, &id);
-                    c.doc.edit_flags(&gone, &FlagEdit::Remove);
-                    cx.notify();
-                });
-                flag::drop_type(&id, cx);
+        let added = self.flag.types.update(cx, |t, cx| t.add(window, cx));
+        if let Some(id) = added {
+            self.canvas.update(cx, |c, cx| {
+                c.session.flag_type = id;
+                cx.notify();
             });
-        })
-        .detach();
-        cx.notify();
-    }
-
-    pub(super) fn flag_removal_modal(
-        &self,
-        th: &Theme,
-        layout: Layout,
-        window: &mut Window,
-        cx: &Context<Self>,
-    ) -> Option<Stateful<Div>> {
-        // The dialog outlives its close so there is content to fade out.
-        let r = self.flag.removal.as_ref()?;
-        let title = ui::t!(cx, canvas.flagTypes.removeTitle, name = r.name);
-        let description = ui::t!(cx, canvas.flagTypes.removeDescription, count = r.count);
-        let (me, by) = (cx.entity(), cx.entity());
-        ui::controls::confirm_modal(
-            th,
-            layout,
-            "flag-type-remove",
-            self.flag.removal_open,
-            title,
-            ui::t!(cx, canvas.flagTypes.removeConfirm),
-            description,
-            move |_, cx| {
-                me.update(cx, |this, cx| {
-                    this.flag.removal_open = false;
-                    cx.notify();
-                })
-            },
-            move |_, cx| by.update(cx, |this, cx| this.confirm_removal(cx)),
-            window,
-            cx,
-        )
+        }
     }
 
     /// Commits the typed label once its field has lost focus or its flag is gone.
@@ -325,57 +195,22 @@ impl Chrome {
 
     fn type_editor(
         &self,
-        id: &str,
-        color: &str,
-        state: &Entity<EditableTextState>,
+        kind: &flag::FlagType,
         th: &Theme,
         layout: Layout,
         cx: &Context<Self>,
     ) -> AnyElement {
-        let name = div()
-            .px_2()
-            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                cx.stop_propagation();
-                this.commit_type_edit(cx);
-                this.focus_popover(Popover::Flag, window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                cx.stop_propagation();
-                this.flag.editing = None;
-                this.focus_popover(Popover::Flag, window, cx);
-                cx.notify();
-            }))
-            .child(
-                text_input("flag-type-name")
-                    .state(state.downgrade())
-                    .placeholder(ui::t!(cx, canvas.flagTypes.name))
-                    .caret_color(th.recipes.field.caret)
-                    .w_full(),
-            );
-        let swatches = flag::COLORS.into_iter().enumerate().map(|(i, hex)| {
-            let rgb = ui::color_picker::parse_hex(hex).unwrap_or_default();
-            let target = id.to_owned();
-            ui::controls::swatch(
-                ("flag-color", i),
-                hex,
-                ui::color_picker::srgb(rgb),
-                color == hex,
-                th,
-                layout,
-            )
-            .on_click(move |_, _, cx| flag::recolor_type(&target, hex, cx))
-        });
+        let types = &self.flag.types;
+        let done = types.clone();
         let done =
             ui::label_button("flag-type-done", ui::t!(cx, common.done), false, th, layout)
-                .on_click(cx.listener(|this, _, window, cx| {
-                    this.commit_type_edit(cx);
-                    this.focus_popover(Popover::Flag, window, cx);
-                }));
-        div()
+                .on_click(move |_, _, cx| done.update(cx, |t, cx| t.finish(true, cx)));
+        let swatches = flag::swatches(kind, th, layout);
+        flag::editing_keys(div(), types)
             .flex()
             .flex_col()
             .gap_2()
-            .child(name)
+            .child(div().px_2().children(types.read(cx).field(th, cx)))
             .child(div().flex().flex_wrap().gap_1().children(swatches))
             .child(done)
             .into_any_element()
@@ -392,13 +227,12 @@ impl Chrome {
         let active = flag::resolve(types, &c.session.flag_type).map(|t| t.id.as_str());
         let mut rows = Vec::new();
         for (i, t) in types.iter().enumerate() {
-            if let Some((_, state)) = self.flag.editing.as_ref().filter(|(id, _)| *id == t.id) {
-                rows.push(self.type_editor(&t.id, &t.color, state, th, layout, cx));
+            if self.flag.types.read(cx).is_editing(&t.id) {
+                rows.push(self.type_editor(t, th, layout, cx));
                 continue;
             }
             let glyph = ui::icon(icons::FLAG, th.tokens.space.icon_sm, tint(types, &t.id));
-            let (id, edited, removed) = (t.id.clone(), t.id.clone(), t.id.clone());
-            let name = t.name.clone();
+            let (id, edited, removed) = (t.id.clone(), t.clone(), t.id.clone());
             let pick = ui::menu_item_with(("flag-type", i), glyph, t.name.clone(), th, cx)
                 .flex_1()
                 .aria_selected(active == Some(t.id.as_str()))
@@ -417,7 +251,8 @@ impl Chrome {
             )
             .tooltip(ui::tip(label, None))
             .on_click(cx.listener(move |this, _, window, cx| {
-                this.start_type_edit(edited.clone(), &name, window, cx)
+                let types = &this.flag.types;
+                types.update(cx, |t, cx| t.edit(&edited, window, cx))
             }));
             let remove = (types.len() > 1).then(|| {
                 let label = ui::t!(cx, canvas.flagTypes.remove);
@@ -430,9 +265,10 @@ impl Chrome {
                     layout,
                 )
                 .tooltip(ui::tip(label, None))
-                .on_click(
-                    cx.listener(move |this, _, _, cx| this.remove_type(removed.clone(), cx)),
-                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    let types = &this.flag.types;
+                    types.update(cx, |t, cx| t.remove(removed.clone(), cx))
+                }))
             });
             rows.push(
                 div()

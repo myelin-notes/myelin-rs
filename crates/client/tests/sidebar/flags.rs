@@ -321,7 +321,7 @@ fn types_are_added_named_and_removed_with_their_flags() {
     let mut f = open_page("flags-types");
     f.click("flags-type-add");
     f.app.type_text("Exam");
-    f.click("flags-color-2");
+    f.click("flag-color-2");
     f.app.press("enter");
     f.wait();
     assert_eq!(f.types(), ["Review", "To do", "Exam"]);
@@ -331,11 +331,29 @@ fn types_are_added_named_and_removed_with_their_flags() {
     f.click(&exam);
     assert_eq!(f.types(), ["Review", "To do"], "unused, so without asking");
 
+    // Escape leaves the name as it was, from the field or a colour.
+    f.click("flags-type-add");
+    f.app.type_text("Exam");
+    f.app.press("escape");
+    f.wait();
+    assert_eq!(f.types()[2], "New flag");
+    assert!(!f.app.has("flags-type-popover"));
+    let added = f.app.ui.ids("flags-type-remove-").pop().unwrap();
+    f.click(&added);
+    f.click("flags-type-add");
+    f.app.type_text("Exam");
+    f.app.ui.focus("flag-color-2");
+    f.app.press("escape");
+    f.wait();
+    assert_eq!(f.types()[2], "New flag");
+    let added = f.app.ui.ids("flags-type-remove-").pop().unwrap();
+    f.click(&added);
+
     f.click("flags-type-remove-todo");
-    f.click("flags-type-removal-cancel");
+    f.click("flag-type-remove-cancel");
     assert_eq!((f.types().len(), f.stored().len()), (2, 4));
     f.click("flags-type-remove-todo");
-    f.click("flags-type-removal-confirm");
+    f.click("flag-type-remove-confirm");
     assert_eq!(f.types(), ["Review"]);
     assert_eq!(f.labels(), ["Membrane", ""]);
     assert!(
@@ -383,9 +401,7 @@ fn a_type_of_a_flag_not_yet_saved_asks_before_it_goes() {
     f.click("tab-bar-flags");
     f.click(&format!("flags-type-remove-{added}"));
     assert_eq!(f.types().len(), 3, "it asks first");
-    let confirm = f.app.ui.ids("flag").into_iter();
-    let confirm = confirm.filter(|id| id.ends_with("-confirm")).last();
-    f.click(&confirm.expect("a dialog"));
+    f.click("flag-type-remove-confirm");
     assert_eq!(f.types().len(), 2);
     assert!(!f.labels().contains(&"Late".to_owned()));
 }

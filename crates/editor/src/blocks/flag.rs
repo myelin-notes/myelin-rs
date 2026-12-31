@@ -1,9 +1,10 @@
+mod type_editor;
+
 use gpui::{App, Global, Task};
-use myelin_core::{
-    block::{BlockId, BlockKind},
-    repository::new_uuid,
-};
+use myelin_core::block::{BlockId, BlockKind};
 use serde_json::Value;
+
+pub use type_editor::{Edited, TypeEditor, editing_keys, removal_modal, swatches};
 
 use super::{PrepareCtx, page::widget};
 use crate::{
@@ -76,100 +77,7 @@ pub type TypeTest = Box<dyn Fn(&str) -> bool + Send>;
 
 impl Global for FlagHost {}
 
-pub const COLORS: [&str; 7] = [
-    "#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#a855f7", "#6b7280",
-];
 pub const MAX_TYPES: usize = 8;
-
-/// Adds a type in an unused colour, unless there are already `MAX_TYPES`.
-pub fn add_type(cx: &mut App) -> Option<FlagType> {
-    let mut types = types(cx);
-    if types.len() >= MAX_TYPES {
-        return None;
-    }
-    let color = COLORS
-        .into_iter()
-        .find(|c| types.iter().all(|t| t.color != *c))
-        .unwrap_or(COLORS[0]);
-    let added = FlagType {
-        id: new_uuid(),
-        name: ui::t!(cx, canvas.flagTypes.newFlag).to_string(),
-        color: color.into(),
-    };
-    types.push(added.clone());
-    save_types(&types, cx);
-    Some(added)
-}
-
-/// Keeps the old name if the new one is blank.
-pub fn rename_type(id: &str, name: &str, cx: &mut App) {
-    let name = name.trim();
-    let mut types = types(cx);
-    if let Some(t) = types.iter_mut().find(|t| t.id == id)
-        && !name.is_empty()
-        && name != t.name
-    {
-        t.name = name.to_owned();
-        save_types(&types, cx);
-    }
-}
-
-pub fn recolor_type(id: &str, color: &str, cx: &mut App) {
-    let mut types = types(cx);
-    if let Some(t) = types.iter_mut().find(|t| t.id == id) {
-        t.color = color.into();
-        save_types(&types, cx);
-    }
-}
-
-pub fn drop_type(id: &str, cx: &mut App) {
-    let mut types = types(cx);
-    types.retain(|t| t.id != id);
-    save_types(&types, cx);
-}
-
-/// The saved flags that deleting type `id` takes with it. `None` if that can't be known, which the user is told.
-pub fn users_of(id: &str, cx: &mut App) -> Task<Option<Used>> {
-    let Some(host) = cx.try_global::<FlagHost>().copied() else {
-        return Task::ready(Some(Vec::new()));
-    };
-    let (types, target) = (types(cx), id.to_owned());
-    let used = (host.used)(
-        Box::new(move |of| resolve(&types, of).is_some_and(|t| t.id == target)),
-        cx,
-    );
-    cx.spawn(async move |cx| match used.await {
-        Ok(used) => Some(used),
-        Err(FlagError::Unreadable(names)) => {
-            cx.update(|cx| {
-                let names = names.join(", ");
-                let kept = ui::t!(cx, canvas.flagTypes.kept);
-                let why = ui::t!(cx, canvas.flagTypes.keptDescription, names = names);
-                ui::toast_error(format!("{kept}. {why}"), cx);
-            });
-            None
-        }
-        Err(e) => {
-            cx.update(|cx| e.show(cx));
-            None
-        }
-    })
-}
-
-/// Removes saved flags, telling the user if it couldn't; returns whether it did.
-pub fn remove_flags(flags: Used, cx: &mut App) -> Task<bool> {
-    let Some(host) = cx.try_global::<FlagHost>().copied() else {
-        return Task::ready(true);
-    };
-    let removed = (host.remove)(flags, cx);
-    cx.spawn(async move |cx| match removed.await {
-        Ok(()) => true,
-        Err(e) => {
-            cx.update(|cx| e.show(cx));
-            false
-        }
-    })
-}
 
 fn save_types(types: &[FlagType], cx: &mut App) {
     let value: Value = types

@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use editor::{Used, blocks::flag};
+use editor::blocks::flag::{self, Edited, TypeEditor};
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ColorExt as _, Context, Div, ElementId, Entity,
     FocusHandle, Focusable as _, FontWeight, KeyDownEvent, ListAlignment, ListState,
@@ -64,12 +64,6 @@ struct Menu {
     types: bool,
 }
 
-struct Removal {
-    id: String,
-    name: String,
-    used: Used,
-}
-
 pub struct FlagsPage {
     workspace: Entity<Workspace>,
     store: Entity<LibraryStore>,
@@ -89,13 +83,10 @@ pub struct FlagsPage {
     search: Entity<EditableTextState>,
     menu: Option<Menu>,
     renaming: Option<(BlockId, Renaming)>,
-    /// The type just added, and the field for its name.
-    naming: Option<(String, Entity<EditableTextState>)>,
-    /// Kept while its dialog fades, as is `removal`.
+    type_editor: Entity<TypeEditor>,
+    /// Kept while its dialog fades.
     deleting: Vec<Key>,
     deleting_open: bool,
-    removal: Option<Removal>,
-    removal_open: bool,
     focus: FocusHandle,
     list: ListState,
 }
@@ -173,6 +164,12 @@ impl FlagsPage {
         })
         .detach();
         flag::observe(cx);
+        let type_editor = cx.new(|_| TypeEditor::new());
+        cx.observe(&type_editor, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(&type_editor, window, |_, _, Edited(id), window, cx| {
+            ui::focus(&type_chip_id(id).into(), window, cx)
+        })
+        .detach();
         cx.observe_global::<editor::Insets>(|_, cx| cx.notify())
             .detach();
         Self {
@@ -193,11 +190,9 @@ impl FlagsPage {
             search,
             menu: None,
             renaming: None,
-            naming: None,
+            type_editor,
             deleting: Vec::new(),
             deleting_open: false,
-            removal: None,
-            removal_open: false,
             focus: cx.focus_handle(),
             list: ListState::new(1, ListAlignment::Top, px(200.)),
         }
@@ -206,17 +201,16 @@ impl FlagsPage {
     /// Keeps what was being typed when the page goes.
     pub(crate) fn close(&mut self, cx: &mut Context<Self>) {
         self.end_rename(true, cx);
-        self.end_naming(cx);
+        self.type_editor.update(cx, |t, cx| t.settle(cx));
     }
 
     /// Closes the innermost thing open on the page, if any.
     pub(crate) fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.menu.is_some() {
             self.close_menu(window, cx);
-        } else if self.deleting_open || self.removal_open {
-            (self.deleting_open, self.removal_open) = (false, false);
-        } else if self.naming.is_some() {
-            self.close_naming(window, cx);
+        } else if self.deleting_open {
+            self.deleting_open = false;
+        } else if self.type_editor.update(cx, |t, cx| t.back(cx)) {
         } else if self.renaming.is_some() {
             self.end_rename(false, cx);
             window.focus(&self.focus, cx);
@@ -296,8 +290,8 @@ impl FlagsPage {
             self.unread.clear();
             self.closed.clear();
             self.selected.clear();
-            (self.menu, self.renaming, self.naming) = (None, None, None);
-            (self.deleting_open, self.removal_open) = (false, false);
+            (self.menu, self.renaming, self.deleting_open) = (None, None, false);
+            self.type_editor.update(cx, |t, cx| t.clear(cx));
             (self.loading, self.loaded, self.stale) = (None, false, true);
             self.request(Notes::All, cx);
         }
@@ -498,84 +492,6 @@ impl FlagsPage {
         if std::mem::take(&mut self.deleting_open) {
             self.edit(self.deleting.clone(), FlagEdit::Remove, cx);
         }
-    }
-
-    fn add_type(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.end_naming(cx);
-        let Some(added) = flag::add_type(cx) else {
-            return;
-        };
-        let name =
-            cx.new(|cx| EditableTextState::new(StringStorage::from(added.name.as_str()), cx));
-        name.update(cx, |s, cx| s.select_document(cx));
-        window.focus(&name.focus_handle(cx), cx);
-        self.naming = Some((added.id, name));
-        cx.notify();
-    }
-
-    fn end_naming(&mut self, cx: &mut Context<Self>) {
-        if let Some((id, name)) = self.naming.take() {
-            let name = name.read(cx).as_str().to_owned();
-            flag::rename_type(&id, &name, cx);
-            cx.notify();
-        }
-    }
-
-    fn close_naming(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some((id, _)) = &self.naming {
-            ui::focus(&type_chip_id(id).into(), window, cx);
-            self.end_naming(cx);
-        }
-    }
-
-    /// Asks first if any flags would go with the type.
-    fn remove_type(&mut self, id: String, cx: &mut Context<Self>) {
-        if self
-            .naming
-            .as_ref()
-            .is_some_and(|(naming, _)| *naming == id)
-        {
-            self.end_naming(cx);
-        }
-        let used = flag::users_of(&id, cx);
-        cx.spawn(async move |this, cx| {
-            let Some(used) = used.await else { return };
-            this.update(cx, |this, cx| {
-                if used.is_empty() {
-                    return flag::drop_type(&id, cx);
-                }
-                let types = flag::types(cx);
-                let Some(kind) = types.into_iter().find(|t| t.id == id) else {
-                    return;
-                };
-                this.removal = Some(Removal {
-                    id,
-                    name: kind.name,
-                    used,
-                });
-                this.removal_open = true;
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn confirm_removal(&mut self, cx: &mut Context<Self>) {
-        if !std::mem::take(&mut self.removal_open) {
-            return;
-        }
-        let Some(removal) = &self.removal else { return };
-        let id = removal.id.clone();
-        let removed = flag::remove_flags(removal.used.clone(), cx);
-        // Goes on without the page, or the type would outlive its flags.
-        cx.spawn(async move |_, cx| {
-            if removed.await {
-                cx.update(|cx| flag::drop_type(&id, cx));
-            }
-        })
-        .detach();
-        cx.notify();
     }
 
     fn open_menu(
@@ -973,7 +889,10 @@ impl FlagsPage {
             .justify_center()
             .cursor_pointer()
             .tooltip(ui::tip(label, None))
-            .on_click(cx.listener(move |this, _, _, cx| this.remove_type(removed.clone(), cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let editor = &this.type_editor;
+                editor.update(cx, |t, cx| t.remove(removed.clone(), cx))
+            }))
             .child(icon(icons::CLOSE, px(10.), p.fg_soft));
             // Without a pointer there is no hover to reveal it.
             match touch {
@@ -984,8 +903,8 @@ impl FlagsPage {
                     .focus_visible_style(|s| s.opacity(1.)),
             }
         });
-        let naming = self.naming.as_ref().filter(|(id, _)| *id == kind.id);
-        let popover = naming.map(|(_, name)| self.type_popover(kind, name, th, window, cx));
+        let editing = self.type_editor.read(cx).is_editing(&kind.id);
+        let popover = editing.then(|| self.type_popover(kind, th, window, cx));
         div()
             .group(group)
             .relative()
@@ -1000,15 +919,15 @@ impl FlagsPage {
     fn type_popover(
         &self,
         kind: &flag::FlagType,
-        name: &Entity<EditableTextState>,
         th: &Theme,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let p = &th.tokens.palette;
         let layout = Layout::get(cx);
+        let editor = &self.type_editor;
         let label = ui::t!(cx, canvas.flagTypes.name);
-        let field = ui::named(div(), Role::TextInput, "flags-type-name", label.clone())
+        let field = ui::named(div(), Role::TextInput, "flags-type-name", label)
             .flex()
             .items_center()
             .gap(px(8.))
@@ -1020,36 +939,18 @@ impl FlagsPage {
             .bg(p.card)
             .child(icon(icons::FLAG_FILLED, px(14.), tint(kind)))
             .child(
-                div().flex_1().min_w_0().child(
-                    text_input("flags-type-name-text")
-                        .state(name.downgrade())
-                        .placeholder(label)
-                        .placeholder_color(p.muted)
-                        .caret_color(th.recipes.field.caret)
-                        .selection_color(th.recipes.field.selection)
-                        .whitespace_nowrap()
-                        .w_full(),
-                ),
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .children(editor.read(cx).field(th, cx)),
             );
-        let swatches = flag::COLORS.into_iter().enumerate().map(|(i, hex)| {
-            let rgb = ui::color_picker::parse_hex(hex).unwrap_or_default();
-            let id = kind.id.clone();
-            ui::controls::swatch(
-                ("flags-color", i),
-                hex,
-                ui::color_picker::srgb(rgb),
-                kind.color == hex,
-                th,
-                layout,
-            )
-            .on_click(move |_, _, cx| flag::recolor_type(&id, hex, cx))
-        });
+        let done = editor.clone();
         let done = solid_button("flags-type-done", ui::t!(cx, common.done), None, th, cx)
             .h(px(32.))
             .justify_center()
             .text_size(px(12.))
-            .on_click(cx.listener(|this, _, window, cx| this.close_naming(window, cx)));
-        let body = ui::controls::panel(th)
+            .on_click(move |_, _, cx| done.update(cx, |t, cx| t.finish(true, cx)));
+        let body = flag::editing_keys(ui::controls::panel(th), editor)
             .id("flags-type-popover")
             .role(Role::Dialog)
             .aria_label(ui::t!(cx, canvas.flagTypes.edit))
@@ -1057,34 +958,20 @@ impl FlagsPage {
             .w(px(if layout.comfortable() { 320. } else { 256. }))
             .tab_group()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .capture_action(cx.listener(|this, _: &Enter, window, cx| {
-                cx.stop_propagation();
-                this.close_naming(window, cx);
-            }))
-            .capture_action(cx.listener(|this, _: &Escape, window, cx| {
-                cx.stop_propagation();
-                this.close_naming(window, cx);
-            }))
-            .on_key_down(cx.listener(|this, e: &KeyDownEvent, window, cx| {
-                if e.keystroke.key == "escape" {
-                    cx.stop_propagation();
-                    this.close_naming(window, cx);
-                }
-            }))
             .child(field)
             .child(
                 div()
                     .flex()
                     .items_center()
                     .justify_between()
-                    .children(swatches),
+                    .children(flag::swatches(kind, th, layout)),
             )
             .child(done);
         let pop = ui::EnterAnimation::Pop;
         let body = ui::enter(body, "flags-type-popover-enter", pop, th, window, cx);
-        let me = cx.entity();
-        popup(None, body.into_any_element(), move |window, cx| {
-            me.update(cx, |this, cx| this.close_naming(window, cx))
+        let editor = editor.clone();
+        popup(None, body.into_any_element(), move |_, cx| {
+            editor.update(cx, |t, cx| t.finish(true, cx))
         })
     }
 
@@ -1126,7 +1013,10 @@ impl FlagsPage {
             let label = ui::t!(cx, canvas.flagTypes.addType);
             self.chip("flags-type-add", label.clone(), false, th, cx)
                 .border_dashed()
-                .on_click(cx.listener(|this, _, window, cx| this.add_type(window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| {
+                    let editor = &this.type_editor;
+                    editor.update(cx, |t, cx| t.add(window, cx));
+                }))
                 .child(icon(icons::PLUS, px(14.), p.fg_soft))
                 .child(label)
         });
@@ -1697,27 +1587,7 @@ impl FlagsPage {
             window,
             cx,
         );
-        let removal = self.removal.as_ref().and_then(|r| {
-            let (me, by) = (cx.entity(), cx.entity());
-            ui::controls::confirm_modal(
-                th,
-                layout,
-                "flags-type-removal",
-                self.removal_open,
-                ui::t!(cx, canvas.flagTypes.removeTitle, name = r.name),
-                ui::t!(cx, canvas.flagTypes.removeConfirm),
-                ui::t!(cx, canvas.flagTypes.removeDescription, count = r.used.len()),
-                move |_, cx| {
-                    me.update(cx, |this, cx| {
-                        this.removal_open = false;
-                        cx.notify();
-                    })
-                },
-                move |_, cx| by.update(cx, |this, cx| this.confirm_removal(cx)),
-                window,
-                cx,
-            )
-        });
+        let removal = flag::removal_modal(&self.type_editor, th, layout, window, cx);
         let layer = delete.or(removal)?;
         let layer = div()
             .size_full()
