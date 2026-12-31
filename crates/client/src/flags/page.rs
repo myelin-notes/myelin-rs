@@ -1,4 +1,4 @@
-use std::{collections::HashSet, ops::Range, sync::Arc};
+use std::{collections::HashSet, ops::Range};
 
 use editor::blocks::flag::{self, Edited, TypeEditor};
 use gpui::{
@@ -13,11 +13,11 @@ use gpui_elements::editable_text::{
 };
 use myelin_core::{
     doc::FlagEdit,
-    repository::{FlagRef, NoteFlag, library::Slot},
+    repository::{FlagRef, library::Slot},
 };
 use ui::{Layout, Theme, icon, icons};
 
-use super::tree::{FlagTree, FlagsFilter, Row};
+use super::tree::{FlagList, FlagsFilter, Row};
 use crate::{
     home::{display, solid_button},
     sidebar::{
@@ -68,18 +68,12 @@ pub struct FlagsPage {
     workspace: Entity<Workspace>,
     store: Entity<LibraryStore>,
     repository: SharedRepositoryId,
-    flags: Vec<NoteFlag>,
+    flags: FlagList,
     unread: Vec<String>,
     loaded: bool,
     failed: bool,
     pending: Option<Notes>,
     loading: Option<Task<()>>,
-    types: Vec<flag::FlagType>,
-    tree: FlagTree,
-    /// Something `tree` is made from changed.
-    stale: bool,
-    closed: HashSet<Arc<str>>,
-    selected: HashSet<FlagRef>,
     search: Entity<EditableTextState>,
     menu: Option<Menu>,
     renaming: Option<(FlagRef, Renaming)>,
@@ -130,12 +124,12 @@ impl FlagsPage {
             if this.search.read(cx).as_str() != query {
                 this.search.update(cx, |s, cx| s.emplace(&query, cx));
             }
-            this.stale = true;
+            this.flags.invalidate();
             cx.notify();
         })
         .detach();
         cx.observe(&store, |this, _, cx| {
-            this.stale = true;
+            this.flags.invalidate();
             cx.notify();
         })
         .detach();
@@ -170,17 +164,12 @@ impl FlagsPage {
             workspace,
             store,
             repository: SharedRepositoryId::default(),
-            flags: Vec::new(),
+            flags: FlagList::default(),
             unread: Vec::new(),
             loaded: false,
             failed: false,
             pending: None,
             loading: None,
-            types: Vec::new(),
-            tree: FlagTree::default(),
-            stale: true,
-            closed: HashSet::new(),
-            selected: HashSet::new(),
             search,
             menu: None,
             renaming: None,
@@ -214,7 +203,7 @@ impl FlagsPage {
 
     fn filter(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut FlagsFilter)) {
         change(cx.global_mut::<FlagsFilter>());
-        self.stale = true;
+        self.flags.invalidate();
         cx.notify();
     }
 
@@ -255,17 +244,15 @@ impl FlagsPage {
                 this.loading = None;
                 this.failed = read.is_err();
                 if let Ok((notes, listing)) = read {
-                    let kept = |id: &String| match &notes {
-                        Notes::All => false,
-                        Notes::Some(ids) => !ids.contains(id),
+                    let reread = |id: &str| match &notes {
+                        Notes::All => true,
+                        Notes::Some(ids) => ids.contains(id),
                     };
-                    this.flags.retain(|f| kept(&f.at.canvas));
-                    this.unread.retain(kept);
-                    this.flags.extend(listing.flags);
+                    this.unread.retain(|id| !reread(id));
+                    this.flags.replace(reread, listing.flags);
                     this.unread.extend(listing.unread);
                     this.loaded = true;
                 }
-                this.stale = true;
                 this.load(cx);
                 cx.notify();
             })
@@ -273,45 +260,32 @@ impl FlagsPage {
         }));
     }
 
-    /// Brings `tree` up to date with what it is made from.
+    /// Brings the rows up to date with what they are made from.
     fn refresh(&mut self, cx: &mut Context<Self>) {
         if self.repository.changed(self.store.read(cx).repository()) {
             // Another repository's ids mean nothing here.
-            self.flags.clear();
+            self.flags = FlagList::default();
+            self.flags.invalidate();
             self.unread.clear();
-            self.closed.clear();
-            self.selected.clear();
             (self.menu, self.renaming, self.deletion) = (None, None, None);
             self.type_editor.update(cx, |t, cx| t.clear(cx));
-            (self.loading, self.loaded, self.stale) = (None, false, true);
+            (self.loading, self.loaded) = (None, false);
             self.request(Notes::All, cx);
         }
-        let types = flag::types(cx);
-        if types != self.types {
-            self.types = types;
-            self.stale = true;
-        }
-        if !std::mem::take(&mut self.stale) {
+        self.flags.set_types(flag::types(cx));
+        let library = self.store.read(cx).library();
+        if !self.flags.refresh(library, cx.global::<FlagsFilter>()) {
             return;
         }
-        self.tree = match self.store.read(cx).library() {
-            Some(library) => FlagTree::new(
-                &self.flags,
-                &self.types,
-                library,
-                cx.global::<FlagsFilter>(),
-                &self.closed,
-            ),
-            None => FlagTree::default(),
-        };
-        if matches!(&self.renaming, Some((at, _)) if self.flag(at).is_none()) {
+        if matches!(&self.renaming, Some((at, _)) if self.flags.get(at).is_none()) {
             self.renaming = None;
         }
-        if matches!(&self.menu, Some(Menu::Flag { flag, .. }) if self.flag(flag).is_none()) {
+        if matches!(&self.menu, Some(Menu::Flag { flag, .. }) if self.flags.get(flag).is_none())
+        {
             self.menu = None;
         }
         // The header, then the rows.
-        let len = self.tree.rows.len() + 1;
+        let len = self.flags.tree().rows.len() + 1;
         if self.list.item_count() != len {
             let top = self.list.logical_scroll_top();
             self.list.reset(len);
@@ -319,83 +293,16 @@ impl FlagsPage {
         }
     }
 
-    fn flag(&self, at: &FlagRef) -> Option<&NoteFlag> {
-        self.flags.iter().find(|f| f.at == *at)
-    }
-
-    fn shown(&self, range: Range<usize>) -> impl Iterator<Item = &NoteFlag> {
-        self.tree.visible[range].iter().map(|&i| &self.flags[i])
-    }
-
-    fn count_selected(&self, range: Range<usize>) -> usize {
-        self.shown(range)
-            .filter(|f| self.selected.contains(&f.at))
-            .count()
-    }
-
-    /// Only what the filter shows, so a flag it hides is never edited.
-    fn selection(&self) -> Vec<FlagRef> {
-        let shown = self.shown(0..self.tree.visible.len());
-        let selected = shown.filter(|f| self.selected.contains(&f.at));
-        selected.map(|f| f.at.clone()).collect()
-    }
-
-    fn select(&mut self, flags: Vec<FlagRef>, on: bool) {
-        for flag in flags {
-            if on {
-                self.selected.insert(flag);
-            } else {
-                self.selected.remove(&flag);
-            }
-        }
-    }
-
-    /// Selects all of a group, or of the page without one, or none if all of it already is.
     fn toggle_all(&mut self, group: Option<Slot>, cx: &mut Context<Self>) {
         self.refresh(cx);
-        let range = match group {
-            None => Some(0..self.tree.visible.len()),
-            Some(wanted) => self.tree.rows.iter().find_map(|r| match r {
-                Row::Group { slot, flags, .. } if *slot == wanted => Some(flags.clone()),
-                _ => None,
-            }),
-        };
-        let Some(range) = range else { return };
-        let on = self.count_selected(range.clone()) < range.len();
-        let flags = self.shown(range).map(|f| f.at.clone()).collect();
-        self.select(flags, on);
+        self.flags.toggle_all(group);
         cx.notify();
-    }
-
-    fn toggle_closed(&mut self, id: &Arc<str>, cx: &mut Context<Self>) {
-        if !self.closed.remove(id) {
-            self.closed.insert(id.clone());
-        }
-        self.stale = true;
-        cx.notify();
-    }
-
-    fn toggle_type(&mut self, id: &str, cx: &mut Context<Self>) {
-        let types = self.types.clone();
-        self.filter(cx, |f| {
-            let mut active: Vec<String> = f.active(&types).map(str::to_owned).collect();
-            match active.iter().position(|a| a == id) {
-                Some(at) => drop(active.remove(at)),
-                None => active.push(id.to_owned()),
-            }
-            f.types = active;
-        });
     }
 
     fn edit(&mut self, targets: Vec<FlagRef>, edit: FlagEdit, cx: &mut Context<Self>) {
         if let FlagEdit::Rename(label) = &edit {
             // Shown at once rather than when the note has been written and read again.
-            for flag in &mut self.flags {
-                if targets.contains(&flag.at) {
-                    flag.label = label.clone();
-                }
-            }
-            self.stale = true;
+            self.flags.rename(&targets, label);
         }
         let edited = super::edit(targets.clone(), edit, cx);
         cx.spawn(async move |this, cx| {
@@ -407,7 +314,7 @@ impl FlagsPage {
             this.update(cx, |this, cx| {
                 match done {
                     // The write reports the notes it changed, which reads them again.
-                    Ok(()) => this.select(targets, false),
+                    Ok(()) => this.flags.select(targets, false),
                     Err(_) => {
                         let notes = targets.into_iter().map(|f| f.canvas).collect();
                         this.request(Notes::Some(notes), cx);
@@ -428,7 +335,9 @@ impl FlagsPage {
 
     fn start_rename(&mut self, at: &FlagRef, window: &mut Window, cx: &mut Context<Self>) {
         self.end_rename(true, cx);
-        let Some(flag) = self.flag(at) else { return };
+        let Some(flag) = self.flags.get(at) else {
+            return;
+        };
         let (canvas, label) = (at.canvas.as_str().into(), flag.label.as_str().into());
         let field = Renaming::start(canvas, label, window, cx, |this: &mut Self, cx| {
             this.end_rename(true, cx)
@@ -533,15 +442,11 @@ impl FlagsPage {
         }
         let flag = flag.clone();
         match (keyboard, open) {
-            (true, true) => self.focus_types(self.type_of(&flag), true, window),
+            (true, true) => self.focus_types(self.flags.type_of(&flag), true, window),
             (true, false) => ui::focus(&CHANGE_TYPE.into(), window, cx),
             _ => {}
         }
         cx.notify();
-    }
-
-    fn type_of(&self, flag: &FlagRef) -> Option<&flag::FlagType> {
-        flag::resolve(&self.types, &self.flag(flag)?.type_id)
     }
 
     /// Focuses the menu of types, or for the keyboard the first a flag of type `current` can change to.
@@ -551,7 +456,7 @@ impl FlagsPage {
         keyboard: bool,
         window: &mut Window,
     ) {
-        let first = self.types.iter().find(|t| Some(*t) != current);
+        let first = self.flags.types().iter().find(|t| Some(*t) != current);
         focus_menu(TYPES_MENU, first.filter(|_| keyboard).map(pick_id), window);
     }
 
@@ -562,10 +467,10 @@ impl FlagsPage {
         th: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let current = flag.and_then(|f| self.type_of(f));
+        let current = flag.and_then(|f| self.flags.type_of(f));
         let mut items = Vec::new();
         let mut rows = Vec::new();
-        for t in &self.types {
+        for t in self.flags.types() {
             let glyph = icon(icons::FLAG_FILLED, th.tokens.space.icon_sm, t.tint());
             let item = ui::menu_item_with(pick_id(t), glyph, t.name.clone(), th, cx);
             if current == Some(t) {
@@ -577,7 +482,7 @@ impl FlagsPage {
             rows.push(item.on_click(cx.listener(move |this, _, window, cx| {
                 let flags = match &flag {
                     Some(flag) => vec![flag.clone()],
-                    None => this.selection(),
+                    None => this.flags.selection(),
                 };
                 this.close_menu(window, cx);
                 this.edit(flags, FlagEdit::SetType(id.clone()), cx);
@@ -744,18 +649,21 @@ impl FlagsPage {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let p = &th.tokens.palette;
-        let kind = &self.types[at];
-        let count = self.tree.counts.get(at).copied().unwrap_or(0);
+        let kind = &self.flags.types()[at];
+        let count = self.flags.tree().counts.get(at).copied().unwrap_or(0);
         let (id, removed) = (kind.id.clone(), kind.id.clone());
         let group = SharedString::from(format!("flags-type-group-{id}"));
         let chip = self
             .chip(type_chip_id(&id), kind.name.clone(), pressed, th, cx)
             .aria_toggled(Toggled::from(pressed))
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_type(&id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let types = this.flags.types().to_vec();
+                this.filter(cx, |f| f.toggle_type(&id, &types));
+            }))
             .child(icon(icons::FLAG_FILLED, px(13.), kind.tint()))
             .child(div().max_w(px(160.)).truncate().child(kind.name.clone()))
             .child(div().opacity(0.7).child(count.to_string()));
-        let remove = (self.types.len() > 1).then(|| {
+        let remove = (self.flags.types().len() > 1).then(|| {
             let touch = Layout::get(cx).comfortable();
             let label = ui::t!(cx, canvas.flagTypes.remove);
             let badge = Theme::surface(
@@ -875,7 +783,7 @@ impl FlagsPage {
     ) -> AnyElement {
         let p = &th.tokens.palette;
         let filter = cx.global::<FlagsFilter>().clone();
-        let active: HashSet<&str> = filter.active(&self.types).collect();
+        let active: HashSet<&str> = filter.active(self.flags.types()).collect();
         let (sort, glyph) = sort_name(filter.sort, cx);
         let sort_label = ui::t!(cx, library.sortLabel, label = sort);
         let sort = self
@@ -893,14 +801,18 @@ impl FlagsPage {
             .aria_toggled(Toggled::from(every))
             .on_click(cx.listener(|this, _, _, cx| this.filter(cx, |f| f.types.clear())))
             .child(all_label)
-            .child(div().opacity(0.7).child(self.tree.matched().to_string()));
-        let chips: Vec<_> = (0..self.types.len())
+            .child(
+                div()
+                    .opacity(0.7)
+                    .child(self.flags.tree().matched().to_string()),
+            );
+        let chips: Vec<_> = (0..self.flags.types().len())
             .map(|at| {
-                let pressed = active.contains(&*self.types[at].id);
+                let pressed = active.contains(&*self.flags.types()[at].id);
                 self.type_chip(at, pressed, th, window, cx)
             })
             .collect();
-        let add = (self.types.len() < flag::MAX_TYPES).then(|| {
+        let add = (self.flags.types().len() < flag::MAX_TYPES).then(|| {
             let label = ui::t!(cx, canvas.flagTypes.addType);
             self.chip("flags-type-add", label.clone(), false, th, cx)
                 .border_dashed()
@@ -911,10 +823,10 @@ impl FlagsPage {
                 .child(icon(icons::PLUS, px(14.), p.fg_soft))
                 .child(label)
         });
-        let total = self.tree.visible.len();
+        let total = self.flags.tree().visible.len();
         let select_all = (total > 0).then(|| {
             let label = ui::t!(cx, flagsPage.selectAll);
-            let selected = self.count_selected(0..total);
+            let selected = self.flags.selected_in(self.flags.all());
             let text = match selected {
                 0 => label.clone(),
                 n => ui::t!(cx, flagsPage.selected, count = n),
@@ -1006,11 +918,9 @@ impl FlagsPage {
                 p.destructive_text,
             )
         });
-        let nothing = self.tree.visible.is_empty().then(|| {
-            let any = self
-                .flags
-                .iter()
-                .any(|f| library.slot(&f.at.canvas).is_some());
+        let nothing = self.flags.tree().visible.is_empty().then(|| {
+            let flags = self.flags.flags();
+            let any = flags.iter().any(|f| library.slot(&f.at.canvas).is_some());
             let text = match any {
                 true => ui::t!(cx, flagsPage.noMatches),
                 false => ui::t!(cx, flagsPage.empty),
@@ -1112,7 +1022,7 @@ impl FlagsPage {
         let check = ui::controls::checkbox(
             SharedString::from(format!("flags-group-check-{id}")),
             name.clone(),
-            toggled(self.count_selected(flags), count),
+            toggled(self.flags.selected_in(flags), count),
             th,
             Layout::get(cx),
         )
@@ -1130,7 +1040,10 @@ impl FlagsPage {
                 cx,
             )
             .aria_expanded(open)
-            .on_click(cx.listener(move |this, _, _, cx| this.toggle_closed(&id, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.flags.toggle_closed(&id);
+                cx.notify();
+            }))
             .child(icon(chevron, px(13.), p.muted))
             .child(icon(glyph, px(15.), color))
             .child(
@@ -1162,14 +1075,14 @@ impl FlagsPage {
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
         let p = &th.tokens.palette;
-        let flag = &self.flags[self.tree.visible[at]];
-        let kind = flag::resolve(&self.types, &flag.type_id)?;
+        let flag = self.flags.shown(at..at + 1).next()?;
+        let kind = flag::resolve(self.flags.types(), &flag.type_id)?;
         let (key, untitled) = (flag.at.clone(), ui::t!(cx, canvas.flags.untitled));
         let label: SharedString = match flag.label.is_empty() {
             true => untitled.clone(),
             false => flag.label.clone().into(),
         };
-        let selected = self.selected.contains(&key);
+        let selected = self.flags.is_selected(&key);
         let toggle = key.clone();
         let check = ui::controls::checkbox(
             SharedString::from(format!("flags-check-{}/{}", key.canvas, key.id)),
@@ -1179,7 +1092,7 @@ impl FlagsPage {
             Layout::get(cx),
         )
         .on_click(cx.listener(move |this, _, _, cx| {
-            this.select(vec![toggle.clone()], !selected);
+            this.flags.select([toggle.clone()], !selected);
             cx.notify();
         }));
         let glyph = icon(icons::FLAG_FILLED, px(14.), kind.tint());
@@ -1287,7 +1200,7 @@ impl FlagsPage {
         let (side, top) = (vw.clamp(18., 52.), vw.clamp(28., 52.));
         let content = match ix.checked_sub(1) {
             None => Some(self.header(&th, window, cx)),
-            Some(row) => match self.tree.rows.get(row).cloned() {
+            Some(row) => match self.flags.tree().rows.get(row).cloned() {
                 Some(Row::Group {
                     slot,
                     depth,
@@ -1305,7 +1218,7 @@ impl FlagsPage {
             .px(px(side))
             .when(ix == 0, |d| d.pt(px(top)))
             // Past the bar for the selection.
-            .when(ix == self.tree.rows.len(), |d| d.pb(px(96.)))
+            .when(ix == self.flags.tree().rows.len(), |d| d.pb(px(96.)))
             .child(
                 div()
                     .w_full()
@@ -1366,12 +1279,12 @@ impl FlagsPage {
             icons::TRASH,
             true,
         )
-        .on_click(cx.listener(|this, _, _, cx| this.ask_delete(this.selection(), cx)));
+        .on_click(cx.listener(|this, _, _, cx| this.ask_delete(this.flags.selection(), cx)));
         let clear_label = ui::t!(cx, common.clear);
         let clear = button("flags-bulk-clear", clear_label.clone(), icons::CLOSE, false)
             .tooltip(ui::tip(clear_label, None))
             .on_click(cx.listener(|this, _, _, cx| {
-                this.selected.clear();
+                this.flags.clear_selection();
                 cx.notify();
             }));
         let menu = picking.then(|| {
@@ -1472,7 +1385,7 @@ impl Render for FlagsPage {
             .map(|i| i.0.clone())
             .unwrap_or_default();
         let safe = insets.safe_area;
-        let selected = self.count_selected(0..self.tree.visible.len());
+        let selected = self.flags.selected_in(self.flags.all());
         let bulk = (selected > 0).then(|| self.bulk_bar(selected, &th, window, cx));
         // One opened by the pointer goes where that was.
         let menu = matches!(&self.menu, Some(Menu::Flag { at: Some(_), .. }))

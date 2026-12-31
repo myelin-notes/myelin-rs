@@ -2,7 +2,7 @@
 
 use std::{collections::HashSet, sync::Arc};
 
-use client::flags::{FlagTree, FlagsFilter, Row};
+use client::flags::{FlagList, FlagTree, FlagsFilter, Row};
 use editor::blocks::flag::FlagType;
 use myelin_core::{
     block::BlockId,
@@ -37,17 +37,17 @@ fn library() -> Library {
 
 fn flags() -> Vec<NoteFlag> {
     [
-        ("Loose", "a", "todo"),
-        ("Lecture 2", "b", "todo"),
-        ("Syllabus", "c", "review"),
-        ("Lecture 11", "d", "deleted"),
-        ("Lecture 2", "e", "review"),
-        ("gone", "f", "todo"),
+        ("Loose", 1, "a", "todo"),
+        ("Lecture 2", 1, "b", "todo"),
+        ("Syllabus", 1, "c", "review"),
+        ("Lecture 11", 1, "d", "deleted"),
+        ("Lecture 2", 2, "e", "review"),
+        ("gone", 1, "f", "todo"),
     ]
-    .map(|(canvas, label, type_id)| NoteFlag {
+    .map(|(canvas, id, label, type_id)| NoteFlag {
         at: FlagRef {
             canvas: canvas.into(),
-            id: BlockId::from_u128(1),
+            id: BlockId::from_u128(id),
         },
         type_id: type_id.into(),
         label: label.into(),
@@ -152,4 +152,42 @@ fn the_query_reaches_folder_names_and_counts_ignore_the_picked_types() {
         outline(&l, &tree(&l, &filter, &[]))[1..],
         [" Syllabus: c", "  c"]
     );
+}
+
+#[test]
+fn a_selection_outlives_a_filter_but_only_what_shows_is_acted_on() {
+    let l = library();
+    let mut filter = FlagsFilter::default();
+    let mut list = FlagList::default();
+    list.set_types(types());
+    list.replace(|_| true, flags());
+    assert!(list.refresh(Some(&l), &filter));
+    assert!(!list.refresh(Some(&l), &filter), "nothing changed");
+    let selected = |list: &FlagList| -> String {
+        let flags = list.selection();
+        flags.iter().map(|f| &*list.get(f).unwrap().label).collect()
+    };
+
+    // "b" has the same id as flags in other notes.
+    let math = l.slot("Math");
+    list.toggle_all(math);
+    assert_eq!(selected(&list), "bed");
+    list.toggle_all(None);
+    assert_eq!(selected(&list), "bedca", "some were, so all are");
+
+    filter.toggle_type("todo", &types());
+    list.invalidate();
+    list.refresh(Some(&l), &filter);
+    assert_eq!(selected(&list), "ba");
+    list.toggle_all(math);
+    assert_eq!(selected(&list), "a");
+
+    filter.toggle_type("todo", &types());
+    list.invalidate();
+    list.refresh(Some(&l), &filter);
+    assert_eq!(selected(&list), "edca");
+
+    list.replace(|note| note == "Lecture 11", Vec::new());
+    list.refresh(Some(&l), &filter);
+    assert_eq!(selected(&list), "eca");
 }

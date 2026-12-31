@@ -12,7 +12,7 @@ use myelin_core::{
 use serde_json::Value;
 
 pub use page::FlagsPage;
-pub use tree::{FlagTree, FlagsFilter, Row};
+pub use tree::{FlagList, FlagTree, FlagsFilter, Row};
 
 use crate::{
     sync::{self, RepositorySync},

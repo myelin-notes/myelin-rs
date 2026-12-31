@@ -7,7 +7,7 @@ use std::{
 use editor::blocks::flag::{self, FlagType};
 use gpui::Global;
 use myelin_core::repository::{
-    NoteFlag,
+    FlagRef, NoteFlag,
     library::{Library, Slot, SortMode},
 };
 
@@ -37,6 +37,15 @@ impl FlagsFilter {
     pub fn active<'a>(&'a self, types: &'a [FlagType]) -> impl Iterator<Item = &'a str> {
         let exists = |id: &&str| types.iter().any(|t| t.id == *id);
         self.types.iter().map(String::as_str).filter(exists)
+    }
+
+    pub fn toggle_type(&mut self, id: &str, types: &[FlagType]) {
+        let mut active: Vec<String> = self.active(types).map(str::to_owned).collect();
+        match active.iter().position(|a| a == id) {
+            Some(at) => drop(active.remove(at)),
+            None => active.push(id.to_owned()),
+        }
+        self.types = active;
     }
 }
 
@@ -172,5 +181,139 @@ impl FlagTree {
     /// Flags matching the query, whichever types are picked.
     pub fn matched(&self) -> usize {
         self.counts.iter().sum()
+    }
+}
+
+/// The flags read so far, and which are shown and selected. No gpui views here.
+#[derive(Default)]
+pub struct FlagList {
+    flags: Vec<NoteFlag>,
+    types: Vec<FlagType>,
+    tree: FlagTree,
+    closed: HashSet<Arc<str>>,
+    /// Kept while the filter hides them.
+    selected: HashSet<FlagRef>,
+    /// Something `tree` is made from changed.
+    stale: bool,
+}
+
+impl FlagList {
+    pub fn types(&self) -> &[FlagType] {
+        &self.types
+    }
+
+    pub fn tree(&self) -> &FlagTree {
+        &self.tree
+    }
+
+    pub fn flags(&self) -> &[NoteFlag] {
+        &self.flags
+    }
+
+    pub fn get(&self, at: &FlagRef) -> Option<&NoteFlag> {
+        self.flags.iter().find(|f| f.at == *at)
+    }
+
+    pub fn type_of(&self, at: &FlagRef) -> Option<&FlagType> {
+        flag::resolve(&self.types, &self.get(at)?.type_id)
+    }
+
+    /// Replaces the flags of the notes that `reread` picks.
+    pub fn replace(&mut self, reread: impl Fn(&str) -> bool, with: Vec<NoteFlag>) {
+        self.flags.retain(|f| !reread(&f.at.canvas));
+        self.flags.extend(with);
+        self.stale = true;
+    }
+
+    pub fn set_types(&mut self, types: Vec<FlagType>) {
+        if types != self.types {
+            self.types = types;
+            self.stale = true;
+        }
+    }
+
+    pub fn rename(&mut self, flags: &[FlagRef], label: &str) {
+        for flag in self.flags.iter_mut().filter(|f| flags.contains(&f.at)) {
+            flag.label = label.to_owned();
+        }
+        self.stale = true;
+    }
+
+    /// The library or the filter changed.
+    pub fn invalidate(&mut self) {
+        self.stale = true;
+    }
+
+    /// Brings the tree up to date, and says whether it had to.
+    pub fn refresh(&mut self, library: Option<&Library>, filter: &FlagsFilter) -> bool {
+        if !std::mem::take(&mut self.stale) {
+            return false;
+        }
+        self.tree = library.map_or_else(FlagTree::default, |library| {
+            FlagTree::new(&self.flags, &self.types, library, filter, &self.closed)
+        });
+        true
+    }
+
+    pub fn toggle_closed(&mut self, id: &Arc<str>) {
+        if !self.closed.remove(id) {
+            self.closed.insert(id.clone());
+        }
+        self.stale = true;
+    }
+
+    /// Every flag the filter shows, as a range of `FlagTree::visible`.
+    pub fn all(&self) -> Range<usize> {
+        0..self.tree.visible.len()
+    }
+
+    pub fn shown(&self, range: Range<usize>) -> impl Iterator<Item = &NoteFlag> {
+        self.tree.visible[range].iter().map(|&i| &self.flags[i])
+    }
+
+    pub fn is_selected(&self, at: &FlagRef) -> bool {
+        self.selected.contains(at)
+    }
+
+    pub fn selected_in(&self, range: Range<usize>) -> usize {
+        self.shown(range)
+            .filter(|f| self.is_selected(&f.at))
+            .count()
+    }
+
+    /// Only what the filter shows, so a flag it hides is never edited.
+    pub fn selection(&self) -> Vec<FlagRef> {
+        let shown = self.shown(self.all());
+        let selected = shown.filter(|f| self.is_selected(&f.at));
+        selected.map(|f| f.at.clone()).collect()
+    }
+
+    pub fn select(&mut self, flags: impl IntoIterator<Item = FlagRef>, on: bool) {
+        for flag in flags {
+            if on {
+                self.selected.insert(flag);
+            } else {
+                self.selected.remove(&flag);
+            }
+        }
+    }
+
+    pub fn clear_selection(&mut self) {
+        self.selected.clear();
+    }
+
+    /// Selects all of a group, or of the list without one, or none if all of it already is.
+    pub fn toggle_all(&mut self, group: Option<Slot>) {
+        let range = match group {
+            None => Some(self.all()),
+            Some(wanted) => self.tree.rows.iter().find_map(|r| match r {
+                Row::Group { slot, flags, .. } if *slot == wanted => Some(flags.clone()),
+                _ => None,
+            }),
+        };
+        let Some(range) = range else { return };
+        let on = self.selected_in(range.clone()) < range.len();
+        let flags: Vec<_> = self.shown(range).map(|f| f.at.clone()).collect();
+        self.select(flags, on);
     }
 }
