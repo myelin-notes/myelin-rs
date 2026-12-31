@@ -26,6 +26,10 @@ pub const CASES: &[(&str, fn())] = &[
         a_type_added_while_another_is_named_keeps_both,
     ),
     (
+        "a_type_of_a_flag_not_yet_saved_asks_before_it_goes",
+        a_type_of_a_flag_not_yet_saved_asks_before_it_goes,
+    ),
+    (
         "the_page_follows_notes_and_says_which_it_cannot_read",
         the_page_follows_notes_and_says_which_it_cannot_read,
     ),
@@ -153,6 +157,12 @@ impl Flags {
         types
             .map(|t| t["name"].as_str().unwrap().to_owned())
             .collect()
+    }
+
+    fn stored_type_id(&self, at: usize) -> String {
+        let repo = Repository::open(FsStorage(root(&self.data))).unwrap();
+        let types = &repo.settings().flag_types;
+        types[at]["id"].as_str().unwrap().to_owned()
     }
 
     /// The names of the rows, without their checkboxes.
@@ -346,6 +356,38 @@ fn a_type_added_while_another_is_named_keeps_both() {
     f.app.type_text("exam");
     f.click("flag-type-add");
     assert_eq!(f.types(), ["exam", "To do", "New flag"]);
+}
+
+fn a_type_of_a_flag_not_yet_saved_asks_before_it_goes() {
+    let mut f = open_page("flags-unsaved");
+    f.click("flags-type-add");
+    f.app.press("enter");
+    f.wait();
+    let ribosome = f.cells(f.ribosome);
+    f.click(&ribosome);
+    let added = f.stored_type_id(2);
+    let editor = f.app.editor.clone();
+    let of = added.clone();
+    f.app.ui.cx.update(|cx| {
+        editor.update(cx, |e, cx| {
+            e.edit_canvas(cx, |doc, _| {
+                let layer = doc.layers()[0].id;
+                let kind = BlockKind::Flag {
+                    type_id: of,
+                    label: "Late".into(),
+                };
+                doc.add_block(layer, [0.; 4], kind).unwrap();
+            })
+        })
+    });
+    f.click("tab-bar-flags");
+    f.click(&format!("flags-type-remove-{added}"));
+    assert_eq!(f.types().len(), 3, "it asks first");
+    let confirm = f.app.ui.ids("flag").into_iter();
+    let confirm = confirm.filter(|id| id.ends_with("-confirm")).last();
+    f.click(&confirm.expect("a dialog"));
+    assert_eq!(f.types().len(), 2);
+    assert!(!f.labels().contains(&"Late".to_owned()));
 }
 
 fn the_page_follows_notes_and_says_which_it_cannot_read() {

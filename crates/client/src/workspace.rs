@@ -154,6 +154,14 @@ pub fn editors(cx: &App) -> Vec<Entity<Editor>> {
         .collect()
 }
 
+/// Queues a save of every note with unsaved edits, in every window.
+pub fn save_open_notes(cx: &mut App) {
+    let all = cx.try_global::<Workspaces>().map(|w| w.0.clone());
+    for workspace in all.unwrap_or_default() {
+        workspace.update(cx, |w, cx| w.capture_all(Why::Leave, cx));
+    }
+}
+
 /// `None` in a window without a library, such as a settings test.
 pub fn of(window: WindowId, cx: &App) -> Option<Entity<Workspace>> {
     let all = &cx.try_global::<Workspaces>()?.0;
@@ -906,10 +914,7 @@ impl Workspace {
                 }
                 self.pane_mut(self.focused).tabs.clear();
                 self.show_active(self.focused, window, cx);
-                let keys: Vec<u64> = self.notes.iter().map(|n| n.key).collect();
-                for key in keys {
-                    self.capture(key, Why::Leave, cx);
-                }
+                self.capture_all(Why::Leave, cx);
                 self.prune(cx);
                 self.close_if_empty(window, cx);
             }

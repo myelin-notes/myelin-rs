@@ -20,6 +20,7 @@ pub use tree::{FlagTree, FlagsFilter, Row};
 
 use crate::{
     sync::{self, RepositorySync},
+    workspace,
     writer::Touched,
 };
 
@@ -57,6 +58,7 @@ fn not_open() -> FlagError {
 }
 
 fn used(test: TypeTest, cx: &mut App) -> Task<Result<Used, FlagError>> {
+    workspace::save_open_notes(cx);
     let sync = sync::global(cx);
     let sync = sync.read(cx);
     let Some(repo) = sync.repository().cloned() else {

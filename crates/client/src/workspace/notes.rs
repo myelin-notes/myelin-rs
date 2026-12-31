@@ -49,6 +49,13 @@ impl Workspace {
         self.notes.iter().position(|n| n.key == key)
     }
 
+    pub(super) fn capture_all(&mut self, why: Why, cx: &mut Context<Self>) {
+        let keys: Vec<u64> = self.notes.iter().map(|n| n.key).collect();
+        for key in keys {
+            self.capture(key, why, cx);
+        }
+    }
+
     pub(super) fn capture(&mut self, key: u64, why: Why, cx: &mut Context<Self>) {
         let Some(i) = self.index(key) else { return };
         let note = &mut self.notes[i];
