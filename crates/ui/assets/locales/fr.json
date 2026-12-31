@@ -500,7 +500,8 @@
       "other": "Supprimer {count} drapeaux ?"
     },
     "deleteDescription": "Ils seront retirés de leurs notes.",
-    "editFailed": "Impossible de mettre à jour les drapeaux"
+    "editFailed": "Impossible de mettre à jour les drapeaux",
+    "unreadNotes": "Ces notes n’ont pas pu être lues, leurs drapeaux ne sont donc pas affichés : {names}"
   },
   "graph": {
     "title": "Graphe",
@@ -1231,7 +1232,9 @@
         "one": "{count} drapeau utilise ce type. Il sera aussi supprimé de vos notes.",
         "other": "{count} drapeaux utilisent ce type. Ils seront aussi supprimés de vos notes."
       },
-      "removeConfirm": "Supprimer"
+      "removeConfirm": "Supprimer",
+      "kept": "Le type de drapeau n’a pas été supprimé",
+      "keptDescription": "Ces notes n’ont pas pu être lues et l’utilisent peut-être encore : {names}"
     },
     "toolbar": {
       "clickForOptions": "cliquez pour les options",
@@ -1629,5 +1632,9 @@
     },
     "forceQuit": "Quitter quand même",
     "forceQuitHint": "Les modifications non synchronisées restent en attente et seront réessayées au prochain lancement."
+  },
+  "unreadableNotes": {
+    "title": "Aucun lien ni drapeau n’a été modifié",
+    "description": "Ces notes sont illisibles : {names}. Restaurez une version antérieure ou supprimez-les, puis réessayez."
   }
 }

@@ -500,7 +500,8 @@
       "other": "Delete {count} flags?"
     },
     "deleteDescription": "They will be removed from their notes.",
-    "editFailed": "Could not update flags"
+    "editFailed": "Could not update flags",
+    "unreadNotes": "These notes couldn’t be read, so their flags aren’t shown: {names}"
   },
   "graph": {
     "title": "Graph",
@@ -1231,7 +1232,9 @@
         "one": "{count} flag uses this type. It will be deleted from your notes too.",
         "other": "{count} flags use this type. They will be deleted from your notes too."
       },
-      "removeConfirm": "Delete"
+      "removeConfirm": "Delete",
+      "kept": "The flag type was not deleted",
+      "keptDescription": "These notes couldn’t be read and may still use it: {names}"
     },
     "toolbar": {
       "clickForOptions": "click for options",
@@ -1629,5 +1632,9 @@
     },
     "forceQuit": "Quit anyway",
     "forceQuitHint": "Unsynced changes stay queued and will retry next launch."
+  },
+  "unreadableNotes": {
+    "title": "No links or flags were changed",
+    "description": "These notes can’t be read: {names}. Restore an earlier version of them or delete them, then try again."
   }
 }

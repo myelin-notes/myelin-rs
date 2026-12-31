@@ -499,7 +499,8 @@
       "other": "{count} bayrak silinsin mi?"
     },
     "deleteDescription": "Notlarından kaldırılacaklar.",
-    "editFailed": "Bayraklar güncellenemedi"
+    "editFailed": "Bayraklar güncellenemedi",
+    "unreadNotes": "Şu notlar okunamadığı için bayrakları gösterilmiyor: {names}"
   },
   "graph": {
     "title": "Grafik",
@@ -1230,7 +1231,9 @@
         "one": "{count} bayrak bu türü kullanıyor. Notlarınızdan da silinecek.",
         "other": "{count} bayrak bu türü kullanıyor. Notlarınızdan da silinecekler."
       },
-      "removeConfirm": "Sil"
+      "removeConfirm": "Sil",
+      "kept": "Bayrak türü silinmedi",
+      "keptDescription": "Şu notlar okunamadı ve bu türü hâlâ kullanıyor olabilir: {names}"
     },
     "toolbar": {
       "clickForOptions": "seçenekler için tıklayın",
@@ -1628,5 +1631,9 @@
     },
     "forceQuit": "Yine de çık",
     "forceQuitHint": "Eşitlenmemiş değişiklikler sırada kalır ve bir sonraki açılışta yeniden denenir."
+  },
+  "unreadableNotes": {
+    "title": "Hiçbir bağlantı veya bayrak değiştirilmedi",
+    "description": "Şu notlar okunamıyor: {names}. Önceki bir sürümünü geri yükleyin veya silin, sonra yeniden deneyin."
   }
 }

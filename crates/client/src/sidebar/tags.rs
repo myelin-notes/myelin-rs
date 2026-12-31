@@ -559,16 +559,12 @@ impl Sidebar {
                     this.end_add_tag(false, cx);
                     ui::focus(&"sidebar-tags-add".into(), window, cx);
                 }))
-                .child(
-                    text_input("sidebar-tag-input-text")
-                        .state(adding.input.downgrade())
-                        .placeholder(ui::t!(cx, library.semanticTags.placeholder))
-                        .placeholder_color(p.muted)
-                        .caret_color(th.recipes.field.caret)
-                        .selection_color(th.recipes.field.selection)
-                        .whitespace_nowrap()
-                        .w_full(),
-                ),
+                .child(ui::controls::text_field(
+                    "sidebar-tag-input-text",
+                    &adding.input,
+                    ui::t!(cx, library.semanticTags.placeholder),
+                    th,
+                )),
         )
         .into_any_element()
     }

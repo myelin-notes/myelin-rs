@@ -9,7 +9,7 @@ use myelin_core::{
     repository::{Snapshot, remote::oauth::now_ms, storage::write_atomic},
 };
 
-use super::{Replaced, Workspace};
+use super::{OpenState, Replaced, Workspace, Workspaces};
 use crate::{
     panes::PaneId,
     sync::SharedRepository,
@@ -47,6 +47,13 @@ pub(super) struct Note {
 impl Workspace {
     pub(super) fn index(&self, key: u64) -> Option<usize> {
         self.notes.iter().position(|n| n.key == key)
+    }
+
+    pub(super) fn capture_all(&mut self, why: Why, cx: &mut Context<Self>) {
+        let keys: Vec<u64> = self.notes.iter().map(|n| n.key).collect();
+        for key in keys {
+            self.capture(key, why, cx);
+        }
     }
 
     pub(super) fn capture(&mut self, key: u64, why: Why, cx: &mut Context<Self>) {
@@ -123,6 +130,45 @@ impl Workspace {
             }
         }
         self.prune(cx);
+    }
+
+    /// Tells the other windows that a note they may show too has changed: they share its file, not its document.
+    fn stored(&self, id: &str, cx: &mut Context<Self>) {
+        let all = cx.global::<Workspaces>().0.iter();
+        let others: Vec<_> = all.filter(|w| **w != cx.entity()).cloned().collect();
+        for other in others {
+            other.update(cx, |w, cx| {
+                for pane in &mut w.panes {
+                    pane.reread |= matches!(&pane.state, OpenState::Loading(of, _) if of == id);
+                }
+                let notes = w.notes.iter().filter(|n| n.id == id);
+                for key in notes.map(|n| n.key).collect::<Vec<_>>() {
+                    w.merge(key, cx);
+                }
+            });
+        }
+    }
+
+    /// Stores everything now, on this thread: for quitting, and for a mobile app going to the background.
+    pub fn flush(&mut self, quitting: bool, cx: &mut Context<Self>) {
+        let keys: Vec<u64> = self.notes.iter().map(|n| n.key).collect();
+        for key in keys {
+            let Some(i) = self.index(key) else { continue };
+            let view = self.notes[i].view.clone();
+            if quitting {
+                if view.recording(cx) {
+                    view.stop_recording(cx);
+                }
+                view.end_editing(cx);
+            }
+            self.record_camera(key, cx);
+            let why = if quitting { Why::Quit } else { Why::Leave };
+            self.capture(key, why, cx);
+        }
+        self.viewport_timer = None;
+        self.write_viewports(cx);
+        self.store.update(cx, |s, cx| s.commit_deletes(cx));
+        self.sync.read(cx).drain();
     }
 
     pub(super) fn edited(&mut self, key: u64, cx: &mut Context<Self>) {

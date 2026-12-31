@@ -1,6 +1,10 @@
+mod type_editor;
+
 use gpui::{App, Global, Task};
-use myelin_core::block::{BlockId, BlockKind};
+use myelin_core::{block::BlockKind, repository::FlagRef};
 use serde_json::Value;
+
+pub use type_editor::{Edited, TypeEditor, editing_keys, removal_modal, swatches};
 
 use super::{PrepareCtx, page::widget};
 use crate::{
@@ -39,35 +43,53 @@ pub fn set_flag_types(value: Value, cx: &mut App) {
 #[derive(Clone, Copy)]
 pub struct FlagHost {
     pub save_types: fn(Value, &mut App),
-    /// Saved flags, as (canvas, block), whose type id passes the test.
-    pub used: fn(TypeTest, &mut App) -> Task<Result<Used, String>>,
-    pub remove: fn(Used, &mut App) -> Task<Result<(), String>>,
+    /// Saved flags whose type id passes the test.
+    pub used: fn(TypeTest, &mut App) -> Task<Result<Vec<FlagRef>, FlagError>>,
+    pub remove: fn(Vec<FlagRef>, &mut App) -> Task<Result<(), FlagError>>,
 }
 
-/// Flags as (canvas id, block id).
-pub type Used = Vec<(String, BlockId)>;
+/// Why flags across notes were left alone.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FlagError {
+    /// Names the notes that can't be read.
+    Unreadable(Vec<String>),
+    Failed(String),
+}
+
+impl FlagError {
+    /// Tells the user an edit was not made.
+    pub fn show(&self, cx: &mut App) {
+        let text = match self {
+            Self::Unreadable(names) => format!(
+                "{}. {}",
+                ui::t!(cx, unreadableNotes.title),
+                ui::t!(cx, unreadableNotes.description, names = names.join(", "))
+            ),
+            Self::Failed(e) => format!("{}: {e}", ui::t!(cx, flagsPage.editFailed)),
+        };
+        ui::toast_error(text, cx);
+    }
+}
+
 pub type TypeTest = Box<dyn Fn(&str) -> bool + Send>;
 
 impl Global for FlagHost {}
 
-pub const COLORS: [&str; 7] = [
-    "#ef4444", "#f97316", "#eab308", "#22c55e", "#3b82f6", "#a855f7", "#6b7280",
-];
-pub const FREE_TYPES: usize = 2;
 pub const MAX_TYPES: usize = 8;
 
-pub(crate) fn save_types(types: &[FlagType], cx: &mut App) {
-    let value = types
+fn save_types(types: &[FlagType], cx: &mut App) {
+    let value: Value = types
         .iter()
         .map(|t| serde_json::json!({ "id": t.id, "name": t.name, "color": t.color }))
         .collect();
-    match cx.try_global::<FlagHost>().copied() {
-        Some(host) => (host.save_types)(value, cx),
-        None => set_flag_types(value, cx),
+    // Not left to the host, whose answer comes too late for an edit made right after this one.
+    set_flag_types(value.clone(), cx);
+    if let Some(host) = cx.try_global::<FlagHost>().copied() {
+        (host.save_types)(value, cx);
     }
 }
 
-pub(crate) fn observe<T: 'static>(cx: &mut gpui::Context<T>) {
+pub fn observe<T: 'static>(cx: &mut gpui::Context<T>) {
     cx.observe_global::<Definitions>(|_, cx| cx.notify())
         .detach();
 }
@@ -111,14 +133,27 @@ pub fn parse(value: &Value) -> Vec<FlagType> {
 }
 
 /// Unknown ids (deleted elsewhere, flags from before types) fall back to the first type.
+pub fn index_of(types: &[FlagType], id: &str) -> Option<usize> {
+    let found = types.iter().position(|t| t.id == id);
+    found.or((!types.is_empty()).then_some(0))
+}
+
 pub fn resolve<'a>(types: &'a [FlagType], id: &str) -> Option<&'a FlagType> {
-    types.iter().find(|t| t.id == id).or_else(|| types.first())
+    index_of(types, id).map(|i| &types[i])
+}
+
+impl FlagType {
+    fn rgb(&self) -> [u8; 3] {
+        ui::color_picker::parse_hex(&self.color).unwrap_or(DEFAULT_COLOR)
+    }
+
+    pub fn tint(&self) -> gpui::Hsla {
+        ui::color_picker::srgb(self.rgb())
+    }
 }
 
 pub fn color(types: &[FlagType], id: &str) -> [u8; 3] {
-    resolve(types, id)
-        .and_then(|t| ui::color_picker::parse_hex(&t.color))
-        .unwrap_or(DEFAULT_COLOR)
+    resolve(types, id).map_or(DEFAULT_COLOR, FlagType::rgb)
 }
 
 /// World rect of the icon for a flag at `point`: the same size on screen at every zoom.

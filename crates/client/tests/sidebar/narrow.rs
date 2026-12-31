@@ -106,7 +106,7 @@ impl Desk {
         self.settle();
     }
 
-    fn long_press(&mut self, id: &str) {
+    pub fn long_press(&mut self, id: &str) {
         let at = self.center(id);
         self.touch(TouchPhase::Started, at);
         self.pass(Duration::from_millis(700));

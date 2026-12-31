@@ -374,9 +374,18 @@ impl Sidebar {
 
     fn page_title(&self, th: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let width = window.viewport_size().width.as_f32();
-        // A tablet has the top bar's button; a phone has only this one.
-        let settings = (Layout::get(cx).form_factor == FormFactor::Phone).then(|| {
-            header_button(
+        // A tablet has the top bar's buttons; a phone has only these.
+        let buttons = (Layout::get(cx).form_factor == FormFactor::Phone).then(|| {
+            let flags = header_button(
+                "library-flags",
+                ui::t!(cx, flagsPage.title),
+                icons::FLAG,
+                th,
+                cx,
+            )
+            .size(px(36.))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Flags)));
+            let settings = header_button(
                 "library-settings",
                 ui::t!(cx, tabBar.settings),
                 icons::SETTINGS,
@@ -384,7 +393,13 @@ impl Sidebar {
                 cx,
             )
             .size(px(36.))
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Settings)))
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(SidebarEvent::Settings)));
+            div()
+                .flex()
+                .flex_none()
+                .gap(px(4.))
+                .child(flags)
+                .child(settings)
         });
         div()
             .flex()
@@ -399,7 +414,7 @@ impl Sidebar {
                 th,
                 width,
             ))
-            .children(settings)
+            .children(buttons)
     }
 
     fn page_header(&self, th: &Theme, cx: &mut Context<Self>) -> Div {

@@ -149,6 +149,8 @@ pub struct CanvasView {
     pub(crate) area: Option<Area>,
     /// What the last frame drew for.
     drawn: Option<Area>,
+    /// A flag to centre once the area it is centred in is known.
+    go_to: Option<BlockId>,
     /// Mouse buttons pressed on this canvas and not yet released, one bit each.
     held: u8,
     /// Stands in for the GPU's page renderer so headless tests reach page controls.
@@ -410,6 +412,15 @@ impl NoteView {
         });
     }
 
+    /// Centres a flag, zoomed in to at least 100%, as the parent next lays the canvas out: until then its area is that of
+    /// when it was last on screen.
+    pub fn focus_flag(&self, id: BlockId, cx: &mut App) {
+        self.0.update(cx, |c, cx| {
+            c.go_to = Some(id);
+            cx.notify();
+        });
+    }
+
     /// Whether a text or formula box is open, whose input would overwrite a merged change.
     pub fn typing_in_box(&self, cx: &App) -> bool {
         let c = self.0.read(cx);
@@ -517,6 +528,9 @@ impl CanvasView {
         }
         if let Some(a) = area {
             self.session.view = a.shown;
+            if let Some(flag) = self.go_to.take() {
+                self.session.focus_flag(&self.doc, flag);
+            }
         }
     }
 
@@ -600,6 +614,7 @@ impl CanvasView {
             gpu: None,
             area: None,
             drawn: None,
+            go_to: None,
             held: 0,
             headless_page: None,
             edit: Edit::default(),

@@ -157,12 +157,17 @@ fn presses(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> gpui::Subsc
     })
 }
 
-fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrome> {
+fn chrome(
+    canvas: &Entity<CanvasView>,
+    window: &Window,
+    cx: &mut Context<Editor>,
+) -> Entity<Chrome> {
     let style = cx.new(|cx| CanvasStyleEditor::canvas(canvas.clone(), cx));
     let canvas = canvas.clone();
     cx.new(|cx| {
         cx.subscribe(&canvas, Chrome::on_canvas).detach();
         Chrome {
+            flag: flag::State::new(&canvas, window, cx),
             style,
             style_trigger: Rc::default(),
             canvas,
@@ -170,7 +175,6 @@ fn chrome(canvas: &Entity<CanvasView>, cx: &mut Context<Editor>) -> Entity<Chrom
             picker: None,
             picker_open: false,
             picker_target: None,
-            flag: Default::default(),
             latex_edit: None,
             embed: None,
             ink_menu: Cell::new(false),
@@ -188,7 +192,7 @@ impl Editor {
             c.take_input(cx);
         });
         Self {
-            chrome: chrome(&canvas, cx),
+            chrome: chrome(&canvas, window, cx),
             _pressed: presses(&canvas, cx),
             canvas,
             drawn_area: None,
@@ -253,7 +257,7 @@ impl Editor {
             view.0
                 .update(cx, |to, cx| to.adopt(from, window, owner, cx))
         });
-        self.chrome = chrome(&self.canvas, cx);
+        self.chrome = chrome(&self.canvas, window, cx);
         self._pressed = presses(&self.canvas, cx);
         cx.notify();
         NoteView(previous)
@@ -449,7 +453,8 @@ impl Render for Chrome {
             .child(self.status(c, &th, layout, window, cx))
             .children(self.flags_chip(c, &th, layout, window, cx));
         let color = self.color_modal(&th, layout, window, cx);
-        let removal = self.flag_removal_modal(&th, layout, window, cx);
+        let removal =
+            crate::blocks::flag::removal_modal(&self.flag.types, &th, layout, window, cx);
         let modals = (color.is_some() || removal.is_some())
             .then(|| over(shown).children(color).children(removal));
         div()

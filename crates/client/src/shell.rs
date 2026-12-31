@@ -12,13 +12,8 @@ mod layout;
 mod library;
 mod single;
 
-use editor::Editor;
-use gpui::{
-    App, Div, Entity, IntoElement, Role, Window, WindowControlArea, div, prelude::*, px,
-};
+use gpui::{App, Div, IntoElement, Role, Window, WindowControlArea, div, prelude::*, px};
 use ui::{Layout, Theme, icon, icons};
-
-use crate::settings::Settings;
 
 #[cfg(not(target_family = "wasm"))]
 pub use library::{LibraryShell, bind_keys};
@@ -27,33 +22,6 @@ pub use single::EditorShell;
 // Short enough on macOS that the overlaid traffic lights centre in it.
 pub const HEIGHT: f32 = if cfg!(target_os = "macos") { 32. } else { 40. };
 const TRAFFIC_LIGHT_INSET: f32 = if cfg!(target_os = "macos") { 78. } else { 0. };
-
-/// The settings page over a pane, or over the whole of an `EditorShell`.
-struct Page {
-    settings: Entity<Settings>,
-    open: bool,
-}
-
-impl Page {
-    fn new(editor: Entity<Editor>, cx: &mut App) -> Self {
-        Self {
-            settings: cx.new(|cx| Settings::new(editor, cx)),
-            open: false,
-        }
-    }
-
-    /// Whether that changed anything.
-    fn set(&mut self, open: bool, cx: &mut App) -> bool {
-        if self.open == open {
-            return false;
-        }
-        self.open = open;
-        if !open {
-            self.settings.update(cx, |s, cx| s.closed(cx));
-        }
-        true
-    }
-}
 
 fn safe_area(cx: &App) -> gpui::Edges<gpui::Pixels> {
     cx.try_global::<editor::Insets>()

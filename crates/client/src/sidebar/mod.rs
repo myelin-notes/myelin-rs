@@ -22,7 +22,6 @@ use gpui::{
 use gpui_elements::editable_text::{
     EditableTextState, StringStorage, TextChanged,
     actions::{Enter, Escape, NavDown, NavUp},
-    text_input,
 };
 use myelin_core::repository::{
     RepositoryConfig,
@@ -34,7 +33,8 @@ pub use column::{column, resize_handle};
 pub(crate) use dialogs::Dialogs;
 pub use dnd::HOVER_OPEN;
 pub(crate) use menu::{
-    Act, Entry, ItemKind, Then, focus_menu, item_entries, popup, template_entries, templates,
+    Act, Entry, ItemKind, Then, flyout, focus_menu, item_entries, menu_separator,
+    opens_submenu, popup, popup_at, template_entries, templates,
 };
 pub(crate) use naming::Renaming;
 use naming::{New, Unnamed};
@@ -74,8 +74,9 @@ pub enum SidebarEvent {
     /// A note was asked for, so whatever covers the canvas should go.
     Opened,
     RepositorySettings,
-    /// The page's own settings button, on phones.
+    /// The page's own buttons, on phones.
     Settings,
+    Flags,
     /// Escape in the empty search field, which would otherwise keep it to itself.
     Dismiss,
 }
@@ -123,12 +124,22 @@ fn stored_width(cx: &App) -> f32 {
         .map_or(DEFAULT_WIDTH, |w| w.clamp(MIN_WIDTH, MAX_WIDTH))
 }
 
-fn sort_name(sort: SortMode, cx: &App) -> (SharedString, &'static str) {
+/// How a list is sorted, in words and as a glyph.
+pub(crate) fn sort_name(sort: SortMode, cx: &App) -> (SharedString, &'static str) {
     match sort {
         SortMode::NameAsc => (ui::t!(cx, library.sortModes.name_asc), icons::SORT_A_Z),
         SortMode::NameDesc => (ui::t!(cx, library.sortModes.name_desc), icons::SORT_Z_A),
         SortMode::Modified => (ui::t!(cx, library.sortModes.modified), icons::CLOCK),
         SortMode::Created => (ui::t!(cx, library.sortModes.created), icons::CALENDAR_PLUS),
+    }
+}
+
+pub(crate) fn next_sort(sort: SortMode) -> SortMode {
+    match sort {
+        SortMode::NameAsc => SortMode::NameDesc,
+        SortMode::NameDesc => SortMode::Modified,
+        SortMode::Modified => SortMode::Created,
+        SortMode::Created => SortMode::NameAsc,
     }
 }
 
@@ -434,7 +445,7 @@ impl Sidebar {
         }
         let key = e.keystroke.key.as_str();
         let m = e.keystroke.modifiers;
-        if (key == "f10" && m.shift) || key == "menu" {
+        if ui::opens_menu(&e.keystroke) {
             cx.stop_propagation();
             return self.open_cursor_menu(window, cx);
         }
@@ -579,12 +590,7 @@ impl Sidebar {
     }
 
     fn cycle_sort(&mut self, cx: &mut Context<Self>) {
-        self.sort = match self.sort {
-            SortMode::NameAsc => SortMode::NameDesc,
-            SortMode::NameDesc => SortMode::Modified,
-            SortMode::Modified => SortMode::Created,
-            SortMode::Created => SortMode::NameAsc,
-        };
+        self.sort = next_sort(self.sort);
         self.rebuild(cx);
     }
 
@@ -601,15 +607,59 @@ impl Sidebar {
     }
 }
 
-fn header_button(
+/// The field a list is searched with; `clear` empties it.
+pub(crate) fn search_box(
     id: &'static str,
+    input: &Entity<EditableTextState>,
+    label: SharedString,
+    clear: impl Fn(&mut Window, &mut App) + 'static,
+    th: &Theme,
+    window: &Window,
+    cx: &App,
+) -> gpui::Stateful<Div> {
+    let p = &th.tokens.palette;
+    let focused = input.focus_handle(cx).is_focused(window);
+    let part = |part: &str| SharedString::from(format!("{id}-{part}"));
+    let clear = (!input.read(cx).as_str().is_empty()).then(|| {
+        let label = ui::t!(cx, common.clear);
+        header_button(part("clear"), label, icons::CLOSE, th, cx)
+            .on_click(move |_, window, cx| clear(window, cx))
+    });
+    ui::named(div(), Role::SearchInput, id, label.clone())
+        .flex()
+        .items_center()
+        .gap(px(8.))
+        .h(px(34.))
+        .px(px(10.))
+        .rounded(px(10.))
+        .border_1()
+        .bg(if focused { p.card } else { p.card.opacity(0.7) })
+        .border_color(if focused { p.signal_ink } else { p.border })
+        .child(icon(
+            icons::SEARCH,
+            px(14.),
+            if focused { p.signal_ink } else { p.muted },
+        ))
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .text_color(p.fg)
+                .child(ui::controls::text_field(part("text"), input, label, th)),
+        )
+        .children(clear)
+}
+
+fn header_button(
+    id: impl Into<ElementId>,
     label: SharedString,
     glyph: &'static str,
     th: &Theme,
     cx: &App,
 ) -> gpui::Stateful<Div> {
-    ui::mini_button(id, label.clone(), glyph, false, th, Layout::get(cx))
-        .track_focus(&ui::focus_handle(&id.into(), cx))
+    let id = id.into();
+    ui::mini_button(id.clone(), label.clone(), glyph, false, th, Layout::get(cx))
+        .track_focus(&ui::focus_handle(&id, cx))
         .size(px(24.))
         .rounded(px(6.))
         .tooltip(ui::tip(label, None))
@@ -656,51 +706,15 @@ impl Sidebar {
     }
 
     fn search_field(&self, th: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
-        let p = &th.tokens.palette;
-        let focused = self.search.focus_handle(cx).is_focused(window);
-        let label = ui::t!(cx, sidebar.searchPlaceholder);
-        let typed = !self.search.read(cx).as_str().is_empty();
         let paged = self.page.shown;
-        let clear = typed.then(|| {
-            header_button(
-                "sidebar-search-clear",
-                ui::t!(cx, common.clear),
-                icons::CLOSE,
-                th,
-                cx,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.clear_search(cx)))
-        });
-        let field = ui::named(div(), Role::SearchInput, "sidebar-search", label.clone())
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .h(px(if paged { 48. } else { 34. }))
-            .px(px(if paged { 14. } else { 10. }))
-            .rounded(px(if paged { 16. } else { 10. }))
-            .when(paged, |d| d.text_size(px(16.)))
-            .border_1()
-            .bg(p.card.opacity(0.7))
-            .border_color(if focused { p.signal_ink } else { p.border })
-            .when(focused, |d| d.bg(p.card))
-            .child(icon(
-                icons::SEARCH,
-                px(14.),
-                if focused { p.signal_ink } else { p.muted },
-            ))
-            .child(
-                div().flex_1().min_w_0().text_color(p.fg).child(
-                    text_input("sidebar-search-text")
-                        .state(self.search.downgrade())
-                        .placeholder(label)
-                        .placeholder_color(p.muted)
-                        .caret_color(th.recipes.field.caret)
-                        .selection_color(th.recipes.field.selection)
-                        .whitespace_nowrap()
-                        .w_full(),
-                ),
-            )
-            .children(clear);
+        let label = ui::t!(cx, sidebar.searchPlaceholder);
+        let me = cx.entity();
+        let clear =
+            move |_: &mut Window, cx: &mut App| me.update(cx, |this, cx| this.clear_search(cx));
+        let field = search_box("sidebar-search", &self.search, label, clear, th, window, cx)
+            .when(paged, |d| {
+                d.h(px(48.)).px(px(14.)).rounded(px(16.)).text_size(px(16.))
+            });
         div()
             .flex_none()
             // The first Escape empties the field; the next is the drawer's.

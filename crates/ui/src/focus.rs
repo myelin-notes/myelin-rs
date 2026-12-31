@@ -6,8 +6,8 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, Div, Element, ElementId, FocusHandle, Global, GlobalElementId,
-    InspectorElementId, LayoutId, MouseButton, Pixels, SharedString, Stateful, WeakFocusHandle,
-    Window, prelude::*,
+    InspectorElementId, Keystroke, LayoutId, MouseButton, Pixels, SharedString, Stateful,
+    WeakFocusHandle, Window, prelude::*,
 };
 
 use crate::{Theme, theme::Shadow};
@@ -51,6 +51,11 @@ pub(crate) fn install(cx: &mut App) {
         }
     })
     .detach();
+}
+
+/// Whether a key asks for the menu of what has focus.
+pub fn opens_menu(key: &Keystroke) -> bool {
+    (key.key == "f10" && key.modifiers.shift) || key.key == "menu"
 }
 
 /// The focus handle for the control with this id, the same one every frame, so a control's siblings can move focus to it.

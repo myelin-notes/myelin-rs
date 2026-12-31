@@ -1,16 +1,22 @@
-use std::collections::{HashMap, HashSet};
+mod page;
+mod tree;
 
-use editor::{FlagHost, TypeTest};
+use std::io;
+
+use editor::{FlagError, FlagHost, TypeTest};
 use gpui::{App, Entity, Task};
 use myelin_core::{
-    block::BlockId,
     doc::FlagEdit,
-    repository::{SettingKind, remote::oauth::now_ms},
+    repository::{FlagRef, SettingKind, UnreadableNotes, remote::oauth::now_ms},
 };
 use serde_json::Value;
 
+pub use page::FlagsPage;
+pub use tree::{FlagList, FlagTree, FlagsFilter, Row};
+
 use crate::{
     sync::{self, RepositorySync},
+    workspace,
     writer::Touched,
 };
 
@@ -36,42 +42,61 @@ fn save_types(types: Value, cx: &mut App) {
     });
 }
 
-const NOT_OPEN: &str = "the repository is not open";
+fn error(e: io::Error) -> FlagError {
+    match e.get_ref().and_then(|e| e.downcast_ref()) {
+        Some(UnreadableNotes(names)) => FlagError::Unreadable(names.clone()),
+        None => FlagError::Failed(e.to_string()),
+    }
+}
 
-fn used(test: TypeTest, cx: &mut App) -> Task<Result<Vec<(String, BlockId)>, String>> {
+fn not_open() -> FlagError {
+    FlagError::Failed("the repository is not open".into())
+}
+
+fn used(test: TypeTest, cx: &mut App) -> Task<Result<Vec<FlagRef>, FlagError>> {
+    workspace::save_open_notes(cx);
     let sync = sync::global(cx);
     let sync = sync.read(cx);
     let Some(repo) = sync.repository().cloned() else {
-        return Task::ready(Err(NOT_OPEN.into()));
+        return Task::ready(Err(not_open()));
     };
     // Queued, so it sees the saves made before it.
-    let listed = sync.write(cx, repo, |r| Ok((r.list_flags(), Touched::default())));
+    let listed = sync.run(cx, move || {
+        let repo = repo.lock().unwrap();
+        let listing = repo.list_flags();
+        let name = |id: &String| repo.get(id).map(|n| n.name.clone());
+        let unread: Vec<_> = listing.unread.iter().filter_map(name).collect();
+        match unread.is_empty() {
+            true => Ok(listing.flags),
+            false => Err(FlagError::Unreadable(unread)),
+        }
+    });
     cx.background_executor().spawn(async move {
         let flags = listed
             .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| FlagError::Failed(e.to_string()))??;
         Ok(flags
             .into_iter()
             .filter(|f| test(&f.type_id))
-            .map(|f| (f.canvas, f.id))
+            .map(|f| f.at)
             .collect())
     })
 }
 
-fn remove(flags: Vec<(String, BlockId)>, cx: &mut App) -> Task<Result<(), String>> {
+fn remove(flags: Vec<FlagRef>, cx: &mut App) -> Task<Result<(), FlagError>> {
+    edit(flags, FlagEdit::Remove, cx)
+}
+
+/// Edits saved flags, in every note or, if one of them can't be read, in none.
+pub fn edit(flags: Vec<FlagRef>, edit: FlagEdit, cx: &mut App) -> Task<Result<(), FlagError>> {
     let sync = sync::global(cx);
     let sync = sync.read(cx);
     let Some(repo) = sync.repository().cloned() else {
-        return Task::ready(Err(NOT_OPEN.into()));
+        return Task::ready(Err(not_open()));
     };
-    let removed = sync.write(cx, repo, move |r| {
-        let mut targets: HashMap<String, HashSet<BlockId>> = HashMap::new();
-        for (canvas, id) in flags {
-            targets.entry(canvas).or_default().insert(id);
-        }
+    let edited = sync.write(cx, repo, move |r| {
         let canvases: Vec<String> = r
-            .edit_flags(&targets, &FlagEdit::Remove, now_ms())?
+            .edit_flags(&flags, &edit, now_ms())?
             .into_iter()
             .map(|(canvas, _)| canvas)
             .collect();
@@ -83,9 +108,9 @@ fn remove(flags: Vec<(String, BlockId)>, cx: &mut App) -> Task<Result<(), String
         Ok(((), touched))
     });
     cx.background_executor().spawn(async move {
-        removed
+        edited
             .await
-            .map_err(|e| e.to_string())?
-            .map_err(|e| e.to_string())
+            .map_err(|e| FlagError::Failed(e.to_string()))?
+            .map_err(error)
     })
 }

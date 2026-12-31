@@ -234,7 +234,7 @@ impl Sidebar {
         let th = Theme::get(cx);
         let workspace = self.workspace.read(cx);
         let current = match workspace.state() {
-            OpenState::Loading(id) | OpenState::Failed(id, _) => Some(id.clone()),
+            OpenState::Loading(id, _) | OpenState::Failed(id, _) => Some(id.clone()),
             _ => workspace.current().map(str::to_owned),
         };
         let keyboard = self.focus.is_focused(window) && window.last_input_was_keyboard();
