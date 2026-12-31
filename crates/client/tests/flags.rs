@@ -7,7 +7,7 @@ use editor::blocks::flag::FlagType;
 use myelin_core::{
     block::BlockId,
     repository::{
-        Entry, Manifest, Node, NodeKind, NoteFlag,
+        Entry, FlagRef, Manifest, Node, NodeKind, NoteFlag,
         library::{Library, SortMode},
     },
 };
@@ -45,8 +45,10 @@ fn flags() -> Vec<NoteFlag> {
         ("gone", "f", "todo"),
     ]
     .map(|(canvas, label, type_id)| NoteFlag {
-        canvas: canvas.into(),
-        id: BlockId::from_u128(1),
+        at: FlagRef {
+            canvas: canvas.into(),
+            id: BlockId::from_u128(1),
+        },
         type_id: type_id.into(),
         label: label.into(),
     })

@@ -137,7 +137,7 @@ impl Flags {
             .into_iter()
             .map(|f| {
                 (
-                    repo.get(&f.canvas).unwrap().name.clone(),
+                    repo.get(&f.at.canvas).unwrap().name.clone(),
                     f.label,
                     f.type_id,
                 )

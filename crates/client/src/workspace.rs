@@ -15,7 +15,11 @@ use gpui::{
     App, AppContext, AppLifecyclePhase, Context, Entity, EventEmitter, Global, Task, Window,
     WindowId,
 };
-use myelin_core::{block::BlockId, doc::Document, repository::NodeKind};
+use myelin_core::{
+    block::BlockId,
+    doc::Document,
+    repository::{FlagRef, NodeKind},
+};
 use ui::Layout;
 
 use notes::Note;
@@ -365,16 +369,10 @@ impl Workspace {
     }
 
     /// As `open_note`, then goes to one of the note's flags.
-    pub fn open_flag(
-        &mut self,
-        id: &str,
-        flag: BlockId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        self.open_note(id, window, cx);
+    pub fn open_flag(&mut self, flag: &FlagRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.open_note(&flag.canvas, window, cx);
         let pane = self.focused;
-        self.pane_mut(pane).flag = Some(flag);
+        self.pane_mut(pane).flag = Some(flag.id);
         self.go_to_flag(pane, cx);
     }
 

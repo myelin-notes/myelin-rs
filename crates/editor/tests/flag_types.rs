@@ -1,14 +1,11 @@
-use std::{
-    cell::RefCell,
-    collections::{HashMap, HashSet},
-};
+use std::{cell::RefCell, collections::HashSet};
 
-use editor::{Editor, FlagError, FlagHost, TypeTest, Used, session::Session};
+use editor::{Editor, FlagError, FlagHost, TypeTest, session::Session};
 use gpui::{App, AppContext as _, Task, point, px};
 use myelin_core::{
-    block::{BlockId, BlockKind},
+    block::BlockKind,
     doc::{Document, FlagEdit},
-    repository::{MemStorage, Node, NodeKind, Repository, SettingKind},
+    repository::{FlagRef, MemStorage, Node, NodeKind, Repository, SettingKind},
 };
 use serde_json::Value;
 use ui::testing::{Harness, run};
@@ -26,7 +23,7 @@ fn save_types(value: Value, cx: &mut App) {
     editor::set_flag_types(value, cx);
 }
 
-fn used(test: TypeTest, _: &mut App) -> Task<Result<Used, FlagError>> {
+fn used(test: TypeTest, _: &mut App) -> Task<Result<Vec<FlagRef>, FlagError>> {
     let listing = repo(|r| r.list_flags());
     if !listing.unread.is_empty() {
         return Task::ready(Err(FlagError::Unreadable(listing.unread)));
@@ -35,16 +32,12 @@ fn used(test: TypeTest, _: &mut App) -> Task<Result<Used, FlagError>> {
         .flags
         .into_iter()
         .filter(|f| test(&f.type_id))
-        .map(|f| (f.canvas, f.id))
+        .map(|f| f.at)
         .collect()))
 }
 
-fn remove(flags: Used, _: &mut App) -> Task<Result<(), FlagError>> {
-    let mut targets: HashMap<String, HashSet<BlockId>> = HashMap::new();
-    for (canvas, id) in flags {
-        targets.entry(canvas).or_default().insert(id);
-    }
-    repo(|r| r.edit_flags(&targets, &FlagEdit::Remove, 9)).unwrap();
+fn remove(flags: Vec<FlagRef>, _: &mut App) -> Task<Result<(), FlagError>> {
+    repo(|r| r.edit_flags(&flags, &FlagEdit::Remove, 9)).unwrap();
     Task::ready(Ok(()))
 }
 

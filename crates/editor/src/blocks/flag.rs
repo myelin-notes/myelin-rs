@@ -1,7 +1,7 @@
 mod type_editor;
 
 use gpui::{App, Global, Task};
-use myelin_core::block::{BlockId, BlockKind};
+use myelin_core::{block::BlockKind, repository::FlagRef};
 use serde_json::Value;
 
 pub use type_editor::{Edited, TypeEditor, editing_keys, removal_modal, swatches};
@@ -43,9 +43,9 @@ pub fn set_flag_types(value: Value, cx: &mut App) {
 #[derive(Clone, Copy)]
 pub struct FlagHost {
     pub save_types: fn(Value, &mut App),
-    /// Saved flags, as (canvas, block), whose type id passes the test.
-    pub used: fn(TypeTest, &mut App) -> Task<Result<Used, FlagError>>,
-    pub remove: fn(Used, &mut App) -> Task<Result<(), FlagError>>,
+    /// Saved flags whose type id passes the test.
+    pub used: fn(TypeTest, &mut App) -> Task<Result<Vec<FlagRef>, FlagError>>,
+    pub remove: fn(Vec<FlagRef>, &mut App) -> Task<Result<(), FlagError>>,
 }
 
 /// Why flags across notes were left alone.
@@ -71,8 +71,6 @@ impl FlagError {
     }
 }
 
-/// Flags as (canvas id, block id).
-pub type Used = Vec<(String, BlockId)>;
 pub type TypeTest = Box<dyn Fn(&str) -> bool + Send>;
 
 impl Global for FlagHost {}

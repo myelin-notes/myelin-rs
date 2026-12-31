@@ -1,17 +1,13 @@
 mod page;
 mod tree;
 
-use std::{
-    collections::{HashMap, HashSet},
-    io,
-};
+use std::io;
 
-use editor::{FlagError, FlagHost, TypeTest, Used};
+use editor::{FlagError, FlagHost, TypeTest};
 use gpui::{App, Entity, Task};
 use myelin_core::{
-    block::BlockId,
     doc::FlagEdit,
-    repository::{SettingKind, UnreadableNotes, remote::oauth::now_ms},
+    repository::{FlagRef, SettingKind, UnreadableNotes, remote::oauth::now_ms},
 };
 use serde_json::Value;
 
@@ -57,7 +53,7 @@ fn not_open() -> FlagError {
     FlagError::Failed("the repository is not open".into())
 }
 
-fn used(test: TypeTest, cx: &mut App) -> Task<Result<Used, FlagError>> {
+fn used(test: TypeTest, cx: &mut App) -> Task<Result<Vec<FlagRef>, FlagError>> {
     workspace::save_open_notes(cx);
     let sync = sync::global(cx);
     let sync = sync.read(cx);
@@ -82,29 +78,25 @@ fn used(test: TypeTest, cx: &mut App) -> Task<Result<Used, FlagError>> {
         Ok(flags
             .into_iter()
             .filter(|f| test(&f.type_id))
-            .map(|f| (f.canvas, f.id))
+            .map(|f| f.at)
             .collect())
     })
 }
 
-fn remove(flags: Used, cx: &mut App) -> Task<Result<(), FlagError>> {
+fn remove(flags: Vec<FlagRef>, cx: &mut App) -> Task<Result<(), FlagError>> {
     edit(flags, FlagEdit::Remove, cx)
 }
 
 /// Edits saved flags, in every note or, if one of them can't be read, in none.
-pub fn edit(flags: Used, edit: FlagEdit, cx: &mut App) -> Task<Result<(), FlagError>> {
+pub fn edit(flags: Vec<FlagRef>, edit: FlagEdit, cx: &mut App) -> Task<Result<(), FlagError>> {
     let sync = sync::global(cx);
     let sync = sync.read(cx);
     let Some(repo) = sync.repository().cloned() else {
         return Task::ready(Err(not_open()));
     };
     let edited = sync.write(cx, repo, move |r| {
-        let mut targets: HashMap<String, HashSet<BlockId>> = HashMap::new();
-        for (canvas, id) in flags {
-            targets.entry(canvas).or_default().insert(id);
-        }
         let canvases: Vec<String> = r
-            .edit_flags(&targets, &edit, now_ms())?
+            .edit_flags(&flags, &edit, now_ms())?
             .into_iter()
             .map(|(canvas, _)| canvas)
             .collect();

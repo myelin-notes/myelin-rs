@@ -13,11 +13,16 @@ pub fn new_uuid() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub struct NoteFlag {
-    /// The canvas node holding the flag; duplicated canvases repeat block ids.
+/// A saved flag's place. Duplicated canvases repeat block ids, so an id alone is not enough.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct FlagRef {
     pub canvas: String,
     pub id: BlockId,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteFlag {
+    pub at: FlagRef,
     pub type_id: String,
     pub label: String,
 }
@@ -77,8 +82,10 @@ impl<S: Storage> Repository<S> {
                 }
             };
             let flags = doc.flag_blocks().map(|(block, type_id, label)| NoteFlag {
-                canvas: id.to_owned(),
-                id: block,
+                at: FlagRef {
+                    canvas: id.to_owned(),
+                    id: block,
+                },
                 type_id: type_id.to_owned(),
                 label: label.to_owned(),
             });
@@ -87,14 +94,18 @@ impl<S: Storage> Repository<S> {
         out
     }
 
-    /// Edits flags addressed by canvas and block id in one commit, returning the update for each changed canvas.
+    /// Edits flags in one commit, returning the update for each changed canvas.
     /// Changes nothing if any of the canvases can't be read; the error then holds `UnreadableNotes`.
     pub fn edit_flags(
         &mut self,
-        targets: &HashMap<String, HashSet<BlockId>>,
+        flags: &[FlagRef],
         edit: &FlagEdit,
         now: u64,
     ) -> io::Result<Vec<(String, Vec<u8>)>> {
+        let mut targets: HashMap<&str, HashSet<BlockId>> = HashMap::new();
+        for flag in flags {
+            targets.entry(&flag.canvas).or_default().insert(flag.id);
+        }
         let mut c = Change::default();
         let mut updates = Vec::new();
         let mut unread = BTreeSet::new();
@@ -112,7 +123,7 @@ impl<S: Storage> Repository<S> {
                 .session(Document::FORMAT)
                 .map_err(invalid)?
                 .state_vector();
-            if doc.edit_flags(ids, edit) == 0 {
+            if doc.edit_flags(&ids, edit) == 0 {
                 continue;
             }
             let update = doc
@@ -121,7 +132,7 @@ impl<S: Storage> Repository<S> {
                 .update_since(&before);
             let node = self.live(canvas)?;
             self.stage_document(&mut c, node, &doc, now)?;
-            updates.push((canvas.clone(), update));
+            updates.push((canvas.to_owned(), update));
         }
         if !unread.is_empty() {
             let names = UnreadableNotes(unread.into_iter().collect());

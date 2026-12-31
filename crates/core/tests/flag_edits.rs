@@ -1,10 +1,11 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 
 use myelin_core::{
     block::{BlockId, BlockKind},
     doc::{Document, ElementHandle, FlagEdit},
     repository::{
-        FsStorage, MemStorage, Node, NodeKind, OpKind, Repository, Storage, UnreadableNotes,
+        FlagRef, FsStorage, MemStorage, Node, NodeKind, OpKind, Repository, Storage,
+        UnreadableNotes,
     },
 };
 
@@ -27,6 +28,13 @@ fn flags(d: &Document) -> Vec<(BlockId, String, String)> {
         .collect();
     out.sort_by_key(|f| *f.0.as_bytes());
     out
+}
+
+fn at(canvas: &str, id: BlockId) -> FlagRef {
+    FlagRef {
+        canvas: canvas.into(),
+        id,
+    }
 }
 
 fn save(repo: &mut Repository<impl Storage>, id: &str, d: &Document) {
@@ -62,11 +70,7 @@ fn bulk_edits_reach_only_the_listed_flags_past_locks_and_merge_into_an_open_canv
     open.enable_canvas_history();
     let unsaved = flag(&mut open, "y");
 
-    let targets = HashMap::from([
-        ("a".to_owned(), HashSet::from([locked])),
-        ("b".to_owned(), HashSet::from([second])),
-        ("gone".to_owned(), HashSet::from([second])),
-    ]);
+    let targets = [at("a", locked), at("b", second), at("gone", second)];
     let mut apply = |edit: FlagEdit, open: &mut Document| {
         let updates = repo.edit_flags(&targets, &edit, 3).unwrap();
         assert_eq!(updates.len(), 2);
@@ -91,7 +95,7 @@ fn bulk_edits_reach_only_the_listed_flags_past_locks_and_merge_into_an_open_canv
 
     let (saved, _) = apply(FlagEdit::SetType("z".into()), &mut open);
     let (_, listed) = apply(FlagEdit::Rename("new".into()), &mut open);
-    let of = |id| listed.iter().find(|f| f.id == id).unwrap();
+    let of = |id| listed.iter().find(|f| f.at.id == id).unwrap();
     assert_eq!((&*of(second).type_id, &*of(second).label), ("z", "new"));
     assert_eq!((&*of(unlisted).type_id, &*of(unlisted).label), ("x", "old"));
     assert!(saved.is_locked(&ElementHandle::Block(locked)));
@@ -126,9 +130,7 @@ fn an_unreadable_canvas_is_reported_and_stops_an_edit_before_it_changes_anything
     assert_eq!(listing.unread, ["broken", "empty"]);
     assert_eq!(listing.flags.len(), 2);
 
-    let targets = ["a", "broken", "b", "empty"]
-        .map(|c| (c.to_owned(), HashSet::from([id])))
-        .into();
+    let targets = ["a", "broken", "b", "empty"].map(|c| at(c, id));
     let error = repo.edit_flags(&targets, &FlagEdit::Remove, 3).unwrap_err();
     let named = error.get_ref().unwrap().downcast_ref::<UnreadableNotes>();
     assert_eq!(named.unwrap().0, ["broken", "empty"]);

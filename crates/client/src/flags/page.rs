@@ -1,8 +1,4 @@
-use std::{
-    collections::{HashMap, HashSet},
-    ops::Range,
-    sync::Arc,
-};
+use std::{collections::HashSet, ops::Range, sync::Arc};
 
 use editor::blocks::flag::{self, Edited, TypeEditor};
 use gpui::{
@@ -17,9 +13,8 @@ use gpui_elements::editable_text::{
     text_input,
 };
 use myelin_core::{
-    block::BlockId,
     doc::FlagEdit,
-    repository::{NoteFlag, library::Slot},
+    repository::{FlagRef, NoteFlag, library::Slot},
 };
 use ui::{Layout, Theme, icon, icons};
 
@@ -42,9 +37,6 @@ const CHANGE_TYPE: &str = "flags-menu-type";
 const DELETE: &str = "flags-menu-delete";
 const BULK_TYPE: &str = "flags-bulk-type";
 
-/// The note and the flag in it, since copies of a note repeat its flags' ids.
-type Key = (String, BlockId);
-
 /// Notes whose flags have to be read again.
 enum Notes {
     All,
@@ -52,7 +44,7 @@ enum Notes {
 }
 
 enum Target {
-    Flag(Key),
+    Flag(FlagRef),
     Selected,
 }
 
@@ -79,28 +71,24 @@ pub struct FlagsPage {
     /// Something `tree` is made from changed.
     stale: bool,
     closed: HashSet<Arc<str>>,
-    selected: HashMap<String, HashSet<BlockId>>,
+    selected: HashSet<FlagRef>,
     search: Entity<EditableTextState>,
     menu: Option<Menu>,
-    renaming: Option<(BlockId, Renaming)>,
+    renaming: Option<(FlagRef, Renaming)>,
     type_editor: Entity<TypeEditor>,
     /// Kept while its dialog fades.
-    deleting: Vec<Key>,
+    deleting: Vec<FlagRef>,
     deleting_open: bool,
     focus: FocusHandle,
     list: ListState,
 }
 
-fn row_id((canvas, id): &Key) -> ElementId {
+fn row_id(FlagRef { canvas, id }: &FlagRef) -> ElementId {
     SharedString::from(format!("flags-row-{canvas}/{id}")).into()
 }
 
 fn type_chip_id(id: &str) -> SharedString {
     format!("flags-type-{id}").into()
-}
-
-fn key(flag: &NoteFlag) -> Key {
-    (flag.canvas.clone(), flag.id)
 }
 
 fn toggled(selected: usize, of: usize) -> Toggled {
@@ -182,7 +170,7 @@ impl FlagsPage {
             tree: FlagTree::default(),
             stale: true,
             closed: HashSet::new(),
-            selected: HashMap::new(),
+            selected: HashSet::new(),
             search,
             menu: None,
             renaming: None,
@@ -264,7 +252,7 @@ impl FlagsPage {
                         Notes::All => false,
                         Notes::Some(ids) => !ids.contains(id),
                     };
-                    this.flags.retain(|f| kept(&f.canvas));
+                    this.flags.retain(|f| kept(&f.at.canvas));
                     this.unread.retain(kept);
                     this.flags.extend(listing.flags);
                     this.unread.extend(listing.unread);
@@ -309,12 +297,10 @@ impl FlagsPage {
             ),
             None => FlagTree::default(),
         };
-        let listed =
-            |canvas: &str, id| self.flags.iter().any(|f| f.id == id && f.canvas == canvas);
-        if matches!(&self.renaming, Some((id, r)) if !listed(&r.id, *id)) {
+        if matches!(&self.renaming, Some((at, _)) if self.flag(at).is_none()) {
             self.renaming = None;
         }
-        if matches!(&self.menu, Some(Menu { target: Target::Flag((canvas, id)), .. }) if !listed(canvas, *id))
+        if matches!(&self.menu, Some(Menu { target: Target::Flag(at), .. }) if self.flag(at).is_none())
         {
             self.menu = None;
         }
@@ -327,9 +313,8 @@ impl FlagsPage {
         }
     }
 
-    fn is_selected(&self, flag: &NoteFlag) -> bool {
-        let in_note = self.selected.get(&flag.canvas);
-        in_note.is_some_and(|ids| ids.contains(&flag.id))
+    fn flag(&self, at: &FlagRef) -> Option<&NoteFlag> {
+        self.flags.iter().find(|f| f.at == *at)
     }
 
     fn shown(&self, range: Range<usize>) -> impl Iterator<Item = &NoteFlag> {
@@ -337,21 +322,24 @@ impl FlagsPage {
     }
 
     fn count_selected(&self, range: Range<usize>) -> usize {
-        self.shown(range).filter(|f| self.is_selected(f)).count()
+        self.shown(range)
+            .filter(|f| self.selected.contains(&f.at))
+            .count()
     }
 
     /// Only what the filter shows, so a flag it hides is never edited.
-    fn selection(&self) -> Vec<Key> {
+    fn selection(&self) -> Vec<FlagRef> {
         let shown = self.shown(0..self.tree.visible.len());
-        shown.filter(|f| self.is_selected(f)).map(key).collect()
+        let selected = shown.filter(|f| self.selected.contains(&f.at));
+        selected.map(|f| f.at.clone()).collect()
     }
 
-    fn select(&mut self, keys: Vec<Key>, on: bool) {
-        for (canvas, id) in keys {
+    fn select(&mut self, flags: Vec<FlagRef>, on: bool) {
+        for flag in flags {
             if on {
-                self.selected.entry(canvas).or_default().insert(id);
-            } else if let Some(ids) = self.selected.get_mut(&canvas) {
-                ids.remove(&id);
+                self.selected.insert(flag);
+            } else {
+                self.selected.remove(&flag);
             }
         }
     }
@@ -368,8 +356,8 @@ impl FlagsPage {
         };
         let Some(range) = range else { return };
         let on = self.count_selected(range.clone()) < range.len();
-        let keys = self.shown(range).map(key).collect();
-        self.select(keys, on);
+        let flags = self.shown(range).map(|f| f.at.clone()).collect();
+        self.select(flags, on);
         cx.notify();
     }
 
@@ -393,11 +381,11 @@ impl FlagsPage {
         });
     }
 
-    fn edit(&mut self, targets: Vec<Key>, edit: FlagEdit, cx: &mut Context<Self>) {
+    fn edit(&mut self, targets: Vec<FlagRef>, edit: FlagEdit, cx: &mut Context<Self>) {
         if let FlagEdit::Rename(label) = &edit {
             // Shown at once rather than when the note has been written and read again.
             for flag in &mut self.flags {
-                if targets.contains(&key(flag)) {
+                if targets.contains(&flag.at) {
                     flag.label = label.clone();
                 }
             }
@@ -415,7 +403,7 @@ impl FlagsPage {
                     // The write reports the notes it changed, which reads them again.
                     Ok(()) => this.select(targets, false),
                     Err(_) => {
-                        let notes = targets.into_iter().map(|(canvas, _)| canvas).collect();
+                        let notes = targets.into_iter().map(|f| f.canvas).collect();
                         this.request(Notes::Some(notes), cx);
                     }
                 }
@@ -427,36 +415,30 @@ impl FlagsPage {
         cx.notify();
     }
 
-    fn open(&mut self, (canvas, id): &Key, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, flag: &FlagRef, window: &mut Window, cx: &mut Context<Self>) {
         self.workspace
-            .update(cx, |w, cx| w.open_flag(canvas, *id, window, cx));
+            .update(cx, |w, cx| w.open_flag(flag, window, cx));
     }
 
-    fn start_rename(&mut self, key: &Key, window: &mut Window, cx: &mut Context<Self>) {
+    fn start_rename(&mut self, at: &FlagRef, window: &mut Window, cx: &mut Context<Self>) {
         self.end_rename(true, cx);
-        let (canvas, id) = key;
-        let found = self
-            .flags
-            .iter()
-            .find(|f| f.id == *id && f.canvas == *canvas);
-        let Some(flag) = found else { return };
-        let (canvas, label) = (flag.canvas.as_str().into(), flag.label.as_str().into());
+        let Some(flag) = self.flag(at) else { return };
+        let (canvas, label) = (at.canvas.as_str().into(), flag.label.as_str().into());
         let field = Renaming::start(canvas, label, window, cx, |this: &mut Self, cx| {
             this.end_rename(true, cx)
         });
-        self.renaming = Some((*id, field));
+        self.renaming = Some((at.clone(), field));
         cx.notify();
     }
 
     /// Unlike a note's name, a label may be blank.
     fn end_rename(&mut self, commit: bool, cx: &mut Context<Self>) {
-        let Some((id, field)) = self.renaming.take() else {
+        let Some((flag, field)) = self.renaming.take() else {
             return;
         };
         let typed = field.input.read(cx).as_str().trim().to_owned();
         if commit && typed != *field.name {
-            let key = (field.id.to_string(), id);
-            self.edit(vec![key], FlagEdit::Rename(typed), cx);
+            self.edit(vec![flag], FlagEdit::Rename(typed), cx);
         }
         cx.notify();
     }
@@ -467,17 +449,14 @@ impl FlagsPage {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let key = self
-            .renaming
-            .as_ref()
-            .map(|(id, r)| (r.id.to_string(), *id));
+        let row = self.renaming.as_ref().map(|(flag, _)| row_id(flag));
         self.end_rename(commit, cx);
-        if let Some(key) = key {
-            ui::focus(&row_id(&key), window, cx);
+        if let Some(row) = row {
+            ui::focus(&row, window, cx);
         }
     }
 
-    fn ask_delete(&mut self, targets: Vec<Key>, cx: &mut Context<Self>) {
+    fn ask_delete(&mut self, targets: Vec<FlagRef>, cx: &mut Context<Self>) {
         if !targets.is_empty() {
             (self.deleting, self.deleting_open) = (targets, true);
             cx.notify();
@@ -547,12 +526,10 @@ impl FlagsPage {
 
     /// The type of the flag the menu is for.
     fn menu_type(&self) -> Option<String> {
-        let Target::Flag((canvas, id)) = &self.menu.as_ref()?.target else {
+        let Target::Flag(at) = &self.menu.as_ref()?.target else {
             return None;
         };
-        let mut flags = self.flags.iter();
-        let flag = flags.find(|f| f.id == *id && f.canvas == *canvas)?;
-        flag::resolve(&self.types, &flag.type_id).map(|t| t.id.clone())
+        flag::resolve(&self.types, &self.flag(at)?.type_id).map(|t| t.id.clone())
     }
 
     /// The types a flag of type `current` can change to, with their menu items' ids.
@@ -1108,7 +1085,10 @@ impl FlagsPage {
             )
         });
         let nothing = self.tree.visible.is_empty().then(|| {
-            let any = self.flags.iter().any(|f| library.slot(&f.canvas).is_some());
+            let any = self
+                .flags
+                .iter()
+                .any(|f| library.slot(&f.at.canvas).is_some());
             let text = match any {
                 true => ui::t!(cx, flagsPage.noMatches),
                 false => ui::t!(cx, flagsPage.empty),
@@ -1262,15 +1242,15 @@ impl FlagsPage {
         let p = &th.tokens.palette;
         let flag = &self.flags[self.tree.visible[at]];
         let kind = flag::resolve(&self.types, &flag.type_id)?;
-        let (key, untitled) = (key(flag), ui::t!(cx, canvas.flags.untitled));
+        let (key, untitled) = (flag.at.clone(), ui::t!(cx, canvas.flags.untitled));
         let label: SharedString = match flag.label.is_empty() {
             true => untitled.clone(),
             false => flag.label.clone().into(),
         };
-        let selected = self.is_selected(flag);
+        let selected = self.selected.contains(&key);
         let toggle = key.clone();
         let check = ui::controls::checkbox(
-            SharedString::from(format!("flags-check-{}/{}", key.0, key.1)),
+            SharedString::from(format!("flags-check-{}/{}", key.canvas, key.id)),
             label.clone(),
             Toggled::from(selected),
             th,
@@ -1282,7 +1262,7 @@ impl FlagsPage {
         }));
         let glyph = icon(icons::FLAG_FILLED, px(14.), kind.tint());
         let renaming = self.renaming.as_ref();
-        let renaming = renaming.filter(|(id, r)| *id == key.1 && *r.id == *key.0);
+        let renaming = renaming.filter(|(at, _)| *at == key);
         let body = match renaming {
             Some((_, field)) => ui::named(
                 div(),
@@ -1366,7 +1346,7 @@ impl FlagsPage {
             .row_frame(depth, selected, th, cx)
             .id(SharedString::from(format!(
                 "flags-item-{}/{}",
-                key.0, key.1
+                key.canvas, key.id
             )))
             .on_mouse_down(
                 MouseButton::Right,

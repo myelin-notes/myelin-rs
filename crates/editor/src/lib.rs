@@ -15,7 +15,7 @@ pub use blocks::audio::PeerId;
 #[cfg(not(target_family = "wasm"))]
 pub use blocks::audio::transcribe::set_model as set_transcription_model;
 pub use blocks::code::runs::Gate;
-pub use blocks::flag::{FlagError, FlagHost, TypeTest, Used, set_flag_types};
+pub use blocks::flag::{FlagError, FlagHost, TypeTest, set_flag_types};
 pub use blocks::image::{Fetched, ImageFetcher, MAX_URL_BYTES};
 pub use canvas_style::{CanvasAppearance, CanvasImage, CanvasTileSource, DeviceCanvasStyle};
 pub use keybinds::Keybinds;

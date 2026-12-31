@@ -129,7 +129,7 @@ impl FlagTree {
         // Each note's folders, and whether its own name or one of theirs matches.
         let mut notes: HashMap<Slot, (Vec<Slot>, bool)> = HashMap::new();
         for (i, flag) in flags.iter().enumerate() {
-            let Some(slot) = library.slot(&flag.canvas) else {
+            let Some(slot) = library.slot(&flag.at.canvas) else {
                 continue;
             };
             let (folders, named) = notes.entry(slot).or_insert_with(|| {

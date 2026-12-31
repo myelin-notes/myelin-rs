@@ -9,10 +9,14 @@ use gpui_elements::editable_text::{
     actions::{Enter, Escape},
     text_input,
 };
-use myelin_core::{block::BlockId, doc::FlagEdit, repository::new_uuid};
+use myelin_core::{
+    block::BlockId,
+    doc::FlagEdit,
+    repository::{FlagRef, new_uuid},
+};
 use ui::{Layout, Theme};
 
-use super::{FlagError, FlagHost, FlagType, MAX_TYPES, Used, resolve, save_types, types};
+use super::{FlagError, FlagHost, FlagType, MAX_TYPES, resolve, save_types, types};
 use crate::view::CanvasView;
 
 const COLORS: [&str; 7] = [
@@ -32,7 +36,7 @@ pub struct TypeEditor {
 struct Removal {
     id: String,
     name: String,
-    saved: Used,
+    saved: Vec<FlagRef>,
     count: usize,
     /// Cleared to close; the rest stays while the dialog fades.
     open: bool,
@@ -157,13 +161,13 @@ impl TypeEditor {
         .detach();
     }
 
-    fn ask_removal(&mut self, id: String, saved: Used, cx: &mut Context<Self>) {
+    fn ask_removal(&mut self, id: String, saved: Vec<FlagRef>, cx: &mut Context<Self>) {
         let Some(kind) = types(cx).into_iter().find(|t| t.id == id) else {
             return;
         };
         let mut open = self.on_canvas(&id, cx);
-        for (_, block) in &saved {
-            open.remove(block);
+        for flag in &saved {
+            open.remove(&flag.id);
         }
         let count = saved.len() + open.len();
         if count == 0 {
@@ -353,7 +357,7 @@ fn drop_type(id: &str, cx: &mut App) {
 }
 
 /// The saved flags that deleting type `id` takes with it.
-fn saved_users(id: &str, cx: &mut App) -> Task<Result<Used, FlagError>> {
+fn saved_users(id: &str, cx: &mut App) -> Task<Result<Vec<FlagRef>, FlagError>> {
     let Some(host) = cx.try_global::<FlagHost>().copied() else {
         return Task::ready(Ok(Vec::new()));
     };
