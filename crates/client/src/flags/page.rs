@@ -103,10 +103,6 @@ fn key(flag: &NoteFlag) -> Key {
     (flag.canvas.clone(), flag.id)
 }
 
-fn tint(kind: &flag::FlagType) -> gpui::Hsla {
-    ui::color_picker::srgb(flag::color(std::slice::from_ref(kind), &kind.id))
-}
-
 fn toggled(selected: usize, of: usize) -> Toggled {
     match selected {
         0 => Toggled::False,
@@ -588,7 +584,7 @@ impl FlagsPage {
             .types
             .iter()
             .map(|t| {
-                let glyph = icon(icons::FLAG_FILLED, th.tokens.space.icon_sm, tint(t));
+                let glyph = icon(icons::FLAG_FILLED, th.tokens.space.icon_sm, t.tint());
                 let item = ui::menu_item_with(
                     SharedString::from(format!("flags-pick-{}", t.id)),
                     glyph,
@@ -855,13 +851,9 @@ impl FlagsPage {
         let group = SharedString::from(format!("flags-type-group-{id}"));
         let chip = self
             .chip(type_chip_id(&id), kind.name.clone(), pressed, th, cx)
-            .aria_toggled(if pressed {
-                Toggled::True
-            } else {
-                Toggled::False
-            })
+            .aria_toggled(Toggled::from(pressed))
             .on_click(cx.listener(move |this, _, _, cx| this.toggle_type(&id, cx)))
-            .child(icon(icons::FLAG_FILLED, px(13.), tint(kind)))
+            .child(icon(icons::FLAG_FILLED, px(13.), kind.tint()))
             .child(div().max_w(px(160.)).truncate().child(kind.name.clone()))
             .child(div().opacity(0.7).child(count.to_string()));
         let remove = (self.types.len() > 1).then(|| {
@@ -937,7 +929,7 @@ impl FlagsPage {
             .border_1()
             .border_color(p.border)
             .bg(p.card)
-            .child(icon(icons::FLAG_FILLED, px(14.), tint(kind)))
+            .child(icon(icons::FLAG_FILLED, px(14.), kind.tint()))
             .child(
                 div()
                     .flex_1()
@@ -999,7 +991,7 @@ impl FlagsPage {
         let every = active.is_empty();
         let all = self
             .chip("flags-type-all", all_label.clone(), every, th, cx)
-            .aria_toggled(if every { Toggled::True } else { Toggled::False })
+            .aria_toggled(Toggled::from(every))
             .on_click(cx.listener(|this, _, _, cx| this.filter(cx, |f| f.types.clear())))
             .child(all_label)
             .child(div().opacity(0.7).child(self.tree.matched().to_string()));
@@ -1280,11 +1272,7 @@ impl FlagsPage {
         let check = ui::controls::checkbox(
             SharedString::from(format!("flags-check-{}/{}", key.0, key.1)),
             label.clone(),
-            if selected {
-                Toggled::True
-            } else {
-                Toggled::False
-            },
+            Toggled::from(selected),
             th,
             Layout::get(cx),
         )
@@ -1292,7 +1280,7 @@ impl FlagsPage {
             this.select(vec![toggle.clone()], !selected);
             cx.notify();
         }));
-        let glyph = icon(icons::FLAG_FILLED, px(14.), tint(kind));
+        let glyph = icon(icons::FLAG_FILLED, px(14.), kind.tint());
         let renaming = self.renaming.as_ref();
         let renaming = renaming.filter(|(id, r)| *id == key.1 && *r.id == *key.0);
         let body = match renaming {
@@ -1367,7 +1355,7 @@ impl FlagsPage {
             .px(px(8.))
             .py(px(2.))
             .rounded(px(6.))
-            .bg(tint(kind).opacity(0.12))
+            .bg(kind.tint().opacity(0.12))
             .text_size(px(11.))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(p.fg_soft)

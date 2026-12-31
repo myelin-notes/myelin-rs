@@ -4,7 +4,7 @@ use std::{
     sync::Arc,
 };
 
-use editor::blocks::flag::FlagType;
+use editor::blocks::flag::{self, FlagType};
 use gpui::Global;
 use myelin_core::repository::{
     NoteFlag,
@@ -143,12 +143,10 @@ impl FlagTree {
             if !*named && !has(&flag.label) {
                 continue;
             }
-            // As `flag::resolve` does.
-            let kind = types.iter().position(|t| t.id == flag.type_id).unwrap_or(0);
-            let Some(count) = counts.get_mut(kind) else {
+            let Some(kind) = flag::index_of(types, &flag.type_id) else {
                 continue;
             };
-            *count += 1;
+            counts[kind] += 1;
             if !active.is_empty() && !active.contains(&types[kind].id.as_str()) {
                 continue;
             }

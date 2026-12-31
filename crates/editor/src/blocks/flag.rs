@@ -135,14 +135,27 @@ pub fn parse(value: &Value) -> Vec<FlagType> {
 }
 
 /// Unknown ids (deleted elsewhere, flags from before types) fall back to the first type.
-pub fn resolve<'a>(types: &'a [FlagType], id: &str) -> Option<&'a FlagType> {
-    types.iter().find(|t| t.id == id).or_else(|| types.first())
+pub fn index_of(types: &[FlagType], id: &str) -> Option<usize> {
+    let found = types.iter().position(|t| t.id == id);
+    found.or((!types.is_empty()).then_some(0))
 }
 
-pub fn color(types: &[FlagType], id: &str) -> [u8; 3] {
-    resolve(types, id)
-        .and_then(|t| ui::color_picker::parse_hex(&t.color))
-        .unwrap_or(DEFAULT_COLOR)
+pub fn resolve<'a>(types: &'a [FlagType], id: &str) -> Option<&'a FlagType> {
+    index_of(types, id).map(|i| &types[i])
+}
+
+impl FlagType {
+    fn rgb(&self) -> [u8; 3] {
+        ui::color_picker::parse_hex(&self.color).unwrap_or(DEFAULT_COLOR)
+    }
+
+    pub fn tint(&self) -> gpui::Hsla {
+        ui::color_picker::srgb(self.rgb())
+    }
+}
+
+fn color(types: &[FlagType], id: &str) -> [u8; 3] {
+    resolve(types, id).map_or(DEFAULT_COLOR, FlagType::rgb)
 }
 
 /// World rect of the icon for a flag at `point`: the same size on screen at every zoom.

@@ -40,10 +40,6 @@ impl State {
     }
 }
 
-fn tint(types: &[flag::FlagType], id: &str) -> gpui::Hsla {
-    ui::color_picker::srgb(flag::color(types, id))
-}
-
 fn parts(block: &Block) -> (&str, &str) {
     match &block.kind {
         BlockKind::Flag { type_id, label } => (type_id, label),
@@ -231,7 +227,7 @@ impl Chrome {
                 rows.push(self.type_editor(t, th, layout, cx));
                 continue;
             }
-            let glyph = ui::icon(icons::FLAG, th.tokens.space.icon_sm, tint(types, &t.id));
+            let glyph = ui::icon(icons::FLAG, th.tokens.space.icon_sm, t.tint());
             let (id, edited, removed) = (t.id.clone(), t.clone(), t.id.clone());
             let pick = ui::menu_item_with(("flag-type", i), glyph, t.name.clone(), th, cx)
                 .flex_1()
@@ -413,11 +409,7 @@ impl Chrome {
                     .flex()
                     .items_center()
                     .gap_2()
-                    .child(ui::icon(
-                        icons::FLAG,
-                        th.tokens.space.icon_sm,
-                        tint(types, &t.id),
-                    ))
+                    .child(ui::icon(icons::FLAG, th.tokens.space.icon_sm, t.tint()))
                     .child(div().flex_1().truncate().child(t.name.clone()))
                     .child(group.len().to_string())
                     .into_any_element(),
@@ -486,11 +478,7 @@ impl Chrome {
                     layout,
                 )
                 .aria_selected(active == Some(t.id.as_str()))
-                .child(ui::icon(
-                    icons::FLAG,
-                    th.tokens.space.icon_sm,
-                    tint(types, &t.id),
-                ))
+                .child(ui::icon(icons::FLAG, th.tokens.space.icon_sm, t.tint()))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.flag.picking = None;
                     this.canvas.update(cx, |c, cx| {
