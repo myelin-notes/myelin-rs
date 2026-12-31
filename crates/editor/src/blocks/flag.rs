@@ -152,7 +152,7 @@ impl FlagType {
     }
 }
 
-fn color(types: &[FlagType], id: &str) -> [u8; 3] {
+pub fn color(types: &[FlagType], id: &str) -> [u8; 3] {
     resolve(types, id).map_or(DEFAULT_COLOR, FlagType::rgb)
 }
 

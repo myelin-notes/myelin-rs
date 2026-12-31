@@ -573,7 +573,7 @@ impl Dialogs {
             .child(div().text_color(p.muted).child("#"))
             .child(div().flex_1().min_w_0().child(ui::controls::text_field(
                 "tag-dialog-input-text",
-                &input,
+                input,
                 ui::t!(cx, library.tagDialog.placeholder),
                 th,
             )))

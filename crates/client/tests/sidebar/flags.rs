@@ -320,12 +320,13 @@ fn a_flags_menu_renames_retypes_and_deletes_it_alone() {
 fn types_are_added_named_and_removed_with_their_flags() {
     let mut f = open_page("flags-types");
     f.click("flags-type-add");
+    assert!(f.app.has("flags-type-done"));
     f.app.type_text("Exam");
     f.click("flag-color-2");
     f.app.press("enter");
     f.wait();
     assert_eq!(f.types(), ["Review", "To do", "Exam"]);
-    assert!(!f.app.has("flags-type-popover"));
+    assert!(!f.app.has("flags-type-done"));
 
     let exam = f.app.ui.ids("flags-type-remove-").pop().unwrap();
     f.click(&exam);
@@ -337,7 +338,7 @@ fn types_are_added_named_and_removed_with_their_flags() {
     f.app.press("escape");
     f.wait();
     assert_eq!(f.types()[2], "New flag");
-    assert!(!f.app.has("flags-type-popover"));
+    assert!(!f.app.has("flags-type-done"));
     let added = f.app.ui.ids("flags-type-remove-").pop().unwrap();
     f.click(&added);
     f.click("flags-type-add");
